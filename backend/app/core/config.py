@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -1117,10 +1118,11 @@ class Settings(BaseSettings):
     # магазин, семья цвета) без `product_id`. Столько секунд счётчик живёт после последнего ухода —
     # это окно сессии, дальше уход виден профилю только ночью через `shop_out_intents`.
     shop_out_counter_ttl_sec: int = Field(1800, ge=60, le=86_400)
-    # Гейт 25.09 (152-ФЗ ст. 5 ч. 5): читателя у счётчика нет до Ф2b, а запись ПД без цели
-    # недопустима. Выключен, пока живой профиль не начнёт его читать. Из pd-consent/privacy счётчик
-    # убран вместе с выключением: включать только вместе с текстом через legal-гейт (там же AOF).
-    shop_out_counter_enabled: bool = False
+    # Гейт 25.09 (152-ФЗ ст. 5 ч. 5): записи без читателя быть не должно. Читатель появился в волне
+    # C — живой профиль (`feed_profile.live_profile`) складывает счётчик в ожидание и исход линии,
+    # поэтому по умолчанию включён. Текст в pd-consent/privacy (Цель 12) — до подъёма
+    # SHOP_FEED_ENABLED на проде, через legal-гейт (там же AOF).
+    shop_out_counter_enabled: bool = True
     # §3.2: Beta-прайор долей решений в агрегате вкуса (μ0.25, s4 — favorite бесплатен (D-18),
     # базовая доля правых свайпов заметно выше, чем у item-side CTR-прайоров feed_fav_*).
     taste_prior_alpha: float = 1.0
@@ -1146,6 +1148,93 @@ class Settings(BaseSettings):
     # §12.1: окно недельного COEC-baseline (favorite-rate по бакетам session_seq). ≤ TTL позиций
     # (14д) — дальше session_seq уже NULL и в знаменатель не попадает.
     coec_baseline_window_days: int = Field(7, ge=1)
+
+    # ── Живой профиль ленты (план ленты 25.09, Ф2; services/feed_profile.py) ────────────────
+    # Переключатели движка. off — профиль не считается вовсе; shadow — считается и пишется в лог,
+    # выдачу не меняет; on — выдача читает персональную часть. Даром живой → по умолчанию off,
+    # владелец включает env. Shop выкатывается уже с новым алгоритмом (решение владельца 25.09) и
+    # на проде закрыт SHOP_FEED_ENABLED, поэтому on. Мастер-флаг `feed_signals_enabled` старше
+    # обоих: выключен — профиль пустой при любом значении (D-127).
+    feed_profile_v2: Literal["off", "shadow", "on"] = "off"
+    shop_profile_v2: Literal["off", "shadow", "on"] = "on"
+    # Внимание в награде (владелец 25.09): dwell-перцентиль, листание фото, зум, второй экран.
+    # Даром — только после Цели 13 и legal approve, по умолчанию выкл; Shop покрыт Целью 12 (кроме
+    # info_opened — дополнение Цели 12 до подъёма SHOP_FEED_ENABLED) и включён.
+    feed_attention: bool = False
+    shop_attention: bool = True
+    # Ф4 (FEED_ATTR_FEATURES): цвет/принт/стиль/силуэт как остатки к атомику. Интерфейс движка
+    # готов, признаки вещей появятся с Ф3 — до того выключено.
+    feed_attr_features: bool = False
+    # Холдаут (Ф1, решение владельца 25.09: маршрутизация построена, доля 0 до волны B). Доля
+    # аккаунтов на политике v1 по hash(uid); служебные (посевные, модераторы) — вне эксперимента;
+    # в Kids холдаута нет (switchback по сессиям).
+    feed_holdout_pct: int = Field(0, ge=0, le=50)
+    # Метка набора весов в серверном логе выдачи (`policy_version`): меняется вместе с весами,
+    # чтобы анализ раз в 3 дня не смешивал разные политики.
+    feed_policy_rev: str = Field("2609", min_length=1, max_length=8)
+    # Серверный лог выдачи (Ф1): сколько живут в Valkey счётчик страниц и хэш «id → страница,
+    # позиция, ε, пропенсити». Строка решения читает их при свайпе; дольше сессии не нужно.
+    feed_log_meta_ttl_sec: int = Field(7200, ge=300, le=86_400)
+    # Двухшкальная модель: сессия — события без разрыва ≥ gap мин; её вес λ; сила приора
+    # сессионной доли к долгой (3 решения). Окно поиска начала сессии — не глубже lookback часов.
+    profile_session_gap_min: float = Field(30.0, gt=0.0)
+    profile_session_lookback_h: float = Field(6.0, gt=0.0)
+    profile_lambda_sess: float = Field(0.75, ge=0.0)
+    profile_session_prior: float = Field(3.0, gt=0.0)
+    # Итог персональной части cap·tanh(x/cap) — ±40 (решение владельца 25.09), долгий лифт мягко
+    # насыщается long_sat·tanh(lift/long_sat).
+    profile_cap: float = Field(40.0, gt=0.0)
+    profile_long_sat: float = Field(1.5, gt=0.0)
+    # Thompson по атомику: потолок бонуса = доля от веса атомика (0,25·w_atom).
+    profile_thompson_cap: float = Field(0.25, ge=0.0, le=1.0)
+    # Действия Shop во ВЗРОСЛОМ профиле весят меньше (владелец 22.09 «с меньшим весом», 0,5).
+    shop_action_scale: float = Field(0.5, ge=0.0, le=1.0)
+    # Уход в магазин — вес стадии в живом профиле (только эфемерно, M-1/D-60).
+    profile_w_out: float = Field(4.0, ge=0.0)
+    # Веса признаков (гипотеза для PM+BA, калибруются реплеем в Ф7). Цвет 12 — решение владельца.
+    profile_w_group: float = 8.0
+    profile_w_atom: float = 20.0
+    profile_w_store: float = 6.0
+    profile_w_price_band: float = 4.0
+    profile_w_color1: float = 12.0
+    profile_w_color2: float = 3.0
+    profile_w_print: float = 4.0
+    profile_w_style: float = 5.0
+    profile_w_silhouette: float = 2.0
+    # Линии KIDS — свои веса (план §Kids п.6); пол и рост придут в Ф6.
+    profile_kids_w_group: float = 6.0
+    profile_kids_w_atom: float = 15.0
+    profile_kids_w_color1: float = 6.0
+    profile_kids_w_color2: float = 2.0
+    profile_kids_w_print: float = 6.0
+    # Ночная подложка `user_feature_taste`: водяной знак = старт джобы − lag; раз в неделю (день
+    # недели, 0 = понедельник) — полный пересчёт всех живых аккаунтов вместо инкрементального.
+    profile_watermark_lag_sec: int = Field(60, ge=0)
+    profile_full_recompute_weekday: int = Field(0, ge=0, le=6)
+    profile_batch_users: int = Field(1000, ge=1)
+    # Внимание: веса компонент a ∈ [0, 1] (dwell-перцентиль / фото ≥ 2 / зум / второй экран).
+    attention_w_dwell: float = 0.4
+    attention_w_photos: float = 0.25
+    attention_w_zoom: float = 0.2
+    attention_w_info: float = 0.15
+    # dwell сверху клипается (отложенный телефон — не интерес); перцентиль — по своим последним
+    # window решениям в линии, до min_own своих решений — смешивание с популяцией линейно.
+    attention_dwell_clip_ms: int = Field(20_000, ge=1000)
+    attention_window: int = Field(200, ge=10)
+    attention_min_own: int = Field(30, ge=1)
+    # Популяционный приор dwell, пока ночь не посчитала свой (мс).
+    attention_pop_median_ms: float = Field(2500.0, gt=0.0)
+    attention_pop_p75_ms: float = Field(5000.0, gt=0.0)
+    # Тап-бот (BA): зум и второй экран не засчитываются при dwell ниже порога.
+    attention_zoom_min_dwell_ms: int = Field(200, ge=0)
+    attention_info_min_dwell_ms: int = Field(400, ge=0)
+    # Правила награды: быстрый скип — КОНЪЮНКЦИЯ a < fast_a И dwell < fast_ms (вес ×fast_mult);
+    # остальной скип — y = skip_y·a; позитив — вес ×(1 + like_boost·a).
+    attention_fast_a: float = 0.2
+    attention_fast_ms: int = 1200
+    attention_fast_mult: float = Field(1.5, ge=1.0)
+    attention_skip_y: float = Field(0.25, ge=0.0, le=1.0)
+    attention_like_boost: float = Field(0.3, ge=0.0)
 
     # §6 off-ramp (D-51). Offer only AFTER the score-side staleness penalty has fully ramped
     # deck itself did. Cap re-asking at 2 (repeated re-offers forever ARE a verdict by attrition).

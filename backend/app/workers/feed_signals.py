@@ -41,6 +41,7 @@ from app.models.deal import Deal
 from app.models.enums import (
     DealStatus,
     InteractionOutcome,
+    ShopInteractionOutcome,
     ShopPlacement,
     TasteLane,
     TasteSeason,
@@ -48,14 +49,17 @@ from app.models.enums import (
 )
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.item_interaction import POSITION_COLUMNS as ITEM_POSITION_COLUMNS
 from app.models.item_interaction import ItemInteraction
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
+from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent, product_token
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import feed_signal_service
+from app.services import feed_profile, feed_signal_service
 
 _log = logging.getLogger(__name__)
 
@@ -65,7 +69,7 @@ _MAX_BATCHES = 4000
 
 # §12.1: недельный COEC-baseline живёт в Valkey (крошечный: 3 бакета), потребители фазы 3/4
 # читают его для norm_rate(вещь) = факт / ожидание-по-бакету.
-COEC_BASELINE_KEY = "feed:coec:baseline"
+COEC_BASELINE_KEY = feed_profile.COEC_BASELINE_KEY
 _COEC_BUCKETS: list[tuple[str, int, int | None]] = [
     ("1_10", 0, 10),
     ("11_30", 11, 30),
@@ -891,6 +895,201 @@ async def recompute_taste(
     return len(live_payload) + len(frozen_payload)
 
 
+# ── Подложка живого профиля (план ленты 25.09, Ф2; services/feed_profile) ───────────────────
+
+_ALL_LANES = (TasteLane.ADULT, TasteLane.KIDS_DAROM, TasteLane.KIDS_SHOP)
+# Популяционная норма dwell — по последнему месяцу: старше позиции и так обнулены, а привычки
+# листания меняются с версиями приложения.
+_POP_DWELL_DAYS = 30
+
+
+async def compute_profile_pop(
+    session: AsyncSession, redis: Redis | None, settings: Settings, *, as_of: datetime
+) -> feed_profile.PopStats:
+    """Нормы прогона: r_pop по (источник, линия) — доля позитивных решений журнала за окно;
+    лог-медиана и лог-p75 dwell по линии за месяц (клип сверху, как у личной нормы); COEC-кривая
+    из Valkey (её считает недельный `recompute_coec_baseline`). Нормы — приоры: у человека с
+    историей их перевешивает своё."""
+    lo = as_of - timedelta(days=settings.interaction_retention_days)
+    ii, si = ItemInteraction, ShopInteraction
+    darom_lane = case((ii.group_key == "KIDS", TasteLane.KIDS_DAROM.value), else_="ADULT")
+    rates: dict[str, float] = {}
+    darom = (
+        await session.execute(
+            select(
+                darom_lane,
+                func.count().filter(ii.outcome == InteractionOutcome.FAVORITE),
+                func.count().filter(ii.outcome != InteractionOutcome.UNFAVORITE),
+            )
+            .where(ii.created_at > lo, ii.created_at <= as_of)
+            .group_by(darom_lane)
+        )
+    ).all()
+    for lane, pos, total in darom:
+        if total:
+            rates[f"{feed_profile.SRC_DAROM}:{lane}"] = pos / total
+    shop = (
+        await session.execute(
+            select(
+                si.lane,
+                func.count().filter(
+                    si.outcome.in_([ShopInteractionOutcome.HEART, ShopInteractionOutcome.WARDROBE])
+                ),
+                func.count().filter(si.outcome != ShopInteractionOutcome.UNHEART),
+            )
+            .where(si.created_at > lo, si.created_at <= as_of)
+            .group_by(si.lane)
+        )
+    ).all()
+    for lane, pos, total in shop:
+        if total:
+            rates[f"{feed_profile.SRC_SHOP}:{lane}"] = pos / total
+
+    clip = settings.attention_dwell_clip_ms
+    dwell_lo = as_of - timedelta(days=_POP_DWELL_DAYS)
+    dwell: dict[str, tuple[float, float]] = {}
+
+    def _ln(col: Any) -> Any:
+        return func.ln(func.least(func.greatest(col, 1), clip))
+
+    for lane_expr, table, dwell_col, created, extra in (
+        (
+            darom_lane,
+            ii,
+            ii.dwell_ms,
+            ii.created_at,
+            ii.outcome != InteractionOutcome.UNFAVORITE,
+        ),
+        (si.lane, si, si.dwell_ms, si.created_at, si.outcome != ShopInteractionOutcome.UNHEART),
+    ):
+        rows = (
+            await session.execute(
+                select(
+                    lane_expr,
+                    func.percentile_cont(0.5).within_group(_ln(dwell_col)),
+                    func.percentile_cont(0.75).within_group(_ln(dwell_col)),
+                )
+                .select_from(table)
+                .where(dwell_col.is_not(None), created > dwell_lo, created <= as_of, extra)
+                .group_by(lane_expr)
+            )
+        ).all()
+        for lane, med, p75 in rows:
+            if med is not None and p75 is not None:
+                dwell[str(lane)] = (float(med), float(p75))
+
+    coec: dict[str, tuple[float, float]] = {}
+    if redis is not None:
+        try:
+            raw = await redis.hgetall(feed_profile.COEC_BASELINE_KEY)  # type: ignore[misc]
+            coec = dict(feed_profile.parse_pop({}, raw or {}).coec)
+        except Exception:  # noqa: BLE001 — без COEC ожидание просто без поправки на усталость
+            _log.warning("feed-signals: COEC read failed, profile run without fatigue correction")
+    return feed_profile.PopStats(rates=rates, dwell=dwell, coec=coec, run=as_of.isoformat())
+
+
+async def _prev_watermark(redis: Redis | None) -> datetime | None:
+    """Водяной знак прошлого ЗАВЕРШЁННОГО прогона (публикуется в конце джобы). Упавший посреди
+    прогон знак не сдвигает — следующая ночь пересчитает с прежнего."""
+    if redis is None:
+        return None
+    try:
+        raw = await redis.hget(feed_profile.POP_KEY, "run")  # type: ignore[misc]
+        return datetime.fromisoformat(str(raw)) if raw else None
+    except Exception:  # noqa: BLE001 — не знаем, где остановились: полный пересчёт
+        return None
+
+
+async def recompute_feature_taste(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis | None,
+    *,
+    settings: Settings,
+    now: datetime | None = None,
+    full: bool | None = None,
+) -> int:
+    """Ночная подложка `user_feature_taste` (Ф2). Возвращает число записанных строк.
+
+    - Водяной знак `as_of` = старт − `profile_watermark_lag_sec`: ночь читает `created_at ≤ as_of`,
+      живая свёртка — `> as_of`, двойного счёта и потерь нет;
+    - инкрементально — только люди с событиями после знака прошлого прогона; полный пересчёт —
+      в `profile_full_recompute_weekday`, при первом прогоне и если знак потерян (от дрейфа окна
+      90 дней: у молчащего человека старые решения иначе не выпадали бы из подложки);
+    - первым шагом снос вне охвата (`_opted_users_subq`: удалённые аккаунты);
+    - батчи по `profile_batch_users` людей, каждый своей транзакцией, INSERT пачками по ширине
+      строки (`_batches`, урок M16);
+    - нормы прогона (r_pop, dwell, id прогона) публикуются в Valkey В КОНЦЕ: id прогона — ключ
+      кэша подложки в процессах API, опубликованный раньше строк он закэшировал бы старые."""
+    start = now or datetime.now(UTC)
+    as_of = start - timedelta(seconds=settings.profile_watermark_lag_sec)
+    lo = as_of - timedelta(days=settings.interaction_retention_days)
+    prev = await _prev_watermark(redis)
+    async with sm() as session, session.begin():
+        await session.execute(
+            delete(UserFeatureTaste).where(UserFeatureTaste.user_id.not_in(_opted_users_subq()))
+        )
+        pop = await compute_profile_pop(session, redis, settings, as_of=as_of)
+        if full is None:
+            full = (
+                prev is None
+                or prev >= as_of
+                or start.weekday() == (settings.profile_full_recompute_weekday)
+            )
+        since = lo if full or prev is None else max(prev, lo)
+        ev = feed_profile.events_stmt(uids=None, lanes=_ALL_LANES, lo=since, hi=as_of).subquery()
+        uids = set(
+            (
+                await session.scalars(
+                    select(ev.c.uid).where(ev.c.uid.in_(_opted_users_subq())).distinct()
+                )
+            ).all()
+        )
+        if full:
+            uids |= set((await session.scalars(select(UserFeatureTaste.user_id).distinct())).all())
+    written = 0
+    ordered = sorted(int(u) for u in uids)
+    # Людей в батче не больше, чем влезает в лимит параметров asyncpg: id батча уходят в IN
+    # каждой из семи частей UNION (урок M16), 7 × 4000 < 32 767.
+    step = min(settings.profile_batch_users, _PG_MAX_PARAMS // 8)
+    for i in range(0, len(ordered), step):
+        chunk = ordered[i : i + step]
+        async with sm() as session, session.begin():
+            events = await feed_profile.load_events(
+                session,
+                feed_profile.events_stmt(uids=chunk, lanes=_ALL_LANES, lo=lo, hi=as_of),
+            )
+            by_user: dict[int, list[feed_profile.Ev]] = {}
+            for e in events:
+                by_user.setdefault(e.uid, []).append(e)
+            payload: list[dict[str, Any]] = []
+            for uid in chunk:
+                lanes = feed_profile.build_baseline(
+                    by_user.get(uid, []), as_of=as_of, s=settings, pop=pop
+                )
+                payload.extend(feed_profile.baseline_rows(uid, lanes, as_of=as_of))
+            await session.execute(
+                delete(UserFeatureTaste).where(UserFeatureTaste.user_id.in_(chunk))
+            )
+            for part in _batches(payload):
+                await session.execute(insert(UserFeatureTaste).values(part))
+            written += len(payload)
+    if redis is not None:
+        try:
+            pipe = redis.pipeline(transaction=True)
+            pipe.delete(feed_profile.POP_KEY)
+            pipe.hset(feed_profile.POP_KEY, mapping=feed_profile.pop_to_mapping(pop))
+            await pipe.execute()
+        except Exception:  # noqa: BLE001 — живой профиль возьмёт дефолтные нормы
+            _log.warning("feed-signals: profile pop publish failed")
+    _log.info(
+        "feed-signals: feature taste %s, users=%d, rows=%d",
+        "full" if full else "incremental",
+        len(ordered),
+        written,
+    )
+    return written
+
+
 # ── Ретеншн (§3.3 + §12.1 legal) ────────────────────────────────────────────────────────────
 
 # M16: просрочка ретеншна пишется в лог, если самая старая строка к чистке пережила срок больше
@@ -934,11 +1133,10 @@ async def null_stale_positions(
     дней — позиционные данные исчерпывают цель раньше строки. Батчами (.limit() в цикле, образец
     purge_chats): таблица — будущая крупнейшая, одиночный UPDATE держал бы локи минутами."""
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    # Волна C: плюс серверный лог выдачи (page_seq, пропенсити, вариант, …) — один список
+    # `POSITION_COLUMNS` на модели, чтобы новая колонка не пережила 14 дней молча.
     has_position = or_(
-        ItemInteraction.position.is_not(None),
-        ItemInteraction.session_seq.is_not(None),
-        ItemInteraction.explore.is_not(None),
-        ItemInteraction.deck_position.is_not(None),
+        *(getattr(ItemInteraction, col).is_not(None) for col in ITEM_POSITION_COLUMNS)
     )
     await _log_overdue(sm, "позиции", days=days, cutoff=cutoff, where=[has_position])
     total = 0
@@ -955,7 +1153,7 @@ async def null_stale_positions(
                 await session.execute(
                     update(ItemInteraction)
                     .where(ItemInteraction.id.in_(ids))
-                    .values(position=None, session_seq=None, explore=None, deck_position=None)
+                    .values(dict.fromkeys(ITEM_POSITION_COLUMNS))
                 )
         total += len(ids)
         if len(ids) < batch:
@@ -1029,11 +1227,14 @@ async def recompute_taste_profiles(
             "Сверить переменную у ресурса worker в Coolify (L30).",
             settings.feed_signals_enabled,
         )
-    upserted = nulled = purged = 0
+    upserted = nulled = purged = profile_rows = 0
     try:
         if settings.feed_signals_enabled:
             async with SessionFactory() as session, session.begin():
                 upserted = await recompute_taste(session, settings=settings)
+            # Волна C (Ф2): подложка живого профиля — своими транзакциями по батчам, после
+            # legacy-агрегатов (их Shop читает до Ф2b). Упала — ретеншн ниже всё равно идёт.
+            profile_rows = await recompute_feature_taste(SessionFactory, redis, settings=settings)
     finally:
         try:
             nulled = await null_stale_positions(
@@ -1052,7 +1253,12 @@ async def recompute_taste_profiles(
                 nulled,
                 purged,
             )
-    return {"taste_upserted": upserted, "positions_nulled": nulled, "interactions_purged": purged}
+    return {
+        "taste_upserted": upserted,
+        "profile_rows": profile_rows,
+        "positions_nulled": nulled,
+        "interactions_purged": purged,
+    }
 
 
 # ── COEC-baseline (§12.1) ───────────────────────────────────────────────────────────────────

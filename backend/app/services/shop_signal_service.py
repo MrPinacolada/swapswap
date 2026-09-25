@@ -7,8 +7,9 @@
 - `bump_out` — уход в магазин. В журнал он НЕ пишется (M-1/D-60: строка «человек + товар + точное
   время» рядом с `shop_out_clicks` восстанавливала бы связку subid → человек), а живому профилю
   отдаётся эфемерным счётчиком Valkey по (линия, атомик, магазин, семья цвета) без `product_id`,
-  со сроком по сетке `shop_out_counter_ttl_sec` и только при `shop_out_counter_enabled` (по
-  умолчанию выключен, гейт 25.09). Долгая память об уходе — только `shop_out_intents`.
+  со сроком по сетке `shop_out_counter_ttl_sec` и только при `shop_out_counter_enabled` (с волны
+  C включён: читатель — живой профиль `feed_profile`). Долгая память об уходе — только
+  `shop_out_intents`.
 
 Оба — ТОЛЬКО при `feed_signals_enabled` (D-127, тот же гард, что у `record_swipe`): выключен —
 довесок принят и молча проигнорирован, ни строки, ни счётчика. Действие важнее телеметрии: всё,
@@ -30,7 +31,7 @@ from app.models.enums import ShopInteractionOutcome, ShopPlacement
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_interaction import LANE_ADULT, LANE_KIDS_SHOP, ShopInteraction
 from app.schemas.shop import ShopDecisionIn
-from app.services import shop_color_map
+from app.services import feed_log, shop_color_map
 
 _log = logging.getLogger(__name__)
 
@@ -52,6 +53,22 @@ def out_counter_expires_at(now: float, ttl: int) -> int:
     """Конец счётчика: вторая граница сетки `ttl` после `now`, то есть через ttl..2·ttl. Любой уход
     внутри одного окна сетки ставит одно и то же значение — время ухода из срока не читается."""
     return (int(now) // ttl + 2) * ttl
+
+
+#: Границы ценовых полос товара, ₽ (живой профиль, признак `price_band`, план ленты 25.09 Ф2):
+#: полоса i — цена ниже i-й границы, последняя — дороже всех. Логарифмическая сетка: разница
+#: 500 и 1000 ₽ для вкуса значит столько же, сколько 5 000 и 10 000.
+PRICE_BAND_EDGES: tuple[int, ...] = (1000, 2000, 3500, 6000, 10_000, 20_000)
+
+
+def price_band(price: int | None) -> int | None:
+    """Ценовая полоса товара (0…len(EDGES)). Цены нет — полосы нет."""
+    if price is None or price <= 0:
+        return None
+    for i, edge in enumerate(PRICE_BAND_EDGES):
+        if price < edge:
+            return i
+    return len(PRICE_BAND_EDGES)
 
 
 def lane_of(product: ShopProduct, store: ShopStore) -> str:
@@ -91,6 +108,8 @@ async def record_decision(
     product_id: int,
     outcome: ShopInteractionOutcome,
     body: ShopDecisionIn | None,
+    redis: Redis | None = None,
+    filtered: bool | None = None,
 ) -> None:
     """Одна строка `shop_interactions` на НАСТОЯЩЕЕ решение. Роутер зовёт её только на реальную
     смену состояния (вставка сердца, удаление сердца, новый скип, созданная вещь в шкафу) — повтор
@@ -107,22 +126,45 @@ async def record_decision(
     if photo_views is not None:
         # §4.5 Даром: число пролистанных кадров не больше, чем их есть у карточки.
         photo_views = min(photo_views, len(product.pictures or []))
+    lane = lane_of(product, store)
+    # Серверный лог выдачи (Ф1, волна C): мета отданной страницы Shop. Поток — позиция ленты,
+    # из которой карточка отдана; решение из сохранённых или экрана магазина меты не имеет.
+    meta = await feed_log.lookup_any(
+        redis,
+        user_id=user_id,
+        streams=(feed_log.shop_stream("kids"), feed_log.shop_stream("main"))
+        if lane == LANE_KIDS_SHOP
+        else (feed_log.shop_stream("main"), feed_log.shop_stream("kids")),
+        item_id=product.id,
+    )
+    # ε знает сервер (он подмешивал карточку); клиентская метка — только если меты нет.
+    explore = meta.explore if meta is not None and meta.explore is not None else signals.explore
     session.add(
         ShopInteraction(
             user_id=user_id,
             product_id=product.id,
             store_id=product.store_id,
             outcome=outcome,
-            lane=lane_of(product, store),
+            lane=lane,
             category_key=product.category_key,
             group_key=group_key,
             color_family=_color_family(product),
+            price_band=price_band(product.price),
+            filtered=filtered,
             dwell_ms=signals.dwell_ms,
             photo_views=photo_views,
             zoomed=signals.zoomed,
+            info_opened=signals.info_opened,
             position=signals.position,
             session_seq=signals.session_seq,
-            explore=signals.explore,
+            explore=explore,
+            deck_position=meta.deck_position if meta else None,
+            page_seq=meta.page_seq if meta else None,
+            explore_propensity=meta.explore_propensity if meta and explore else None,
+            variant=meta.variant if meta else None,
+            policy_version=meta.policy_version if meta else None,
+            cold_start_variant=meta.cold_start_variant if meta else None,
+            client_version=await feed_log.client_version(session, user_id),
         )
     )
 
@@ -132,8 +174,9 @@ async def bump_out(session: AsyncSession, redis: Redis, *, user_id: int, product
     Без `product_id` и без строки в базе (M-1/D-60). Best-effort и после всех коммитов ухода:
     счётчик не важнее ссылки в магазин.
 
-    Гейт 25.09: пишется только при `shop_out_counter_enabled` (по умолчанию выключен, читатель
-    появится в Ф2b). Срок жизни — граница окна по сетке эпохи (EXPIREAT), а не TTL от последнего
+    Гейт 25.09: пишется только при `shop_out_counter_enabled` (с волны C включён по умолчанию:
+    счётчик читает живой профиль, `feed_profile.live_profile`).
+    Срок жизни — граница окна по сетке эпохи (EXPIREAT), а не TTL от последнего
     ухода: продление на каждом уходе отдавало время ухода до миллисекунды (PTTL, AOF)."""
     s = get_settings()
     if not (s.feed_signals_enabled and s.shop_out_counter_enabled):

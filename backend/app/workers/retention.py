@@ -51,11 +51,13 @@ from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.pickup_request import PickupRequest
 from app.models.shop import ShopFavorite, ShopOutClick, ShopSwipeLeft
+from app.models.shop_interaction import POSITION_COLUMNS as SHOP_POSITION_COLUMNS
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
@@ -494,10 +496,12 @@ async def null_stale_shop_positions(
                     select(ShopInteraction.id)
                     .where(
                         ShopInteraction.created_at < cutoff,
+                        # Волна C: и серверный лог выдачи — список на модели (`POSITION_COLUMNS`).
                         or_(
-                            ShopInteraction.position.is_not(None),
-                            ShopInteraction.session_seq.is_not(None),
-                            ShopInteraction.explore.is_not(None),
+                            *(
+                                getattr(ShopInteraction, col).is_not(None)
+                                for col in SHOP_POSITION_COLUMNS
+                            )
                         ),
                     )
                     .limit(batch)
@@ -507,7 +511,7 @@ async def null_stale_shop_positions(
                 await session.execute(
                     update(ShopInteraction)
                     .where(ShopInteraction.id.in_(ids))
-                    .values(position=None, session_seq=None, explore=None)
+                    .values(dict.fromkeys(SHOP_POSITION_COLUMNS))
                 )
         total += len(ids)
         if len(ids) < batch:
@@ -702,7 +706,9 @@ async def purge_deleted_user_signals(
         _log.warning("retention: deleted-user pass hit the batch cap on %s", model.__tablename__)
         return drained
 
-    async def _drain_by_user(model: type[UserCategoryTaste] | type[UserStoreTaste]) -> int:
+    async def _drain_by_user(
+        model: type[UserCategoryTaste] | type[UserStoreTaste] | type[UserFeatureTaste],
+    ) -> int:
         """Агрегат с составным PK (суррогатного id нет) — по-юзерно. Кандидаты берутся ИЗ САМОЙ
         таблицы, а не из `users`: иначе цикл вечно упирался бы в первый батч удалённых юзеров,
         у которых вкуса уже нет, и хвост за пределами батча не разгребался бы никогда."""
@@ -733,6 +739,8 @@ async def purge_deleted_user_signals(
     total += await _drain(ShopInteraction)
     total += await _drain_by_user(UserCategoryTaste)
     total += await _drain_by_user(UserStoreTaste)
+    # Волна C (Ф2): подложка живого профиля — тот же класс агрегата, тот же несработавший CASCADE.
+    total += await _drain_by_user(UserFeatureTaste)
     return total
 
 

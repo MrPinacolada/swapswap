@@ -130,6 +130,7 @@ from app.schemas.shop import (
 from app.services import (
     analytics,
     feed_deck,
+    feed_log,
     shop_frames,
     shop_profile,
     wardrobe_service,
@@ -656,18 +657,23 @@ async def _explore_rows(
     taken_ids: Sequence[int],
     taken_categories: AbstractSet[str],
     n: int,
-) -> list[Any]:
+) -> tuple[list[Any], int]:
     """ε-кандидаты: случайные видимые товары из категорий, которых в ранжированной странице НЕТ
     (это и есть исследование — показать то, чего вкус сам бы не вытянул). Если таких нет
     (узкий фильтр, маленький каталог) — любые случайные вне страницы; и то и другое дешёвыми
-    запросами по тому же скоупу, что у ленты, без скора и без ярусов."""
+    запросами по тому же скоупу, что у ленты, без скора и без ярусов.
+
+    Второе значение — размер пула, из которого тянули (знаменатель пропенсити ε в серверном логе
+    выдачи, Ф1): при равномерной выборке n из пула P вероятность попасть в пин = n / P. Считается
+    окном по тому же запросу, отдельного COUNT нет; при добивке из общего пула — сумма обоих."""
     if n <= 0:
-        return []
+        return [], 0
     base = (
         select(
             ShopProduct.id.label("id"),
             ShopProduct.store_id.label("store_id"),
             ShopProduct.category_key.label("category_key"),
+            func.count().over().label("pool"),
         )
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
@@ -682,6 +688,7 @@ async def _explore_rows(
             )
         )
     rows = list((await session.execute(novel.order_by(func.random()).limit(n))).all())
+    pool = int(rows[0].pool) if rows else 0
     if len(rows) < n:
         seen = {int(r.id) for r in rows} | set(taken_ids)
         more = (
@@ -692,7 +699,8 @@ async def _explore_rows(
             )
         ).all()
         rows.extend(more)
-    return rows
+        pool += int(more[0].pool) if more else 0
+    return rows, pool
 
 
 def _insert_at[T](rows: Sequence[T], pins: Sequence[T], positions: Sequence[int]) -> list[T]:
@@ -1013,6 +1021,8 @@ async def feed(
     # Valkey: множество отданного (H1), кэш профиля, память шторки. None (тесты, вызовы без
     # роутера) — keyset-фолбэк с первой страницы.
     redis: Redis | None = None,
+    # Служебный аккаунт (посевной, модератор) — вне эксперимента холдаута (серверный лог выдачи).
+    service_account: bool = False,
 ) -> ShopFeedPage:
     """Колода Shop: лучшие по `(ярус, скор, id)` минус отданное в этой сессии (H1), квота на
     магазин, минус скрытые и сохранённые; без Valkey — keyset с якорем времени в курсоре. На
@@ -1113,9 +1123,13 @@ async def feed(
     pins = _explore_positions(s, limit) if first_page else []
     ranked_limit = limit - len(pins)
 
-    stmt = select(cand.c.id, cand.c.store_id, cand.c.category_key, cand.c.score, cand.c.tier).where(
-        *outer
-    )
+    stmt = select(
+        cand.c.id,
+        cand.c.store_id,
+        cand.c.category_key,
+        cand.c.score,
+        cand.c.tier,
+    ).where(*outer)
     if keyset and cur.tier is not None and cur.score is not None and cur.last_id is not None:
         # Все три члена по возрастанию (`-score`, `-id`): Postgres сравнивает ROW одним оператором.
         stmt = stmt.where(
@@ -1128,8 +1142,9 @@ async def feed(
     has_more = len(rows) > ranked_limit
     rows = rows[:ranked_limit]
     explore_rows: list[Any] = []
+    explore_pool = 0
     if pins and rows:
-        explore_rows = await _explore_rows(
+        explore_rows, explore_pool = await _explore_rows(
             session,
             scope=visible,
             taken_ids=[int(r.id) for r in rows],
@@ -1167,6 +1182,25 @@ async def feed(
 
     if first_page:
         _log_bubble(s, user_id=user_id, position=position, rows=ordered, explore=explore_ids)
+    # Серверный лог выдачи (Ф1, волна C): страница, сквозная позиция, ε и его пропенсити, плечо,
+    # формула. Живой профиль Shop (Ф2b) переключит `live` через `feed_log.uses_live_profile`.
+    lane = TasteLane.for_position(position)
+    await feed_log.record_page(
+        redis,
+        s,
+        user_id=user_id,
+        stream=feed_log.shop_stream(position),
+        ids=page_ids,
+        reset=first_page,
+        variant=feed_log.variant_for(user_id, lane=lane, service=service_account, s=s),
+        policy=feed_log.policy_version(feed_log.SURFACE_SHOP, live=False, s=s),
+        explore_ids=set(explore_ids),
+        # Пропенсити — по пулу ε-выборки (`_explore_rows`), а не по пулу ранжированной страницы:
+        # ε тянется из категорий, которых на странице нет, знаменатель у него свой.
+        explore_propensity=(min(len(explore_ids) / explore_pool, 1.0) if explore_pool else 0.0)
+        if first_page
+        else None,
+    )
     h = await _hydrate(session, page_ids)
     # Курсора это не касается: запрос отдельный, по уже выбранным id, и ни `where`, ни `order_by`
     # колоды он не трогает.

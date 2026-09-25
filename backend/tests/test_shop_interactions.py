@@ -259,12 +259,22 @@ def test_out_is_not_an_outcome_of_the_journal() -> None:
     assert {o.value for o in ShopInteractionOutcome} == {"HEART", "UNHEART", "SKIP", "WARDROBE"}
 
 
-async def test_out_counter_is_off_by_default(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None
+def test_out_counter_is_on_by_default_now_that_it_has_a_reader() -> None:
+    """Гейт 25.09 (152-ФЗ ст. 5 ч. 5): записи без читателя быть не должно. С волны C читатель
+    есть — живой профиль (`feed_profile.live_profile`), поэтому по умолчанию счётчик включён."""
+    assert get_settings().shop_out_counter_enabled is True
+
+
+async def test_out_counter_switched_off_writes_nothing(
+    api: httpx.AsyncClient,
+    sm: SM,
+    shop_on: None,
+    signals_on: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Гейт 25.09 (152-ФЗ ст. 5 ч. 5): у счётчика нет читателя до Ф2b — при включённых сигналах
-    уход всё равно не оставляет в Valkey ничего про человека."""
-    assert get_settings().shop_out_counter_enabled is False  # прод по умолчанию
+    """Выключатель остаётся рабочим: при `shop_out_counter_enabled = False` уход не оставляет в
+    Valkey ничего про человека."""
+    monkeypatch.setattr(get_settings(), "shop_out_counter_enabled", False)
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995557016")
     r = await api.post(f"/shop/products/{ids['a2']}/out", headers=_auth(uid))

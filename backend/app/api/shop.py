@@ -129,6 +129,7 @@ async def feed(
         storage=storage,
         session_id=analytics.session_hash(token),
         redis=redis,
+        service_account=bool(user.is_seed or user.is_moderator),
     )
     if not cursor:
         await session.commit()  # `shop_feed_loaded` — первая страница = открытие ленты
@@ -175,6 +176,7 @@ async def favorite_add(
             product_id=product_id,
             outcome=ShopInteractionOutcome.HEART,
             body=body,
+            redis=redis,
         )
     await session.commit()
     # feed-signals §12.4 (за флагом `feed_sess_enabled`, дефолт OFF): сердце на товаре +2 → тот
@@ -195,6 +197,7 @@ async def favorite_remove(
     product_id: int,
     user: CurrentUser,
     session: SessionDep,
+    redis: RedisDep,
     body: ShopDecisionIn | None = None,
 ) -> ShopFavoriteResponse:
     n, deleted = await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
@@ -205,6 +208,7 @@ async def favorite_remove(
             product_id=product_id,
             outcome=ShopInteractionOutcome.UNHEART,
             body=body,
+            redis=redis,
         )
     await session.commit()
     return ShopFavoriteResponse(unseen_count=n)
@@ -259,6 +263,7 @@ async def wardrobe_add(
             product_id=product_id,
             outcome=ShopInteractionOutcome.WARDROBE,
             body=body,
+            redis=redis,
         )
     await session.commit()
     if created:
@@ -336,6 +341,8 @@ async def skip(
             product_id=product_id,
             outcome=ShopInteractionOutcome.SKIP,
             body=body,
+            redis=redis,
+            filtered=body.filtered if body is not None else None,
         )
     await session.commit()
     # §12.4: скип −1. У колоды Даром «быстрый left» классифицируется по dwell; у скипа товара

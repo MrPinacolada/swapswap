@@ -44,6 +44,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -90,6 +91,23 @@ class ShopInteraction(Base, IdCreatedMixin):
     position: Mapped[int | None] = mapped_column(SmallInteger)
     session_seq: Mapped[int | None] = mapped_column(SmallInteger)
     explore: Mapped[bool | None] = mapped_column(Boolean)
+    # Внимание (Ф2): второй экран карточки до решения (NULL — старый клиент).
+    info_opened: Mapped[bool | None] = mapped_column(Boolean)
+    # Снимки для живого профиля (Ф2): ценовая полоса товара на момент решения
+    # (`feed_profile.price_band`) и скип под активным фильтром (M14: во вкус с весом ×0,5).
+    price_band: Mapped[int | None] = mapped_column(SmallInteger)
+    filtered: Mapped[bool | None] = mapped_column(Boolean)
+    # Серверный лог выдачи (Ф1, `services/feed_log`) — проставляет сервер из меты отданной страницы:
+    # deck_position — сквозной номер карточки среди отданных в сессии, page_seq — номер страницы,
+    # explore_propensity, variant, policy_version, client_version, cold_start_variant. Технические
+    # поля: NULL-яются через 14 дней вместе с позицией (`POSITION_COLUMNS`).
+    deck_position: Mapped[int | None] = mapped_column(SmallInteger)
+    page_seq: Mapped[int | None] = mapped_column(SmallInteger)
+    explore_propensity: Mapped[float | None] = mapped_column(Float)
+    variant: Mapped[str | None] = mapped_column(String(8))
+    policy_version: Mapped[str | None] = mapped_column(String(24))
+    client_version: Mapped[str | None] = mapped_column(String(20))
+    cold_start_variant: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
         CheckConstraint("lane IN ('ADULT', 'KIDS_SHOP')", name="ck_shop_interactions_lane"),
@@ -100,3 +118,20 @@ class ShopInteraction(Base, IdCreatedMixin):
         # `item_interactions`).
         Index("ix_shop_interactions_created_brin", "created_at", postgresql_using="brin"),
     )
+
+
+#: Поля, которые живут 14 дней (legal): позиция, ε и серверный лог выдачи. `lane` сюда НЕ входит:
+#: в журнале Shop это ключ линии профиля (товар могут снять, и вывести линию будет не из чего), он
+#: живёт со строкой 90 дней — как и снимки категории и магазина.
+POSITION_COLUMNS: tuple[str, ...] = (
+    "position",
+    "session_seq",
+    "explore",
+    "deck_position",
+    "page_seq",
+    "explore_propensity",
+    "variant",
+    "policy_version",
+    "client_version",
+    "cold_start_variant",
+)
