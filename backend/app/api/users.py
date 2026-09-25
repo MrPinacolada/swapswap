@@ -42,6 +42,7 @@ from app.services import (
     auth_service,
     daily_look_service,
     favorite_service,
+    feed_deck,
     feed_log,
     item_service,
     legal_service,
@@ -693,4 +694,5 @@ async def delete_me(
     await shop_profile.forget(redis, user.id)
     # Волна C: мета отданных страниц (серверный лог выдачи) — тоже сразу, не по TTL.
     await feed_log.forget(redis, user.id, feed_log.ALL_STREAMS)
+    await feed_deck.forget(redis, user.id)
     return Response(status_code=204)

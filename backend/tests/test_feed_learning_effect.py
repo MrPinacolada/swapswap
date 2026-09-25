@@ -2,10 +2,10 @@
 эффекты внимания из приёмки Ф2. Проверяется ЭФФЕКТ: как решения меняют персональную часть скора
 кандидатов (уровень профиля, `feed_profile`) или порядок страницы (уровень колоды).
 
-Статус по фазам. Волна C, пакет C1 (движок) делает зелёными (1b), (3), (4), (5), (6), (7), (8),
-(10) на уровне профиля. xfail(strict=True) — сценарии, которым нужна чужая фаза: (1) — цвет
-вещей Даром (Ф3/Ф4, item_features), (2) и (9) — пересортировка колоды по живому профилю (Ф2,
-пакет C2). Strict: когда фаза доедет и тест позеленеет, xfail обязан сняться руками.
+Статус по фазам. Волна C: пакет C1 (движок) делает зелёными (1b), (3), (4), (5), (6), (7), (8),
+(10) на уровне профиля, пакет C2 (колода) — (2) и (9) на уровне колоды и (4) по ключам линий.
+xfail(strict=True) — сценарии, которым нужна чужая фаза: (1) — цвет вещей Даром (Ф3/Ф4,
+item_features). Strict: когда фаза доедет и тест позеленеет, xfail обязан сняться руками.
 """
 
 # ruff: noqa: F401, F811 — фикстуры `engine_on` / `r` живут в tests.feed_profile_helpers
@@ -112,7 +112,9 @@ async def _viewer(sm: SM, phone: str) -> int:
 
 @pytest.fixture
 def deck_on(monkeypatch: pytest.MonkeyPatch, engine_on: Settings) -> Settings:
+    """Колода Даром на живом профиле: v2 + пересортировка хвоста на каждом курсоре (C2)."""
     monkeypatch.setattr(engine_on, "feed_deck_enabled", True)
+    monkeypatch.setattr(engine_on, "feed_rerank_on_page", True)
     monkeypatch.setattr(engine_on, "feed_explore_epsilon", 0.0)
     return engine_on
 
@@ -213,9 +215,6 @@ async def test_2_profile_five_skips_move_long_and_short_history_alike(
     assert shifts[200] < 0.5 * shifts[10] + 0  # длинная история не глушит отклик больше чем вдвое
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Ф2 (пакет C2): колода Даром ещё не пересортировывает хвост по профилю"
-)
 async def test_2_deck_share_drops_after_five_fast_skips(
     api: httpx.AsyncClient, sm: SM, r: Redis, deck_on: Settings
 ) -> None:
@@ -439,9 +438,6 @@ async def test_8_random_swipes_stay_in_the_noise_band(
 # ── (9) холодный старт ───────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Ф2 (пакет C2): первая страница новичка ещё не собирается на ≥ 8 атомиков"
-)
 async def test_9_cold_start_first_page_is_diverse(
     api: httpx.AsyncClient, sm: SM, r: Redis, deck_on: Settings
 ) -> None:
