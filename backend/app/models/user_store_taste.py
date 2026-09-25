@@ -7,12 +7,17 @@
 таблица целиком — функция сырья за окно `interaction_retention_days`, поэтому стоит сырью
 выйти из окна, и строка исчезает сама.
 
+H5 (план ленты 25.09): ранжирование читает не сумму `taste_score`, а lift по `p`/`e_hat` с доверием
+T(`n`) — те же определения, что у `UserCategoryTaste` (скип там считается показом без исхода, а не
+минусом, иначе частый магазин уходил в минус от одной только частоты). `lane` — линия по товару
+(ADULT / KIDS_SHOP, K-LEAK): сердца на детском Ostin не поднимают Ostin во взрослой ленте.
+
 Без сезона намеренно: любовь к магазину не сезонна, а срезы по сезону завели бы вторую таблицу
 ради разницы, которой нет.
 
-В ленте — слагаемое `shop_w_store × raw/(|raw| + shop_store_soft_k)` (`shop_service.feed`), и
-вес малый: квота «не больше N подряд от магазина» остаётся жёстким пределом, любимый магазин
-поднимается ВНУТРИ своего яруса, а не забирает страницу.
+В ленте — слагаемое `shop_w_store × T(n) × clip(lift, ±1)` (`shop_service.feed`), и вес малый:
+квота «не больше N подряд от магазина» остаётся жёстким пределом, любимый магазин поднимается
+ВНУТРИ своего яруса, а не забирает страницу.
 
 Охват — только живые аккаунты (выключателя «не подстраивать» нет, владелец 23.09): ночной пересчёт
 первым шагом сносит строки всех, кого в охвате нет (§6 п.4: выпадение из охвата — удаление
@@ -25,18 +30,25 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, func
+from sqlalchemy import BigInteger, DateTime, Enum, Float, ForeignKey, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
+from app.models.enums import TasteLane
 
 
 class UserStoreTaste(Base):
     __tablename__ = "user_store_taste"
 
-    # Композитный PK (user, store) — ключ пересчёта; на строку никто не ссылается.
+    # Композитный PK (user, lane, store) — ключ пересчёта; на строку никто не ссылается.
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    lane: Mapped[TasteLane] = mapped_column(
+        Enum(TasteLane, name="taste_lane", native_enum=False, length=16),
+        primary_key=True,
+        default=TasteLane.ADULT,
+        server_default=TasteLane.ADULT.value,
     )
     store_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("shop_stores.id", ondelete="CASCADE"), primary_key=True
@@ -45,6 +57,11 @@ class UserStoreTaste(Base):
     taste_score: Mapped[float] = mapped_column(
         Float, nullable=False, default=0.0, server_default="0"
     )
+    # H5: наблюдалось / показано / ожидалось / число решений (см. `UserCategoryTaste`).
+    p: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    e: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    e_hat: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    n: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

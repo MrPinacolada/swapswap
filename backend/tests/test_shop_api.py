@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -374,20 +375,33 @@ async def test_env_disabled_connector_disappears_from_feed_product_and_store(
 # ── Вкус в ранжировании (21-feed-personalisation §2, дефекты починены 23.09) ─────────────────
 
 
-async def _taste(sm: SM, uid: int, rows: list[tuple[str, str, float]]) -> None:
-    """Срезы вкуса: (атомик, сезон, score). Остальные колонки агрегата лента не читает."""
+def _t(p: float, e_hat: float, n: float) -> float:
+    """Ожидаемое слагаемое вкуса ÷ вес (H5): T(n)·clip(log2((p + m)/(ê + m)), ±1)."""
+    st = get_settings()
+    lift = math.log2((p + st.taste_lift_m) / (e_hat + st.taste_lift_m))
+    return n / (n + st.taste_trust_k) * max(-1.0, min(1.0, lift))
+
+
+async def _taste(
+    sm: SM, uid: int, rows: list[tuple[str, TasteSeason, int, float, float, float]]
+) -> None:
+    """Срезы вкуса: (атомик, сезон, год захода, p, ê, n). Остальные колонки лента не читает."""
     async with sm() as s, s.begin():
-        for key, season, score in rows:
+        for key, season, year, p, e_hat, n in rows:
             s.add(
                 UserCategoryTaste(
                     user_id=uid,
                     category_key=key,
-                    season=TasteSeason[season],
+                    season=season,
+                    season_year=year,
                     group_key=key.split("_")[0],
                     favorite_rate=0.0,
                     skip_rate=0.0,
                     zoom_rate=0.0,
-                    taste_score=score,
+                    p=p,
+                    e=n,
+                    e_hat=e_hat,
+                    n=n,
                 )
             )
 
@@ -398,31 +412,34 @@ async def test_taste_reads_the_current_season_not_the_sum(
     """§2.1: срезы по сезону заводились против того, чтобы зимний вкус двигал летнюю выдачу.
     До правки лента складывала ВСЕ сезоны, и «люблю пальто зимой» поднимало пальто в июле.
 
-    Числа: один и тот же профиль (+6 к платьям, ровно одна завершённая сделка по лесенке) даёт
-    0.5 в своём сезоне и 0.23 в чужом — вес прошлых сезонов `shop_taste_offseason_w` = 0.3.
-    Ноль там не стоит намеренно: человек, начавший новый сезон вчера, не должен терять профиль.
+    H5: сезоны складываются на уровне p/ê/n (свой сезон ×1, чужой ×`shop_taste_offseason_w`), и
+    lift берётся уже из сумм. Чужой сезон — «напротив» текущего: только что закончившийся гаснет
+    плавно (SEAS) и здесь не проверяется. Ноль у чужого сезона не стоит намеренно: человек, начавший
+    новый сезон вчера, не должен терять профиль.
     """
     from app.services import shop_service
 
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995550041")
     now = datetime.now(UTC)
-    current = TasteSeason.of(now)
-    other = TasteSeason.WINTER if current is not TasteSeason.WINTER else TasteSeason.SUMMER
+    current, year = TasteSeason.of(now), TasteSeason.year_of(now)
+    other, other_year = current.following(year)
+    other, other_year = other.following(other_year)  # напротив: не текущий и не прошлый
+    off = get_settings().shop_taste_offseason_w
 
-    await _taste(sm, uid, [("DRESSES", other.value, 6.0)])
+    await _taste(sm, uid, [("DRESSES", other, other_year - 1, 6.0, 1.2, 6.0)])
     async with sm() as s:
         q = shop_service._taste_subquery(uid, get_settings(), now)
-        off = {k: float(t) for k, t in (await s.execute(select(q))).all()}
-    assert off["DRESSES"] == pytest.approx(0.23, abs=0.01), off
+        away = {k: float(t) for k, t in (await s.execute(select(q))).all()}
+    assert away["DRESSES"] == pytest.approx(_t(6 * off, 1.2 * off, 6 * off), abs=1e-6), away
 
-    await _taste(sm, uid, [("DRESSES", current.value, 6.0)])
+    await _taste(sm, uid, [("DRESSES", current, year, 6.0, 1.2, 6.0)])
     async with sm() as s:
         q = shop_service._taste_subquery(uid, get_settings(), now)
         both = {k: float(t) for k, t in (await s.execute(select(q))).all()}
-    # Свой сезон + хвост прошлого: 6 + 0.3×6 = 7.8 → 7.8/13.8.
-    assert both["DRESSES"] == pytest.approx(0.57, abs=0.01), both
-    assert both["DRESSES"] > off["DRESSES"] * 2
+    expected = _t(6 * (1 + off), 1.2 * (1 + off), 6 * (1 + off))
+    assert both["DRESSES"] == pytest.approx(expected, abs=1e-6), both
+    assert both["DRESSES"] > away["DRESSES"] * 2
 
     # Лента при этом жива и отдаёт карточки: скор не сломан.
     page, _cursor = await _feed_ids(api, uid)
@@ -433,26 +450,64 @@ async def test_one_disliked_category_no_longer_flattens_the_rest(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
     """§2.2: нормировка делением на максимум модуля делала знаменателем самую НЕлюбимую
-    категорию — и вся остальная карта вкуса сжималась к нулю. Мягкое насыщение этим не страдает.
-
-    Числа: при старой нормировке `DRESSES` (+6) против `OUTERWEAR_COATS` (−60) получало 0.1;
-    теперь 0.5 — своё значение, не зависящее от чужого выброса.
-    """
+    категорию — и вся остальная карта вкуса сжималась к нулю. Лифт каждой категории считается
+    против её собственного ожидания, и чужой выброс его не трогает; сильная нелюбовь упирается в
+    клип −1 × доверие, а не уходит в бесконечность."""
     await _seed_shop(sm)
     uid = await _user(sm, "+79995550042")
     now = datetime.now(UTC)
-    season = TasteSeason.of(now).value
-    await _taste(sm, uid, [("DRESSES", season, 6.0), ("OUTERWEAR_COATS", season, -60.0)])
+    season, year = TasteSeason.of(now), TasteSeason.year_of(now)
+    await _taste(sm, uid, [("DRESSES", season, year, 6.0, 1.2, 6.0)])
+    from app.services import shop_service
 
     async with sm() as s:
-        from app.services import shop_service
-
+        taste = shop_service._taste_subquery(uid, get_settings(), now)
+        alone = {k: float(t) for k, t in (await s.execute(select(taste))).all()}
+    await _taste(sm, uid, [("OUTERWEAR_COATS", season, year, 0.0, 30.0, 150.0)])
+    async with sm() as s:
         taste = shop_service._taste_subquery(uid, get_settings(), now)
         rows = {k: float(t) for k, t in (await s.execute(select(taste))).all()}
-    assert rows["DRESSES"] == pytest.approx(0.5, abs=0.01), rows
+    assert rows["DRESSES"] == pytest.approx(alone["DRESSES"]), rows
+    assert rows["DRESSES"] == pytest.approx(_t(6.0, 1.2, 6.0), abs=1e-6)
     assert rows["OUTERWEAR_COATS"] < -0.9, "сильная нелюбовь остаётся сильной"
-    # И то и другое строго внутри (−1, 1): насыщение, а не обрезка.
-    assert all(-1 < v < 1 for v in rows.values())
+    assert all(-1 <= v <= 1 for v in rows.values())
+
+
+async def test_six_hearts_outweigh_a_thirty_percent_discount(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H5, приёмка плана 25.09: после ночного пересчёта 6 сердец в категории X перевешивают
+    скидку −30 % у товара категории, про которую о ней ничего не известно.
+
+    Сцена: 6 сердец на платьях и 24 скипа футболок (её база 0,2), кандидаты — новое платье без
+    скидки и новые джинсы (не показывались ни разу) со скидкой 30 %. До H5 вкус (6/(6+6)) × 12 = 6
+    проигрывал скидке 0,3/0,5 × 20 = 12, и джинсы шли первыми.
+    """
+    from app.workers.feed_signals import recompute_taste
+
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    catalogue: dict[str, dict[str, Any]] = {f"h{i}": {"category_key": "DRESSES"} for i in range(6)}
+    catalogue |= {f"k{i}": {"category_key": "TOPS_TSHIRTS"} for i in range(24)}
+    catalogue["dress"] = {"category_key": "DRESSES"}
+    catalogue["jeans"] = {"category_key": "BOTTOMS_JEANS", "old_price": 4272}
+    ids = await _flat_catalogue(sm, catalogue)
+    uid = await _user(sm, "+79995550043")
+    async with sm() as s, s.begin():
+        for i in range(6):
+            s.add(ShopFavorite(user_id=uid, product_id=ids[f"h{i}"], saved_price=2990))
+        for i in range(24):
+            s.add(
+                ShopSwipeLeft(
+                    user_id=uid,
+                    product_id=ids[f"k{i}"],
+                    until=datetime.now(UTC) + timedelta(days=7),
+                )
+            )
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+
+    page, _ = await _feed_ids(api, uid)
+    assert page == [ids["dress"], ids["jeans"]], page
 
 
 async def test_store_not_released_is_invisible_everywhere(
@@ -1250,8 +1305,9 @@ async def test_store_taste_lifts_the_loved_store_inside_its_tier_only(
     нулевого яруса Б: страница A A A B B B A A A B B B, а не A A A A A A. Квота «не больше 3
     подряд от магазина» остаётся жёстким пределом, а вкус к магазину — порядком внутри него.
 
-    Числа: один уход (+4 в `user_store_taste`) → 4/(4+4) = 0.5 → +2 к скору при равной свежести
-    и без скидок — этого хватает, чтобы перевесить порядок по id, и ни на что больше. Магазины
+    Числа (H5): один уход (p = e = 4, ожидание 0,8 при базе 0,2, n = 1) → T(1)·log2(9/5,8) ≈ 0,1
+    → +0,4 к скору при равной свежести и без скидок — этого хватает, чтобы перевесить порядок по
+    id, и ни на что больше. Магазины
     равного размера намеренно: при 6 против 3 разводка `_spread_store_runs` сама переставляет
     страницу ради квоты, и эффект вкуса на ней не прочитать.
     """
@@ -1267,7 +1323,7 @@ async def test_store_taste_lifts_the_loved_store_inside_its_tier_only(
     assert tiers(before) == ["B"] * 3 + ["A"] * 3 + ["B"] * 3 + ["A"] * 3, before
 
     async with sm() as s, s.begin():
-        s.add(UserStoreTaste(user_id=uid, store_id=store_a, taste_score=4.0))
+        s.add(UserStoreTaste(user_id=uid, store_id=store_a, p=4.0, e=4.0, e_hat=0.8, n=1.0))
     after, _ = await _feed_ids(api, uid, limit=12)
     assert tiers(after) == ["A"] * 3 + ["B"] * 3 + ["A"] * 3 + ["B"] * 3, after
     assert set(after[:3]) == set(before[3:6]), "нулевой ярус А — те же три лучшие карточки"

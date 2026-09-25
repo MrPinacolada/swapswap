@@ -404,6 +404,10 @@ class ShopSwipeLeft(Base, IdCreatedMixin):
     )
     # До какого момента карточка скрыта; повторный свайп сдвигает срок (upsert по uq).
     until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # M14: скип сделан под активным фильтром ленты (категория, размер, цена). Такой отказ говорит
+    # «не это из отобранного», а не «не люблю эту категорию», и во вкус идёт с весом
+    # `taste_filtered_skip_w`. NULL — клиент не сообщил (старые линии): полный вес.
+    filtered: Mapped[bool | None] = mapped_column(Boolean)
 
     __table_args__ = (
         UniqueConstraint("user_id", "product_id", name="uq_shop_swipe_left_user_product"),

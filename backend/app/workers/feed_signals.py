@@ -7,7 +7,7 @@
   полный пересчёт агрегата вкуса из сырья за 90 дней (§3.2) + лесенка глубоких исходов (§12.3),
   затем ВТОРЫМ ШАГОМ ретеншн сырья (§3.3: purge внутри того же джоба, не отдельным cron-слотом —
   наследование слота retention.py поставило бы purge ДО агрегации и снесло сырьё раньше
-  пересчёта);
+  пересчёта). Ретеншн стоит в `finally` (M16): упавший пересчёт его не отменяет;
 - `recompute_coec_baseline` (еженедельно) — baseline favorite-rate по бакетам session_seq
   (§12.1, позиционная коррекция COEC, не ML).
 
@@ -23,11 +23,12 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import Select, delete, insert, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, case, delete, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -36,11 +37,18 @@ from app.core.db import SessionFactory
 from app.core.redis import redis
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, InteractionOutcome, TasteSeason, WardrobeSourceType
+from app.models.enums import (
+    DealStatus,
+    InteractionOutcome,
+    ShopPlacement,
+    TasteLane,
+    TasteSeason,
+    WardrobeSourceType,
+)
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
-from app.models.shop import ShopFavorite, ShopProduct, ShopSwipeLeft
+from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
 from app.models.shop_out_intent import ShopOutIntent, product_token
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
@@ -90,7 +98,14 @@ _W_SHOP_FAVORITE = 1.0
 _W_SHOP_SKIP = -0.5
 _W_SHOP_WARDROBE = 2.0
 _W_SHOP_OUT = 4.0
+# H5 (план ленты 25.09): для доли «наблюдалось/ожидалось» скип — это показ с исходом 0 и весом 1,
+# а не минус. `_W_SHOP_SKIP` выше остаётся только legacy-колонке `taste_score`, которую ранжирование
+# больше не читает. Быстрый скип ×1,5 — после Цели 13 (legal), до того скип = 1.
+_W_SHOP_SKIP_DECISION = 1.0
 _DECAY_HALFLIFE_DAYS = 30.0  # затухание 2^(−age_days/30); сырьё 90д ⇒ хвост весит 0.125·w
+# M16: строк на один INSERT. Срез вкуса — 23 колонки, asyncpg держит не больше 32 767 параметров:
+# одним INSERT джоба падала уже на 2048 срезах.
+_UPSERT_BATCH = 1000
 
 
 def _season_of(ts: datetime) -> TasteSeason:
@@ -204,66 +219,77 @@ def _shop_scope_subq() -> Select[tuple[int]]:
     return _opted_users_subq()
 
 
-async def _rebuild_store_taste(
-    session: AsyncSession, shop_pairs: dict[tuple[int, int | str], dict[str, Any]], at: datetime
-) -> int:
-    """Вкус по магазину (`user_store_taste`, фаза B): те же пары лесенки магазинов, Σ weight ×
-    затухание по `(user, store)`. Возвращает число записанных строк.
-
-    Таблица перестраивается ЦЕЛИКОМ (DELETE всех строк + INSERT), а не «снос вне охвата +
-    upsert», как у `user_category_taste`. Разница по существу: у категорий срезы по сезону ВНЕ
-    окна должны пережить пересчёт (сезонная память, §3.2), поэтому там upsert. Здесь сезона нет,
-    и таблица — чистая функция сырья за окно: строка, чьё сырьё вышло из окна, чей человек
-    удалился или включил выключатель, обязана исчезнуть, а не замереть (§6 п.4: выпадение из
-    охвата — удаление, не заморозка). Полная перестройка делает это по построению; частичная
-    оставляла бы «вчерашние» строки у тех, кому сегодня нечего насчитать. Объём — юзеры ×
-    магазины, магазинов десятки, одна транзакция с пересчётом категорий.
-    """
-    await session.execute(delete(UserStoreTaste))
-    scores: dict[tuple[int, int], float] = {}
-    for (uid, _pid), pair in shop_pairs.items():
-        if pair["store"] is None:
-            continue  # магазин снесён вместе с намерением-снимком — считать нечего
-        key = (uid, int(pair["store"]))
-        scores[key] = scores.get(key, 0.0) + pair["weight"] * _decay(at, pair["ts"])
-    if not scores:
-        return 0
-    await session.execute(
-        insert(UserStoreTaste).values(
-            [
-                {"user_id": uid, "store_id": store_id, "taste_score": score}
-                for (uid, store_id), score in scores.items()
-            ]
-        )
-    )
-    return len(scores)
-
-
-async def recompute_taste(
-    session: AsyncSession, *, settings: Settings, now: datetime | None = None
-) -> int:
-    """Полный идемпотентный пересчёт user_category_taste из сырья за окно 90 дней (§3.2) +
-    лесенка §12.3 джойнами deals/favorites/wardrobe_items. Возвращает число upsert-строк.
-
-    Срезы сезонов ВНЕ текущего окна не трогаются — в этом вся сезонная память: сырьё умирает в
-    90 дней, зимний вкус живёт в зимнем срезе. Python-агрегация осознанно: на альфе сырья
-    десятки тысяч строк; set-based SQL — при росте (§12.1), не сейчас.
-    """
-    at = now or datetime.now(UTC)
-    cutoff = at - timedelta(days=settings.interaction_retention_days)
-
-    # §6 п.4: выпадение из охвата = УДАЛЕНИЕ профиля, не заморозка. Первым шагом, чтобы
-    # выпавший (сегодня это удалённый аккаунт, см. `_opted_users_subq`) не пережил ни одного
-    # пересчёта.
-    await session.execute(
-        delete(UserCategoryTaste).where(UserCategoryTaste.user_id.not_in(_opted_users_subq()))
+def _shop_branch() -> ColumnElement[str]:
+    """Ветка товара, как её видит лента (`shop_service._visible_where`): `attrs.branch`, а без него
+    — по размещению магазина. Нужна линии профиля (K-LEAK): детский товар пишет KIDS_SHOP."""
+    return func.coalesce(
+        ShopProduct.attrs["branch"].astext,
+        case((ShopStore.placement == ShopPlacement.KIDS, "kids"), else_="women"),
     )
 
-    slices: dict[tuple[int, str, TasteSeason], dict[str, Any]] = {}
 
-    def _slice(uid: int, cat: str, season: TasteSeason, group: str) -> dict[str, Any]:
-        return slices.setdefault(
-            (uid, cat, season),
+@dataclass(frozen=True, slots=True)
+class _Decision:
+    """Одно решение по паре (человек, вещь/товар) — единица H5. `w` — вес важности стадии, `y` —
+    исход (1 — позитив, 0 — показ без позитива), `mult` — понижение (скип под фильтром, M14).
+    `src` — источник для личной базы r_u (Даром и Shop раздельно)."""
+
+    uid: int
+    src: str  # "darom" | "shop"
+    lane: TasteLane
+    cat: str | None
+    group: str | None
+    store: int | None
+    ts: datetime
+    w: float
+    y: float
+    mult: float = 1.0
+
+
+_SRC_DAROM = "darom"
+_SRC_SHOP = "shop"
+
+
+def _stage_decision(stage: str) -> tuple[float, float] | None:
+    """(w, y) стадии лесенки Даром для H5. Спор — про экземпляр и дарителя, не про вкус (как и
+    отмена дарителем, которая сюда вовсе не доходит): решения нет."""
+    return {
+        "favorited": (_W_FAVORITE, 1.0),
+        "requested": (_W_REQUESTED, 1.0),
+        "completed": (_W_COMPLETED, 1.0),
+        "wardrobe": (_W_WARDROBE, 1.0),
+        "cancelled": (-_W_CANCELLED, 0.0),  # отказ получательницы: исход 0 с весом 2
+    }.get(stage)
+
+
+def _occurrence_anchor(season: TasteSeason, year: int, at: datetime) -> datetime:
+    """Затухание среза считается от конца его захода, а не от «сейчас» (SEAS): зимний срез,
+    замороженный в марте, в декабре должен весить столько же, сколько весил в конце февраля."""
+    return min(at, season.end(year))
+
+
+def _horizon_min_year(season: TasteSeason, at: datetime) -> int:
+    """Самый старый год захода `season`, который ещё хранится: текущий заход и прошлогодний того
+    же сезона (сезонная память), остальное старше — мёртвые срезы (SEAS)."""
+    cur = TasteSeason.of(at)
+    horizon = cur.start(TasteSeason.year_of(at) - 1)
+    year = horizon.year - 1
+    while season.start(year) < horizon:
+        year += 1
+    return year
+
+
+async def _collect_decisions(
+    session: AsyncSession, *, settings: Settings, at: datetime, cutoff: datetime
+) -> tuple[list[_Decision], dict[tuple[int, str, TasteSeason, int, TasteLane], dict[str, Any]]]:
+    """Все решения окна + legacy-срезы (доли, dwell, лесенка, `taste_score`), которые пишутся
+    по-прежнему, но ранжированием больше не читаются (H5)."""
+    legacy: dict[tuple[int, str, TasteSeason, int, TasteLane], dict[str, Any]] = {}
+
+    def _slice(uid: int, cat: str, ts: datetime, group: str, lane: TasteLane) -> dict[str, Any]:
+        season = _season_of(ts)
+        return legacy.setdefault(
+            (uid, cat, season, TasteSeason.year_of(ts), lane),
             {
                 "group_key": group,
                 "n_fav": 0,
@@ -278,39 +304,53 @@ async def recompute_taste(
             },
         )
 
-    # 1) Доли решений из сырья (FAVORITE/SKIP; UNFAVORITE — след сожаления, в знаменатель
-    # решений не входит — его вклад в лесенку косвенный: снятый лайк уносит строку favorites).
+    decisions: list[_Decision] = []
+
+    # 1) Сырьё Даром. Доли решений (legacy) — по FAVORITE/SKIP; UNFAVORITE в знаменатель не
+    # входит. Для H5 запоминаем ПОСЛЕДНЕЕ решение по паре (user, item): оно становится решением
+    # пары, если у неё нет стадии лесенки (скип; лайк снятой хозяйкой вещи, чью закладку снесли).
     raw_rows = (
         await session.execute(
             select(
+                ItemInteraction.id,
                 ItemInteraction.user_id,
+                ItemInteraction.item_id,
                 ItemInteraction.category_key,
                 ItemInteraction.group_key,
                 ItemInteraction.outcome,
                 ItemInteraction.dwell_ms,
                 ItemInteraction.zoomed,
                 ItemInteraction.created_at,
-            ).where(
+            )
+            .where(
                 ItemInteraction.created_at >= cutoff,
-                ItemInteraction.outcome != InteractionOutcome.UNFAVORITE,
                 ItemInteraction.user_id.in_(_opted_users_subq()),
             )
+            .order_by(ItemInteraction.created_at, ItemInteraction.id)
         )
     ).all()
+    last_raw: dict[tuple[int, int], Any] = {}
     for row in raw_rows:
-        s = _slice(row.user_id, row.category_key, _season_of(_utc(row.created_at)), row.group_key)
-        if row.outcome == InteractionOutcome.FAVORITE:
-            s["n_fav"] += 1
-        else:
-            s["n_skip"] += 1
-        if row.dwell_ms is not None:
-            s["dwell_sum"] += row.dwell_ms
-            s["dwell_n"] += 1
-        if row.zoomed:
-            s["zoom_n"] += 1
+        ts = _utc(row.created_at)
+        if row.outcome != InteractionOutcome.UNFAVORITE:
+            s = _slice(
+                row.user_id, row.category_key, ts, row.group_key, TasteLane.for_darom(row.group_key)
+            )
+            if row.outcome == InteractionOutcome.FAVORITE:
+                s["n_fav"] += 1
+            else:
+                s["n_skip"] += 1
+            if row.dwell_ms is not None:
+                s["dwell_sum"] += row.dwell_ms
+                s["dwell_n"] += 1
+            if row.zoomed:
+                s["zoom_n"] += 1
+        # Вещь удалена (item_id SET NULL) — склеить с парой нечем, ключ — сама строка.
+        key = (row.user_id, row.item_id if row.item_id is not None else -row.id)
+        last_raw[key] = row
 
     # 2) Лесенка §12.3: глубочайшая стадия на пару (user, item). Источники — favorites + deals
-    # (получательница) + wardrobe_items(FEED_ITEM), все в окне 90д, только opted-in.
+    # (получательница) + wardrobe_items(FEED_ITEM), все в окне 90д, только живые аккаунты.
     pairs: dict[tuple[int, int], dict[str, Any]] = {}
     fav_rows = (
         await session.execute(
@@ -406,13 +446,52 @@ async def recompute_taste(
         if pair is not None and pair["stage"] == "completed":
             pair["stage"], pair["weight"], pair["ts"] = "wardrobe", _W_WARDROBE, _utc(w.created_at)
 
+    for (uid, _iid), pair in pairs.items():
+        lane = TasteLane.for_darom(pair["group"])
+        s = _slice(uid, pair["cat"], pair["ts"], pair["group"], lane)
+        s["ladder"][pair["stage"]] += 1
+        s["taste_score"] += pair["weight"] * _decay(at, pair["ts"])
+        wy = _stage_decision(pair["stage"])
+        if wy is not None:
+            decisions.append(
+                _Decision(
+                    uid=uid,
+                    src=_SRC_DAROM,
+                    lane=lane,
+                    cat=pair["cat"],
+                    group=pair["group"],
+                    store=None,
+                    ts=pair["ts"],
+                    w=wy[0],
+                    y=wy[1],
+                )
+            )
+    # Пары без стадии лесенки — последним решением из сырья (H5: скип — показ с исходом 0).
+    for key, row in last_raw.items():
+        if key in pairs or row.outcome == InteractionOutcome.UNFAVORITE:
+            continue
+        decisions.append(
+            _Decision(
+                uid=row.user_id,
+                src=_SRC_DAROM,
+                lane=TasteLane.for_darom(row.group_key),
+                cat=row.category_key,
+                group=row.group_key,
+                store=None,
+                ts=_utc(row.created_at),
+                w=1.0,
+                y=1.0 if row.outcome == InteractionOutcome.FAVORITE else 0.0,
+            )
+        )
+
     # 2б) Лесенка ленты магазинов (§4). Отдельный словарь пар: id товара и id вещи живут в
     # РАЗНЫХ таблицах, и общий ключ `(user, id)` склеил бы чужие сущности по совпадению чисел.
     # Категория берётся у товара, группа — из справочника по её ключу (у товара группы нет).
     # Охват — `_shop_scope_subq` (сегодня = живые аккаунты, см. докстринг).
-    # `store` в паре — для вкуса по магазину (`_rebuild_store_taste`, фаза B).
+    # `store` в паре — для вкуса по магазину; `lane` — по ветке товара (K-LEAK).
     shop_pairs: dict[tuple[int, int | str], dict[str, Any]] = {}
     shop_scope = _shop_scope_subq()
+    branch = _shop_branch()
 
     shop_fav_rows = (
         await session.execute(
@@ -421,10 +500,12 @@ async def recompute_taste(
                 ShopFavorite.product_id,
                 ShopFavorite.created_at,
                 ShopProduct.store_id,
+                branch.label("branch"),
                 Category.key,
                 Category.group_key,
             )
             .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)
             .where(ShopFavorite.created_at >= cutoff, ShopFavorite.user_id.in_(shop_scope))
         )
@@ -432,10 +513,14 @@ async def recompute_taste(
     for sf in shop_fav_rows:
         shop_pairs[(sf.user_id, sf.product_id)] = {
             "weight": _W_SHOP_FAVORITE,
+            "w": _W_SHOP_FAVORITE,
+            "y": 1.0,
+            "mult": 1.0,
             "ts": _utc(sf.created_at),
             "cat": sf.key,
             "group": sf.group_key,
             "store": sf.store_id,
+            "lane": TasteLane.for_shop(sf.branch, sf.group_key),
         }
 
     shop_skip_rows = (
@@ -444,11 +529,14 @@ async def recompute_taste(
                 ShopSwipeLeft.user_id,
                 ShopSwipeLeft.product_id,
                 ShopSwipeLeft.created_at,
+                ShopSwipeLeft.filtered,
                 ShopProduct.store_id,
+                branch.label("branch"),
                 Category.key,
                 Category.group_key,
             )
             .join(ShopProduct, ShopProduct.id == ShopSwipeLeft.product_id)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)
             .where(ShopSwipeLeft.created_at >= cutoff, ShopSwipeLeft.user_id.in_(shop_scope))
         )
@@ -460,10 +548,15 @@ async def recompute_taste(
             (sk.user_id, sk.product_id),
             {
                 "weight": _W_SHOP_SKIP,
+                "w": _W_SHOP_SKIP_DECISION,
+                "y": 0.0,
+                # M14: отказ под фильтром — «не это из отобранного», а не «не люблю категорию».
+                "mult": settings.taste_filtered_skip_w if sk.filtered else 1.0,
                 "ts": _utc(sk.created_at),
                 "cat": sk.key,
                 "group": sk.group_key,
                 "store": sk.store_id,
+                "lane": TasteLane.for_shop(sk.branch, sk.group_key),
             },
         )
 
@@ -474,10 +567,12 @@ async def recompute_taste(
                 WardrobeItem.shop_product_id,
                 WardrobeItem.created_at,
                 ShopProduct.store_id,
+                branch.label("branch"),
                 Category.key,
                 Category.group_key,
             )
             .join(ShopProduct, ShopProduct.id == WardrobeItem.shop_product_id)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)
             .where(
                 WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
@@ -491,10 +586,14 @@ async def recompute_taste(
         # Гардероб перебивает и сердце, и скип; выше него — только уход в магазин (ниже).
         shop_pairs[(sw.user_id, sw.shop_product_id)] = {
             "weight": _W_SHOP_WARDROBE,
+            "w": _W_SHOP_WARDROBE,
+            "y": 1.0,
+            "mult": 1.0,
             "ts": _utc(sw.created_at),
             "cat": sw.key,
             "group": sw.group_key,
             "store": sw.store_id,
+            "lane": TasteLane.for_shop(sw.branch, sw.group_key),
         }
 
     # Уход в магазин (фаза B, D-0.49): самая глубокая стадия лесенки магазинов — перебивает и
@@ -507,6 +606,7 @@ async def recompute_taste(
     # пара (лесенка, не сумма). Строки до миграции без токена — отрицательным id намерения.
     # Порядок по created_at (сутки) оставляет самый свежий день, он же тяжелее после затухания.
     # Джойн на категорию — LEFT: намерение без снимка категории всё ещё говорит про магазин.
+    # Линия — по ветке склеенной пары, иначе по размещению магазина и группе снимка.
     intent_rows = (
         await session.execute(
             select(
@@ -515,10 +615,12 @@ async def recompute_taste(
                 ShopOutIntent.product_token,
                 ShopOutIntent.store_id,
                 ShopOutIntent.created_at,
+                ShopStore.placement,
                 Category.key,
                 Category.group_key,
             )
             .outerjoin(Category, Category.key == ShopOutIntent.category_key)
+            .outerjoin(ShopStore, ShopStore.id == ShopOutIntent.store_id)
             .where(ShopOutIntent.created_at >= cutoff, ShopOutIntent.user_id.in_(shop_scope))
             .order_by(ShopOutIntent.created_at)
         )
@@ -535,87 +637,250 @@ async def recompute_taste(
             if oi.product_token is None
             else token_to_pair.get(oi.product_token, (oi.user_id, oi.product_token))
         )
+        known = shop_pairs.get(pair_key)
+        lane = (
+            known["lane"]
+            if known is not None
+            else TasteLane.for_shop(
+                "kids" if oi.placement == ShopPlacement.KIDS else None, oi.group_key
+            )
+        )
         shop_pairs[pair_key] = {
             "weight": _W_SHOP_OUT,
+            "w": _W_SHOP_OUT,
+            "y": 1.0,
+            "mult": 1.0,
             "ts": _utc(oi.created_at),
             "cat": oi.key,
             "group": oi.group_key,
             "store": oi.store_id,
+            "lane": lane,
         }
 
-    for (uid, _iid), pair in pairs.items():
-        s = _slice(uid, pair["cat"], _season_of(pair["ts"]), pair["group"])
-        s["ladder"][pair["stage"]] += 1
-        s["taste_score"] += pair["weight"] * _decay(at, pair["ts"])
-
-    # Счётчики лесенки (`ladder_*`) — про Даром, и сигналы магазинов в них НЕ пишутся: колонки
-    # называют стадии сделки, которых у товара не бывает. В общий профиль уходит только
-    # `taste_score` — ровно то, что читает ранжирование обеих лент.
     for (uid, _pid), pair in shop_pairs.items():
-        if pair["cat"] is None:
-            continue  # намерение без снимка категории — только во вкус по магазину
-        s = _slice(uid, pair["cat"], _season_of(pair["ts"]), pair["group"])
-        s["taste_score"] += pair["weight"] * _decay(at, pair["ts"])
+        decisions.append(
+            _Decision(
+                uid=uid,
+                src=_SRC_SHOP,
+                lane=pair["lane"],
+                cat=pair["cat"],
+                group=pair["group"],
+                store=pair["store"],
+                ts=pair["ts"],
+                w=pair["w"],
+                y=pair["y"],
+                mult=pair["mult"],
+            )
+        )
+        # Счётчики лесенки (`ladder_*`) — про Даром, и сигналы магазинов в них НЕ пишутся: колонки
+        # называют стадии сделки, которых у товара не бывает. Legacy `taste_score` — как раньше.
+        if pair["cat"] is not None:
+            s = _slice(uid, pair["cat"], pair["ts"], pair["group"], pair["lane"])
+            s["taste_score"] += pair["weight"] * _decay(at, pair["ts"])
 
-    # 2в) Вкус по магазину (фаза B) — из тех же пар, ДО раннего выхода ниже: у человека может не
-    # быть ни одного среза по категории, а строки `user_store_taste` вне охвата снести всё равно
-    # надо. Число строк — в лог (контракт возврата этой функции — счётчик категорий).
-    store_rows = await _rebuild_store_taste(session, shop_pairs, at)
+    return decisions, legacy
+
+
+def _base_rates(
+    decisions: list[_Decision], *, settings: Settings, at: datetime
+) -> dict[tuple[int, str, TasteLane], float]:
+    """Личная база r_u по (человек, источник, линия) — H5: «ожидалось» считается от неё, поэтому
+    категория на уровне её обычной доли даёт lift ≈ 0, а не минус от одной частоты показов.
+    Сглажена к популяционной базе источника и линии: r_u = (P + k·r_pop)/(E + k)."""
+    user_pe: dict[tuple[int, str, TasteLane], list[float]] = {}
+    pop_pe: dict[tuple[str, TasteLane], list[float]] = {}
+    for d in decisions:
+        dec = _decay(at, d.ts) * d.mult
+        for acc in (
+            user_pe.setdefault((d.uid, d.src, d.lane), [0.0, 0.0]),
+            pop_pe.setdefault((d.src, d.lane), [0.0, 0.0]),
+        ):
+            acc[0] += d.w * d.y * dec
+            acc[1] += d.w * dec
+    pop = {
+        key: (pe[0] / pe[1]) if pe[1] > 0 else settings.taste_base_rate_default
+        for key, pe in pop_pe.items()
+    }
+    k = settings.taste_base_prior_n
+    rates: dict[tuple[int, str, TasteLane], float] = {}
+    for (uid, src, lane), (p, e) in user_pe.items():
+        r_pop = pop[(src, lane)]
+        rates[(uid, src, lane)] = (p + k * r_pop) / (e + k) if e + k > 0 else r_pop
+    return rates
+
+
+def _chunks[T](rows: list[T], size: int) -> list[list[T]]:
+    return [rows[i : i + size] for i in range(0, len(rows), size)]
+
+
+async def _rebuild_store_taste(
+    session: AsyncSession,
+    decisions: list[_Decision],
+    rates: dict[tuple[int, str, TasteLane], float],
+    at: datetime,
+) -> int:
+    """Вкус по магазину (`user_store_taste`, фаза B): те же решения лесенки магазинов, суммой по
+    `(user, lane, store)` — H5-числа p/e/ê/n и legacy `taste_score`. Возвращает число строк.
+
+    Таблица перестраивается ЦЕЛИКОМ (DELETE всех строк + INSERT батчами), а не «снос вне охвата +
+    upsert», как у `user_category_taste`. Разница по существу: у категорий срезы прошедших сезонов
+    должны пережить пересчёт (сезонная память, §3.2). Здесь сезона нет, и таблица — чистая функция
+    сырья за окно: строка, чьё сырьё вышло из окна или чей человек удалился, обязана исчезнуть, а
+    не замереть (§6 п.4: выпадение из охвата — удаление, не заморозка).
+    """
+    await session.execute(delete(UserStoreTaste))
+    rows: dict[tuple[int, TasteLane, int], dict[str, Any]] = {}
+    for d in decisions:
+        if d.src != _SRC_SHOP or d.store is None:
+            continue  # магазин снесён вместе с намерением-снимком — считать нечего
+        dec = _decay(at, d.ts)
+        r = rows.setdefault(
+            (d.uid, d.lane, d.store),
+            {"taste_score": 0.0, "p": 0.0, "e": 0.0, "e_hat": 0.0, "n": 0.0},
+        )
+        legacy_w = _W_SHOP_SKIP if d.y == 0 else d.w
+        r["taste_score"] += legacy_w * dec
+        dec *= d.mult
+        r["p"] += d.w * d.y * dec
+        r["e"] += d.w * dec
+        r["e_hat"] += d.w * dec * rates[(d.uid, d.src, d.lane)]
+        r["n"] += dec
+    payload = [
+        {"user_id": uid, "lane": lane, "store_id": store_id, **vals}
+        for (uid, lane, store_id), vals in rows.items()
+    ]
+    for chunk in _chunks(payload, _UPSERT_BATCH):
+        await session.execute(insert(UserStoreTaste).values(chunk))
+    return len(payload)
+
+
+async def recompute_taste(
+    session: AsyncSession, *, settings: Settings, now: datetime | None = None
+) -> int:
+    """Пересчёт user_category_taste из сырья за окно 90 дней (§3.2) + лесенка §12.3 джойнами
+    deals/favorites/wardrobe_items и лесенка магазинов. Возвращает число записанных срезов.
+
+    Какие срезы пишутся (SEAS, план ленты 25.09):
+    - «живые» заходы — текущий и только что закончившийся (ещё `taste_season_freeze_days` после
+      конца) — пересчитываются ЦЕЛИКОМ: DELETE + INSERT. Поэтому срез, у которого в окне не
+      осталось ни одного решения (снятое сердце было единственным сигналом), исчезает, а не
+      держит плюс навсегда;
+    - замороженные заходы не трогаются вовсе: сырьё их начала уже вычищено ретеншном, и пересчёт
+      подъедал бы срез до ≈0,125 величины. Строка замороженного захода только ДОБАВЛЯЕТСЯ, если
+      её не было (первый пересчёт после миграции);
+    - заходы старше прошлогоднего того же сезона — мёртвые срезы, удаляются.
+
+    Upsert и вставки — батчами по `_UPSERT_BATCH` (M16): одним INSERT на 2048+ срезов asyncpg
+    упирался в 32 767 параметров, джоба падала и утаскивала за собой ретеншн.
+    Python-агрегация осознанно: на альфе сырья десятки тысяч строк; set-based SQL — при росте
+    (§12.1), не сейчас.
+    """
+    at = now or datetime.now(UTC)
+    cutoff = at - timedelta(days=settings.interaction_retention_days)
+
+    # §6 п.4: выпадение из охвата = УДАЛЕНИЕ профиля, не заморозка. Первым шагом, чтобы
+    # выпавший (сегодня это удалённый аккаунт, см. `_opted_users_subq`) не пережил ни одного
+    # пересчёта.
+    await session.execute(
+        delete(UserCategoryTaste).where(UserCategoryTaste.user_id.not_in(_opted_users_subq()))
+    )
+
+    decisions, legacy = await _collect_decisions(session, settings=settings, at=at, cutoff=cutoff)
+    rates = _base_rates(decisions, settings=settings, at=at)
+
+    # 2в) Вкус по магазину (фаза B) — из тех же решений, ДО разбора срезов: строки
+    # `user_store_taste` вне охвата снести надо, даже когда срезов по категориям нет.
+    store_rows = await _rebuild_store_taste(session, decisions, rates, at)
     _log.info("feed-signals: store taste rebuilt, rows=%d", store_rows)
 
-    if not slices:
-        return 0
+    # 3) H5-числа по срезу. Затухание — от конца захода (`_occurrence_anchor`), а не от «сейчас».
+    lift: dict[tuple[int, str, TasteSeason, int, TasteLane], list[float]] = {}
+    groups: dict[tuple[int, str, TasteSeason, int, TasteLane], str] = {}
+    for d in decisions:
+        if d.cat is None:
+            continue  # намерение без снимка категории — только во вкус по магазину
+        season, year = _season_of(d.ts), TasteSeason.year_of(d.ts)
+        key = (d.uid, d.cat, season, year, d.lane)
+        dec = _decay(_occurrence_anchor(season, year, at), d.ts) * d.mult
+        acc = lift.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+        acc[0] += d.w * d.y * dec
+        acc[1] += d.w * dec
+        acc[2] += d.w * dec * rates[(d.uid, d.src, d.lane)]
+        acc[3] += dec
+        groups.setdefault(key, d.group or d.cat.split("_")[0])
 
-    # 3) Upsert (пересчёт, не инкремент — идемпотентен; §3.2).
+    cur_season, cur_year = TasteSeason.of(at), TasteSeason.year_of(at)
+    live = {(cur_season, cur_year)}
+    prev = cur_season.previous(cur_year)
+    if at < cur_season.start(cur_year) + timedelta(days=settings.taste_season_freeze_days):
+        live.add(prev)
+    min_year = {season: _horizon_min_year(season, at) for season in TasteSeason}
+
     alpha, beta = settings.taste_prior_alpha, settings.taste_prior_beta
-    payload = []
-    for (uid, cat, season), s in slices.items():
-        n = s["n_fav"] + s["n_skip"]
-        payload.append(
-            {
-                "user_id": uid,
-                "category_key": cat,
-                "season": season,
-                "group_key": s["group_key"],
-                "favorite_rate": (s["n_fav"] + alpha) / (n + alpha + beta),
-                "skip_rate": (s["n_skip"] + beta) / (n + alpha + beta),
-                "dwell_avg_ms": (s["dwell_sum"] / s["dwell_n"]) if s["dwell_n"] else None,
-                "zoom_rate": (s["zoom_n"] / n) if n else 0.0,
-                "sample_count": n,
-                "ladder_favorited": s["ladder"]["favorited"],
-                "ladder_requested": s["ladder"]["requested"],
-                "ladder_completed": s["ladder"]["completed"],
-                "ladder_wardrobe": s["ladder"]["wardrobe"],
-                "ladder_cancelled": s["ladder"]["cancelled"],
-                "ladder_disputed": s["ladder"]["disputed"],
-                "taste_score": s["taste_score"],
-            }
-        )
-    stmt = pg_insert(UserCategoryTaste).values(payload)
-    update_cols = {
-        c: getattr(stmt.excluded, c)
-        for c in (
-            "group_key",
-            "favorite_rate",
-            "skip_rate",
-            "dwell_avg_ms",
-            "zoom_rate",
-            "sample_count",
-            "ladder_favorited",
-            "ladder_requested",
-            "ladder_completed",
-            "ladder_wardrobe",
-            "ladder_cancelled",
-            "ladder_disputed",
-            "taste_score",
-        )
-    }
+    live_payload: list[dict[str, Any]] = []
+    frozen_payload: list[dict[str, Any]] = []
+    for key in legacy.keys() | lift.keys():
+        uid, cat, season, year, lane = key
+        if year < min_year[season]:
+            continue
+        s = legacy.get(key)
+        n = (s["n_fav"] + s["n_skip"]) if s else 0
+        ladder = s["ladder"] if s else {}
+        h5 = lift.get(key, [0.0, 0.0, 0.0, 0.0])
+        row = {
+            "user_id": uid,
+            "lane": lane,
+            "category_key": cat,
+            "season": season,
+            "season_year": year,
+            "group_key": s["group_key"] if s else groups[key],
+            "favorite_rate": ((s["n_fav"] if s else 0) + alpha) / (n + alpha + beta),
+            "skip_rate": ((s["n_skip"] if s else 0) + beta) / (n + alpha + beta),
+            "dwell_avg_ms": (s["dwell_sum"] / s["dwell_n"]) if s and s["dwell_n"] else None,
+            "zoom_rate": (s["zoom_n"] / n) if s and n else 0.0,
+            "sample_count": n,
+            "ladder_favorited": ladder.get("favorited", 0),
+            "ladder_requested": ladder.get("requested", 0),
+            "ladder_completed": ladder.get("completed", 0),
+            "ladder_wardrobe": ladder.get("wardrobe", 0),
+            "ladder_cancelled": ladder.get("cancelled", 0),
+            "ladder_disputed": ladder.get("disputed", 0),
+            "taste_score": s["taste_score"] if s else 0.0,
+            "p": h5[0],
+            "e": h5[1],
+            "e_hat": h5[2],
+            "n": h5[3],
+        }
+        (live_payload if (season, year) in live else frozen_payload).append(row)
+
+    # 4) Живые заходы — целиком заново (мёртвые срезы уходят сами), в охвате — все живые
+    # аккаунты: у кого в окне ничего не осталось, у того срезов живого захода быть не должно.
     await session.execute(
-        stmt.on_conflict_do_update(
-            index_elements=["user_id", "category_key", "season"], set_=update_cols
+        delete(UserCategoryTaste).where(
+            or_(
+                *(
+                    and_(UserCategoryTaste.season == s_, UserCategoryTaste.season_year == y_)
+                    for s_, y_ in live
+                )
+            )
         )
     )
-    return len(payload)
+    # Мёртвые срезы за горизонтом памяти (SEAS): старше прошлогоднего того же сезона.
+    await session.execute(
+        delete(UserCategoryTaste).where(
+            or_(
+                *(
+                    and_(UserCategoryTaste.season == s_, UserCategoryTaste.season_year < y_)
+                    for s_, y_ in min_year.items()
+                )
+            )
+        )
+    )
+    for chunk in _chunks(live_payload, _UPSERT_BATCH):
+        await session.execute(insert(UserCategoryTaste).values(chunk))
+    for chunk in _chunks(frozen_payload, _UPSERT_BATCH):
+        await session.execute(pg_insert(UserCategoryTaste).values(chunk).on_conflict_do_nothing())
+    return len(live_payload) + len(frozen_payload)
 
 
 # ── Ретеншн (§3.3 + §12.1 legal) ────────────────────────────────────────────────────────────
@@ -704,23 +969,48 @@ async def recompute_taste_profiles(
     руками: `purge_item_interactions(SessionFactory, days=0, batch=...)`. Ставить ретеншн
     выше самого гейта нельзя: пересчёт из внешних источников — это и есть то, что флаг
     обязан останавливать.
+    M16 (план ленты 25.09): ретеншн — в `finally`. Раньше он шёл ПОСЛЕ пересчёта той же джобы, и
+    упавший апсерт (2048+ срезов, лимит параметров asyncpg) молча отменял и 14-дневное обнуление
+    позиций, и 90-дневную чистку сырья — сроки, одобренные legal (§12.7). Теперь исключение
+    пересчёта всё равно поднимается (джоба красная в логах), но ретеншн к этому моменту отработал.
+
+    L30: Coolify настраивает переменные у backend и worker РАЗДЕЛЬНО. Если в процессе воркера
+    `FEED_SIGNALS_ENABLED` не задан вовсе, флаг молча равен дефолту False — и ни вкус, ни ретеншн
+    не выполняются, хотя сбор сырья в backend включён. Такой случай пишется в лог громко.
     """
     _ = ctx
     settings = get_settings()
+    if "feed_signals_enabled" not in settings.model_fields_set:
+        _log.error(
+            "feed-signals: FEED_SIGNALS_ENABLED не задан в окружении ВОРКЕРА (дефолт %s) — "
+            "ночной вкус и ретеншн item_interactions (14/90 дней) не выполняются. "
+            "Сверить переменную у ресурса worker в Coolify (L30).",
+            settings.feed_signals_enabled,
+        )
     if not settings.feed_signals_enabled:
         return {"taste_upserted": 0, "positions_nulled": 0, "interactions_purged": 0}
-    async with SessionFactory() as session, session.begin():
-        upserted = await recompute_taste(session, settings=settings)
-    nulled = await null_stale_positions(
-        SessionFactory,
-        days=settings.interaction_position_ttl_days,
-        batch=settings.retention_batch_size,
-    )
-    purged = await purge_item_interactions(
-        SessionFactory,
-        days=settings.interaction_retention_days,
-        batch=settings.retention_batch_size,
-    )
+    upserted = nulled = purged = 0
+    try:
+        async with SessionFactory() as session, session.begin():
+            upserted = await recompute_taste(session, settings=settings)
+    finally:
+        try:
+            nulled = await null_stale_positions(
+                SessionFactory,
+                days=settings.interaction_position_ttl_days,
+                batch=settings.retention_batch_size,
+            )
+        finally:
+            purged = await purge_item_interactions(
+                SessionFactory,
+                days=settings.interaction_retention_days,
+                batch=settings.retention_batch_size,
+            )
+            _log.info(
+                "feed-signals: retention done, positions_nulled=%d, interactions_purged=%d",
+                nulled,
+                purged,
+            )
     return {"taste_upserted": upserted, "positions_nulled": nulled, "interactions_purged": purged}
 
 

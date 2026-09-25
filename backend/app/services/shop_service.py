@@ -63,6 +63,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import ColumnElement
 from sqlalchemy.sql.selectable import Subquery
 
@@ -74,6 +75,7 @@ from app.models.enums import (
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
+    TasteLane,
     TasteSeason,
 )
 from app.models.shop import (
@@ -353,47 +355,79 @@ def _user_exclusions(user_id: int, now: datetime) -> list[ColumnElement[bool]]:
     ]
 
 
-def _taste_subquery(user_id: int, s: Settings, now: datetime) -> Subquery:
-    """Вкус по атомику, нормированный к (−1, 1). Пусто у новичка → 0.
+_Num = ColumnElement[Any] | InstrumentedAttribute[float]
 
-    Два отличия от первой редакции (21-feed-personalisation §2, дефекты найдены инвентаризацией
-    22.09 и починены 23.09):
 
-    1. **Сезон больше не схлопывается.** Было `Σ taste_score ПО ВСЕМ сезонам` — и зимний вкус
-       двигал летнюю выдачу, хотя срезы по сезону заводились ровно против этого. Текущий сезон
-       идёт с весом 1, прошлые — с `shop_taste_offseason_w`: профиль не обнуляется на границе
-       сезона, но и не правит бал.
-    2. **Нормировка мягкая, а не от максимума модуля.** Было `raw / max(|raw|)`: одна сильно
-       НЕлюбимая категория становилась знаменателем и сжимала всю карту вкуса к нулю (а у
-       человека с одним-единственным действием любая категория сразу получала ±1). Теперь
-       `raw / (|raw| + k)` — насыщение, числа сравнимы между людьми и не зависят от выбросов.
+def _lift_t(p: _Num, e_hat: _Num, n: _Num, s: Settings) -> ColumnElement[Any]:
+    """H5: T(n)·clip(log2((p + m)/(ê + m)), ±1) — единая мера вкуса для атомика и магазина.
+
+    Сумма «сердце +1 / скип −0,5», которую читали до 25.09, переворачивала вкус: при доле сердец
+    ниже трети часто показанная категория уходила в минус (6 из 30 → −6), а ни разу не показанная
+    стояла на нуле. Доля против личной базы этого не делает: категория на её обычном уровне даёт
+    ≈0, редкая категория не прыгает в ±1 от одного решения (m), а мало решений — мало доверия T(n).
     """
-    season = TasteSeason.of(now)
-    weight = case((UserCategoryTaste.season == season, 1.0), else_=s.shop_taste_offseason_w)
-    raw = (
+    m = literal(s.taste_lift_m)
+    lift = func.ln((p + m) / (e_hat + m)) / math.log(2.0)
+    clipped = func.greatest(literal(-1.0), func.least(literal(1.0), lift))
+    return n / (n + literal(s.taste_trust_k)) * clipped
+
+
+def _season_weight(s: Settings, now: datetime) -> ColumnElement[Any]:
+    """Вес среза по сезону (SEAS): свой сезон — 1 (и текущий заход, и прошлогодний: это и есть
+    сезонная память); только что закончившийся заход теряет вес ЛИНЕЙНО за
+    `shop_taste_season_blend_days`, а не скачком в ночь 1 декабря; остальные — `offseason_w`."""
+    season, year = TasteSeason.of(now), TasteSeason.year_of(now)
+    prev, prev_year = season.previous(year)
+    off = s.shop_taste_offseason_w
+    days = (now - season.start(year)).total_seconds() / 86_400.0
+    blend = s.shop_taste_season_blend_days
+    fade = max(0.0, 1.0 - days / blend) if blend > 0 else 0.0
+    return case(
+        (UserCategoryTaste.season == season, 1.0),
+        (
+            and_(UserCategoryTaste.season == prev, UserCategoryTaste.season_year == prev_year),
+            off + (1.0 - off) * fade,
+        ),
+        else_=off,
+    )
+
+
+def _taste_subquery(
+    user_id: int, s: Settings, now: datetime, *, lane: TasteLane = TasteLane.ADULT
+) -> Subquery:
+    """Вкус по атомику в [−1, 1] (H5): p, ê и n срезов линии `lane` суммируются с весом сезона
+    (`_season_weight`), и уже из сумм берётся lift с доверием (`_lift_t`). Пусто у новичка → 0.
+
+    Линия — по позиции ленты (K-LEAK): детская лента читает KIDS_SHOP, основная — ADULT, и сердца
+    на детском не двигают взрослую выдачу мамы (и наоборот)."""
+    w = _season_weight(s, now)
+    agg = (
         select(
             UserCategoryTaste.category_key.label("category_key"),
-            func.sum(UserCategoryTaste.taste_score * weight).label("raw"),
+            func.sum(UserCategoryTaste.p * w).label("p"),
+            func.sum(UserCategoryTaste.e_hat * w).label("e_hat"),
+            func.sum(UserCategoryTaste.n * w).label("n"),
         )
-        .where(UserCategoryTaste.user_id == user_id)
+        .where(UserCategoryTaste.user_id == user_id, UserCategoryTaste.lane == lane)
         .group_by(UserCategoryTaste.category_key)
         .subquery("taste_raw")
     )
-    soft = raw.c.raw / (func.abs(raw.c.raw) + literal(s.shop_taste_soft_k))
-    return select(raw.c.category_key, soft.label("t")).subquery("taste")
+    t = _lift_t(agg.c.p, agg.c.e_hat, agg.c.n, s)
+    return select(agg.c.category_key, t.label("t")).subquery("taste")
 
 
-def _store_taste_subquery(user_id: int, s: Settings) -> Subquery:
-    """Вкус по магазину (D-0.49 фаза B, `user_store_taste`), нормированный к (−1, 1) тем же
-    насыщением `raw / (|raw| + k)`, что и вкус по атомику, — только k свой (`shop_store_soft_k`):
-    единицы лесенки магазинов мельче (сердце 1, гардероб 2, уход 4), и k = 4 значит «один уход —
-    половина насыщения». Сезона нет: любовь к магазину не сезонна. Пусто у новичка → строки нет,
-    `coalesce` у вызывающего даёт 0."""
-    raw = UserStoreTaste.taste_score
-    soft = raw / (func.abs(raw) + literal(s.shop_store_soft_k))
+def _store_taste_subquery(
+    user_id: int, s: Settings, *, lane: TasteLane = TasteLane.ADULT
+) -> Subquery:
+    """Вкус по магазину (D-0.49 фаза B, `user_store_taste`) в [−1, 1] — та же мера, что у атомика
+    (`_lift_t`, H5): частый магазин больше не уходит в минус от одной частоты скипов. Сезона нет:
+    любовь к магазину не сезонна. Линия — по позиции ленты (K-LEAK): сердца на детском Ostin не
+    поднимают Ostin во взрослой ленте. Пусто у новичка → строки нет, `coalesce` у вызывающего
+    даёт 0."""
+    t = _lift_t(UserStoreTaste.p, UserStoreTaste.e_hat, UserStoreTaste.n, s)
     return (
-        select(UserStoreTaste.store_id.label("store_id"), soft.label("t"))
-        .where(UserStoreTaste.user_id == user_id)
+        select(UserStoreTaste.store_id.label("store_id"), t.label("t"))
+        .where(UserStoreTaste.user_id == user_id, UserStoreTaste.lane == lane)
         .subquery("store_taste")
     )
 
@@ -821,7 +855,7 @@ async def feed(
 
     # Персонализация всегда включена (владелец 23.09, D-0.49): выключателя «не подстраивать
     # магазины» нет, прекратить обработку можно только удалением аккаунта.
-    taste = _taste_subquery(user_id, s, cur.anchor)
+    taste = _taste_subquery(user_id, s, cur.anchor, lane=TasteLane.for_position(position))
     # Сессионный буст (feed-signals §12.4) — тот же hash, что читает колода Даром, за тем же
     # флагом. Словарь group → eff превращается в CASE по группе категории товара; пустой словарь
     # (флаг выключен, Valkey молчит, сессии нет) — слагаемого нет и джойна на группу тоже.
@@ -837,7 +871,7 @@ async def feed(
     # Фаза B (D-0.49, 21-feed-personalisation §3а.1): вкус по магазину — малым весом
     # (`shop_w_store`) и ВНУТРИ яруса: ярус ниже считается от этого же скора, а квота «не больше
     # N подряд от магазина» остаётся жёстким пределом. Outer join по `store_id` — ниже, у `base`.
-    store_taste = _store_taste_subquery(user_id, s)
+    store_taste = _store_taste_subquery(user_id, s, lane=TasteLane.for_position(position))
     score = score + s.shop_w_store * func.coalesce(store_taste.c.t, 0.0)
     # Оба персональных блока (вкус по магазину выше, профиль ниже) входят ДО ярусов: ярус
     # магазина считается от персонального скора (§3а).
@@ -1289,16 +1323,29 @@ async def load_addable(session: AsyncSession, *, product_id: int) -> ShopProduct
     return prod
 
 
-async def skip(session: AsyncSession, *, user_id: int, product_id: int) -> datetime:
+async def skip(
+    session: AsyncSession, *, user_id: int, product_id: int, filtered: bool | None = None
+) -> datetime:
     """Свайп влево: скрыть на `shop_skip_days` (D-0.9). Повтор сдвигает срок (upsert по uq).
-    Возвращает `until`."""
+    Возвращает `until`.
+
+    Повтор обновляет и `created_at` (SEAS, LOW №24): ночной вкус считает затухание отказа от этого
+    времени, и без обновления свежий повторный отказ затухал от первого скипа. `filtered` — скип
+    под активным фильтром ленты (M14): во вкус он идёт с пониженным весом; None — не сообщили."""
     if await session.scalar(select(ShopProduct.id).where(ShopProduct.id == product_id)) is None:
         raise AppError("not_found", "Товар не найден.", 404)
     until = datetime.now(UTC) + timedelta(days=get_settings().shop_skip_days)
-    stmt = pg_insert(ShopSwipeLeft).values(user_id=user_id, product_id=product_id, until=until)
+    stmt = pg_insert(ShopSwipeLeft).values(
+        user_id=user_id, product_id=product_id, until=until, filtered=filtered
+    )
     await session.execute(
         stmt.on_conflict_do_update(
-            constraint="uq_shop_swipe_left_user_product", set_={"until": stmt.excluded.until}
+            constraint="uq_shop_swipe_left_user_product",
+            set_={
+                "until": stmt.excluded.until,
+                "created_at": func.now(),
+                "filtered": stmt.excluded.filtered,
+            },
         )
     )
     return until
