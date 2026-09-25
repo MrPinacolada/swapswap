@@ -72,6 +72,10 @@ async def swipe_right(
         body=body,
     )
     await session.commit()
+    if res.inserted:
+        # M2 (аудит ленты 2026-09-25): лайк сбрасывает кэш аффинности ПОСЛЕ коммита — иначе
+        # пересчёт мог бы успеть до строки Favorite и закэшировать профиль без неё.
+        await feed_deck.invalidate_affinity(redis, user.id)
     return Response(status_code=204)
 
 

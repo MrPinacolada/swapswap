@@ -1432,6 +1432,14 @@ async def manual_approve(
         apply_prices(item, compute_price_points(category.base_price_points, condition))  # D-150
         item.status = ItemStatus.ACTIVE
         item.rejected_reason = None
+        # M5 (аудит ленты 2026-09-25): человек посмотрел вещь и вернул её — толпа считается
+        # заново. Без сброса автоскрытие срабатывало через 5 минут на тех же «мимо». Показы
+        # (отдано) тоже с нуля: вещь снова получает ε-разведку. Спрос (лайки, заявки) настоящий
+        # и не трогается. `feed_reset_at` держит ночной пересчёт, ретеншн и знаменатель решений.
+        item.left_count = 0
+        item.left_count_archived = 0
+        item.impressions = 0
+        item.feed_reset_at = datetime.now(UTC)
         item.moderation_meta = {
             **(item.moderation_meta or {}),
             "manual_approve": True,

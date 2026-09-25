@@ -27,19 +27,22 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import ColumnElement, func, select, union_all
+from sqlalchemy import ColumnElement, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import ItemCondition
+from app.models.enums import DealCancelReason, DealStatus, ItemCondition
 from app.models.favorite import Favorite
 from app.models.item import Item
 
 _log = logging.getLogger(__name__)
+
+_KIDS_GROUP = "KIDS"
 
 # Строка ленты — та же форма кортежа, что у legacy-веток api/items.py: роутер после любой ветки
 # работает с одним и тем же материалом.
@@ -108,6 +111,23 @@ def deck_merge_lock_key(user_id: int) -> str:
     return f"feed:deck:merge:{user_id}"
 
 
+def served_key(user_id: int, lane: str) -> str:
+    """H6: LIST последних отданных id (feed_deck_served_keep, TTL feed_deck_served_ttl_sec) —
+    на линию ленты, а не на колоду: колода протухает за 30 мин, а буфер клиента живёт, пока
+    приложение в памяти. Нужен ступеням 3–4 лесенки: «с позиции 0 минус отданное»."""
+    return f"feed:served:{user_id}:{lane}"
+
+
+#: Линии колоды Даром для served-набора (H6). Детский режим — своя линия: у него свой буфер
+#: на клиенте, и смешивать отданное двух режимов нельзя.
+LANE_DAROM = "darom"
+LANE_KIDS = "kids"
+
+
+def lane_of(groups: Sequence[str] | None) -> str:
+    return LANE_KIDS if groups is not None and list(groups) == ["KIDS"] else LANE_DAROM
+
+
 def affinity_key(user_id: int) -> str:
     return f"feed:affinity:{user_id}"
 
@@ -130,14 +150,17 @@ class DeckCandidate:
     condition: ItemCondition | None = None
 
 
-def deck_score(
+def deck_score_v1(
     s: Settings,
     c: DeckCandidate,
     *,
     affinity: Mapping[str, float],
     session_boost: Mapping[str, float] | None = None,
 ) -> float:
-    """Формула §3: deck_score = intrinsic + персональные слагаемые. intrinsic READ-ONLY."""
+    """Формула §3: deck_score = intrinsic + персональные слагаемые. intrinsic READ-ONLY.
+
+    v1 — формула до движка Ф2 (план ленты 2026-09-25): остаётся нетронутой как контроль
+    холдаута и удаляется после закрытия эксперимента. `deck_score` ниже — её рабочее имя."""
     score = c.feed_score
     # Слой 4: аффинность по группе (норм. 0..1, топ-группа = 1.0) × feed_w_pers. Апгрейд на
     # атомики с Beta-сжатием к группе — фаза 4 (§13.1 сигналов), не эта волна.
@@ -157,14 +180,29 @@ def deck_score(
     return score
 
 
-def explore_pin_positions(s: Settings) -> list[int]:
+#: Рабочее имя формулы колоды. Холдаут Ф2 будет выбирать между v1 и v2 здесь.
+deck_score = deck_score_v1
+
+#: Страница клиента (`GET /items/feed`, limit по умолчанию) — единица «минимум 1 ε на страницу».
+_PAGE = 20
+
+
+def explore_pin_positions(s: Settings, deck_len: int | None = None) -> list[int]:
     """§4: принудительные ε-слоты — позиции 5, 12, 19, … (шаг ⌈1/ε⌉ = 7 при ε = 0.15,
-    сегодняшняя плотность 3/20 сохраняется) в пределах feed_deck_explore_depth. Формула
-    start = step − 2 воспроизводит ряд спеки для любого шага ≥ 2."""
+    сегодняшняя плотность 3/20 сохраняется). Формула start = step − 2 воспроизводит ряд спеки
+    для любого шага ≥ 2.
+
+    L10 (аудит 2026-09-25): пины идут на всю глубину колоды (`feed_deck_explore_depth = 0`), а
+    не до 60, и шаг не шире страницы — при любом ε на каждой странице есть хотя бы один слот.
+    Глубина не меньше одной страницы: у короткой колоды лишние пины клэмпятся в её конец."""
     if s.feed_explore_epsilon <= 0:
         return []
-    step = max(math.ceil(1.0 / s.feed_explore_epsilon), 2)
-    return list(range(max(step - 2, 0), max(s.feed_deck_explore_depth, 0), step))
+    step = min(max(math.ceil(1.0 / s.feed_explore_epsilon), 2), _PAGE)
+    if s.feed_deck_explore_depth > 0:
+        depth = s.feed_deck_explore_depth
+    else:
+        depth = max(deck_len or 0, _PAGE)
+    return list(range(max(step - 2, 0), depth, step))
 
 
 @dataclass(frozen=True)
@@ -206,20 +244,26 @@ def build_deck(
 
     ordered = sorted(pool, key=lambda c: (_score(c), c.id), reverse=True)
 
-    positions = explore_pin_positions(s)
-    pinned: list[DeckCandidate] = []
-    seen_pin: set[int] = set()
-    for c in explore:  # порядок случайной выборки БД — какие именно встанут в слоты
-        if len(pinned) >= len(positions):
-            break
-        if c.id not in seen_pin:
-            seen_pin.add(c.id)
-            pinned.append(c)
-    if pinned:
-        pin_ids = {c.id for c in pinned}
-        rest = [c for c in ordered if c.id not in pin_ids]
+    positions = explore_pin_positions(s, deck_len=len(ordered))
+    natural = {c.id: i for i, c in enumerate(ordered)}
+    last = len(ordered) - 1
+    placed: list[tuple[int, DeckCandidate]] = []
+    used: set[int] = set()
+    for pos in positions:
+        # Порядок `explore` — порядок случайной выборки БД. L10: пин только ПОДНИМАЕТ вещь —
+        # кандидат, чья естественная позиция выше слота, в него не ставится (иначе ε утаскивал
+        # хорошую вещь вглубь, до позиции 54 на проде). Слот без подходящего кандидата пуст.
+        slot = min(pos, last)
+        pick = next((c for c in explore if c.id not in used and natural[c.id] >= slot), None)
+        if pick is None:
+            continue
+        used.add(pick.id)
+        placed.append((pos, pick))
+    pinned = [c for _pos, c in placed]
+    if placed:
+        rest = [c for c in ordered if c.id not in used]
         # Вставка по возрастающим абсолютным позициям даёт ровно индексы 5, 12, 19, … в итоге.
-        for pos, c in zip(positions, pinned, strict=False):
+        for pos, c in placed:
             rest.insert(min(pos, len(rest)), c)
         ordered = rest
 
@@ -246,10 +290,22 @@ def build_deck(
 async def affinity_by_group(session: AsyncSession, user_id: int) -> dict[str, float]:
     """Slой 4: аффинность зрителя к группам из его собственного энгейджмента (favorites +
     requests), нормированная так, что самая живая группа = 1.0. Пусто до первых действий
-    (cold-start получает неперсонализированную выдачу)."""
+    (cold-start получает неперсонализированную выдачу).
+
+    M2/M3 (аудит 2026-09-25):
+    - заявка, отозванная самой получательницей (RECEIVER_WITHDRAW), в плюс не идёт — ровно как
+      в ночном пересчёте `request_count`: два тапа «забрать → отменить» не намерение;
+    - KIDS нормируется отдельно и в пик взрослых групп не входит: детская лента сидит своим
+      скоупом, и десяток детских лайков не имеет права сжимать взрослые бусты."""
     engaged = union_all(
         select(Favorite.item_id.label("item_id")).where(Favorite.user_id == user_id),
-        select(Deal.item_id.label("item_id")).where(Deal.receiver_id == user_id),
+        select(Deal.item_id.label("item_id")).where(
+            Deal.receiver_id == user_id,
+            ~(
+                (Deal.status == DealStatus.CANCELLED)
+                & (Deal.cancel_reason == DealCancelReason.RECEIVER_WITHDRAW)
+            ),
+        ),
     ).subquery()
     rows = (
         await session.execute(
@@ -263,8 +319,23 @@ async def affinity_by_group(session: AsyncSession, user_id: int) -> dict[str, fl
     counts = {group: count for group, count in rows if group}
     if not counts:
         return {}
-    peak = max(counts.values())
-    return {group: count / peak for group, count in counts.items()}
+    adult = {g: n for g, n in counts.items() if g != _KIDS_GROUP}
+    out: dict[str, float] = {}
+    if adult:
+        peak = max(adult.values())
+        out = {g: n / peak for g, n in adult.items()}
+    if counts.get(_KIDS_GROUP):
+        out[_KIDS_GROUP] = 1.0  # единственная группа своей линии — свой пик
+    return out
+
+
+async def invalidate_affinity(redis: Redis, user_id: int) -> None:
+    """M2: лайк, заявка и их отмена сбрасывают кэш аффинности — следующая свежая колода видит
+    действие сразу, а не через feed_pers_cache_ttl. Best-effort: кэш и так живёт ≤ TTL."""
+    try:
+        await redis.delete(affinity_key(user_id))
+    except Exception:  # noqa: BLE001 — сброс кэша не важнее действия юзера
+        _log.warning("feed-deck: affinity invalidate failed (user %s)", user_id)
 
 
 async def affinity_cached(
@@ -280,6 +351,10 @@ async def affinity_cached(
     except Exception:  # noqa: BLE001, S110 — кэш best-effort; проваливаемся в пересчёт
         pass
     affinity = await affinity_by_group(session, user_id)
+    if not affinity:
+        # M2: пустой профиль не кэшируется — иначе первый лайк новичка не действовал 120 с.
+        # Пересчёт у пустого профиля дешёвый: у юзера нет ни лайков, ни заявок.
+        return affinity
     try:
         await redis.set(key, json.dumps(affinity), ex=s.feed_pers_cache_ttl)
     except Exception:  # noqa: BLE001, S110 — запись кэша best-effort; ленту не блокирует
@@ -396,21 +471,44 @@ async def _candidates(session: AsyncSession, s: Settings, scope: Scope) -> list[
 
 
 async def _explore_candidates(
-    session: AsyncSession, s: Settings, scope: Scope, n: int
+    session: AsyncSession,
+    s: Settings,
+    scope: Scope,
+    n: int,
+    *,
+    exclude: Sequence[int] = (),
 ) -> list[DeckCandidate]:
-    """§4: ε-кандидаты из ПОЛНОГО пула, МИМО кандидат-кэпа (отдельный дешёвый запрос по
-    impressions < ceiling, random) — у каждой ACTIVE-вещи остаётся путь к показу."""
+    """§4: ε-кандидаты МИМО кандидат-кэпа — у каждой ACTIVE-вещи остаётся путь к показу.
+
+    L10 (аудит 2026-09-25): две половины, чередуются через одну —
+    - холодные (impressions < ceiling): разведка малопоказанного, как было;
+    - из полного пула без потолка показов: несмещённая выборка для оценки сортировки.
+    `exclude` — топ-N по intrinsic: свежий верх колоды ε не трогает. Каждой половины берётся до
+    n штук — запас на слоты, куда кандидат не встаёт (пин только поднимает, см. build_deck)."""
     if n <= 0:
         return []
-    stmt = (
-        select(Item.id, Item.feed_score, Category.group_key, Item.condition)
-        .join(Category, Category.id == Item.category_id)
-        .where(*scope, Item.impressions < s.feed_explore_impr_ceiling)
-        .order_by(func.random())
-        .limit(n)
-    )
-    rows = (await session.execute(stmt)).all()
-    return [DeckCandidate(id=r[0], feed_score=r[1], group_key=r[2], condition=r[3]) for r in rows]
+
+    def _stmt(*extra: ColumnElement[bool]) -> Any:
+        return (
+            select(Item.id, Item.feed_score, Category.group_key, Item.condition)
+            .join(Category, Category.id == Item.category_id)
+            .where(*scope, *extra, *([Item.id.notin_(exclude)] if exclude else []))
+            .order_by(func.random())
+            .limit(n)
+        )
+
+    cold_rows = (await session.execute(_stmt(Item.impressions < s.feed_explore_impr_ceiling))).all()
+    cold_ids = [r[0] for r in cold_rows]
+    any_rows = (
+        await session.execute(_stmt(*([Item.id.notin_(cold_ids)] if cold_ids else [])))
+    ).all()
+    out: list[DeckCandidate] = []
+    for k in range(max(len(cold_rows), len(any_rows))):
+        for rows in (cold_rows, any_rows):
+            if k < len(rows):
+                r = rows[k]
+                out.append(DeckCandidate(id=r[0], feed_score=r[1], group_key=r[2], condition=r[3]))
+    return out
 
 
 #: Минимальный размер колоды, при котором Herfindahl-топ-20 читается как сигнал пузыря, а не как
@@ -476,8 +574,13 @@ async def build_snapshot(
     t0 = time.perf_counter()
     mark = time.time()  # метка сборки берётся ДО кандидат-запроса — окно вливания без дыр (§5)
     candidates = await _candidates(session, s, scope)
-    pins = explore_pin_positions(s)
-    explore = await _explore_candidates(session, s, scope, len(pins))
+    pins = explore_pin_positions(s, deck_len=len(candidates))
+    # L10: верх по intrinsic (не больше половины пула — иначе на альфе ε исчезла бы совсем)
+    # в ε-кандидаты не попадает. `_candidates` уже отсортирован по intrinsic.
+    skip_top = min(max(s.feed_deck_explore_skip_top, 0), len(candidates) // 2)
+    explore = await _explore_candidates(
+        session, s, scope, len(pins), exclude=[c.id for c in candidates[:skip_top]]
+    )
     affinity = await affinity_cached(session, redis, s, user_id)
     boost = await session_boost(redis, s, user_id=user_id)
     deck = build_deck(s, candidates, affinity=affinity, explore=explore, session_boost=boost)
@@ -619,7 +722,12 @@ async def _merge_new_items_locked(
         await session.execute(
             select(Item.id, Item.feed_score, Category.group_key)
             .join(Category, Category.id == Item.category_id)
-            .where(*scope, Item.activated_at.is_not(None), Item.activated_at > since)
+            .where(
+                *scope,
+                # L26: и первая активация, и возврат в ACTIVE (отказ хозяйки, таймаут заявки,
+                # ручное одобрение) — вернувшаяся вещь вливается, а не ждёт пересборки.
+                or_(Item.activated_at > since, Item.reactivated_at > since),
+            )
         )
     ).all()
     try:
@@ -713,6 +821,39 @@ async def _hydrate(
     return rows[:limit]
 
 
+async def _served_ids(redis: Redis, user_id: int, lane: str) -> set[int]:
+    """H6: отданное за последние сутки (последние feed_deck_served_keep id). Хиккап Valkey →
+    пусто: хуже станет лишь страховка от дублей, не сама страница."""
+    try:
+        raw = await redis.lrange(served_key(user_id, lane), 0, -1)  # type: ignore[misc]
+    except Exception:  # noqa: BLE001
+        return set()
+    return {int(x) for x in raw}
+
+
+async def _remember_served(
+    redis: Redis, s: Settings, *, user_id: int, lane: str, ids: Sequence[int], reset: bool
+) -> None:
+    """H6: записать отданную страницу. `reset` — первая страница (полный reload): буфер клиента
+    заменён целиком, прежнее отданное к нему больше не относится. Храним не меньше самой
+    страницы (limit бывает до 50), TTL — на каждой записи. Best-effort."""
+    if not ids and not reset:
+        return
+    key = served_key(user_id, lane)
+    keep = max(s.feed_deck_served_keep, len(ids))
+    try:
+        pipe = redis.pipeline(transaction=True)
+        if reset:
+            pipe.delete(key)
+        if ids:
+            pipe.rpush(key, *[str(i) for i in ids])
+            pipe.ltrim(key, -keep, -1)
+            pipe.expire(key, s.feed_deck_served_ttl_sec)
+        await pipe.execute()
+    except Exception:  # noqa: BLE001 — страховка от дублей не важнее отданной страницы
+        _log.warning("feed-deck: served write failed (user %s)", user_id)
+
+
 async def serve_page(
     session: AsyncSession,
     redis: Redis,
@@ -723,10 +864,18 @@ async def serve_page(
     scope_sig: str = "",
     cursor: int | None,
     limit: int,
+    lane: str = LANE_DAROM,
 ) -> list[FeedRow] | None:
     """Страница deck-ветки по лесенке §6. None = Valkey недоступен → роутер идёт на legacy
-    (ступень 5); внутри лесенки 500 не бывает."""
+    (ступень 5); внутри лесенки 500 не бывает.
+
+    H6 (аудит 2026-09-25): когда курсор в колоде не найден (ступени 3 и 4), страница идёт с
+    позиции 0 колоды МИНУС отданное (`served_key`). Раньше ступень 3 искала курсор в новой
+    колоде и продолжала после него: последняя карточка первой страницы почти всегда ε-пин
+    (позиция 19), в новой колоде он глубоко — и юзер листал хвост ранжирования, а
+    отданные-но-не-свайпнутые карточки из буфера клиента приходили второй раз."""
     start = 0
+    exclude: set[int] = set()
     fresh_ids: list[int] | None = None  # ids только что собранной колоды (вливание не нужно)
     if cursor is None:
         # Ступень 1: полный reload → свежая колода (RENAME-swap поверх старой). Троттлинг
@@ -765,21 +914,18 @@ async def serve_page(
             return None
         if pos is not None:
             start = int(pos) + 1  # ступень 2: ключ жив, id найден → продолжение
-        elif alive:
-            start = 0  # ступень 4: колода жива, id из неё ушёл (пересборка без этой вещи)
         else:
-            # Ступень 3: ключ протух / Valkey рестартнул / скоуп чужой → пересборка + LPOS
-            # по новой колоде.
-            built = await build_snapshot(
-                session, redis, s, user_id=user_id, scope=scope, scope_sig=scope_sig
-            )
-            if built is None:
-                return None
-            fresh_ids = built.ids
-            try:
-                start = fresh_ids.index(cursor) + 1  # высокий скор → почти бесшовно
-            except ValueError:
-                start = 0  # ступень 4: вещь умерла → с позиции 0 новой колоды
+            if not alive:
+                # Ступень 3: ключ протух / Valkey рестартнул / скоуп чужой → пересборка.
+                built = await build_snapshot(
+                    session, redis, s, user_id=user_id, scope=scope, scope_sig=scope_sig
+                )
+                if built is None:
+                    return None
+                fresh_ids = built.ids
+            # Ступени 3 и 4 (колода жива, но курсорной вещи в ней нет): верх колоды без
+            # отданного — первая карточка = лучшая из ещё не отданных, дублей нет.
+            exclude = await _served_ids(redis, user_id, lane)
     if fresh_ids is None:
         # Живём по существующему снапшоту → на границе страницы вливаем новые вещи (§5).
         await merge_new_items(session, redis, s, user_id=user_id, scope=scope, unseen_from=start)
@@ -788,6 +934,8 @@ async def serve_page(
             return None
     else:
         tail = fresh_ids[start:]
+    if exclude:
+        tail = [i for i in tail if i not in exclude]
     # Sliding TTL на каждой отданной странице (§5). Best-effort: страница уже на руках.
     try:
         pipe = redis.pipeline(transaction=False)
@@ -801,7 +949,16 @@ async def serve_page(
         await pipe.execute()
     except Exception:  # noqa: BLE001, S110 — продление TTL не важнее отдачи страницы
         pass
-    return await _hydrate(session, scope, tail, limit)
+    rows = await _hydrate(session, scope, tail, limit)
+    await _remember_served(
+        redis,
+        s,
+        user_id=user_id,
+        lane=lane,
+        ids=[item.id for item, _n, _g in rows],
+        reset=cursor is None,
+    )
+    return rows
 
 
 # ── Обогащение сигнала при ack свайпа (§12 пп.1-2) ─────────────────────────────────────────
@@ -842,11 +999,17 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "deck_merge_lock_key",
     "sess_key",
     "affinity_key",
+    "served_key",
+    "lane_of",
+    "LANE_DAROM",
+    "LANE_KIDS",
     "deck_score",
+    "deck_score_v1",
     "explore_pin_positions",
     "build_deck",
     "affinity_by_group",
     "affinity_cached",
+    "invalidate_affinity",
     "session_bump_for_item",
     "session_boost",
     "build_metrics_line",

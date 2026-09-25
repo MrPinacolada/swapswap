@@ -972,6 +972,13 @@ class Settings(BaseSettings):
     # Rejection: hard impressions gate (Wilson bites at n=5, so a floor is required) + saturation.
     feed_rej_min_impressions: int = 20
     feed_rej_saturation: float = 0.50
+    # M6 (аудит ленты 2026-09-25): знаменатель спроса и отказов — РЕШЕНИЯ (item_interactions,
+    # «показ = решение»), а не отданные страницы. Среди решений свайп-колоды «мимо» — норма
+    # (≈ 80 %), поэтому штраф отказов считается от ПРЕВЫШЕНИЯ над общей долей «мимо» по пулу:
+    # base = (Σleft + prior·k) / (Σseen + k). Обычная вещь с долей на уровне пула штрафа не
+    # получает — без этой базы знаменатель-по-решениям утопил бы весь каталог (знак feed_score).
+    feed_rej_baseline_prior: float = 0.80
+    feed_rej_baseline_strength: float = 200.0
     # Staleness linear ramp (hours from activation): 0 at T0=72h (liquidity window) → 1 at T1=168h
     # (the 7-day prune horizon, D-08), flat after.
     feed_stale_start_h: float = 72.0
@@ -990,6 +997,12 @@ class Settings(BaseSettings):
     # SwipeLeft PK, so it IS the unique count — a 5-bot brigade can't reach the floor.
     feed_autohide_wlb: float = 0.60
     feed_autohide_min_unique: int = 8
+    # M5 (аудит 2026-09-25): автоскрытие — только за явный хлам. Кроме толпы «мимо» нужен
+    # предметный признак: дефекты от нейромодуля или хотя бы одна жалоба. Нишевая вещь, которую
+    # просто мало кто берёт, не скрывается, а уходит вниз сортировкой (§12.6). Порог доли —
+    # превышение над базой пула (см. feed_rej_baseline_*): wlb ≥ base + excess·(1 − base).
+    feed_autohide_excess: float = 0.5
+    feed_autohide_min_reports: int = 1
     # §8 nightly counter-healing (cron): recompute favorite/left/request counters from the source
     # tables (favorites/swipe_lefts/deals) so fast-path-increment drift is bounded to a day.
     # §5 anti-fake-farm dampener: a favorite from a brand-new AND unproven account (younger than
@@ -1043,8 +1056,19 @@ class Settings(BaseSettings):
     # сессия = свежая колода. Valkey общий с ARQ-брокером → eviction нельзя, гарантия — TTL
     # на КАЖДОМ deck-ключе (обязательный тест).
     feed_deck_ttl_sec: int = 1800
-    feed_deck_explore_depth: int = 60  # §4: глубина принудительных ε-слотов (три страницы)
+    # §4: глубина принудительных ε-слотов. 0 = на всю глубину колоды (L10, аудит 2026-09-25:
+    # при 60 длинные сессии глубже трёх страниц оставались без разведки и уходили в пузырь).
+    feed_deck_explore_depth: int = 0
+    # L10: ε-кандидаты берутся только ВНЕ топ-N по intrinsic (N ≤ половины пула) — иначе свежая
+    # вещь с нулём показов вынималась из верха и пинилась до позиции 54.
+    feed_deck_explore_skip_top: int = 20
     feed_deck_min_rebuild_sec: int = 0  # §8: троттлинг пересборок на refresh-спам; рычаг, не дефолт
+    # H6 (аудит 2026-09-25): последние отданные id колоды — feed:served:{uid}:{lane}. Ступень 3
+    # лесенки (протухший курсор) отдаёт новую колоду с позиции 0 МИНУС этот набор: дублей нет
+    # без клиентского дедупа (линия 0.1.2 OTA не получает). 20 = страница клиента, буфер
+    # непросвайпнутых карточек всегда внутри последней страницы.
+    feed_deck_served_keep: int = 20
+    feed_deck_served_ttl_sec: int = 86_400
     # feed-signals §12.4: сессионный буст — ЗА ФЛАГОМ, дефолт OFF (PM: включение только через
     # A/B при ≥1k юзеров; на кластеризованной альфе буст усиливает пузырь). Вес 10 — между
     # w_pers=12 и explore-rebate 15 (§12.4).

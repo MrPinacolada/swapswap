@@ -22,8 +22,9 @@ from app.core.db import SessionFactory
 from app.core.redis import redis
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import ItemStatus
+from app.models.enums import InteractionOutcome, ItemStatus
 from app.models.item import Item
+from app.models.item_interaction import ItemInteraction
 from app.models.user import User
 from app.services import feed_ranking
 
@@ -45,8 +46,39 @@ async def flush_impressions(session: AsyncSession, r: Redis) -> int:
     return len(counts)
 
 
+_DECISIONS = (InteractionOutcome.FAVORITE, InteractionOutcome.SKIP)
+
+
+async def _decisions_by_item(session: AsyncSession) -> dict[int, int]:
+    """M6: решения по ACTIVE-вещам из item_interactions (FAVORITE/SKIP — «показ = решение»),
+    только после `feed_reset_at` (M5: ручное одобрение начинает отсчёт толпы заново)."""
+    rows = (
+        await session.execute(
+            select(ItemInteraction.item_id, func.count())
+            .join(Item, Item.id == ItemInteraction.item_id)
+            .where(
+                Item.status == ItemStatus.ACTIVE,
+                ItemInteraction.outcome.in_(_DECISIONS),
+                or_(Item.feed_reset_at.is_(None), ItemInteraction.created_at > Item.feed_reset_at),
+            )
+            .group_by(ItemInteraction.item_id)
+        )
+    ).all()
+    return {int(item_id): int(n) for item_id, n in rows if item_id is not None}
+
+
+def _pool_baseline(s: Any, seen_left: list[tuple[int, int]]) -> float:
+    """Доля «мимо» среди решений по всему ACTIVE-пулу (M6), сжатая к приору."""
+    return feed_ranking.rejection_baseline(
+        s, sum(left for _seen, left in seen_left), sum(seen for seen, _left in seen_left)
+    )
+
+
 async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
-    """Recompute feed_score for every ACTIVE item. Returns the count scored. Caller commits."""
+    """Recompute feed_score for every ACTIVE item. Returns the count scored. Caller commits.
+
+    M6 (аудит ленты 2026-09-25): спрос и отказы — на решениях, а не на отданных страницах;
+    `Item.impressions` (отдано) остаётся только потолком ε-разведки."""
     settings = get_settings()
     at = now or datetime.now(UTC)
     rows = (
@@ -58,7 +90,6 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
                 Item.favorite_count,
                 Item.left_count,
                 Item.request_count,
-                Item.impressions,
                 Item.presentation_quality,
                 Item.owner_id,
                 User.rating,
@@ -72,6 +103,14 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
     ).all()
     if not rows:
         return 0
+    decisions = await _decisions_by_item(session)
+    seen = {
+        row.id: feed_ranking.seen_denominator(
+            decisions.get(row.id, 0), row.favorite_count, row.left_count
+        )
+        for row in rows
+    }
+    baseline = _pool_baseline(settings, [(seen[row.id], row.left_count) for row in rows])
     owner_ids = {row.owner_id for row in rows}
     # D-13 denominator per owner: deals that reached AGREED (accepted_at set) with them as a party.
     denom_rows = (
@@ -99,12 +138,13 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
                 favorite_count=row.favorite_count,
                 left_count=row.left_count,
                 request_count=row.request_count,
-                impressions=row.impressions,
+                impressions=seen[row.id],
                 owner_rating=row.rating,
                 owner_deal_denom=denom.get(row.owner_id, 0),
                 owner_banned_until=row.banned_until,
                 presentation_quality=row.presentation_quality,
                 group_key=row.group_key,
+                rej_baseline=baseline,
             ),
         }
         for row in rows
@@ -113,36 +153,69 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
     return len(updates)
 
 
-async def autohide_rejected(session: AsyncSession, *, settings: Any = None) -> int:
+async def _report_count(r: Redis | None, item_id: int) -> int:
+    """Число разных жалобщиков из Valkey-сета `/items/{id}/report` (окно report_dedup_ttl_sec).
+    Нет клиента или Valkey лёг → 0: без жалобы вещь не скрывается — осторожная сторона."""
+    if r is None:
+        return 0
+    try:
+        return int(await r.scard(f"report:reporters:{item_id}"))  # type: ignore[misc]
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+async def autohide_rejected(
+    session: AsyncSession, *, settings: Any = None, r: Redis | None = None
+) -> int:
     """§5: the crowd self-moderates junk. Flip ACTIVE items with a high, statistically-sure
-    left-rate → NEEDS_REVIEW (out of the deck, into the moderator queue). Gate = impressions ≥ N
-    AND Wilson-95% lower bound of the left-rate ≥ threshold AND unique left-swipers ≥ floor.
-    Returns the count hidden. Silent to the owner (ux hard-rule §3: never surface «тебя много
-    скипают»). Idempotent — a hidden item isn't ACTIVE anymore, so it won't re-trigger.
+    left-rate → NEEDS_REVIEW (out of the deck, into the moderator queue). Returns the count
+    hidden. Silent to the owner (ux hard-rule §3: never surface «тебя много скипают»).
+    Idempotent — a hidden item isn't ACTIVE anymore, so it won't re-trigger.
+
+    Гейт (M5/M6, аудит ленты 2026-09-25) — ВСЁ сразу:
+    - решений (`seen_denominator`, после `feed_reset_at`) ≥ feed_rej_min_impressions;
+    - уникальных «мимо» ≥ feed_autohide_min_unique;
+    - Wilson-LB доли «мимо» среди решений ≥ max(feed_autohide_wlb, base + excess·(1 − base)),
+      где base — доля «мимо» по пулу: обычная для свайп-колоды доля хламом не считается;
+    - явный хлам: дефекты от нейромодуля ИЛИ ≥ feed_autohide_min_reports жалоб. Нишевая вещь,
+      которую просто мало берут, не скрывается — она уходит вниз сортировкой (§12.6).
+    После ручного одобрения `feed_reset_at` обнуляет толпу — вещь не скрывается повторно на
+    тех же данных.
 
     Про «уникальных»: `left_count` дедуплицирован 1/юзер уникальным ключом `swipe_lefts`, и
     слагаемое `left_count_archived` это свойство ПОЧТИ сохраняет — архивные строки были дедуплю
     ровно так же. Единственная щель: человек, чью строку унёс ретеншн, увидит вещь снова и может
     скипнуть её второй раз — тогда один человек даст +2. Щель узкая (нужна вещь, прожившая в ленте
-    больше недели И повторно показанная тому же человеку) и работает в сторону БОЛЬШЕЙ строгости,
-    то есть чинит ровно ту проблему, ради которой заведён аккумулятор. Знаменатель при этом
-    задваивается тоже: повторный показ — это ещё один `impressions`, так что сама доля не врёт,
-    «поехать» может только floor уникальных."""
+    больше недели И повторно показанная тому же человеку) и работает в сторону БОЛЬШЕЙ строгости."""
     s = settings or get_settings()
     rows = (
         await session.execute(
-            select(Item.id, Item.left_count, Item.impressions).where(
-                Item.status == ItemStatus.ACTIVE,
-                Item.impressions >= s.feed_rej_min_impressions,
-                Item.left_count >= s.feed_autohide_min_unique,
+            select(Item.id, Item.left_count, Item.favorite_count, Item.defect_flags).where(
+                Item.status == ItemStatus.ACTIVE
             )
         )
     ).all()
-    hide_ids = [
-        row.id
+    if not rows:
+        return 0
+    decisions = await _decisions_by_item(session)
+    seen = {
+        row.id: feed_ranking.seen_denominator(
+            decisions.get(row.id, 0), row.favorite_count, row.left_count
+        )
         for row in rows
-        if feed_ranking._wilson_lb(row.left_count, row.impressions) >= s.feed_autohide_wlb
-    ]
+    }
+    base = _pool_baseline(s, [(seen[row.id], row.left_count) for row in rows])
+    bar = max(s.feed_autohide_wlb, base + s.feed_autohide_excess * (1.0 - base))
+    hide_ids: list[int] = []
+    for row in rows:
+        n = seen[row.id]
+        if n < s.feed_rej_min_impressions or row.left_count < s.feed_autohide_min_unique:
+            continue
+        if feed_ranking._wilson_lb(row.left_count, n) < bar:
+            continue
+        if not row.defect_flags and await _report_count(r, row.id) < s.feed_autohide_min_reports:
+            continue
+        hide_ids.append(row.id)
     if hide_ids:
         await session.execute(
             # Предикат по статусу в САМОМ UPDATE обязателен: выборка выше — снимок, и заявка,
@@ -174,9 +247,11 @@ async def autohide_rejected(session: AsyncSession, *, settings: Any = None) -> i
 # ничем и растёт вечно. Слагаемое `left_count_archived` кладёт туда то, что ретеншн уже унёс
 # (см. `retention.cleanup_swipe_lefts`): оно неперсонально и append-only, поэтому пересчёт из
 # источника остаётся честным, а окно хранения строк с `user_id` не сдвигается ни на час.
+# M5: «мимо» до ручного одобрения (`feed_reset_at`) не считаются — одобрение обнулило толпу.
 _HEAL_LEFT_SQL = text(
     "WITH c AS (SELECT i.id, i.left_count_archived + COALESCE("
-    "(SELECT count(*) FROM swipe_lefts sl WHERE sl.item_id = i.id), 0) AS v "
+    "(SELECT count(*) FROM swipe_lefts sl WHERE sl.item_id = i.id "
+    "AND (i.feed_reset_at IS NULL OR sl.created_at > i.feed_reset_at)), 0) AS v "
     "FROM items i WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')) "
     "UPDATE items i SET left_count = c.v FROM c "
     "WHERE c.id = i.id AND i.left_count IS DISTINCT FROM c.v"
@@ -257,6 +332,6 @@ async def recompute_feed_scores(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any
     _ = ctx
     async with SessionFactory() as session, session.begin():
         flushed = await flush_impressions(session, redis)
-        hidden = await autohide_rejected(session)
+        hidden = await autohide_rejected(session, r=redis)
         scored = await rescore(session)
     return {"impressions_flushed": flushed, "auto_hidden": hidden, "scored": scored}

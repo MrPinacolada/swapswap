@@ -518,6 +518,9 @@ async def request_item(
         item_id=item_id,
         source=source if source in CLAIM_SOURCES else None,
     )
+    # M2 (аудит ленты 2026-09-25): заявка входит в аффинность — следующая свежая колода видит её
+    # сразу, а не через feed_pers_cache_ttl.
+    await feed_deck.invalidate_affinity(redis, user.id)
     if _settings.feed_sess_enabled:
         # feed-signals §12.4 (за флагом, дефолт OFF): заявка — сильнейшее сессионное намерение
         # (+4) → эфемерный буст группы в персональной колоде. Best-effort внутри.
@@ -704,6 +707,7 @@ async def feed(
             scope=deck_scope,
             cursor=cursor,
             limit=limit,
+            lane=feed_deck.lane_of(groups),
         )
     deck_served = rows is not None
     if rows is None:

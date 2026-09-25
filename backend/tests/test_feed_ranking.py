@@ -4,10 +4,12 @@ seed, and the ranked read-path (behind feed_ranking_enabled)."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+import pytest_asyncio
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -16,9 +18,16 @@ from app.core.errors import AppError
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemCondition, ItemStatus, PointsTxType
+from app.models.enums import (
+    DealStatus,
+    InteractionOutcome,
+    ItemCondition,
+    ItemStatus,
+    PointsTxType,
+)
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.item_interaction import ItemInteraction
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
@@ -387,37 +396,190 @@ async def test_impressions_buffer_flush(sm: async_sessionmaker[AsyncSession]) ->
 
 
 async def _set_signals(
-    sm: async_sessionmaker[AsyncSession], item_id: int, *, impressions: int, left_count: int
+    sm: async_sessionmaker[AsyncSession],
+    item_id: int,
+    *,
+    impressions: int = 0,
+    left_count: int,
+    favorite_count: int = 0,
+    defects: list[str] | None = None,
 ) -> None:
     async with sm() as s, s.begin():
         it = await s.get(Item, item_id)
         assert it is not None
         it.impressions = impressions
         it.left_count = left_count
+        it.favorite_count = favorite_count
+        it.defect_flags = defects
 
 
-async def test_autohide_crowd_rejected(sm: async_sessionmaker[AsyncSession]) -> None:
-    """§5: auto-hide flips only items that clear ALL three gates — impressions ≥ 20, Wilson-LB of
-    the left-rate ≥ 0.60, unique left-swipers ≥ 8 — to NEEDS_REVIEW. The other two stay ACTIVE."""
+@pytest_asyncio.fixture
+async def redis_client() -> AsyncIterator[Redis]:
+    """Свой Valkey-клиент под event loop теста (жалобы — Valkey-сет `/items/{id}/report`)."""
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    yield client
+    await client.aclose()
+
+
+async def _normal_pool(
+    sm: async_sessionmaker[AsyncSession], *, owner: int, cid: int, n: int = 10
+) -> list[int]:
+    """Фон пула: обычные вещи с долей «мимо» 0.8 среди решений (24 из 30) — так выглядит
+    нормальная карточка в свайп-колоде, где правый свайп — редкость."""
+    ids = [await _active_item(sm, owner=owner, cid=cid) for _ in range(n)]
+    for i in ids:
+        await _set_signals(sm, i, impressions=200, left_count=24, favorite_count=6)
+    return ids
+
+
+async def test_autohide_crowd_rejected(
+    sm: async_sessionmaker[AsyncSession], redis_client: Redis
+) -> None:
+    """§5 + M5/M6 (аудит ленты 2026-09-25): автоскрытие — только за явный хлам. Толпа «мимо»
+    (доля среди РЕШЕНИЙ заметно выше, чем у пула) скрывает вещь, только если у неё есть дефекты
+    или жалоба. Нишевая вещь без дефектов и жалоб с той же толпой остаётся в ленте (уходит
+    вниз сортировкой), обычная — тем более, как и вещь с малым числом решений."""
     owner = await _user(sm, "+79995000200")
     cid = await _category(sm)
-    hide = await _active_item(sm, owner=owner, cid=cid)  # 24/30 → WLB≈0.64 → hidden
-    keep_lowrate = await _active_item(sm, owner=owner, cid=cid)  # 15/20 → WLB≈0.53 → kept
-    keep_fewimpr = await _active_item(sm, owner=owner, cid=cid)  # 4/5 high rate but <20 impr → kept
-    await _set_signals(sm, hide, impressions=30, left_count=24)
-    await _set_signals(sm, keep_lowrate, impressions=20, left_count=15)
-    await _set_signals(sm, keep_fewimpr, impressions=5, left_count=4)
+    normals = await _normal_pool(sm, owner=owner, cid=cid)
+    defect = await _active_item(sm, owner=owner, cid=cid)
+    reported = await _active_item(sm, owner=owner, cid=cid)
+    niche = await _active_item(sm, owner=owner, cid=cid)
+    few = await _active_item(sm, owner=owner, cid=cid)
+    await _set_signals(sm, defect, left_count=80, defects=["stains"])
+    await _set_signals(sm, reported, left_count=80)
+    await _set_signals(sm, niche, left_count=80, impressions=500)
+    await _set_signals(sm, few, left_count=10, defects=["stains"])
+    await redis_client.sadd(f"report:reporters:{reported}", "777")  # type: ignore[misc]
 
     async with sm() as s, s.begin():
-        n = await feed_worker.autohide_rejected(s)
-    assert n == 1
+        n = await feed_worker.autohide_rejected(s, r=redis_client)
+    assert n == 2
     async with sm() as s:
-        assert (await s.get(Item, hide)).status == ItemStatus.NEEDS_REVIEW  # out of the deck
-        assert (await s.get(Item, keep_lowrate)).status == ItemStatus.ACTIVE  # WLB below threshold
-        assert (await s.get(Item, keep_fewimpr)).status == ItemStatus.ACTIVE  # impressions gate
+        assert (await s.get(Item, defect)).status == ItemStatus.NEEDS_REVIEW
+        assert (await s.get(Item, reported)).status == ItemStatus.NEEDS_REVIEW
+        assert (await s.get(Item, niche)).status == ItemStatus.ACTIVE  # ни дефектов, ни жалоб
+        assert (await s.get(Item, few)).status == ItemStatus.ACTIVE  # решений < 20
+        for i in normals:
+            assert (await s.get(Item, i)).status == ItemStatus.ACTIVE  # 0.8 — норма пула
 
 
-# ── §8 counter healing + §5 young-account dampener ──────────────────────────────────────────────
+async def test_autohide_normal_left_share_with_defects_kept(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """M6: знаменатель по решениям делает «мимо» 80 % нормой. Вещь с дефектом, но с долей на
+    уровне пула, не скрывается — прежний абсолютный порог Wilson ≥ 0.60 скрыл бы её."""
+    owner = await _user(sm, "+79995000210")
+    cid = await _category(sm)
+    await _normal_pool(sm, owner=owner, cid=cid)
+    worn = await _active_item(sm, owner=owner, cid=cid)
+    await _set_signals(sm, worn, left_count=48, favorite_count=12, defects=["pilling"])
+    async with sm() as s, s.begin():
+        assert await feed_worker.autohide_rejected(s) == 0
+    async with sm() as s:
+        assert (await s.get(Item, worn)).status == ItemStatus.ACTIVE
+
+
+async def test_manual_approve_resets_crowd_and_is_not_rehidden(
+    sm: async_sessionmaker[AsyncSession], redis_client: Redis
+) -> None:
+    """M5: одобренная модератором вещь не скрывается повторно. Одобрение обнуляет «мимо» и
+    показы и ставит `feed_reset_at`: ни ночной пересчёт счётчиков (строки swipe_lefts ещё живы),
+    ни следующий тик автоскрытия не возвращают её в очередь на тех же данных."""
+    from app.services import moderation_service
+
+    owner = await _user(sm, "+79995000220")
+    cid = await _category(sm)
+    junk = await _active_item(sm, owner=owner, cid=cid)
+    swipers = [await _user(sm, f"+7999503{k:04d}") for k in range(80)]
+    async with sm() as s, s.begin():
+        for u in swipers:
+            s.add(SwipeLeft(user_id=u, item_id=junk))
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    async with sm() as s:
+        assert (await s.get(Item, junk)).left_count == 80  # строки swipe_lefts — источник
+    await _normal_pool(sm, owner=owner, cid=cid)
+    await _set_signals(sm, junk, left_count=80, impressions=300, defects=["stains"])
+    async with sm() as s, s.begin():
+        assert await feed_worker.autohide_rejected(s, r=redis_client) == 1
+
+    await moderation_service.manual_approve(
+        sm, item_id=junk, moderator_id=owner, condition=ItemCondition.GOOD, category_id=cid
+    )
+    async with sm() as s:
+        it = await s.get(Item, junk)
+        assert it is not None and it.status == ItemStatus.ACTIVE
+        assert it.left_count == 0 and it.impressions == 0 and it.feed_reset_at is not None
+
+    # Следующие 5 минут и ночь: пересчёт счётчиков + автоскрытие на тех же строках swipe_lefts.
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+        assert await feed_worker.autohide_rejected(s, r=redis_client) == 0
+    async with sm() as s:
+        it = await s.get(Item, junk)
+        assert it is not None and it.status == ItemStatus.ACTIVE and it.left_count == 0
+
+
+def test_rejection_relative_to_pool_keeps_sign_of_normal_items() -> None:
+    """M6 (приёмка): на синтетике feed_score не меняет знак у нормальных вещей. Обычная карточка
+    свайп-колоды — 24 «мимо» из 30 решений; при прежней абсолютной шкале на знаменателе решений
+    она получала полный штраф −40 и уходила в минус, от базы пула — ноль штрафа."""
+    s = get_settings()
+    now = datetime.now(UTC)
+    aged = dict(now=now, activated_at=now - timedelta(hours=100))
+    base = feed_ranking.rejection_baseline(s, total_left=2400, total_seen=3000)  # пул ≈ 0.8
+    normal = compute_feed_score(
+        s, **_base(**aged, left_count=24, favorite_count=6, impressions=30), rej_baseline=base
+    )
+    no_lefts = compute_feed_score(
+        s, **_base(**aged, left_count=0, favorite_count=6, impressions=30), rej_baseline=base
+    )
+    assert normal == pytest.approx(no_lefts)  # доля на уровне пула — штрафа нет
+    assert normal > 0
+    old_scale = compute_feed_score(
+        s, **_base(**aged, left_count=24, favorite_count=6, impressions=30)
+    )
+    assert old_scale < 0  # то, от чего защищает база: прежняя шкала переворачивала знак
+    junk = compute_feed_score(
+        s, **_base(**aged, left_count=60, favorite_count=0, impressions=60), rej_baseline=base
+    )
+    assert junk < normal  # явный хлам штраф получает
+
+
+async def test_rescore_denominator_is_decisions_not_delivered(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """M6: доля спроса считается по решениям (item_interactions), а отданные страницы
+    (`impressions`) в feed_score не входят вовсе — они только потолок ε-разведки."""
+    owner = await _user(sm, "+79995000230")
+    viewer = await _user(sm, "+79995000231")
+    cid = await _category(sm)
+    decided = await _active_item(sm, owner=owner, cid=cid)
+    quiet = await _active_item(sm, owner=owner, cid=cid)
+    delivered = await _active_item(sm, owner=owner, cid=cid)
+    for i in (decided, quiet, delivered):
+        await _set_signals(sm, i, left_count=0, favorite_count=5)
+    await _set_signals(sm, delivered, left_count=0, favorite_count=5, impressions=1000)
+    async with sm() as s, s.begin():
+        for k in range(100):
+            s.add(
+                ItemInteraction(
+                    user_id=viewer,
+                    item_id=decided,
+                    category_key="TOPS_BOTTOMS",
+                    group_key="TOPS",
+                    outcome=InteractionOutcome.FAVORITE if k < 5 else InteractionOutcome.SKIP,
+                )
+            )
+    async with sm() as s, s.begin():
+        await feed_worker.rescore(s)
+    async with sm() as s:
+        d = (await s.get(Item, decided)).feed_score
+        q = (await s.get(Item, quiet)).feed_score
+        dl = (await s.get(Item, delivered)).feed_score
+    assert d < q  # 5 лайков из 100 решений — слабее, чем 5 из 5
+    assert dl == pytest.approx(q)  # 1000 отданных карточек на скор не влияют
 
 
 async def test_heal_recomputes_counters_from_source(sm: async_sessionmaker[AsyncSession]) -> None:

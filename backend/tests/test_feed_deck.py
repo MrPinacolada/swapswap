@@ -45,9 +45,7 @@ async def _user(
     opt_in: bool = False,
 ) -> int:
     async with sm() as s, s.begin():
-        u = User(
-            phone=phone, district=district, city=district, taste_profile_opt_in=opt_in
-        )
+        u = User(phone=phone, district=district, city=district, taste_profile_opt_in=opt_in)
         s.add(u)
         await s.flush()
         return u.id
@@ -146,12 +144,27 @@ def test_deck_score_formula(monkeypatch: pytest.MonkeyPatch) -> None:
     assert negative == pytest.approx(50.0 - 0.5 * s.feed_w_sess)
 
 
-def test_explore_pin_positions_match_spec() -> None:
-    """§4: ε=0.15, depth=60 → шаг ⌈1/ε⌉=7, позиции 5, 12, 19, …, 54 (3 пина на первых 20)."""
+def test_explore_pin_positions_match_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§4: ε=0.15 → шаг ⌈1/ε⌉=7, позиции 5, 12, 19, … (3 пина на первых 20). L10: по умолчанию
+    на всю глубину колоды (не до 60), короткая колода — не меньше страницы; явная глубина —
+    прежний рычаг."""
     s = get_settings()
-    positions = feed_deck.explore_pin_positions(s)
-    assert positions == [5, 12, 19, 26, 33, 40, 47, 54]
+    positions = feed_deck.explore_pin_positions(s, deck_len=130)
+    assert positions[:8] == [5, 12, 19, 26, 33, 40, 47, 54]
+    assert positions[-1] == 124 and max(positions) >= 100  # разведка и на глубине 100+
     assert len([p for p in positions if p < 20]) == 3  # сегодняшняя плотность 3/20 сохранена
+    assert feed_deck.explore_pin_positions(s, deck_len=3) == [5, 12, 19]  # минимум страница
+    monkeypatch.setattr(s, "feed_deck_explore_depth", 60)
+    assert feed_deck.explore_pin_positions(s, deck_len=130) == [5, 12, 19, 26, 33, 40, 47, 54]
+
+
+def test_explore_pin_positions_min_one_per_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """L10: при малом ε (шаг ⌈1/ε⌉ шире страницы) на каждой странице по 20 всё равно есть слот."""
+    s = get_settings()
+    monkeypatch.setattr(s, "feed_explore_epsilon", 0.02)  # ⌈1/ε⌉ = 50 > 20
+    positions = feed_deck.explore_pin_positions(s, deck_len=200)
+    for page in range(10):
+        assert any(page * 20 <= p < (page + 1) * 20 for p in positions), page
 
 
 def test_build_deck_sorts_by_score_len_preserved() -> None:
@@ -405,7 +418,7 @@ async def test_deck_dead_cursor_serves_from_top(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """§6 ступень 4: id курсора в новой колоде не найден (вещь умерла) → отдать с позиции 0.
-    Повторы возможны только для показанных-но-нерешённых карт — это штатно."""
+    H6: минус отданное — показанные-но-нерешённые карты второй раз не приходят."""
     _deck_on(monkeypatch, epsilon=0.0)
     owner = await _user(sm, "+79996000100")
     viewer = await _user(sm, "+79996000101")
@@ -420,7 +433,7 @@ async def test_deck_dead_cursor_serves_from_top(
         it["id"]
         for it in (await api.get(f"/items/feed?limit=2&cursor={b}", headers=_auth(viewer))).json()
     ]
-    assert page == [a, c]  # с нуля новой колоды, без мёртвой b
+    assert page == [c] and a not in page  # с нуля новой колоды, без мёртвой b и отданной a
 
 
 async def test_deck_alive_key_missing_id_serves_from_top(
@@ -430,13 +443,14 @@ async def test_deck_alive_key_missing_id_serves_from_top(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """§6 ступень 4 (вариант «ключ жив»): колода пересобрана без курсорной вещи (другое
-    устройство) → LPOS None при живом ключе → с позиции 0, не 500."""
+    устройство) → LPOS None при живом ключе → с позиции 0 минус отданное (H6), не 500."""
     _deck_on(monkeypatch, epsilon=0.0)
     owner = await _user(sm, "+79996000110")
     viewer = await _user(sm, "+79996000111")
     cid = await _category(sm)
     a = await _item(sm, owner=owner, cid=cid, score=90.0)
     b = await _item(sm, owner=owner, cid=cid, score=80.0)
+    c = await _item(sm, owner=owner, cid=cid, score=70.0)
     assert (await api.get("/items/feed?limit=2", headers=_auth(viewer))).status_code == 200
     # «Пересборка» другим устройством без b.
     await r.lrem(feed_deck.deck_key(viewer), 0, str(b))  # type: ignore[misc]
@@ -444,7 +458,7 @@ async def test_deck_alive_key_missing_id_serves_from_top(
         it["id"]
         for it in (await api.get(f"/items/feed?limit=2&cursor={b}", headers=_auth(viewer))).json()
     ]
-    assert page[0] == a
+    assert page == [c] and a not in page  # a уже в буфере клиента — второй раз не приходит
 
 
 async def test_deck_scope_change_between_devices_rebuilds(
@@ -810,9 +824,7 @@ async def test_herfindahl_warning_fires_on_full_single_group_deck(
         await _item(sm, owner=owner, cid=cid, score=90.0 - i)
     with caplog.at_level(logging.WARNING, logger="app.services.feed_deck"):
         assert (await api.get("/items/feed", headers=_auth(viewer))).status_code == 200
-    assert any(
-        rec.levelno == logging.WARNING and "пузырь" in rec.message for rec in caplog.records
-    )
+    assert any(rec.levelno == logging.WARNING and "пузырь" in rec.message for rec in caplog.records)
 
 
 def _metrics_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -920,16 +932,12 @@ async def test_session_boost_events_and_firewall(
     assert float(raw["TOPS"].split("|")[0]) == pytest.approx(2.0)  # favorite +2
     # Быстрый left (<1.2с) → −1; медленный — не событие.
     assert (
-        await api.post(
-            "/swipes/left", json={"item_id": b, "dwell_ms": 400}, headers=_auth(viewer)
-        )
+        await api.post("/swipes/left", json={"item_id": b, "dwell_ms": 400}, headers=_auth(viewer))
     ).status_code == 204
     raw = await r.hgetall(feed_deck.sess_key(viewer))  # type: ignore[misc]
     assert float(raw["TOPS"].split("|")[0]) == pytest.approx(1.0, abs=0.01)
     assert (
-        await api.post(
-            "/swipes/left", json={"item_id": c, "dwell_ms": 5000}, headers=_auth(viewer)
-        )
+        await api.post("/swipes/left", json={"item_id": c, "dwell_ms": 5000}, headers=_auth(viewer))
     ).status_code == 204
     raw = await r.hgetall(feed_deck.sess_key(viewer))  # type: ignore[misc]
     assert float(raw["TOPS"].split("|")[0]) == pytest.approx(1.0, abs=0.01)
