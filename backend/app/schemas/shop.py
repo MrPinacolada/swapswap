@@ -203,8 +203,18 @@ class ShopFilters(BaseModel):
     only: ShopFilterOnly
 
 
+class ShopFeedCard(ShopProductCard):
+    """Карточка колоды `GET /shop/feed`: та же форма + служебная пометка выдачи (S-LOG).
+
+    `explore` — карточка пришла ε-подмесом, а не по рангу. Клиент возвращает её в теле решения
+    (`ShopDecisionIn.explore`), и журнал отделяет разведку от ранжированного без пересчёта на
+    сервере. Только в ленте: в сохранённых и сетке магазина подмеса нет."""
+
+    explore: bool = False
+
+
 class ShopFeedPage(BaseModel):
-    items: list[ShopProductCard]
+    items: list[ShopFeedCard]
     # Непрозрачная строка; null = колода кончилась (→ экран «Открыть SWAP Даром», 11).
     next_cursor: str | None = None
 

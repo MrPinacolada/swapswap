@@ -111,6 +111,7 @@ from app.models.shop_out_intent import random_id as intent_random_id
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
+    ShopFeedCard,
     ShopFeedPage,
     ShopFilterCategory,
     ShopFilterOnly,
@@ -1169,9 +1170,16 @@ async def feed(
     h = await _hydrate(session, page_ids)
     # Курсора это не касается: запрос отдельный, по уже выбранным id, и ни `where`, ни `order_by`
     # колоды он не трогает.
-    items = cards_for(
-        storage, h, page_ids, await in_wardrobe_ids(session, user_id=user_id, product_ids=page_ids)
-    )
+    explore_set = set(explore_ids)
+    items = [
+        ShopFeedCard(**card.model_dump(), explore=card.id in explore_set)
+        for card in cards_for(
+            storage,
+            h,
+            page_ids,
+            await in_wardrobe_ids(session, user_id=user_id, product_ids=page_ids),
+        )
+    ]
 
     if first_page:
         analytics.emit(

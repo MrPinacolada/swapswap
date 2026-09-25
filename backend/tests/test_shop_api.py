@@ -1160,6 +1160,29 @@ async def test_first_page_explores_a_category_the_rank_would_never_show(
     assert all(i in d_ids for i in page2)
 
 
+async def test_feed_card_marks_the_explore_slot_for_the_decision_log(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """S-LOG: клиент возвращает `explore` в теле решения, значит карточка колоды обязана его нести.
+    Ровно ε-слот помечен, ранжированные — нет; на второй странице подмеса нет вовсе."""
+    _d_ids, c_ids = await _catalogue(sm, dresses=25, coats=5)
+    uid = await _user(sm, "+79995550053")
+    r = await api.get("/shop/feed", headers=_auth(uid), params={"limit": 10})
+    assert r.status_code == 200, r.text
+    flagged = {it["id"] for it in r.json()["items"] if it["explore"] is True}
+    shown = {it["id"] for it in r.json()["items"]}
+    assert len(flagged) == 1 and flagged <= set(c_ids), r.json()["items"]
+    assert all(it["explore"] is False for it in r.json()["items"] if it["id"] not in flagged)
+    r2 = await api.get(
+        "/shop/feed",
+        headers=_auth(uid),
+        params={"limit": 10, "cursor": r.json()["next_cursor"]},
+    )
+    assert r2.status_code == 200, r2.text
+    assert not any(it["explore"] for it in r2.json()["items"])
+    assert shown.isdisjoint(it["id"] for it in r2.json()["items"])
+
+
 async def test_explore_off_gives_pure_rank(
     api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
