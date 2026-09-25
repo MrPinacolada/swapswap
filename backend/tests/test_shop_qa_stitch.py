@@ -96,7 +96,13 @@ async def test_real_connector_sync_writes_products(
         for p in products:
             assert isinstance(p.attrs, dict), type(p.attrs)
             assert p.attrs.get("branch") in ("women", "kids")
-            assert p.status in (ShopProductStatus.ACTIVE, ShopProductStatus.UNMAPPED)
+            # M10: распроданное по фиду (в фикстурах есть `available="false"`) — SOLD_OUT.
+            expected = (
+                (ShopProductStatus.ACTIVE, ShopProductStatus.UNMAPPED)
+                if p.available
+                else (ShopProductStatus.SOLD_OUT,)
+            )
+            assert p.status in expected, (p.title, p.status, p.available)
         # D-0.35: бельё/купальники не импортируются
         titles = " ".join(p.title.lower() for p in products)
         for bad in ("бюстгальтер", "трусы", "купальник", "боди", "термобель"):
@@ -199,7 +205,8 @@ async def test_ostin_kids_cards_land_in_the_kids_feed(sm: SM) -> None:
         # Склейка цветов дошла до БД: у карточки один `external_key`, а цветов несколько.
         merged = list(
             await s.scalars(
-                select(ShopProduct).where(ShopProduct.external_key == "OWNK01036AO02-14")
+                # M11: ключ — база артикула + отпечаток подгруппы, без цвета и цены.
+                select(ShopProduct).where(ShopProduct.external_key.startswith("OWNK01036AO02~"))
             )
         )
         assert len(merged) == 1

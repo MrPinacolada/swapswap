@@ -284,7 +284,12 @@ def _store_live_where() -> list[ColumnElement[bool]]:
 
 def _visible_where(position: str) -> list[ColumnElement[bool]]:
     """Товар виден в ленте позиции: ACTIVE, магазин живой (CRM + env), размещение магазина
-    подходит ленте, ветка товара (`attrs.branch`, дефолт по размещению) совпадает с лентой."""
+    подходит ленте, ветка товара (`attrs.branch`, дефолт по размещению) совпадает с лентой.
+
+    Плюс наличие по фиду (M10) и свежесть (SZ-NULL): снятие уже переводит распроданное в
+    SOLD_OUT, но ACTIVE ставят и пути CRM (решение по узлу, включение магазина) — `available`
+    здесь держит распроданное вне ленты до ближайшего снятия. Пропавшая из фида карточка уходит
+    из ленты после `shop_feed_hide_after_misses` пропусков, а не через двое суток на SOLD_OUT."""
     placements = _PLACEMENTS[position]
     branch_default = case(
         (ShopStore.placement == ShopPlacement.KIDS, literal("kids")), else_=literal("women")
@@ -292,6 +297,8 @@ def _visible_where(position: str) -> list[ColumnElement[bool]]:
     branch = func.coalesce(ShopProduct.attrs["branch"].astext, branch_default)
     return [
         ShopProduct.status == ShopProductStatus.ACTIVE,
+        ShopProduct.available.is_(True),
+        ShopProduct.missing_streak < get_settings().shop_feed_hide_after_misses,
         *_store_live_where(),
         ShopStore.placement.in_(placements),
         branch == _BRANCH[position],
@@ -744,7 +751,9 @@ def _card(
     meta = _picture_meta(storage, prod)
     pictures = [m.url for m in meta]
     sizes_in_stock: list[str] = []
-    if prod.has_sizes:
+    # M10: снятый фидом размер лежит с `stock = 0` (колонки `available` у SKU нет), а у
+    # распроданной по фиду карточки (`available = false`) в наличии нет ни одного размера.
+    if prod.has_sizes and prod.available:
         seen: set[str] = set()
         for sku in skus:
             if (sku.stock is None or sku.stock > 0) and sku.size_label not in seen:

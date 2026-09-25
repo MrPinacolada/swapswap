@@ -527,6 +527,11 @@ class StoreConnector:
         """
         return groups
 
+    def legacy_keys(self, group: list[RawOffer]) -> tuple[str, ...]:
+        """Ключи, под которыми карточка этой группы могла лежать в базе до смены правила ключа
+        (M11). Дефолт — нет: правило ключа у магазина не менялось."""
+        return ()
+
     # ── что показываем ───────────────────────────────────────────────────────────────────────
     def display_title(self, raw: RawOffer) -> str:
         """Название карточки. Дефолт — как в фиде; магазин, который пишет цвет хвостом названия
@@ -621,6 +626,7 @@ class StoreConnector:
             content_hash="",
             node_category_key=node_category_key,
             description=self.description_of(head),
+            legacy_keys=self.legacy_keys(group),
         )
         product.content_hash = content_hash(product)
         return product
