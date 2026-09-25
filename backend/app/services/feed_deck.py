@@ -1113,26 +1113,29 @@ async def refresh_tail(
         except Exception:  # noqa: BLE001, S110 — TTL лока доснимет сам
             pass
     if res.rerank_log is not None:
-        m = res.rerank_log
-        _log.info(
-            "feed-deck rerank: user=%s lane=%s mode=%s tail=%d kendall_tau=%.3f "
-            "top10_changed=%d staleness=%d rank_ms=%.2f ms=%.2f lock_wait_ms=%.1f seed=%d",
-            user_id,
-            lane,
-            m["mode"],
-            len(m["after"]),
-            # τ — метрика анализа, не выдачи: на каждой N-й странице (по сиду), на остальных −9
-            # («не считали»), чтобы O(n log n) по хвосту не шло в каждую страницу.
-            kendall_tau(m["before"], m["after"])
-            if m["seed"] % s.feed_rerank_tau_every == 0
-            else -9.0,
-            m["top_changed"],
-            m["staleness"],
-            m["rank_ms"],
-            m["ms"],
-            waited,
-            m["seed"],
-        )
+        try:
+            m = res.rerank_log
+            _log.info(
+                "feed-deck rerank: user=%s lane=%s mode=%s tail=%d kendall_tau=%.3f "
+                "top10_changed=%d staleness=%d rank_ms=%.2f ms=%.2f lock_wait_ms=%.1f seed=%d",
+                user_id,
+                lane,
+                m["mode"],
+                len(m["after"]),
+                # τ — метрика анализа, не выдачи: на каждой N-й странице (по сиду), на остальных −9
+                # («не считали»), чтобы O(n log n) по хвосту не шло в каждую страницу.
+                kendall_tau(m["before"], m["after"])
+                if m["seed"] % s.feed_rerank_tau_every == 0
+                else -9.0,
+                m["top_changed"],
+                m["staleness"],
+                m["rank_ms"],
+                m["ms"],
+                waited,
+                m["seed"],
+            )
+        except Exception:  # noqa: BLE001 — лог не важнее страницы (гейт D, L-3)
+            _log.warning("feed-deck: rerank log failed (user %s)", user_id)
     return res
 
 

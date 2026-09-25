@@ -1497,17 +1497,28 @@ def session_start(stamps: Sequence[datetime], now: datetime, s: Settings) -> dat
     return start
 
 
+_EPS: Final = 1e-6
+
+
+def _ratio(num: float, den: float) -> float:
+    """(p+m)/(ê+m) с полом: ячейка может уйти в минус, если подложку строили на другом наборе
+    признаков (флаги backend и worker разъехались, у товара появились атрибуты после ночи) — живая
+    дельта сторнирует то, чего в подложке не было. Лифт тогда плоский, а не падение страницы
+    (security-гейт волны D, M-1)."""
+    return max(num, _EPS) / max(den, _EPS)
+
+
 def _finalize(prof: LiveProfile, s: Settings) -> None:
     """Иерархические лифты по агрегату (один проход backfitting) и вклад на единицу веса."""
     m = prof.m
     prof.trust = prof.n_lane / (prof.n_lane + s.taste_trust_k) if prof.n_lane > 0 else 0.0
     for (f, v), cell in prof.long.items():
         if f == F_GROUP:
-            prof.group_rho[v] = (cell[0] + m) / (prof.e_hat(cell) + m)
+            prof.group_rho[v] = _ratio(cell[0] + m, prof.e_hat(cell) + m)
     for (f, v), cell in prof.long.items():
         if f == F_ATOM:
             g_rho = prof.group_rho.get(prof.groups.get(v, ""), 1.0)
-            prof.atom_rho[v] = (cell[0] + m) / (prof.e_hat(cell) * g_rho + m)
+            prof.atom_rho[v] = _ratio(cell[0] + m, prof.e_hat(cell) * g_rho + m)
     # Атрибуты: ê = Σ по атомикам ρ_группы·ρ_атомика·ê_базы — цвет относительно атомика.
     attr_hat: dict[tuple[str, str], list[float]] = {}
     for (f, v), cell in prof.long.items():
@@ -1533,10 +1544,10 @@ def _finalize(prof: LiveProfile, s: Settings) -> None:
             chain = rho * prof.group_rho.get(prof.groups.get(v, ""), 1.0)
         elif f in ATTR_FEATURES:
             ah = attr_hat.get(key, [p, e_hat])
-            rho = (ah[0] + m) / (ah[1] + m)
-            chain = (p + m) / (e_hat + m)
+            rho = _ratio(ah[0] + m, ah[1] + m)
+            chain = _ratio(p + m, e_hat + m)
         else:
-            rho = (p + m) / (e_hat + m)
+            rho = _ratio(p + m, e_hat + m)
             chain = rho
         lift = math.log2(rho)
         prof.lift_long[key] = lift
@@ -1661,6 +1672,14 @@ def shop_gender(
     return feed if feed in KID_GENDERS else None
 
 
+_IN_CHUNK: Final = 10_000  # IN (…) пачками: лимит asyncpg — 32 767 параметров (урок M16)
+
+
+def _chunks(ids: Sequence[int]) -> Iterable[Sequence[int]]:
+    for k in range(0, len(ids), _IN_CHUNK):
+        yield ids[k : k + _IN_CHUNK]
+
+
 async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
     """Атрибуты вещей Даром из `item_features` (Ф3). Кэш процесса, отрицательный тоже: у вещи без
     строки признаков атрибутов нет, спрашивать базу на каждой странице незачем."""
@@ -1674,25 +1693,30 @@ async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, A
             out[i] = hit
     if miss:
         f = ItemFeatures
-        rows = (
-            await session.execute(
-                select(
-                    f.item_id,
-                    f.color_primary,
-                    f.color_confidence,
-                    f.color_secondary,
-                    f.print,
-                    f.style_tags,
-                    f.silhouette,
-                    f.attrs_confidence,
-                    f.kids_gender,
-                    f.size_code,
-                ).where(f.item_id.in_(miss))
+        got: dict[int, Attrs] = {}
+        for miss_chunk in _chunks(miss):
+            rows = (
+                await session.execute(
+                    select(
+                        f.item_id,
+                        f.color_primary,
+                        f.color_confidence,
+                        f.color_secondary,
+                        f.print,
+                        f.style_tags,
+                        f.silhouette,
+                        f.attrs_confidence,
+                        f.kids_gender,
+                        f.size_code,
+                    ).where(f.item_id.in_(miss_chunk))
+                )
+            ).all()
+            got.update(
+                {
+                    int(r[0]): _attrs_of(*r[1:8]) + _kid_attrs(r[8], [r[9]] if r[9] else [])
+                    for r in rows
+                }
             )
-        ).all()
-        got = {
-            int(r[0]): _attrs_of(*r[1:8]) + _kid_attrs(r[8], [r[9]] if r[9] else []) for r in rows
-        }
         for i in miss:
             a = got.get(i, ())
             _feat_cache.put(("da", i), a)
@@ -1713,28 +1737,32 @@ async def _shop_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, At
             out[i] = hit
     if miss:
         f = ShopProductFeatures
-        rows = (
-            await session.execute(
-                select(
-                    f.product_id,
-                    f.color_primary,
-                    f.color_confidence,
-                    f.color_secondary,
-                    f.print,
-                    f.style_tags,
-                    f.silhouette,
-                    f.attrs_confidence,
-                    f.source,
-                    f.kids_gender,
-                    f.feed_gender,
-                ).where(f.product_id.in_(miss))
+        got: dict[int, Attrs] = {}
+        for miss_chunk in _chunks(miss):
+            rows = (
+                await session.execute(
+                    select(
+                        f.product_id,
+                        f.color_primary,
+                        f.color_confidence,
+                        f.color_secondary,
+                        f.print,
+                        f.style_tags,
+                        f.silhouette,
+                        f.attrs_confidence,
+                        f.source,
+                        f.kids_gender,
+                        f.feed_gender,
+                    ).where(f.product_id.in_(miss_chunk))
+                )
+            ).all()
+            got.update(
+                {
+                    int(r[0]): (_attrs_of(*r[1:8]) if r[8] == SOURCE_SONNET else ())
+                    + _kid_attrs(shop_gender(r[8], r[9], r[7], r[10]), [])
+                    for r in rows
+                }
             )
-        ).all()
-        got = {
-            int(r[0]): (_attrs_of(*r[1:8]) if r[8] == SOURCE_SONNET else ())
-            + _kid_attrs(shop_gender(r[8], r[9], r[7], r[10]), [])
-            for r in rows
-        }
         for i in miss:
             a = got.get(i, ())
             _feat_cache.put(("sa", i), a)

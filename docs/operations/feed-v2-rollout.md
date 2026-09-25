@@ -104,9 +104,23 @@ https://claude.ai/artifact/G5UcvZ4L8BE5s181KWHWsH*
 | `SHOP_FEED_HIDE_AFTER_MISSES` | 1 | сколько снятий без товара до скрытия, 1–2 | дефолт |
 | `MODERATION_KIDS_GENDER` | false | ось «на кого рассчитана вещь» в модерации Даром | после платного vision-регресса |
 | `ATTENTION_FAST_MULT` | 1.5 | вес быстрого скипа | 1.0, если нужно «скип = 1» |
+| `SHOP_ATTR_FEATURES` | true | волна D, Ф4: цвет, принт, стиль, силуэт в скоре Shop | true |
+| `FEED_ATTR_FEATURES` | false | то же для Даром | вместе с `FEED_PROFILE_V2=on` |
+| `PROFILE_COLOR_NEIGHBOR_CREDIT` | 0.4 | доля решения соседним цветам | дефолт |
+| `SHOP_SOFT_QUOTA` | true | Ф5: мягкая квота на магазин вместо ярусов (не больше 40 % страницы) | true |
+| `SHOP_STORE_REPEAT_PENALTY` / `SHOP_STORE_PAGE_SHARE` / `SHOP_LIVE_W_FRESH` | 2 / 0.4 / 20 | параметры мягкой квоты и свежесть при ней | дефолт |
+| `FEED_KIDS_PROFILE` | false | Ф6: пол ребёнка и размер в детских лентах | **только после текстов legal** (docs/legal-drafts/kids-profile-2026-09-25.md) |
+| `FEED_RERANK_TAU_EVERY` | 5 | Kendall τ в логе пересортировки на каждой N-й странице | дефолт |
 
 Остальные параметры (`PROFILE_*`, `ATTENTION_*`, калибровка колоды `FEED_RERANK_*`,
-`FEED_QUOTA_*`, `FEED_COLD_*`) на проде не трогать. Если меняешь, то одинаково у backend и worker.
+`FEED_QUOTA_*`, `FEED_COLD_*`) на проде не трогать.
+
+**Флаги профиля — одинаково у backend и worker:** `FEED_ATTR_FEATURES`, `SHOP_ATTR_FEATURES`,
+`FEED_KIDS_PROFILE`, `PROFILE_*`. Ночь (worker) строит подложку по своим флагам, лента (backend)
+читает по своим. Разъехавшиеся флаги не роняют ленту (гейт D, M-1: лифт ограничен снизу, Shop
+падает на формулу волны A), но профиль врёт до следующей ночи. `FEED_KIDS_PROFILE` только на worker
+копил бы данные о ребёнке, которые никто не читает. При выключении флага ночь сама удаляет уже
+записанные детские признаки.
 Удалены `FEED_W_SESS` и `SHOP_W_SESS`. Если они заданы в Coolify, они просто игнорируются.
 
 ## Откат

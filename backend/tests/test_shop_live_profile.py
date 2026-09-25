@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import random
 import statistics
@@ -885,3 +886,50 @@ async def test_even_a_strong_store_love_is_capped_at_forty_percent(
     ids = [int(it["id"]) for it in body["items"]]
     assert len(ids) == 10
     assert sum(1 for pid in ids if pid in set(by_store[loved])) == 4
+
+
+# ── Гейт security волны D: профиль не роняет страницу ────────────────────────────────────────
+
+
+def test_negative_cell_gives_flat_lift_not_a_crash() -> None:
+    """M-1: подложку строили на другом наборе признаков (флаги backend и worker разъехались,
+    атрибуты у товара появились после ночи) — живая дельта увела ячейку в минус. Лифт должен
+    остаться конечным, а не `math domain error` на всей странице."""
+    prof = feed_profile.LiveProfile(
+        user_id=1,
+        lane=TasteLane.ADULT,
+        enabled=True,
+        weights={"store": 6.0, "color1": 12.0},
+        r_u={"shop": 0.2},
+    )
+    prof.long[("store", "7")] = [-9.0, 0.0, -40.0, 3.0]
+    prof.long[("color1", "RED")] = [-6.0, 0.0, -10.0, 2.0]
+    prof.long[("_attr:color1", "RED|DRESSES")] = [-6.0, 0.0, -10.0, 2.0]
+    feed_profile._finalize(prof, get_settings())
+    assert all(math.isfinite(v) for v in prof.terms.values())
+
+
+async def test_shop_page_survives_a_failing_live_profile(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-1: упал живой профиль — страница уходит по формуле волны A (200, а не 500), и лог выдачи
+    пишет её же."""
+    cat = await _catalogue(sm, stores=2, per_cat=3)
+
+    async def boom(*_a: Any, **_k: Any) -> Any:
+        raise ValueError("math domain error")
+
+    monkeypatch.setattr(feed_profile, "live_profile", boom)
+    uid = await _user(sm, "+79996660031")
+    body = await _page(api, uid)
+    ids = [int(it["id"]) for it in body["items"]]
+    assert ids
+    redis = Redis.from_url(shop_live.redis_url, decode_responses=True)
+    try:
+        meta = await feed_log.lookup(
+            redis, user_id=uid, stream=feed_log.shop_stream("main"), item_id=ids[0]
+        )
+    finally:
+        await redis.aclose()
+    assert meta is not None and meta.policy_version == f"shop-v1-{shop_live.feed_policy_rev}"
+    _ = cat

@@ -270,3 +270,88 @@ async def test_shop_kids_gender_sql_equals_score_many(
     # Правило пола: уверенный Sonnet → BOY; неуверенный → фид GIRL; UNCLEAR → фид BOY.
     genders = {pid: dict(feats[pid].attrs).get(F_KID_GENDER) for pid in pids[:5]}
     assert list(genders.values()) == ["BOY", "GIRL", "BOY", "GIRL", None], genders
+
+
+async def test_kid_rows_purged_when_flag_is_off(sm: SM, r: Redis, kids_on: Settings) -> None:
+    """Гейт security D, M-3: флаг Kids выключили — ночь снимает уже записанные производные данные
+    о ребёнке сразу, а не через недельный полный пересчёт."""
+    from app.models.user_feature_taste import UserFeatureTaste
+    from app.workers import feed_signals
+
+    await seed_categories(sm)
+    boys = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 4)
+    uid = await user(sm, "+79990007007")
+    await _decide(sm, uid, boys, InteractionOutcome.FAVORITE, now() - 3 * H)
+    await feed_signals.recompute_feature_taste(sm, r, settings=kids_on, now=now())
+    async with sm() as s:
+        kid = await s.scalars(
+            select(UserFeatureTaste.feature).where(UserFeatureTaste.feature.like("kid\\_%"))
+        )
+        assert set(kid) >= {"kid_gender", "kid_size"}
+    kids_on.feed_kids_profile = False
+    try:
+        await feed_signals.recompute_feature_taste(sm, r, settings=kids_on, now=now() + H)
+    finally:
+        kids_on.feed_kids_profile = True
+    async with sm() as s:
+        left = list(
+            await s.scalars(
+                select(UserFeatureTaste.feature).where(UserFeatureTaste.feature.like("kid\\_%"))
+            )
+        )
+    assert left == []
+
+
+async def test_kid_size_sql_equals_score_many(sm: SM, kids_on: Settings) -> None:
+    """Размер ребёнка у товара Shop в SQL — лучший вклад среди детских размеров в наличии, как у
+    `score_many` (профиль синтетический: живая детская лента магазинов размеры не учит — у сердца
+    размера нет; код обязан быть верным к тому дню, когда источник появится)."""
+    await seed_categories(sm)
+    seen = datetime.now(UTC) - timedelta(days=1)
+    stock = [["KIDS_H_104", "KIDS_H_110"], ["KIDS_H_98"], [], ["APPAREL_44", "KIDS_H_128"], None]
+    async with sm() as s, s.begin():
+        st = ShopStore(
+            connector_key="admitad_kz",
+            network=ShopNetwork.ADMITAD,
+            external_id="kz",
+            name="Детский",
+            placement=ShopPlacement.MAIN,
+            ready_for_feed=True,
+        )
+        s.add(st)
+        await s.flush()
+        pids: list[int] = []
+        for n, sizes in enumerate(stock):
+            p = ShopProduct(
+                store_id=st.id,
+                external_key=f"kz-{n}",
+                title=f"Детское {n}",
+                category_key="KIDS_CLOTHES",
+                price=1990,
+                pictures=[f"https://cdn.example/kz/{n}.jpg"],
+                out_url="https://ad.example/?subid={subid}",
+                status=ShopProductStatus.ACTIVE,
+                attrs={"branch": "kids"},
+                sizes_in_stock=sizes,
+            )
+            p.first_seen_at = seen
+            s.add(p)
+            await s.flush()
+            pids.append(p.id)
+    prof = feed_profile.LiveProfile(
+        user_id=1,
+        lane=TasteLane.KIDS_SHOP,
+        enabled=True,
+        weights={F_KID_SIZE: 12.0},
+        trust=0.8,
+        terms={(F_KID_SIZE, "KIDS_H_104"): 0.9, (F_KID_SIZE, "KIDS_H_98"): -0.7},
+    )
+    async with sm() as s:
+        terms = await shop_service._live_terms(s, prof, seed=3)
+        stmt = select(ShopProduct.id, terms.expr.label("p")).where(ShopProduct.id.in_(pids))
+        sql = {int(i): float(v) for i, v in (await s.execute(stmt)).all()}
+        feats = await feed_profile.shop_features(s, pids, kids_on)
+    want = feed_profile.score_many(prof, feats.values(), seed=3).scores
+    for pid in pids:
+        assert sql[pid] == pytest.approx(want[pid], abs=1e-9), pid
+    assert sql[pids[0]] > 0 > sql[pids[1]] and sql[pids[2]] == 0.0 == sql[pids[3]]

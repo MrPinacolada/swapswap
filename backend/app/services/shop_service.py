@@ -970,6 +970,7 @@ def _kid_size_term(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[
     if not table:
         return None
     blob = literal(dict(table), JSONB)
+    keys = literal(sorted(table), ARRAY(String))
     z = func.unnest(ShopProduct.sizes_in_stock).table_valued("v").render_derived()
     best = (
         select(func.max(func.coalesce(cast(blob.op("->>")(z.c.v), Float), 0.0)))
@@ -977,7 +978,9 @@ def _kid_size_term(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[
         .where(cast(z.c.v, String).like("KIDS\\_%"))
         .scalar_subquery()
     )
-    return func.coalesce(best, 0.0)
+    # Подзапрос по unnest — только у товаров, где есть хоть один размер из профиля (`&&` по GIN):
+    # у остальных вклад и так 0, а SubPlan на каждой строке каталога стоил ~1,3 мкс (гейт D, L-1).
+    return case((ShopProduct.sizes_in_stock.overlap(keys), func.coalesce(best, 0.0)), else_=0.0)
 
 
 def _attr_terms(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[Any] | None:
@@ -1371,20 +1374,31 @@ async def feed(
     shadow = s.shop_profile_v2 == "shadow" and s.feed_signals_enabled
     if live or shadow:
         t0 = time.perf_counter()
-        prof = await feed_profile.live_profile(
-            session,
-            redis,
-            s,
-            user_id=user_id,
-            lane=lane,
-            surface=feed_profile.SRC_SHOP,
-            now=cur.anchor if keyset else now,
-            until=cur.anchor if keyset else None,
-        )
+        try:
+            # Savepoint: ошибка базы в профиле откатывает только его — без этого транзакция
+            # запроса осталась бы прерванной, и следующий SELECT страницы упал бы всё равно.
+            async with session.begin_nested():
+                prof = await feed_profile.live_profile(
+                    session,
+                    redis,
+                    s,
+                    user_id=user_id,
+                    lane=lane,
+                    surface=feed_profile.SRC_SHOP,
+                    now=cur.anchor if keyset else now,
+                    until=cur.anchor if keyset else None,
+                )
+        except Exception:  # noqa: BLE001 — профиль не важнее страницы (security-гейт D, M-1)
+            # Страница уходит по формуле волны A, и лог выдачи пишет её же, а не v2: строки
+            # решений не должны числиться за формулой, которой страница не собиралась.
+            _log.warning("shop-feed: live profile failed (user %s)", user_id, exc_info=True)
+            prof = None
+            live = False
+            shadow = False
         # Метрика сборки профиля — на первой странице (как `shop-feed build:`), на остальных
         # только медленная: строка на каждую страницу каждого человека забила бы лог.
         ms = (time.perf_counter() - t0) * 1000.0
-        if first_page or ms > s.shop_profile_slow_ms:
+        if prof is not None and (first_page or ms > s.shop_profile_slow_ms):
             _log.log(
                 logging.INFO if ms <= s.shop_profile_slow_ms else logging.WARNING,
                 "shop-feed profile: user=%s lane=%s mode=%s decisions=%.1f ms=%.1f",

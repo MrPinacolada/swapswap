@@ -1028,6 +1028,13 @@ async def recompute_feature_taste(
         await session.execute(
             delete(UserFeatureTaste).where(UserFeatureTaste.user_id.not_in(_opted_users_subq()))
         )
+        if not settings.feed_kids_profile:
+            # Флаг Kids (Ф6) выключен — производных данных о ребёнке (пол, размер) быть не должно:
+            # снимаем и записанное, пока флаг был включён, а не ждём недельного полного пересчёта
+            # (инкрементальный трогает только людей с новыми событиями; security-гейт D, M-3).
+            await session.execute(
+                delete(UserFeatureTaste).where(UserFeatureTaste.feature.like("kid\\_%"))
+            )
         pop = await compute_profile_pop(session, redis, settings, as_of=as_of)
         if full is None:
             full = (
