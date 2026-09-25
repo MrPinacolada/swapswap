@@ -723,10 +723,13 @@ ATTRS_VERSION = 1
 WARMTHS: tuple[str, ...] = ("LIGHT", "MID", "WARM")
 KIDS_GENDERS: tuple[str, ...] = shop_features.KIDS_GENDERS
 _ATTR_MAX_TOKENS = 400
-#: Оценка токенов одного атрибутного запроса без картинки (system + тул + название) и ответа;
-#: уточняется по usage пилота (`scripts/shop_frames_pilot.py --attrs`).
-_EST_ATTR_PROMPT_TOKENS = 1_300
-_EST_ATTR_OUT_TOKENS = 170
+#: Оценка токенов одного атрибутного запроса без картинки (system + тул + название) и ответа —
+#: по usage пилота 25.09 (98 позиций, `scripts/shop_frames_pilot.py --attrs`): статичный префикс
+#: ≈ 2 470 токенов (из кэша промпта у 97 из 98), некэшируемая часть с кадром 512 px ≈ 705, ответ
+#: ≈ 333. Оценка — ВЕРХНЯЯ, без кэша (им бюджет режет партию): ≈ $0,005 за позицию; факт пилота
+#: с кэшем — $0,0027.
+_EST_ATTR_PROMPT_TOKENS = 2_700
+_EST_ATTR_OUT_TOKENS = 340
 _URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
 
 
@@ -1296,6 +1299,16 @@ async def spent_today_usd(session: AsyncSession, settings: Settings) -> float:
         usage = b.usage or {}
         if b.status == "ended" and ("in" in usage or "out" in usage):
             total += batch_usd(settings, int(usage.get("in") or 0), int(usage.get("out") or 0))
+            # Кэш промпта (атрибуты, 25.09): чтение — 0,1 ставки входа, запись — 1,25. В
+            # `input_tokens` Anthropic их не включает, без поправки факт занижался бы.
+            total += batch_usd(
+                settings,
+                round(
+                    0.1 * int(usage.get("cache_read") or 0)
+                    + 1.25 * int(usage.get("cache_write") or 0)
+                ),
+                0,
+            )
         else:
             total += float(usage.get("est_usd") or 0.0)
     return total
@@ -1893,6 +1906,9 @@ async def _apply_attr_row(  # noqa: PLR0913
     usage["out"] += int(u.get("output_tokens") or 0)
     # Кэш промпта (best-effort в Batch): сколько входа прочитано из кэша — для замера экономии.
     usage["cache_read"] = usage.get("cache_read", 0) + int(u.get("cache_read_input_tokens") or 0)
+    usage["cache_write"] = usage.get("cache_write", 0) + int(
+        u.get("cache_creation_input_tokens") or 0
+    )
     if message.get("stop_reason") == "refusal":
         counts["invalid"] += 1
         shop_features.record_failure(feats, sig=sig, error="refusal")

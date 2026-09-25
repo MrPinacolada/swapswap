@@ -481,12 +481,14 @@ async def test_budget_zero_or_attrs_off_sends_no_attrs(
 
 async def test_attrs_go_first_in_the_budget(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
     """Бюджета хватает на атрибуты, но не на перестановку: уходят только a{pid}."""
-    _attrs_on(monkeypatch)
+    # Ставки ×10, как в бюджетном тесте кадров: иначе центовая гранулярность бюджета не даёт
+    # выразить «два атрибута и половину перестановки».
+    _attrs_on(monkeypatch, cost_neuro_in_usd_mtok=30.0, cost_neuro_out_usd_mtok=150.0)
     ids = await _seed_mixed(sm)
     s = get_settings()
     attr_usd = shop_frames.estimate_attr_usd(s)
     pos_usd = shop_frames.estimate_position_usd(s)
-    assert 2 * attr_usd < pos_usd, "предпосылка теста: атрибут дешевле перестановки"
+    assert attr_usd < pos_usd, "предпосылка теста: атрибут дешевле перестановки"
     cents = int((2 * attr_usd + 0.5 * pos_usd) * 100) + 1
     await _budget(sm, cents)
     fake = DeletingBatches()
@@ -499,11 +501,36 @@ async def test_attrs_go_first_in_the_budget(sm: SM, monkeypatch: pytest.MonkeyPa
     async with sm() as session, session.begin():
         await session.execute(update(ShopFrameBatch).values(status="ended"))
         await session.execute(text("DELETE FROM shop_frame_batches"))
-    _attrs_on(monkeypatch, shop_attrs_max_per_batch=1)
+    _attrs_on(
+        monkeypatch,
+        shop_attrs_max_per_batch=1,
+        cost_neuro_in_usd_mtok=30.0,
+        cost_neuro_out_usd_mtok=150.0,
+    )
     await _budget(sm, 10_000)
     batch = await submit_batch(sm, MemoryStorageProvider(), s, fetch=_fetch, client=fake.client())
     assert batch is not None
     assert sum(1 for cid in batch.items if cid.startswith("a")) == 1
+
+
+async def test_spent_counts_prompt_cache_tokens(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Чтение кэша промпта — 0,1 ставки входа, запись — 1,25; `input_tokens` их не включает."""
+    _attrs_on(monkeypatch)
+    s = get_settings()
+    async with sm() as session, session.begin():
+        session.add(
+            ShopFrameBatch(
+                batch_id="b-cache",
+                model="m",
+                status="ended",
+                items={},
+                usage={"in": 1000, "out": 100, "cache_read": 20_000, "cache_write": 2_000},
+            )
+        )
+    async with sm() as session:
+        spent = await shop_frames.spent_today_usd(session, s)
+    expected = shop_frames.batch_usd(s, 1000 + 2_000 + 2_500, 100)
+    assert spent == pytest.approx(expected)
 
 
 async def test_box_requests_are_bit_for_bit_unchanged_by_attrs(
