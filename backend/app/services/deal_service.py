@@ -58,7 +58,14 @@ from app.models.enums import (
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
-from app.services import analytics, audit_service, chat_service, rating_service, user_block_service
+from app.services import (
+    analytics,
+    audit_service,
+    chat_service,
+    feed_ranking,
+    rating_service,
+    user_block_service,
+)
 from app.services.points_service import (
     InsufficientPoints,
     apply_ledger_entry,
@@ -1509,6 +1516,9 @@ async def moderator_restore_item(
             )
         item.status = ItemStatus.ACTIVE
         item.rejected_reason = None
+        # M5 (аудит ленты 2026-09-25): модератор вернул вещь сам — толпа «мимо» считается с нуля,
+        # как при ручном одобрении из очереди (иначе автоскрытие снимало бы её снова).
+        feed_ranking.reset_crowd(item, datetime.now(UTC))
         meta = {**(item.moderation_meta or {})}
         meta.pop("reason_code", None)  # иначе карточка снова ветвится как «снята»
         meta["manual_takedown"] = False

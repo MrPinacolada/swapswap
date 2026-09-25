@@ -5,6 +5,7 @@ and the retention workers always have a precise, consistent clock:
 
 - `Item.activated_at` — set on the FIRST → ACTIVE (the 72h-liquidity clock; not reset on a
   later re-activation after a fallen-through deal).
+- `Item.reactivated_at` — set on EVERY → ACTIVE (L26: окно вливания живой колоды).
 - `Item.terminal_at` — set on → HANDED_OVER / REJECTED (photo-purge clock); CLEARED when the
   item leaves a terminal status (e.g. REJECTED → PENDING on resubmit) so it isn't purged.
 - `Deal.cancelled_at` — set on → CANCELLED (chat-purge clock).
@@ -48,6 +49,8 @@ def _stamp_lifecycle(session: Session, flush_context: Any, instances: Any) -> No
                     obj.feed_score = freshness_seed(
                         get_settings(), obj.condition, obj.presentation_quality
                     )
+                # L26: каждый вход в ACTIVE — окно рантайм-вливания колоды его видит.
+                obj.reactivated_at = now
                 obj.terminal_at = None
             elif obj.status in _ITEM_TERMINAL:
                 obj.terminal_at = now

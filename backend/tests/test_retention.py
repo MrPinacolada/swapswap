@@ -1243,6 +1243,34 @@ async def test_live_left_increment_survives_the_archive(
     assert await _counters(sm, item_id) == (3, 2, 1)
 
 
+async def test_archive_skips_lefts_before_manual_approve_reset(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """M5 (аудит ленты 2026-09-25): ручное одобрение обнуляет толпу (`feed_reset_at`). Протухшие
+    «мимо», поставленные ДО одобрения, удаляются, но в аккумулятор не идут — иначе ночь
+    возвращала бы одобренной вещи прежний числитель и автоскрытие срабатывало бы снова."""
+    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100004)
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.feed_reset_at = datetime.now(UTC) - timedelta(days=7, hours=12)  # между 8д и 7д
+        item.left_count = 0
+    viewer = await _user(sm, "+79995100499")
+    async with sm() as s, s.begin():
+        # Один протухший «мимо» ПОСЛЕ одобрения (7,2 суток назад) — он в аккумулятор идёт.
+        s.add(
+            SwipeLeft(
+                user_id=viewer,
+                item_id=item_id,
+                created_at=datetime.now(UTC) - timedelta(days=7, hours=5),
+            )
+        )
+    assert await retention.cleanup_swipe_lefts(sm, days=7) == 3
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    assert await _counters(sm, item_id) == (2, 1, 1)  # архив 1 (после сброса) + 1 живой
+
+
 # ── Security 21.09: H-1 (shop_favorites/shop_swipes_left ушедших) и M-4 (subid 12 мес) ────────
 async def _shop_product(sm: async_sessionmaker[AsyncSession]) -> int:
     from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus

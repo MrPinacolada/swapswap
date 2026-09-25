@@ -41,7 +41,14 @@ from app.schemas.deal import (
     PostDisputeIn,
     ReceiverConfirmIn,
 )
-from app.services import analytics, chat_service, deal_service, ops_notify, push_service
+from app.services import (
+    analytics,
+    chat_service,
+    deal_service,
+    feed_deck,
+    ops_notify,
+    push_service,
+)
 from app.services.deal_service import DealActionView
 from app.services.images import process_image_full_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
@@ -124,9 +131,7 @@ async def _broadcast(
     await manager.send_to_user(view.receiver_id, {**base, "role": "receiver"})
     targets = [view.giver_id, view.receiver_id] if push_to is None else push_to
     if targets:
-        await push_service.notify(
-            sm, user_ids=targets, event_type=event, entity_id=view.deal_id
-        )
+        await push_service.notify(sm, user_ids=targets, event_type=event, entity_id=view.deal_id)
 
 
 @router.get("", response_model=list[DealRead])
@@ -271,12 +276,17 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
 
 
 @router.post("/{deal_id}/withdraw", response_model=DealRead)
-async def withdraw(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+async def withdraw(
+    deal_id: int, user: CurrentUser, sm: SessionmakerDep, redis: RedisDep
+) -> DealRead:
     """Receiver «Отменить заявку» (T1d, D-97): REQUESTED→CANCELLED, холда/штрафа/квоты нет,
     item назад в ленту. WS — ТОЛЬКО владельцу (зеркало decline: инициатор получает REST-ответ,
     self-echo не нужен; не _broadcast — тот шлёт обеим сторонам). Тап владельца по устаревшей
     accept-карточке ловит 409 deal_not_requested — «Этот запрос уже не активен»."""
     view = await deal_service.withdraw(sm, receiver_id=user.id, deal_id=deal_id)
+    if view.transitioned:
+        # M2 (аудит ленты 2026-09-25): отозванная заявка выпадает из аффинности — кэш сбрасываем.
+        await feed_deck.invalidate_affinity(redis, user.id)
     # WS ТОЛЬКО на реальном переходе (ревью D-97): идемпотентный replay по сделке, закрытой
     # ДРУГОЙ причиной (GIVER_DECLINE/таймаут/...), слал бы giver'у ложный RECEIVER_WITHDRAW —
     # и превращал бы /withdraw в бесплатный WS-спам по любой исторической CANCELLED-сделке.

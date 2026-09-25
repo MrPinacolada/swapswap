@@ -111,6 +111,7 @@ from app.services import (
     audit_service,
     billing_service,
     deal_service,
+    feed_ranking,
     feedback_service,
     moderation_service,
     ops_notify,
@@ -305,9 +306,24 @@ async def neuro_audit(
     return out
 
 
+async def _forget_reports(redis: Redis, item_id: int) -> None:
+    """M5 (аудит ленты 2026-09-25): человек вернул вещь в ленту — жалобы до его решения
+    рассмотрены. Иначе старая жалоба держала бы открытым гейт автоскрытия («дефект или жалоба»),
+    и новая толпа «мимо» снимала бы одобренную вещь без единой новой жалобы. Сторож повторной
+    перепроверки (`report:fired`) не трогаем: он бережёт платный вызов нейромодуля. Best-effort."""
+    try:
+        await redis.delete(feed_ranking.report_reporters_key(item_id))
+    except Exception:  # noqa: BLE001 — вердикт модератора важнее уборки Valkey
+        _log.warning("admin: report set reset failed (item %s)", item_id)
+
+
 @router.post("/moderation/items/{item_id}/approve", response_model=ItemModerationActionResult)
 async def moderation_approve(
-    item_id: int, body: ManualApproveIn, mod: ModeratorUser, sm: SessionmakerDep
+    item_id: int,
+    body: ManualApproveIn,
+    mod: ModeratorUser,
+    sm: SessionmakerDep,
+    redis: RedisDep,
 ) -> ItemModerationActionResult:
     """Moderator approves a NEEDS_REVIEW item → ACTIVE with condition + price (D-02, D-27).
     Idempotent by status (already-resolved → 422). Notifies the owner over WS."""
@@ -318,6 +334,7 @@ async def moderation_approve(
         condition=body.condition,
         category_id=body.category_id,
     )
+    await _forget_reports(redis, item_id)
     await manager.send_to_user(owner_id, payload)
     # Ручной вердикт — тот же пуш, что у автоматического (D-129 C1): для владелицы разницы нет,
     # а ждала она его дольше (очередь к человеку — это часы, а не секунды).
@@ -454,7 +471,7 @@ async def moderation_takedown(
 
 @router.post("/moderation/items/{item_id}/restore", response_model=ItemModerationActionResult)
 async def moderation_restore(
-    item_id: int, mod: ModeratorUser, sm: SessionmakerDep
+    item_id: int, mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep
 ) -> ItemModerationActionResult:
     """D-103: вернуть в ленту вещь, снятую по ошибке или после удовлетворённого обжалования.
 
@@ -463,6 +480,7 @@ async def moderation_restore(
     Сделки не воскресают — вещь возвращается свободной.
     """
     owner_id = await deal_service.moderator_restore_item(sm, item_id=item_id, moderator_id=mod.id)
+    await _forget_reports(redis, item_id)
     await manager.send_to_user(
         owner_id,
         {

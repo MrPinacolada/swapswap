@@ -13,9 +13,13 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.models.enums import ItemCondition
+
+if TYPE_CHECKING:  # models/lifecycle импортирует этот модуль — рантайм-импорт модели зациклил бы
+    from app.models.item import Item
 
 _Z = 1.96  # 95% Wilson lower bound
 
@@ -110,6 +114,49 @@ def _wilson_lb(successes: int, impressions: int) -> float:
     return max(0.0, (centre - margin) / (1 + _Z * _Z / n))
 
 
+def seen_denominator(decisions: int, favorite_count: int, left_count: int) -> int:
+    """M6 (аудит ленты 2026-09-25): знаменатель спроса и отказов — решения по карточке
+    (item_interactions FAVORITE/SKIP, «показ = решение»), а не отданные страницы: отданная, но
+    не долистанная карточка ничего не говорит о вещи. Снизу — сами счётчики лайков и «мимо»:
+    каждый из них тоже решение, а сырьё решений живёт 90 дней и пишется только при включённом
+    сборе сигналов — без этой подстраховки доля «мимо» могла бы уйти за 1."""
+    return max(decisions, favorite_count + left_count, 0)
+
+
+def rejection_baseline(s: Settings, total_left: int, total_seen: int) -> float:
+    """Общая доля «мимо» среди решений по пулу, сжатая к приору (feed_rej_baseline_*). Среди
+    решений свайп-колоды «мимо» — норма, поэтому штраф и автоскрытие меряют ПРЕВЫШЕНИЕ над ней."""
+    k = max(s.feed_rej_baseline_strength, 0.0)
+    if total_seen + k <= 0:
+        return s.feed_rej_baseline_prior
+    return (total_left + s.feed_rej_baseline_prior * k) / (total_seen + k)
+
+
+def rejection_excess(wlb: float, baseline: float) -> float:
+    """0..1: насколько нижняя граница доли «мимо» выше базы пула (0 — на уровне или ниже)."""
+    if baseline >= 1.0:
+        return 0.0
+    return max(wlb - baseline, 0.0) / (1.0 - baseline)
+
+
+def report_reporters_key(item_id: int) -> str:
+    """Valkey-сет разных жалобщиков на вещь (`POST /items/{id}/report`, окно
+    report_dedup_ttl_sec). Читает его и автоскрытие M5: без жалобы или дефекта вещь не скрыть."""
+    return f"report:reporters:{item_id}"
+
+
+def reset_crowd(item: Item, now: datetime) -> None:
+    """M5 (аудит ленты 2026-09-25): человек посмотрел вещь и вернул её в ленту (ручное одобрение
+    из очереди, восстановление после снятия) — толпа считается заново. Без сброса автоскрытие
+    срабатывало через 5 минут на тех же «мимо». Показы (отдано) тоже с нуля: вещь снова получает
+    ε-разведку. Спрос (лайки, заявки) настоящий и не трогается. `feed_reset_at` держит ночной
+    пересчёт, ретеншн и знаменатель решений. Жалобы в Valkey сбрасывает вызывающий роутер."""
+    item.left_count = 0
+    item.left_count_archived = 0
+    item.impressions = 0
+    item.feed_reset_at = now
+
+
 def _photo_term(s: Settings, presentation_quality: float | None) -> float:
     """Layer-2 photo signal → bounded contribution. None (pre-Layer-2 item) → 0."""
     if presentation_quality is None:
@@ -160,7 +207,13 @@ def compute_feed_score(
     owner_banned_until: datetime | None,
     presentation_quality: float | None = None,
     group_key: str | None = None,  # сезонность (owner 2026-07-24); None → без штрафа
+    rej_baseline: float = 0.0,
+    rej_impressions: int | None = None,
 ) -> float:
+    """`impressions` — знаменатель спроса (и отказов, если `rej_impressions` не задан). Воркер
+    передаёт сюда РЕШЕНИЯ (`seen_denominator`, M6), в `rej_impressions` — решения после сброса
+    толпы (M5), а `rej_baseline` — долю «мимо» по пулу (`rejection_baseline`): штраф считается
+    от превышения над ней. 0 — прежняя абсолютная шкала."""
     age_h = (now - activated_at).total_seconds() / 3600.0 if activated_at else 0.0
 
     score = s.feed_w_fresh * _freshness(s, age_h)
@@ -176,10 +229,13 @@ def compute_feed_score(
     req = _shrunk_rate(request_count, impressions, s.feed_req_prior_alpha, s.feed_req_prior_beta)
     score += s.feed_w_req * min(req / s.feed_req_saturation, 1.0)
 
-    # Rejection: only once statistically sure (hard impressions gate + Wilson lower bound).
-    if impressions >= s.feed_rej_min_impressions:
-        wlb = _wilson_lb(left_count, impressions)
-        score -= s.feed_w_rej * min(wlb / s.feed_rej_saturation, 1.0)
+    # Rejection: only once statistically sure (hard impressions gate + Wilson lower bound). M6:
+    # от превышения над базой пула — обычная для свайп-колоды доля «мимо» штрафа не даёт.
+    rej_n = impressions if rej_impressions is None else rej_impressions
+    if rej_n >= s.feed_rej_min_impressions:
+        wlb = _wilson_lb(left_count, rej_n)
+        excess = rejection_excess(wlb, rej_baseline)
+        score -= s.feed_w_rej * min(excess / s.feed_rej_saturation, 1.0)
 
     # Reputation: newcomer-floored (0 until enough deals; never negative — bad givers sink by
     # opportunity cost, not a penalty). Gate on deal COUNT, not rating (rating defaults 5.0).

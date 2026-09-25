@@ -87,6 +87,14 @@ class Item(Base, IdCreatedMixin):
     # (photo-purge clock, cleared on resubmit back to a non-terminal status).
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # L26 (аудит ленты 2026-09-25): КАЖДЫЙ вход в ACTIVE, включая повторный (отказ хозяйки,
+    # таймаут заявки, ручное одобрение). `activated_at` ставится один раз и держит часы 72 ч,
+    # поэтому вернувшаяся вещь в живую колоду не вливалась до пересборки.
+    reactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # M5 (аудит 2026-09-25): точка отсчёта толпы. Ручное одобрение модератором обнуляет
+    # «мимо» и показы и ставит сюда время: ночной пересчёт и знаменатель решений считают только
+    # то, что было ПОСЛЕ, иначе автоскрытие срабатывало снова через 5 минут на тех же данных.
+    feed_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Geo (D-03): feed is filtered by district (current + 1 neighbor / city, B-46).
     district: Mapped[str | None] = mapped_column(String(120), index=True)
     # ⚠️ PRIVATE — the true pickup point. NEVER serialize lat/lon into any Read schema or

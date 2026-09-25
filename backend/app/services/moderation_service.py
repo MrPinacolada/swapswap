@@ -41,7 +41,7 @@ from app.models.enums import (
 )
 from app.models.favorite import Favorite
 from app.models.item import Item
-from app.services import analytics, push_service
+from app.services import analytics, feed_ranking, push_service
 from app.services.category_service import (
     ATOMIC_LABEL_LEXICON,
     ATOMIC_TO_GROUP,
@@ -1432,6 +1432,8 @@ async def manual_approve(
         apply_prices(item, compute_price_points(category.base_price_points, condition))  # D-150
         item.status = ItemStatus.ACTIVE
         item.rejected_reason = None
+        # M5 (аудит ленты 2026-09-25): человек посмотрел вещь и вернул её — толпа с нуля.
+        feed_ranking.reset_crowd(item, datetime.now(UTC))
         item.moderation_meta = {
             **(item.moderation_meta or {}),
             "manual_approve": True,

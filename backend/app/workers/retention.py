@@ -403,11 +403,15 @@ async def pseudonymize_phones(sm: async_sessionmaker[AsyncSession], *, settings:
 # ПД сюда не переезжают: `user_id` остаётся в удаляемой строке, наверх поднимается обезличенное
 # число «сколько раз мимо». Обычная агрегация, разрешённая ст. 5 ч. 7 ровно потому, что
 # деанонимизировать в ней нечего.
+#
+# M5 (аудит ленты 2026-09-25): «мимо», поставленные ДО ручного одобрения (`feed_reset_at`), в
+# аккумулятор не идут — одобрение модератором обнулило толпу, строки просто удаляются.
 _ARCHIVE_SWIPE_LEFTS_SQL = text(
     "WITH deleted AS ("
-    "  DELETE FROM swipe_lefts WHERE created_at < :cutoff RETURNING item_id"
+    "  DELETE FROM swipe_lefts WHERE created_at < :cutoff RETURNING item_id, created_at"
     "), agg AS ("
-    "  SELECT item_id, count(*) AS n FROM deleted GROUP BY item_id"
+    "  SELECT d.item_id, count(*) AS n FROM deleted d JOIN items it ON it.id = d.item_id"
+    "  WHERE it.feed_reset_at IS NULL OR d.created_at > it.feed_reset_at GROUP BY d.item_id"
     "), bumped AS ("
     "  UPDATE items i SET left_count_archived = i.left_count_archived + agg.n"
     "  FROM agg WHERE i.id = agg.item_id RETURNING i.id"
