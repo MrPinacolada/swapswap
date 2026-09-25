@@ -1,0 +1,100 @@
+"""ShopInteraction — пер-юзерный журнал решений по карточкам Shop (план ленты 25.09, S-LOG;
+аудит §7, шаг 0). Близнец `item_interactions` для ленты магазинов.
+
+Зачем: без строки «что решила, на какой позиции, как долго смотрела» веса ленты магазинов нечем
+калибровать, а учёбе на курсоре нечего сворачивать. `shop_favorites` / `shop_swipe_lefts` для
+этого не годятся — это СОСТОЯНИЕ (снятое сердце исчезает без следа, повторный скип перезаписывает
+срок), а не журнал решений.
+
+Решения схемы:
+- исходы HEART / UNHEART / SKIP / WARDROBE (`ShopInteractionOutcome`). **OUT нет и не будет**:
+  уход в магазин живёт только в `shop_out_intents` без товара в открытом виде (M-1/D-60). Строка
+  «человек + товар + точное время» рядом с `shop_out_clicks (product_id, subid, created_at)`
+  восстанавливала бы связку subid → человек одним джойном — ровно то, что закрывал M-1. Живому
+  профилю уход отдаётся эфемерным счётчиком Valkey без `product_id` (`shop_signal_service`);
+- пишется ТОЛЬКО при `feed_signals_enabled` (D-127, гард как в `feed_signal_service`), в той же
+  транзакции, что само действие;
+- `product_id` SET NULL — снятие карточки из каталога не стирает вкусовой факт; `store_id` тоже
+  SET NULL; `category_key`/`group_key`/`color_family` — СНИМОК строкой на момент решения
+  (атомики ретайрятся, D-71; фид может перемапить карточку);
+- `lane` — линия профиля по ТОВАРУ: `ADULT` или `KIDS_SHOP` (ветка `attrs.branch`, по умолчанию
+  от размещения магазина — то же правило, что у видимости в ленте). `KIDS_DAROM` здесь не
+  встречается, он у вещей Даром;
+- телеметрия внимания и позиция — те же имена и типы, что у тела свайпа Даром
+  (`SwipeSignalIn`), все NULL у старого клиента; `explore` присылает клиент;
+- без unique (user_id, product_id): после срока скрытия товар возвращается в ленту и получает
+  второе настоящее решение; ретраи одного HTTP-вызова гасятся `interaction_id` в Valkey.
+
+`user_id` CASCADE не срабатывает на удаление аккаунта (оно мягкое) — строки уносит
+`retention.purge_deleted_user_signals` после того же grace, что у `item_interactions`.
+
+Ретеншн: строка живёт `interaction_retention_days` (90), позиционные колонки (`position`,
+`session_seq`, `explore`) NULL-яются через `interaction_position_ttl_days` (14) — оба прохода в
+`workers/retention.py`, НЕ за мастер-флагом: сбор могут выключить, а хранение сверх срока от этого
+законнее не станет.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, IdCreatedMixin
+from app.models.enums import ShopInteractionOutcome
+
+LANE_ADULT: Final = "ADULT"
+LANE_KIDS_SHOP: Final = "KIDS_SHOP"
+SHOP_LANES: Final = (LANE_ADULT, LANE_KIDS_SHOP)
+
+
+class ShopInteraction(Base, IdCreatedMixin):
+    __tablename__ = "shop_interactions"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    product_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL")
+    )
+    store_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("shop_stores.id", ondelete="SET NULL")
+    )
+    outcome: Mapped[ShopInteractionOutcome] = mapped_column(
+        Enum(ShopInteractionOutcome, name="shop_interaction_outcome"), nullable=False
+    )
+    lane: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Снимки на момент решения. NULL у категории — карточка без атомика (в ленту такие не
+    # попадают, но сердце из сохранённых на перемапленной карточке возможно).
+    category_key: Mapped[str | None] = mapped_column(String(40))
+    group_key: Mapped[str | None] = mapped_column(String(40))
+    # Семья цвета из `attrs.color` (`shop_color_map.color_family`); NULL — слово неизвестно.
+    color_family: Mapped[str | None] = mapped_column(String(24))
+    # Телеметрия внимания и позиция — зеркало `SwipeSignalIn` (feed-signals §4.1/§12.1).
+    dwell_ms: Mapped[int | None] = mapped_column(Integer)
+    photo_views: Mapped[int | None] = mapped_column(SmallInteger)
+    zoomed: Mapped[bool | None] = mapped_column(Boolean)
+    position: Mapped[int | None] = mapped_column(SmallInteger)
+    session_seq: Mapped[int | None] = mapped_column(SmallInteger)
+    explore: Mapped[bool | None] = mapped_column(Boolean)
+
+    __table_args__ = (
+        CheckConstraint("lane IN ('ADULT', 'KIDS_SHOP')", name="ck_shop_interactions_lane"),
+        # Живая свёртка профиля читает «события человека после as_of»; ретеншн удалённых — по
+        # ведущей колонке того же индекса.
+        Index("ix_shop_interactions_user_created", "user_id", "created_at"),
+        # Ретеншн сканирует по времени; created_at монотонен, таблица append-only (как у
+        # `item_interactions`).
+        Index("ix_shop_interactions_created_brin", "created_at", postgresql_using="brin"),
+    )

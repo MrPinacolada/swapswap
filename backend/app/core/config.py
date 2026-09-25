@@ -1088,6 +1088,11 @@ class Settings(BaseSettings):
     # §12.1 (legal): position/session_seq + deck-пара explore/deck_position NULL-яются раньше
     # самой строки — позиционные данные исчерпывают цель за две недели.
     interaction_position_ttl_days: int = Field(14, ge=1)
+    # План ленты 25.09 (S-LOG): уход в магазин в журнал решений Shop не пишется (M-1/D-60), живой
+    # профиль получает его эфемерным счётчиком Valkey `feed:shop:out:{uid}` по (линия, атомик,
+    # магазин, семья цвета) без `product_id`. Столько секунд счётчик живёт после последнего ухода —
+    # это окно сессии, дальше уход виден профилю только ночью через `shop_out_intents`.
+    shop_out_counter_ttl_sec: int = Field(1800, ge=60, le=86_400)
     # §3.2: Beta-прайор долей решений в агрегате вкуса (μ0.25, s4 — favorite бесплатен (D-18),
     # базовая доля правых свайпов заметно выше, чем у item-side CTR-прайоров feed_fav_*).
     taste_prior_alpha: float = 1.0

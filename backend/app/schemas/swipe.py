@@ -44,10 +44,29 @@ def _clamped_int(v: object, hi: int) -> int | None:
     return None
 
 
-class SwipeSignalIn(BaseModel):
-    """Общее тело right/left: item_id + сигнальный довесок (§4.1 + §12.1)."""
+def clamped_bool(v: object) -> bool | None:
+    """Булев довесок по той же доктрине «клэмп, не 422»: 1/0 и "true"/"false" понимаем,
+    неразборчивое — None."""
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return bool(v)
+    if isinstance(v, str):
+        low = v.strip().lower()
+        if low in ("true", "1"):
+            return True
+        if low in ("false", "0"):
+            return False
+    return None
 
-    item_id: int
+
+class SignalFieldsIn(BaseModel):
+    """Сигнальный довесок решения по карточке (§4.1 + §12.1) без id карточки.
+
+    Один источник имён и типов для обеих лент: тело свайпа Даром (`SwipeSignalIn` ниже) и тело
+    решений по карточке Shop (`schemas.shop.ShopDecisionIn`, план ленты 25.09 S-LOG) — чтобы
+    бэк и мобилка не разошлись в названиях полей между лентами."""
+
     # Идемпотентность ретраев HTTP-вызова (§3.1): Valkey SET NX EX 48h в feed_signal_service,
     # пространство ключей отдельное от аналитик-дедупа. Кривой id → None (дедупа просто нет).
     interaction_id: str | None = Field(default=None, min_length=8, max_length=64)
@@ -85,17 +104,13 @@ class SwipeSignalIn(BaseModel):
     @field_validator("zoomed", mode="before")
     @classmethod
     def _clamp_zoomed(cls, v: object) -> bool | None:
-        if v is None or isinstance(v, bool):
-            return v
-        if isinstance(v, int):
-            return bool(v)
-        if isinstance(v, str):
-            low = v.strip().lower()
-            if low in ("true", "1"):
-                return True
-            if low in ("false", "0"):
-                return False
-        return None
+        return clamped_bool(v)
+
+
+class SwipeSignalIn(SignalFieldsIn):
+    """Общее тело right/left: item_id + сигнальный довесок (§4.1 + §12.1)."""
+
+    item_id: int
 
 
 class SwipeRightIn(SwipeSignalIn):

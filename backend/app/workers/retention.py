@@ -13,6 +13,8 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
   закладки и намерения «ушла в магазин» удалённых аккаунтов — soft-delete не даёт сработать
   CASCADE, подобрать их больше некому.
 - purge_shop_out_intents: D-0.49 фаза B (юрист §5 п.2) — сырые намерения живут 120 дней.
+- purge_shop_interactions / null_stale_shop_positions: журнал решений Shop (S-LOG) — строка
+  90 дней, позиционные колонки 14.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - purge_referral_claims: D-132 — заявки приглашений, у которых вышло 30-дневное окно на
@@ -49,6 +51,7 @@ from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.pickup_request import PickupRequest
 from app.models.shop import ShopFavorite, ShopOutClick, ShopSwipeLeft
+from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
@@ -442,6 +445,73 @@ async def purge_shop_out_intents(sm: async_sessionmaker[AsyncSession], *, days: 
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_shop_interactions(
+    sm: async_sessionmaker[AsyncSession], *, days: int, batch: int
+) -> int:
+    """Журнал решений Shop (план ленты 25.09, S-LOG): сырьё живёт `interaction_retention_days`
+    (90), как у `item_interactions`. Батчами в цикле — таблица того же класса, что будущая
+    крупнейшая, и одиночный DELETE держал бы локи.
+
+    Здесь, а не в ночном пересчёте вкуса (`feed_signals.recompute_taste_profiles`), и БЕЗ гарда
+    `feed_signals_enabled`: у того ретеншн останавливается вместе с флагом (см. его докстринг),
+    а хранение сверх срока от выключенного сбора законнее не становится."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    total = 0
+    for _ in range(_MAX_BATCHES):
+        async with sm() as session, session.begin():
+            ids = (
+                await session.scalars(
+                    select(ShopInteraction.id)
+                    .where(ShopInteraction.created_at < cutoff)
+                    .limit(batch)
+                )
+            ).all()
+            if ids:
+                await session.execute(delete(ShopInteraction).where(ShopInteraction.id.in_(ids)))
+        total += len(ids)
+        if len(ids) < batch:
+            return total
+    _log.warning("retention: shop_interactions purge hit the batch cap, tail left for tomorrow")
+    return total
+
+
+async def null_stale_shop_positions(
+    sm: async_sessionmaker[AsyncSession], *, days: int, batch: int
+) -> int:
+    """§12.1 legal, как у Даром: `position` / `session_seq` / `explore` журнала Shop NULL-яются
+    через `interaction_position_ttl_days` (14) — позиционные данные исчерпывают цель раньше
+    строки. Флаг не проверяется по той же причине, что у `purge_shop_interactions`."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    total = 0
+    for _ in range(_MAX_BATCHES):
+        async with sm() as session, session.begin():
+            ids = (
+                await session.scalars(
+                    select(ShopInteraction.id)
+                    .where(
+                        ShopInteraction.created_at < cutoff,
+                        or_(
+                            ShopInteraction.position.is_not(None),
+                            ShopInteraction.session_seq.is_not(None),
+                            ShopInteraction.explore.is_not(None),
+                        ),
+                    )
+                    .limit(batch)
+                )
+            ).all()
+            if ids:
+                await session.execute(
+                    update(ShopInteraction)
+                    .where(ShopInteraction.id.in_(ids))
+                    .values(position=None, session_seq=None, explore=None)
+                )
+        total += len(ids)
+        if len(ids) < batch:
+            return total
+    _log.warning("retention: shop position-null pass hit the batch cap, tail left for tomorrow")
+    return total
+
+
 async def purge_session_analytics(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
     """D-60 (legal-gate, ст.5 ч.1 п.7): строки analytics_events С session-псевдонимом — это
     поведенческая телеметрия, ей положен потолок хранения (12 мес). Чисто агрегатные записи
@@ -572,7 +642,8 @@ async def purge_deleted_user_signals(
     sm: async_sessionmaker[AsyncSession], *, batch: int, grace_days: int
 ) -> int:
     """Сырьё вкуса, агрегаты вкуса, закладки и намерения удалённых аккаунтов (гейт-прогон
-    2026-08-30, HIGH; фаза B D-0.49 добавила `shop_out_intents` и `user_store_taste`).
+    2026-08-30, HIGH; фаза B D-0.49 добавила `shop_out_intents` и `user_store_taste`, план ленты
+    25.09 — журнал решений Shop `shop_interactions`).
 
     Ровно та же дыра, что уже ловили с гардеробом, и по той же причине: слов `item_interactions`,
     `user_category_taste` и `favorites` в этом файле не было ВОВСЕ, а «подберёт база» тут не
@@ -607,7 +678,8 @@ async def purge_deleted_user_signals(
         | type[Favorite]
         | type[ShopFavorite]
         | type[ShopSwipeLeft]
-        | type[ShopOutIntent],
+        | type[ShopOutIntent]
+        | type[ShopInteraction],
     ) -> int:
         """Один батч-цикл по таблице с суррогатным id и колонкой `user_id`."""
         drained = 0
@@ -653,6 +725,8 @@ async def purge_deleted_user_signals(
     total += await _drain(ShopSwipeLeft)
     # D-0.49 фаза B: намерения «ушла в магазин» — тот же класс строк, тот же несработавший CASCADE.
     total += await _drain(ShopOutIntent)
+    # План ленты 25.09 (S-LOG): журнал решений Shop — близнец `item_interactions`, тот же класс.
+    total += await _drain(ShopInteraction)
     total += await _drain_by_user(UserCategoryTaste)
     total += await _drain_by_user(UserStoreTaste)
     return total
@@ -917,6 +991,24 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "shop_out_intents",
         purge_shop_out_intents(SessionFactory, days=settings.shop_intent_retention_days),
     )
+    # Журнал решений Shop (S-LOG): сначала позиции (14 дней), потом сами строки (90). Вне гарда
+    # `feed_signals_enabled` — см. докстринг `purge_shop_interactions`.
+    shop_positions = await _pass(
+        "shop_interaction_positions",
+        null_stale_shop_positions(
+            SessionFactory,
+            days=settings.interaction_position_ttl_days,
+            batch=settings.retention_batch_size,
+        ),
+    )
+    shop_interactions = await _pass(
+        "shop_interactions",
+        purge_shop_interactions(
+            SessionFactory,
+            days=settings.interaction_retention_days,
+            batch=settings.retention_batch_size,
+        ),
+    )
     # P5.1: агрегат «кампания × день» СТРОГО ДО чистки — иначе он окажется пустым ровно за те
     # дни, ради которых заведён. Отдельным джобом делать не стал: порядок «сложить, потом
     # удалить» — единственное, что защищает агрегат от дыр, а два независимых расписания эту
@@ -1029,6 +1121,8 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "phones": phones,
         "swipe_lefts": swipes,
         "shop_out_intents": intents,
+        "shop_interaction_positions": shop_positions,
+        "shop_interactions": shop_interactions,
         "analytics": analytics_rows,
         "tryon_src_orphans": tryon_src,
         "tryon_model_orphans": tryon_models,
