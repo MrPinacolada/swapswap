@@ -245,11 +245,19 @@ async def load_row(session: AsyncSession, product_id: int) -> ShopProductFeature
     return await session.get(ShopProductFeatures, product_id)
 
 
+def trusted_color(row: ShopProductFeatures | None, prod: ShopProduct) -> str | None:
+    """Семья цвета, которой лента верит: правило источников + порог `SCORE_MIN_CONFIDENCE`, как у
+    скора. Для снимка в журнал решений и счётчика уходов — профиль учит только такой цвет."""
+    got = effective_color(row, prod)
+    if got is None or got.confidence is None or got.confidence < SCORE_MIN_CONFIDENCE:
+        return None
+    return got.family
+
+
 async def color_family_for(session: AsyncSession, prod: ShopProduct) -> str | None:
-    """Семья цвета для снимка в журнал решений и счётчик уходов (без порога доверия: снимок —
-    факт «какой цвет мы считали у товара», порог применяет читатель)."""
-    got = effective_color(await load_row(session, prod.id), prod)
-    return got.family if got is not None else None
+    """Семья цвета для снимка в журнал решений и счётчик уходов — с порогом доверия
+    (`trusted_color`)."""
+    return trusted_color(await load_row(session, prod.id), prod)
 
 
 def wardrobe_attrs(

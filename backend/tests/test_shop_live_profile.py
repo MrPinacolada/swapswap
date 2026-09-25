@@ -188,11 +188,15 @@ async def test_hearts_on_page_one_raise_that_category_on_page_two(
     thompson: bool,
 ) -> None:
     """Приёмка Ф2b: сердца в категории X на странице 1 → доля X на странице 2 ≥ 1,5×, без ночного
-    пересчёта. Контроль (без Thompson) — та же сессия у другой юзерки, которая свайпнула всё
-    влево: у неё доля X не растёт. С Thompson (по умолчанию) X — та категория, что на первой
+    пересчёта. Контроль (без Thompson) — та же сессия у другой юзерки без решений: у неё доля X
+    не растёт. С Thompson (по умолчанию) X — та категория, что на первой
     странице есть, но не преобладает (разведка может поднять любую)."""
     if not thompson:
         monkeypatch.setattr(shop_live, "profile_thompson_cap", 0.0)
+        # Слот разведки выбирает магазин системным генератором: при равном скоре всего каталога
+        # контроль с ним то получал юбки на первой странице, то нет (3 из 10 падений, гейт
+        # tester D, находка 2). Без разведки контроль детерминирован.
+        monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
     cat = await _catalogue(sm, stores=4, per_cat=8)
     uid = await _user(sm, "+79996660001")
     p1 = await _page(api, uid)
@@ -214,14 +218,15 @@ async def test_hearts_on_page_one_raise_that_category_on_page_two(
 
     if thompson:
         return  # у контроля своя разведка по атомикам: его доля X случайна, сравнивать не с чем
-    # Контроль: всё влево — X не поднимается выше первой страницы.
+    # Контроль: та же сессия без решений — доля X на второй странице не растёт так, как у неё.
+    # («Всё влево» контролем не годится: скип — минус своей категории, и наименее пролистанная
+    # категория честно поднимается; гейт tester D, находка 2.)
     ctl = await _user(sm, "+79996660002")
     c1 = await _page(api, ctl)
     cids1 = [int(it["id"]) for it in c1["items"]]
-    for pid in cids1:
-        await _swipe(api, ctl, pid, "skip")
     c2 = await _page(api, ctl, cursor=c1["next_cursor"])
     cids2 = [int(it["id"]) for it in c2["items"]]
+    assert _share(cids2, cat[x]) < 1.5 * max(_share(cids1, cat[x]), 0.1), (cids1, cids2)
     assert _share(cids2, cat[x]) < share2, (cids1, cids2)
 
 
@@ -767,6 +772,35 @@ async def test_load_20_users_p95_increment(
             for n in range(300)
         ]
         await s.execute(insert(ShopProduct), rows)
+        # Строки признаков, как на проде (гейт tester D, INFO): у почти каждого товара ответ
+        # Sonnet — цена атрибутов в SQL тоже входит в замер.
+        pids = list(
+            (
+                await s.execute(
+                    select(ShopProduct.id, ShopProduct.store_id).order_by(ShopProduct.id)
+                )
+            ).all()
+        )
+        prints = ["SOLID", "FLORAL", "STRIPES", "CHECK"]
+        colors = ["BLACK", "WHITE", "RED", "BLUE", "BEIGE"]
+        await s.execute(
+            insert(ShopProductFeatures),
+            [
+                {
+                    "product_id": pid,
+                    "store_id": sid,
+                    "source": SOURCE_SONNET,
+                    "color_primary": colors[k % 5],
+                    "color_confidence": 0.9,
+                    "color_secondary": colors[(k + 2) % 5],
+                    "print": prints[k % 4],
+                    "style_tags": ["CASUAL"],
+                    "silhouette": "STRAIGHT",
+                    "attrs_confidence": 0.8,
+                }
+                for k, (pid, sid) in enumerate(pids)
+            ],
+        )
     rng = random.Random(7)  # noqa: S311 — темп листания, не крипто
     users = int(os.environ.get("FEED_BENCH_USERS", "20"))
 
@@ -933,3 +967,44 @@ async def test_shop_page_survives_a_failing_live_profile(
         await redis.aclose()
     assert meta is not None and meta.policy_version == f"shop-v1-{shop_live.feed_policy_rev}"
     _ = cat
+
+
+async def test_unsure_sonnet_colour_is_not_snapshotted_into_the_decision_log(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Гейт tester D, находка 1: цвет в снимке журнала решений — только тот, которому верит скор
+    (порог 0,5). Неуверенный ответ Sonnet (0,3) профиль не учит; уверенный (0,9) — учит."""
+    monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
+    cat = await _catalogue(sm, stores=1, per_cat=2)
+    unsure, sure = cat["DRESSES_DRESSES"][:2]
+    async with sm() as s, s.begin():
+        for pid, fam, conf in ((unsure, "BLACK", 0.3), (sure, "RED", 0.9)):
+            p = await s.get(ShopProduct, pid)
+            assert p is not None
+            s.add(
+                ShopProductFeatures(
+                    product_id=pid,
+                    store_id=p.store_id,
+                    source=SOURCE_SONNET,
+                    color_primary=fam,
+                    color_confidence=conf,
+                )
+            )
+    uid = await _user(sm, "+79996660041")
+    await _swipe(api, uid, unsure, "favorite")
+    await _swipe(api, uid, sure, "favorite")
+    async with sm() as s:
+        got = dict(
+            (
+                await s.execute(select(ShopInteraction.product_id, ShopInteraction.color_family))
+            ).all()
+        )
+    assert got == {unsure: None, sure: "RED"}
+
+
+def test_wardrobe_palette_is_the_colour_cold_start(shop_live: Settings) -> None:
+    """Гейт tester D, находка 3: пока в живом профиле цвета нет, палитра шкафа работает (свои
+    сфотографированные вещи событиями профиля не являются); как только цвет выучен — уступает."""
+    prof = shop_profile.ShopProfile(colors={"RED"}, color_words=("красный",))
+    assert len(shop_profile.terms(shop_live, prof, live_color=False)) == 1
+    assert shop_profile.terms(shop_live, prof, live_color=True) == []

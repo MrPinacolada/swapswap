@@ -82,11 +82,11 @@ def lane_of(product: ShopProduct, store: ShopStore) -> str:
 
 
 def _color_family(product: ShopProduct, feats: ShopProductFeatures | None) -> str | None:
-    """Снимок семьи цвета на момент решения (план ленты 25.09, Ф3): то же правило источников,
-    что у ленты и шкафа (`shop_features.effective_color` — Sonnet, иначе слово фида при
-    включённом запасном пути)."""
-    got = shop_features.effective_color(feats, product)
-    return got.family if got is not None else None
+    """Снимок семьи цвета на момент решения (план ленты 25.09, Ф3): то же правило источников и
+    ТОТ ЖЕ порог доверия, что у скора (`shop_features.trusted_color`). Читатель снимка (профиль)
+    уверенности не видит — неуверенный ответ Sonnet учил бы цвет, которого в скоре нет (гейт
+    tester волны D, находка 1)."""
+    return shop_features.trusted_color(feats, product)
 
 
 async def _load(

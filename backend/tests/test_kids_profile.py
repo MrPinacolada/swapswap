@@ -355,3 +355,48 @@ async def test_kid_size_sql_equals_score_many(sm: SM, kids_on: Settings) -> None
     for pid in pids:
         assert sql[pid] == pytest.approx(want[pid], abs=1e-9), pid
     assert sql[pids[0]] > 0 > sql[pids[1]] and sql[pids[2]] == 0.0 == sql[pids[3]]
+
+
+async def test_skips_of_outgrown_size_do_not_drag_the_current_one(
+    sm: SM, r: Redis, kids_on: Settings
+) -> None:
+    """Гейт tester D, находка 5: ребёнку 104, мама пролистывает 98, из которых он вырос. Доля на
+    размер вверх — только от лайков: скипы 98 не опускают 104 и не поднимают его."""
+    await seed_categories(sm)
+    cur = await _kids_items(sm, [(None, "KIDS_H_104")] * 3)
+    old = await _kids_items(sm, [(None, "KIDS_H_98")] * 6)
+    uid = await user(sm, "+79990007008")
+    at = now() - H
+    await _decide(sm, uid, cur, InteractionOutcome.FAVORITE, at)
+    before = feed_profile.explain(
+        await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM), _kid(1, size="KIDS_H_104")
+    )[F_KID_SIZE]
+    await _decide(sm, uid, old, InteractionOutcome.SKIP, at + timedelta(minutes=5))
+    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
+    after = feed_profile.explain(prof, _kid(1, size="KIDS_H_104"))[F_KID_SIZE]
+    assert after >= before * 0.95, (before, after)
+    assert feed_profile.explain(prof, _kid(2, size="KIDS_H_98"))[F_KID_SIZE] < 0
+
+
+async def test_ten_decisions_move_the_kids_top_twenty(sm: SM, r: Redis, kids_on: Settings) -> None:
+    """Приёмка Ф6: после 10 решений детская лента отличается от неперсональной в топ-20 не меньше
+    чем на 30 % (пол, размер и атомик работают вместе)."""
+    import random
+
+    await seed_categories(sm)
+    rng = random.Random(11)  # noqa: S311 — сцена теста
+    genders = ["BOY", "GIRL", "UNISEX"]
+    sizes = ["KIDS_H_98", "KIDS_H_104", "KIDS_H_110", "KIDS_H_128"]
+    liked = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 5)
+    skipped = await _kids_items(sm, [("GIRL", "KIDS_H_128")] * 5)
+    uid = await user(sm, "+79990007009")
+    at = now() - H
+    await _decide(sm, uid, skipped, InteractionOutcome.SKIP, at)
+    await _decide(sm, uid, liked, InteractionOutcome.FAVORITE, at + timedelta(minutes=5))
+    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
+    cands = [_kid(100 + k, rng.choice(genders), rng.choice(sizes)) for k in range(80)]
+    neutral = [c.id for c in cands[:20]]  # без профиля порядок задаёт intrinsic (здесь — id)
+    scores = feed_profile.score_many(prof, cands).scores
+    top = [c.id for c in sorted(cands, key=lambda c: (-scores[c.id], c.id))[:20]]
+    changed = len(set(top) - set(neutral)) / 20
+    assert changed >= 0.3, changed

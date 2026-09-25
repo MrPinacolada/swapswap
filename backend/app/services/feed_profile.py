@@ -1020,7 +1020,9 @@ def _add_decision(
     dec = decay(at, d.ts) * sign
     season = TasteSeason.of(d.ts)
     unit_e = d.w * dec * coec
-    for f, v, k in _expand(d.feats, credit, up_credit):
+    # Доля на размер вверх — только от положительных решений: скипы размера, из которого ребёнок
+    # вырос, не должны топить текущий (гейт tester D, находка 5).
+    for f, v, k in _expand(d.feats, credit, up_credit if d.y > 0 else 0.0):
         cell = acc.setdefault((_stored_feature(f, d.src), v, season), [0.0, 0.0, 0.0])
         cell[0] += d.w * d.y * dec * k
         cell[1] += unit_e * k
@@ -1445,7 +1447,9 @@ async def live_profile(
                 continue
             coec = pop.coec_factor(d.seq)
             for f, v, k in _expand(
-                d.feats, s.profile_color_neighbor_credit, s.profile_kids_size_up_credit
+                d.feats,
+                s.profile_color_neighbor_credit,
+                s.profile_kids_size_up_credit if d.y > 0 else 0.0,
             ):
                 # Раскладка как у долгой ячейки: [p_s, ê_s даром, ê_s shop, x_s].
                 cell = prof.sess.setdefault((f, _agg_value(f, v)), [0.0, 0.0, 0.0, 0.0])
