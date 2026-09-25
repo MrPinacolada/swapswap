@@ -1225,6 +1225,7 @@ async def test_l30_missing_flag_in_worker_env_is_logged_loudly(
     """L30: Coolify задаёт переменные backend и worker раздельно. Не заданный у воркера
     `FEED_SIGNALS_ENABLED` молча равен False — ни вкуса, ни ретеншна. Такой случай — ошибка в
     логе джобы; явно выключенный флаг — нет (это решение, а не забытая переменная)."""
+    monkeypatch.setattr("app.workers.feed_signals.SessionFactory", sm)
     missing = get_settings().model_copy(update={"feed_signals_enabled": False})
     missing.__pydantic_fields_set__.discard("feed_signals_enabled")
     monkeypatch.setattr("app.workers.feed_signals.get_settings", lambda: missing)
@@ -1240,6 +1241,40 @@ async def test_l30_missing_flag_in_worker_env_is_logged_loudly(
     with caplog.at_level(logging.ERROR, logger="app.workers.feed_signals"):
         await recompute_taste_profiles({})
     assert not caplog.records
+
+
+async def test_retention_runs_with_flag_off_and_reports_overdue(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Ревью 25.09 (L30/M16): флаг держит только пересчёт вкуса. Сырьё, записанное когда-то при
+    включённом сборе, при выключенном (или забытом у воркера) флаге всё равно уходит в срок, а
+    просрочка ретеншна попадает в лог с датой самой старой строки — это факт для D-152."""
+    uid = await _user(sm, "+79910002102")
+    await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=2, age_days=100)
+    await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=1, age_days=30, position=3)
+    await _raw(sm, uid, outcome=InteractionOutcome.FAVORITE, n=1, age_days=1, position=1)
+    monkeypatch.setattr(get_settings(), "feed_signals_enabled", False)
+    monkeypatch.setattr("app.workers.feed_signals.SessionFactory", sm)
+
+    with caplog.at_level(logging.WARNING, logger="app.workers.feed_signals"):
+        out = await recompute_taste_profiles({})
+
+    assert out["taste_upserted"] == 0, "вкус при выключенном флаге не строится"
+    assert out["interactions_purged"] == 2
+    assert out["positions_nulled"] == 1
+    rows = await _interactions(sm)
+    assert sorted(r.position for r in rows if r.position is not None) == [1]
+    overdue = [r.getMessage() for r in caplog.records if "просрочка" in r.getMessage()]
+    assert any(m.startswith("feed-signals: позиции") for m in overdue), overdue
+    assert any(m.startswith("feed-signals: сырьё") for m in overdue), overdue
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
+
+    # Второй прогон: просроченного больше нет — и в логе тишина (штатный хвост не шумит).
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="app.workers.feed_signals"):
+        await recompute_taste_profiles({})
+    assert not [r for r in caplog.records if "просрочка" in r.getMessage()]
 
 
 async def test_h5_six_hearts_of_thirty_at_base_rate_is_neutral(

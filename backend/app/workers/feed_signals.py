@@ -17,7 +17,8 @@
 
 Мастер-флаг `feed_signals_enabled` (§6) держит ОБЕ половины петли: запись сырья — в
 `feed_signal_service`, ночной пересчёт профиля — в `recompute_taste_profiles` (см. его докстринг:
-до 2026-08-30 гейта здесь не было, и профиль строился всем даже при выключенном сборе).
+до 2026-08-30 гейта здесь не было, и профиль строился всем даже при выключенном сборе). Ретеншн
+сырья флагом НЕ держится (ревью 25.09): удаление в срок идёт всегда.
 """
 
 from __future__ import annotations
@@ -885,6 +886,39 @@ async def recompute_taste(
 
 # ── Ретеншн (§3.3 + §12.1 legal) ────────────────────────────────────────────────────────────
 
+# M16: просрочка ретеншна пишется в лог, если самая старая строка к чистке пережила срок больше
+# чем на сутки-двое (обычный хвост между ночными прогонами). Это и есть факт для записи в
+# DECISIONS (D-152): после выката первая же ночь вычистит просроченное, других следов не будет.
+_OVERDUE_LOG_DAYS = 2
+
+
+async def _log_overdue(
+    sm: async_sessionmaker[AsyncSession],
+    what: str,
+    *,
+    days: int,
+    cutoff: datetime,
+    where: list[ColumnElement[bool]],
+) -> None:
+    async with sm() as session:
+        oldest = await session.scalar(
+            select(func.min(ItemInteraction.created_at)).where(
+                ItemInteraction.created_at < cutoff, *where
+            )
+        )
+    if oldest is None:
+        return
+    overdue = (cutoff - _utc(oldest)).total_seconds() / 86_400.0
+    if overdue >= _OVERDUE_LOG_DAYS:
+        _log.warning(
+            "feed-signals: %s хранились дольше %d дней: самая старая строка от %s, "
+            "просрочка %.1f дн. (M16, вписать в D-152)",
+            what,
+            days,
+            _utc(oldest).isoformat(),
+            overdue,
+        )
+
 
 async def null_stale_positions(
     sm: async_sessionmaker[AsyncSession], *, days: int, batch: int
@@ -893,21 +927,20 @@ async def null_stale_positions(
     дней — позиционные данные исчерпывают цель раньше строки. Батчами (.limit() в цикле, образец
     purge_chats): таблица — будущая крупнейшая, одиночный UPDATE держал бы локи минутами."""
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    has_position = or_(
+        ItemInteraction.position.is_not(None),
+        ItemInteraction.session_seq.is_not(None),
+        ItemInteraction.explore.is_not(None),
+        ItemInteraction.deck_position.is_not(None),
+    )
+    await _log_overdue(sm, "позиции", days=days, cutoff=cutoff, where=[has_position])
     total = 0
     for _ in range(_MAX_BATCHES):
         async with sm() as session, session.begin():
             ids = (
                 await session.scalars(
                     select(ItemInteraction.id)
-                    .where(
-                        ItemInteraction.created_at < cutoff,
-                        or_(
-                            ItemInteraction.position.is_not(None),
-                            ItemInteraction.session_seq.is_not(None),
-                            ItemInteraction.explore.is_not(None),
-                            ItemInteraction.deck_position.is_not(None),
-                        ),
-                    )
+                    .where(ItemInteraction.created_at < cutoff, has_position)
                     .limit(batch)
                 )
             ).all()
@@ -930,6 +963,7 @@ async def purge_item_interactions(
     """§3.3: сырьё живёт 90 дней. Батчами (.limit() в цикле, образец purge_chats) — §12.1 прямо
     предупреждает, что cleanup_swipe_lefts (одиночный DELETE) образцом здесь НЕ годится."""
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    await _log_overdue(sm, "сырьё item_interactions", days=days, cutoff=cutoff, where=[])
     total = 0
     for _ in range(_MAX_BATCHES):
         async with sm() as session, session.begin():
@@ -964,35 +998,35 @@ async def recompute_taste_profiles(
     единственный юридический предохранитель D-127 до появления текста в политике — сервис всё
     равно строил пер-юзерный профиль вкуса каждому.
 
-    ⚠️ Если флаг когда-то был ВКЛЮЧЁН, а потом выключен, вместе с агрегацией останавливается и
-    ретеншн уже записанного сырья (оба шага живут в этой джобе). Такое сырьё надо снести разово
-    руками: `purge_item_interactions(SessionFactory, days=0, batch=...)`. Ставить ретеншн
-    выше самого гейта нельзя: пересчёт из внешних источников — это и есть то, что флаг
-    обязан останавливать.
+    Флаг останавливает только ПЕРЕСЧЁТ. Ретеншн (обнуление позиций через 14 дней, чистка сырья
+    через 90) идёт при любом значении флага (ревью 25.09, L30/M16): это удаление ПД в сроки,
+    одобренные legal, и выключенный или забытый у воркера флаг не повод держать сырьё дольше.
+    До 25.09 ретеншн стоял за гейтом, и воркер без `FEED_SIGNALS_ENABLED` не чистил ничего, пока
+    backend с включённым флагом писал сырьё.
+
     M16 (план ленты 25.09): ретеншн — в `finally`. Раньше он шёл ПОСЛЕ пересчёта той же джобы, и
     упавший апсерт (2048+ срезов, лимит параметров asyncpg) молча отменял и 14-дневное обнуление
     позиций, и 90-дневную чистку сырья — сроки, одобренные legal (§12.7). Теперь исключение
     пересчёта всё равно поднимается (джоба красная в логах), но ретеншн к этому моменту отработал.
 
     L30: Coolify настраивает переменные у backend и worker РАЗДЕЛЬНО. Если в процессе воркера
-    `FEED_SIGNALS_ENABLED` не задан вовсе, флаг молча равен дефолту False — и ни вкус, ни ретеншн
-    не выполняются, хотя сбор сырья в backend включён. Такой случай пишется в лог громко.
+    `FEED_SIGNALS_ENABLED` не задан вовсе, флаг молча равен дефолту False, и ночной вкус не
+    строится, хотя сбор сырья в backend включён. Такой случай пишется в лог громко.
     """
     _ = ctx
     settings = get_settings()
     if "feed_signals_enabled" not in settings.model_fields_set:
         _log.error(
             "feed-signals: FEED_SIGNALS_ENABLED не задан в окружении ВОРКЕРА (дефолт %s) — "
-            "ночной вкус и ретеншн item_interactions (14/90 дней) не выполняются. "
+            "ночной вкус не строится (ретеншн item_interactions идёт). "
             "Сверить переменную у ресурса worker в Coolify (L30).",
             settings.feed_signals_enabled,
         )
-    if not settings.feed_signals_enabled:
-        return {"taste_upserted": 0, "positions_nulled": 0, "interactions_purged": 0}
     upserted = nulled = purged = 0
     try:
-        async with SessionFactory() as session, session.begin():
-            upserted = await recompute_taste(session, settings=settings)
+        if settings.feed_signals_enabled:
+            async with SessionFactory() as session, session.begin():
+                upserted = await recompute_taste(session, settings=settings)
     finally:
         try:
             nulled = await null_stale_positions(

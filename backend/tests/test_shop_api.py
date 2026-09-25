@@ -609,6 +609,30 @@ async def test_skip_hides_for_seven_days(api: httpx.AsyncClient, sm: SM, shop_on
     assert r.status_code == 404
 
 
+async def test_skip_body_carries_filter_flag_and_bare_post_stays_valid(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """M14: клиент сообщает, что скип сделан под активным фильтром, и флаг доезжает до строки
+    (ночной вкус берёт такой скип с половинным весом). Голый POST старых линий OTA даёт NULL,
+    а не 422."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550006")
+    r = await api.post(
+        f"/shop/products/{ids['a1']}/skip", headers=_auth(uid), json={"filtered": True}
+    )
+    assert r.status_code == 204
+    r = await api.post(f"/shop/products/{ids['a2']}/skip", headers=_auth(uid))
+    assert r.status_code == 204
+    async with sm() as s:
+        rows = {
+            r.product_id: r.filtered
+            for r in (
+                await s.scalars(select(ShopSwipeLeft).where(ShopSwipeLeft.user_id == uid))
+            ).all()
+        }
+    assert rows == {ids["a1"]: True, ids["a2"]: None}
+
+
 # ── Сохранённые ──────────────────────────────────────────────────────────────────────────────
 
 
