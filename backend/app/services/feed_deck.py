@@ -33,8 +33,10 @@ import secrets
 import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import cached_property
 from typing import Any
 
 from redis.asyncio import Redis
@@ -100,6 +102,14 @@ def deck_built_at_key(user_id: int, lane: str = LANE_DAROM) -> str:
     """Unix-метка времени сборки — окно рантайм-вливания новых вещей (§5). Она же — версия колоды
     для CAS-записи хвоста: сборка и каждое вливание её сдвигают."""
     return f"feed:deck:built_at:{user_id}:{lane}"
+
+
+def deck_born_key(user_id: int, lane: str = LANE_DAROM) -> str:
+    """Unix-метка СБОРКИ колоды (волна E): в отличие от `built_at` не сдвигается вливанием и
+    пересортировкой. Курсор решения считает решённым только решённое после неё: журнал решений
+    только дописывается, и вещь, возвращённая из «Мимо» или снятая с лайка, несёт в нём старое
+    решение, хотя по скоупу она снова в ленте (гейт tester волны E, HIGH-1)."""
+    return f"feed:deck:born:{user_id}:{lane}"
 
 
 def deck_scope_sig_key(user_id: int, lane: str = LANE_DAROM) -> str:
@@ -185,6 +195,12 @@ class DeckCandidate:
     attrs: tuple[tuple[str, str], ...] = ()
 
     def features(self) -> CandidateFeatures:
+        return self._features
+
+    @cached_property
+    def _features(self) -> CandidateFeatures:
+        # Один раз на объект: кандидат живёт в кэше процесса минуту, а скор v2 считает признаки
+        # всего хвоста на каждой странице (волна E, задержка).
         return CandidateFeatures(
             id=self.id,
             group=self.group_key,
@@ -540,8 +556,12 @@ def kendall_tau(before: Sequence[int], after: Sequence[int]) -> float:
     return 1.0 - 4.0 * inv / (n * (n - 1))
 
 
-#: Близость «Похожих» сверх общего атомика: совпавший основной цвет весит больше всего.
+#: Близость «Похожих» сверх общего атомика: в детской линии сначала пол и размер детской вещи
+#: (вещь для мальчика не «похожа» на вещь для девочки, даже того же цвета; гейт tester E), дальше
+#: основной цвет, стиль, принт.
 _SIMILAR_W: dict[str, float] = {
+    feed_profile.F_KID_GENDER: 4.0,
+    feed_profile.F_KID_SIZE: 1.5,
     "color1": 2.0,
     "style": 1.0,
     "print": 1.0,
@@ -759,6 +779,7 @@ _cand_cache: OrderedDict[int, tuple[float, DeckCandidate]] = OrderedDict()
 def reset_caches() -> None:
     """Сброс кэша процесса (тесты: id вещей повторяются между тестами)."""
     _cand_cache.clear()
+    _attr_cache.clear()
 
 
 def _cache_put(cands: Sequence[DeckCandidate]) -> None:
@@ -787,6 +808,12 @@ def _attrs_on(s: Settings, lane: str) -> bool:
     return s.feed_attr_features or s.feed_similar or (lane == LANE_KIDS and s.feed_kids_profile)
 
 
+# Кандидат с атрибутами по id: (исходный кандидат, цвет для квоты включён?, итог). Итог годен,
+# пока исходный — тот же объект из `_cand_cache` (intrinsic не обновлялся) и флаг тот же: хвост
+# страницы соседних запросов общий, и собирать ~300 объектов на каждом незачем (волна E).
+_attr_cache: OrderedDict[int, tuple[DeckCandidate, bool, DeckCandidate]] = OrderedDict()
+
+
 async def _with_attrs(
     session: AsyncSession, s: Settings, lane: str, cands: Mapping[int, DeckCandidate]
 ) -> dict[int, DeckCandidate]:
@@ -794,15 +821,39 @@ async def _with_attrs(
     в скоре: без FEED_ATTR_FEATURES квоты работают как до волны E."""
     if not cands or not _attrs_on(s, lane):
         return dict(cands)
-    got = await feed_profile.darom_attrs(session, list(cands))
+    color_on = s.feed_attr_features
     out: dict[int, DeckCandidate] = {}
+    miss: list[int] = []
     for iid, c in cands.items():
+        hit = _attr_cache.get(iid)
+        if hit is not None and hit[0] is c and hit[1] == color_on:
+            out[iid] = hit[2]
+        else:
+            miss.append(iid)
+    if not miss:
+        return out
+    got = await feed_profile.darom_attrs(session, miss)
+    for iid in miss:
+        c = cands[iid]
         a = got.get(iid, ())
-        if not a:
-            out[iid] = c
-            continue
-        color = dict(a).get("color1") if s.feed_attr_features else c.color
-        out[iid] = replace(c, attrs=a, color=color)
+        enriched = (
+            DeckCandidate(
+                id=c.id,
+                feed_score=c.feed_score,
+                group_key=c.group_key,
+                condition=c.condition,
+                atom=c.atom,
+                color=dict(a).get("color1") if color_on else c.color,
+                attrs=a,
+            )
+            if a
+            else c
+        )
+        out[iid] = enriched
+        _attr_cache[iid] = (c, color_on, enriched)
+        _attr_cache.move_to_end(iid)
+    while len(_attr_cache) > _CAND_MAX:
+        _attr_cache.popitem(last=False)
     return out
 
 
@@ -1032,6 +1083,7 @@ async def build_snapshot(
             pipe.sadd(deck_explore_key(user_id, lane), *[str(i) for i in deck.explore_ids])
             pipe.expire(deck_explore_key(user_id, lane), s.feed_deck_ttl_sec)
         pipe.set(deck_built_at_key(user_id, lane), f"{mark:.3f}", ex=s.feed_deck_ttl_sec)
+        pipe.set(deck_born_key(user_id, lane), f"{mark:.3f}", ex=s.feed_deck_ttl_sec)
         pipe.set(deck_scope_sig_key(user_id, lane), scope_sig, ex=s.feed_deck_ttl_sec)
         await pipe.execute()
     except Exception:  # noqa: BLE001 — Valkey лёг: снапшота нет, честный фолбэк на legacy
@@ -1112,9 +1164,13 @@ class TailRefresh:
     # Метрики лога пересортировки — пишутся ПОСЛЕ снятия лока колоды (τ по всему хвосту стоит
     # O(n log n), держать им лок незачем; волна D, задержка).
     rerank_log: dict[str, Any] | None = None
-    # Курсор решения (волна E): колода переложена под буфер клиента, страница — с `start`.
+    # Курсор решения (волна E): колода переложена под буфер клиента, страница — с `start`;
+    # `kept` — карточки клиента, оставленные на экране (с ними страница и есть его буфер).
     replaced: bool = False
     start: int = 0
+    kept: tuple[int, ...] = ()
+    # Лок не взят за `feed_deck_lock_wait_ms`: второй попыткой ждать его незачем (гейт E, LOW-3).
+    lock_busy: bool = False
     # «Похожие», поднятые этой пересортировкой (метка формулы в логе выдачи).
     similar: frozenset[int] = frozenset()
 
@@ -1173,6 +1229,7 @@ async def refresh_tail(
     lane: str = LANE_DAROM,
     rank: _Rank | None = None,
     keep: Sequence[int] | None = None,
+    served: AbstractSet[int] = frozenset(),
 ) -> TailRefresh:
     """Граница страницы (§5 + Ф2): под локом линии влить вещи, активированные после метки сборки,
     и — при политике с пересортировкой — пересортировать весь непоказанный хвост по живому
@@ -1185,8 +1242,10 @@ async def refresh_tail(
     перекладывается так: решённое → `keep` → пересортированное всё остальное (включая отданные,
     но не показанные карточки буфера). Граница — по решениям из журнала, а не по позиции курсора:
     порядок на клиенте может разойтись с колодой (свайп во время запроса), и позиционная граница
-    тогда теряла бы карточки. Ни одной карточки `keep` в колоде нет → `replaced=False`, колода не
-    тронута (вызывающий идёт обычным путём)."""
+    тогда теряла бы карточки. Решённое — только после сборки колоды (`deck_born_key`). В `keep`
+    идут лишь карточки колоды, которые сервер отдавал (`served`, гейт security волны E): чужие id
+    и неотданные вещи колоду не переложат. Ни одной годной карточки `keep` → `replaced=False`,
+    колода не тронута (вызывающий идёт обычным путём)."""
     rank = rank or _Rank(policy=DeckPolicy(lane=lane))
     lock = deck_merge_lock_key(user_id, lane)
     token = secrets.token_hex(8)
@@ -1201,7 +1260,7 @@ async def refresh_tail(
             lane,
             s.feed_deck_lock_wait_ms,
         )
-        return TailRefresh()
+        return TailRefresh(lock_busy=True)
     try:
         res = await _refresh_locked(
             session,
@@ -1214,6 +1273,7 @@ async def refresh_tail(
             rank=rank,
             lock_wait_ms=waited,
             keep=keep,
+            served=served,
         )
     except Exception:  # noqa: BLE001 — вливание/пересортировка не важнее отдачи страницы
         _log.warning("feed-deck: tail refresh failed (user %s)", user_id, exc_info=True)
@@ -1264,6 +1324,7 @@ async def _refresh_locked(
     rank: _Rank,
     lock_wait_ms: float,
     keep: Sequence[int] | None = None,
+    served: AbstractSet[int] = frozenset(),
 ) -> TailRefresh:
     t0 = time.perf_counter()
     key = deck_key(user_id, lane)
@@ -1281,6 +1342,22 @@ async def _refresh_locked(
     if keep is not None and not replace_mode:
         return TailRefresh()
     ttl = s.feed_deck_ttl_sec
+    deck_ids: list[int] = []
+    kept: list[int] = []
+    decided: set[int] = set()
+    if replace_mode and rank.profile is not None:
+        # Курсор решения проверяет, годится ли `keep`, ДО запросов в базу (гейт security E,
+        # LOW-2): чужой или устаревший `keep` не должен стоить SQL, после которого всё равно
+        # обычный путь.
+        raw_born = await redis.get(deck_born_key(user_id, lane))
+        if raw_born is None:
+            return TailRefresh()  # колода собрана до волны E — метки сборки нет, обычный путь
+        deck_ids = [int(x) for x in await redis.lrange(key, 0, -1)]  # type: ignore[misc]
+        present = set(deck_ids)
+        kept = list(dict.fromkeys(k for k in keep or () if k in present and k in served))
+        if not kept:
+            return TailRefresh()  # буфер клиента не из этой колоды (пересобрана) — обычный путь
+        decided = rank.profile.decided_since(datetime.fromtimestamp(float(raw_born), UTC))
     fresh_rows = (
         await session.execute(
             select(*_CAND_COLS, Item.reactivated_at)
@@ -1300,7 +1377,8 @@ async def _refresh_locked(
         if await redis.exists(key):
             await redis.set(built_key, f"{new_mark:.3f}", ex=ttl)
         return TailRefresh()
-    deck_ids = [int(x) for x in await redis.lrange(key, 0, -1)]  # type: ignore[misc]
+    if not replace_mode:
+        deck_ids = [int(x) for x in await redis.lrange(key, 0, -1)]  # type: ignore[misc]
     if not deck_ids:
         # Ревью 2026-08-28: ключ истёк (пустой LIST в Valkey не существует — пусто значит умер).
         # Запись ниже воскресила бы колоду из одних свежих id — пропускаем, лесенка §6 пересоберёт.
@@ -1309,16 +1387,12 @@ async def _refresh_locked(
     changed = False
     shift = 0
     fresh: list[DeckCandidate] = []
-    if replace_mode and rank.profile is not None:
-        # Курсор решения: решённое (журнал) → то, что клиент оставляет на экране → всё
-        # остальное, включая отданные, но не показанные карточки его буфера — они возвращаются в
-        # пул и встают по профилю на этот момент.
+    if replace_mode:
+        # Курсор решения: решённое после сборки колоды → то, что клиент оставляет на экране →
+        # всё остальное, включая отданные, но не показанные карточки его буфера: они
+        # возвращаются в пул и встают по профилю на этот момент.
         present = set(deck_ids)
-        kept = list(dict.fromkeys(k for k in keep or () if k in present))
-        if not kept:
-            return TailRefresh()  # буфер клиента не из этой колоды (пересобрана) — обычный путь
         kept_set = set(kept)
-        decided = rank.profile.darom_decided
         head = [i for i in deck_ids if i in decided and i not in kept_set] + kept
         tail = [i for i in deck_ids if i not in decided and i not in kept_set]
         fresh = [_cand(r) for r in fresh_rows if r[0] not in present]
@@ -1437,6 +1511,7 @@ async def _refresh_locked(
         rerank_log=rerank_log,
         replaced=replace_mode,
         start=len(head) if replace_mode else 0,
+        kept=tuple(kept),
         similar=similar,
     )
 
@@ -1699,6 +1774,8 @@ async def serve_page(
     fresh_ids: list[int] | None = None  # ids только что собранной колоды (вливание не нужно)
     built_prop: float | None = None  # пропенсити ε свежей сборки (лог выдачи)
     swap: TailRefresh | None = None  # замена буфера по курсору решения
+    served_before: set[int] = set()  # отданное до замены: годный keep и показы без повтора
+    lock_busy = False  # замене лок не достался — обычная страница без второго ожидания
     if cursor is None:
         # Ступень 1: полный reload → свежая колода (RENAME-swap поверх старой). Троттлинг
         # пересборок (feed_deck_min_rebuild_sec, дефолт 0 = выкл) — рычаг на refresh-спам.
@@ -1747,6 +1824,7 @@ async def serve_page(
         if decision and keep and alive:
             # Курсор решения: граница — по решениям журнала, а не по позиции курсора, поэтому
             # ступени 3–4 (вынуть отданное) сюда не идут: отданное и есть буфер, который меняем.
+            served_before = await _served_ids(redis, user_id, lane)
             res = await refresh_tail(
                 session,
                 redis,
@@ -1757,9 +1835,11 @@ async def serve_page(
                 lane=lane,
                 rank=rank,
                 keep=keep,
+                served=served_before,
             )
             if res.replaced and res.ids is not None:
                 swap = res
+            lock_busy = res.lock_busy
         if swap is None and pos is not None:
             start = int(pos) + 1  # ступень 2: ключ жив, id найден → продолжение
         elif swap is None:
@@ -1794,6 +1874,10 @@ async def serve_page(
         start = swap.start
         tail: list[int] | None = swap.ids[start:]
         similar = swap.similar
+    elif fresh_ids is None and lock_busy:
+        # Замене лок не достался (второе устройство держит колоду): второй раз его не ждём —
+        # страница по курсору как есть, без вливания и пересортировки (гейт tester E, LOW-3).
+        tail = await _tail_ids(redis, user_id, start, lane)
     elif fresh_ids is None:
         # Живём по существующему снапшоту → на границе страницы вливаем новые вещи (§5) и, по
         # политике, пересортировываем непоказанный хвост по живому профилю (Ф2).
@@ -1839,6 +1923,7 @@ async def serve_page(
             deck_key(user_id, lane),
             deck_explore_key(user_id, lane),
             deck_built_at_key(user_id, lane),
+            deck_born_key(user_id, lane),
             deck_scope_sig_key(user_id, lane),
         ):
             pipe.expire(key, s.feed_deck_ttl_sec)
@@ -1850,9 +1935,17 @@ async def serve_page(
     impression_ids: list[int] | None = None
     if swap is not None:
         # Отданное раньше (буфер, который клиент выбросил) уже посчитано показом один раз.
-        served_before = await _served_ids(redis, user_id, lane)
         impression_ids = [i for i in page_ids if i not in served_before]
-    await _remember_served(redis, s, user_id=user_id, lane=lane, ids=page_ids, reset=cursor is None)
+        # Отданное после замены — ровно буфер клиента: оставленное на экране и эта страница.
+        # Выброшенные карточки он не видел, и ступени 3–4 не должны их прятать (гейт tester E,
+        # LOW-5). Дедуп дублей у клиентов с курсором решения свой, а старые keep не шлют.
+        await _remember_served(
+            redis, s, user_id=user_id, lane=lane, ids=[*swap.kept, *page_ids], reset=True
+        )
+    else:
+        await _remember_served(
+            redis, s, user_id=user_id, lane=lane, ids=page_ids, reset=cursor is None
+        )
     if log is not None:
         # ε по карточке ставит свайп (SISMEMBER по ε-набору колоды) — здесь поле пустое.
         # «Похожие» пишутся своей меткой формулы: доля лайков у вставок против ранжированных
@@ -1924,6 +2017,7 @@ async def forget(redis: Redis, user_id: int) -> None:
             deck_tmp_key(user_id, lane),
             deck_explore_key(user_id, lane),
             deck_built_at_key(user_id, lane),
+            deck_born_key(user_id, lane),
             deck_scope_sig_key(user_id, lane),
             served_key(user_id, lane),
         ]
@@ -1947,6 +2041,7 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "deck_tmp_key",
     "deck_explore_key",
     "deck_built_at_key",
+    "deck_born_key",
     "deck_scope_sig_key",
     "deck_merge_lock_key",
     "sess_key",

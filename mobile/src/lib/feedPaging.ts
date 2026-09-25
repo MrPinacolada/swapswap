@@ -83,3 +83,20 @@ export function applyReplace<T extends { id: number }>(
   const have = new Set(kept.map((it) => it.id));
   return [...kept, ...page.filter((it) => !have.has(it.id))];
 }
+
+/**
+ * Склеить ответ на запрос замены с тем, что на экране: сервер заменил буфер — `applyReplace`,
+ * не смог (колода пересобрана, лок занят) — это обычная страница по курсору, дописываем без
+ * дублей, как догрузку.
+ */
+export function mergeFeedPage<T extends { id: number }>(
+  items: readonly T[],
+  decided: ReadonlySet<number>,
+  keep: readonly number[],
+  page: readonly T[],
+  replaced: boolean,
+): T[] {
+  if (replaced) return applyReplace(items, deckIndexOf(items, decided), keep, page);
+  const have = new Set(items.map((it) => it.id));
+  return [...items, ...page.filter((it) => !have.has(it.id))];
+}

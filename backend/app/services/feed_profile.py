@@ -1140,10 +1140,10 @@ class LiveProfile:
     # Время строк журнала Даром этой линии из загруженных событий — для лога пересортировки
     # («сколько решений с прошлого ранжирования»), без отдельного COUNT в базу.
     darom_ts: tuple[datetime, ...] = ()
-    # Волна E. Вещи Даром этой линии, по которым человек уже решил (свайп в любую сторону,
-    # заявка), — курсор решения отделяет ими просмотренное от буфера. И положительные решения
-    # (лайк, заявка) со временем — якоря «Похожих».
-    darom_decided: frozenset[int] = frozenset()
+    # Волна E. Последнее решение по каждой вещи Даром этой линии (время, вид: свайп в любую
+    # сторону, снятие лайка, заявка) — курсор решения отделяет ими просмотренное от буфера. И
+    # положительные решения (лайк, заявка) со временем — якоря «Похожих».
+    darom_decisions: dict[int, tuple[datetime, str]] = field(default_factory=dict)
     darom_likes: tuple[tuple[datetime, int], ...] = ()
     m: float = 5.0
     cap: float = 40.0
@@ -1155,6 +1155,16 @@ class LiveProfile:
 
     def decisions_since(self, since: datetime) -> int:
         return sum(1 for ts in self.darom_ts if ts > since)
+
+    def decided_since(self, since: datetime) -> set[int]:
+        """Вещи, решённые после `since` (сборки колоды) и не снятые с лайка. Раньше сборки не
+        считается: журнал только дописывается, и вещь, возвращённая из «Мимо» или снятая с
+        лайка, несёт старое решение, хотя по скоупу снова в ленте (гейт tester волны E)."""
+        return {
+            i
+            for i, (ts, kind) in self.darom_decisions.items()
+            if ts > since and kind != "UNFAVORITE"
+        }
 
     def e_hat(self, cell: Sequence[float]) -> float:
         """Ожидание ячейки: сырое по источникам × их базы r_u."""
@@ -1359,13 +1369,13 @@ async def live_profile(
     )
     events = await attach_attrs(session, events, s)
     prof.darom_ts = tuple(e.ts for e in events if e.src == SRC_DAROM and e.kind in _JOURNAL_KINDS)
-    darom_evs = [e for e in events if e.src == SRC_DAROM and e.pair > 0]
-    prof.darom_decided = frozenset(
-        e.pair for e in darom_evs if e.kind in _JOURNAL_KINDS or e.kind == "REQ"
+    darom_evs = sorted(
+        (ev for ev in events if ev.src == SRC_DAROM and ev.pair > 0), key=lambda ev: ev.ts
     )
-    prof.darom_likes = tuple(
-        sorted((e.ts, e.pair) for e in darom_evs if e.kind in ("FAVORITE", "REQ"))
-    )
+    for ev in darom_evs:
+        if ev.kind in _JOURNAL_KINDS or ev.kind == "REQ":
+            prof.darom_decisions[ev.pair] = (ev.ts, ev.kind)
+    prof.darom_likes = tuple((ev.ts, ev.pair) for ev in darom_evs if ev.kind in ("FAVORITE", "REQ"))
     pairs = list(group_pairs(events).values())
     if as_of is None:
         # Подложки ещё нет (первый день после выката, новичок): личная норма dwell — по всей

@@ -16,6 +16,7 @@ import {
   deckStaleAfterPause,
   EXHAUSTED_REPOLL_MS,
   MAX_DUPLICATE_HOPS,
+  mergeFeedPage,
   shouldReplace,
 } from '../feedPaging';
 
@@ -109,6 +110,15 @@ describe('Курсор решения (волна E)', () => {
     expect(ids(applyReplace(list([1, 2, 3, 4, 5]), 1, [2, 3], []))).toEqual([1, 2, 3]);
   });
 
+  it('ответ на замену: заменил — буфер за keep новый; не смог — дописали как догрузку', () => {
+    const cur = list([1, 2, 3, 4, 5]);
+    const decided = new Set([1]);
+    expect(ids(mergeFeedPage(cur, decided, [2, 3], list([7, 3, 8]), true))).toEqual([1, 2, 3, 7, 8]);
+    expect(ids(mergeFeedPage(cur, decided, [2, 3], list([5, 9]), false))).toEqual([
+      1, 2, 3, 4, 5, 9,
+    ]);
+  });
+
   it('shouldReplace: только с разрешения сервера, от двух решений, и если есть что менять', () => {
     expect(shouldReplace(true, 2, 3)).toBe(true);
     expect(shouldReplace(false, 2, 3)).toBe(false);
@@ -128,5 +138,12 @@ describe('Курсор решения (волна E)', () => {
     expect(body).toMatch(/if \(!cur \|\| loadingMore\.current \|\| exhausted\.current\) return;/);
     expect(body).toMatch(/\.whenIdle\(LOAD_MORE_SWIPE_WAIT_MS\)/);
     expect(body).toMatch(/keep,\s*limit: DECISION_PAGE,/);
+    // Фильтр сменился, пока ждали очередь, — запрос по старому скоупу не уходит (гейт tester E).
+    for (const fn of ['const replaceTail = useCallback(', 'const loadMore = useCallback(']) {
+      const b = FEED.slice(FEED.indexOf(fn));
+      const guard = b.indexOf('if (seq !== loadSeq.current) return null;');
+      expect(guard).toBeGreaterThan(b.indexOf('.whenIdle(LOAD_MORE_SWIPE_WAIT_MS)'));
+      expect(guard).toBeLessThan(b.indexOf('getFeedPage({'));
+    }
   });
 });

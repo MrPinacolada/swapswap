@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import random
 import statistics
@@ -88,6 +89,20 @@ def test_similar_round_robin_and_no_attrs_fallback() -> None:
     scores = {c.id: c.feed_score for c in pool}
     assert feed_deck.pick_similar([a, b], pool, scores, n=2) == [20, 31]
     assert feed_deck.pick_similar([b], pool, scores, n=2) == [31, 30]
+
+
+def test_similar_kids_gender_before_colour() -> None:
+    """Детская линия: вещь для девочки не «похожа» на вещь для мальчика даже того же цвета
+    (гейт tester E, LOW-6)."""
+    anchor = CandidateFeatures(
+        id=1, group="K", atom="K", attrs=(("color1", "RED"), ("kid_gender", "GIRL"))
+    )
+    pool = [
+        _c(10, 90, "K", color1="RED", kid_gender="BOY"),
+        _c(11, 10, "K", color1="BLUE", kid_gender="GIRL"),
+    ]
+    scores = {c.id: c.feed_score for c in pool}
+    assert feed_deck.pick_similar([anchor], pool, scores, n=1) == [11]
 
 
 def test_candidate_features_carry_attrs() -> None:
@@ -239,7 +254,7 @@ def decision_on(monkeypatch: pytest.MonkeyPatch, deck_v2: Settings) -> Settings:
 
 
 def _red_white(n: int = 40) -> list[Spec]:
-    """Платья через одно красное и белое, intrinsic убывает — без обучения цвета лента их чередует."""
+    """Платья через одно красное и белое, intrinsic убывает: без обучения цвета они чередуются."""
     return [
         Spec("DRESSES_DRESSES", "DRESSES", 100.0 - k, color="RED" if k % 2 == 0 else "WHITE")
         for k in range(n)
@@ -259,7 +274,7 @@ async def test_learned_colour_reaches_darom_deck(
     attrs_on: bool,
 ) -> None:
     """Лайки красных, скипы белых на странице 1 → на странице 2 красные впереди, если вес
-    атрибутов включён (FEED_ATTR_FEATURES). Без флага колода цвета не видит — чередование как было."""
+    атрибутов включён (FEED_ATTR_FEATURES). Без флага цвета колода не видит, чередуются."""
     monkeypatch.setattr(deck_v2, "feed_attr_features", attrs_on)
     ids = await _catalog(sm, _red_white())
     red = set(ids[::2])
@@ -482,14 +497,10 @@ class _Client:
         return len(fresh)
 
 
-async def test_decision_cursor_session_no_dupes_no_loss(
-    api: httpx.AsyncClient, sm: SM, r: Redis, decision_on: Settings
-) -> None:
+async def _session(api: httpx.AsyncClient, uid: int, *, seed: int = 25) -> list[int]:
     """Сессия до конца каталога с курсором решения каждые два свайпа и гонками (свайп одной–трёх
-    карточек, пока летит замена): ни одна карточка не показана дважды, ни одна не потеряна."""
-    rng = random.Random(25)
-    ids = await _catalog(sm, _red_white(45))
-    uid = await _viewer(sm, "+79990007009")
+    карточек, пока летит замена). Возвращает показанное по порядку."""
+    rng = random.Random(seed)
     cl = _Client(items=_ids(await _get(api, uid)))
     since = 0
     for _step in range(400):
@@ -518,8 +529,95 @@ async def test_decision_cursor_session_no_dupes_no_loss(
                 cl.apply_replace(keep, page)
             else:
                 cl.append(page)
-    assert len(cl.shown) == len(set(cl.shown)), "карточка показана дважды"
-    assert set(cl.shown) == set(ids), set(ids) - set(cl.shown)
+    return cl.shown
+
+
+async def test_decision_cursor_session_no_dupes_no_loss(
+    api: httpx.AsyncClient, sm: SM, r: Redis, decision_on: Settings
+) -> None:
+    """Сессия до конца каталога с курсором решения и гонками: ни одна карточка не показана
+    дважды, ни одна не потеряна."""
+    ids = await _catalog(sm, _red_white(45))
+    uid = await _viewer(sm, "+79990007009")
+    shown = await _session(api, uid)
+    assert len(shown) == len(set(shown)), "карточка показана дважды"
+    assert set(shown) == set(ids), set(ids) - set(shown)
+
+
+@pytest.mark.parametrize("how", ["reclaim", "unfavorite"])
+async def test_returned_item_is_served_again(
+    api: httpx.AsyncClient, sm: SM, r: Redis, decision_on: Settings, how: str
+) -> None:
+    """Гейт tester E, HIGH-1: вещь, возвращённая из «Мимо» или снятая с лайка до сборки
+    колоды, несёт в журнале старое решение — курсор решения не должен считать её решённой и
+    прятать в голову колоды. Решённое — только после сборки."""
+    ids = await _catalog(sm, _red_white(24))
+    z = ids[-1]  # низкий intrinsic — в колоде глубоко, дойдёт до неё только после замен
+    uid = await _viewer(sm, "+79990007011")
+    if how == "reclaim":
+        await _swipe(api, uid, z, like=False)
+        resp = await api.post(f"/swipes/missed/{z}/reclaim", headers=_auth(uid))
+    else:
+        await _swipe(api, uid, z, like=True)
+        resp = await api.delete(f"/favorites/{z}", headers=_auth(uid))
+    assert resp.status_code == 204, resp.text
+    shown = await _session(api, uid)
+    assert z in shown
+    assert set(shown) == set(ids)
+
+
+async def test_keep_must_be_served_cards(
+    api: httpx.AsyncClient, sm: SM, r: Redis, decision_on: Settings
+) -> None:
+    """Гейт security E, LOW-3: keep из колоды, но не отданный клиенту, колоду не перекладывает."""
+    await _catalog(sm, _red_white(40))
+    uid = await _viewer(sm, "+79990007012")
+    page1 = _ids(await _get(api, uid))
+    await _swipe(api, uid, page1[0], like=True)
+    await _swipe(api, uid, page1[1], like=False)
+    deck = await _deck(r, uid)
+    unserved = [i for i in deck if i not in page1][-2:]
+    resp = await _get(api, uid, _keep_qs(page1[-1], unserved))
+    assert "x-feed-replace" not in resp.headers
+    assert (await _deck(r, uid))[:10] == page1
+
+
+async def test_replace_rewrites_served_to_client_buffer(
+    api: httpx.AsyncClient, sm: SM, r: Redis, decision_on: Settings
+) -> None:
+    """Гейт tester E, LOW-5: после замены «отданное» — ровно буфер клиента (оставленное на
+    экране и страница замены): выброшенные невиданные карточки ступени 3–4 не прячут."""
+    await _catalog(sm, _red_white(40))
+    uid = await _viewer(sm, "+79990007013")
+    page1 = _ids(await _get(api, uid))
+    await _swipe(api, uid, page1[0], like=True)
+    await _swipe(api, uid, page1[1], like=False)
+    page = _ids(await _get(api, uid, _keep_qs(page1[-1], page1[2:4])))
+    served = [int(x) for x in await r.lrange(feed_deck.served_key(uid, "darom"), 0, -1)]  # type: ignore[misc]
+    assert served == [*page1[2:4], *page]
+
+
+async def test_replace_lock_busy_waits_once(
+    api: httpx.AsyncClient,
+    sm: SM,
+    r: Redis,
+    decision_on: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Гейт tester E, LOW-3: лок колоды занят (второе устройство) — замена не удалась, и обычная
+    страница по курсору второй раз лок не ждёт."""
+    await _catalog(sm, _red_white(40))
+    uid = await _viewer(sm, "+79990007014")
+    page1 = _ids(await _get(api, uid))
+    await _swipe(api, uid, page1[0], like=True)
+    await _swipe(api, uid, page1[1], like=False)
+    await r.set(feed_deck.deck_merge_lock_key(uid, "darom"), "other", px=5000)
+    with caplog.at_level(logging.INFO):
+        resp = await _get(api, uid, _keep_qs(page1[-1], page1[2:4]))
+    assert "x-feed-replace" not in resp.headers
+    assert _ids(resp)[0] not in page1  # продолжение после курсора
+    busy = [x for x in caplog.messages if "feed-deck lock:" in x and "taken=0" in x]
+    assert len(busy) == 1, busy
 
 
 # ── API: «Похожие» ───────────────────────────────────────────────────────────────────────────

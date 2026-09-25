@@ -64,13 +64,13 @@ import {
 } from '../../lib/feedSignals';
 import { deckNeedsMore, deckTailReduce } from '../../lib/deckTail';
 import {
-  applyReplace,
   deckIndexOf,
   deckStaleAfterPause,
   DECISION_KEEP,
   DECISION_PAGE,
   EXHAUSTED_REPOLL_MS,
   MAX_DUPLICATE_HOPS,
+  mergeFeedPage,
   shouldReplace,
 } from '../../lib/feedPaging';
 import { haptics } from '../../lib/haptics';
@@ -562,6 +562,9 @@ function FreeFeedScreen() {
     swipeQueue
       .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
       .then(() => {
+        // Пока ждали очередь свайпов, сменился фильтр или режим: запрос по старому скоупу не
+        // шлём (сервер пересобрал бы колоду под старый фильтр, гейт tester волны E).
+        if (seq !== loadSeq.current) return null;
         // Страница по курсору тоже пересортирована по всем решениям — счёт до замены с нуля.
         decisionsSince.current = 0;
         return getFeedPage({
@@ -574,7 +577,8 @@ function FreeFeedScreen() {
         });
       })
       .then((page) => {
-        if (seq !== loadSeq.current) return; // a newer load ran → this page belongs to a stale filter
+        // a newer load ran → this page belongs to a stale filter
+        if (page == null || seq !== loadSeq.current) return;
         decisionOn.current = page.decision;
         const more = page.items;
         exhausted.current = more.length === 0;
@@ -634,8 +638,11 @@ function FreeFeedScreen() {
     const seq = loadSeq.current;
     swipeQueue
       .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
-      .then(() =>
-        getFeedPage({
+      .then(() => {
+        // Фильтр или режим сменился, пока ждали очередь свайпов, — замена по старому скоупу не
+        // уходит вовсе.
+        if (seq !== loadSeq.current) return null;
+        return getFeedPage({
           cursor: cursor.current,
           keep,
           limit: DECISION_PAGE,
@@ -644,17 +651,13 @@ function FreeFeedScreen() {
           condition: filterCondition,
           includeWorn: filterIncludeWorn,
           sizes: filterSizes,
-        }),
-      )
+        });
+      })
       .then((page) => {
-        if (seq !== loadSeq.current) return;
+        if (page == null || seq !== loadSeq.current) return;
         decisionOn.current = page.decision;
         const now = itemsRef.current ?? [];
-        // Сервер не смог заменить (колода пересобрана, лок занят) — это обычная страница по
-        // курсору: склеиваем как догрузку.
-        const next = page.replaced
-          ? applyReplace(now, deckIndexOf(now, decided.current), keep, page.items)
-          : [...now, ...page.items.filter((it) => !shownIds.current.has(it.id))];
+        const next = mergeFeedPage(now, decided.current, keep, page.items, page.replaced);
         recordPagePositions(positions.current, page.items); // §12.1: индексы новой страницы
         shownIds.current = new Set(next.map((it) => it.id));
         cursor.current = next.at(-1)?.id;
