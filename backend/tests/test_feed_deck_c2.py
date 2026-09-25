@@ -441,7 +441,10 @@ async def test_holdout_gets_v1_without_rerank(
     uid = await _viewer(sm, "+79990005004")
     while feed_log.holdout_bucket(uid) >= 50:
         uid = await _viewer(sm, f"+7999000{uid + 6000:04d}")
-    page1 = await _page(api, uid)
+    # Страница режется до 10 независимо от плеча (BA-гейт): холдаут просит 20 — получает 10.
+    resp = await api.get("/items/feed?limit=20", headers=_auth(uid))
+    page1 = [it["id"] for it in resp.json()]
+    assert len(page1) == 10
     deck_before = await _deck(r, uid)
     await _swipe_page(api, uid, page1, dresses)
     with caplog.at_level(logging.INFO):
@@ -536,6 +539,80 @@ async def test_cas_does_not_overwrite_a_rebuilt_deck(
     pos = rebuilt.index(page1[-1])
     expect = [i for i in rebuilt[pos + 1 :] if i not in set(page1)][:10]
     assert page2 == expect
+
+
+async def test_cas_rejects_write_when_deck_length_changed(
+    api: httpx.AsyncClient,
+    sm: SM,
+    r: Redis,
+    deck_v2: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """LREM отданного (ступень 4 второго устройства) идёт мимо лока: колода короче, чем была при
+    чтении, — CAS по длине не проходит, вынутая карточка не воскресает в хвосте."""
+    ids = await _catalog(sm, _mixed())
+    uid = await _viewer(sm, "+79990005013")
+    page1 = await _page(api, uid)
+    await _swipe_page(api, uid, page1, set(ids[::2]))
+    victim = (await _deck(r, uid))[-1]
+    real = feed_deck._deck_cands
+
+    async def racing(session, want):  # type: ignore[no-untyped-def]
+        await r.lrem(feed_deck.deck_key(uid), 0, str(victim))  # type: ignore[misc]
+        return await real(session, want)
+
+    monkeypatch.setattr(feed_deck, "_deck_cands", racing)
+    with caplog.at_level(logging.INFO):
+        page2 = await _page(api, uid, f"&cursor={page1[-1]}")
+    assert any("cas=conflict" in rec.getMessage() for rec in caplog.records)
+    deck = await _deck(r, uid)
+    assert victim not in deck and len(deck) == len(ids) - 1
+    assert len(page2) == 10 and not set(page2) & set(page1)
+
+
+async def test_profile_failure_serves_v1_and_logs_v1(
+    api: httpx.AsyncClient,
+    sm: SM,
+    r: Redis,
+    deck_v2: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сбой движка профиля не роняет ленту: страница по v1 без пересортировки, а строки решений
+    честно помечены v1 — не формулой, которая страницу не собирала."""
+    ids = await _catalog(sm, _mixed())
+    uid = await _viewer(sm, "+79990005014")
+
+    async def broken(*_a: object, **_k: object) -> LiveProfile:
+        raise RuntimeError("engine bug")
+
+    monkeypatch.setattr(feed_deck.feed_profile, "live_profile", broken)
+    page1 = await _page(api, uid)
+    assert page1 == ids[:10]  # v1: чистая сортировка по intrinsic, без MMR холодного старта
+    await _swipe_page(api, uid, page1, set())
+    async with sm() as db:
+        rows = (await db.execute(select(ItemInteraction))).scalars().all()
+    assert rows and all(row.policy_version == f"darom-v1-{deck_v2.feed_policy_rev}" for row in rows)
+
+
+async def test_v1_page_without_fresh_items_advances_mark_only(
+    api: httpx.AsyncClient, sm: SM, r: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Боевой путь по умолчанию: вливать нечего, пересортировки нет — колода не трогается, а
+    метка окна вливания сдвигается (окно не растёт)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "feed_deck_enabled", True)
+    monkeypatch.setattr(s, "feed_explore_epsilon", 0.0)
+    await _catalog(sm, _mixed(30))
+    uid = await _viewer(sm, "+79990005015")
+    page1 = await _page(api, uid)
+    deck_before = await _deck(r, uid)
+    mark_before = float(await r.get(feed_deck.deck_built_at_key(uid)) or 0)
+    await asyncio.sleep(0.01)
+    page2 = await _page(api, uid, f"&cursor={page1[-1]}")
+    assert page2 == deck_before[10:20]
+    assert await _deck(r, uid) == deck_before
+    assert float(await r.get(feed_deck.deck_built_at_key(uid)) or 0) > mark_before
 
 
 async def test_lanes_have_separate_decks_and_kids_likes_leave_adult_order(

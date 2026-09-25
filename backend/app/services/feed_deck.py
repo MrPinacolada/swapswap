@@ -1184,15 +1184,11 @@ async def _refresh_locked(
     raw_mark = await redis.get(built_key)
     if raw_mark is None:
         return TailRefresh()  # метки нет — вливать некуда, page-1 пересоберёт
-    deck_ids = [int(x) for x in await redis.lrange(key, 0, -1)]  # type: ignore[misc]
-    if not deck_ids:
-        # Ревью 2026-08-28: ключ истёк (пустой LIST в Valkey не существует — пусто значит умер).
-        # Запись ниже воскресила бы колоду из одних свежих id — пропускаем, лесенка §6 пересоберёт.
-        return TailRefresh()
-    expected_len = len(deck_ids)
     mark = float(raw_mark)
     new_mark = time.time()  # ДО запроса: активированное во время запроса поймает след. граница
     since = datetime.fromtimestamp(mark, UTC)
+    rerank = rank.policy.rerank and rank.profile is not None and rank.profile.enabled
+    ttl = s.feed_deck_ttl_sec
     fresh_rows = (
         await session.execute(
             select(*_CAND_COLS, Item.reactivated_at)
@@ -1205,6 +1201,19 @@ async def _refresh_locked(
             )
         )
     ).all()
+    if not fresh_rows and not rerank:
+        # Боевой путь по умолчанию (v1, флаги Ф2 выключены): вливать нечего, пересортировки нет —
+        # колоду целиком не читаем (ревью C2: LRANGE ~300 id на каждой странице был чистой
+        # прибавкой к p95). Метка сдвигается, только пока колода жива — иначе её пересоберут.
+        if await redis.exists(key):
+            await redis.set(built_key, f"{new_mark:.3f}", ex=ttl)
+        return TailRefresh()
+    deck_ids = [int(x) for x in await redis.lrange(key, 0, -1)]  # type: ignore[misc]
+    if not deck_ids:
+        # Ревью 2026-08-28: ключ истёк (пустой LIST в Valkey не существует — пусто значит умер).
+        # Запись ниже воскресила бы колоду из одних свежих id — пропускаем, лесенка §6 пересоберёт.
+        return TailRefresh()
+    expected_len = len(deck_ids)
     changed = False
     shift = 0
     fresh: list[DeckCandidate] = []
@@ -1226,7 +1235,6 @@ async def _refresh_locked(
         fresh = [_cand(r) for r in fresh_rows if r[0] not in present]
         _cache_put(fresh)
 
-    rerank = rank.policy.rerank and rank.profile is not None and rank.profile.enabled
     head, tail = deck_ids[:unseen_from], deck_ids[unseen_from:]
     if fresh or rerank:
         q = quotas_for(s, cold=False)
@@ -1278,7 +1286,6 @@ async def _refresh_locked(
         else:
             tail = await _insert_fresh(session, redis, s, user_id, rank, tail_c, fresh, seed)
             changed = True
-    ttl = s.feed_deck_ttl_sec
     if not changed:
         # Метка сдвигается ВСЕГДА (и при пустом до-запросе) — окно не должно расти.
         await redis.set(built_key, f"{new_mark:.3f}", ex=ttl)
@@ -1483,15 +1490,26 @@ async def serve_page(
     rank = _Rank(policy=policy)
     if policy.needs_profile:
         # Профиль линии на ЭТОТ момент: одна подложка (кэш процесса) + один UNION ALL событий.
-        rank.profile = await feed_profile.live_profile(
-            session,
-            redis,
-            s,
-            user_id=user_id,
-            lane=taste_lane_of(lane),
-            surface=feed_profile.SRC_DAROM,
-        )
-        if log is not None:
+        try:
+            rank.profile = await feed_profile.live_profile(
+                session,
+                redis,
+                s,
+                user_id=user_id,
+                lane=taste_lane_of(lane),
+                surface=feed_profile.SRC_DAROM,
+            )
+        except Exception:  # noqa: BLE001 — сбой движка не роняет главный экран (ревью C2)
+            # Страница уходит по v1 без пересортировки, и лог выдачи честно пишет v1: строки
+            # решений этой страницы не должны числиться за формулой, которая её не собирала.
+            _log.warning("feed-deck: live profile failed (user %s) — v1", user_id, exc_info=True)
+            policy = DeckPolicy(lane=lane)
+            rank = _Rank(policy=policy)
+            if log is not None:
+                log = replace(
+                    log, policy=feed_log.policy_version(feed_log.SURFACE_DAROM, live=False, s=s)
+                )
+        if log is not None and rank.profile is not None:
             log = replace(log, cold_start_variant=feed_profile.cold_start_label(rank.profile))
     build_profile = rank.profile if rank.v2 else None
     start = 0

@@ -829,6 +829,8 @@ async def feed(
                 scope=deck_scope,
                 scope_sig=deck_sig,
                 log_metrics=False,
+                # Ключи колоды по линии (волна C): детский режим пишет детскую колоду.
+                lane=feed_deck.lane_of(groups),
             )
             if built is not None:
                 legacy_top = [item.id for item, _n, _g in rows[:20]]
