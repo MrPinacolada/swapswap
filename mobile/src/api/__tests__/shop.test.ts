@@ -118,6 +118,22 @@ describe('сохранить / скрыть / уйти', () => {
     expect(calls[0]!.init.body).toBeUndefined(); // старый клиент и старый бэк — как было
   });
 
+  it('M14: скип под фильтром несёт filtered рядом с сигналами; без флага ключа нет', async () => {
+    mockFetch(204);
+    await skipProduct(7, { interaction_id: 'abcdefgh-3', position: 2 }, true);
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      interaction_id: 'abcdefgh-3',
+      position: 2,
+      filtered: true,
+    });
+    calls.length = 0;
+    await skipProduct(7, undefined, false);
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ filtered: false });
+    calls.length = 0;
+    await skipProduct(7, { position: 1 });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ position: 1 });
+  });
+
   it('S-LOG: «в гардероб» складывает entry и сигналы в одно тело', async () => {
     mockFetch(200, { in_wardrobe: true, wardrobe_item_id: 5 });
     await addProductToWardrobe(7, 'feed', { interaction_id: 'abcdefgh-2', position: 1 });

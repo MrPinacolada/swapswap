@@ -42,7 +42,9 @@ export interface ShopDecisionSignals extends SwipeSignals {
 }
 
 /** Тело POST/DELETE решения: без сигналов тела нет вовсе, как у прежнего клиента. */
-function decisionBody(signals?: ShopDecisionSignals): { body?: string } {
+function decisionBody(
+  signals?: ShopDecisionSignals & { filtered?: boolean },
+): { body?: string } {
   return signals ? { body: JSON.stringify(signals) } : {};
 }
 
@@ -132,11 +134,18 @@ export function prepareProductPhotos(id: number): Promise<void> {
  *  по `_job_id`, это просто вежливость). Сотня-другая чисел на сессию. */
 const askedPhotos = new Set<number>();
 
-/** Свайп влево: скрыть на 7 дней (D-0.9). 204, идемпотентно. */
-export function skipProduct(id: number, signals?: ShopDecisionSignals): Promise<void> {
+/** Свайп влево: скрыть на 7 дней (D-0.9). 204, идемпотентно.
+ * `filtered` — скип сделан под активным фильтром ленты (M14): во вкус бэк берёт его с пониженным
+ * весом, чтобы «Низ» под фильтром «Низ» не учил, что низ не нравится. Не передан — ключа нет. */
+export function skipProduct(
+  id: number,
+  signals?: ShopDecisionSignals,
+  filtered?: boolean,
+): Promise<void> {
+  const body = filtered == null ? signals : { ...signals, filtered };
   return api<unknown>(`/shop/products/${id}/skip`, {
     method: 'POST',
-    ...decisionBody(signals),
+    ...decisionBody(body),
   }).then(() => undefined);
 }
 

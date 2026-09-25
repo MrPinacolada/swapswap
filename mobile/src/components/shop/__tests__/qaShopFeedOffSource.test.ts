@@ -174,7 +174,8 @@ describe('п.7: инварианты §0 в Shop', () => {
     expect(onSwipe.length).toBeGreaterThan(0);
     // S-LOG: оба решения несут довесок сигналов (позиция, dwell, ε) и едут через очередь ретраев.
     expect(onSwipe).toMatch(/if \(dir === 'take'\) \{[\s\S]*?favoriteProduct\(product\.id, signals\)/);
-    expect(onSwipe).toMatch(/skipProduct\(product\.id, signals\)/);
+    // M14: скип несёт и «под фильтром ли» — бэк берёт такой скип во вкус с половинным весом.
+    expect(onSwipe).toMatch(/skipProduct\(product\.id, signals, underFilter\)/);
     expect(onSwipe).toMatch(/swipeQueue[\s\S]*?\.run\(`shop:\$\{product\.id\}`/);
     expect(onSwipe).not.toMatch(/present\(|open\(|navigate\(/);
   });

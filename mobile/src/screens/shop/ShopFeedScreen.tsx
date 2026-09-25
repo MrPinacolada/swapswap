@@ -353,11 +353,13 @@ export function ShopFeedScreen() {
       }
       track('client:shop_swipe_left', { dwell_ms: collected?.dwellMs ?? 0 });
       // Идемпотентно; вернётся через 7 дней и так, но решение должно доехать до журнала (S-LOG).
+      // M14: фильтр — на момент свайпа, а не на момент повтора из очереди.
+      const underFilter = filtered;
       swipeQueue
-        .run(`shop:${product.id}`, () => skipProduct(product.id, signals))
+        .run(`shop:${product.id}`, () => skipProduct(product.id, signals, underFilter))
         .catch(onDecisionError);
     },
-    [dispatchUnseen, onDecisionError],
+    [dispatchUnseen, onDecisionError, filtered],
   );
   const onPress = useCallback(
     (product: ShopProductCard) => {
