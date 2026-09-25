@@ -6713,7 +6713,7 @@ D-155 (фото фидов в Anthropic, атрибуты Shop C5). План:
 | `FEED_LIVE_PAGE_SIZE` | `10` | Потолок страницы Даром (0 — не резать) |
 | `SHOP_PROFILE_V2` | `on` | Shop: живой профиль в SQL-странице |
 | `SHOP_ATTENTION` | `true` | Shop: внимание в награде |
-| `SHOP_OUT_COUNTER_ENABLED` | `false` | Эфемерный счётчик уходов в магазин (читатель — профиль); включать вместе с текстом Цели 12 |
+| `SHOP_OUT_COUNTER_ENABLED` | `true` | Эфемерный счётчик уходов в магазин (читатель — профиль); legal approve 25.09, тексты внесены (Цель 12, privacy §3.12/§6.7б/§6.8, recsys §2.2/§5/§6) |
 | `SHOP_LIVE_PAGE_SIZE` | `10` | Потолок страницы Shop |
 | `SHOP_ATTRS_ENABLED` | `false` | Атрибуты Sonnet `a{pid}` (тратит бюджет CRM; включать после sign-off license в D-155) |
 | `SHOP_COLOR_FEED_FALLBACK` | `true` | Цвет из слова фида, пока нет Sonnet |
@@ -6740,7 +6740,11 @@ D-155 (фото фидов в Anthropic, атрибуты Shop C5). План:
   заполнены «Проверка программ» и строка sign-off license-engineer (дефолт уже false).
   `SHOP_OUT_COUNTER_ENABLED` не включать, пока Цель 12 (pd-consent, privacy, recsys) утверждает,
   что отдельного хранилища для уточнения профиля нет: нужна фраза legal про кратковременный
-  счётчик переходов без указания товара (до 1 ч).
+  счётчик переходов без указания товара (до 1 ч). **Условие выполнено:** legal approve 25.09,
+  текст про эфемерный счётчик переходов (линия, категория, магазин, семья цвета, без товара,
+  30–60 мин, удаление вместе с учётной записью) внесён в pd-consent Цель 12, privacy §3.12,
+  §6.7б, §6.8 и recsys §2.2, §5, §6 (редакция от 26.09); дефолт флага — `true`. Замок «флаг
+  включён ⇒ текст есть» — `test_out_counter_on_by_default_is_described_in_goal_12`.
 - Ф6 (пол и рост ребёнка в скоре) этим гейтом НЕ покрыт.
 
 **Повторный гейт 25.09 (tester + security по ветке) и что исправлено.**
@@ -6751,7 +6755,8 @@ D-155 (фото фидов в Anthropic, атрибуты Shop C5). План:
 - Цвет Shop в скоре читал слово фида, профиль учился на Sonnet. SQL-слагаемое и
   `feed_profile.shop_features` идут через `shop_features.score_color`: Sonnet вытесняет фид, порог
   доверия 0,5, фид с множителем 0,6 и выключателем. Спит до Ф4 (`FEED_ATTR_FEATURES=false`).
-- `SHOP_ATTRS_ENABLED` и `SHOP_OUT_COUNTER_ENABLED` — дефолт false (см. выше).
+- `SHOP_ATTRS_ENABLED` и `SHOP_OUT_COUNTER_ENABLED` — дефолт false (см. выше); счётчик затем
+  включён по умолчанию вместе с текстом Цели 12 (legal approve 25.09).
 - Мета лога выдачи: срок от первой страницы (EXPIRE NX), потолок env 7200, полей карточек не
   больше `SHOP_FEED_SERVED_MAX`.
 - `GET /items/feed` получил потолок чтения (`FEED_READ_RATE_*`).

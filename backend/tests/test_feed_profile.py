@@ -296,7 +296,7 @@ async def test_out_counter_feeds_the_live_profile(
     sm: SM, r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Уход в магазин — только эфемерный счётчик без product_id; живой профиль его читает, когда
-    счётчик включён (по умолчанию выключен до текста Цели 12)."""
+    счётчик включён (по умолчанию включён, описан в Цели 12 — legal-гейт 25.09)."""
     monkeypatch.setattr(engine_on, "shop_out_counter_enabled", True)
     await seed_categories(sm)
     uid = await user(sm, "+79990001004")

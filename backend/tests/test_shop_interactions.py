@@ -13,8 +13,8 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import httpx
 import pytest
@@ -27,7 +27,7 @@ from app.models.enums import ShopInteractionOutcome
 from app.models.shop import ShopProduct, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
 from app.models.user import User
-from app.services import shop_profile, shop_signal_service
+from app.services import legal_service, shop_profile, shop_signal_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import retention
 from tests.test_shop_api import _auth, _seed_shop, _user
@@ -260,13 +260,49 @@ def test_out_is_not_an_outcome_of_the_journal() -> None:
     assert {o.value for o in ShopInteractionOutcome} == {"HEART", "UNHEART", "SKIP", "WARDROBE"}
 
 
-def test_out_counter_is_off_by_default_until_goal_12_describes_it() -> None:
-    """Повторный гейт 25.09 (152-ФЗ, достоверность описания): читатель у счётчика есть (живой
-    профиль), но Цель 12 утверждает, что отдельное хранилище для уточнения профиля не ведётся.
-    Пока текст не дополнен, env-дефолт — выключен: код не расходится с опубликованным."""
-    consent = (Path(__file__).parents[1] / "app/legal/pd-consent.md").read_text()
-    if "отдельное хранилище для этого не ведётся" in consent:
-        assert Settings.model_fields["shop_out_counter_enabled"].default is False
+def _legal_section(slug: str, start: str, end: str) -> str:
+    doc = legal_service.get_document(slug)
+    assert doc is not None, slug
+    head = doc.body.index(start)
+    return doc.body[head : doc.body.index(end, head)]
+
+
+def test_out_counter_on_by_default_is_described_in_goal_12() -> None:
+    """Legal-гейт 25.09 (152-ФЗ ст. 5 ч. 5, достоверность описания): счётчик включён по
+    умолчанию только потому, что Цель 12 его называет. Замок «флаг включён ⇒ текст есть»: каждое
+    место, где legal описал счётчик (pd-consent Цель 12, privacy §3.12 и §6.7б, recsys §2.2 и §5),
+    говорит про эфемерный счётчик переходов без товара, а место со сроком — тот срок, который
+    на деле даёт сетка `shop_out_counter_ttl_sec` (от одного до двух шагов после ухода)."""
+    s = Settings.model_fields
+    if not s["shop_out_counter_enabled"].default:
+        return
+    step = s["shop_out_counter_ttl_sec"].default
+    assert step == 1800
+    # Срок в тексте выводится из дефолта, а не переписывается руками: разъедутся — тест упадёт.
+    lo, hi = step // 60, 2 * step // 60
+    # И он же — фактическая жизнь ключа: от ухода до конца сетки больше шага, но не больше двух.
+    for now in (1_800 * 1000, 1_800 * 1000 + 1, 1_800 * 1000 + 1799.9):
+        life = shop_signal_service.out_counter_expires_at(now, step) - now
+        assert step < life <= 2 * step, (now, life)
+    term = re.compile(rf"(от {lo} до {hi} минут|{lo}–{hi} минут)")
+    no_product = re.compile(r"без (указания конкретного товара|идентификатора товара)")
+    counter = re.compile(r"эфемерн\w* счётчик", re.IGNORECASE)  # любой падеж: «…ным счётчиком»
+
+    sections = {
+        "pd-consent Цель 12": _legal_section("pd-consent", "### Цель 12", "### Цель 13"),
+        "privacy §3.12": _legal_section("privacy", "### 3.12.", "### 3.13."),
+        "privacy §6.7б": _legal_section("privacy", "### 6.7б.", "### 6.7в."),
+        "recsys §2.2": _legal_section("recsys", "### 2.2.", "## 3."),
+        "recsys §5": _legal_section("recsys", "## 5.", "## 6."),
+    }
+    for where, text in sections.items():
+        assert counter.search(text), where
+    for where in ("pd-consent Цель 12", "privacy §3.12", "recsys §2.2", "recsys §5"):
+        assert no_product.search(sections[where]), where
+    for where in ("pd-consent Цель 12", "privacy §6.7б", "recsys §5"):
+        assert term.search(sections[where]), where
+    # Сводка автоматического удаления (privacy §6.8) называет тот же срок.
+    assert term.search(_legal_section("privacy", "### 6.8.", "## 7.")), "privacy §6.8"
 
 
 async def test_out_counter_switched_off_writes_nothing(
