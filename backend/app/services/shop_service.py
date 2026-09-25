@@ -74,6 +74,7 @@ from sqlalchemy import (
     extract,
     func,
     literal,
+    literal_column,
     or_,
     select,
     tuple_,
@@ -1433,11 +1434,12 @@ async def mark_seen(session: AsyncSession, *, user_id: int) -> None:
     )
 
 
-async def favorite_add(session: AsyncSession, *, user_id: int, product_id: int) -> int:
+async def favorite_add(session: AsyncSession, *, user_id: int, product_id: int) -> tuple[int, bool]:
     """Сохранить товар (свайп вправо, D-0.21). Идемпотентно (`ON CONFLICT DO NOTHING`);
     `saved_price` — цена в момент сохранения, снятие фида её не трогает (чип «Дешевле на N ₽»).
     Только ACTIVE: распроданный — 422 `sold_out` (карточка ещё на экране, а товар уже ушёл),
-    невидимый — 404. Аналитика — только на реальную вставку. Возвращает `unseen_count`."""
+    невидимый — 404. Аналитика — только на реальную вставку. Возвращает `(unseen_count,
+    вставлено)`: второе нужно журналу решений (S-LOG) — повтор идемпотентной ручки не решение."""
     prod, _store = await _load_openable(session, product_id)
     if prod.status != ShopProductStatus.ACTIVE:
         raise AppError("sold_out", "Товар распродан.", 422)
@@ -1453,11 +1455,14 @@ async def favorite_add(session: AsyncSession, *, user_id: int, product_id: int) 
             "shop_favorite_add",
             props={"product_id": prod.id, "store_id": prod.store_id},
         )
-    return await unseen_count(session, user_id=user_id)
+    return await unseen_count(session, user_id=user_id), inserted is not None
 
 
-async def favorite_remove(session: AsyncSession, *, user_id: int, product_id: int) -> int:
-    """Убрать из сохранённых. Идемпотентно (нет строки — нет ошибки). Возвращает `unseen_count`."""
+async def favorite_remove(
+    session: AsyncSession, *, user_id: int, product_id: int
+) -> tuple[int, bool]:
+    """Убрать из сохранённых. Идемпотентно (нет строки — нет ошибки). Возвращает `(unseen_count,
+    удалено)`."""
     deleted = await session.scalar(
         delete(ShopFavorite)
         .where(ShopFavorite.user_id == user_id, ShopFavorite.product_id == product_id)
@@ -1465,7 +1470,7 @@ async def favorite_remove(session: AsyncSession, *, user_id: int, product_id: in
     )
     if deleted is not None:
         analytics.emit(session, "shop_favorite_remove", props={"product_id": product_id})
-    return await unseen_count(session, user_id=user_id)
+    return await unseen_count(session, user_id=user_id), deleted is not None
 
 
 # ── Товар в гардеробе (владелец 22.09) ───────────────────────────────────────────────────────
@@ -1535,30 +1540,43 @@ async def load_addable(session: AsyncSession, *, product_id: int) -> ShopProduct
 
 async def skip(
     session: AsyncSession, *, user_id: int, product_id: int, filtered: bool | None = None
-) -> datetime:
+) -> tuple[datetime, bool]:
     """Свайп влево: скрыть на `shop_skip_days` (D-0.9). Повтор сдвигает срок (upsert по uq).
-    Возвращает `until`.
+    Возвращает `(until, новое решение)`: скип товара, который и так скрыт, — дабл-тап или ретрай,
+    а не второе решение; скип после истёкшего срока — настоящее второе (журнал S-LOG).
 
     Повтор обновляет и `created_at` (SEAS, LOW №24): ночной вкус считает затухание отказа от этого
     времени, и без обновления свежий повторный отказ затухал от первого скипа. `filtered` — скип
     под активным фильтром ленты (M14): во вкус он идёт с пониженным весом; None — не сообщили."""
     if await session.scalar(select(ShopProduct.id).where(ShopProduct.id == product_id)) is None:
         raise AppError("not_found", "Товар не найден.", 404)
-    until = datetime.now(UTC) + timedelta(days=get_settings().shop_skip_days)
+    now = datetime.now(UTC)
+    # Ревью S-LOG: старый срок читается ПОД ЛОКОМ строки, а «вставлено ли» берётся из самого
+    # upsert (`xmax = 0`) — иначе два параллельных скипа (дабл-тап с разными `interaction_id`)
+    # оба видели «строки нет» и писали в журнал два решения вместо одного.
+    hidden_until = await session.scalar(
+        select(ShopSwipeLeft.until)
+        .where(ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.product_id == product_id)
+        .with_for_update()
+    )
+    until = now + timedelta(days=get_settings().shop_skip_days)
     stmt = pg_insert(ShopSwipeLeft).values(
         user_id=user_id, product_id=product_id, until=until, filtered=filtered
     )
-    await session.execute(
-        stmt.on_conflict_do_update(
-            constraint="uq_shop_swipe_left_user_product",
-            set_={
-                "until": stmt.excluded.until,
-                "created_at": func.now(),
-                "filtered": stmt.excluded.filtered,
-            },
+    inserted: bool = (
+        await session.execute(
+            stmt.on_conflict_do_update(
+                constraint="uq_shop_swipe_left_user_product",
+                set_={
+                    "until": stmt.excluded.until,
+                    "created_at": func.now(),
+                    "filtered": stmt.excluded.filtered,
+                },
+            ).returning(literal_column("xmax = 0"))
         )
-    )
-    return until
+    ).scalar_one()
+    fresh = inserted if hidden_until is None else hidden_until <= now
+    return until, fresh
 
 
 @dataclass(frozen=True)

@@ -825,6 +825,8 @@ async def test_run_retention_actually_invokes_every_pass(
         "purge_deleted_user_wardrobes": "wardrobes",
         "purge_deleted_user_signals": "deleted_user_signals",
         "purge_shop_out_intents": "shop_out_intents",
+        "purge_shop_interactions": "shop_interactions",
+        "null_stale_shop_positions": "shop_interaction_positions",
     }
     for attr, label in passes.items():
         monkeypatch.setattr(retention, attr, _spy(label))

@@ -659,6 +659,20 @@ class InteractionOutcome(enum.StrEnum):
     UNFAVORITE = "UNFAVORITE"
 
 
+class ShopInteractionOutcome(enum.StrEnum):
+    """Решение по карточке Shop в журнале `shop_interactions` (план ленты 25.09, S-LOG).
+
+    Уход в магазин (OUT) здесь НЕ бывает и появиться не должен: он живёт только в
+    `shop_out_intents` без товара в открытом виде (M-1/D-60), а живому профилю отдаётся
+    эфемерным счётчиком Valkey без `product_id` (`shop_signal_service.bump_out`).
+    """
+
+    HEART = "HEART"
+    UNHEART = "UNHEART"
+    SKIP = "SKIP"
+    WARDROBE = "WARDROBE"
+
+
 class TasteSeason(enum.StrEnum):
     """Сезонный срез агрегата вкуса (feed-signals.md §3.2): сырьё умирает в 90 дней, сезонный
     вкус живёт в агрегате — «зимой любит шерсть» переживает legal-потолок сырья, потому что
