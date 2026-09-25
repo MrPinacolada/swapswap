@@ -13,8 +13,15 @@
  *   429 и 5xx; честный отказ (404 «вещи уже нет», 409, 422) повторять бессмысленно;
  * - повторы строго по одному и по порядку, на первом же отказе очередь ждёт backoff: на
  *   мёртвой сети или под лимитом залп из двадцати запросов ничего не даст;
- * - ключ задачи: второе решение по той же карточке заменяет первое, а не встаёт вторым;
- * - очередь ограничена сверху, старое вытесняется новым.
+ * - ключ задачи: второе решение по той же карточке заменяет первое, а не встаёт вторым, — и
+ *   снимает его, даже если само прошло с первой попытки (иначе старое «сердце» из очереди
+ *   доехало бы ПОСЛЕ нового «мимо» и перевернуло решение); ручные решения вне колоды (снятие
+ *   сердца в избранном, сердце на экране товара) снимают его через `drop(key)`;
+ * - транспортный отказ (`status 0`, сеть лежит) попытку не тратит: офлайн в метро дольше
+ *   нескольких минут не должен выбрасывать свайп. Потолок у такого решения — возраст (`maxAgeMs`,
+ *   сутки, внутри 48-часового окна серверного дедупа `interaction_id`); 429 и 5xx тратят попытки;
+ * - очередь ограничена сверху, старое вытесняется новым; выход из аккаунта её очищает (`clear`):
+ *   решения одного человека не должны уехать с токеном следующего.
  *
  * Живёт в памяти процесса. Убитое приложение очередь теряет: персист ради редкого случая
  * «свайпнула офлайн и выгрузила из памяти» стоил бы сериализации задач, а сервер и так
@@ -37,8 +44,12 @@ export function retryKindOf(e: unknown): RetryKind {
 export interface RetryQueueOptions {
   /** Паузы между повторами, мс; дальше последней ждём её же. */
   backoffMs?: readonly number[];
-  /** Сколько всего попыток, считая первую. */
+  /** Сколько всего попыток, считая первую. Транспортные отказы сюда не идут. */
   maxAttempts?: number;
+  /** Сколько решение живёт в очереди, мс. Старше — выбрасывается при следующем заходе. */
+  maxAgeMs?: number;
+  /** Часы (подменяются в тестах вместе с таймерами). */
+  now?: () => number;
   /** Потолок очереди: свайпов в офлайне больше этого — старые вытесняются. */
   maxSize?: number;
 }
@@ -46,10 +57,20 @@ export interface RetryQueueOptions {
 interface Job {
   key: string;
   task: () => Promise<void>;
+  /** Потраченные попытки (без транспортных отказов) — против `maxAttempts`. */
   attempts: number;
+  /** Отказы подряд любого рода — по ним растёт backoff. */
+  failures: number;
+  createdAt: number;
+}
+
+/** `status 0` у `ApiClientError`: запрос не дошёл (нет сети, таймаут транспорта). */
+function isTransport(e: unknown): boolean {
+  return e != null && typeof e === 'object' && (e as { status?: unknown }).status === 0;
 }
 
 export const DEFAULT_BACKOFF_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000];
+export const DEFAULT_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export class RetryQueue {
   private jobs: Job[] = [];
@@ -59,11 +80,15 @@ export class RetryQueue {
   private readonly backoffMs: readonly number[];
   private readonly maxAttempts: number;
   private readonly maxSize: number;
+  private readonly maxAgeMs: number;
+  private readonly now: () => number;
 
   constructor(opts: RetryQueueOptions = {}) {
     this.backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
     this.maxAttempts = Math.max(opts.maxAttempts ?? 8, 1);
     this.maxSize = Math.max(opts.maxSize ?? 200, 1);
+    this.maxAgeMs = opts.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+    this.now = opts.now ?? Date.now;
   }
 
   /** Сколько решений ждёт повтора. */
@@ -76,11 +101,36 @@ export class RetryQueue {
    * корешок. Если отказ повторяемый, решение уже стоит в очереди, когда промис отклонён.
    */
   run(key: string, task: () => Promise<void>): Promise<void> {
+    // Новое решение по карточке отменяет ждущее старое, как бы ни кончилась его первая попытка.
+    this.drop(key);
+    const createdAt = this.now();
     const first = this.track(task());
     return first.catch((e: unknown) => {
-      if (retryKindOf(e) === 'retry') this.enqueue({ key, task, attempts: 1 });
+      if (retryKindOf(e) === 'retry') {
+        this.enqueue({ key, task, attempts: isTransport(e) ? 0 : 1, failures: 1, createdAt });
+      }
       throw e;
     });
+  }
+
+  /** Снять ждущее решение по ключу: человек решил по этой карточке иначе в другом месте. Уже
+   * летящий запрос не отменяется — только следующие повторы. */
+  drop(key: string): void {
+    const i = this.jobs.findIndex((j) => j.key === key);
+    if (i >= 0) this.jobs.splice(i, 1);
+    if (this.jobs.length === 0 && this.timer != null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** Выход из аккаунта: ни одно ждущее решение не должно уйти с токеном следующего человека. */
+  clear(): void {
+    this.jobs = [];
+    if (this.timer != null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
   }
 
   /** Повторить всё сейчас: сеть вернулась, приложение вышло на передний план. */
@@ -125,7 +175,12 @@ export class RetryQueue {
   private enqueue(job: Job): void {
     const same = this.jobs.findIndex((j) => j.key === job.key);
     if (same >= 0) {
-      this.jobs[same] = { ...job, attempts: Math.max(job.attempts, this.jobs[same]!.attempts) };
+      const prev = this.jobs[same]!;
+      this.jobs[same] = {
+        ...job,
+        attempts: Math.max(job.attempts, prev.attempts),
+        failures: Math.max(job.failures, prev.failures),
+      };
     } else {
       this.jobs.push(job);
       if (this.jobs.length > this.maxSize) this.jobs.splice(0, this.jobs.length - this.maxSize);
@@ -136,7 +191,8 @@ export class RetryQueue {
   private schedule(): void {
     if (this.jobs.length === 0 || this.flushing) return;
     const head = this.jobs[0]!;
-    const delay = this.backoffMs[Math.min(head.attempts - 1, this.backoffMs.length - 1)] ?? 0;
+    const step = Math.min(Math.max(head.failures - 1, 0), this.backoffMs.length - 1);
+    const delay = this.backoffMs[step] ?? 0;
     if (this.timer != null) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -147,11 +203,16 @@ export class RetryQueue {
   private async drain(): Promise<void> {
     while (this.jobs.length > 0) {
       const job = this.jobs[0]!;
+      if (this.now() - job.createdAt > this.maxAgeMs) {
+        this.remove(job);
+        continue;
+      }
       try {
         await job.task();
         this.remove(job);
       } catch (e) {
-        job.attempts += 1;
+        if (!isTransport(e)) job.attempts += 1;
+        job.failures += 1;
         if (retryKindOf(e) === 'drop' || job.attempts >= this.maxAttempts) {
           this.remove(job);
           continue;

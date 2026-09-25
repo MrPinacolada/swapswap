@@ -3,7 +3,7 @@
  * «свайп в офлайне доезжает после восстановления сети» — и то, чего очередь делать не должна:
  * повторять честный отказ, долбить сервер залпом, терять 429 молча.
  */
-import { DEFAULT_BACKOFF_MS, RetryQueue, retryKindOf } from '../retryQueue';
+import { DEFAULT_BACKOFF_MS, DEFAULT_MAX_AGE_MS, RetryQueue, retryKindOf } from '../retryQueue';
 
 /** Форма `ApiClientError` без api-клиента: очередь читает только `status`. */
 const apiError = (status: number): Error & { status: number } =>
@@ -127,6 +127,76 @@ describe('RetryQueue', () => {
     const q = new RetryQueue({ maxSize: 2 });
     for (const k of ['a', 'b', 'c']) await q.run(k, () => Promise.reject(apiError(0))).catch(() => undefined);
     expect(q.size).toBe(2);
+  });
+
+  it('новое решение по карточке снимает ждущее старое, даже если само прошло с первой попытки', async () => {
+    // Офлайн «сердце», потом связь вернулась и «мимо» по той же карточке ушло сразу. Старое сердце
+    // из очереди не должно доехать ПОСЛЕ и перевернуть решение.
+    const server = fakeServer();
+    const q = new RetryQueue();
+    await q.run('shop:1', server.send('heart:1')).catch(() => undefined);
+    expect(q.size).toBe(1);
+    server.setOnline(true);
+    await q.run('shop:1', server.send('skip:1'));
+    q.flush();
+    await jest.runOnlyPendingTimersAsync();
+    expect(server.received).toEqual(['skip:1']);
+    expect(q.size).toBe(0);
+  });
+
+  it('drop(key): ручное решение вне колоды снимает ждущий повтор', async () => {
+    const server = fakeServer();
+    const q = new RetryQueue();
+    await q.run('free:3', server.send('right:3')).catch(() => undefined);
+    q.drop('free:3');
+    server.setOnline(true);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(server.received).toEqual([]);
+  });
+
+  it('долгий офлайн (полчаса в метро) не выбрасывает свайп: транспортный отказ попытку не тратит', async () => {
+    const server = fakeServer();
+    const q = new RetryQueue();
+    await q.run('free:8', server.send('right:8')).catch(() => undefined);
+    await jest.advanceTimersByTimeAsync(30 * 60_000); // десятки повторов по backoff, все мимо
+    expect(q.size).toBe(1);
+    server.setOnline(true);
+    q.flush();
+    await jest.runOnlyPendingTimersAsync();
+    expect(server.received).toEqual(['right:8']);
+  });
+
+  it('на мёртвой сети backoff растёт до потолка, а не долбит каждые 2 с', async () => {
+    let calls = 0;
+    const q = new RetryQueue();
+    await q.run('k', () => (calls++, Promise.reject(apiError(0)))).catch(() => undefined);
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    // 2+5+15+30 с, дальше раз в минуту: за 10 минут не больше ~14 вызовов, а не 300.
+    expect(calls).toBeLessThanOrEqual(15);
+  });
+
+  it('решение старше суток выбрасывается, а не уходит задним числом', async () => {
+    let t = 0;
+    const server = fakeServer();
+    const q = new RetryQueue({ now: () => t });
+    await q.run('free:9', server.send('right:9')).catch(() => undefined);
+    t = DEFAULT_MAX_AGE_MS + 1;
+    server.setOnline(true);
+    q.flush();
+    await jest.runOnlyPendingTimersAsync();
+    expect(server.received).toEqual([]);
+    expect(q.size).toBe(0);
+  });
+
+  it('clear (выход из аккаунта): ничего не уходит с токеном следующего человека', async () => {
+    const server = fakeServer();
+    const q = new RetryQueue();
+    await q.run('free:1', server.send('right:1')).catch(() => undefined);
+    q.clear();
+    server.setOnline(true);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(server.received).toEqual([]);
+    expect(q.size).toBe(0);
   });
 
   it('whenIdle ждёт летящий свайп, но не дольше потолка', async () => {

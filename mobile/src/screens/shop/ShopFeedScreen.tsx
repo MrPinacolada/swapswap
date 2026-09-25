@@ -340,16 +340,14 @@ export function ShopFeedScreen() {
       if (dir === 'take') {
         // Бейдж на сердце растёт сразу, сервер потом скажет точное число (D-0.21).
         dispatchUnseen({ type: 'optimistic_add' });
-        let count: number | null = null;
+        // Счётчик — из ЛЮБОЙ удачной попытки, в том числе из повтора очереди: иначе после
+        // офлайн-свайпа бейдж жил бы оптимистичным числом до следующего захода на вкладку.
         swipeQueue
           .run(`shop:${product.id}`, () =>
-            favoriteProduct(product.id, signals).then((n) => {
-              count = n;
+            favoriteProduct(product.id, signals).then((count) => {
+              dispatchUnseen({ type: 'server', count });
             }),
           )
-          .then(() => {
-            if (count != null) dispatchUnseen({ type: 'server', count });
-          })
           .catch(onDecisionError);
         return;
       }

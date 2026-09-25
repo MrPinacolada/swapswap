@@ -197,16 +197,31 @@ function FreeFeedScreen() {
   const shopLive = useShopLive();
   const [kidsChip, setKidsChip] = useState(false);
   const kidsSizesMemory = useKidsSizes((s) => s.sizes);
-  // M7: диск с ростом ответил позже, чем смонтировалась детская лента (холодный старт) —
-  // подставляем прошлый рост, если человек ничего не выбрал за эти миллисекунды.
-  useEffect(
-    () =>
-      useKidsSizes.subscribe((st, prev) => {
-        if (prev.hydrated || !st.hydrated || !useFeedMode.getState().kids) return;
-        setFilterSizes((cur) => (cur.length > 0 ? cur : st.sizes));
-      }),
-    [],
-  );
+  // M7: детская лента встала без роста, потому что к моменту монтирования не ответил диск с
+  // ростом ИЛИ сама позиция `kids` приехала позже (гидрация `feedMode`, `/users/me`). Какой из
+  // двух ответов придёт последним, заранее неизвестно, поэтому засев — на их встрече (подписка на
+  // оба стора), один раз за вход в детское и только поверх пустого выбора.
+  const kidsSeeded = useRef(false);
+  useEffect(() => {
+    const seed = (): void => {
+      if (!useFeedMode.getState().kids) {
+        kidsSeeded.current = false;
+        return;
+      }
+      if (kidsSeeded.current || !useKidsSizes.getState().hydrated) return;
+      kidsSeeded.current = true;
+      const remembered = useKidsSizes.getState().sizes;
+      if (remembered.length > 0) setFilterSizes((cur) => (cur.length > 0 ? cur : remembered));
+    };
+    // Оба уже на месте к монтированию — рост поставил инициализатор `filterSizes`.
+    kidsSeeded.current = useFeedMode.getState().kids && useKidsSizes.getState().hydrated;
+    const offSizes = useKidsSizes.subscribe(seed);
+    const offMode = useFeedMode.subscribe(seed);
+    return () => {
+      offSizes();
+      offMode();
+    };
+  }, []);
   const kidsFeed = shopLive ? kidsChip : kids;
   // Чип — такой же фильтр, как остальные: о нём говорит точка на иконке шторки (полос над
   // колодой нет, владелец 22.09).

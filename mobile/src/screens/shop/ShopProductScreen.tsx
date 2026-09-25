@@ -26,6 +26,7 @@ import {
   removeProductFromWardrobe,
   unfavoriteProduct,
 } from '../../api/shop';
+import { swipeQueue } from '../../api/swipeQueue';
 import { PhotoDashes } from '../../components/feed/PhotoDashes';
 import { ShopWardrobeRow } from '../../components/shop/ShopWardrobeRow';
 import { Button } from '../../components/ui/Button';
@@ -139,6 +140,8 @@ export function ShopProductScreen() {
     haptics.tick();
     const next = !saved;
     setSaved(next);
+    // L9: решение здесь новее ждущего повтора из колоды — повтор не должен его перевернуть.
+    swipeQueue.drop(`shop:${product.id}`);
     (next ? favoriteProduct(product.id) : unfavoriteProduct(product.id))
       .then((count) => dispatchUnseen({ type: 'server', count }))
       .catch(() => {

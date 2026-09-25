@@ -51,3 +51,27 @@ it('выход на передний план тоже досылает очер
   await jest.advanceTimersByTimeAsync(0);
   expect(delivered).toEqual([7]);
 });
+
+describe('проводка вокруг очереди', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { readFileSync } = require('node:fs') as typeof import('node:fs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { join } = require('node:path') as typeof import('node:path');
+  const src = (rel: string): string => readFileSync(join(__dirname, '..', '..', rel), 'utf8');
+
+  it('выход из аккаунта очищает очередь', () => {
+    expect(src('store/auth.ts')).toMatch(/signOut: \(\) => \{[\s\S]*?swipeQueue\.clear\(\);[\s\S]*?signedIn: false/);
+  });
+
+  it('ручные решения вне колоды снимают ждущий повтор той же карточки', () => {
+    expect(src('screens/shop/ShopProductScreen.tsx')).toMatch(/swipeQueue\.drop\(`shop:\$\{product\.id\}`\);\s*\(next \? favoriteProduct/);
+    const tray = src('screens/favorites/FavoritesTray.tsx');
+    expect(tray).toMatch(/swipeQueue\.drop\(`free:\$\{itemId\}`\);[^\n]*\n\s*removeFavorite\(itemId\)/);
+    expect(tray).toMatch(/swipeQueue\.drop\(`shop:\$\{product\.id\}`\);[^\n]*\n\s*unfavoriteProduct\(product\.id\)/);
+    expect(src('screens/favorites/FavoritesScreenClassic.tsx')).toMatch(/swipeQueue\.drop\(`free:\$\{itemId\}`\);[^\n]*\n\s*removeFavorite\(itemId\)/);
+  });
+
+  it('счётчик сердец Shop обновляется и из повтора очереди', () => {
+    expect(src('screens/shop/ShopFeedScreen.tsx')).toMatch(/swipeQueue\s*\.run\(`shop:\$\{product\.id\}`, \(\) =>\s*favoriteProduct\(product\.id, signals\)\.then\(\(count\) => \{\s*dispatchUnseen\(\{ type: 'server', count \}\);/);
+  });
+});

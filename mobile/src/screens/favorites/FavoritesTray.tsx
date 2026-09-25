@@ -17,6 +17,7 @@ import { ApiClientError } from '../../api/client';
 import { getIncomingRequests, getMyDeals, requestItem, withdrawDeal } from '../../api/deals';
 import { getFavoriteEntries, removeFavorite } from '../../api/favorites';
 import { unfavoriteProduct } from '../../api/shop';
+import { swipeQueue } from '../../api/swipeQueue';
 import { getMissed, reclaimMissed, swipeRight } from '../../api/swipes';
 import { AcceptCard } from '../../components/deals/AcceptCard';
 import type { AcceptCardHandle } from '../../components/deals/AcceptCard';
@@ -440,6 +441,7 @@ export function FavoritesTray() {
   const onRemove = useCallback(
     (itemId: number) => {
       dropItem(itemId);
+      swipeQueue.drop(`free:${itemId}`); // L9: ждущий повтор свайпа вправо не вернёт сердце
       removeFavorite(itemId).catch(() => loadFavorites());
     },
     [dropItem, loadFavorites],
@@ -459,6 +461,7 @@ export function FavoritesTray() {
       setEntries((cur) =>
         cur == null ? cur : cur.filter((e) => !(e.kind === 'product' && e.product?.id === product.id)),
       );
+      swipeQueue.drop(`shop:${product.id}`); // L9: ждущий повтор сердца из колоды не вернёт товар
       unfavoriteProduct(product.id)
         .then((count) => useShop.getState().dispatchUnseen({ type: 'server', count }))
         .catch(() => loadFavorites());

@@ -72,6 +72,13 @@ describe('проводка между режимами', () => {
     expect(FEED).toMatch(/useFeedMode\.getState\(\)\.kids \? useKidsSizes\.getState\(\)\.sizes : \[\]/);
   });
 
+  it('поздняя гидрация ЛЮБОГО из двух (рост или позиция kids) засевает рост один раз за вход', () => {
+    // Раньше засев висел на подписке «рост прочитан»: если позиция `kids` приезжала позже
+    // (гидрация feedMode, /users/me), рост на холодном старте терялся.
+    expect(FEED).toMatch(/if \(kidsSeeded\.current \|\| !useKidsSizes\.getState\(\)\.hydrated\) return;/);
+    expect(FEED).toMatch(/const offSizes = useKidsSizes\.subscribe\(seed\);\s*const offMode = useFeedMode\.subscribe\(seed\);/);
+  });
+
   it('шторка засевает слайдеры памятью, когда в ней включают детское', () => {
     expect(SHEET).toMatch(/setKidsRanges\(next \? rangesFromSizes\(sizeScales, kidsSizesMemory \?\? \[\]\) : \{\}\)/);
   });
