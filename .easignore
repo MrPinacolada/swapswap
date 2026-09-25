@@ -95,3 +95,17 @@ tmp-wardrobe-a-preview/
 tmp-logs-3d/
 tmp-packshot/
 tmp-analytics-export/
+
+# --- 2026-09-24: архив EAS разросся до 2.4 ГБ (лимит 2 ГБ), облачная сборка iOS 0.1.3 не ушла ---
+# Рабочие копии агентов Claude Code — полные чекауты репо, git их не видит (вложенные worktree),
+# а архиватор EAS пакует как обычные папки.
+.claude/worktrees/
+# Локальные артефакты сборок и скриншоты — в сборку не нужны.
+mobile/*.aab
+mobile/*.apk
+mobile/*.ipa
+mobile/.shots/
+build-0.1.1/
+tmp-frames-pilot/
+tmp-logs-3d/
+tmp-analytics-export/

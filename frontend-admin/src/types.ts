@@ -1095,6 +1095,19 @@ export interface FeatureMonthlyRow {
   estimate_before: string | null
   /** Точность: у нейромодерации рубли — оценка по кадрам, у остальных — по строкам. */
   note: string
+  /** Разрезы ВНУТРИ строки (D-0.47: «из них товары магазинов» у «Вещь в гардероб»): часть её
+   *  вызовов, не строка сверх — в ИТОГО не входят. Пусто у фич, которые не делятся. */
+  subs: FeatureMonthlySub[]
+}
+
+export interface FeatureMonthlySub {
+  key: string
+  title: string
+  calls: (number | null)[]
+  rub: (number | null)[]
+  /** `YYYY-MM-DD`: до этой даты разреза не существовало — прочерк, а не ноль. */
+  no_data_before: string | null
+  note: string
 }
 
 export interface FeaturesMonthlyOut {
@@ -1199,4 +1212,163 @@ export type AccountRow = {
 export interface AccountResetOut {
   account: AccountRow
   invite: InviteCreated
+}
+
+// ── SWAP Shop, раздел «Магазины» (D-0.36, 08-ui-final §3). Зеркало backend/app/schemas/admin_shop.py ──
+
+export type ShopNetwork = 'ADMITAD' | 'GDESLON'
+export type ShopPlacement = 'MAIN' | 'KIDS' | 'BOTH'
+export type ShopCategoryMapStatus = 'AUTO' | 'MANUAL' | 'IGNORED' | 'PENDING'
+
+export interface AdminShopProductCounts {
+  active: number
+  unmapped: number
+  hidden: number
+  sold_out: number
+  /** D-0.46: порядок кадров от нейронки — сколько активных карточек с ≥ 2 кадрами уже
+   *  получили его и сколько их всего. */
+  frames_analyzed: number
+  frames_eligible: number
+  /** D-0.48: обработка КАДРОВ (превью + полоса) — единица прогресса кадр, а не карточка.
+   *  `media_pending` — сколько карточек ещё ждут обработки; `media_dead` — кадры, которые не
+   *  скачались после `MEDIA_DEAD_AFTER` попыток (мёртвая ссылка в фиде): в «осталось» входят,
+   *  ждать их бессмысленно. */
+  media_done: number
+  media_total: number
+  media_pending: number
+  media_dead: number
+}
+
+/** Строка списка магазинов — по реестру коннекторов, поэтому `store_id`/`enabled` могут быть
+ *  null: коннектор есть в коде, а снятия ещё не было. */
+export interface AdminShopStoreRow {
+  connector_key: string
+  network: ShopNetwork
+  display_name: string
+  external_id: string
+  placement: ShopPlacement
+  /** D-0.34: выключен окружением (SHOP_DISABLED_CONNECTORS). Сильнее флага CRM. */
+  env_disabled: boolean
+  enabled: boolean | null
+  store_id: number | null
+  name: string | null
+  last_sync_at: string | null
+  /** `SyncStats.as_json()` как есть. */
+  last_sync_stats: Record<string, unknown> | null
+  counts: AdminShopProductCounts
+  cities: string[]
+  pending_nodes: number
+  /** D-0.45: широкий логотип из сети (шапка экрана магазина); null → в приложении буква имени. */
+  logo_wide_url: string | null
+  /** D-0.48: магазин выпущен в ленту. Необратимо: бэк отвечает 409 на попытку снять. */
+  ready_for_feed: boolean
+  ready_for_feed_at: string | null
+  /** Прогон «обработать все фото»: null — ни разу не запускали. */
+  media_backfill: AdminShopMediaBackfill | null
+}
+
+/** Состояние прогона обработки кадров магазина (`shop_stores.media_backfill`). */
+export interface AdminShopMediaBackfill {
+  status: 'running' | 'paused' | 'done'
+  started_at?: string
+  updated_at?: string
+  finished_at?: string
+  /** Сколько карточек уже поставили в очередь за этот прогон. */
+  queued?: number
+  cursor?: number
+  stopped_reason?: string
+}
+
+export interface AdminShopStorePatch {
+  enabled?: boolean
+  cities?: string[]
+  placement?: 'main' | 'kids' | 'both'
+  /** D-0.48: выпуск в ленту. Только `true`: снять нельзя (409). */
+  ready_for_feed?: boolean
+}
+
+export interface AdminShopCategoryMapRow {
+  id: number
+  store_id: number
+  connector_key: string
+  display_name: string
+  external_category_id: string
+  external_path: string | null
+  category_key: string | null
+  status: ShopCategoryMapStatus
+  decided_by: number | null
+  decided_at: string | null
+  updated_at: string
+  products_count: number
+  examples: string[]
+}
+
+/** Атомик для селекта (подмножество `CategoryRead`, D-44). */
+export interface AdminShopCategoryOption {
+  id: number
+  key: string
+  name: string
+  group_key: string
+}
+
+export interface AdminShopCategoryMapOut {
+  rows: AdminShopCategoryMapRow[]
+  total: number
+  page: number
+  limit: number
+  groups: CategoryGroup[]
+  categories: AdminShopCategoryOption[]
+}
+
+export interface AdminShopCategoryMapDecideOut {
+  row: AdminShopCategoryMapRow
+  products_affected: number
+}
+
+/** D-0.46, владелец 23.09: бюджет на порядок кадров от нейронки, $ на московские сутки.
+ *  `budget_usd`: null — не задан (работает env-флаг и потолок позиций), 0 — остановлено. */
+export interface AdminShopFramesOut {
+  budget_usd: number | null
+  spent_today_usd: number
+  in_flight_positions: number
+  pending_positions: number
+  active: boolean
+  env_enabled: boolean
+  position_usd: number
+  model: string
+}
+
+/** D-151, владелец 24.09: промокоды на баллы. Контракт — backend admin promo-codes.
+ *  Полный `code` приходит ТОЛЬКО в ответе создания; в списке — лишь `last4`. */
+export type PromoCodeStatus = 'active' | 'redeemed' | 'revoked' | 'expired'
+
+export interface AdminPromoCodeCreated {
+  id: number
+  code: string
+  last4: string
+  points: number
+  expires_at: string | null
+  created_at: string
+}
+
+export interface AdminPromoCodeRow {
+  id: number
+  last4: string
+  points: number
+  status: PromoCodeStatus
+  created_at: string
+  created_by_name: string | null
+  expires_at: string | null
+  redeemed_at: string | null
+  redeemed_by_id: number | null
+  redeemed_by_name: string | null
+  revoked_at: string | null
+}
+
+export interface AdminPromoCodeListOut {
+  items: AdminPromoCodeRow[]
+  total: number
+  today_emitted: number
+  daily_cap: number
+  enabled: boolean
 }

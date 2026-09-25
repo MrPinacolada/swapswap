@@ -1,5 +1,9 @@
 """Legal documents API (D-14). PUBLIC — the consent gate must show these BEFORE the user
-authenticates. The mobile app and the landing both render the same backend-served text."""
+authenticates. The mobile app and the landing both render the same backend-served text.
+
+Набор документов — `legal_service.KNOWN_SLUGS`; сюда же входит `recsys` (правила применения
+рекомендательных технологий, ст. 10.2-2 149-ФЗ, D-0.49 / юрист §5 п.5): он обязан быть
+доступен без входа, как и политика, потому что закон требует публичного размещения."""
 
 from __future__ import annotations
 

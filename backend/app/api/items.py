@@ -38,7 +38,7 @@ from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.deal import DealRead
-from app.schemas.item import FeedItemRead, ItemGeoIn, ItemRead
+from app.schemas.item import FeedItemRead, ItemGeoIn, ItemPriceIn, ItemRead
 from app.services import (
     account_service,
     analytics,
@@ -55,6 +55,7 @@ from app.services import (
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.images import read_upload_capped
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
+from app.services.pricing import MIN_PRICE_POINTS
 from app.services.storage import StorageProvider, is_missing_object
 from app.ws.manager import manager
 
@@ -803,7 +804,12 @@ async def feed(
         # режимах, и формат shadow-строки не менялся — четырёхдневная выгрузка остаётся валидной.
         try:
             built = await feed_deck.build_snapshot(
-                session, redis, _settings, user_id=user.id, scope=deck_scope, scope_sig=deck_sig,
+                session,
+                redis,
+                _settings,
+                user_id=user.id,
+                scope=deck_scope,
+                scope_sig=deck_sig,
                 log_metrics=False,
             )
             if built is not None:
@@ -1050,6 +1056,60 @@ async def set_item_geo(
         item.lat, item.lon, item.geo_pinned = user.lat, user.lon, False
     else:
         item.lat, item.lon, item.geo_pinned = pin[0], pin[1], True
+    await session.commit()
+    await session.refresh(item)
+    return _to_read(item, storage)
+
+
+@router.patch("/{item_id}/price", response_model=ItemRead)
+async def lower_item_price(
+    item_id: int,
+    body: ItemPriceIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> ItemRead:
+    """D-150 (владелец 2026-09-24): отдающий снижает цену СВОЕЙ вещи до любого целого числа от 1
+    до цены по шкале D-02. Поднять выше шкалы нельзя; вернуть шкалу — прислать системную цену.
+
+    Только пока вещь в ленте и на неё нет заявок (`ACTIVE`). С «Хочу забрать» вещь уходит в
+    `PENDING_ACCEPTANCE`, а после принятия HOLD получателя и CREDIT отдающему читают
+    `price_points` живьём — смена цены посреди сделки развела бы их. Лок строки вещи — тот же, что
+    берёт `deal_service.request` первым (Item-first): заявка и снижение не могут проскочить друг
+    мимо друга, второй увидит статус первого.
+
+    Баллы при этом не создаются и не сгорают: сколько заморозит получатель, столько получит
+    отдающий. Снижение уменьшает только его собственный доход.
+    """
+    item = await session.get(Item, item_id, with_for_update=True)
+    if item is None or item.owner_id != user.id:
+        raise AppError("not_found", "Вещь не найдена.", 404)
+    if item.status != ItemStatus.ACTIVE or item.price_points is None:
+        raise AppError(
+            "price_locked",
+            "Цену можно менять, только пока вещь в ленте и её никто не попросил.",
+            409,
+        )
+    ceiling = item.system_price_points or item.price_points
+    if not MIN_PRICE_POINTS <= body.price_points <= ceiling:
+        raise AppError(
+            "price_out_of_range",
+            f"Цена может быть от {MIN_PRICE_POINTS} до {ceiling} баллов.",
+            422,
+        )
+    before = item.price_points
+    item.system_price_points = ceiling
+    # Системная цена = «не снижала»: выбор забываем, чтобы модерация дальше вела вещь по шкале.
+    item.owner_price_points = None if body.price_points == ceiling else body.price_points
+    item.price_points = body.price_points
+    if before != body.price_points:
+        # D-60: без user_id. Цены — чтобы видеть, насколько снижают и помогает ли это забрать.
+        analytics.emit(
+            session,
+            "item_price_changed",
+            item_id=item.id,
+            props={"price_before": before, "price_after": body.price_points, "system": ceiling},
+        )
     await session.commit()
     await session.refresh(item)
     return _to_read(item, storage)

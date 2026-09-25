@@ -61,7 +61,7 @@ from app.services.moderation import (
     match_item_in_text,
     moderate_item_text,
 )
-from app.services.pricing import compute_price_points
+from app.services.pricing import apply_prices, compute_price_points
 from app.ws.manager import manager
 
 _log = logging.getLogger("swap.moderation")
@@ -1054,7 +1054,9 @@ async def _apply_verdict(
                     )
                 item.category_id = category.id
                 item.condition = effective
-                item.price_points = compute_price_points(category.base_price_points, effective)
+                apply_prices(
+                    item, compute_price_points(category.base_price_points, effective)
+                )  # D-150
                 meta.update(
                     {
                         "declared_condition": (
@@ -1427,7 +1429,7 @@ async def manual_approve(
             raise AppError("category_not_found", "Категория не найдена.", 422)
         item.category_id = category.id
         item.condition = condition
-        item.price_points = compute_price_points(category.base_price_points, condition)
+        apply_prices(item, compute_price_points(category.base_price_points, condition))  # D-150
         item.status = ItemStatus.ACTIVE
         item.rejected_reason = None
         item.moderation_meta = {

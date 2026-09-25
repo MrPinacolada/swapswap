@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import enum
+from datetime import datetime
 
 
 class PointsTxType(enum.StrEnum):
     """Append-only ledger entry types. Sign convention (D-07):
 
-    SIGNUP_BONUS / RELEASE / CREDIT  > 0
+    SIGNUP_BONUS / RELEASE / CREDIT / REFERRAL_REWARD / PROMO  > 0
     HOLD                             < 0
     DEBIT  — reserved for admin/penalty, NOT in the MVP success-path.
     """
@@ -24,6 +25,9 @@ class PointsTxType(enum.StrEnum):
     # D-132: разворот подтверждённого фрода админом (< 0). ЗАРЕЗЕРВИРОВАН и НЕ в success-path —
     # зеркало того, как зарезервирован DEBIT (D-07). Success-path его не пишет никогда.
     REFERRAL_CLAWBACK = "REFERRAL_CLAWBACK"
+    # D-151: погашение одноразового промокода (> 0). Ровно одна строка на код, ключ
+    # идемпотентности `promo:{promo_code_id}`. Пишет только `promo_service.redeem`.
+    PROMO = "PROMO"
 
 
 class TryonCreditType(enum.StrEnum):
@@ -263,6 +267,8 @@ class ItemSize(enum.StrEnum):
     APPAREL_54 = "APPAREL_54"
     APPAREL_56 = "APPAREL_56"
     # SHOE — RU adult 36..46
+    # 35 — край взрослой шкалы (владелец 23.09: женская обувь Спортмастера начинается с 35).
+    SHOE_35 = "SHOE_35"
     SHOE_36 = "SHOE_36"
     SHOE_37 = "SHOE_37"
     SHOE_38 = "SHOE_38"
@@ -293,6 +299,10 @@ class ItemSize(enum.StrEnum):
     KIDS_H_146 = "KIDS_H_146"
     KIDS_H_152 = "KIDS_H_152"
     KIDS_H_158 = "KIDS_H_158"
+    # 164…176 — подростковый рост (владелец 23.09: у Спортмастера «164-170», «170-176»).
+    KIDS_H_164 = "KIDS_H_164"
+    KIDS_H_170 = "KIDS_H_170"
+    KIDS_H_176 = "KIDS_H_176"
     # KIDS_SHOE — RU kids 16..35
     KIDS_S_16 = "KIDS_S_16"
     KIDS_S_17 = "KIDS_S_17"
@@ -314,6 +324,12 @@ class ItemSize(enum.StrEnum):
     KIDS_S_33 = "KIDS_S_33"
     KIDS_S_34 = "KIDS_S_34"
     KIDS_S_35 = "KIDS_S_35"
+    # 36…40 — подростковая обувь (владелец 23.09: у Спортмастера детская обувь до 40).
+    KIDS_S_36 = "KIDS_S_36"
+    KIDS_S_37 = "KIDS_S_37"
+    KIDS_S_38 = "KIDS_S_38"
+    KIDS_S_39 = "KIDS_S_39"
+    KIDS_S_40 = "KIDS_S_40"
 
 
 # D-52: which ItemSize members belong to each scale (derived from the name prefix — the single
@@ -417,10 +433,17 @@ class WardrobeSourceType(enum.StrEnum):
     OWN       — the user photographed their own garment (title = user input / auto-detect D-67).
     FEED_ITEM — added from someone's feed card; photo + title are a SNAPSHOT of the source Item
                 (never a live ref — survives the item leaving the feed / the D-15 photo purge).
+    SHOP_PRODUCT — товар магазина-партнёра, занесённый в шкаф ДО покупки (владелец 22.09: «в этом
+                и смысл, что ты смотришь, как вещь вписывается до покупки»). Снимок ровно той же
+                природы, что FEED_ITEM: кадр копируется в приватный ключ, название и категория
+                застывают, ссылка `shop_product_id` гаснет, когда товар уезжает из каталога.
+                Отличается от обеих одним: вещи у человека НЕТ физически, поэтому отдать её
+                даром нельзя (`publishable_own_item`), а примерять и класть в образы — можно.
     """
 
     OWN = "OWN"
     FEED_ITEM = "FEED_ITEM"
+    SHOP_PRODUCT = "SHOP_PRODUCT"
 
 
 class BgStatus(enum.StrEnum):
@@ -603,6 +626,23 @@ class AdminAuditAction(enum.StrEnum):
     ADMIN_ACCOUNT_DISABLED = "ADMIN_ACCOUNT_DISABLED"
     ADMIN_ACCOUNT_ENABLED = "ADMIN_ACCOUNT_ENABLED"
     ADMIN_ACCOUNT_RESET = "ADMIN_ACCOUNT_RESET"
+    # SWAP Shop, раздел «Магазины» в CRM (D-0.36, 08-ui-final §3). Выключение магазина гасит
+    # его каталог у всех пользователей разом (и обратно), ручное снятие дёргает сеть партнёра и
+    # переписывает каталог, решение по узлу категорий меняет ленту и подхватывается всеми
+    # следующими снятиями — по каждому через месяц спросят «кто и когда». В `reason` — только
+    # ключ коннектора / узла и новое значение, без ПД (миграция b7d2e4f19c53).
+    SHOP_STORE_TOGGLED = "SHOP_STORE_TOGGLED"
+    SHOP_SYNC_REQUESTED = "SHOP_SYNC_REQUESTED"
+    SHOP_CATEGORY_DECIDED = "SHOP_CATEGORY_DECIDED"
+    # Бюджет разбора кадров нейронкой (D-0.46): единственная ручка раздела, которая двигает
+    # ДЕНЬГИ (до $1000/сутки на Anthropic). В `reason` — старое и новое значение, в `amount` —
+    # новое в центах (NULL = бюджет снят). Security 24.09 (M-4), миграция a5df84339801.
+    SHOP_FRAMES_BUDGET = "SHOP_FRAMES_BUDGET"
+    # D-151: промокоды на баллы. Выпуск кода — эмиссия баллов (деньги пользователей), отзыв —
+    # решение «этот код больше не действует». В `amount` — номинал, в `reason` — только `last4`
+    # (полного кода в журнале нет и быть не должно).
+    PROMO_CODE_CREATED = "PROMO_CODE_CREATED"
+    PROMO_CODE_REVOKED = "PROMO_CODE_REVOKED"
 
 
 class InteractionOutcome(enum.StrEnum):
@@ -628,6 +668,20 @@ class TasteSeason(enum.StrEnum):
     SPRING = "SPRING"
     SUMMER = "SUMMER"
     AUTUMN = "AUTUMN"
+
+    @classmethod
+    def of(cls, ts: datetime) -> TasteSeason:
+        """Календарь северного полушария (гео MVP — РФ). Живёт на enum'е, потому что сезон
+        считают двое: ночной пересчёт вкуса (срез строки) и лента Shop (какой срез читать).
+        Разъехаться этим двоим нельзя — вкус писался бы в один сезон, а читался из другого."""
+        m = ts.month
+        if m in (12, 1, 2):
+            return cls.WINTER
+        if m in (3, 4, 5):
+            return cls.SPRING
+        if m in (6, 7, 8):
+            return cls.SUMMER
+        return cls.AUTUMN
 
 
 class ReferralClaimStatus(enum.StrEnum):
@@ -669,3 +723,60 @@ class ReferralStatus(enum.StrEnum):
     VOID_REFERRER_GONE = "VOID_REFERRER_GONE"
     VOID_CAP_EXCEEDED = "VOID_CAP_EXCEEDED"
     VOID_FRAUD = "VOID_FRAUD"
+
+
+# ── SWAP Shop (D-0.36, docs/research/shop-transition-2026-09-18/19-feed-mapping.md §2) ────────
+# Товары магазинов живут в своих таблицах `shop_*`, не в `items`: у них нет хозяйки, состояния,
+# баллов и сделки. Значения enum'ов — в верхнем регистре, как у всех соседей в этом файле
+# (TS-типы мобилки и админки зеркалят их руками).
+
+
+class ShopNetwork(enum.StrEnum):
+    """Партнёрская сеть, через которую подключён магазин (D-0.32). Адаптер сети —
+    `app/shop/networks/<network>.py`; авторизация и формат фида у каждой свои."""
+
+    ADMITAD = "ADMITAD"
+    GDESLON = "GDESLON"
+
+
+class ShopPlacement(enum.StrEnum):
+    """В какую магазинную ленту идут товары магазина (D-0.19, D-0.26): MAIN — «SWAP Shop»
+    (женское), KIDS — «SWAP Kids», BOTH — коннектор отдаёт обе ветки, лента выбирается по
+    `attrs.branch` товара."""
+
+    MAIN = "MAIN"
+    KIDS = "KIDS"
+    BOTH = "BOTH"
+
+
+class ShopProductStatus(enum.StrEnum):
+    """Жизненный цикл карточки товара (19-feed-mapping §5).
+
+    ACTIVE   — в ленте: узел смаплен на наш атомик, карточка была в последнем снятии.
+    UNMAPPED — узел фида без записи в словаре (`shop_category_map.status = PENDING`); в ленту не
+               идёт, ждёт решения модератора в CRM. Дефолт при первом появлении — fail-closed.
+    HIDDEN   — коннектор выключен через `SHOP_DISABLED_CONNECTORS` (D-0.34) или узел `IGNORED`
+               (D-0.35: бельё, купальники); в сохранённых гаснет как недоступный.
+    SOLD_OUT — карточки нет в фиде два снятия подряд; из ленты уходит, в сохранённых штамп
+               «РАСПРОДАНО».
+    """
+
+    ACTIVE = "ACTIVE"
+    UNMAPPED = "UNMAPPED"
+    HIDDEN = "HIDDEN"
+    SOLD_OUT = "SOLD_OUT"
+
+
+class ShopCategoryMapStatus(enum.StrEnum):
+    """Как узел фида получил (или не получил) наш атомик (19-feed-mapping §3).
+
+    AUTO    — из словаря коннектора при снятии фида.
+    MANUAL  — модератор выбрал атомик в CRM (`decided_by`/`decided_at`).
+    IGNORED — узел не импортируем (D-0.35), решение модератора или правило коннектора.
+    PENDING — в очереди CRM; товары узла стоят в `UNMAPPED`.
+    """
+
+    AUTO = "AUTO"
+    MANUAL = "MANUAL"
+    IGNORED = "IGNORED"
+    PENDING = "PENDING"

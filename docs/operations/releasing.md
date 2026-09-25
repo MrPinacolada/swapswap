@@ -276,7 +276,9 @@ mv /tmp/env_backup .env
 
 ## Операционные правила именно для SWAP
 
-- **runtimeVersion = версия приложения** (`0.1.2` со сборки D-148; линии `0.1.1` и `0.1.0` ещё живые). Канал OTA = `production`.
+- **runtimeVersion = версия приложения** (`0.1.3` с 2026-09-24; живые линии `0.1.3`, `0.1.2`, `0.1.1`, `0.1.0`). Канал OTA = `production`.
+- **Статус 2026-09-24:** сборка 0.1.3 отправлена на ревью — Android versionCode 8 (`build/swap-0.1.3.aab`), iOS build 30 (EAS `c8b86406…`, submission `aa756ca1…`). После выхода в сторе платформы — `APP_UPDATE_<PLATFORM>_VERSION=0.1.3`.
+- 🔴 **Линия `0.1.2` OTA НЕ получает никогда** (сертификат подписи вшит, а подпись требует EAS Enterprise, которого нет — см. ниже). Люди с 0.1.2 выходят только через магазин: после публикации 0.1.3 в сторах выставить `APP_UPDATE_ANDROID_VERSION` / `APP_UPDATE_IOS_VERSION` = `0.1.3` — плашка «Вышла новая версия» живёт и во вшитом JS 0.1.2. **0.1.3 собрана БЕЗ блока подписи** в `app.json`; все публикации — без `--private-key-path`.
 - **Орфанинг старых установок при бампе версии.** Как только выпускаешь билд `0.1.2`, его runtimeVersion становится `0.1.2`. OTA на канал `production` теперь целится в `0.1.2`. Установки `0.1.1`/`0.1.0` **перестают получать OTA**, пока не обновятся до нового билда из стора. То есть после бампа живут ТРИ линии, и одна публикация закрывает только одну. Процедура публикации под все линии сразу:
 
   ```bash
@@ -286,13 +288,13 @@ mv /tmp/env_backup .env
          EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
          EXPO_PUBLIC_WARDROBE_ENABLED="1"
   unset EXPO_PUBLIC_DEV_TOKEN
-  KEY=credentials/ota-signing/private-key.pem
-  # боевая линия — версия из app.json
-  CI=1 eas update --branch production --clear-cache --non-interactive --private-key-path "$KEY" -m "..."
-  # старые линии — временно подменяем version (runtimeVersion = appVersion), app.json вернёт trap
+  # боевая линия — версия из app.json (0.1.3), без подписи
+  CI=1 eas update --branch production --clear-cache --non-interactive -m "..."
+  # старые линии — временно подменяем version (runtimeVersion = appVersion), app.json вернёт trap.
+  # 0.1.2 НЕ публикуем: её сборка ждёт подписанное обновление и неподписанное не применит.
   for v in 0.1.1 0.1.0; do
-    sed -i '' "s/\"version\": \"0\.1\.2\"/\"version\": \"$v\"/" app.json
-    CI=1 eas update --branch production --clear-cache --non-interactive --private-key-path "$KEY" -m "... ($v)"
+    sed -i '' "s/\"version\": \"0\.1\.3\"/\"version\": \"$v\"/" app.json
+    CI=1 eas update --branch production --clear-cache --non-interactive -m "... ($v)"
     git checkout -- app.json
   done
   ```
@@ -300,6 +302,14 @@ mv /tmp/env_backup .env
   Линию `0.1.0` можно перестать обновлять, когда она опустеет: по `client-logs` (`v=0.1.0+…`) и
   `device_tokens.app_version` на проде.
 - **OTA на EAS Update CDN** (`u.expo.dev/6fad9bac-...` в app.json). Self-hosted RF-OTA (`expo-open-ota`, D-16) не сделан и не планируется в этой сборке.
+- ⚠️ **2026-09-24: подпись OTA требует платного тарифа EAS Enterprise, которого у аккаунта НЕТ.**
+  `eas update --private-key-path …` падает на шаге «Signing updates»: «EAS Update code signing
+  requires a subscription to the EAS Enterprise plan». Следствие: сборка 0.1.2 с вшитым сертификатом
+  **не получит ни одного OTA** (неподписанное она не применит), пока не куплен Enterprise или 0.1.2 не
+  пересобрана БЕЗ `codeSigningCertificate`/`codeSigningMetadata` в `app.json` (решение владельца;
+  0.1.2 на 24.09 в Play не отправлена, в TestFlight). Линии 0.1.1/0.1.0 сертификата не несут —
+  публикация для них идёт БЕЗ подписи: на время публикации из `app.json` убирается блок подписи
+  (иначе eas-cli требует ключ), так 24.09 и опубликовано (группы `c6c4b57d…` 0.1.1, `7b5691b5…` 0.1.0).
 - **Подпись OTA включена со сборки 0.1.2 (D-148).** Сертификат `mobile/certs/certificate.pem` вшит в сборку; приватный ключ `mobile/credentials/ota-signing/private-key.pem` — gitignored, класс keystore (бэкап туда же, куда `swap-signing-key.zip`; потеря = сборки 0.1.2+ больше не обновить). Каждый `eas update` идёт с `--private-key-path`: без флага eas-cli **отказывается публиковать** («Must specify --private-key-path argument to sign update»), так что неподписанное OTA случайно не уедет; обновление, подписанное не тем ключом, сборки 0.1.2+ скачают и не применят (в client-logs `ota reload failed`). Линии 0.1.0/0.1.1 сертификата не несут и подпись игнорируют (`expo-updates` проверяет только при `codeSigningConfiguration != null`), так что одна подписанная публикация закрывает все линии. Ротация ключа = новый runtimeVersion (новая сборка). Сертификат на 10 лет, до 2036-09.
 - **Раздаваемые сборки сидят на каналах `production` и `play`, но обновления у них общие.** iOS (профиль `production-ios`, distribution `store`) — и TestFlight, и App Store: это одна линия, OTA прилетает в обе. Android APK собирается профилем `local`, который `extends: preview`, но **явно переопределяет `channel` на `production`** (`eas.json`), поэтому прод-OTA долетает и до него. ⚠️ Раньше здесь было написано обратное («Android на `preview`, прод-OTA не долетает») — это устарело и проверено 2026-08-01 по `eas build:list`. Канал определяется полем `channel` профиля, а не тем, от кого профиль наследуется.
 - **Play-сборка (профиль `production`, AAB) — на отдельном канале `play`, указывающем на ТУ ЖЕ ветку `production`.** Публикация OTA по-прежнему одна команда (`eas update --branch production`), обе аудитории получают один и тот же бандл. Канал разведён не ради разных обновлений, а чтобы JS мог отличить магазинную установку от APK с лендинга: `Updates.channel` пишется в нативную часть при сборке и апдейтом не переписывается (в отличие от `EXPO_PUBLIC_*`, которые перевпекаются на каждом `eas update`). На этом стоял [lib/distribution.ts](../../mobile/src/lib/distribution.ts): он гасил баннер «скачай новую версию APK» в Play-сборке, потому что самообновление мимо магазина запрещено политикой Device and Network Abuse. С 2026-08-31 баннер ведёт В МАГАЗИН и показывается всем, так что потребителей у файла не осталось (он помечен как кандидат на уборку). **Не переводи Play-профиль обратно на канал `production`** — потеряется единственный признак, по которому сборки различимы изнутри JS.
@@ -345,10 +355,9 @@ Legacy: `ANDROID_APK_VERSION` / `ANDROID_APK_URL` ещё читаются как
 ## Команды
 
 ```bash
-# OTA (JS-only изменение) — прилетит на канал production; со сборки 0.1.2 ТОЛЬКО с ключом подписи
-# и под каждую живую линию (полная процедура с подменой version — в «Операционных правилах» выше)
-CI=1 eas update --branch production --clear-cache --non-interactive \
-  --private-key-path credentials/ota-signing/private-key.pem -m "краткое описание"
+# OTA (JS-only изменение) — канал production, БЕЗ подписи (Enterprise нет), под линии 0.1.3/0.1.1/0.1.0
+# (полная процедура с подменой version — в «Операционных правилах» выше; 0.1.2 OTA не получает)
+CI=1 eas update --branch production --clear-cache --non-interactive -m "краткое описание"
 
 # Новая сборка Android. Порядок обязателен: сначала Play (autoIncrement поднимает общий
 # versionCode), потом APK профилем local (подхватит поднятый номер). JAVA_HOME 17, .env убран.

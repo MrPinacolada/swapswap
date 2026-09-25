@@ -34,6 +34,14 @@ _ALLOWED = {"JPEG", "PNG"}
 _CONTENT_TYPE = {"JPEG": "image/jpeg", "PNG": "image/png"}
 _EXT = {"JPEG": "jpg", "PNG": "png"}
 
+# Форматы, которые принимаются ДОПОЛНИТЕЛЬНО на входе у магазинных фидов (`extra_formats`).
+# Фото пользователей это не касается: там по-прежнему только JPEG и PNG.
+#
+# Зачем: партнёрский CDN отдаёт WebP, причём под расширением `.jpg` (GdeSlon/Zarina —
+# `…/big.jpg` с `content-type: image/webp`), и весь каталог магазина молча оставался без
+# превью и без полосы стекла. Наружу всё равно уходит НАШ энкод (JPEG или PNG), не исходник.
+FEED_EXTRA_FORMATS: frozenset[str] = frozenset({"WEBP"})
+
 
 class InvalidImage(AppError):
     def __init__(self, message: str = "Нужен JPEG или PNG."):
@@ -72,8 +80,38 @@ def probe_size(clean: bytes) -> tuple[int, int]:
         return img.size
 
 
-def process_image(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
-    """Returns (clean_bytes, content_type, ext). Raises InvalidImage on anything off."""
+#: Кроп в долях повёрнутого кадра: (left, top, right, bottom), 0..1.
+CropFraction = tuple[float, float, float, float]
+#: Уже, чем столько пикселей по любой стороне, не режем: такой кроп — ошибка рамки, не вещь.
+_CROP_MIN_PX = 16
+
+
+def _crop_rect(size: tuple[int, int], crop: CropFraction) -> tuple[int, int, int, int] | None:
+    width, height = size
+    left = max(0, min(width, round(crop[0] * width)))
+    top = max(0, min(height, round(crop[1] * height)))
+    right = max(0, min(width, round(crop[2] * width)))
+    bottom = max(0, min(height, round(crop[3] * height)))
+    if right - left < _CROP_MIN_PX or bottom - top < _CROP_MIN_PX:
+        return None
+    if (left, top, right, bottom) == (0, 0, width, height):
+        return None
+    return left, top, right, bottom
+
+
+def process_image(
+    raw: bytes,
+    max_dim: int,
+    *,
+    extra_formats: frozenset[str] = frozenset(),
+    crop: CropFraction | None = None,
+) -> tuple[bytes, str, str]:
+    """Returns (clean_bytes, content_type, ext). Raises InvalidImage on anything off.
+
+    `extra_formats` — форматы, принимаемые НА ВХОДЕ сверх JPEG/PNG (см. `FEED_EXTRA_FORMATS`).
+    На выходе всё равно наш энкод: PNG остаётся PNG, всё остальное становится JPEG.
+    `crop` — доли ПОВЁРНУТОГО кадра (после EXIF-ориентации), режется до ресайза: один декод и
+    один энкод. Вырожденный кроп (уже `_CROP_MIN_PX` или весь кадр) молча не применяется."""
     try:
         with Image.open(io.BytesIO(raw)) as probe:
             probe.verify()  # catches truncated / corrupt files
@@ -82,7 +120,7 @@ def process_image(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
 
     img: Image.Image = Image.open(io.BytesIO(raw))  # reopen — verify() left it unusable
     fmt = (img.format or "").upper()
-    if fmt not in _ALLOWED:
+    if fmt not in _ALLOWED | extra_formats:
         raise InvalidImage()
 
     width, height = img.size
@@ -92,19 +130,33 @@ def process_image(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
     img = ImageOps.exif_transpose(img) or img  # bake orientation, then drop the tag
     img.info.pop("exif", None)
 
+    if crop is not None:
+        rect = _crop_rect(img.size, crop)
+        if rect is not None:
+            img = img.crop(rect)
+    width, height = img.size  # после поворота и кропа — по ним и ресайз
+
     if max(width, height) > max_dim:
         scale = max_dim / max(width, height)
         new_size = (max(round(width * scale), 1), max(round(height * scale), 1))
         img = img.resize(new_size, Image.Resampling.LANCZOS)
 
     out = io.BytesIO()
-    if fmt == "JPEG":
-        if img.mode not in ("RGB", "L"):
+    out_fmt = "PNG" if fmt == "PNG" else "JPEG"
+    if out_fmt == "JPEG":
+        if img.mode in ("RGBA", "LA", "P"):
+            # Прозрачность у WebP из фида встречается; `convert("RGB")` подложил бы ЧЁРНЫЙ,
+            # а товар снят на белом — кладём на белое.
+            img = img.convert("RGBA")
+            flat = Image.new("RGB", img.size, (255, 255, 255))
+            flat.paste(img, mask=img.split()[-1])
+            img = flat
+        elif img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
         img.save(out, format="JPEG", quality=85, optimize=True)  # no exif= → stripped
     else:
         img.save(out, format="PNG", optimize=True)
-    return out.getvalue(), _CONTENT_TYPE[fmt], _EXT[fmt]
+    return out.getvalue(), _CONTENT_TYPE[out_fmt], _EXT[out_fmt]
 
 
 class ProcessedImage(NamedTuple):
@@ -131,7 +183,13 @@ async def process_image_async(raw: bytes, max_dim: int) -> tuple[bytes, str, str
     return await asyncio.to_thread(process_image, raw, max_dim)
 
 
-async def process_image_full_async(raw: bytes, max_dim: int) -> ProcessedImage:
+async def process_image_full_async(
+    raw: bytes,
+    max_dim: int,
+    *,
+    extra_formats: frozenset[str] = frozenset(),
+    crop: CropFraction | None = None,
+) -> ProcessedImage:
     """То же + размеры и blurhash, ОДНИМ прыжком в поток.
 
     Не три `to_thread` подряд: всё считается по одним и тем же байтам, разрывать нечего, а три
@@ -139,7 +197,9 @@ async def process_image_full_async(raw: bytes, max_dim: int) -> ProcessedImage:
     глотает ошибки), `probe_size` читает заголовок уже НАШЕГО энкода — упасть там нечему."""
 
     def _run() -> ProcessedImage:
-        data, content_type, ext = process_image(raw, max_dim)
+        data, content_type, ext = process_image(
+            raw, max_dim, extra_formats=extra_formats, crop=crop
+        )
         width, height = probe_size(data)
         return ProcessedImage(data, content_type, ext, width, height, blurhash_for(data))
 

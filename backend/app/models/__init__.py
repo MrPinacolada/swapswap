@@ -31,6 +31,10 @@ from app.models.enums import (
     PointsTxType,
     ReferralClaimStatus,
     ReferralStatus,
+    ShopCategoryMapStatus,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
     TasteSeason,
     TelegramLinkState,
     TryonCreditType,
@@ -51,7 +55,19 @@ from app.models.ops_notify_target import OpsNotifyTarget
 from app.models.payment import Payment
 from app.models.pickup_request import PickupRequest
 from app.models.points_transaction import PointsTransaction
+from app.models.promo_code import PromoCode
 from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
+from app.models.shop import (
+    ShopCategoryMap,
+    ShopFavorite,
+    ShopFrameBatch,
+    ShopOutClick,
+    ShopProduct,
+    ShopSku,
+    ShopStore,
+    ShopSwipeLeft,
+)
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
@@ -61,6 +77,7 @@ from app.models.user_block import UserBlock
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
 from app.models.user_report import UserReport
+from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_custom_category import WardrobeCustomCategory  # noqa: F401 — metadata
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref  # noqa: F401 — metadata
 from app.models.wardrobe_item import WardrobeItem
@@ -117,11 +134,25 @@ __all__ = [
     "PickupRequestStatus",
     "PointsTransaction",
     "PointsTxType",
+    "PromoCode",
     "Referral",
     "ReferralClaimStatus",
     "ReferralLink",
     "ReferralPhoneClaim",
     "ReferralStatus",
+    "ShopCategoryMap",
+    "ShopCategoryMapStatus",
+    "ShopFrameBatch",
+    "ShopFavorite",
+    "ShopNetwork",
+    "ShopOutClick",
+    "ShopOutIntent",
+    "ShopPlacement",
+    "ShopProduct",
+    "ShopProductStatus",
+    "ShopSku",
+    "ShopStore",
+    "ShopSwipeLeft",
     "SwipeLeft",
     "TasteSeason",
     "TelegramLink",
@@ -137,6 +168,7 @@ __all__ = [
     "UserReport",
     "UserReportReason",
     "UserReportResolution",
+    "UserStoreTaste",
     "WardrobeDisplayMode",
     "WardrobeItem",
     "WardrobeSourceType",

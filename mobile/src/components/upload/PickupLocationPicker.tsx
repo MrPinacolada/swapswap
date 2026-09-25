@@ -105,6 +105,14 @@ export function PickupLocationPicker({ visible, initial, pinned, onCancel, onCon
   const [sheetH, setSheetH] = useState(0);
   /** Человек уже трогал карту → живой GPS её больше не двигает. */
   const userMoved = useRef(false);
+  /** Текущий центр камеры из событий самой карты (каждый кадр жеста и перелёта). «Готово» читает
+   * его синхронно: прежний `getCameraPosition` ходил в нативку и ждал ответного события, а оно
+   * временами терялось — тап ничего не делал, и «Готово» приходилось жать по многу раз
+   * (owner 2026-09-24). */
+  const liveCenter = useRef<PickupPoint>(initial);
+  /** «Готово»/«Закрыть» срабатывают один раз на открытие: повторный тап во время закрытия не
+   * должен второй раз звать родителя. */
+  const closing = useRef(false);
   const drawTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const failTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const circlePts = useMemo(() => circlePoints(circleCenter, PREVIEW_RADIUS_M), [circleCenter]);
@@ -149,6 +157,8 @@ export function PickupLocationPicker({ visible, initial, pinned, onCancel, onCon
    * показа, и синхронный setState в эффекте линтер (справедливо) запрещает. */
   const handleShow = useCallback(() => {
     userMoved.current = false;
+    closing.current = false;
+    liveCenter.current = initial;
     setMapReady(false);
     setMapFailed(false);
     setCircleCenter(initial);
@@ -191,6 +201,7 @@ export function PickupLocationPicker({ visible, initial, pinned, onCancel, onCon
         if (resolveCity(point.lat, point.lon) == null) return; // не рядом с городом запуска
         if (userMoved.current) return; // человек уже целится сам — не отменять его жест
         setCircleCenter(point);
+        liveCenter.current = point;
         // duration в СЕКУНДАХ (YMKAnimation). Плавно — движение читается как «карта подъехала».
         mapRef.current?.setCenter(point, PICK_ZOOM, 0, 0, reduceMotion ? 0 : 0.35);
       } catch {
@@ -203,29 +214,46 @@ export function PickupLocationPicker({ visible, initial, pinned, onCancel, onCon
   }, [visible, pinned, reduceMotion]);
 
   const confirm = useCallback(() => {
-    // Окончательный центр живёт в нативной карте — читаем вживую, чтобы точка была точной, даже
-    // если последний жест не успел прислать «конец». Фолбэк — устоявшийся центр.
-    const map = mapRef.current;
-    if (map) {
-      map.getCameraPosition((pos) => onConfirm({ lat: pos.point.lat, lon: pos.point.lon }));
-    } else {
-      onConfirm(circleCenter);
-    }
-  }, [circleCenter, onConfirm]);
+    if (closing.current) return;
+    closing.current = true;
+    // Центр — из событий камеры, без похода в нативку: закрываемся на ПЕРВЫЙ тап.
+    onConfirm({ lat: liveCenter.current.lat, lon: liveCenter.current.lon });
+  }, [onConfirm]);
 
-  const onSettle = useCallback((e: { nativeEvent: { point: PickupPoint; zoom: number } }) => {
-    setCircleCenter({ lat: e.nativeEvent.point.lat, lon: e.nativeEvent.point.lon });
-    setZoom(e.nativeEvent.zoom);
-    setDragging(false);
-    haptics.tick(); // детент: жест принят и точка встала
+  const cancel = useCallback(() => {
+    if (closing.current) return;
+    closing.current = true;
+    onCancel();
+  }, [onCancel]);
+
+  /** Карта присылает события камеры — значит, она жива, даже если «загрузилась» не пришло. */
+  const markAlive = useCallback(() => {
+    if (failTimer.current) clearTimeout(failTimer.current);
+    setMapReady(true);
+    setMapFailed(false);
   }, []);
+
+  const onSettle = useCallback(
+    (e: { nativeEvent: { point: PickupPoint; zoom: number } }) => {
+      const point = { lat: e.nativeEvent.point.lat, lon: e.nativeEvent.point.lon };
+      liveCenter.current = point;
+      setCircleCenter(point);
+      setZoom(e.nativeEvent.zoom);
+      setDragging(false);
+      markAlive();
+      haptics.tick(); // детент: жест принят и точка встала
+    },
+    [markAlive],
+  );
 
   return (
     <Modal
       visible={visible}
-      animationType={reduceMotion ? 'fade' : 'slide'}
+      // fade, а не slide: нативная карта при закрытии исчезает сразу, а RN-слои (крестик, булавка,
+      // карточка) уезжали вниз уже поверх экрана отдачи вещи — это и было видно (owner 2026-09-24).
+      animationType="fade"
       presentationStyle="fullScreen"
-      onRequestClose={onCancel}
+      onRequestClose={cancel}
       onShow={handleShow}
     >
       <View style={styles.root}>
@@ -245,6 +273,7 @@ export function PickupLocationPicker({ visible, initial, pinned, onCancel, onCon
             onCameraPositionChange={(e) => {
               // Жест человека против программного движения: только первый снимает автонаводку.
               if (e.nativeEvent.reason === 'GESTURES') userMoved.current = true;
+              liveCenter.current = { lat: e.nativeEvent.point.lat, lon: e.nativeEvent.point.lon };
               setDragging(true);
             }}
             onCameraPositionChangeEnd={onSettle}
@@ -316,7 +345,7 @@ export function PickupLocationPicker({ visible, initial, pinned, onCancel, onCon
 
         <View style={[styles.topBar, { top: insets.top + space.sm }]} pointerEvents="box-none">
           <Pressable
-            onPress={onCancel}
+            onPress={cancel}
             style={styles.iconBtn}
             hitSlop={10}
             accessibilityRole="button"

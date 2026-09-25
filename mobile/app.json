@@ -2,7 +2,7 @@
   "expo": {
     "name": "SWAP",
     "slug": "swap",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "swap",
@@ -14,12 +14,7 @@
       "enabled": true,
       "url": "https://u.expo.dev/6fad9bac-1b7b-434e-bc8b-7fbad842d2cd",
       "fallbackToCacheTimeout": 3000,
-      "checkAutomatically": "ON_LOAD",
-      "codeSigningCertificate": "./certs/certificate.pem",
-      "codeSigningMetadata": {
-        "keyid": "main",
-        "alg": "rsa-v1_5-sha256"
-      }
+      "checkAutomatically": "ON_LOAD"
     },
     "ios": {
       "bundleIdentifier": "ru.swap.app",

@@ -61,6 +61,9 @@ MSK = ZoneInfo(TZ)
 USAGE_SINCE = date(2026, 9, 8)
 #: `wardrobe_items.bg_packshot` пишется с D-136; до того пэкшоты не помечались.
 WARDROBE_SINCE = date(2026, 9, 7)
+#: Товары магазинов попадают в шкаф с 22.09 (и платный пэкшот на них — с того же дня). До этой
+#: даты разрез «из них товары магазинов» — прочерк, а не ноль: фичи не было, считать было нечего.
+SHOP_WARDROBE_SINCE = date(2026, 9, 22)
 #: `POST /vision/detect` существует с бэка альфы D-67 (2026-07-22). Раньше вызовов не было —
 #: ноль за те месяцы честный («не было»), а не «не считали». Оценка детекта до `USAGE_SINCE`
 #: строится по строкам, созданным не раньше этой даты.
@@ -99,11 +102,23 @@ QUOTA_SOURCES: dict[str, tuple[str, ...]] = {
     "item_upload": ("item_upload",),
     # D-142: у фичи «Вещь в гардероб» ДВА источника отказа — свои кадры и импорт из ленты
     # (прецедент двух источников — tryon_look). Лист остаётся одной строкой.
-    "wardrobe_add": ("wardrobe_add", "wardrobe_add_feed"),
+    # 22.09: третий источник — товар магазина в шкаф до покупки. Он в ту же строку: для листа это
+    # по-прежнему «вещь в гардероб», а разложить по источникам умеет сам журнал.
+    "wardrobe_add": ("wardrobe_add", "wardrobe_add_feed", "wardrobe_add_shop"),
     "detect": ("detect",),
     "tryon_feed": ("tryon_feed",),
     "tryon_look": ("tryon_look_day", "tryon_look_credits"),
     "daily_look": ("daily_look",),
+}
+
+#: Разрезы ВНУТРИ строки фичи: {ключ фичи: (ключ журнала, заголовок, с какой даты есть данные)}.
+#: Разрез — ЧАСТЬ строки, а не восьмая фича: в `totals` он не входит, иначе один и тот же пэкшот
+#: лёг бы в месячный расход дважды. Отдельная строка «Фичей» ему не годится и по смыслу — потолки,
+#: «упёрлись» и прогноз у неё общие с «Вещь в гардероб».
+FEATURE_SUBS: dict[str, tuple[str, str, date]] = {
+    # Владелец 22.09: каталог чужой, и «сколько мы платим за товары магазинов» — это другой
+    # вопрос, чем «сколько платим за вещи людей». Одним числом они не читаются.
+    "wardrobe_add": ("wardrobe_add_shop", "из них товары магазинов", SHOP_WARDROBE_SINCE),
 }
 
 #: До `USAGE_SINCE` у «упёрлись» людей нет (журнал `feature_quota_hits` ещё не писался), но есть
@@ -281,10 +296,17 @@ def _merge(*sources: dict[str, int]) -> dict[str, int]:
     return out
 
 
-async def _wardrobe_add_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
+async def _wardrobe_add_by_month(
+    session: AsyncSession, *, include_seed: bool
+) -> tuple[dict[str, int], dict[str, int]]:
     """Пэкшоты: до `USAGE_SINCE` — по `wardrobe_items.bg_packshot` (приближение: вещи удаляются
     и человеком, и ретеншном, и «расход за август» худеет задним числом — ревью 14 W-4), после —
-    по журналу `feature_usage(wardrobe_add)`, который пишет воркер в момент оплаты кадра."""
+    по журналу `feature_usage`, который пишет воркер в момент оплаты кадра.
+
+    Возвращает (всего, из них товары магазинов). Второе — только по журналу и без сложения с
+    таблицами: товаров магазина в шкафу до 22.09 не существовало вовсе, а ветка по таблицам
+    покрывает строки, заведённые до 08.09, — пересечься они не могут по построению.
+    """
     since = _since_utc(USAGE_SINCE)
     m = _msk_month(WardrobeItem.created_at)
     tables = await _count_by_month(
@@ -297,8 +319,11 @@ async def _wardrobe_add_by_month(session: AsyncSession, *, include_seed: bool) -
         )
         .group_by(m),
     )
-    exact = await _usage_by_month(session, "wardrobe_add", include_seed=include_seed, since=since)
-    return _merge(tables, exact)
+    own = await _usage_by_month(session, "wardrobe_add", include_seed=include_seed, since=since)
+    shop = await _usage_by_month(
+        session, "wardrobe_add_shop", include_seed=include_seed, since=since
+    )
+    return _merge(tables, own, shop), shop
 
 
 async def _events_by_month(
@@ -526,6 +551,22 @@ async def _daily_waste_by_month(
 
 
 @dataclass
+class FeatureSubSeries:
+    """Разрез внутри строки фичи (см. `FEATURE_SUBS`): часть её вызовов, не слагаемое сверх.
+    Своих «на активного» и доли у разреза нет намеренно — они считаются от месячного расхода, а
+    разрез в него уже входит через свою строку; второй набор тех же процентов читался бы как
+    ещё одна фича."""
+
+    key: str
+    title: str
+    note: str
+    #: `YYYY-MM-DD`: до этой даты разреза не существовало — прочерк, а не ноль (правило 3).
+    no_data_before: str | None
+    calls: list[int | None] = field(default_factory=list)
+    rub: list[float | None] = field(default_factory=list)
+
+
+@dataclass
 class FeatureSeries:
     """Рубли, «на активного» и доли — СЫРЫЕ (не округлённые). Округление — только на выдаче
     (`round2`/`round1` в роутере и при сборке `Summary`): Excel C27–C30 считает прогноз на
@@ -549,6 +590,8 @@ class FeatureSeries:
     share_pct: list[float | None] = field(default_factory=list)
     quota_hits_users: list[int | None] = field(default_factory=list)
     quota_hits_events: list[int | None] = field(default_factory=list)
+    #: Разрезы этой строки (`FEATURE_SUBS`). Пусто у фич, которые не делятся.
+    subs: list[FeatureSubSeries] = field(default_factory=list)
 
 
 @dataclass
@@ -634,9 +677,14 @@ async def features_grid(
     upload_calls, upload_rub = await _item_upload_by_month(
         session, s, fx, include_seed=include_seed
     )
+    wardrobe_calls, wardrobe_shop_calls = await _wardrobe_add_by_month(
+        session, include_seed=include_seed
+    )
+    #: Источники разрезов — по ключу журнала (`FEATURE_SUBS[...][0]`), а не по ключу фичи.
+    sub_sources: dict[str, dict[str, int]] = {"wardrobe_add_shop": wardrobe_shop_calls}
     sources: dict[str, dict[str, int]] = {
         "item_upload": upload_calls,
-        "wardrobe_add": await _wardrobe_add_by_month(session, include_seed=include_seed),
+        "wardrobe_add": wardrobe_calls,
         "detect": await _detect_by_month(session, include_seed=include_seed),
         "tryon_feed": await _tryon_feed_by_month(session, include_seed=include_seed),
         "tryon_look": await _tryon_look_by_month(session, include_seed=include_seed),
@@ -740,6 +788,20 @@ async def features_grid(
             estimate_before=estimate_before.get(key),
             quota_hits_note=no_credits_note if key in NO_CREDITS_EVENTS else "",
         )
+        sub_def = FEATURE_SUBS.get(key)
+        sub: FeatureSubSeries | None = None
+        if sub_def is not None:
+            sub_key, sub_title, sub_since = sub_def
+            sub = FeatureSubSeries(
+                key=sub_key,
+                title=sub_title,
+                note=(
+                    f"часть строки выше, не сверх неё; считается по журналу с "
+                    f"{sub_since.isoformat()}"
+                ),
+                no_data_before=sub_since.isoformat(),
+            )
+            fs.subs.append(sub)
         for i, m in enumerate(window):
             if not _has_data(m, no_data_before):
                 fs.calls.append(None)
@@ -748,6 +810,14 @@ async def features_grid(
                 n = sources[key].get(m, 0)
                 fs.calls.append(n)
                 fs.rub.append(upload_rub.get(m, 0.0) if key == "item_upload" else n * unit)
+            if sub is not None:
+                if not _has_data(m, sub.no_data_before):
+                    sub.calls.append(None)
+                    sub.rub.append(None)
+                else:
+                    sub_n = sub_sources[sub.key].get(m, 0)
+                    sub.calls.append(sub_n)
+                    sub.rub.append(sub_n * unit)
             # «Упёрлись»: журнал есть с USAGE_SINCE; у кода входа — не считается вовсе.
             srcs = QUOTA_SOURCES.get(key)
             if srcs is None or m < usage_month:

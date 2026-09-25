@@ -214,6 +214,27 @@ class User(Base, IdCreatedMixin):
     # переустановку и второй телефон (тот же довод, что у `favorite_hint_seen_at`).
     daily_look_promo_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # ── Онбординг v2 и Shop (08-ui-final §1.6, D-0.29 / D-0.30) ────────────────────────────
+    # Какую версию онбординга человек ПРОШЁЛ: 0 = старый (или никакой), 2 = единый обязательный
+    # проход с магазинами. `GET /users/me` считает `onboarding_required = version < 2 AND
+    # shop_feed_enabled`; `POST /users/me/onboarding/complete` пишет 2 идемпотентно. Серверная
+    # колонка, а не AsyncStorage — обязательный проход обязан пережить переустановку и второй
+    # телефон (тот же довод, что у `favorite_hint_seen_at`).
+    onboarding_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # Разовые подсказки (08-ui-final §2.1): тултип на переключатель лент при первом открытии
+    # Shop и тултип диска «Отдать» при первом входе в Даром. NULL = ещё не показывали.
+    shop_switcher_hint_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    free_disc_tip_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26): дефолт `free` у всех
+    # существующих строк — до переворота единственная лента и была Даром; после включения v2
+    # клиент сам ставит `main` (`PUT /users/me/feed-position`). Пока Shop выключен, сервер
+    # не даёт записать ничего, кроме `free`.
+    feed_position: Mapped[str] = mapped_column(
+        String(8), default="free", server_default="free", nullable=False
+    )
+
     # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
     # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
     public_hidden: Mapped[bool] = mapped_column(

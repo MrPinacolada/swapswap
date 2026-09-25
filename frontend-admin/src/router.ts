@@ -41,6 +41,8 @@ export const router = createRouter({
     { path: '/user-reports', component: () => import('./pages/UserReportsPage.vue') },
     { path: '/feedback', component: () => import('./pages/FeedbackPage.vue') },
     { path: '/pickup-requests', component: () => import('./pages/PickupRequestsPage.vue') },
+    // D-151: промокоды на баллы. Видят все модераторы; создавать/отзывать — только владелец (бэк 403).
+    { path: '/promo-codes', component: () => import('./pages/PromoCodesPage.vue') },
     { path: '/seed-accounts', component: () => import('./pages/SeedAccountsPage.vue') },
     { path: '/passkeys', component: () => import('./pages/PasskeysPage.vue') },
     { path: '/notify-targets', component: () => import('./pages/NotifyTargetsPage.vue') },
@@ -51,6 +53,10 @@ export const router = createRouter({
     { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
     { path: '/analytics/looks', component: () => import('./pages/AnalyticsLooksPage.vue') },
     { path: '/analytics/money', component: () => import('./pages/AnalyticsMoneyPage.vue') },
+    // D-0.36: раздел «Магазины» (08-ui-final §3) — магазины-партнёры и очередь узлов категорий.
+    { path: '/shop', redirect: '/shop/stores' },
+    { path: '/shop/stores', component: () => import('./pages/ShopStoresPage.vue') },
+    { path: '/shop/category-map', component: () => import('./pages/ShopCategoryMapPage.vue') },
   ],
 })
 

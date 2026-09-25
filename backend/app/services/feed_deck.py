@@ -89,6 +89,7 @@ def scope_signature(
     """Стабильная подпись фильтров запроса для сверки с колодой. `include_worn` сюда НЕ входит
     сознательно: дека его игнорирует (§4), и различие по нему не должно провоцировать
     пересборку."""
+
     def _norm(xs: Sequence[object] | None) -> str:
         return ",".join(sorted(str(getattr(x, "value", x)) for x in xs)) if xs else ""
 
@@ -96,7 +97,6 @@ def scope_signature(
         [_norm(districts), _norm(category_ids), _norm(groups), _norm(conditions), _norm(sizes)]
     )
     return hashlib.sha256(raw.encode()).hexdigest()[:12]
-
 
 
 def deck_merge_lock_key(user_id: int) -> str:
@@ -326,23 +326,34 @@ async def session_bump_for_item(
         )
         if not group:
             return
-        key = sess_key(user_id)
-        now = time.time()
-        value = 0.0
-        raw = await redis.hget(key, group)  # type: ignore[misc]
-        if raw:
-            try:
-                prev, ts = str(raw).split("|", 1)
-                value = _sess_decayed(float(prev), float(ts), now)
-            except ValueError:
-                value = 0.0  # битое поле — начинаем группу заново
-        value = min(max(value + delta, _SESS_CLAMP_MIN), _SESS_CLAMP_MAX)
-        pipe = redis.pipeline(transaction=False)
-        pipe.hset(key, group, f"{value:.4f}|{now:.3f}")
-        pipe.expire(key, s.feed_sess_ttl_sec)  # sliding 30 мин (клэмп legal-черновиком, config)
-        await pipe.execute()
+        await session_bump_group(redis, s, user_id=user_id, group=group, delta=delta)
     except Exception:  # noqa: BLE001 — сигнал не важнее свайпа/заявки
         _log.warning("feed-deck: session bump failed (user %s)", user_id)
+
+
+async def session_bump_group(
+    redis: Redis, s: Settings, *, user_id: int, group: str, delta: float
+) -> None:
+    """Сам hash-бамп по уже известной группе. Вынесен из `session_bump_for_item` 23.09, когда
+    сессионное намерение начала писать и лента магазинов (`shop_service`): у товара группа
+    берётся иначе (по `category_key`), а арифметика клэмпа, затухания и TTL обязана быть одной
+    — иначе два писателя одного hash'а разъехались бы на первом же правиле. Гейт по флагу — у
+    вызывающих; исключения — тоже их (best-effort решает тот, кто знает контекст)."""
+    key = sess_key(user_id)
+    now = time.time()
+    value = 0.0
+    raw = await redis.hget(key, group)  # type: ignore[misc]
+    if raw:
+        try:
+            prev, ts = str(raw).split("|", 1)
+            value = _sess_decayed(float(prev), float(ts), now)
+        except ValueError:
+            value = 0.0  # битое поле — начинаем группу заново
+    value = min(max(value + delta, _SESS_CLAMP_MIN), _SESS_CLAMP_MAX)
+    pipe = redis.pipeline(transaction=False)
+    pipe.hset(key, group, f"{value:.4f}|{now:.3f}")
+    pipe.expire(key, s.feed_sess_ttl_sec)  # sliding 30 мин (клэмп legal-черновиком, config)
+    await pipe.execute()
 
 
 async def session_boost(redis: Redis, s: Settings, *, user_id: int) -> dict[str, float]:
@@ -447,8 +458,14 @@ def build_metrics_line(
 
 
 async def build_snapshot(
-    session: AsyncSession, redis: Redis, s: Settings, *, user_id: int, scope: Scope,
-    scope_sig: str = "", log_metrics: bool = True
+    session: AsyncSession,
+    redis: Redis,
+    s: Settings,
+    *,
+    user_id: int,
+    scope: Scope,
+    scope_sig: str = "",
+    log_metrics: bool = True,
 ) -> BuildResult | None:
     """Собрать колоду и записать снапшот (RENAME-swap, §5). None — Valkey недоступен
     (сборка не сохранилась → роутер уходит на legacy, §6 п.5).
@@ -765,9 +782,7 @@ async def serve_page(
                 start = 0  # ступень 4: вещь умерла → с позиции 0 новой колоды
     if fresh_ids is None:
         # Живём по существующему снапшоту → на границе страницы вливаем новые вещи (§5).
-        await merge_new_items(
-            session, redis, s, user_id=user_id, scope=scope, unseen_from=start
-        )
+        await merge_new_items(session, redis, s, user_id=user_id, scope=scope, unseen_from=start)
         tail = await _tail_ids(redis, user_id, start)
         if tail is None:
             return None

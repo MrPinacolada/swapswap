@@ -292,6 +292,32 @@ class Settings(BaseSettings):
     # ограниченным объём хэшей, который можно накопить по одной ссылке (минимизация).
     referral_token_phones_global_per_day: int = 100
 
+    # D-151: одноразовые промокоды на баллы (владелец 2026-09-24). Код выпускает супер-админ в CRM,
+    # погашает пользователь в профиле. ВЫКЛЮЧЕНО по умолчанию: включать флипом переменной.
+    promo_enabled: bool = False
+    # ⚠️ SECRET — только env (Coolify). В БД лежит HMAC кода под этим ключом, не сам код: дамп БД
+    # без ключа офлайн-перебора не даёт. НЕ jwt-секрет — ротация JWT не должна гасить выпущенные
+    # коды, а утечка одного ключа не должна тянуть за собой другой. Имя кончается на `_key` →
+    # значение маскируется в логах (`logging_setup._SECRET_FIELD_HINTS`). При `promo_enabled` в
+    # проде пустое значение — ошибка конфига (`_forbid_insecure_prod`).
+    promo_code_hmac_key: str = ""
+    promo_code_max_points: int = Field(20, ge=1)  # номинал одного кода (CRM не даст больше)
+    promo_code_ttl_days: int = Field(30, ge=1)  # срок жизни кода с момента выпуска
+    # Анти-фарм: только что заведённый аккаунт гасить не может (свежие номера под раздачу).
+    promo_min_account_age_hours: int = Field(1, ge=0)
+    # Сколько баллов человек может получить промокодами ЗА ВСЮ ЖИЗНЬ (Σ PROMO в журнале).
+    promo_user_lifetime_max_points: int = Field(100, ge=0)
+    # Потолок эмиссии: Σ по ВСЕМ погашениям за московские сутки. Проверяется под глобальным
+    # advisory-локом промо — две параллельные транзакции не проскочат его вместе.
+    promo_daily_emission_max_points: int = Field(100, ge=0)
+    # Попытки погашения (ключи `rl:promo:*`). Успешные попытки тоже тратят окно — это тормоз
+    # перебора, а не счётчик ошибок; счётчик ошибок — отдельный и с блоком.
+    promo_attempts_user_per_hour: int = Field(5, ge=1)
+    promo_attempts_user_per_day: int = Field(20, ge=1)
+    promo_attempts_subnet_per_hour: int = Field(20, ge=1)  # /24 или /64, ratelimit.ip_bucket
+    promo_fail_block_threshold: int = Field(10, ge=1)  # неудач за сутки → блок погашения
+    promo_fail_block_hours: int = Field(24, ge=1)
+
     # D-84: серверная выгрузка конверсий в Яндекс.Метрику по ClientID.
     # Мотив: клиентская цель не уходит у людей с блокировщиками, а Директ на оплате за конверсии
     # откручивает ровно пока их видит — то есть чужой блокировщик душит нашу кампанию.
@@ -628,6 +654,10 @@ class Settings(BaseSettings):
     # ленты = 50 пополнений в сутки на человека.
     wardrobe_own_uploads_max_per_day: int = Field(30, ge=1)
     wardrobe_feed_adds_max_per_day: int = Field(20, ge=1)
+    # Четвёртый бакет (владелец 22.09): товар магазина в шкаф до покупки, ТОЛЬКО бесплатный путь
+    # (кадр уже пэкшот → одна ONNX-вырезка). Товар на кадре с моделью платит fashn и списывает
+    # бакет импорта из ленты выше (security 24.09, M-2) — конверт «50 платных в сутки» не растёт.
+    wardrobe_shop_adds_max_per_day: int = Field(20, ge=1)
     tryon_model_photo_max_per_day: int = Field(10, ge=1)
     # Цепочка примерки образа — до `wardrobe_tryon_chain_max_garments` вызовов fashn (~48 ₽ при
     # капе 4) против ~12 ₽ у одиночной примерки, у которой кап (`tryon_daily_cap`) есть с самого
@@ -760,6 +790,15 @@ class Settings(BaseSettings):
     # Промпт — единственная ручка модели (ни фона, ни категории у неё нет). Env-переопределяемый,
     # чтобы крутить формулировку без выката. Белый фон, а не прозрачный: прозрачности модель не
     # отдаёт, альфу режет следующий шаг — наша маска, которой на белом работать проще всего.
+    # 23.09 (владелец): пэкшоту говорят, КАКУЮ вещь вытаскивать — на кадре магазина модель часто
+    # в полном образе, и «this garment only» без имени вещи модель трактует как ей удобно.
+    # `{product}` — «категория «название»» из `packshot.describe_garment`; пустая подсказка (ни
+    # названия, ни категории) — промпт без этой фразы. Шаблон в настройках по той же причине,
+    # что и промпт ниже: формулировку крутят без выката.
+    bg_removal_packshot_hint: str = (
+        "The product is {product}. Extract ONLY this garment; ignore any other clothing, the "
+        "person wearing it and any props. "
+    )
     bg_removal_packshot_prompt: str = (
         "Clean product packshot of this garment only. Remove the hanger and the entire background; "
         "place the garment on a plain pure white studio background, centred, front view, whole "
@@ -1029,9 +1068,23 @@ class Settings(BaseSettings):
     # останавливает скрипт, накручивающий dwell/zoom чужой вещи.
     swipe_signal_rate_per_min: int = 90
     swipe_signal_rate_per_day: int = 3000
+    # Security 21.09 (M-3): анти-DoS-потолок записи в shop_* (out / favorite / skip) на юзера.
+    shop_action_rate_per_min: int = 60
+    shop_action_rate_per_day: int = 1500
+    # Security 24.09 (M-3): тот же потолок на ЧТЕНИЕ ленты `GET /shop/feed` (действие `feed`).
+    # Щедрее записи: листание делает больше вызовов, чем тапы (страница 20 карточек → 120/мин это
+    # 2 400 карточек в минуту, человеку не долистать), а каждая страница считает оконную функцию
+    # по всему каталогу — десяток параллельных скриптов без потолка занимал ядро Postgres.
+    shop_feed_rate_per_min: int = Field(120, ge=1)
+    shop_feed_rate_per_day: int = Field(5000, ge=1)
     # §3.3: сырьё item_interactions живёт 90 дней — это ЖЕ окно пересчёта агрегата вкуса (§3.2):
     # одна ручка, потому что окно пересчёта > ретеншна означало бы считать по несуществующему.
     interaction_retention_days: int = Field(90, ge=1)
+    # D-0.49 фаза B (юрист §5 п.2): сырые намерения `shop_out_intents` живут 120 дней — окно
+    # пересчёта (90) плюс буфер; проход `purge_shop_out_intents` в `run_retention`. Окно
+    # пересчёта вкуса ОСТАЁТСЯ `interaction_retention_days`: намерение старше 90 дней ещё лежит,
+    # но в профиль уже не входит.
+    shop_intent_retention_days: int = Field(120, ge=1)
     # §12.1 (legal): position/session_seq + deck-пара explore/deck_position NULL-яются раньше
     # самой строки — позиционные данные исчерпывают цель за две недели.
     interaction_position_ttl_days: int = Field(14, ge=1)
@@ -1084,6 +1137,17 @@ class Settings(BaseSettings):
     phone_hash_salt: str = ""  # SECRET — HMAC salt for phone pseudonymization (prod-guarded)
     retention_batch_size: int = 500
     photo_purge_batch_size: int = 200
+    # ── Сироты медиа магазинов `shop/<store_id>/…` (роадмап Shop §7 п.7, построено 23.09) ──
+    # Пересъём меняет `src` кадра → старые превью и полосы остаются в бакете навсегда (у Love
+    # Republic после перехода на полноразмерные фото — 4 381 превью на 2 403 карточки). Ключ
+    # моложе grace не трогаем: медиа-задача кладёт объект ДО того, как её строка закоммичена,
+    # и часовой порог сносил бы кадры, которые дописываются прямо сейчас (тот же урок, что у
+    # `tryon_orphan_grace_hours`).
+    shop_media_orphan_grace_hours: int = Field(24, ge=1)
+    # Уборка удаляет только с этим флагом; по умолчанию — сухой прогон, считает и пишет в лог.
+    # Удаление в общем бакете необратимо, и первый запуск на проде обязан показать цифры, а не
+    # удалить их. Владелец включает, когда цифры сошлись с ожиданием.
+    shop_media_orphan_delete: bool = False
     swipe_left_retention_days: int = Field(7, ge=1)  # physical cleanup of old left-swipes
     # D-60 (legal): потолок хранения session-псевдонимных analytics-строк (ст.5 ч.1 п.7);
     # агрегатные записи без session_id живут без purge (D-34 by design).
@@ -1161,6 +1225,143 @@ class Settings(BaseSettings):
     push_max_tokens_per_user: int = Field(10, ge=1, le=50)
     # Антифлуд на саму регистрацию токена (ротация FCM/APNs — редкое событие).
     push_register_per_hour: int = Field(30, ge=1)
+
+    # ── SWAP Shop (docs/research/shop-transition-2026-09-18/08-ui-final.md §1.1) ────────────
+    # Мастер-флаг магазинных лент. Выключен → `/shop/*` отвечает 404, крон снятия фидов спит,
+    # мобилка (свой флаг `SHOP_FEED`) экранов не показывает. Включается окружением в Coolify.
+    shop_feed_enabled: bool = False
+    # D-0.34: ключи коннекторов через запятую (`gdeslon_zarina,admitad_finn_flare`). Выключенный
+    # коннектор не снимает каталог, его товары уходят в HIDDEN и гаснут в сохранённых. Читать
+    # через `shop_disabled_connector_keys` — там trim + lower, чтобы пробел или регистр в Coolify
+    # не оставили коннектор тихо включённым.
+    shop_disabled_connectors: str = ""
+    # Час UTC ежесуточного снятия фидов (`shop_sync`, ARQ cron). 2:00 UTC = 5:00 МСК — ночь у
+    # всех трёх городов, магазинные CDN не под нагрузкой.
+    shop_sync_hour_utc: int = Field(2, ge=0, le=23)
+    # Admitad: OAuth2 client_credentials (адаптер `app/shop/networks/admitad.py`). Секрет по
+    # имени поля попадает под маскировку логов (`logging_setup._SECRET_FIELD_HINTS`), id — нет:
+    # это публичный идентификатор приложения, не ключ. Дев-значения в `.env.admitad`.
+    admitad_client_id: str = ""
+    admitad_client_secret: str = ""  # SECRET
+    # id площадки (website) в кабинете Admitad — подставляется в диплинк `/deeplink/{website_id}/…`.
+    admitad_website_id: int = 0
+    # GdeSlon: статичный токен `_gs_at` в query (`app/shop/networks/gdeslon.py`). Дев-значение —
+    # в `.env.gdeslon`.
+    gdeslon_api_token: str = ""  # SECRET
+    # ── Порядок кадров карточки товара (D-0.46, `services/shop_frames.py`) ────────────────
+    # Первым кадром у магазина часто идёт тот, где вещь внизу фото, и в карточке с кропом по
+    # верху видно только торс модели (владелец 22.09). Кропить по данным нейронки владелец
+    # запретил; нейронка только ПЕРЕСТАВЛЯЕТ кадры. Claude Haiku через Batch API (−50 %), ответ
+    # заперт forced tool со строгой схемой; тот же провайдер и ключ, что у модерации
+    # (`NEURO_API_KEY`), тот же KZ egress. Каталожные фото магазина — не ПД, D-05 не задевается.
+    shop_frames_enabled: bool = False
+    # Sonnet 5, не Haiku: пилот 22.09 на 100 позициях Finn Flare — Haiku не видит, что вещь
+    # обрезана на карточке (у джинсов, шорт, юбки, лоферов оставляет кадр в рост с оценкой «вещь
+    # целиком»), Sonnet ставит первым кадр с вещью крупно и честно даёт 0,5 там, где менять
+    # нечего. Через Batch: ≈ $0,0075 за позицию с 6–7 кадрами.
+    shop_frames_model: str = "claude-sonnet-5"
+    shop_frames_endpoint: str = "https://api.anthropic.com"
+    # Allowlist коннекторов через запятую (пилот: `admitad_finn_flare`); пусто = все магазины.
+    # Читать через `shop_frames_store_keys` (trim + lower, как у SHOP_DISABLED_CONNECTORS).
+    shop_frames_stores: str = ""
+    # Сколько позиций уходит в одну партию и сколько за UTC-сутки суммарно (бюджет). Потолок
+    # партии 400: позиция с 7 кадрами это ≈ 440 КБ base64, а партия у Anthropic — до 256 МБ.
+    # Бэклог уезжает партиями подряд: конец каждой ставит следующий submit.
+    shop_frames_max_per_batch: int = Field(100, ge=1, le=400)
+    shop_frames_daily_cap: int = Field(2_000, ge=0)
+    # Ниже этой уверенности модели порядок магазина остаётся (гейт PM 22.09: ложная
+    # перестановка хуже исходного порядка). Проверяется при ЧТЕНИИ — ручка без перепрогона.
+    shop_frames_min_confidence: float = Field(0.6, ge=0.0, le=1.0)
+    # Кривой ответ / ошибка партии: столько попыток на один набор кадров, дальше позиция
+    # остаётся в порядке магазина и бюджет не жжёт (гейт BA 22.09).
+    shop_frames_max_attempts: int = Field(3, ge=1)
+    # Кадры ужимаются до этой ширины перед отправкой: ≈ (384×576)/750 ≈ 300 токенов на кадр
+    # вместо 1 280 у оригинала 800×1200. Где брюки в кадре — видно и так.
+    # 512 с 23.09 (было 384): на 384 рамка вещи в пикселях плывёт по x на широких кадрах,
+    # на 512 совпадает с 768; цена — ×1,8 токенов на кадр (≈ $0,012 за позицию через Batch).
+    shop_frames_image_width: int = Field(512, ge=128, le=1024)
+    shop_frames_max_frames: int = Field(8, ge=2, le=20)
+    # Отступ от рамки вещи (`box`, D-0.46, 23.09) при кропе кадра для шкафа — доля РАЗМЕРА РАМКИ
+    # с каждой стороны. Рамки vision-модели приблизительные: 0.08 бережёт рукав и подол, но
+    # оставляет за бортом голову и вторую вещь. 0 — кроп строго по рамке.
+    shop_frames_crop_pad: float = Field(0.08, ge=0.0, le=0.5)
+    # Партия, не завершившаяся за 24 ч + этот запас, считается брошенной: позиции возвращаются
+    # в пул (Anthropic такие запросы не тарифицирует).
+    shop_frames_abandon_after_h: int = Field(26, ge=1)
+
+    # ── Прогон «обработать все фото магазина» (D-0.48, `services/shop_media_backfill.py`) ──
+    # Пейсинг идёт по ГЛУБИНЕ очереди, а не по числу заданий в минуту: `arq:queue:media` общая
+    # на вырезки гардероба, примерки и кадры магазинов, и 23.09 первый прогон Спортмастера
+    # положил в неё 6 372 задания разом — пользовательские вырезки встали бы в хвост на часы.
+    # Тик докладывает порцию, только пока очередь короче цели, и молчит, пока воркер разгребает.
+    shop_media_backfill_queue_target: int = Field(300, ge=10)
+    shop_media_backfill_batch: int = Field(100, ge=1)
+
+    # ── Ранжирование ленты Shop (`shop_service.feed`, 19-feed-mapping §5 п.5) ──────────────
+    # Та же грамматика, что у Даром (`feed_ranking.compute_feed_score`): свежесть 2^(−age/halflife)
+    # от `first_seen_at`, вкус по `category_key` из `user_category_taste` (нормирован к [−1, 1]),
+    # буст скидки (`old_price > price`, доля скидки с потолком 50 %). Веса свои, а не feed_*:
+    # каталог обновляется раз в сутки, и 30-часовой полураспад Даром гасил бы всё за два дня.
+    shop_w_taste: float = 12.0
+    shop_w_discount: float = 20.0
+    shop_w_fresh: float = 35.0
+    shop_fresh_halflife_h: float = 72.0
+    # Вкус читается СРЕЗОМ ПО СЕЗОНУ (21-feed-personalisation §2.1). Прошлые сезоны не
+    # выбрасываются совсем, а входят с этим весом: человек, который вчера начал новый сезон, не
+    # должен терять профиль целиком, но зимний вкус и не должен двигать летнюю выдачу. 0 =
+    # только текущий сезон, 1 = прежнее поведение (всё сложить).
+    shop_taste_offseason_w: float = Field(0.3, ge=0.0, le=1.0)
+    # Нормировка вкуса: `raw / (|raw| + k)` вместо деления на максимум модуля по юзеру
+    # (§2.2). Относительная нормировка была неустойчива: одна сильно НЕлюбимая категория
+    # становилась знаменателем и сжимала всю остальную карту вкуса к нулю. Мягкое насыщение
+    # даёт сравнимые числа у всех и не зависит от выбросов; k — масштаб «заметного» вкуса
+    # в единицах лесенки (favorite 1, requested 3, completed 6, wardrobe 8).
+    shop_taste_soft_k: float = Field(6.0, gt=0.0)
+    # Исследование (21-feed-personalisation §2 п.4, построено 23.09). ε-подмес по образцу колоды
+    # Даром: на ПЕРВОЙ странице около позиций 5, 12, 19… (шаг ⌈1/ε⌉; точную позицию сдвигает
+    # квота на магазин) встают случайные товары из категорий, которых в ранжированной странице
+    # нет. Без этого положительный отбор вымывает
+    # сам себя: чем точнее лента попадает, тем уже становится. Подмешанные id едут дальше В
+    # КУРСОРЕ (без Valkey), и следующие страницы их исключают — дублей нет по построению.
+    # 0 = выключить.
+    shop_explore_epsilon: float = Field(0.15, ge=0.0, le=0.5)
+    # Монитор пузыря: Herfindahl@20 по атомику на первой странице выше порога → warning в лог
+    # (метрика пишется всегда). Порог тот же, что у колоды Даром.
+    shop_bubble_alert: float = Field(0.60, ge=0.0, le=1.0)
+    # Сессионный буст в ленте магазинов — ТОТ ЖЕ hash `feed:sess:{uid}` и тот же флаг
+    # `feed_sess_enabled`, что у Даром (реакция внутри сессии, без ожидания ночного пересчёта).
+    # Вес ниже, чем `feed_w_sess = 10`: действия в магазинах весят меньше (владелец 22.09).
+    shop_w_sess: float = 6.0
+    # Вкус по магазину (D-0.49 фаза B, `user_store_taste`): слагаемое
+    # `shop_w_store × raw/(|raw| + shop_store_soft_k)`. Вес МАЛЫЙ намеренно (§3: «квота по магазину
+    # остаётся жёстким пределом»): любимый магазин поднимается внутри своего яруса, а не забирает
+    # страницу. k — масштаб «заметной» любви к магазину в единицах лесенки магазинов (сердце 1,
+    # гардероб 2, уход 4): один уход даёт половину насыщения.
+    shop_w_store: float = 4.0
+    shop_store_soft_k: float = Field(4.0, gt=0.0)
+    # Фаза C (D-0.49, 21-feed-personalisation §3а.2) — «вещь, а не категория». Профиль человека
+    # (`services/shop_profile.py`) даёт пять слагаемых, каждое в [−1, 1] × вес; все они РАНЖИРУЮТ,
+    # а не прячут: размер и цена — догадки из публикаций и сохранённого, прятать по догадке значит
+    # молча вырезать полкаталога (прятать умеет фильтр). Размер — самый сильный сигнал (товар не
+    # в размере это гарантированный отказ, но догадка), цена — второй, город — третий; цвет и
+    # комплементарность гардероба — тонкая настройка внутри одной цены и размера.
+    shop_w_size: float = 10.0
+    shop_w_price: float = 6.0
+    shop_w_color: float = 3.0
+    shop_w_complement: float = 4.0
+    shop_w_city: float = 5.0
+    # Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}` эти секунды: пять
+    # запросов на каждую страницу ленты — лишнее, а профиль между страницами не меняется.
+    shop_profile_ttl_sec: int = Field(300, ge=1)
+    # Сколько дней помним размеры и `price_max` из шторки фильтров (Valkey `shop:sizes:{uid}`,
+    # `shop:price_max:{uid}`): выбранный чип — самое прямое, что человек сказал о себе.
+    shop_profile_filter_memory_days: int = Field(30, ge=1)
+    # Квота на магазин: не больше N карточек ПОДРЯД из одного `store_id`. Ранжирование режет
+    # каталог каждого магазина на ярусы по N (лучшие N всех магазинов раньше следующих N), а
+    # страница дополнительно перемешивается, чтобы ярус не склеился на границе.
+    shop_store_run_max: int = Field(3, ge=1)
+    # D-0.9: свайп влево прячет товар на N дней; повторный свайп сдвигает срок.
+    shop_skip_days: int = Field(7, ge=1)
 
     # Admin CRM (frontend-admin, D-49 follow-up). A shared password mints a longer-lived access
     # token for `admin_user_id` (a seeded is_moderator user); all /admin/* stay gated by
@@ -1250,6 +1451,22 @@ class Settings(BaseSettings):
         Coolify, на которой сам пэкшот отвалится в фолбэк на свою вырезку — то есть кредитов не
         потратит вовсе."""
         return _PACKSHOT_CREDITS.get(self.bg_removal_packshot_generation_mode.strip().lower(), 1)
+
+    @property
+    def shop_disabled_connector_keys(self) -> frozenset[str]:
+        """`SHOP_DISABLED_CONNECTORS` как множество ключей (D-0.34): пустые элементы выброшены,
+        пробелы срезаны, регистр приведён к нижнему — реестр коннекторов сравнивает свои ключи
+        с этим множеством, поэтому `" Gdeslon_Zarina ,"` обязан гасить `gdeslon_zarina`."""
+        return frozenset(
+            key.strip().lower() for key in self.shop_disabled_connectors.split(",") if key.strip()
+        )
+
+    @property
+    def shop_frames_store_keys(self) -> frozenset[str]:
+        """`SHOP_FRAMES_STORES` как множество ключей коннекторов (D-0.46); пусто = без фильтра."""
+        return frozenset(
+            key.strip().lower() for key in self.shop_frames_stores.split(",") if key.strip()
+        )
 
     @property
     def neuro_is_trans_border(self) -> bool:
@@ -1569,6 +1786,16 @@ class Settings(BaseSettings):
                     )
             if self.push_copy_mode not in ("data", "alert"):
                 raise ValueError('PUSH_COPY_MODE must be "data" or "alert".')
+            # D-151: без ключа коды хешировать нечем. Фатально ТОЛЬКО при включённом флаге:
+            # выключенные промокоды не должны ронять контейнер (прецедент крэш-лупа биллинга).
+            # Security 24.09 (L-6): короткий ключ ловим так же, как пустой. Смена ключа гасит ВСЕ
+            # ещё не погашенные коды (их хэши больше не совпадут) — ключ ставится один раз.
+            if self.promo_enabled and len(self.promo_code_hmac_key) < 32:
+                raise ValueError(
+                    "PROMO_CODE_HMAC_KEY must be at least 32 chars in production when "
+                    "PROMO_ENABLED=true (D-151, openssl rand -hex 32). Changing it voids all "
+                    "unredeemed codes."
+                )
             # Phone-pseudonymization needs a real HMAC salt (D-32) — without it the retention
             # worker can't honor the published Privacy Policy. Refuse to boot.
             if not self.phone_hash_salt:

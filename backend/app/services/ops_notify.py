@@ -53,6 +53,10 @@ class OpsEvent(StrEnum):
     SEED_DEAL_MESSAGE = "seed_deal_message"
     SEED_DEAL_DISPUTED = "seed_deal_disputed"
     PICKUP_REQUESTED = "pickup_requested"
+    # SWAP Shop (08-ui-final §1.4): каталог магазина просел больше чем вдвое за одно снятие.
+    # Раз в сутки на коннектор максимум (дедуп по дню), пользовательских данных нет по построению:
+    # ключ коннектора — наша константа, остальное — числа.
+    SHOP_CATALOG_DROP = "shop_catalog_drop"
     TEST = "test"
 
 
@@ -132,6 +136,12 @@ def build_text(event: OpsEvent, payload: dict[str, object]) -> str:
             f"Новая заявка на выезд: {payload.get('public_ref')}\n"
             f"Объём: {payload.get('items_estimate')}\n"
             f"Имя и телефон — в CRM, раздел «Заявки»."
+        )
+    if event is OpsEvent.SHOP_CATALOG_DROP:
+        return (
+            f"SWAP Shop: каталог «{payload.get('connector_key')}» просел "
+            f"с {payload.get('previous_active')} до {payload.get('active')} активных карточек "
+            "за одно снятие. Проверить фид и очередь узлов в CRM."
         )
     return "Проверка канала: уведомления доходят."
 

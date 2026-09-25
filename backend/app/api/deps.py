@@ -29,6 +29,8 @@ from app.workers.enqueue import (
     enqueue_look_tryon,
     enqueue_moderation,
     enqueue_remoderation,
+    enqueue_shop_photos,
+    enqueue_shop_sync_store,
 )
 
 _storage: StorageProvider = make_storage(get_settings())
@@ -44,6 +46,10 @@ ModerationEnqueuer = Callable[[int], Awaitable[None]]
 LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 # §3.3: (user_id, look_id, model_key, plan, generation_mode) → отрисовка образа дня.
 DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+# D-0.36: (connector_key) → ручное снятие фида магазина из CRM; False = arq задачу не принял.
+ShopSyncEnqueuer = Callable[[str], Awaitable[bool]]
+# Владелец 21.09: (product_id) → доготовить ОСТАЛЬНЫЕ кадры карточки по сигналу из ленты.
+ShopPhotosEnqueuer = Callable[[int], Awaitable[bool]]
 
 
 def admin_revoked_key(jti: str) -> str:
@@ -362,6 +368,19 @@ def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
     return enqueue_daily_render
 
 
+def get_shop_sync_enqueuer() -> ShopSyncEnqueuer:
+    """D-0.36: ручное снятие фида из CRM (`POST /admin/shop/stores/{key}/sync`). Зависимость,
+    а не прямой импорт: тесты подменяют её, как и остальные постановщики, — в живой ARQ из
+    тестов ходить нельзя (чужой event loop, см. conftest)."""
+    return enqueue_shop_sync_store
+
+
+def get_shop_photos_enqueuer() -> ShopPhotosEnqueuer:
+    """Сигнал из ленты «человек листает фото — готовь остальные кадры» (владелец 21.09).
+    Зависимостью, как и остальные постановщики: в живой ARQ из тестов ходить нельзя."""
+    return enqueue_shop_photos
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -377,3 +396,5 @@ BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enque
 FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
+ShopSyncEnqueueDep = Annotated[ShopSyncEnqueuer, Depends(get_shop_sync_enqueuer)]
+ShopPhotosEnqueueDep = Annotated[ShopPhotosEnqueuer, Depends(get_shop_photos_enqueuer)]

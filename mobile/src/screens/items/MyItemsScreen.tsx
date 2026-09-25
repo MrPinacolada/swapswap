@@ -1,13 +1,15 @@
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
-import { deleteItem, getMyItems, resubmitItem } from '../../api/items';
+import { deleteItem, getMyItems, lowerItemPrice, resubmitItem } from '../../api/items';
 import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
+import { LowerPriceSheet } from '../../components/items/LowerPriceSheet';
 import { MyItemCard } from '../../components/items/MyItemCard';
 import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -35,6 +37,10 @@ export function MyItemsScreen() {
   // can't burn a second non-refundable resubmit attempt).
   const [busyItemId, setBusyItemId] = useState<number | null>(null);
   const showToast = useToast((s) => s.show);
+  // D-150: снижение цены своей вещи — шторка по пункту меню «Снизить баллы».
+  const priceRef = useRef<BottomSheetModal>(null);
+  const [priceFor, setPriceFor] = useState<Item | null>(null);
+  const [priceBusy, setPriceBusy] = useState(false);
   // D-83 §5.2: айдентика слоя. Список вещей ОБЩИЙ — детское и взрослое лежат вместе, слой красит
   // только хром (§5.4: спрятанная вещь = потерянная вещь).
   const kids = useFeedMode((s) => s.kids);
@@ -190,11 +196,22 @@ export function MyItemsScreen() {
         ...(item.status === 'PENDING'
           ? []
           : [{ id: 'edit', label: 'Редактировать', icon: 'create-outline' }]),
+        // D-150: цену снижают, только пока вещь в ленте и на неё нет заявок (бэк держит то же
+        // правило и ответит 409, если заявка успела прийти). Ниже одного балла нельзя: у вещи за
+        // 1 балл пункт не показываем.
+        ...(item.status === 'ACTIVE' && (item.price_points ?? 0) > 1
+          ? [{ id: 'price', label: 'Снизить баллы', icon: 'pricetag-outline' }]
+          : []),
         { id: 'delete', label: 'Убрать вещь', tone: 'danger' as const, icon: 'trash-outline' },
       ];
       const picked = await anchoredMenu({ anchor, actions });
       if (picked === 'edit') {
         nav.navigate('EditItem', { itemId: item.id });
+        return;
+      }
+      if (picked === 'price') {
+        setPriceFor(item);
+        requestAnimationFrame(() => priceRef.current?.present());
         return;
       }
       if (picked !== 'delete') return;
@@ -333,6 +350,33 @@ export function MyItemsScreen() {
         />
         </>
       )}
+
+      <LowerPriceSheet
+        key={priceFor?.id ?? 'none'}
+        ref={priceRef}
+        item={priceFor}
+        busy={priceBusy}
+        onSubmit={async (item, price) => {
+          setPriceBusy(true);
+          try {
+            const updated = await lowerItemPrice(item.id, price);
+            setItems((cur) => (cur ?? []).map((it) => (it.id === updated.id ? updated : it)));
+            priceRef.current?.dismiss();
+            showToast('Цена обновлена.');
+          } catch (e) {
+            showToast(
+              e instanceof ApiClientError ? e.message : 'Не получилось сохранить. Попробуй ещё раз.',
+            );
+            // Заявка могла прийти, пока шторка была открыта: подтягиваем актуальный статус.
+            if (e instanceof ApiClientError && e.status === 409) {
+              priceRef.current?.dismiss();
+              load();
+            }
+          } finally {
+            setPriceBusy(false);
+          }
+        }}
+      />
 
       <CategoryPicker
         visible={catPicker != null}

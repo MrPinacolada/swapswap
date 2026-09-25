@@ -43,6 +43,12 @@ export function getItem(id: number): Promise<Item> {
   return api<Item>(`/items/${id}`);
 }
 
+/** D-150: снизить цену своей вещи до `price` баллов (1 … `system_price_points`). Только пока вещь
+ *  в ленте и на неё нет заявок — иначе 409 `price_locked`. Прислать системную цену = вернуть шкалу. */
+export function lowerItemPrice(id: number, price: number): Promise<Item> {
+  return api<Item>(`/items/${id}/price`, { method: 'PATCH', body: JSON.stringify({ price_points: price }) });
+}
+
 export interface CreateItemInput {
   categoryId: number;
   title: string;

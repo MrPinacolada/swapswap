@@ -285,16 +285,23 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             ),
             unit_rub=round(packshot, 2),
             free="всегда бесплатно",
+            # 22.09 товары магазинов стали платить пэкшот на кадре с моделью. С 24.09 (security
+            # M-2) такой импорт списывает ОБЩИЙ с лентой бакет, поэтому отдельного слагаемого у
+            # них нет: потолок остаётся согласованным «своих + из ленты», товарный бакет
+            # `wardrobe_shop_adds_max_per_day` считает только бесплатный путь (готовый пэкшот).
             cap=(
                 f"{s.wardrobe_own_uploads_max_per_day} своих + "
-                f"{s.wardrobe_feed_adds_max_per_day} из ленты в сутки"
+                f"{s.wardrobe_feed_adds_max_per_day} из ленты и товаров магазинов в сутки"
             ),
             ceiling_rub=round(
                 (s.wardrobe_own_uploads_max_per_day + s.wardrobe_feed_adds_max_per_day) * packshot,
                 2,
             ),
             ceiling_kind="day",
-            note="при выключенном пэкшоте вырезка своя и бесплатная",
+            note=(
+                "при выключенном пэкшоте вырезка своя и бесплатная; у товара магазина пэкшот "
+                "платится только на кадре с моделью — на готовом пэкшоте магазина его нет"
+            ),
         ),
         FeatureCost(
             key="detect",
