@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { create } from 'zustand';
 
 import { refreshTokens } from '../api/auth';
+import { swipeQueue } from '../api/swipeQueue';
 import { isTokenExpiring } from '../lib/jwt';
 import { getMe } from '../api/users';
 import {
@@ -111,6 +112,8 @@ export const useAuth = create<AuthState>((set) => ({
     // И галки согласий: они живут в памяти приложения, а не в аккаунте. Без сброса гейт
     // открывался бы следующему уже отмеченным — согласие за него дал бы предыдущий владелец.
     useConsent.getState().reset();
+    // L9: ждущие повторы свайпов — решения ЭТОГО человека; с токеном следующего им не место.
+    swipeQueue.clear();
     set({
       accessToken: null,
       refreshToken: null,

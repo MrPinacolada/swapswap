@@ -30,8 +30,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { bandThemeFor, blurhashBandLuma } from '../../lib/bandLuma';
-import { DwellClock } from '../../lib/feedSignals';
+import { deckDwellPaused, DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
 import { leafGestureMove } from '../delight/AutumnLeaves';
@@ -83,9 +82,6 @@ interface Props {
    * карточки (как TgNudgeCard) и над endOverlay, когда колода кончилась. Стейт — у FeedScreen;
    * элемент передаётся всегда (внутри он сам решает, рисовать ли), чтобы уход доиграл. */
   claimStub?: ReactNode;
-  /** Корешок на экране → dwell-часы верхней карточки на паузе: он закрывает её инфо-блок и
-   * нижние ~40% фото, как и tg-нудж. */
-  claimStubUp?: boolean;
   /** Нудж бота лёг поверх колоды / ушёл — FeedScreen не показывает корешок, пока нудж наверху. */
   onTgNudgeChange?: (up: boolean) => void;
 }
@@ -268,19 +264,6 @@ const Card = forwardRef<
   // (фото само меняется резко). Декод — тридцать строк арифметики на смену кадра, но держать его
   // в мемо всё равно правильнее: рендер карточки идёт и от драга соседа.
   //
-  // Тонов ТРИ, и это не дубль: каждый меряет свой кусок фотографии, потому что элементы лежат
-  // на разных её местах. Заголовок и чипы — левые 70% низа; пилюля «Подробнее» — правые 30% той
-  // же полосы (кадр «светлая стена слева, чёрная рубашка справа» разводит их в разные стороны,
-  // и общая тема печатала ink-пилюлю поверх чёрного); сегмент-бар и «Примерить» — верхние 16%.
-  // Все три в одном мемо: хэш декодируется один раз, лишние проходы считают только сетку сэмплов.
-  const { bandTheme, topTone, pillTone } = useMemo(() => {
-    const hash = item.photo_blurhashes?.[photoIndex];
-    return {
-      bandTheme: bandThemeFor(blurhashBandLuma(hash)),
-      topTone: bandThemeFor(blurhashBandLuma(hash, 0, 1, 0.16)),
-      pillTone: bandThemeFor(blurhashBandLuma(hash, 0.62, 1, 1, 0.7)),
-    };
-  }, [item.photo_blurhashes, photoIndex]);
 
   // Фрейм инфо-блока (в координатах карточки) — тап-зона второго экрана: вся полоса, не пилюля.
   const infoFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
@@ -515,9 +498,6 @@ const Card = forwardRef<
           item={item}
           photoIndex={photoIndex}
           active={active}
-          bandTheme={bandTheme}
-          tone={topTone}
-          pillTone={pillTone}
           onOwnerFrame={onOwnerFrame}
           onInfoLayout={onInfoLayout}
           onZoom={onZoom}
@@ -557,7 +537,6 @@ export function SwipeDeck({
   onTgConnect,
   signalsPaused,
   claimStub,
-  claimStubUp,
   onTgNudgeChange,
 }: Props) {
   const [cursor, setCursor] = useState(0);
@@ -584,10 +563,9 @@ export function SwipeDeck({
     photoViews: number;
     zoomed: boolean;
   } | null>(null);
-  // Корешок «Хочу забрать» — та же пауза, что у tg-нуджа: он лежит на инфо-блоке следующей
-  // карточки, и без паузы dwell завышался бы у каждой второй карточки сессии, коррелированно
-  // с правым свайпом.
-  const dwellPaused = (signalsPaused ?? false) || tgNudgeUp || (claimStubUp ?? false);
+  // Корешок «Хочу забрать» часы НЕ останавливает (I1): фото следующей карточки под ним видно, и
+  // решение по ней человек принимает, глядя на него. Почему — в `deckDwellPaused`.
+  const dwellPaused = deckDwellPaused({ external: signalsPaused ?? false, tgNudge: tgNudgeUp });
   useEffect(() => onTgNudgeChange?.(tgNudgeUp), [tgNudgeUp, onTgNudgeChange]);
   const currentId = current?.id;
   useEffect(() => {

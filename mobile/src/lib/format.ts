@@ -24,6 +24,15 @@ export function pointsLabel(n: number): string {
   return `${n} ${word}`;
 }
 
+/** Цена товара SWAP Shop: `7999` → «7 999 ₽». Разряды через узкий неразрывный пробел, перед
+ *  знаком рубля — обычный неразрывный: пилюля цены не переносится ни по разрядам, ни перед «₽».
+ *  Только финальная цена (D-0.25), зачёркнутой форматтера нет намеренно. */
+export function rubLabel(n: number): string {
+  const whole = Math.round(Math.abs(n));
+  const grouped = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return `${n < 0 ? '−' : ''}${grouped} ₽`;
+}
+
 /** Signed points for ledger rows: +9 / −7. */
 export function signedPoints(n: number): string {
   return n > 0 ? `+${n}` : `${n}`.replace('-', '−');

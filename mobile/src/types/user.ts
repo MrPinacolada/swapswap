@@ -51,6 +51,35 @@ export interface User {
    *  само значение НЕ сбрасываем: флаг обратим. Optional: старые бандлы (0.1.0/0.1.1) поля не
    *  знают, и `undefined` = «поддерживает» — прежнее поведение, тумблер на месте. */
   feed_worn_filter_supported?: boolean;
+  /** D-0.36 / 08-ui-final §1.6: серверная позиция ленты `main | kids | free`. Читается на
+   *  каждом `/users/me` и перекрывает диск, пока человек не переключил ленту сам в этой сессии
+   *  (`store/feedModeSync`). Optional: старый бэк поля не шлёт — стор живёт диском, как раньше. */
+  feed_position?: string;
+  /** Разовые подсказки Shop (§2.1): тултип переключателя лент при первом открытии Shop и тултип
+   *  диска при первом входе в Даром. Optional и fail-safe как `favorite_hint_seen`: только явный
+   *  `false` открывает показ, `undefined` (старый бэк) = «видел». */
+  hint_shop_switcher_seen?: boolean;
+  hint_free_disc_seen?: boolean;
+  /** Онбординг v2 (D-0.29, 08-ui-final §1.6). Считает сервер: `onboarding_version < 2` И Shop
+   *  включён на бэке. true → единый обязательный проход, по завершении
+   *  `POST /users/me/onboarding/complete`. Optional: старый бэк поля не шлёт, и `undefined` для
+   *  навигатора значит «сервер не ответил» — гейт падает на локальную страховку
+   *  (`lib/onboardingV2.shouldShowOnboarding`). */
+  onboarding_required?: boolean;
+  /** Аккаунт старше суток → первым идёт слайд-анонс «Теперь в SWAP есть магазины». */
+  onboarding_existing?: boolean;
+  /** Ни города, ни координат в базе → последним идёт слайд «Твой город» (D-0.30). */
+  onboarding_needs_city?: boolean;
+  /** Три факта слайда-анонса: вещей выложено, баланс, сделок в работе. Нули, когда онбординг
+   *  не нужен (сервер не считает лишнего). */
+  onboarding_facts?: OnboardingFacts;
+}
+
+/** Mirrors backend schemas/user.py: OnboardingFacts. */
+export interface OnboardingFacts {
+  items: number;
+  points: number;
+  deals: number;
 }
 
 /** #41: another participant's public profile (GET /users/{id}/public) — mirrors backend

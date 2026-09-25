@@ -53,10 +53,15 @@ describe('закрытая карточка стала тише (§1)', () => {
 });
 
 describe('ручка «Подробнее» (§2)', () => {
-  it('пилюля есть, подписана словом и названа скринридеру', () => {
+  it('пилюля есть, подписана словом и названа скринридеру: «о вещи» у вещи, «о товаре» у товара', () => {
     expect(CARD).toMatch(/Подробнее/);
     expect(CARD).toMatch(/accessibilityRole="button"/);
-    expect(CARD).toMatch(/accessibilityLabel="Подробнее о вещи"/);
+    // SHOP_FEED (D-0.20): одна карточка на вещь и товар, подпись идёт от предмета. Оба текста
+    // заперты: «о вещи» не должно пропасть, «о товаре» не должно стать «о вещи».
+    expect(CARD).toMatch(/accessibilityLabel=\{subject\.handleLabel\}/);
+    expect(CARD).toMatch(/handleLabel: 'Подробнее о вещи',/);
+    expect(CARD).toMatch(/handleLabel: 'Подробнее о товаре',/);
+    expect(CARD).not.toMatch(/accessibilityLabel="Подробнее о вещи"/);
   });
 
   it('стоит в одном ряду с названием и не ужимается', () => {
@@ -112,7 +117,10 @@ describe('ручка «Подробнее» (§2)', () => {
       );
     expect(title).not.toBeNull(); // мета-замок: пустой разбор прошёл бы toMatch молча
     expect(title?.[0]).toMatch(/numberOfLines=\{2\}/);
-    expect(title?.[0]).toMatch(/\{item\.title\}/);
+    // `subject.title`, не `item.title`: с D-0.20 одежда одна на вещь и товар, название берётся из
+    // общей формы предмета (`itemSubject` / `productSubject`), а у вещи это по-прежнему `item.title`.
+    expect(title?.[0]).toMatch(/\{subject\.title\}/);
+    expect(CHROME).toMatch(/title: item\.title,/);
     expect(CARD).toMatch(/titleRow: \{[^}]*alignItems: 'center'/);
   });
 
@@ -164,15 +172,16 @@ describe('ручка «Подробнее» (§2)', () => {
 });
 
 describe('тема полосы под фото (§3)', () => {
-  it('дека считает тему по blurhash текущего кадра и отдаёт карточке', () => {
-    expect(DECK).toMatch(
-      /import \{ bandThemeFor, blurhashBandLuma \} from '\.\.\/\.\.\/lib\/bandLuma'/,
-    );
-    expect(DECK).toMatch(/const hash = item\.photo_blurhashes\?\.\[photoIndex\]/);
-    expect(DECK).toMatch(/bandTheme: bandThemeFor\(blurhashBandLuma\(hash\)\)/);
-    // Мемо по вещи + индексу кадра: декод не должен ехать на каждый кадр драга соседней карточки.
-    expect(DECK).toMatch(/\}, \[item\.photo_blurhashes, photoIndex\]\);/);
-    expect(DECK).toMatch(/bandTheme=\{bandTheme\}/);
+  it('тема ОДНА на все карточки: дека её не считает и карточке не передаёт (владелец 21.09)', () => {
+    // Снято целиком: цвет подписи и кнопок, менявшийся от карточки к карточке, читался как
+    // дефект. Дека больше не декодирует blurhash ради темы, а карточка держит константу.
+    for (const src of [DECK, CARD]) {
+      expect(src).not.toMatch(/bandThemeFor|blurhashBandLuma/);
+      expect(src).not.toMatch(/bandTheme|pillTone/);
+    }
+    expect(CARD).toMatch(/const FIXED_TONE: BandTheme = 'dark';/);
+    expect(CARD).toMatch(/const band = BAND\.dark;/);
+    expect(CARD).toMatch(/const pill = BAND\.dark;/);
   });
 
   it('карточка красит темой и заголовок, и чипы, и изъяны', () => {
@@ -182,15 +191,7 @@ describe('тема полосы под фото (§3)', () => {
     }
   });
 
-  it('у пилюли СВОЙ тон: она стоит над другим куском фотографии', () => {
-    // Кадр 16: светлая стена слева (полоса → light), чёрная рубашка справа под пилюлей. Общая
-    // тема печатала ink-кольцо и ink-текст поверх чёрного — «…добнее ›».
-    expect(DECK).toMatch(/pillTone: bandThemeFor\(blurhashBandLuma\(hash, 0\.62, 1, 1, 0\.7\)\)/);
-    expect(DECK).toMatch(/pillTone=\{pillTone\}/);
-    // Под виньеткой (2026-09-15) полоса и пилюля всегда тёмные, но идут по-прежнему разными
-    // ссылками: снять виньетку значит вернуть `BAND[bandTheme]` / `BAND[pillTone ?? bandTheme]`.
-    expect(CARD).toMatch(/const band = BAND\.dark;/);
-    expect(CARD).toMatch(/const pill = BAND\.dark;/);
+  it('пилюля идёт за той же темой, что полоса: раздельных тонов больше нет', () => {
     expect(CARD).toMatch(/source=\{VIGNETTE\}/);
     expect(CARD).toMatch(/resizeMode="stretch"/);
     // Все три части пилюли идут за pill, а не за band: половинчатая пилюля — тот же баг, вид сбоку.
@@ -228,27 +229,15 @@ describe('тон ВЕРХА кадра: сегмент-бар и «Пример�
   const DASHES = read('PhotoDashes.tsx');
   const TRYON = read('TryOnBadge.tsx');
 
-  it('верх меряется отдельно от полосы — это разные куски фотографии', () => {
-    // Кадр «светлая стена сверху, тёмный пол снизу» разводит их в противоположные стороны: одной
-    // темы на всё не хватает, и невидимым оказывается то одно, то другое.
-    expect(DECK).toMatch(/blurhashBandLuma\(hash, 0, 1, 0\.16\)/);
-    expect(DECK).toMatch(/topTone: bandThemeFor/);
-    // Все тона в ОДНОМ мемо: тот же хэш декодируется один раз.
-    expect(DECK).toMatch(/const \{ bandTheme, topTone, pillTone \} = useMemo\(/);
-    expect(DECK).toMatch(/tone=\{topTone\}/);
-  });
-
-  it('карточка раздаёт тон обоим верхним элементам', () => {
-    expect(CARD).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{tone\} \/>/);
-    expect(CARD).toMatch(/<TryOnBadge compact=\{fit\.tryOnCompact\} tone=\{tone\} \/>/);
+  it('верх карточки тоже одного тона: чёрточки и «Try on» не перекрашиваются от кадра', () => {
+    expect(CARD).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{FIXED_TONE\} \/>/);
+    expect(CARD).toMatch(/<TryOnBadge compact=\{fit\.tryOnCompact\} tone=\{FIXED_TONE\} \/>/);
     // Ценовой чип не трогаем: у него собственная заливка primaryDeep, он читается на любом фото.
     expect(CARD).toMatch(/backgroundColor: color\.primaryDeep/);
   });
 
-  it('по умолчанию тон «dark» — прежний вид для вызовов, которым считать его неоткуда', () => {
-    // Шторки вещи ставят чёрточки без тона (blurhash там не считается); молчаливая смена вида
-    // там была бы регрессом, а не фичей.
-    expect(CARD).toMatch(/tone = 'dark',/);
+  it('по умолчанию тон «dark» — прежний вид для вызовов, которым его неоткуда взять', () => {
+    // Шторки вещи ставят чёрточки без тона; молчаливая смена вида там была бы регрессом.
     expect(DASHES).toMatch(/tone = 'dark' \}: Props/);
     expect(TRYON).toMatch(/tone = 'dark',/);
     expect(TRYON).toMatch(/export type TryOnTone = 'dark' \| 'light'/);
@@ -388,7 +377,9 @@ describe('«полароид» — копия карточки по концеп
 
   it('переключатель один, и его читают и карточка, и дека', () => {
     expect(FLAG).toMatch(/export const FEED_CARD_POLAROID = (true|false);/);
-    expect(SWIPE_CARD).toMatch(/FEED_CARD_POLAROID \? \(/);
+    // `&& item`: копия-полароид знает только вещь; товар (D-0.20, `kind="product"`) всегда идёт
+    // классической одеждой, флаг это не переключает.
+    expect(SWIPE_CARD).toMatch(/FEED_CARD_POLAROID && item \? \(/);
     expect(DECK).toMatch(/FEED_CARD_POLAROID \? null : \(/);
     expect(CHROME).not.toMatch(/FEED_CARD_POLAROID|Polaroid/);
   });

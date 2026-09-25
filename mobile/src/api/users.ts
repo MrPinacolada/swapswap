@@ -1,5 +1,6 @@
 import type { FeedItem } from '../types/item';
 import type { ConsentIn } from '../types/legal';
+import type { ServerFeedPosition, UserHint } from '../types/shopApi';
 import type { PublicProfile, User } from '../types/user';
 import { api, apiForm } from './client';
 
@@ -25,7 +26,8 @@ export function getPublicProfileItems(userId: number, page = 1): Promise<FeedIte
 }
 
 /** B-04: partial profile update. Only the keys sent change server-side (model_fields_set); an
- * empty string clears the field. Used for «о себе» (bio), name, and the #41 profile opt-out. */
+ * empty string clears the field. Used for «о себе» (bio), name, the #41 profile opt-out and the
+ * D-0.49 shop-personalisation opt-out. */
 export interface ProfilePatch {
   name?: string | null;
   bio?: string | null;
@@ -88,6 +90,33 @@ export function markFavoriteHintSeen(): Promise<void> {
  * жизнь показ сгорал бы, ни разу не показавшись. Идемпотентна (204 и на повтор). */
 export function markDailyLookPromoSeen(): Promise<void> {
   return api<void>('/users/me/daily-look-promo-seen', { method: 'POST' });
+}
+
+// ── D-0.36 / 08-ui-final §1.5–1.6: серверная позиция ленты и разовые подсказки ───────────────
+
+/** Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26). Пока Shop на бэке выключен,
+ * принимается только `free` (422 `shop_disabled`); шлём fire-and-forget из `store/feedModeSync`,
+ * локальное значение — источник правды до ответа. */
+export function putFeedPosition(position: ServerFeedPosition): Promise<void> {
+  return api<unknown>('/users/me/feed-position', {
+    method: 'PUT',
+    body: JSON.stringify({ position }),
+  }).then(() => undefined);
+}
+
+/** Разовая подсказка показана: `shop_switcher` (тултип переключателя лент при первом открытии
+ * Shop) или `free_disc` (тултип диска при первом входе в Даром). Как `markFavoriteHintSeen`: в
+ * момент показа, идемпотентно, обучение не зависит от сети. */
+export function markHintSeen(hint: UserHint): Promise<void> {
+  return api<void>(`/users/me/hints/${hint}/seen`, { method: 'POST' });
+}
+
+/** Онбординг v2 пройден (D-0.29): сервер пишет `onboarding_version = 2` и возвращает профиль с
+ * `onboarding_required = false`. Идемпотентен (повтор ничего не меняет). Шлётся из
+ * `store/onboardingSync` — при сетевой ошибке человека НЕ запираем: локальная отметка уже
+ * стоит, запрос повторится на следующем чтении профиля. */
+export function completeOnboarding(): Promise<User> {
+  return api<User>('/users/me/onboarding/complete', { method: 'POST' });
 }
 
 // ── Play-P0 (D-63): блокировка + жалоба на пользователя ─────────────────────────────────────

@@ -12,7 +12,11 @@ export interface PhotoFile {
 export function getFeed(opts?: {
   cursor?: number;
   limit?: number;
-  group?: string | null; // D-44: filter by type-group (replaces the 41-atomic category filter)
+  group?: string | null; // D-44: тип-группа; с вариантом H осталась только за режимом Kids
+  /** Вариант H (владелец 22.09): фильтр шторки — id атомиков, группа развёрнута в свои id.
+   *  С `group` не комбинируется по смыслу: бэк складывает их через И (см. `lib/feedCategoryRows`),
+   *  и в общем режиме экран шлёт только этот список. */
+  categoryIds?: number[];
   condition?: ItemCondition | null;
   sizes?: string[]; // D-52: multi-select size filter (OR-matched)
   // §4: «Показывать и вещи с историей» — pull FAIR items into the deck. Шлём как есть: в
@@ -24,6 +28,7 @@ export function getFeed(opts?: {
   p.set('limit', String(opts?.limit ?? 20));
   if (opts?.cursor != null) p.set('cursor', String(opts.cursor));
   if (opts?.group != null) p.append('groups', opts.group);
+  for (const id of opts?.categoryIds ?? []) p.append('category_ids', String(id));
   if (opts?.condition != null) p.append('conditions', opts.condition);
   for (const s of opts?.sizes ?? []) p.append('sizes', s);
   if (opts?.includeWorn) p.set('include_worn', 'true');

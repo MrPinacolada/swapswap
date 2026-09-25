@@ -267,6 +267,17 @@ export function UploadItemScreen() {
     getWardrobeItem(wardrobeGiveId)
       .then((wi) => {
         if (!alive) return;
+        // D-0.47, страховка: товар магазина отдать нельзя (бэк ответит 422
+        // `wardrobe_item_from_shop`). Входа сюда для таких вещей нет — шторка «Отдать даром» им не
+        // показывает, — но маршрут открывается по id, и разворачиваем мы человека ДО формы, а не
+        // после заполненной карточки.
+        if (wi.source_type === 'SHOP_PRODUCT') {
+          void notifyDialog({
+            title: 'Это товар магазина',
+            body: 'Его нет у тебя на руках. Отдавать можно только свои вещи.',
+          }).then(() => nav.goBack());
+          return;
+        }
         // Оригинал, а не `photo`: display-кадр при `AUTO + DONE` — вырезка с альфой. Нет
         // оригинала (старый бэк поля не шлёт) — показываем что есть; в ленту сервер всё равно
         // копирует оригинал сам.
@@ -478,6 +489,14 @@ export function UploadItemScreen() {
       // Grant is normally given at registration; explain how to fix it if it ever fires here.
       if (e instanceof ApiClientError && e.code === 'profile_name_required') {
         promptForName(); // серверный бэкстоп пре-флайта (имя могли стереть с другого устройства)
+      } else if (e instanceof ApiClientError && e.code === 'wardrobe_item_from_shop') {
+        // D-0.47: последний рубеж. Свой заголовок, а не общее «Не получилось загрузить»: дело не
+        // в загрузке и не в связи, а в том, что этой вещи у человека нет, и повторять попытку
+        // бессмысленно. Форму закрываем — исправлять в ней нечего.
+        void notifyDialog({
+          title: 'Это товар магазина',
+          body: 'Его нет у тебя на руках. Отдавать можно только свои вещи.',
+        }).then(() => nav.goBack());
       } else if (e instanceof ApiClientError && e.code === 'trans_border_consent_required') {
         // Ничего не показываем: карточку согласия уже поднял <TransBorderConsentHost/> (её
         // открывает api/client по коду ошибки). Здесь раньше был алерт, звавший «включить в

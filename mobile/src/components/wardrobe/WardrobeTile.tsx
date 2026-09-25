@@ -57,6 +57,14 @@ const BREATH_LO = 0.55;
 const BREATH_HI = 0.85;
 const BREATH_MS = 900;
 
+/** Недоступная вещь (отдана, забронирована, просят, уезжает партнёру) — гашеный кадр вместо
+ *  плашки поверх него (владелец 23.09: «просто затемняем фотку, как в играх с недоступным
+ *  персонажем»). 0,38 — ниже дыхания ожидания (0,55), чтобы два состояния не путались: ждущая
+ *  вещь пульсирует, недоступная стоит ровно и тускло. Подпись гасится вместе с кадром: плитка —
+ *  один объект, и половинчатое затемнение читалось бы как ошибка отрисовки. */
+const DIM_UNAVAILABLE = 0.38;
+const DIM_TITLE = 0.45;
+
 /** One garment in the wardrobe grid — TWO materials («Ателье»):
  *  - cutout (has_cutout + AUTO + DONE): БЕЗ коробки — прозрачный контейнер, силуэт `contain`
  *    прямо на бумаге экрана, лёгкий наклон + «земля» (тень-эллипс) под нижним краем;
@@ -78,24 +86,24 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
   const reduceMotion = useReducedMotion();
 
   /**
-   * ОДИН текстовый слой на ячейку. В сетке из трёх колонок плитка ~115pt, и два подписанных
-   * объекта на ней (бэнд + название, пилюля + название) читаются как сор, а не как информация.
-   * Приоритет: статус вещи > её происхождение > имя. Имя — самое ценное из трёх, но и самое
-   * восстановимое: оно есть в шторке, а «Отдана» и «Избранное» больше нигде не видны.
+   * НИ ОДНОГО текстового слоя поверх кадра (владелец 23.09). Плитка ~115 pt, и всё, что на неё
+   * клали словами, оказывалось сором:
    *
-   * Сам `<Text>` при этом НЕ снимается, а гасится: он держит высоту ячейки (иначе ряды поедут
-   * разной высотой) — озвучку несёт `accessibilityLabel` на самой плитке.
+   *  - пилюли происхождения («Избранное», «Из магазина») сняты совсем: «в карточке и так видно,
+   *    откуда шмотка» — у товара в шторке стоит ссылка на его карточку с магазином и ценой, у
+   *    чужой вещи из избранного своя ветка с объяснением;
+   *  - диагональная плашка «Недоступна» / «Отдана» заменена ЗАТЕМНЕНИЕМ самого кадра — «как в
+   *    играх делают с недоступным персонажем». Недоступность это свойство вещи, а не ярлык на
+   *    ней, и материалу («Ателье»: вырез на бумаге / полароид) прямоугольная плашка всегда была
+   *    чужой.
+   *
+   * Слово состояния («Отдана» против «Забронирована») осталось в шторке и в озвучке плитки —
+   * `accessibilityLabel` ниже: затемнение глазами читается, скринридером нет.
    */
-  // D-142: два состояния, один приём — диагональная плашка (владелец 2026-09-09). Отбор в
-  // `tileMarker`, здесь только отрисовка: правило «доступна / нет» одно на плитку и на шторку.
+  // D-142: правило «доступна / нет» одно на плитку и на шторку — отбор в `tileMarker`, здесь
+  // только отрисовка (с 23.09 отрисовка = гашение кадра).
   const marker = item != null ? tileMarker(item) : null;
-  const showGoneBand = marker != null;
-  // Приоритет прежний: состояние важнее происхождения. Иначе на 115pt оказались бы две плашки и
-  // подпись — сор.
-  const showSavedPill = marker == null && item?.source_type === 'FEED_ITEM';
-  // Название есть и у вещи с пилюлей — owner 2026-09-08: «нужно добавить подпись как у
-  // остальных». Гасится только под диагональной плашкой, где ему физически нет места.
-  const showTitle = !showGoneBand;
+  const unavailable = marker != null;
 
   // reveal: 0 = полароид, 1 = свободный силуэт. Крутит сразу рамку, наклон и землю.
   const reveal = useSharedValue(showingCutout ? 1 : 0);
@@ -181,9 +189,9 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
     return () => cancelAnimation(breath);
   }, [pending, cutting, reduceMotion, breath]);
 
-  // Свободный силуэт «отданной» вещи моем не прямоугольной плашкой (коробки больше нет),
-  // а притушив сам силуэт до 0.45 — плашка осталась бы коробкой и сломала материал.
-  const wash = showingCutout && item?.given_away ? 0.45 : 1;
+  // Недоступная вещь гасится САМА — и вырез, и полароид (владелец 23.09). Раньше так мылся
+  // только свободный силуэт отданной вещи, а остальным доставалась плашка поверх кадра.
+  const wash = unavailable ? DIM_UNAVAILABLE : 1;
   const photoStyle = useAnimatedStyle(() => {
     const o = pending ? breath.value : wash * appear.value;
     if (reduceMotion) return { opacity: o };
@@ -201,13 +209,11 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
       onPressOut={handlePressOut}
       disabled={item == null}
       accessibilityRole="button"
-      // D-142: состояние озвучивается ВМЕСТЕ с названием. Метка нарисована на снимке и для
-      // скринридера невидима, а «Забронирована» — единственное, что отличает эту вещь от соседней.
-      accessibilityLabel={
-        marker != null
-          ? `${item?.title ?? 'Вещь в гардеробе'}, ${marker.label.toLowerCase()}`
-          : (item?.title ?? 'Вещь в гардеробе')
-      }
+      // D-142: состояние озвучивается ВМЕСТЕ с названием — и это единственное место, где оно
+      // теперь вообще есть словами: гашеный кадр глазами читается, скринридером нет.
+      accessibilityLabel={[item?.title ?? 'Вещь в гардеробе', marker?.label.toLowerCase()]
+        .filter((s) => s != null && s !== '')
+        .join(', ')}
     >
       {/* Полароидный материал ОБРЕЗАЕТСЯ по карточке (photoAreaClip): без обрезки фото и чип
           выходили за рамку (owner 2026-08-14). Свободный силуэт НЕ обрезается намеренно —
@@ -252,45 +258,24 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
               />
             </Animated.View>
             {showingCutout ? null : <View style={styles.frameEdge} pointerEvents="none" />}
-            {marker != null ? (
-              <View
-                style={[styles.gone, showingCutout ? null : styles.goneWash]}
-                pointerEvents="none"
-              >
-                <View style={styles.goneBand}>
-                  <Text
-                    style={styles.goneText}
-                    numberOfLines={1}
-                    maxFontSizeMultiplier={1.2}
-                  >
-                    {marker.label}
-                  </Text>
-                </View>
-              </View>
-            ) : null}
-            {/* «Витрина» §5: чужая вещь из «Сохранённого» помечена прямо на плитке — она годится
-                для образов и НЕ годится для отдачи, а по вырезанному силуэту это неотличимо.
-                39% медианного шкафа — такие снимки (D-108), то есть метка не про край.
-                Рисуется ПОСЛЕ бэнда «Отдана» и в другом углу: у отданной вещи метка тоже верна
-                (её отдавали через ленту), и две плашки не должны спорить за одно место. */}
-            {showSavedPill ? (
-              <View style={styles.savedPill} pointerEvents="none">
-                <Text style={styles.savedPillText} numberOfLines={1}>
-                  Избранное
-                </Text>
-              </View>
-            ) : null}
+            {/* Слоёв поверх кадра тут больше нет вовсе: ни плашки состояния, ни пилюли
+                происхождения (владелец 23.09). Недоступность несёт сам кадр — он погашен. */}
           </>
         )}
       </View>
       {/* Название придерживается до готовности: детект приносит его в середине пути, и его
-          появление выдавало внутренние стадии (owner 2026-08-15). Призрак держит высоту ячейки. */}
-      {pending || !showTitle || !item?.title ? (
+          появление выдавало внутренние стадии (owner 2026-08-15). Призрак держит высоту ячейки.
+          У недоступной вещи подпись на месте (плашка её больше не накрывает), но гаснет вместе
+          с кадром. */}
+      {pending || !item?.title ? (
         <Text style={[styles.title, styles.titleGhost]} numberOfLines={1}>
           {' '}
         </Text>
       ) : (
-        <Text style={styles.title} numberOfLines={1}>
+        <Text
+          style={[styles.title, unavailable ? styles.titleDim : null]}
+          numberOfLines={1}
+        >
           {item.title}
         </Text>
       )}
@@ -350,45 +335,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     backgroundColor: 'rgba(124,51,80,0.14)',
   },
-  // «Отдана»: на полароиде — серый wash + диагональная плашка как раньше; на свободном силуэте
-  // wash-слоя нет (см. photoStyle), остаётся только плашка поверх.
-  gone: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  goneWash: { backgroundColor: 'rgba(39,33,40,0.42)', borderRadius: radius.lg },
-  goneBand: {
-    backgroundColor: 'rgba(39,33,40,0.82)',
-    paddingVertical: 4,
-    paddingHorizontal: 12,
-    borderRadius: radius.sm,
-    transform: [{ rotate: '-16deg' }],
-  },
-  goneText: {
-    color: color.white,
-    fontFamily: font.semibold,
-    fontSize: 12,
-    letterSpacing: 0.5,
-  },
-  // Метка импорта: тихая пилюля в ВЕРХНЕМ ЛЕВОМ углу — диагональ от «Отдана» (та по центру) и
-  // от подписи внизу. Роза-tint с accentDeep-текстом — та же пара, что у take-элементов
-  // (B-44: белый текст только на залитых primaryDeep, здесь фон светлый).
-  savedPill: {
-    position: 'absolute',
-    top: 4,
-    left: 4,
-    maxWidth: '86%',
-    paddingVertical: 2,
-    paddingHorizontal: 7,
-    borderRadius: radius.pill,
-    backgroundColor: color.accentTint,
-  },
-  savedPillText: { fontFamily: font.semibold, fontSize: 10, color: color.accentDeep },
+  // Плашки «Отдана»/«Недоступна» и пилюли происхождения сняты 23.09 — состояние несёт гашеный
+  // кадр (DIM_UNAVAILABLE), происхождение живёт в шторке вещи.
   // По центру под вещью — левое выравнивание при разноширинных силуэтах давало рваный край.
   // 12px: в 3-колоночном гриде плитка ~115pt, 13px резал подписи слишком жадно.
   // Название приглушено до `muted`: в сетке главный объект — сама вещь, а подпись под ней
@@ -401,6 +349,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   titleGhost: { opacity: 0 },
+  titleDim: { opacity: DIM_TITLE },
   // Скелетон ожидания фона занимает всю область кадра — та же геометрия, что у полароида,
   // чтобы сетка не дёргалась на смене материала.
   skeleton: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
