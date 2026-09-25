@@ -57,15 +57,12 @@ import type {
   ClaimTelemetryEvent,
 } from '../../lib/claimStub';
 import {
-  clampSignal,
-  DWELL_MS_MAX,
+  freeSwipeSignals,
   newInteractionId,
   nextFeedSessionSeq,
-  PHOTO_VIEWS_MAX,
-  POSITION_MAX,
   recordPagePositions,
-  SESSION_SEQ_MAX,
 } from '../../lib/feedSignals';
+import { deckTailReduce } from '../../lib/deckTail';
 import { deckStaleAfterPause, EXHAUSTED_REPOLL_MS, MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { haptics } from '../../lib/haptics';
 import { askPushPrimer } from '../../lib/pushPrimer';
@@ -293,6 +290,9 @@ function FreeFeedScreen() {
   // зафиксированный картой itemId → index В МОМЕНТ фетча. Модульная арифметика по курсору
   // запрещена спекой (страницы неоднородны: ε-подмес, короткий хвост). Сброс — вместе с лентой.
   const positions = useRef(new Map<number, number>());
+  // Хвост колоды для пустой деки (`lib/deckTail`, UX-гейт волны C): страница в пути → скелетон,
+  // догрузка упала → «Повторить», сервер сказал «дальше пусто» → конец ленты.
+  const [tail, dispatchTail] = useReducer(deckTailReduce, 'more');
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current;
@@ -311,6 +311,9 @@ function FreeFeedScreen() {
       .then((first) => {
         if (seq !== loadSeq.current) return; // a newer load superseded this one
         exhausted.current = first.length === 0;
+        dispatchTail(
+          first.length === 0 ? { type: 'page', fresh: 0, exhausted: true } : { type: 'reset' },
+        );
         cursor.current = first.at(-1)?.id;
         positions.current = new Map();
         recordPagePositions(positions.current, first);
@@ -522,10 +525,13 @@ function FreeFeedScreen() {
   }, []);
 
   // Ссылка на свежий loadMore — для повтора изнутри его же ответа (дубли, H6).
-  const loadMoreRef = useRef<(() => void) | null>(null);
-  const loadMore = useCallback(() => {
+  const loadMoreRef = useRef<((quiet?: boolean) => void) | null>(null);
+  // `quiet` — фоновый переопрос конца ленты (L26): он не должен ни мигать скелетоном на экране
+  // конца, ни превращать его в ошибку, если сеть моргнула.
+  const loadMore = useCallback((quiet = false) => {
     if (loadingMore.current || exhausted.current) return;
     loadingMore.current = true;
+    dispatchTail({ type: 'fetch_start', quiet });
     const seq = loadSeq.current; // QS-M16: pin the generation; a filter change/reload invalidates it
     let hop = false;
     // План ленты (Ф2): свайпы, которые уже летят, сначала доезжают (не дольше 400 мс) — сервер,
@@ -545,7 +551,10 @@ function FreeFeedScreen() {
       .then((more) => {
         if (seq !== loadSeq.current) return; // a newer load ran → this page belongs to a stale filter
         exhausted.current = more.length === 0;
-        if (more.length === 0) return;
+        if (more.length === 0) {
+          dispatchTail({ type: 'page', fresh: 0, exhausted: true });
+          return;
+        }
         cursor.current = more.at(-1)?.id;
         recordPagePositions(positions.current, more); // §12.1: индексы НОВОЙ страницы, с нуля
         // H6: дубли по id отбрасываем — сервер после протухшей колоды мог отдать уже показанное.
@@ -554,6 +563,7 @@ function FreeFeedScreen() {
           duplicateHops.current = 0;
           for (const it of fresh) shownIds.current.add(it.id);
           setItems((cur) => [...(cur ?? []), ...fresh]);
+          dispatchTail({ type: 'page', fresh: fresh.length, exhausted: false });
         } else if (duplicateHops.current < MAX_DUPLICATE_HOPS) {
           // Страница целиком из показанного: дека не сдвинется и сама больше не попросит.
           duplicateHops.current += 1;
@@ -561,13 +571,22 @@ function FreeFeedScreen() {
         } else {
           // Повторы кончились — считаем колоду досмотренной: дальше её переспросит L26-таймер.
           exhausted.current = true;
+          dispatchTail({ type: 'page', fresh: 0, exhausted: true });
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (seq !== loadSeq.current) return;
+        // L26: тихий переопрос конца упал — конец ленты остаётся концом, и флаг возвращается.
+        // Иначе `repollExhausted` видел бы exhausted=false и больше не спрашивал никогда: экран
+        // конца висел бы до перезапуска, хотя новые вещи в колоду уже влились.
+        if (quiet) exhausted.current = true;
+        // Потолок ожидания — таймаут `api()` (15 с): дольше скелетон на пустой деке не висит.
+        dispatchTail({ type: 'error', quiet });
+      })
       .finally(() => {
         if (seq !== loadSeq.current) return;
         loadingMore.current = false;
-        if (hop) loadMoreRef.current?.();
+        if (hop) loadMoreRef.current?.(quiet);
       });
   }, [kidsFeed, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(() => {
@@ -600,8 +619,11 @@ function FreeFeedScreen() {
   const repollExhausted = useCallback(() => {
     if (!exhausted.current || loadingMore.current) return;
     exhausted.current = false;
-    loadMore();
+    loadMore(true);
   }, [loadMore]);
+  // Догрузка по просьбе деки и «Повторить» на упавшей. Обёртка, а не сам loadMore: кнопка
+  // передала бы событие нажатия первым аргументом, и оно прочиталось бы как `quiet`.
+  const requestMore = useCallback(() => loadMore(), [loadMore]);
 
   // ── Корешок «Хочу забрать» (спека: docs/architecture/claim-prompt-spec.md, логика: lib/claimStub) ──
   // Владелец стейта — здесь: ack свайпа, requestItem/withdrawDeal/повторный swipeRight, тосты и
@@ -872,14 +894,13 @@ function FreeFeedScreen() {
       // §4.1: довесок сигналов — шлём всегда (при выключенном серверном сборе он молча
       // игнорируется). Клэмпы дублируют серверные границы: заведомо невалидное (скачок часов)
       // не должно кормить анти-фрод-эвристики §4.5 нашими же артефактами.
-      const signals: SwipeSignals = {
-        interaction_id: newInteractionId(), // дедуп ретраев на сервере
-        dwell_ms: collected ? clampSignal(collected.dwellMs, DWELL_MS_MAX) : null,
-        photo_views: collected ? clampSignal(collected.photoViews, PHOTO_VIEWS_MAX) : null,
-        zoomed: collected?.zoomed ?? null,
-        position: clampSignal(positions.current.get(item.id) ?? NaN, POSITION_MAX), // §12.1
-        session_seq: clampSignal(nextFeedSessionSeq(), SESSION_SEQ_MAX),
-      };
+      // Волна C: плюс `info_opened` — открывала ли второй экран карточки до решения.
+      const signals: SwipeSignals = freeSwipeSignals({
+        interactionId: newInteractionId(), // дедуп ретраев на сервере
+        collected,
+        position: positions.current.get(item.id), // §12.1
+        sessionSeq: nextFeedSessionSeq(),
+      });
       // Корешок (§5): левый свайп закрывает его сразу; правый заменит содержимое, когда придёт
       // ack — до тех пор старый корешок остаётся (иначе серия правых стробит).
       const seq = ++swipeSeq.current;
@@ -1053,7 +1074,9 @@ function FreeFeedScreen() {
         <SwipeDeck
           items={items}
           onSwipe={onSwipe}
-          onNeedMore={loadMore}
+          onNeedMore={requestMore}
+          tail={tail}
+          onRetry={requestMore}
           onGive={onGive}
           onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}
           signalsPaused={signalsPaused}
