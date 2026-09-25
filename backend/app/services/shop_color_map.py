@@ -31,6 +31,28 @@ from app.services.moderation import _COLORS_PRIMARY
 # завести нельзя: гардероб размечен ими, и сравнение с чем-то ещё было бы сравнением ни с чем.
 FAMILIES: Final[frozenset[str]] = frozenset(_COLORS_PRIMARY)
 
+# Соседство семей (план ленты Ф4): соседняя семья получает долю решения, «любит красное» — это
+# немного и про розовое. Симметрично; MULTI и METALLIC почти ни с чем не соседствуют.
+NEIGHBORS: Final[dict[str, tuple[str, ...]]] = {
+    "BLACK": ("GREY",),
+    "WHITE": ("BEIGE", "GREY"),
+    "GREY": ("BLACK", "WHITE", "METALLIC"),
+    "BEIGE": ("WHITE", "BROWN"),
+    "BROWN": ("BEIGE", "ORANGE"),
+    "RED": ("PINK", "ORANGE"),
+    "PINK": ("RED", "PURPLE"),
+    "ORANGE": ("RED", "YELLOW", "BROWN"),
+    "YELLOW": ("ORANGE",),
+    "GREEN": (),
+    "BLUE": ("LIGHT_BLUE", "DENIM", "PURPLE"),
+    "LIGHT_BLUE": ("BLUE", "DENIM"),
+    "PURPLE": ("PINK", "BLUE"),
+    "DENIM": ("BLUE", "LIGHT_BLUE"),
+    "METALLIC": ("GREY",),
+    "MULTI": (),
+}
+
+
 # Слово (нижний регистр, е вместо ё) → семья. Русская часть — слова из `attrs.color` фидов как
 # есть; английская — слова после вендорных кодов.
 _WORDS: Final[dict[str, str]] = {

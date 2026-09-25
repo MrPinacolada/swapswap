@@ -528,9 +528,13 @@ def needs_category(profile: ShopProfile) -> bool:
     return _complement_plan(profile) is not None
 
 
-def terms(s: Settings, profile: ShopProfile) -> list[ColumnElement[Any]]:
+def terms(
+    s: Settings, profile: ShopProfile, *, live_color: bool = False
+) -> list[ColumnElement[Any]]:
     """Слагаемые скора по профилю — каждое в [−1, 1] × свой вес, все без подзапросов. Пустой
-    профиль → пустой список. Порядок: размер, цена, цвет, комплементарность, город."""
+    профиль → пустой список. Порядок: размер, цена, цвет, комплементарность, город.
+
+    `live_color` — цвет уже в живом профиле (Ф4): палитра шкафа не добавляется второй раз."""
     out: list[ColumnElement[Any]] = []
 
     # Размер: по каждой шкале, где он известен, и ТОЛЬКО у товаров этой шкалы (у которых в
@@ -564,7 +568,7 @@ def terms(s: Settings, profile: ShopProfile) -> list[ColumnElement[Any]]:
 
     # Цвет: слово товара в списке слов моих семей → +1. Список готов заранее
     # (`shop_color_map.words_for`), в SQL — один ключ JSONB против `IN (…)`.
-    if profile.color_words:
+    if profile.color_words and not live_color:
         out.append(
             s.shop_w_color
             * case(

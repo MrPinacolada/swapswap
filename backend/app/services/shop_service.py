@@ -945,11 +945,46 @@ async def _live_terms(
     colors = contrib.get("color1")
     color = await _color_term(session, colors) if colors else None
     parts.append(color)
+    attrs = _attr_terms(contrib)
+    parts.append(attrs)
     x: ColumnElement[Any] = literal(0.0)
     for part in parts:
         if part is not None:
             x = x + part
-    return LiveTerms(prof.cap * func.tanh(x / prof.cap), needs_features=color is not None)
+    return LiveTerms(
+        prof.cap * func.tanh(x / prof.cap),
+        needs_features=color is not None or attrs is not None,
+    )
+
+
+def _attr_terms(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[Any] | None:
+    """Ф4: второй цвет, принт, стиль (первый тег) и силуэт — только из ответа Sonnet с
+    уверенностью блока ≥ порога, как `feed_profile._attrs_of` для кандидатов. У фида этих
+    атрибутов нет, у товара без строки признаков — 0."""
+    f = ShopProductFeatures
+    cols: dict[str, Any] = {
+        "color2": f.color_secondary,
+        "print": f.print,
+        "style": f.style_tags[1],
+        "silhouette": f.silhouette,
+    }
+    x: ColumnElement[Any] | None = None
+    for feat, col in cols.items():
+        part = _json_lookup(contrib.get(feat, {}), col)
+        if part is not None:
+            x = part if x is None else x + part
+    if x is None:
+        return None
+    return case(
+        (
+            and_(
+                f.source == SOURCE_SONNET,
+                f.attrs_confidence >= shop_features.SCORE_MIN_CONFIDENCE,
+            ),
+            x,
+        ),
+        else_=0.0,
+    )
 
 
 async def _color_term(
@@ -1345,7 +1380,10 @@ async def feed(
         if keyset
         else await shop_profile.load(session, redis, s, user_id=user_id, position=position)
     )
-    for term in shop_profile.terms(s, profile):
+    # Ф4: при живом профиле с атрибутами цвет — общий признак вкуса (учится на сердцах, скипах,
+    # шкафе); прежнее слагаемое «цвет шкафа от 5 вещей» дало бы его второй раз.
+    live_color = live_terms is not None and s.shop_attr_features
+    for term in shop_profile.terms(s, profile, live_color=live_color):
         score = score + term
     tier = (
         func.row_number().over(

@@ -56,7 +56,7 @@ import random
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -92,12 +92,14 @@ from app.models.enums import (
     WardrobeSourceType,
 )
 from app.models.item import Item
+from app.models.item_features import ItemFeatures
 from app.models.item_interaction import ItemInteraction
 from app.models.shop import ShopProduct
 from app.models.shop_interaction import ShopInteraction
-from app.models.shop_product_features import ShopProductFeatures
+from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user_feature_taste import UserFeatureTaste
 from app.models.wardrobe_item import WardrobeItem
+from app.services import shop_color_map
 from app.services import shop_features as shop_features_mod
 from app.services.shop_signal_service import out_counter_key, price_band
 
@@ -328,6 +330,9 @@ class Ev:
     info: bool | None = None
     seq: int | None = None
     filtered: bool | None = None
+    # Атрибуты вещи/товара пары (Ф4): ("color1", "RED"), ("print", "FLORAL")… — сырьё значений,
+    # без атомика; прикрепляет `attach_attrs` после загрузки событий.
+    attrs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,9 +493,35 @@ def pair_features(
             feats.append((F_STORE, str(snap.store)))
         if snap.band is not None:
             feats.append((F_PRICE, str(snap.band)))
-    if s.feed_attr_features and snap.color and snap.cat:
-        feats.append(("color1", f"{snap.color}|{snap.cat}"))
+    if attrs_learning(s) and snap.cat:
+        # Ф4: атрибуты — остатком к атомику («красное среди платьев»), значение хранится в паре
+        # с атомиком. Цвет — снимок строки журнала (семья на момент решения), иначе атрибуты вещи.
+        extra = dict(snap.attrs)
+        color = snap.color or extra.get("color1")
+        if color:
+            feats.append(("color1", f"{color}|{snap.cat}"))
+        for f in ATTR_FEATURES[1:]:
+            v = extra.get(f)
+            if v:
+                feats.append((f, f"{v}|{snap.cat}"))
     return lane, tuple(feats)
+
+
+def attrs_learning(s: Settings) -> bool:
+    """Профиль учит атрибуты, когда они в скоре хоть одной ленты (взрослая линия общая)."""
+    return s.feed_attr_features or s.shop_attr_features
+
+
+def _expand(feats: Iterable[tuple[str, str]], credit: float) -> list[tuple[str, str, float]]:
+    """Признаки решения с долями: соседние семьи основного цвета получают `credit` (Ф4)."""
+    out: list[tuple[str, str, float]] = []
+    for f, v in feats:
+        out.append((f, v, 1.0))
+        if f == "color1" and credit > 0:
+            fam, sep, atom = v.partition("|")
+            for nb in shop_color_map.NEIGHBORS.get(fam, ()):
+                out.append((f, f"{nb}{sep}{atom}", credit))
+    return out
 
 
 def pair_decision(evs: Sequence[Ev], ctx: RewardCtx) -> Decision | None:
@@ -689,7 +720,7 @@ def _build_events(
                 ii.group_key.label("grp"),
                 _nul(BigInteger).label("store"),
                 _nul(SmallInteger).label("band"),
-                _nul(String).label("color"),
+                ii.color_family.label("color"),
                 _nul(String).label("lane"),
                 ii.dwell_ms.label("dwell"),
                 ii.photo_views.label("photos"),
@@ -950,16 +981,18 @@ def _add_decision(
     at: datetime,
     coec: float,
     sign: float = 1.0,
+    credit: float = 0.0,
 ) -> float:
-    """Вклад решения в строки признаков и в базу источника. Возвращает затухание (n линии)."""
+    """Вклад решения в строки признаков и в базу источника. Возвращает затухание (n линии).
+    `credit` — доля соседних семей основного цвета (Ф4)."""
     dec = decay(at, d.ts) * sign
     season = TasteSeason.of(d.ts)
     unit_e = d.w * dec * coec
-    for f, v in d.feats:
+    for f, v, k in _expand(d.feats, credit):
         cell = acc.setdefault((_stored_feature(f, d.src), v, season), [0.0, 0.0, 0.0])
-        cell[0] += d.w * d.y * dec
-        cell[1] += unit_e
-        cell[2] += dec
+        cell[0] += d.w * d.y * dec * k
+        cell[1] += unit_e * k
+        cell[2] += dec * k
     b = base.setdefault(d.src, [0.0, 0.0])
     b[0] += d.w * d.y * dec
     b[1] += d.w * dec
@@ -997,7 +1030,12 @@ def build_baseline(
             d = pair_decision(evs, ctx)
             if d is not None:
                 lb.n_lane += _add_decision(
-                    lb.rows, lb.base, d, at=as_of, coec=pop.coec_factor(d.seq)
+                    lb.rows,
+                    lb.base,
+                    d,
+                    at=as_of,
+                    coec=pop.coec_factor(d.seq),
+                    credit=s.profile_color_neighbor_credit,
                 )
         out[lane] = lb
     return out
@@ -1083,8 +1121,9 @@ class LiveProfile:
         return self.r_u.get(SRC_DAROM, 0.0) * cell[1] + self.r_u.get(SRC_SHOP, 0.0) * cell[2]
 
 
-def weights_for(lane: TasteLane, s: Settings) -> dict[str, float]:
-    """Веса признаков линии. Атрибуты вещи — только при FEED_ATTR_FEATURES (Ф4)."""
+def weights_for(lane: TasteLane, s: Settings, surface: str = "darom") -> dict[str, float]:
+    """Веса признаков линии. Атрибуты вещи (Ф4) — по флагу своей ленты: FEED_ATTR_FEATURES для
+    Даром, SHOP_ATTR_FEATURES для Shop."""
     if lane is TasteLane.ADULT:
         w = {
             F_GROUP: s.profile_w_group,
@@ -1111,7 +1150,7 @@ def weights_for(lane: TasteLane, s: Settings) -> dict[str, float]:
             "color2": s.profile_kids_w_color2,
             "print": s.profile_kids_w_print,
         }
-    if s.feed_attr_features:
+    if s.shop_attr_features if surface == SRC_SHOP else s.feed_attr_features:
         w.update(attrs)
     return w
 
@@ -1250,7 +1289,7 @@ async def live_profile(
         enabled=True,
         as_of=as_of,
         groups=groups,
-        weights=weights_for(lane, s),
+        weights=weights_for(lane, s, surface),
         m=s.taste_lift_m,
         cap=s.profile_cap,
         thompson_cap=s.profile_thompson_cap,
@@ -1275,6 +1314,7 @@ async def live_profile(
         session,
         *live_events_query(user_id=user_id, lane=lane, lo=lo, hi=until, touched_since=since),
     )
+    events = await attach_attrs(session, events, s)
     prof.darom_ts = tuple(e.ts for e in events if e.src == SRC_DAROM and e.kind in _JOURNAL_KINDS)
     pairs = list(group_pairs(events).values())
     if as_of is None:
@@ -1297,13 +1337,24 @@ async def live_profile(
         if new is not None and new.lane is lane:
             new_decisions.append(new)
             prof.n_lane += _add_decision(
-                delta, prof.base, new, at=at, coec=pop.coec_factor(new.seq)
+                delta,
+                prof.base,
+                new,
+                at=at,
+                coec=pop.coec_factor(new.seq),
+                credit=s.profile_color_neighbor_credit,
             )
         if as_of is not None:
             old = pair_decision([e for e in evs if e.ts <= as_of], ctx)
             if old is not None and old.lane is lane:
                 prof.n_lane += _add_decision(
-                    delta, prof.base, old, at=at, coec=pop.coec_factor(old.seq), sign=-1.0
+                    delta,
+                    prof.base,
+                    old,
+                    at=at,
+                    coec=pop.coec_factor(old.seq),
+                    sign=-1.0,
+                    credit=s.profile_color_neighbor_credit,
                 )
 
     # Эфемерные уходы: в долгую шкалу (до ночи их нигде больше нет) и в сессию.
@@ -1324,7 +1375,9 @@ async def live_profile(
             src=SRC_SHOP, lane=lane, ts=at, w=s.profile_w_out * scale, y=1.0, seq=None, feats=feats
         )
         new_decisions.append(d)
-        prof.n_lane += _add_decision(delta, prof.base, d, at=at, coec=1.0)
+        prof.n_lane += _add_decision(
+            delta, prof.base, d, at=at, coec=1.0, credit=s.profile_color_neighbor_credit
+        )
 
     for (f, v, season), (p, e, n) in delta.items():
         feat, src = _split_stored(f)
@@ -1347,12 +1400,12 @@ async def live_profile(
             if d.ts < start:
                 continue
             coec = pop.coec_factor(d.seq)
-            for f, v in d.feats:
+            for f, v, k in _expand(d.feats, s.profile_color_neighbor_credit):
                 # Раскладка как у долгой ячейки: [p_s, ê_s даром, ê_s shop, x_s].
                 cell = prof.sess.setdefault((f, _agg_value(f, v)), [0.0, 0.0, 0.0, 0.0])
-                cell[0] += d.w * d.y
-                cell[2 if d.src == SRC_SHOP else 1] += d.w * coec
-                cell[3] += d.w
+                cell[0] += d.w * d.y * k
+                cell[2 if d.src == SRC_SHOP else 1] += d.w * coec * k
+                cell[3] += d.w * k
     _finalize(prof, s)
     return prof
 
@@ -1506,9 +1559,130 @@ class CandidateFeatures:
         return out
 
 
+Attrs = tuple[tuple[str, str], ...]
+_ATTR_MIN_CONF: Final = 0.5  # §12.2: атрибут с уверенностью ниже — не признак
+
+
+def _conf_ok(conf: float | None) -> bool:
+    return conf is not None and conf >= _ATTR_MIN_CONF
+
+
+def _attrs_of(
+    color1: str | None,
+    color_conf: float | None,
+    color2: str | None,
+    print_: str | None,
+    style_tags: Sequence[str] | None,
+    silhouette: str | None,
+    attrs_conf: float | None,
+) -> Attrs:
+    """Атрибуты вещи в порядке `ATTR_FEATURES`: цвет — по своей уверенности, остальные — по
+    уверенности блока атрибутов; стиль — первый тег (главный)."""
+    out: list[tuple[str, str]] = []
+    if color1 and _conf_ok(color_conf):
+        out.append(("color1", color1))
+    if _conf_ok(attrs_conf):
+        if color2:
+            out.append(("color2", color2))
+        if print_:
+            out.append(("print", print_))
+        if style_tags:
+            out.append(("style", style_tags[0]))
+        if silhouette:
+            out.append(("silhouette", silhouette))
+    return tuple(out)
+
+
+async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
+    """Атрибуты вещей Даром из `item_features` (Ф3). Кэш процесса, отрицательный тоже: у вещи без
+    строки признаков атрибутов нет, спрашивать базу на каждой странице незачем."""
+    out: dict[int, Attrs] = {}
+    miss: list[int] = []
+    for i in ids:
+        hit = _feat_cache.get(("da", i))
+        if hit is None:
+            miss.append(i)
+        else:
+            out[i] = hit
+    if miss:
+        f = ItemFeatures
+        rows = (
+            await session.execute(
+                select(
+                    f.item_id,
+                    f.color_primary,
+                    f.color_confidence,
+                    f.color_secondary,
+                    f.print,
+                    f.style_tags,
+                    f.silhouette,
+                    f.attrs_confidence,
+                ).where(f.item_id.in_(miss))
+            )
+        ).all()
+        got = {int(r[0]): _attrs_of(*r[1:]) for r in rows}
+        for i in miss:
+            a = got.get(i, ())
+            _feat_cache.put(("da", i), a)
+            out[i] = a
+    return out
+
+
+async def _shop_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
+    """Атрибуты товаров Shop по ответу Sonnet (`shop_product_features`, source=sonnet). Цвет из
+    слова фида сюда не идёт: он живёт в снимке строки журнала и в `score_color` кандидата."""
+    out: dict[int, Attrs] = {}
+    miss: list[int] = []
+    for i in ids:
+        hit = _feat_cache.get(("sa", i))
+        if hit is None:
+            miss.append(i)
+        else:
+            out[i] = hit
+    if miss:
+        f = ShopProductFeatures
+        rows = (
+            await session.execute(
+                select(
+                    f.product_id,
+                    f.color_primary,
+                    f.color_confidence,
+                    f.color_secondary,
+                    f.print,
+                    f.style_tags,
+                    f.silhouette,
+                    f.attrs_confidence,
+                ).where(f.product_id.in_(miss), f.source == SOURCE_SONNET)
+            )
+        ).all()
+        got = {int(r[0]): _attrs_of(*r[1:]) for r in rows}
+        for i in miss:
+            a = got.get(i, ())
+            _feat_cache.put(("sa", i), a)
+            out[i] = a
+    return out
+
+
+async def attach_attrs(session: AsyncSession, events: list[Ev], s: Settings) -> list[Ev]:
+    """Прикрепить к событиям атрибуты их вещи/товара (Ф4). Пары без id (удалённая вещь) — без
+    атрибутов. Выключено в обеих лентах → события как есть, запросов нет."""
+    if not events or not attrs_learning(s):
+        return events
+    d_ids = {e.pair for e in events if e.src == SRC_DAROM and e.pair > 0}
+    s_ids = {e.pair for e in events if e.src == SRC_SHOP and e.pair > 0}
+    d_map = await _darom_attrs(session, d_ids) if d_ids else {}
+    s_map = await _shop_attrs(session, s_ids) if s_ids else {}
+    out: list[Ev] = []
+    for e in events:
+        a = (d_map if e.src == SRC_DAROM else s_map).get(e.pair, ()) if e.pair > 0 else ()
+        out.append(replace(e, attrs=a) if a else e)
+    return out
+
+
 async def darom_features(session: AsyncSession, ids: Sequence[int]) -> dict[int, CandidateFeatures]:
     """Признаки вещей Даром (кэш процесса 10 мин; категорию ACTIVE-вещи можно поменять, D-107 —
-    TTL это переживает). Цвет и атрибуты придут с Ф3 (item_features)."""
+    TTL это переживает). Атрибуты (Ф4) — из `item_features`; в скор идут, только если их вес
+    включён флагом ленты (`weights_for`)."""
     out: dict[int, CandidateFeatures] = {}
     miss: list[int] = []
     for i in ids:
@@ -1525,8 +1699,9 @@ async def darom_features(session: AsyncSession, ids: Sequence[int]) -> dict[int,
                 .where(Item.id.in_(miss))
             )
         ).all()
+        attrs = await _darom_attrs(session, [int(r[0]) for r in rows])
         for iid, key, grp in rows:
-            cf = CandidateFeatures(id=int(iid), group=grp, atom=key)
+            cf = CandidateFeatures(id=int(iid), group=grp, atom=key, attrs=attrs.get(int(iid), ()))
             _feat_cache.put(("d", int(iid)), cf)
             out[int(iid)] = cf
     return out
@@ -1578,21 +1753,24 @@ async def shop_features(
             _feat_cache.put(("s", int(pid)), (cf, inp))
             base[int(pid)] = (cf, inp)
     out: dict[int, CandidateFeatures] = {}
-    attrs_on = s is None or s.feed_attr_features
+    attrs_on = s is None or s.shop_attr_features
+    sonnet = await _shop_attrs(session, list(base)) if attrs_on else {}
     for k, (cf, inp) in base.items():
         got = shop_features_mod.score_color(inp, s) if attrs_on else None
-        out[k] = (
-            CandidateFeatures(
-                cf.id,
-                cf.group,
-                cf.atom,
-                cf.store,
-                cf.price_band,
-                attrs=(("color1", got[0]),),
-                attr_weight=got[1],
-            )
-            if got is not None
-            else cf
+        # Цвет — по правилу источников (Sonnet вытесняет фид); остальные атрибуты — только ответ
+        # Sonnet (у фида их нет).
+        rest = tuple((f, v) for f, v in sonnet.get(k, ()) if f != "color1")
+        if got is None and not rest:
+            out[k] = cf
+            continue
+        out[k] = CandidateFeatures(
+            cf.id,
+            cf.group,
+            cf.atom,
+            cf.store,
+            cf.price_band,
+            attrs=((("color1", got[0]),) if got is not None else ()) + rest,
+            attr_weight=got[1] if got is not None else 1.0,
         )
     return out
 
@@ -1685,7 +1863,9 @@ __all__ = [
     "PopStats",
     "RewardCtx",
     "ScoreResult",
+    "attach_attrs",
     "attention",
+    "attrs_learning",
     "baseline_rows",
     "build_baseline",
     "category_groups",

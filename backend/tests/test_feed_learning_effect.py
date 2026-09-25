@@ -4,10 +4,8 @@
 
 Статус по фазам. Волна C: пакет C1 (движок) делает зелёными (1b), (3), (4), (5), (6), (7), (8),
 (10) на уровне профиля, пакет C2 (колода) — (2) и (9) на уровне колоды и (4) по ключам линий.
-xfail(strict=True) — сценарии, которым нужна чужая фаза: (1) — цвет вещей Даром в скоре (Ф4).
-Данные для него с волны C есть (Ф3: `item_features`, снимок `item_interactions.color_family`), но
-движок профиля читает их только в Ф4 («Признаки в feed_profile»). Strict: когда фаза доедет и тест
-позеленеет, xfail обязан сняться руками.
+Волна D (Ф4): (1) — цвет Даром в скоре, из снимка `item_interactions.color_family` и
+`item_features`; соседние семьи — доля кредита.
 """
 
 # ruff: noqa: F401, F811 — фикстуры `engine_on` / `r` живут в tests.feed_profile_helpers
@@ -124,25 +122,62 @@ def deck_on(monkeypatch: pytest.MonkeyPatch, engine_on: Settings) -> Settings:
 # ── (1) обобщение цвета на другие категории ──────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ф4: движок профиля ещё не читает цвет Даром (данные Ф3 уже есть)",
-)
 async def test_1_red_generalises_to_other_categories(
     sm: SM,
     r: Redis,
     engine_on: Settings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Ф4: лайкает красные платья и пролистывает белые — красный это выбор ВНУТРИ платьев
+    (остаток к атомику), и он переносится на другие категории: красная юбка поднимается, белая —
+    опускается. Цвет — снимок семьи в строке журнала Даром (`item_interactions.color_family`)."""
     monkeypatch.setattr(engine_on, "feed_attr_features", True)
     await seed_categories(sm)
     uid = await user(sm, "+79990004001")
     at = now()
     before = score(await profile(sm, r, uid, at=at), RED_SKIRT)
-    await darom(sm, uid, "TOPS_TSHIRTS", InteractionOutcome.SKIP, at=at - 2 * H, n=8)
-    await darom(sm, uid, "DRESSES_DRESSES", InteractionOutcome.FAVORITE, at=at - H, n=4)
-    after = score(await profile(sm, r, uid, at=at), RED_SKIRT)
-    assert after > before + 1.0
+    await darom(
+        sm, uid, "TOPS_TSHIRTS", InteractionOutcome.SKIP, at=at - 2 * H, n=8, color_family="BLUE"
+    )
+    await darom(
+        sm, uid, "DRESSES_DRESSES", InteractionOutcome.SKIP, at=at - H, n=4, color_family="WHITE"
+    )
+    await darom(
+        sm,
+        uid,
+        "DRESSES_DRESSES",
+        InteractionOutcome.FAVORITE,
+        at=at - H + timedelta(minutes=5),
+        n=4,
+        color_family="RED",
+    )
+    prof = await profile(sm, r, uid, at=at)
+    after = score(prof, RED_SKIRT)
+    assert after > before + 1.0, (before, after)
+    assert score(prof, RED_SKIRT) > score(prof, WHITE_SKIRT)
+    # Соседняя семья (розовое) — часть красного кредита, но меньше самого красного.
+    pink = feed_profile.explain(prof, _colored(24, "BOTTOMS", "BOTTOMS_SKIRTS", "PINK"))["color1"]
+    red = feed_profile.explain(prof, RED_SKIRT)["color1"]
+    assert 0 < pink < red, (pink, red)
+
+
+async def test_1c_shop_color_off_by_flag_for_darom_on_for_shop(
+    sm: SM,
+    r: Redis,
+    engine_on: Settings,
+) -> None:
+    """Флаги Ф4 раздельные: в скоре Shop атрибуты по умолчанию есть (SHOP_ATTR_FEATURES), в
+    скоре Даром — нет (FEED_ATTR_FEATURES выкл), хотя профиль учит цвет один на обе ленты."""
+    assert engine_on.shop_attr_features and not engine_on.feed_attr_features
+    await seed_categories(sm)
+    uid = await user(sm, "+79990004010")
+    t = now() - H
+    await shop(sm, uid, "DRESSES_DRESSES", ShopInteractionOutcome.SKIP, at=t, n=4, color="WHITE")
+    await shop(sm, uid, "DRESSES_DRESSES", ShopInteractionOutcome.HEART, at=t, n=4, color="RED")
+    shop_prof = await profile(sm, r, uid, surface="shop")
+    darom_prof = await profile(sm, r, uid)
+    assert feed_profile.explain(shop_prof, RED_SKIRT).get("color1", 0.0) > 0
+    assert "color1" not in feed_profile.explain(darom_prof, RED_SKIRT)
 
 
 # ── (1b) без ложного обобщения ───────────────────────────────────────────────────────────────

@@ -51,7 +51,7 @@ from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user import User
-from app.services import feed_log, feed_profile, shop_features, shop_service
+from app.services import feed_log, feed_profile, shop_features, shop_profile, shop_service
 from tests.feed_profile_helpers import engine_on, r
 
 SM = async_sessionmaker[AsyncSession]
@@ -336,8 +336,14 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
             )
             if kind == 0:  # Sonnet увидел другой цвет, чем в фиде, и уверен
                 row.source, row.color_primary, row.color_confidence = SOURCE_SONNET, "RED", 0.9
+                # Ф4: атрибуты с уверенным блоком — принт, стиль, силуэт, второй цвет.
+                row.print = ["FLORAL", "SOLID"][i % 2]
+                row.style_tags = [["ROMANTIC", "CASUAL"], ["CASUAL"]][i % 2]
+                row.silhouette, row.color_secondary = "A_LINE", "WHITE"
+                row.attrs_confidence = 0.8
             elif kind == 1:  # Sonnet неуверен — цвета в скоре нет, и фид его не заменяет
                 row.source, row.color_primary, row.color_confidence = SOURCE_SONNET, "BLACK", 0.3
+                row.print, row.attrs_confidence = "STRIPES", 0.3  # неуверенный блок — не признак
             elif kind == 2:  # Sonnet цвета не разглядел, фид говорит — всё равно без цвета
                 row.source, row.color_primary, row.color_confidence = SOURCE_SONNET, None, None
             if row.source == SOURCE_SONNET:
@@ -368,6 +374,8 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
             s, r, shop_live, user_id=uid, lane=TasteLane.ADULT, surface="shop"
         )
         assert prof.enabled and prof.trust > 0
+        # Ф4: профиль выучил атрибуты по ответам Sonnet (`attach_attrs`), не только цвет.
+        assert {k[0] for k in prof.terms} >= {"color1", "print", "style", "silhouette"}
         seed = 424242
         terms = await shop_service._live_terms(s, prof, seed=seed)
         assert terms.needs_features
@@ -384,14 +392,26 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
     # Правило источников доведено до скора: Sonnet вытесняет фид (у товара «Черный» в фиде цвет
     # в скоре — RED, вес 1), неуверенный и пустой ответ Sonnet цвета не дают, фид — с весом 0,6
     # и только при включённом запасном пути.
-    for p in prods:
+    for i, p in enumerate(prods):
         cf = feats[p.id]
+        color = [a for a in cf.attrs if a[0] == "color1"]
+        rest = {a[0]: a[1] for a in cf.attrs if a[0] != "color1"}
         if p.id in sonnet:
             fam, conf = sonnet[p.id]
             if fam is not None and conf is not None and conf >= 0.5:
-                assert cf.attrs == (("color1", fam),) and cf.attr_weight == 1.0
+                assert color == [("color1", fam)] and cf.attr_weight == 1.0
             else:
-                assert cf.attrs == ()
+                assert color == []
+            # Ф4: принт/стиль/силуэт/второй цвет — только у уверенного блока Sonnet.
+            if i % 5 == 0:
+                assert rest == {
+                    "color2": "WHITE",
+                    "print": ["FLORAL", "SOLID"][i % 2],
+                    "style": ["ROMANTIC", "CASUAL"][i % 2],
+                    "silhouette": "A_LINE",
+                }
+            else:
+                assert rest == {}
         elif shop_features.feed_values(p)[0] and feed_fallback:
             assert cf.attrs == (("color1", shop_features.feed_values(p)[0]),)
             assert cf.attr_weight == pytest.approx(shop_live.shop_color_feed_weight)
@@ -772,3 +792,13 @@ async def test_load_20_users_p95_increment(
         print(f"shop {mode}: median={statistics.median(lat):.1f} ms")  # noqa: T201
     print(f"shop p95 off={res['off']:.1f} ms, on={res['on']:.1f} ms")  # noqa: T201
     assert res["on"] - res["off"] <= 15.0, res
+
+
+def test_wardrobe_palette_term_steps_aside_under_live_colour(shop_live: Settings) -> None:
+    """Ф4: при живом профиле с атрибутами цвет — общий признак вкуса; прежнее слагаемое «цвет
+    шкафа от 5 вещей» (`shop_w_color`) второй раз его не добавляет. Без живого профиля — как
+    было."""
+    prof = shop_profile.ShopProfile(colors={"RED"}, color_words=("красный",))
+    old = shop_profile.terms(shop_live, prof)
+    live = shop_profile.terms(shop_live, prof, live_color=True)
+    assert len(old) == 1 and live == []

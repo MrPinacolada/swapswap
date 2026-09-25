@@ -1058,6 +1058,8 @@ async def recompute_feature_taste(
                 session,
                 feed_profile.events_stmt(uids=chunk, lanes=_ALL_LANES, lo=lo, hi=as_of),
             )
+            # Ф4: атрибуты вещей пар — ночь учит их так же, как живая свёртка.
+            events = await feed_profile.attach_attrs(session, events, settings)
             by_user: dict[int, list[feed_profile.Ev]] = {}
             for e in events:
                 by_user.setdefault(e.uid, []).append(e)
