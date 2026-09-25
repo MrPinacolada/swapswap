@@ -577,8 +577,9 @@ async def test_concurrent_double_skip_is_one_fresh_decision(sm: SM) -> None:
 async def test_colour_snapshot_follows_the_source_rule(
     api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Снимок цвета в журнале — по правилу источников (план ленты 25.09, Ф3): ответ Sonnet
-    вытесняет слово фида; без Sonnet — слово фида, пока включён запасной путь; выключен — NULL."""
+    """Снимок цвета в журнале — по правилу источников (план ленты 25.09, Ф3) и с порогом доверия
+    скора (гейт tester D): уверенный ответ Sonnet вытесняет слово фида; без Sonnet — слово фида,
+    пока включён запасной путь; выключен — NULL."""
     from app.services import shop_features
 
     ids = await _seed_shop(sm)
@@ -595,7 +596,7 @@ async def test_colour_snapshot_follows_the_source_rule(
         row = await shop_features.ensure_row(s, prod)
         shop_features.apply_sonnet(
             row,
-            {"color_primary": "BEIGE", "style_tags": []},
+            {"color_primary": "BEIGE", "color_confidence": 0.9, "style_tags": []},
             sig="x",
             cache_key=None,
             model="m",
