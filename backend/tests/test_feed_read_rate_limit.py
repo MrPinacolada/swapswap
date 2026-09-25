@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
 
 import httpx
@@ -14,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_redis
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
@@ -38,6 +40,10 @@ async def test_feed_over_the_minute_cap_gets_429(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "feed_read_rate_per_min", 3)
+    # Часы прибиты к середине будущей минуты: 4 запроса не должны попасть на стык окон
+    # (будущей — иначе EXPIREAT погасит ключ на реальном стыке; повторный гейт 25.09, L-5).
+    fixed = (time.time() // 60 + 1) * 60 + 30
+    monkeypatch.setattr(ratelimit, "_clock", lambda: fixed)
     uid = await _user(sm)
     for _ in range(3):
         ok = await api.get("/items/feed", headers=_auth(uid))

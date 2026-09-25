@@ -836,6 +836,50 @@ async def test_serve_meta_ttl_runs_from_first_page_and_fields_are_capped(
     assert await r.ttl(key) > 100
 
 
+async def test_serve_meta_recreated_between_transactions_still_expires(
+    r: Redis, engine_on: Settings
+) -> None:
+    """Повторный гейт 25.09 (M-1): ключ меты исчез между счётчиком страниц и записью полей
+    (истёк срок посреди листания, `forget` при удалении аккаунта) — HSET пересоздаёт его, и у
+    пересозданного обязан быть срок, иначе связка «человек → отданные id» живёт вечно."""
+    uid, stream = 4343, "darom"
+    key = feed_log.meta_key(uid, stream)
+
+    class _Racy:
+        """Прокси Valkey: во второй транзакции ключа уже нет (как после истечения или forget)."""
+
+        def __init__(self, inner: Redis) -> None:
+            self.inner, self.n = inner, 0
+
+        def pipeline(self, transaction: bool = True):  # type: ignore[no-untyped-def]
+            self.n += 1
+            pipe = self.inner.pipeline(transaction=transaction)
+            if self.n == 2:
+                pipe.delete(key)
+            return pipe
+
+        async def hset(self, name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            await self.inner.delete(key)  # запись полей вне транзакции — ключ уже исчез
+            return await self.inner.hset(name, *args, **kwargs)
+
+        def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
+            return getattr(self.inner, name)
+
+    seq = await feed_log.record_page(
+        _Racy(r),  # type: ignore[arg-type]
+        engine_on,
+        user_id=uid,
+        stream=stream,
+        ids=[1, 2, 3],
+        reset=True,
+        variant="v2",
+        policy="p",
+    )
+    assert seq == 1
+    assert await r.exists(key)
+    assert 0 < await r.ttl(key) <= engine_on.feed_log_meta_ttl_sec
+
+
 async def test_account_deletion_forgets_serve_meta_and_taste(
     api: httpx.AsyncClient, sm: SM, r: Redis, engine_on: Settings
 ) -> None:

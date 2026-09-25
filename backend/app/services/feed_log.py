@@ -224,7 +224,13 @@ async def record_page(
         if explore_propensity is not None:
             mapping[_PROP] = f"{explore_propensity:.6f}"
         if mapping:
-            await redis.hset(key, mapping=mapping)  # type: ignore[misc]
+            # EXPIRE NX и здесь: ключ мог исчезнуть между транзакциями (истёк срок посреди
+            # листания, `forget` при удалении аккаунта) — тогда HSET создал бы его без срока.
+            # NX не продлевает живой ключ, а пересозданному даёт свежий (повторный гейт 25.09).
+            pipe2 = redis.pipeline(transaction=True)
+            pipe2.hset(key, mapping=mapping)
+            pipe2.expire(key, s.feed_log_meta_ttl_sec, nx=True)
+            await pipe2.execute()
         return page_seq
     except Exception:  # noqa: BLE001 — лог выдачи не важнее страницы
         _log.warning("feed-log: page meta write failed (user %s)", user_id)
