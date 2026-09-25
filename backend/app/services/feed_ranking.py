@@ -208,10 +208,12 @@ def compute_feed_score(
     presentation_quality: float | None = None,
     group_key: str | None = None,  # сезонность (owner 2026-07-24); None → без штрафа
     rej_baseline: float = 0.0,
+    rej_impressions: int | None = None,
 ) -> float:
-    """`impressions` — знаменатель спроса и отказов. Воркер передаёт сюда РЕШЕНИЯ
-    (`seen_denominator`, M6), а `rej_baseline` — долю «мимо» по пулу (`rejection_baseline`):
-    штраф считается от превышения над ней. 0 — прежняя абсолютная шкала."""
+    """`impressions` — знаменатель спроса (и отказов, если `rej_impressions` не задан). Воркер
+    передаёт сюда РЕШЕНИЯ (`seen_denominator`, M6), в `rej_impressions` — решения после сброса
+    толпы (M5), а `rej_baseline` — долю «мимо» по пулу (`rejection_baseline`): штраф считается
+    от превышения над ней. 0 — прежняя абсолютная шкала."""
     age_h = (now - activated_at).total_seconds() / 3600.0 if activated_at else 0.0
 
     score = s.feed_w_fresh * _freshness(s, age_h)
@@ -229,8 +231,9 @@ def compute_feed_score(
 
     # Rejection: only once statistically sure (hard impressions gate + Wilson lower bound). M6:
     # от превышения над базой пула — обычная для свайп-колоды доля «мимо» штрафа не даёт.
-    if impressions >= s.feed_rej_min_impressions:
-        wlb = _wilson_lb(left_count, impressions)
+    rej_n = impressions if rej_impressions is None else rej_impressions
+    if rej_n >= s.feed_rej_min_impressions:
+        wlb = _wilson_lb(left_count, rej_n)
         excess = rejection_excess(wlb, rej_baseline)
         score -= s.feed_w_rej * min(excess / s.feed_rej_saturation, 1.0)
 

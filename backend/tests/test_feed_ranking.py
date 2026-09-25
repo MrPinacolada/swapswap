@@ -650,6 +650,46 @@ async def test_rescore_denominator_is_decisions_not_delivered(
     assert dl == pytest.approx(q)  # 1000 отданных карточек на скор не влияют
 
 
+async def test_reset_crowd_does_not_inflate_demand_rate(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """M5/M6 (ревью): сброс толпы обнуляет знаменатель ОТКАЗОВ, но не спроса. Лайки одобрение
+    не трогает; если бы их делили на решения только после сброса (≈ 0 → нижняя граница = сами
+    лайки), одобренная вещь получала бы долю спроса 100 % и взлетала над такой же неодобренной."""
+    owner = await _user(sm, "+79995000260")
+    viewer = await _user(sm, "+79995000261")
+    cid = await _category(sm)
+    approved = await _active_item(sm, owner=owner, cid=cid)
+    control = await _active_item(sm, owner=owner, cid=cid)
+    for i in (approved, control):
+        await _set_signals(sm, i, left_count=0, favorite_count=30)
+    async with sm() as s, s.begin():
+        for i in (approved, control):
+            for k in range(100):
+                s.add(
+                    ItemInteraction(
+                        user_id=viewer,
+                        item_id=i,
+                        category_key="TOPS_BOTTOMS",
+                        group_key="TOPS",
+                        outcome=InteractionOutcome.FAVORITE if k < 30 else InteractionOutcome.SKIP,
+                    )
+                )
+    async with sm() as s, s.begin():
+        it = await s.get(Item, approved)
+        assert it is not None
+        feed_ranking.reset_crowd(it, datetime.now(UTC) + timedelta(seconds=1))
+    async with sm() as s, s.begin():
+        decisions = await feed_worker._decisions_by_item(s)
+        assert decisions[approved] == (100, 0) and decisions[control] == (100, 100)
+        await feed_worker.rescore(s, decisions=decisions)
+    async with sm() as s:
+        a = (await s.get(Item, approved)).feed_score
+        c = (await s.get(Item, control)).feed_score
+    # 30 лайков из 100 решений у обеих; допуск — миллисекунды разницы в свежести.
+    assert a == pytest.approx(c, abs=0.01)
+
+
 async def test_heal_recomputes_counters_from_source(sm: async_sessionmaker[AsyncSession]) -> None:
     """§8: the nightly heal recomputes favorite/left/request counters from the source tables, so
     any drift in the fast-path increments is corrected (bounded to a day)."""

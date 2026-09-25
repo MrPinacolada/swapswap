@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from redis.asyncio import Redis
 from sqlalchemy import CursorResult, func, or_, select, text, update
@@ -50,22 +50,51 @@ async def flush_impressions(session: AsyncSession, r: Redis) -> int:
 _DECISIONS = (InteractionOutcome.FAVORITE, InteractionOutcome.SKIP)
 
 
-async def _decisions_by_item(session: AsyncSession) -> dict[int, int]:
-    """M6: решения по ACTIVE-вещам из item_interactions (FAVORITE/SKIP — «показ = решение»),
-    только после `feed_reset_at` (M5: ручное одобрение начинает отсчёт толпы заново)."""
+class Decisions(NamedTuple):
+    """M6: решения по вещи из item_interactions (FAVORITE/SKIP — «показ = решение»).
+
+    - `total` — все решения: знаменатель СПРОСА. Лайки ручное одобрение не обнуляет, значит и
+      их знаменатель обнулять нельзя — иначе 30 лайков делились бы на 30 и вещь после
+      одобрения получала долю спроса 100 % (ревью M5/M6);
+    - `crowd` — только после `feed_reset_at`: знаменатель ОТКАЗОВ (M5: одобрение начинает
+      отсчёт толпы «мимо» заново)."""
+
+    total: int
+    crowd: int
+
+
+async def _decisions_by_item(session: AsyncSession) -> dict[int, Decisions]:
+    """M6: решения по ACTIVE-вещам одним проходом (см. `Decisions`)."""
+    after_reset = or_(Item.feed_reset_at.is_(None), ItemInteraction.created_at > Item.feed_reset_at)
     rows = (
         await session.execute(
-            select(ItemInteraction.item_id, func.count())
-            .join(Item, Item.id == ItemInteraction.item_id)
-            .where(
-                Item.status == ItemStatus.ACTIVE,
-                ItemInteraction.outcome.in_(_DECISIONS),
-                or_(Item.feed_reset_at.is_(None), ItemInteraction.created_at > Item.feed_reset_at),
+            select(
+                ItemInteraction.item_id,
+                func.count(),
+                func.count().filter(after_reset),
             )
+            .join(Item, Item.id == ItemInteraction.item_id)
+            .where(Item.status == ItemStatus.ACTIVE, ItemInteraction.outcome.in_(_DECISIONS))
             .group_by(ItemInteraction.item_id)
         )
     ).all()
-    return {int(item_id): int(n) for item_id, n in rows if item_id is not None}
+    return {
+        int(item_id): Decisions(int(total), int(crowd))
+        for item_id, total, crowd in rows
+        if item_id is not None
+    }
+
+
+def _seen_pair(
+    d: Decisions | None, *, favorite_count: int, left_count: int, reset: bool
+) -> tuple[int, int]:
+    """(знаменатель спроса, знаменатель отказов). После сброса толпы лайки в нижнюю границу
+    знаменателя отказов не идут: они копились до сброса, а «мимо» — только после."""
+    total, crowd = d if d is not None else (0, 0)
+    return (
+        feed_ranking.seen_denominator(total, favorite_count, left_count),
+        feed_ranking.seen_denominator(crowd, 0 if reset else favorite_count, left_count),
+    )
 
 
 def _pool_baseline(s: Any, seen_left: list[tuple[int, int]]) -> float:
@@ -79,7 +108,7 @@ async def rescore(
     session: AsyncSession,
     *,
     now: datetime | None = None,
-    decisions: Mapping[int, int] | None = None,
+    decisions: Mapping[int, Decisions] | None = None,
 ) -> int:
     """Recompute feed_score for every ACTIVE item. Returns the count scored. Caller commits.
 
@@ -98,6 +127,7 @@ async def rescore(
                 Item.left_count,
                 Item.request_count,
                 Item.presentation_quality,
+                Item.feed_reset_at,
                 Item.owner_id,
                 User.rating,
                 User.banned_until,
@@ -113,12 +143,15 @@ async def rescore(
     if decisions is None:
         decisions = await _decisions_by_item(session)
     seen = {
-        row.id: feed_ranking.seen_denominator(
-            decisions.get(row.id, 0), row.favorite_count, row.left_count
+        row.id: _seen_pair(
+            decisions.get(row.id),
+            favorite_count=row.favorite_count,
+            left_count=row.left_count,
+            reset=row.feed_reset_at is not None,
         )
         for row in rows
     }
-    baseline = _pool_baseline(settings, [(seen[row.id], row.left_count) for row in rows])
+    baseline = _pool_baseline(settings, [(seen[row.id][1], row.left_count) for row in rows])
     owner_ids = {row.owner_id for row in rows}
     # D-13 denominator per owner: deals that reached AGREED (accepted_at set) with them as a party.
     denom_rows = (
@@ -146,7 +179,8 @@ async def rescore(
                 favorite_count=row.favorite_count,
                 left_count=row.left_count,
                 request_count=row.request_count,
-                impressions=seen[row.id],
+                impressions=seen[row.id][0],
+                rej_impressions=seen[row.id][1],
                 owner_rating=row.rating,
                 owner_deal_denom=denom.get(row.owner_id, 0),
                 owner_banned_until=row.banned_until,
@@ -177,7 +211,7 @@ async def autohide_rejected(
     *,
     settings: Any = None,
     r: Redis | None = None,
-    decisions: Mapping[int, int] | None = None,
+    decisions: Mapping[int, Decisions] | None = None,
 ) -> int:
     """§5: the crowd self-moderates junk. Flip ACTIVE items with a high, statistically-sure
     left-rate → NEEDS_REVIEW (out of the deck, into the moderator queue). Returns the count
@@ -202,9 +236,13 @@ async def autohide_rejected(
     s = settings or get_settings()
     rows = (
         await session.execute(
-            select(Item.id, Item.left_count, Item.favorite_count, Item.defect_flags).where(
-                Item.status == ItemStatus.ACTIVE
-            )
+            select(
+                Item.id,
+                Item.left_count,
+                Item.favorite_count,
+                Item.defect_flags,
+                Item.feed_reset_at,
+            ).where(Item.status == ItemStatus.ACTIVE)
         )
     ).all()
     if not rows:
@@ -212,9 +250,12 @@ async def autohide_rejected(
     if decisions is None:
         decisions = await _decisions_by_item(session)
     seen = {
-        row.id: feed_ranking.seen_denominator(
-            decisions.get(row.id, 0), row.favorite_count, row.left_count
-        )
+        row.id: _seen_pair(
+            decisions.get(row.id),
+            favorite_count=row.favorite_count,
+            left_count=row.left_count,
+            reset=row.feed_reset_at is not None,
+        )[1]
         for row in rows
     }
     base = _pool_baseline(s, [(seen[row.id], row.left_count) for row in rows])

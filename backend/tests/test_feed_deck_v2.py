@@ -297,7 +297,29 @@ async def test_m3_kids_likes_do_not_change_adult_boosts(
         after = await feed_deck.affinity_by_group(s, viewer)
     assert before == {"TOPS": 1.0, "BOTTOMS": 0.5}
     assert {g: v for g, v in after.items() if g != "KIDS"} == before
-    assert after["KIDS"] == 1.0
+    assert after["KIDS"] == 1.0  # 10 против взрослого пика 2 — потолок
+
+
+async def test_m3_single_kids_like_measured_by_adult_peak(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """M3 (ревью): один детский лайк при живом взрослом профиле не даёт детскому полный буст —
+    KIDS меряется взрослым пиком (важно, когда явный фильтр groups смешивает детское и взрослое).
+    Без взрослых действий детская линия — единственная, и её значение 1.0."""
+    owner = await _user(sm, "+79997000055")
+    viewer = await _user(sm, "+79997000056")
+    kid_only = await _user(sm, "+79997000057")
+    tops = await _category(sm, "TOPS_TSHIRTS", "TOPS")
+    kids = await _category(sm, "KIDS_ALL", "KIDS")
+    tops_items = [await _item(sm, owner=owner, cid=tops, score=1.0) for _ in range(4)]
+    kid = await _item(sm, owner=owner, cid=kids, score=1.0)
+    async with sm() as s, s.begin():
+        for iid in [*tops_items, kid]:
+            s.add(Favorite(user_id=viewer, item_id=iid))
+        s.add(Favorite(user_id=kid_only, item_id=kid))
+    async with sm() as s:
+        assert await feed_deck.affinity_by_group(s, viewer) == {"TOPS": 1.0, "KIDS": 0.25}
+        assert await feed_deck.affinity_by_group(s, kid_only) == {"KIDS": 1.0}
 
 
 # ── L10: ε вне топа и на всю глубину ───────────────────────────────────────────────────────
@@ -405,3 +427,68 @@ async def test_l26_item_back_to_active_merges_into_live_deck(
     await _set_status(sm, back, ItemStatus.ACTIVE)  # отказ хозяйки → вещь снова в ленте
     page2 = await _ids(api, viewer, f"?limit=2&cursor={ids[1]}")
     assert page2 == [back, ids[2]]
+
+
+async def test_l26_back_to_active_above_cursor_returns_without_skipping(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L26 (ревью): колоду собрали, пока вещь была ACTIVE; потом её попросили, и страница
+    прошла мимо неё (гидрация отдаёт только ACTIVE). Хозяйка отказала — вещь снова в ленте, но
+    лежит в колоде ВЫШЕ курсора, и чек присутствия не пускал её назад до пересборки. Теперь она
+    переезжает в непоказанную зону, а курсор не теряет следующую карточку."""
+    _deck_on(monkeypatch, epsilon=0.0)
+    owner = await _user(sm, "+79997000090")
+    viewer = await _user(sm, "+79997000091")
+    cid = await _category(sm, "TOPS_TSHIRTS", "TOPS")
+    ids = [await _item(sm, owner=owner, cid=cid, score=90.0 - i) for i in range(6)]
+    back = await _item(sm, owner=owner, cid=cid, score=87.5)  # колода: 0,1,2,back,3,4,5
+    page1 = await _ids(api, viewer, "?limit=2")
+    assert page1 == ids[:2]
+    await _set_status(sm, back, ItemStatus.PENDING_ACCEPTANCE)  # её попросили
+    page2 = await _ids(api, viewer, f"?limit=2&cursor={ids[1]}")
+    assert page2 == [ids[2], ids[3]]  # гидрация прошла мимо неё
+    await _set_status(sm, back, ItemStatus.ACTIVE)  # отказ хозяйки
+    page3 = await _ids(api, viewer, f"?limit=2&cursor={ids[3]}")
+    assert page3 == [back, ids[4]]  # вернулась, и ids[4] не потерян сдвигом
+    page4 = await _ids(api, viewer, f"?limit=2&cursor={ids[4]}")
+    assert page4 == [ids[5]]
+
+
+async def test_h6_served_card_deep_in_rebuilt_deck_never_returns(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    r: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """H6 (ревью): отданная, но не свайпнутая карточка, которая в новой колоде стоит глубоко
+    (скор упал за паузу — типичный ε-пин прошлой страницы), не приходит ни на первой странице
+    после паузы, ни страницами позже. Раньше `exclude` чистил только первую страницу."""
+    _deck_on(monkeypatch, epsilon=0.0)
+    owner = await _user(sm, "+79997000100")
+    viewer = await _user(sm, "+79997000101")
+    cid = await _category(sm, "TOPS_TSHIRTS", "TOPS")
+    for i in range(60):
+        await _item(sm, owner=owner, cid=cid, score=90.0 - i)
+    page1 = await _ids(api, viewer)
+    buffered = page1[-1]  # лежит в буфере клиента, ack свайпа потерян
+    for iid in page1[:-1]:
+        resp = await api.post("/swipes/left", json={"item_id": iid}, headers=_auth(viewer))
+        assert resp.status_code == 204
+    async with sm() as s, s.begin():
+        it = await s.get(Item, buffered)
+        assert it is not None
+        it.feed_score = -100.0  # за паузу скор упал — в новой колоде она в самом конце
+    await _expire_deck(r, viewer)
+    got: list[int] = []
+    cursor = page1[-1]
+    for _ in range(4):
+        page = await _ids(api, viewer, f"?cursor={cursor}")
+        if not page:
+            break
+        got.extend(page)
+        cursor = page[-1]
+    assert len(got) == 40  # весь остаток колоды долистан
+    assert buffered not in got
+    assert len(set(got)) == len(got)

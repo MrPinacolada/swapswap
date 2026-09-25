@@ -326,11 +326,16 @@ async def affinity_by_group(session: AsyncSession, user_id: int) -> dict[str, fl
         return {}
     adult = {g: n for g, n in counts.items() if g != _KIDS_GROUP}
     out: dict[str, float] = {}
+    peak = max(adult.values()) if adult else 0
     if adult:
-        peak = max(adult.values())
         out = {g: n / peak for g, n in adult.items()}
-    if counts.get(_KIDS_GROUP):
-        out[_KIDS_GROUP] = 1.0  # единственная группа своей линии — свой пик
+    kids = counts.get(_KIDS_GROUP, 0)
+    if kids:
+        # В детской линии KIDS — единственная группа, и её значение порядок не двигает. Там,
+        # где детское смешано со взрослым явным фильтром groups, KIDS меряется взрослым пиком с
+        # потолком 1 (ревью M3): жёсткая 1.0 от одного детского лайка ставила бы детское
+        # вровень с самой живой взрослой группой.
+        out[_KIDS_GROUP] = min(kids / peak, 1.0) if peak else 1.0
     return out
 
 
@@ -679,23 +684,27 @@ async def merge_new_items(
     user_id: int,
     scope: Scope,
     unseen_from: int,
-) -> None:
+    lane: str = LANE_DAROM,
+) -> int:
     """§5: инкрементальная до-сборка на границе страницы — вещи, активированные после метки
     сборки (на альфе — единицы строк), скорятся персонально и LINSERT'ятся в НЕПОКАЗАННУЮ зону
     (глубже курсора) по своему скору; метка сдвигается. Дублей нет: вставка только глубже
     курсора + чек присутствия в колоде ПОД ЛОКОМ (`deck_merge_lock_key`, ревью 2026-08-28) —
     конкурентный merge второго устройства пропускается, а не гоняется с этим. Изменившиеся
     intrinsic УЖЕ РОЗДАННЫХ позиций ждут пересборки (≤ TTL). Best-effort целиком: сбой
-    вливания (и невзятый лок) не трогает отдачу страницы."""
+    вливания (и невзятый лок) не трогает отдачу страницы.
+
+    Возвращает, на сколько позиций сдвинулась показанная зона (L26: вернувшиеся в ACTIVE вещи
+    переезжают из неё в непоказанную) — вызывающий уменьшает на это свой `start`."""
     lock = deck_merge_lock_key(user_id)
     try:
         if not await redis.set(lock, "1", nx=True, ex=5):
-            return  # конкурентный merge уже в полёте — его вставки покроют это же окно
+            return 0  # конкурентный merge уже в полёте — его вставки покроют это же окно
     except Exception:  # noqa: BLE001 — Valkey хиккап: вливание best-effort
-        return
+        return 0
     try:
-        await _merge_new_items_locked(
-            session, redis, s, user_id=user_id, scope=scope, unseen_from=unseen_from
+        return await _merge_new_items_locked(
+            session, redis, s, user_id=user_id, scope=scope, unseen_from=unseen_from, lane=lane
         )
     finally:
         try:
@@ -712,20 +721,23 @@ async def _merge_new_items_locked(
     user_id: int,
     scope: Scope,
     unseen_from: int,
-) -> None:
-    """Тело merge — только под локом `deck_merge_lock_key` (см. merge_new_items)."""
+    lane: str = LANE_DAROM,
+) -> int:
+    """Тело merge — только под локом `deck_merge_lock_key` (см. merge_new_items). Возвращает
+    сдвиг показанной зоны (число вещей, переехавших из неё в непоказанную)."""
+    shift = 0
     try:
         raw = await redis.get(deck_built_at_key(user_id))
         if raw is None or not await redis.exists(deck_key(user_id)):
-            return  # метки/колоды нет — вливать некуда, page-1 пересоберёт
+            return 0  # метки/колоды нет — вливать некуда, page-1 пересоберёт
         mark = float(raw)
     except Exception:  # noqa: BLE001
-        return
+        return 0
     new_mark = time.time()  # ДО запроса: активированное во время запроса поймает след. граница
     since = datetime.fromtimestamp(mark, UTC)
     fresh_rows = (
         await session.execute(
-            select(Item.id, Item.feed_score, Category.group_key)
+            select(Item.id, Item.feed_score, Category.group_key, Item.reactivated_at)
             .join(Category, Category.id == Item.category_id)
             .where(
                 *scope,
@@ -743,7 +755,26 @@ async def _merge_new_items_locked(
                 # Ревью 2026-08-28: ключ истёк между гардом выше и LRANGE (пустой LIST в Valkey
                 # не существует — пусто значит умер). RPUSH ниже воскресил бы колоду из одних
                 # свежих id — пропускаем, лесенка §6 пересоберёт её честно.
-                return
+                return 0
+            # L26 (ревью): вещь, вернувшаяся в ACTIVE, могла остаться в колоде ВЫШЕ курсора —
+            # колоду собрали, пока она была ACTIVE, потом её попросили (PENDING_ACCEPTANCE), и
+            # гидрация её пропустила. Чек присутствия ниже не пускал её назад до пересборки.
+            # Такие вещи переезжают в непоказанную зону — кроме отданных (H6: они лежат в
+            # буфере клиента, повтор = дубль).
+            seen_zone = set(deck_ids[:unseen_from])
+            back = {
+                r[0] for r in fresh_rows if r[0] in seen_zone and r[3] is not None and r[3] > since
+            }
+            if back:
+                back -= await _served_ids(redis, user_id, lane)
+            if back:
+                pipe = redis.pipeline(transaction=False)
+                for iid in back:
+                    pipe.lrem(key, 0, str(iid))
+                await pipe.execute()
+                shift = len(back)
+                deck_ids = [i for i in deck_ids if i not in back]
+                unseen_from -= shift
             present = set(deck_ids)
             fresh = [r for r in fresh_rows if r[0] not in present]
             if fresh:
@@ -780,6 +811,7 @@ async def _merge_new_items_locked(
         await redis.set(deck_built_at_key(user_id), f"{new_mark:.3f}", ex=s.feed_deck_ttl_sec)
     except Exception:  # noqa: BLE001 — вливание не важнее отдачи страницы
         _log.warning("feed-deck: runtime merge failed (user %s)", user_id)
+    return shift
 
 
 # ── Отдача страницы: лесенка §6 + hydration с добором ───────────────────────────────────────
@@ -834,6 +866,17 @@ async def _served_ids(redis: Redis, user_id: int, lane: str) -> set[int]:
     except Exception:  # noqa: BLE001
         return set()
     return {int(x) for x in raw}
+
+
+async def _drop_from_deck(redis: Redis, user_id: int, ids: set[int]) -> None:
+    """H6: вынуть отданные id из колоды (LREM). Best-effort: страницу и так чистит `exclude`."""
+    try:
+        pipe = redis.pipeline(transaction=False)
+        for iid in ids:
+            pipe.lrem(deck_key(user_id), 0, str(iid))
+        await pipe.execute()
+    except Exception:  # noqa: BLE001
+        _log.warning("feed-deck: served drop failed (user %s)", user_id)
 
 
 async def _remember_served(
@@ -931,9 +974,18 @@ async def serve_page(
             # Ступени 3 и 4 (колода жива, но курсорной вещи в ней нет): верх колоды без
             # отданного — первая карточка = лучшая из ещё не отданных, дублей нет.
             exclude = await _served_ids(redis, user_id, lane)
+            if exclude:
+                # Ревью H6: отданное вынимается из самой колоды, а не только из этой страницы.
+                # Иначе отданная карточка с низким скором (ε-пин прошлой страницы) лежит глубже
+                # и приходит страницей-двумя позже — при потерянном ack свайпа это дубль.
+                await _drop_from_deck(redis, user_id, exclude)
+                if fresh_ids is not None:
+                    fresh_ids = [i for i in fresh_ids if i not in exclude]
     if fresh_ids is None:
         # Живём по существующему снапшоту → на границе страницы вливаем новые вещи (§5).
-        await merge_new_items(session, redis, s, user_id=user_id, scope=scope, unseen_from=start)
+        start -= await merge_new_items(
+            session, redis, s, user_id=user_id, scope=scope, unseen_from=start, lane=lane
+        )
         tail = await _tail_ids(redis, user_id, start)
         if tail is None:
             return None
