@@ -372,6 +372,35 @@ async def test_lost_responses_lose_no_cards(
     assert all("m" not in _decode(c) for c in cursors)
 
 
+async def test_late_attempt_of_an_old_page_does_not_erase_later_pages(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """Первая попытка страницы 1 зависла, мобилка повторила запрос, получила страницу и ушла
+    дальше, а зависшая попытка доехала до Valkey последней. Её запись не смеет стереть страницу 2:
+    иначе страница 3 собралась бы без неё и отдала страницу 2 второй раз."""
+    catalogue, _ = await _catalogue(sm, stores=2, per_store=12)
+    uid = await _user(sm, "+79995551008")
+
+    async def page(cursor: str | None) -> tuple[list[int], str | None]:
+        params: dict[str, Any] = {"limit": 5}
+        if cursor:
+            params["cursor"] = cursor
+        r = await api.get("/shop/feed", headers=_auth(uid), params=params)
+        assert r.status_code == 200, r.text
+        return [int(it["id"]) for it in r.json()["items"]], r.json()["next_cursor"]
+
+    shown, c1 = await page(None)
+    p1, c2 = await page(c1)
+    p2, cursor = await page(c2)
+    shown += p1 + p2
+    late, _ = await page(c1)  # зависшая попытка страницы 1 — её ответ уже никто не читает
+    assert late == p1
+    while cursor:
+        ids, cursor = await page(cursor)
+        shown += ids
+    _assert_complete(shown, catalogue)
+
+
 # ── Фолбэк: keyset с профилем, замороженным на якорь ─────────────────────────────────────────
 
 
@@ -453,6 +482,41 @@ async def test_service_without_valkey_300_of_300_with_profile_drift(sm: SM) -> N
         cursor = page.next_cursor
         if cursor is None:
             break
+    _assert_complete(shown, catalogue)
+
+
+async def test_fallback_ignores_filter_memory_when_valkey_comes_back(sm: SM) -> None:
+    """Сессия началась без Valkey (фолбэк с первой страницы), потом Valkey ожил, а в нём память
+    шторки («не дороже N» с другого устройства) меняется между страницами. Замороженный профиль
+    её не читает: иначе коридор цены плыл бы посреди keyset-сессии и граница теряла карточки."""
+    catalogue, _ = await _catalogue(sm, stores=10, per_store=30)
+    uid = await _user(sm, "+79995551016")
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    shown: list[int] = []
+    cursor: str | None = None
+    try:
+        for page_no in range(40):
+            async with sm() as s, s.begin():
+                page = await shop_service.feed(
+                    s,
+                    user_id=uid,
+                    position="main",
+                    cursor=cursor,
+                    limit=20,
+                    filters=FeedFilters(),
+                    storage=MemoryStorageProvider(),
+                    session_id=None,
+                    redis=None if page_no == 0 else r,
+                )
+            shown.extend(c.id for c in page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+            assert _decode(cursor).get("m") == "k"
+            price_max = [1400, 4600, 1900, 3600, 2500][page_no % 5]
+            await r.set(shop_profile.price_max_key(uid), str(price_max))
+    finally:
+        await r.aclose()
     _assert_complete(shown, catalogue)
 
 
