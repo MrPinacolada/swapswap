@@ -214,9 +214,10 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         #                                `shop_interactions` с `user_id`, совпадение связало бы
         #                                `session_id` с человеком, D-60)
         #   client:shop_filter_applied — применение шторки фильтров; props: {categories, sizes,
-        #                                price_max, stores, discount} — ЧИСЛА/булевы, не тексты
+        #                                price_max, stores} — ЧИСЛА/булевы, не тексты (фильтр
+        #                                «со скидкой» убран владельцем 25.09)
         #   client:shop_view           — показ ленты Shop/Kids; props: {position, source}
-        # ПД не несут; ключи проходят денилист (`position`, `source`, `dwell_ms`, `discount`).
+        # ПД не несут; ключи проходят денилист (`position`, `source`, `dwell_ms`).
         "client:shop_card_tap",
         "client:shop_swipe_left",
         "client:shop_filter_applied",

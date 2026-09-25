@@ -68,7 +68,6 @@ export const SHOP_COPY = {
   filtersAnyPrice: 'любая',
   filtersStores: 'Магазины',
   filtersOnly: 'Только',
-  filtersDiscount: 'Со скидкой',
   filtersMySize: 'Есть мой размер',
   eridCopied: 'erid скопирован',
 } as const;
@@ -273,7 +272,6 @@ export interface ShopFilterState {
   sizes: string[];
   priceMax: number | null;
   stores: number[];
-  discount: boolean;
 }
 
 export const SHOP_FILTERS_EMPTY: ShopFilterState = {
@@ -281,7 +279,6 @@ export const SHOP_FILTERS_EMPTY: ShopFilterState = {
   sizes: [],
   priceMax: null,
   stores: [],
-  discount: false,
 };
 
 export function shopFiltersActive(f: ShopFilterState): boolean {
@@ -289,8 +286,7 @@ export function shopFiltersActive(f: ShopFilterState): boolean {
     f.categories.length > 0 ||
     f.sizes.length > 0 ||
     f.priceMax != null ||
-    f.stores.length > 0 ||
-    f.discount
+    f.stores.length > 0
   );
 }
 
@@ -301,12 +297,11 @@ export function shopFiltersEqual(a: ShopFilterState, b: ShopFilterState): boolea
     same(a.categories, b.categories) &&
     same(a.sizes, b.sizes) &&
     a.priceMax === b.priceMax &&
-    same(a.stores, b.stores) &&
-    a.discount === b.discount
+    same(a.stores, b.stores)
   );
 }
 
-/** Полоска активного фильтра над колодой: «Джинсы · до 5 000 ₽ · S, M · со скидкой». */
+/** Полоска активного фильтра над колодой: «Джинсы · до 5 000 ₽ · S, M». */
 export function shopFilterSummary(f: ShopFilterState, catalog: ShopFilters | null): string {
   const name = (key: string): string => catalog?.categories.find((c) => c.key === key)?.name ?? key;
   const sizeLabel = (key: string): string =>
@@ -326,7 +321,6 @@ export function shopFilterSummary(f: ShopFilterState, catalog: ShopFilters | nul
         ? (storeName(f.stores[0]!) ?? 'магазин')
         : `магазины · ${f.stores.length}`
       : null,
-    f.discount ? 'со скидкой' : null,
   ];
   return parts.filter((p): p is string => !!p).join(' · ');
 }
@@ -359,11 +353,11 @@ export function filteredEmptyBody(f: ShopFilterState, catalog: ShopFilters | nul
 /**
  * Число под кнопкой «Показать N товаров». Ручки счёта у бэка нет; `/shop/filters` отдаёт счётчики
  * по каждой оси отдельно, и честно сложить их можно только когда выбрана ОДНА ось (категории,
- * размеры или магазины) без цены и скидки. Иначе `null` — кнопка без числа, а не выдуманное.
+ * размеры или магазины) без цены. Иначе `null` — кнопка без числа, а не выдуманное.
  */
 export function estimateFilteredCount(f: ShopFilterState, catalog: ShopFilters | null): number | null {
   if (!catalog) return null;
-  if (f.priceMax != null || f.discount) return null;
+  if (f.priceMax != null) return null;
   const axes = [f.categories.length > 0, f.sizes.length > 0, f.stores.length > 0].filter(Boolean).length;
   if (axes > 1) return null;
   const total = catalog.categories.reduce((n, c) => n + c.count, 0);
@@ -385,14 +379,12 @@ export function filterAppliedProps(f: ShopFilterState): {
   sizes: number;
   price_max: number;
   stores: number;
-  discount: boolean;
 } {
   return {
     categories: f.categories.length,
     sizes: f.sizes.length,
     price_max: f.priceMax ?? 0,
     stores: f.stores.length,
-    discount: f.discount,
   };
 }
 

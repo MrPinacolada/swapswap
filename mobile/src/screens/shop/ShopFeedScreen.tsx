@@ -144,7 +144,6 @@ export function ShopFeedScreen() {
       sizes: filters.sizes,
       price_max: filters.priceMax,
       stores: filters.stores,
-      discount: filters.discount,
     })
       .then((page) => {
         if (seq !== loadSeq.current) return;
@@ -195,7 +194,6 @@ export function ShopFeedScreen() {
           sizes: filters.sizes,
           price_max: filters.priceMax,
           stores: filters.stores,
-          discount: filters.discount,
         }),
       )
       .then((page) => {

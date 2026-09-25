@@ -50,13 +50,13 @@ beforeEach(() => {
 describe('колода и карточка', () => {
   it('getShopFeed: GET /shop/feed с позицией и фильтрами, ответ разбирается терпимо', async () => {
     mockFetch(200, { items: [{ id: 1, title: 'Пальто', price: 2490, pictures: [], store: { id: 3, name: 'А' } }] });
-    const page = await getShopFeed({ position: 'kids', categories: ['DRESSES'], price_max: 5000, discount: true });
+    const page = await getShopFeed({ position: 'kids', categories: ['DRESSES'], price_max: 5000 });
     const p = new URL(calls[0]!.url);
     expect(p.pathname).toBe('/shop/feed');
     expect(p.searchParams.get('position')).toBe('kids');
     expect(p.searchParams.getAll('categories')).toEqual(['DRESSES']);
     expect(p.searchParams.get('price_max')).toBe('5000');
-    expect(p.searchParams.get('discount')).toBe('true');
+    expect(p.searchParams.has('discount')).toBe(false);
     expect(page.items[0]).toMatchObject({ id: 1, pictures_meta: [], sizes_in_stock: [], photo_count: 0 });
     expect(page.next_cursor).toBeNull();
   });

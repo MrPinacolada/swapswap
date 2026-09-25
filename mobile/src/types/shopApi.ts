@@ -103,7 +103,7 @@ export interface ShopFilters {
   price_presets: number[];
   stores: ShopFilterStore[];
   /** Есть ли смысл показывать тумблер: false — ни одного товара под ним. */
-  only: { discount: boolean; my_size: boolean };
+  only: { my_size: boolean };
 }
 
 export interface ShopFeedPage {
@@ -154,7 +154,6 @@ export interface ShopFeedQuery {
   sizes?: string[];
   price_max?: number | null;
   stores?: number[];
-  discount?: boolean;
 }
 
 /** `FeedPositionRead` / `FeedPositionIn` бэка. */

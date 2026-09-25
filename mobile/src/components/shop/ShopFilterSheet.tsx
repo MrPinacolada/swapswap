@@ -59,9 +59,9 @@ interface Props {
 /**
  * Шторка фильтров SWAP Shop (кадр 15) по образцу `feed/FeedFilterSheet`: та же ручка и фон,
  * «Сбросить» в заголовке, кнопка «Показать N товаров». Секции: «Что ищем» (атомики из фидов,
- * мультивыбор), «Размер», «Цена» пресетами, «Магазины», «Только» («Со скидкой», «Есть мой
- * размер»). Пола нет (D-0.19). Черновик сеется из применённого при каждом открытии; смена ленты
- * сбрасывает фильтры на экране, не здесь.
+ * мультивыбор), «Размер», «Цена» пресетами, «Магазины», «Только» («Есть мой размер»;
+ * «Со скидкой» убран владельцем 25.09). Пола нет (D-0.19). Черновик сеется из применённого
+ * при каждом открытии; смена ленты сбрасывает фильтры на экране, не здесь.
  *
  * «Что ищем» — СТРОКИ, не чипы (вариант H, владелец 22.09). Тридцать атомиков облаком чипов
  * занимали одиннадцать рядов и съедали весь первый экран шторки: до «Размера» и «Цены» человек
@@ -133,7 +133,6 @@ export const ShopFilterSheet = forwardRef<ShopFilterHandle, Props>(function Shop
   const kidsCopy = position === 'kids';
 
   const presets = catalog?.price_presets ?? [];
-  const showDiscount = catalog?.only.discount ?? false;
   const mySizeOn = draft.sizes.length > 0;
   // Чип показываем ТОЛЬКО когда размеры уже выбраны (QA-11): «моего» размера в профиле нет, и
   // без выбора тап по чипу не делал ничего — оставалась подсказка «Выбери размер выше», то есть
@@ -292,26 +291,17 @@ export const ShopFilterSheet = forwardRef<ShopFilterHandle, Props>(function Shop
           </>
         ) : null}
 
-        {showDiscount || showMySize ? (
+        {showMySize ? (
           <>
             <Text style={styles.section}>{SHOP_COPY.filtersOnly}</Text>
             <View style={styles.chips}>
-              {showDiscount ? (
-                <FilterChip
-                  label={SHOP_COPY.filtersDiscount}
-                  active={draft.discount}
-                  onPress={() => patch({ discount: !draft.discount })}
-                />
-              ) : null}
-              {showMySize ? (
-                // Чип есть только при выбранных размерах, поэтому он всегда горит, а тап по
-                // нему их снимает — одно действие, без подсказок (QA-11).
-                <FilterChip
-                  label={SHOP_COPY.filtersMySize}
-                  active
-                  onPress={() => patch({ sizes: [] })}
-                />
-              ) : null}
+              {/* Чип есть только при выбранных размерах, поэтому он всегда горит, а тап по нему
+                  их снимает — одно действие, без подсказок (QA-11). */}
+              <FilterChip
+                label={SHOP_COPY.filtersMySize}
+                active
+                onPress={() => patch({ sizes: [] })}
+              />
             </View>
           </>
         ) : null}

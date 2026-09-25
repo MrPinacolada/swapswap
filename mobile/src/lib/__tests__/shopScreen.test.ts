@@ -201,13 +201,13 @@ const catalog: ShopFilters = {
     { id: 1, name: 'Магазин А', count: 25 },
     { id: 2, name: 'Магазин Б', count: 15 },
   ],
-  only: { discount: true, my_size: true },
+  only: { my_size: true },
 };
 
 describe('фильтры (кадр 15)', () => {
   it('активность и равенство', () => {
     expect(shopFiltersActive(SHOP_FILTERS_EMPTY)).toBe(false);
-    expect(shopFiltersActive({ ...SHOP_FILTERS_EMPTY, discount: true })).toBe(true);
+    expect(shopFiltersActive({ ...SHOP_FILTERS_EMPTY, stores: [1] })).toBe(true);
     expect(shopFiltersEqual(SHOP_FILTERS_EMPTY, { ...SHOP_FILTERS_EMPTY })).toBe(true);
     expect(shopFiltersEqual(SHOP_FILTERS_EMPTY, { ...SHOP_FILTERS_EMPTY, priceMax: 2000 })).toBe(false);
   });
@@ -215,17 +215,17 @@ describe('фильтры (кадр 15)', () => {
   it('сводка над колодой', () => {
     expect(
       shopFilterSummary(
-        { categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 5000, stores: [2], discount: true },
+        { categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 5000, stores: [2] },
         catalog,
       ),
-    ).toBe('Джинсы · до 5\u00a0000\u00a0₽ · S · Магазин Б · со скидкой');
+    ).toBe('Джинсы · до 5\u00a0000\u00a0₽ · S · Магазин Б');
   });
 
   it('причина пустоты словами (кадр 16)', () => {
     expect(
-      filteredEmptyBody({ categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 2000, stores: [], discount: false }, catalog),
+      filteredEmptyBody({ categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 2000, stores: [] }, catalog),
     ).toBe('Джинсы до 2\u00a0000\u00a0₽ в размере S сейчас нет ни в одном из 2 магазинов.');
-    expect(filteredEmptyBody({ ...SHOP_FILTERS_EMPTY, discount: true }, catalog)).toBe(
+    expect(filteredEmptyBody(SHOP_FILTERS_EMPTY, catalog)).toBe(
       'Таких товаров сейчас нет ни в одном из 2 магазинов.',
     );
     expect(filteredEmptyBody({ ...SHOP_FILTERS_EMPTY, stores: [1] }, catalog)).toBe(
@@ -244,8 +244,8 @@ describe('фильтры (кадр 15)', () => {
   });
 
   it('телеметрия — числа и булевы, без текстов и null', () => {
-    const props = filterAppliedProps({ categories: ['JEANS'], sizes: [], priceMax: null, stores: [1], discount: true });
-    expect(props).toEqual({ categories: 1, sizes: 0, price_max: 0, stores: 1, discount: true });
+    const props = filterAppliedProps({ categories: ['JEANS'], sizes: [], priceMax: null, stores: [1] });
+    expect(props).toEqual({ categories: 1, sizes: 0, price_max: 0, stores: 1 });
     for (const v of Object.values(props)) expect(['number', 'boolean']).toContain(typeof v);
   });
 });

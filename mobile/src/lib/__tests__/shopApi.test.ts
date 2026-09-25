@@ -57,7 +57,6 @@ describe('buildShopFeedQuery', () => {
       sizes: ['APPAREL_44'],
       price_max: 5000,
       stores: [1, 2],
-      discount: true,
     });
     const p = new URLSearchParams(q);
     expect(p.get('position')).toBe('kids');
@@ -66,11 +65,12 @@ describe('buildShopFeedQuery', () => {
     expect(p.getAll('sizes')).toEqual(['APPAREL_44']);
     expect(p.get('price_max')).toBe('5000');
     expect(p.getAll('stores')).toEqual(['1', '2']);
-    expect(p.get('discount')).toBe('true');
+    // Фильтра «со скидкой» нет (владелец 25.09): параметра в запросе не бывает.
+    expect(p.has('discount')).toBe(false);
   });
 
-  it('пустой курсор, null-цена и выключенная скидка в строку не попадают', () => {
-    const q = buildShopFeedQuery({ position: 'main', cursor: '', price_max: null, discount: false });
+  it('пустой курсор и null-цена в строку не попадают', () => {
+    const q = buildShopFeedQuery({ position: 'main', cursor: '', price_max: null });
     expect(q).not.toMatch(/cursor|price_max|discount/);
   });
 });
@@ -205,13 +205,13 @@ describe('parseFeedPage / parseProductDetail / parseStoreRead / parseFilters', (
       ],
       sizes: [{ key: 'APPAREL_44', label: '44', count: 3 }],
       stores: [{ id: 3, name: 'Магазин А', count: 15 }],
-      only: { discount: true },
+      only: { discount: true }, // старый бэк ещё шлёт — клиент игнорирует
     });
     expect(f.categories).toEqual([
       { key: 'DRESSES', name: 'Платья', count: 12, group_key: 'DRESSES' },
     ]);
     expect(f.price_presets).toEqual([...DEFAULT_PRICE_PRESETS]);
-    expect(f.only).toEqual({ discount: true, my_size: false });
+    expect(f.only).toEqual({ my_size: false });
   });
 
   it('фильтры: ответ бэка без `group_key` читается как «группы нет», а не падает', () => {

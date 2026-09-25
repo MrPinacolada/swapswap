@@ -268,7 +268,9 @@ async def test_feed_filters_and_disabled_store(
 ) -> None:
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995550003")
-    assert (await _feed_ids(api, uid, discount="true"))[0] == [ids["a4"]]
+    # Фильтра «со скидкой» больше нет (владелец 25.09): параметр от старого клиента игнорируется.
+    ignored = (await _feed_ids(api, uid, discount="true"))[0]
+    assert ids["a4"] in ignored and len(ignored) > 1
     assert (await _feed_ids(api, uid, price_max=2000))[0] == [ids["a4"]]
     assert (await _feed_ids(api, uid, categories="OUTERWEAR_COATS"))[0] == [ids["a2"]]
     assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["a1"]]
@@ -476,16 +478,17 @@ async def test_one_disliked_category_no_longer_flattens_the_rest(
     assert all(-1 <= v <= 1 for v in rows.values())
 
 
-async def test_six_hearts_outweigh_a_thirty_percent_discount(
+async def test_six_hearts_lead_and_store_discount_does_not_score(
     api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """H5, приёмка плана 25.09: после ночного пересчёта 6 сердец в категории X перевешивают
-    скидку −30 % у товара категории, про которую о ней ничего не известно.
+    """H5 + решение владельца 25.09 («показываем последнюю цену, на скидки нам наплевать»):
+    после ночного пересчёта 6 сердец в категории X ставят её вперёд, а скидка магазина в скор не
+    входит вовсе.
 
-    Сцена: 6 сердец на платьях и 24 скипа футболок (её база 0,2), кандидаты — новое платье без
-    скидки и новые джинсы (не показывались ни разу) со скидкой 30 %. До H5 вкус (6/(6+6)) × 12 = 6
-    проигрывал скидке 0,3/0,5 × 20 = 12, и джинсы шли первыми.
-    """
+    Сцена: 6 сердец на платьях и 24 скипа футболок (её база 0,2), кандидаты — новое платье и две
+    пары новых джинсов (не показывались ни разу): одни со скидкой 30 %, другие без неё и с бо́льшим
+    id. Раньше скидка давала +12 и уценённые джинсы шли выше; теперь у джинсов одинаковый скор и
+    порядок решает id."""
     from app.workers.feed_signals import recompute_taste
 
     monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
@@ -493,7 +496,9 @@ async def test_six_hearts_outweigh_a_thirty_percent_discount(
     catalogue |= {f"k{i}": {"category_key": "TOPS_TSHIRTS"} for i in range(24)}
     catalogue["dress"] = {"category_key": "DRESSES"}
     catalogue["jeans"] = {"category_key": "BOTTOMS_JEANS", "old_price": 4272}
+    catalogue["jeans_full"] = {"category_key": "BOTTOMS_JEANS"}
     ids = await _flat_catalogue(sm, catalogue)
+    assert ids["jeans_full"] > ids["jeans"]
     uid = await _user(sm, "+79995550043")
     async with sm() as s, s.begin():
         for i in range(6):
@@ -510,7 +515,7 @@ async def test_six_hearts_outweigh_a_thirty_percent_discount(
         await recompute_taste(s, settings=get_settings())
 
     page, _ = await _feed_ids(api, uid)
-    assert page == [ids["dress"], ids["jeans"]], page
+    assert page == [ids["dress"], ids["jeans_full"], ids["jeans"]], page
 
 
 async def test_store_not_released_is_invisible_everywhere(
@@ -891,9 +896,9 @@ async def test_product_detail_store_and_filters(
     assert f["sizes"] == [{"key": "APPAREL_44", "label": "44 / S", "count": 1}]
     assert {s_["name"]: s_["count"] for s_ in f["stores"]} == {"Магазин А": 4, "Магазин Б": 1}
     assert f["price_presets"] == [2000, 5000, 10000]
-    assert f["only"] == {"discount": True, "my_size": True}
+    assert f["only"] == {"my_size": True}
     r = await api.get("/shop/filters", headers=_auth(uid), params={"position": "kids"})
-    assert r.json()["only"] == {"discount": False, "my_size": False}
+    assert r.json()["only"] == {"my_size": False}
 
     # Легаси-строка каталога с пустым `group_key` (server_default "") отдаётся как None: шторка
     # положит её отдельной строкой без группы, а не заведёт безымянную группу.

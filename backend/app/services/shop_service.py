@@ -7,7 +7,8 @@
   скрытие — на 7 дней (`shop_swipes_left.until`, D-0.9), покупка — только на сайте магазина.
 - **Ранжирование в SQL, без снапшота колоды.** У Даром колода собирается в Valkey, потому что
   intrinsic-скор пересчитывает воркер и участвуют ε-пины. У товаров скор считается на месте:
-  скидка (`old_price > price`), свежесть от `first_seen_at` и персональная часть. Курсор несёт
+  свежесть от `first_seen_at` и персональная часть (скидки магазина в скоре нет — владелец 25.09:
+  показываем последнюю цену, на скидки не смотрим). Курсор несёт
   «якорь» времени первой страницы, от которого считается свежесть на всех следующих.
 - **Персональная часть — живой профиль (Ф2b, план ленты 25.09, `SHOP_PROFILE_V2`).** Каждая
   страница собирает `feed_profile.live_profile` линии позиции (ADULT / KIDS_SHOP): ночная подложка
@@ -193,17 +194,10 @@ class FeedFilters:
     sizes: tuple[ItemSize, ...] = ()
     price_max: int | None = None
     stores: tuple[int, ...] = ()
-    discount: bool = False
 
     @property
     def active(self) -> bool:
-        return bool(
-            self.categories
-            or self.sizes
-            or self.price_max is not None
-            or self.stores
-            or self.discount
-        )
+        return bool(self.categories or self.sizes or self.price_max is not None or self.stores)
 
 
 # ── Курсор ───────────────────────────────────────────────────────────────────────────────────
@@ -515,17 +509,11 @@ def _filter_where(filters: FeedFilters) -> list[ColumnElement[bool]]:
         where.append(ShopProduct.price <= filters.price_max)
     if filters.stores:
         where.append(ShopProduct.store_id.in_(filters.stores))
-    if filters.discount:
-        where.append(_discounted())
     if filters.sizes:
         # D-0.49: по материализованной `sizes_in_stock` (GIN, `&&`), а не коррелированным
         # `EXISTS (… FROM shop_skus)` на каждую строку каталога — тот уводил ленту в seq scan.
         where.append(ShopProduct.sizes_in_stock.overlap([z.value for z in filters.sizes]))
     return where
-
-
-def _discounted() -> ColumnElement[bool]:
-    return and_(ShopProduct.old_price.isnot(None), ShopProduct.old_price > ShopProduct.price)
 
 
 def _user_exclusions(
@@ -631,27 +619,15 @@ def _store_taste_subquery(
 def _score_expr(
     s: Settings, anchor: datetime, taste_t: ColumnElement[Any] | None
 ) -> ColumnElement[Any]:
-    """Скор карточки — та же грамматика, что `feed_ranking.compute_feed_score`, но три слагаемых:
-    вкус × w_taste, доля скидки (потолок 50 %) × w_discount, свежесть 2^(−age/halflife) × w_fresh.
+    """Скор карточки — та же грамматика, что `feed_ranking.compute_feed_score`, но два слагаемых:
+    вкус × w_taste и свежесть 2^(−age/halflife) × w_fresh (скидки магазина нет, владелец 25.09).
     Возраст — от `anchor` (время первой страницы), а не `now()`: иначе скор плыл бы между
     страницами и keyset терял карточки. `taste_t` = None — вкуса волны A нет (живой профиль Ф2b
     кладёт свою персональную часть сверху)."""
     age_sec = extract("epoch", literal(anchor, DateTime(timezone=True)) - ShopProduct.first_seen_at)
     age_h = age_sec / 3600.0
     fresh = func.power(2.0, -(func.greatest(age_h, 0.0) / s.shop_fresh_halflife_h))
-    discount = case(
-        (
-            _discounted(),
-            func.least(
-                cast(ShopProduct.old_price - ShopProduct.price, Float)
-                / cast(ShopProduct.old_price, Float),
-                0.5,
-            )
-            / 0.5,
-        ),
-        else_=0.0,
-    )
-    intrinsic = s.shop_w_discount * discount + s.shop_w_fresh * fresh
+    intrinsic = s.shop_w_fresh * fresh
     if taste_t is None:
         return intrinsic
     return s.shop_w_taste * func.coalesce(taste_t, 0.0) + intrinsic
@@ -1736,7 +1712,6 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
             .group_by(ShopStore.id, ShopStore.connector_key, ShopStore.name)
         )
     ).all()
-    any_discount = await session.scalar(select(exists(base.where(_discounted()))))
     any_sizes = await session.scalar(select(exists(base.where(ShopProduct.has_sizes.is_(True)))))
 
     sizes = sorted(
@@ -1766,7 +1741,7 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
             ),
             key=lambda x: x.name.casefold(),
         ),
-        only=ShopFilterOnly(discount=bool(any_discount), my_size=bool(any_sizes)),
+        only=ShopFilterOnly(my_size=bool(any_sizes)),
     )
 
 

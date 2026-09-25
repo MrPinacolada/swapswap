@@ -35,7 +35,6 @@ export function buildShopFeedQuery(q: ShopFeedQuery): string {
   for (const s of q.sizes ?? []) p.append('sizes', s);
   if (q.price_max != null) p.set('price_max', String(q.price_max));
   for (const id of q.stores ?? []) p.append('stores', String(id));
-  if (q.discount) p.set('discount', 'true');
   return p.toString();
 }
 
@@ -257,7 +256,7 @@ export function parseFilters(raw: unknown): ShopFilters {
       .map((s) => obj(s))
       .filter((s) => num(s.id) != null)
       .map((s) => ({ id: int(s.id), name: str(s.name) ?? '', count: int(s.count) })),
-    only: { discount: only.discount === true, my_size: only.my_size === true },
+    only: { my_size: only.my_size === true },
   };
 }
 

@@ -107,7 +107,6 @@ async def feed(
     # запоминала его в `shop:price_max:{uid}:{position}` — битый потолок ронял профиль ленты.
     price_max: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
     stores: Annotated[list[int] | None, Query(max_length=50)] = None,
-    discount: Annotated[bool, Query()] = False,
 ) -> ShopFeedPage:
     # Security 24.09 (M-3): каждая страница считает оконную функцию по всему каталогу — чтение
     # под тем же лимитером, что запись, своим действием и своим (щедрее) потолком.
@@ -123,7 +122,6 @@ async def feed(
             sizes=tuple(sizes or ()),
             price_max=price_max,
             stores=tuple(stores or ()),
-            discount=discount,
         ),
         storage=storage,
         session_id=analytics.session_hash(token),

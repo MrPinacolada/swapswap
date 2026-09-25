@@ -91,9 +91,9 @@ describeIfBackend('schemas/shop.py ↔ types/shop.ts + types/shopApi.ts', () => 
     for (const f of front) expect(back).toContain(f);
   });
 
-  it('ShopFilterOnly → ShopFilters.only: discount / my_size', () => {
-    expect(pyFields(PY, 'ShopFilterOnly')).toEqual(['discount', 'my_size']);
-    expect(TS).toMatch(/only: \{ discount: boolean; my_size: boolean \}/);
+  it('ShopFilterOnly → ShopFilters.only: my_size («со скидкой» убран 25.09)', () => {
+    expect(pyFields(PY, 'ShopFilterOnly')).toEqual(['my_size']);
+    expect(TS).toMatch(/only: \{ my_size: boolean \}/);
   });
 
   it('ShopProductStatus: значения PG-enum бэка = TS-союз, верхний регистр', () => {
@@ -133,7 +133,7 @@ describeIfBackend('schemas/shop.py ↔ types/shop.ts + types/shopApi.ts', () => 
   it('query-параметры /shop/feed: мобилка шлёт только те имена, что принимает роут', () => {
     const route = /async def feed\(([\s\S]*?)\) -> ShopFeedPage:/.exec(readPy('api/shop.py'))?.[1] ?? '';
     const accepted = [...route.matchAll(/^\s+([a-z_]+): Annotated/gm)].map((m) => m[1]);
-    for (const p of ['position', 'cursor', 'limit', 'categories', 'sizes', 'price_max', 'stores', 'discount']) {
+    for (const p of ['position', 'cursor', 'limit', 'categories', 'sizes', 'price_max', 'stores']) {
       expect(accepted).toContain(p);
     }
     const build = readTs('lib/shopApi.ts');
