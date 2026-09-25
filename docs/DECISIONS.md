@@ -6574,7 +6574,8 @@ category_and_one_frame` и `::test_rank_and_box_requests_carry_no_links` (то �
 `pick_attr_candidates`) исключают коннекторы из `SHOP_DISABLED_CONNECTORS` (строка магазина могла
 остаться `enabled`) и магазины с `shop_stores.ai_processing_disabled`. Атрибуты дополнительно
 выключаются по магазину (`SHOP_ATTRS_DISABLED_STORES`) и целиком (`SHOP_ATTRS_ENABLED`, по
-умолчанию on) и отправляются только при бюджете CRM > 0; бюджет 0 останавливает все три вида.
+умолчанию off с гейта 25.09 — см. D-156) и отправляются только при бюджете CRM > 0; бюджет 0
+останавливает все три вида.
 Очередь атрибутов: SELA, Love Republic, Ostin, потом остальные (`SHOP_ATTRS_STORE_PRIORITY`);
 Zarina в первую волну не входит, пока действует D-0.44.
 
@@ -6661,7 +6662,8 @@ LIGHT_BLUE вторым) — оценка точности семьи ≈ 97 %. 
 Признаки фида кладёт ночное снятие (или сразу `python -m app.scripts.shop_features
 backfill-feed`); доля каталога с цветом — `… coverage`. Атрибуты Sonnet пойдут только когда
 владелец поставит бюджет в CRM > 0 И запишет вывод проверки программ выше (license п. 8, legal
-п. 7: до этого в проде держать `SHOP_ATTRS_ENABLED=false` вручную, если бюджет кадров уже > 0).
+п. 7). С гейта 25.09 env-дефолт `SHOP_ATTRS_ENABLED=false`, так что ручного выключения больше не
+нужно: после sign-off владелец ставит `SHOP_ATTRS_ENABLED=true` у ресурса worker.
 
 ## D-156 — Волна C плана ленты: состав, флаги, порядок выката (2026-09-25)
 
@@ -6711,15 +6713,16 @@ D-155 (фото фидов в Anthropic, атрибуты Shop C5). План:
 | `FEED_LIVE_PAGE_SIZE` | `10` | Потолок страницы Даром (0 — не резать) |
 | `SHOP_PROFILE_V2` | `on` | Shop: живой профиль в SQL-странице |
 | `SHOP_ATTENTION` | `true` | Shop: внимание в награде |
-| `SHOP_OUT_COUNTER_ENABLED` | `true` (было false) | Эфемерный счётчик уходов в магазин (читатель — профиль) |
+| `SHOP_OUT_COUNTER_ENABLED` | `false` | Эфемерный счётчик уходов в магазин (читатель — профиль); включать вместе с текстом Цели 12 |
 | `SHOP_LIVE_PAGE_SIZE` | `10` | Потолок страницы Shop |
-| `SHOP_ATTRS_ENABLED` | `true` | Атрибуты Sonnet `a{pid}` (тратит бюджет CRM; см. условие ниже) |
+| `SHOP_ATTRS_ENABLED` | `false` | Атрибуты Sonnet `a{pid}` (тратит бюджет CRM; включать после sign-off license в D-155) |
 | `SHOP_COLOR_FEED_FALLBACK` | `true` | Цвет из слова фида, пока нет Sonnet |
 | `MODERATION_KIDS_GENDER` | `false` | Ось пола детской вещи в модерации Даром |
+| `FEED_READ_RATE_PER_MIN` / `_PER_DAY` | `120` / `5000` | Анти-DoS-потолок `GET /items/feed` (как у `/shop/feed`) |
 
 Прочие ручки (веса профиля `PROFILE_W_*`, `ATTENTION_*`, квоты колоды `FEED_QUOTA_*`,
 `FEED_COLD_*`, `SHOP_ATTRS_*`, `SHOP_COLOR_FEED_*`, `SHOP_ATTR_CACHE_TTL_DAYS`,
-`FEED_LOG_META_TTL_SEC`, `FEED_POLICY_REV`) — калибровка, на проде по умолчанию.
+`FEED_LOG_META_TTL_SEC` (не больше 7200), `FEED_POLICY_REV`) — калибровка, на проде по умолчанию.
 
 **Условия legal-гейта 25.09 и как они закрыты.**
 - Цель 13 «Персонализация ленты «Даром»» в pd-consent.md и privacy.md, Цель 12 дополнена открытием
@@ -6733,10 +6736,33 @@ D-155 (фото фидов в Anthropic, атрибуты Shop C5). План:
   полей; ретеншн новых полей идёт через `POSITION_COLUMNS` (14 дней).
 - **Чек выката (не по памяти):** `FEED_PROFILE_V2` не переводится из `off`/`shadow`, а
   `FEED_ATTENTION` и `FEED_HOLDOUT_PCT > 0` не включаются, пока этот деплой не выкачен и
-  `/legal/pd-consent` не показывает «Цель 13». `SHOP_ATTRS_ENABLED` в прод-окружении worker держать
-  `false`, пока в D-155 не заполнены «Проверка программ» и строка sign-off license-engineer, если
-  бюджет кадров в CRM > 0.
+  `/legal/pd-consent` не показывает «Цель 13». `SHOP_ATTRS_ENABLED` не включать, пока в D-155 не
+  заполнены «Проверка программ» и строка sign-off license-engineer (дефолт уже false).
+  `SHOP_OUT_COUNTER_ENABLED` не включать, пока Цель 12 (pd-consent, privacy, recsys) утверждает,
+  что отдельного хранилища для уточнения профиля нет: нужна фраза legal про кратковременный
+  счётчик переходов без указания товара (до 1 ч).
 - Ф6 (пол и рост ребёнка в скоре) этим гейтом НЕ покрыт.
+
+**Повторный гейт 25.09 (tester + security по ветке) и что исправлено.**
+- Shop: скип после экрана товара считался быстрым (×1,5). Описание — отдельный экран, дека на
+  паузе, dwell чтения не видит; `info_opened` ставится после 1 с на экране товара. Теперь в Shop
+  описание засчитывается без порога dwell, а засчитанные зум или описание снимают «быстрый скип»
+  в обеих лентах.
+- Цвет Shop в скоре читал слово фида, профиль учился на Sonnet. SQL-слагаемое и
+  `feed_profile.shop_features` идут через `shop_features.score_color`: Sonnet вытесняет фид, порог
+  доверия 0,5, фид с множителем 0,6 и выключателем. Спит до Ф4 (`FEED_ATTR_FEATURES=false`).
+- `SHOP_ATTRS_ENABLED` и `SHOP_OUT_COUNTER_ENABLED` — дефолт false (см. выше).
+- Мета лога выдачи: срок от первой страницы (EXPIRE NX), потолок env 7200, полей карточек не
+  больше `SHOP_FEED_SERVED_MAX`.
+- `GET /items/feed` получил потолок чтения (`FEED_READ_RATE_*`).
+- recsys.md §2.2: спор по передаче в оценку интереса не входит (код его исключает), текст больше
+  не говорит обратного.
+- Бюджет задержки не закрыт кодом: локальный `FEED_BENCH=1 … test_load_20_users_same_location_
+  p95_increment` 25.09 — p95 v1 19,5 мс, v2 + пересортировка 40,9 мс (+21 мс при бюджете 10); у
+  Shop раньше мерили +39 мс p95 (бюджет 15). Харнесс делит один event loop с клиентами, это не
+  стенд, но и подтверждения нет. Поэтому: замер на стенде с отдельным uvicorn до подъёма
+  `SHOP_FEED_ENABLED` и до `FEED_PROFILE_V2=on`; если Shop выше бюджета — поднимать его с
+  `SHOP_PROFILE_V2=shadow`.
 
 **Открыто на решение (из отчётов пакетов).** `lane` в `shop_interactions` живёт 90 дней (ключ
 линии профиля), а legal перечислил lane среди 14-дневных полей — тексты описывают код как есть
