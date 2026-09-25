@@ -3,7 +3,9 @@
 Приёмка плана: мама мальчика после скипов девичьего видит больше мальчикового; чередование BOY и
 GIRL даёт положительные оба лифта (двое детей); двое детей 98 и 128 — оба размера в плюсе, и
 «вырос» не приписывается младшему; размер на ступень вверх получает долю (дрейф вверх); взрослая
-линия этих признаков не видит (файрвол); флаг выключен — признаков нет.
+линия этих признаков не видит (файрвол); флаг выключен — признаков нет. Флаг по умолчанию
+включён: это признаки детских вещей, с которыми взаимодействует взрослый пользователь (приложение
+18+), а не данные о ребёнке (владелец 25.09).
 """
 
 # ruff: noqa: F401, F811 — фикстуры `engine_on` / `r` живут в tests.feed_profile_helpers
@@ -173,8 +175,11 @@ async def test_adult_lane_never_sees_kid_features(sm: SM, r: Redis, kids_on: Set
     assert not any(k[0] in (F_KID_GENDER, F_KID_SIZE) for k in adult.long)
 
 
-async def test_flag_off_no_kid_features(sm: SM, r: Redis, engine_on: Settings) -> None:
-    assert not engine_on.feed_kids_profile
+async def test_flag_off_no_kid_features(
+    sm: SM, r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert engine_on.feed_kids_profile  # по умолчанию вкл (владелец 25.09)
+    monkeypatch.setattr(engine_on, "feed_kids_profile", False)
     await seed_categories(sm)
     boys = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 4)
     uid = await user(sm, "+79990007005")
