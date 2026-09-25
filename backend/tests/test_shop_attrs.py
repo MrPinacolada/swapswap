@@ -28,7 +28,7 @@ import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models.enums import ShopNetwork, ShopProductStatus
 from app.models.shop import ShopFrameBatch, ShopProduct, ShopStore
 from app.models.shop_product_features import ShopAttrCache, ShopProductFeatures
@@ -455,6 +455,24 @@ async def test_attrs_need_a_crm_budget(sm: SM, monkeypatch: pytest.MonkeyPatch) 
     assert batch is not None
     assert not any(v.get("kind") == "attr" for v in batch.items.values())
     assert not any(r["custom_id"].startswith("a") for r in fake.created[0])
+
+
+async def test_attrs_are_off_by_default_even_with_budget(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Гейт 25.09: бюджет кадров в CRM живёт отдельно от `SHOP_FEED_ENABLED`, поэтому дефолт
+    env не должен слать фото мерчантов в Anthropic до sign-off license (D-155). Env-дефолт
+    SHOP_ATTRS_ENABLED — false: при бюджете > 0 партия уходит без a{pid}."""
+    assert Settings.model_fields["shop_attrs_enabled"].default is False
+    _attrs_on(monkeypatch, shop_attrs_enabled=Settings.model_fields["shop_attrs_enabled"].default)
+    await _seed_mixed(sm)
+    await _budget(sm, 1000)
+    fake = DeletingBatches()
+    batch = await submit_batch(
+        sm, MemoryStorageProvider(), get_settings(), fetch=_fetch, client=fake.client()
+    )
+    assert batch is not None  # кадры (p/b) идут, как шли
+    assert not any(cid.startswith("a") for cid in batch.items)
 
 
 async def test_budget_zero_or_attrs_off_sends_no_attrs(

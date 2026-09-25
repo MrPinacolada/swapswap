@@ -292,8 +292,12 @@ async def test_unhearted_product_leaves_no_plus(
     assert p_sum == 0.0
 
 
-async def test_out_counter_feeds_the_live_profile(sm: SM, r: Redis, engine_on: Settings) -> None:
-    """Уход в магазин — только эфемерный счётчик без product_id; живой профиль его читает."""
+async def test_out_counter_feeds_the_live_profile(
+    sm: SM, r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Уход в магазин — только эфемерный счётчик без product_id; живой профиль его читает, когда
+    счётчик включён (по умолчанию выключен до текста Цели 12)."""
+    monkeypatch.setattr(engine_on, "shop_out_counter_enabled", True)
     await seed_categories(sm)
     uid = await user(sm, "+79990001004")
     assert score(await profile(sm, r, uid, surface="shop"), DRESS) == 0.0
@@ -303,6 +307,9 @@ async def test_out_counter_feeds_the_live_profile(sm: SM, r: Redis, engine_on: S
     assert prof.lift_sess[("atom", "DRESSES_DRESSES")] > 0
     # Детская линия чужой уход не видит.
     assert score(await profile(sm, r, uid, lane=TasteLane.KIDS_SHOP, surface="shop"), KIDS) == 0.0
+    # Выключен — счётчик не читается (и не пишется, см. test_shop_interactions).
+    monkeypatch.setattr(engine_on, "shop_out_counter_enabled", False)
+    assert score(await profile(sm, r, uid, surface="shop"), DRESS) == 0.0
 
 
 # ── Пары с настоящей вещью: история до водяного знака + решение после ─────────────────────────

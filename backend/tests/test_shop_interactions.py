@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -21,7 +22,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models.enums import ShopInteractionOutcome
 from app.models.shop import ShopProduct, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
@@ -259,10 +260,13 @@ def test_out_is_not_an_outcome_of_the_journal() -> None:
     assert {o.value for o in ShopInteractionOutcome} == {"HEART", "UNHEART", "SKIP", "WARDROBE"}
 
 
-def test_out_counter_is_on_by_default_now_that_it_has_a_reader() -> None:
-    """Гейт 25.09 (152-ФЗ ст. 5 ч. 5): записи без читателя быть не должно. С волны C читатель
-    есть — живой профиль (`feed_profile.live_profile`), поэтому по умолчанию счётчик включён."""
-    assert get_settings().shop_out_counter_enabled is True
+def test_out_counter_is_off_by_default_until_goal_12_describes_it() -> None:
+    """Повторный гейт 25.09 (152-ФЗ, достоверность описания): читатель у счётчика есть (живой
+    профиль), но Цель 12 утверждает, что отдельное хранилище для уточнения профиля не ведётся.
+    Пока текст не дополнен, env-дефолт — выключен: код не расходится с опубликованным."""
+    consent = (Path(__file__).parents[1] / "app/legal/pd-consent.md").read_text()
+    if "отдельное хранилище для этого не ведётся" in consent:
+        assert Settings.model_fields["shop_out_counter_enabled"].default is False
 
 
 async def test_out_counter_switched_off_writes_nothing(
