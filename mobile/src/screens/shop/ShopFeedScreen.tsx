@@ -351,7 +351,9 @@ export function ShopFeedScreen() {
           .catch(onDecisionError);
         return;
       }
-      track('client:shop_swipe_left', { dwell_ms: collected?.dwellMs ?? 0 });
+      // Без dwell (гейт 25.09, D-60): точное время просмотра уходит в журнал решений с user_id,
+      // а это событие несёт session_id = subid; одно и то же число склеило бы их джойном.
+      track('client:shop_swipe_left', {});
       // Идемпотентно; вернётся через 7 дней и так, но решение должно доехать до журнала (S-LOG).
       // M14: фильтр — на момент свайпа, а не на момент повтора из очереди.
       const underFilter = filtered;
