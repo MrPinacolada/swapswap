@@ -38,7 +38,10 @@ function onSplashDone() {
 // It must not replay when the user returns home from /legal/* or /delete-account,
 // and it must not delay someone who entered on a subpage (e.g. a Play reviewer
 // opening /delete-account directly, then tapping «На главную»).
-let splashPlayed = window.location.pathname !== '/'
+// С 2026-09-26 это прежняя главная, переехавшая на /darom целиком (owner: «в том виде, в котором
+// он сейчас есть»). Сплэш играет при прямом заходе на /darom; при переходе с новой главной чанк
+// страницы грузится ДО смены адреса, pathname ещё '/', и повтора нет.
+let splashPlayed = window.location.pathname !== '/darom'
 </script>
 
 <template>

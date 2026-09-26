@@ -24,27 +24,38 @@ const DEFAULT_DESCRIPTION =
 function routeDescription(to: RouteLocationNormalized): string {
   if (to.path.startsWith('/legal/')) {
     const label = legalLabel(String(to.params.slug))
-    return label
-      ? `${label} сервиса SWAPSWAP — приложения для дарения ненужных вещей. Официальная редакция документа.`
-      : DEFAULT_DESCRIPTION
+    return label ? `${label} сервиса SWAPSWAP. Официальная редакция документа.` : DEFAULT_DESCRIPTION
   }
+  // Прежняя главная и её ведущий запрос «отдать ОДЕЖДУ даром» (SEO-гейт 2026-08-01) — с 2026-09-26
+  // здесь; у главной своё описание в index.html.
+  if (to.path === '/darom')
+    return 'Отдай одежду, которую не носишь, и забери понравившуюся бесплатно. Без денег и комиссий, за баллы. Больше всего вещей в Казани.'
   if (to.path === '/delete-account')
     return 'Как удалить аккаунт SWAPSWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
   if (to.path === '/pricing')
     // Без конкретной цены: мета-описание статично, а прайс живёт в конфиге бэка — числом здесь
     // оно неизбежно протухнет (scripts/check_prices.py ловит такие вторые источники правды).
-    return 'Цены SWAPSWAP: отдавать и забирать вещи бесплатно. Платная функция одна — виртуальная примерка: разовые пакеты без подписки, первые примерки бесплатны.'
+    return 'Цены SWAPSWAP: отдавать и забирать вещи бесплатно. Платная функция одна, виртуальная примерка: разовые пакеты без подписки, первые примерки бесплатны.'
   if (to.path.startsWith('/pay'))
     return 'Пакеты виртуальных примерок SWAPSWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
   if (to.path === '/zaberem')
-    return 'Бесплатно приедем и заберём ненужную одежду в Казани. Сами сфотографируем и отдадим тем, кому она нужна. Оставь заявку — перезвоним и договоримся о времени.'
+    return 'Бесплатно приедем и заберём ненужную одежду в Казани. Сами сфотографируем и отдадим тем, кому она нужна. Оставь заявку, перезвоним и договоримся о времени.'
   return DEFAULT_DESCRIPTION
 }
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', component: HomePage },
+    // Главная — концепт 2026-09-26 (Claude Design, owner). Своя шапка и подвал в комикс-слое,
+    // поэтому `chrome: 'zine'`: App.vue по нему ставит их вместо общих.
+    { path: '/', component: HomePage, meta: { chrome: 'zine' } },
+    // Прежняя главная («Отдай, что не носишь») целиком, как была до 2026-09-26: на неё ведёт
+    // «Как работает SWAP Даром» из подвала новой главной. Лениво — новой главной её секции не нужны.
+    {
+      path: '/darom',
+      component: () => import('./pages/DaromPage.vue'),
+      meta: { title: 'Отдать одежду даром: как работает SWAP Даром' satisfies MetaTitle },
+    },
     {
       path: '/legal/:slug',
       component: () => import('./pages/LegalPage.vue'),
@@ -111,13 +122,19 @@ const router = createRouter({
     { path: '/oferta', redirect: '/legal/oferta' },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
-  scrollBehavior(to, _from, savedPosition) {
+  scrollBehavior(to, from, savedPosition) {
     if (savedPosition) return savedPosition
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    // Та же страница, хэш снят (клик по лого главной) — плавно наверх, а не прыжком.
+    if (!to.hash && from.hash && to.path === from.path) {
+      return { top: 0, behavior: reduce ? 'auto' : 'smooth' }
+    }
     if (to.hash) {
       // vue-router scrolls via window.scrollTo (scroll-margin-top is ignored),
       // so clear the fixed header with an explicit offset. Honor reduced motion.
-      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      return { el: to.hash, top: 84, behavior: reduce ? 'auto' : 'smooth' }
+      // Шапка главной выше общей: 71 px плюс рваный край 22 px (scroll-margin-top там 92).
+      const top = to.meta.chrome === 'zine' ? 92 : 84
+      return { el: to.hash, top, behavior: reduce ? 'auto' : 'smooth' }
     }
     return { top: 0 }
   },
@@ -126,7 +143,8 @@ const router = createRouter({
 router.afterEach((to, from) => {
   const raw = to.meta.title as MetaTitle | undefined
   const title = typeof raw === 'function' ? raw(to) : raw
-  document.title = title ? `${title} — SWAPSWAP` : DEFAULT_TITLE
+  // Разделитель «·», не длинное тире (правило копирайта лендинга, 2026-09-26).
+  document.title = title ? `${title} · SWAPSWAP` : DEFAULT_TITLE
 
   // Персональные страницы (реферальная ссылка) закрываются от индексации на лету: тега в
   // index.html нет, иначе он закрыл бы весь сайт. Ставим и СНИМАЕМ — SPA живёт одним

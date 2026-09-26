@@ -18,6 +18,9 @@ importers:
       '@fontsource/golos-text':
         specifier: ^5.1.0
         version: 5.2.8
+      '@fontsource/pangolin':
+        specifier: ^5
+        version: 5.3.0
       '@fontsource/unbounded':
         specifier: ^5.1.0
         version: 5.2.8
@@ -211,6 +214,9 @@ packages:
 
   '@fontsource/golos-text@5.2.8':
     resolution: {integrity: sha512-8aJxXaRDbZVh97RBmL1nzUUI5K5KuG0b7LC/p5Q204/OF6IdpSeXTD6nxHwqrfLQXLr6hEO5c+y2rHqkHnuu2g==}
+
+  '@fontsource/pangolin@5.3.0':
+    resolution: {integrity: sha512-3avtyqWX2QiQXKxVChWeVtF3FpB/wcojYXP13oO30WG44Ox9bCUHuHEtMd6NVgqpXSUqNLFaLm8K+29xVzkDZQ==}
 
   '@fontsource/unbounded@5.2.8':
     resolution: {integrity: sha512-tBHtKB+s5tKvQXEWy5h86sDY5hzVLsEbW6TGphSjUY9b/gawUPvXv5vFS4ZdPbGDcvSqMMy6eXkqdcsKI29dig==}
@@ -653,6 +659,8 @@ snapshots:
     optional: true
 
   '@fontsource/golos-text@5.2.8': {}
+
+  '@fontsource/pangolin@5.3.0': {}
 
   '@fontsource/unbounded@5.2.8': {}
 

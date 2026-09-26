@@ -1,15 +1,26 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 import SiteHeader from './components/SiteHeader.vue'
 import SiteFooter from './components/SiteFooter.vue'
+import HomeHeader from './components/home/HomeHeader.vue'
+import HomeFooter from './components/home/HomeFooter.vue'
+
+// Главная (концепт 2026-09-26) носит свои шапку и подвал: рваный край и тёмный комикс-подвал.
+// Остальные страницы, включая прежнюю главную на /darom, — с общими, как были.
+const route = useRoute()
+const zine = computed(() => route.meta.chrome === 'zine')
 </script>
 
 <template>
   <a href="#main" class="skip-link">К содержимому</a>
-  <SiteHeader />
+  <HomeHeader v-if="zine" />
+  <SiteHeader v-else />
   <main id="main">
     <RouterView />
   </main>
-  <SiteFooter />
+  <HomeFooter v-if="zine" />
+  <SiteFooter v-else />
 </template>
 
 <style scoped>

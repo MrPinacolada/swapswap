@@ -1,5 +1,18 @@
 # tools/
 
+## make_art.py — иллюстрации главной
+
+PNG из концепта Claude Design (8 штук по ~3 МБ) → AVIF + WebP по нескольким ширинам, JPEG-фолбэк,
+мобильные кропы и манифест `src/assets/art/art.json` с плейсхолдерами. Исходники в репо не лежат,
+скрипт читает их из папки концепта. Ширины, качество и зачем каждое — в докстринге скрипта.
+
+```bash
+backend/.venv/bin/python frontend-landing/tools/make_art.py ~/Downloads/new-landing-concept/assets/art
+```
+
+Манифест читают `ArtImage.vue` и прелоад героя в `vite.config.ts`: новую картинку или ширину
+добавлять только через `SPEC` в скрипте, руками файлы в `src/assets/art/` не класть.
+
 ## swap-mark.woff2 — вордмарк загрузочного кадра
 
 Сабсет **Unbounded 800** ровно из четырёх глифов (`S`, `W`, `A`, `P`), **868 байт**. Лежит

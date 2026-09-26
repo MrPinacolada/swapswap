@@ -25,6 +25,11 @@
   --btn-bg-hover: #383838; /* лифт при наведении */
   --danger: #b23a48;
   --danger-tint: #f5dee1;
+  /* — Комикс-слой главной (концепт 2026-09-26): чернильный контур и жёсткие тени без блюра,
+       ночная сцена финального экрана и подвал. На других страницах не используются. — */
+  --zine-ink: #0f0c10;
+  --night: #120d12;
+  --night-deep: #1c171d;
 
   /* — Tints (15% на бумаге, предвычислены) — */
   --give-tint: #e3e9e3;
@@ -47,6 +52,8 @@
   /* — Type — */
   --font-display: 'Unbounded', 'Golos Text', system-ui, sans-serif;
   --font-body: 'Golos Text', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* Рукописные подписи главной (Pangolin, @fontsource). Только короткие строки, не текст. */
+  --font-hand: 'Pangolin', 'Golos Text', cursive;
   --step--1: clamp(0.83rem, 0.8rem + 0.15vw, 0.92rem);
   --step-0: clamp(1rem, 0.96rem + 0.2vw, 1.125rem);
   --step-1: clamp(1.2rem, 1.12rem + 0.4vw, 1.45rem);

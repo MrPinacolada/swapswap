@@ -11,6 +11,8 @@ import '@fontsource/golos-text/400.css'
 import '@fontsource/golos-text/500.css'
 import '@fontsource/golos-text/600.css'
 import '@fontsource/golos-text/700.css'
+// Рукописные подписи главной. Файл шрифта качается, только когда подпись на экране.
+import '@fontsource/pangolin/400.css'
 
 import './styles/tokens.css'
 import './styles/base.css'
@@ -24,8 +26,16 @@ captureUtm()
 // на медленной сети создавал видимость решения. Настоящее решение — инлайн-сабсет из четырёх
 // глифов прямо в index.html (см. @font-face 'SWAP Mark' там же).
 
-createApp(App).use(router).mount('#app')
+const app = createApp(App).use(router)
 
-// Отпускаем отложенные счётчики: наш бандл уже скачался и приложение нарисовано, канал свободен.
-// Обработчик и страховочный таймер — в index.html, там же объяснено, почему они отложены.
-window.dispatchEvent(new Event('swap:mounted'))
+// Монтируем после первой навигации: у главной своя шапка и подвал (route.meta.chrome), и до
+// того, как роутер узнал маршрут, App нарисовал бы на кадр чужую шапку. Загрузочный кадр из
+// index.html всё это время на экране. `finally`: упавший чанк страницы не должен оставить
+// человека на загрузочном кадре навсегда.
+void router.isReady().finally(() => {
+  app.mount('#app')
+  // Отпускаем отложенные счётчики: наш бандл уже скачался и приложение нарисовано, канал
+  // свободен. Обработчик и страховочный таймер — в index.html, там же объяснено, почему они
+  // отложены.
+  window.dispatchEvent(new Event('swap:mounted'))
+})

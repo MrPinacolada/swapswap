@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@fontsource/golos-text": "^5.1.0",
+    "@fontsource/pangolin": "^5",
     "@fontsource/unbounded": "^5.1.0",
     "@vitejs/plugin-vue": "^5.2.1",
     "typescript": "~5.6.3",
