@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
 from app.shop.connectors.admitad_love_republic import AdmitadLoveRepublicConnector
 from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
@@ -29,6 +30,7 @@ CONNECTORS: dict[str, StoreConnector] = {
         AdmitadSportmasterConnector(),
         AdmitadTheCulttConnector(),
         AdmitadSelaConnector(),
+        AdmitadEkonikaConnector(),
         GdeSlonZarinaConnector(),
     )
 }

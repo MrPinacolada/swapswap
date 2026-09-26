@@ -555,6 +555,12 @@ class StoreConnector:
         рекламная болванка на весь магазин. Включает его конкретный коннектор."""
         return None
 
+    def materials_of(self, raw: RawOffer) -> list[str]:
+        """Материалы для строки «Состав» экрана товара (`attrs.materials`). Дефолт —
+        `param[Материал]`; магазин, у которого параметр называется иначе (ЭКОНИКА: «Материал
+        верха»), переопределяет."""
+        return _unique(raw.params.get("Материал", []))
+
     def gallery(self, group: list[RawOffer]) -> list[str]:
         """Кадры карточки: все кадры первого оффера, затем по одному кадру с каждого следующего
         (склеенная карточка показывает и другие цвета), без повторов и не больше `MAX_PICTURES`.
@@ -610,7 +616,7 @@ class StoreConnector:
             branch=branch,
             color=head.param("Цвет"),
             color_rgb=head.attrs.get("color_rgb"),
-            materials=_unique(head.params.get("Материал", [])),
+            materials=self.materials_of(head),
             season=head.param("Сезон"),
             colors=_unique([o.param("Цвет") or "" for o in group]),
             head_frames=head_frames(pictures, head),

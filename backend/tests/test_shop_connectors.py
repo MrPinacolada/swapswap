@@ -19,6 +19,8 @@ import httpx
 import pytest
 
 from app.models.enums import ItemSize
+from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector, clean_title
+from app.shop.connectors.admitad_ekonika import full_size_picture as ekonika_full_size
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
 from app.shop.connectors.admitad_love_republic import (
     MAX_DESCRIPTION,
@@ -57,6 +59,9 @@ SPORT_XML = (FIXTURES / "admitad_sport.xml").read_bytes()
 # 144624 = ресейл люкса (The Cultt): плоское дерево из шести корней, английские названия «Бренд
 # Модель», карточка = оффер, размер только у обуви («38,5» и «38.5» вперемешку).
 CULTT_XML = (FIXTURES / "admitad_thecultt.xml").read_bytes()
+# ЭКОНИКА (Admitad 8725), живой фид 26.09: 47 офферов по всем листам; бренд и магазин вымышленные
+# (FIXTURE, *.example), описания нейтральные, параметры, цены, размеры и форма ссылок кадров живые.
+EKONIKA_XML = (FIXTURES / "admitad_ekonika.xml").read_bytes()
 # 6476 = магазин без единого `param` (SELA): заголовок из `<name>`, узел — подпуть без корня и
 # пола с разрешением по префиксам, детская ветка переводом.
 SELA_XML = (FIXTURES / "admitad_sela.xml").read_bytes()
@@ -1510,6 +1515,205 @@ def test_thecultt_lexicon_refines_only_inside_bags_and_shoes() -> None:
     assert watch.exclusion_reason == "ignored_node:Часы"
 
 
+# ── ЭКОНИКА (Admitad 8725): лист = тип, заголовок из <name>, битые превью, размеры списком ────
+
+
+@pytest.fixture
+async def ekonika_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(EKONIKA_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("8725")]
+    finally:
+        await adapter.aclose()
+
+
+def test_ekonika_fixture_end_to_end(ekonika_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_ekonika"]
+    assert isinstance(connector, AdmitadEkonikaConnector)
+    assert connector.placement == "main", "детского у магазина нет"
+    products, report = build_products(connector, ekonika_offers)
+
+    # Карточка = оффер (модель × цвет), `group_id` нет; мужская коллаборация отброшена словом.
+    assert all(o.group_key is None for o in ekonika_offers)
+    assert report.offers_total == 47
+    assert report.offers_dropped_branch == 1  # «мужские демисезонные казаки … × GOTLEB»
+    assert report.cards_total == 46
+    assert all(p.attrs.branch == "women" for p in products)
+    assert {p.external_key for p in products} == {o.id for o in ekonika_offers} - {"259296"}
+    by_id = {p.external_key: p for p in products}
+
+    # Владелец 26.09: украшения, очки, ремни (с цепями на пояс), сабо и мюли не берём; плюс вещи
+    # для волос, брелоки, визитницы, косметички. Всё поимённо, в очередь модератора ничего.
+    assert report.excluded_reasons == {
+        "ignored_node:Обувь / Сабо": 1,
+        "ignored_node:Обувь / Мюли": 1,
+        "ignored_node:Аксессуары / Ремень": 1,
+        "ignored_node:Аксессуары / Цепь на пояс": 1,
+        "ignored_node:Аксессуары / Серьги": 1,
+        "ignored_node:Аксессуары / Кольцо": 2,
+        "ignored_node:Аксессуары / Очки": 1,
+        "ignored_node:Аксессуары / Брелок": 1,
+        "ignored_node:Аксессуары / Резинка для волос": 1,
+        "ignored_node:Аксессуары / Визитница": 1,
+        "ignored_node:Сумки / Косметичка": 1,
+    }
+    assert (report.cards_mapped, report.cards_unmapped, report.cards_excluded) == (34, 0, 12)
+    assert by_id["235323"].category_key is None  # сабо: узел знаем, карточки нет
+    assert by_id["246515"].category_key is None  # мюли — так же
+
+    # Узел = лист дерева, он и даёт атомик.
+    assert by_id["261475"].category_key == "FOOTWEAR_BOOTS"  # Ботильоны
+    assert by_id["244175"].category_key == "FOOTWEAR_BOOTS"  # Челси
+    assert by_id["243396"].category_key == "FOOTWEAR_BOOTS"  # Угги
+    assert by_id["234847"].category_key == "FOOTWEAR_SHOES"  # Лодочки
+    assert by_id["246753"].category_key == "FOOTWEAR_SHOES"  # Лоферы
+    assert by_id["261077"].category_key == "FOOTWEAR_SHOES", "полуботинки — туфли, не ботинки"
+    assert by_id["239557"].category_key == "FOOTWEAR_SANDALS"  # Босоножки
+    assert by_id["261635"].category_key == "FOOTWEAR_SNEAKERS"  # Кеды
+    assert by_id["244939"].category_key == "BAGS_BAGS"  # Сумка-багет
+    assert by_id["251277"].category_key == "BAGS_BAGS"  # Кисет
+    assert by_id["262280"].category_key == "BAGS_CLUTCHES"
+    assert by_id["262376"].category_key == "ACC_GLOVES"
+    assert by_id["245227"].category_key == "ACC_HATS"
+    assert by_id["258848"].category_key == "ACC_SCARVES"  # Платок
+    assert by_id["261475"].node_category_key == "FOOTWEAR_BOOTS", "узел даёт атомик: AUTO в CRM"
+    assert by_id["261475"].external_category_path == "Обувь / Ботильоны"
+
+    # Заголовок из `<name>` без «женские» и бренда; артикул в заголовок не попадает.
+    assert by_id["261475"].title == "Демисезонные ботильоны"
+    assert by_id["234847"].title == "Туфли"
+    assert by_id["244175"].title == "Демисезонные ботинки с эластичными вставками"
+    assert by_id["237326"].title == "Шоппер и кошелек (комплект)"
+    assert all(
+        "FIXTURE" not in p.title and not p.title.lower().startswith("женск") for p in products
+    )
+    assert (by_id["261475"].vendor, by_id["234847"].vendor) == ("FIXTURE PREMIUM", "FIXTURE")
+
+    # Кадры: оригиналы вместо битых `resize/w300`, повтор первого кадра снят по имени файла.
+    assert all("/resize/" not in u for p in products for u in p.pictures)
+    assert len(by_id["234847"].pictures) == 6  # в фиде 7: `_1.jpg` дважды
+    assert by_id["234847"].pictures[:2] == [
+        "https://cdn.fixture-shoes.example/upload/iblock/9d2/xn71gj2nnz1zdmjfq5u30ykxfdrcunc6/FX00853CN_04_pink_25S_1.jpg?v=1",
+        "https://cdn.fixture-shoes.example/upload/iblock/bab/2lmang84ocpjczuceelhhe43m4tg6n4x/FX00853CN_04_pink_25S_2.jpg?v=1",
+    ]
+    for p in products:
+        names = [u.split("?", 1)[0].rsplit("/", 1)[-1] for u in p.pictures]
+        assert len(names) == len(set(names)), p.external_key
+
+    # Размеры: SKU на каждое значение `param[Размер]`; половинка — нижний целый, 33 и 34 ниже
+    # шкалы — метка без size; у перчаток оси размера нет (D-52) — метки текстом.
+    def sku(key: str) -> list[tuple[str, str, ItemSize | None]]:
+        return [(k.external_id, k.size_label, k.size) for k in by_id[key].skus]
+
+    assert sku("234847")[:4] == [
+        ("234847:34", "34", None),
+        ("234847:35", "35", ItemSize.SHOE_35),
+        ("234847:36", "36", ItemSize.SHOE_36),
+        ("234847:36.5", "36.5", ItemSize.SHOE_36),
+    ]
+    assert len(by_id["234847"].skus) == 12
+    assert sku("240453")[:3] == [
+        ("240453:33", "33", None),
+        ("240453:34", "34", None),
+        ("240453:35", "35", ItemSize.SHOE_35),
+    ]
+    assert sku("262376") == [(f"262376:{s}", s, None) for s in ("6.5", "7", "7.5", "8", "8.5")]
+    assert by_id["262376"].has_sizes is True
+    assert by_id["244939"].skus == [] and by_id["244939"].has_sizes is False  # сумка
+    # M10: остатков по размерам нет — наличие SKU = `available` оффера.
+    assert by_id["239557"].available is False
+    assert all(s.available is False for s in by_id["239557"].skus)
+    assert all(s.available for s in by_id["234847"].skus)
+
+    # Карточка: цена и скидка, цвет и сезон из параметров, описание магазина показываем.
+    card = by_id["234847"]
+    assert (card.price, card.old_price) == (14_990, 27_990)
+    assert (card.attrs.color, card.attrs.season) == ("Розовый", "летняя")
+    # «Состав» — из «Материал верха»: `param[Материал]` у магазина нет.
+    assert card.attrs.materials == ["натуральная кожа"]
+    assert all(p.attrs.materials for p in products if p.exclusion_reason is None)
+    assert card.description == "Описание модели 24. Натуральные материалы, аккуратная посадка."
+    assert by_id["261475"].old_price is None
+
+    products2, _ = build_products(connector, ekonika_offers)
+    assert [p.content_hash for p in products] == [p.content_hash for p in products2]
+
+
+def test_ekonika_title_pictures_branch_key() -> None:
+    """Заголовок из `<name>`, переписывание превью, мужское слово, ключ карточки."""
+    connector = CONNECTORS["admitad_ekonika"]
+    assert (
+        clean_title("женские демисезонные ботильоны EKONIKA", "EKONIKA") == "Демисезонные ботильоны"
+    )
+    assert clean_title("женская сумка-багет EKONIKA PREMIUM", "EKONIKA PREMIUM") == "Сумка-багет"
+    assert clean_title("женский ремень ekonika", "EKONIKA") == "Ремень", "бренд без учёта регистра"
+    # Бренд не в конце и «женские» не первым словом — не трогаем.
+    assert clean_title("туфли EKONIKA классика", "EKONIKA") == "Туфли EKONIKA классика"
+    assert clean_title("очень женские туфли", None) == "Очень женские туфли"
+    assert clean_title("женские", None) == "Женские", "одно слово не срезаем в пустоту"
+    assert clean_title(None, "EKONIKA") is None
+    assert clean_title("EKONIKA", "EKONIKA") == "EKONIKA"
+
+    assert (
+        ekonika_full_size("https://cdn.x.example/resize/w300/upload/iblock/9d2/a/X_1.jpg?t=1")
+        == "https://cdn.x.example/upload/iblock/9d2/a/X_1.jpg?t=1"
+    )
+    assert (
+        ekonika_full_size("https://cdn.x.example/resize/w600/upload/a/X_2.jpg")
+        == "https://cdn.x.example/upload/a/X_2.jpg"
+    ), "любая ширина превью"
+    assert ekonika_full_size("https://cdn.x.example/upload/a/X_3.jpg") == (
+        "https://cdn.x.example/upload/a/X_3.jpg"
+    )
+
+    def offer(offer_id: str, name: str, root: str = "Обувь", leaf: str = "Лоферы") -> RawOffer:
+        return RawOffer(
+            id=offer_id,
+            group_key=None,
+            title=f"FX{offer_id}-01-black-26S",  # `<model>` — артикул
+            price=9990,
+            old_price=None,
+            pictures=[],
+            url="https://ad.example/x",
+            destination_url=None,
+            category_id="1",
+            category_path=(root, leaf),
+            attrs={"name": name},
+            vendor="FIXTURE",
+        )
+
+    assert connector.branch_of(offer("1", "женские лоферы FIXTURE")) == "women"
+    assert connector.branch_of(offer("2", "мужские лоферы FIXTURE × X")) is None
+    assert connector.branch_of(offer("3", "женская сумка", root="Сумки", leaf="Клатч")) == "women"
+    assert connector.branch_of(offer("4", "женские лоферы", root="Мужчинам")) is None
+    assert connector.product_key(offer("5", "женские лоферы")) == "5"
+    # Без `<name>` заголовок — артикул фида, а не пустая строка.
+    bare = offer("6", "")
+    bare.attrs.clear()
+    assert connector.display_title(bare) == "FX6-01-black-26S"
+
+    # «Состав»: «Материал верха» делится по «/», повторы и лишние пробелы снимаются; подкладка
+    # и подошва не берутся; параметра нет — пусто.
+    shoe = offer("7", "женские лоферы")
+    shoe.params.update(
+        {
+            "Материал верха": ["натуральная кожа (велюр)/натуральная кожа", "натуральная  кожа"],
+            "Материал подкладки": ["текстиль"],
+            "Материал подошвы": ["резина"],
+        }
+    )
+    assert connector.materials_of(shoe) == ["натуральная кожа (велюр)", "натуральная кожа"]
+    scarf = offer("8", "женский шарф", root="Аксессуары", leaf="Шарф")
+    scarf.params["Материал верха"] = ["шерсть 70%/кашемир 30%"]
+    assert connector.materials_of(scarf) == ["шерсть 70%", "кашемир 30%"]
+    assert connector.materials_of(offer("9", "женские лоферы")) == []
+    # У прочих магазинов «Состав» по-прежнему из `param[Материал]` (дефолт базы).
+    other = CONNECTORS["admitad_love_republic"]
+    assert other.materials_of(shoe) == []
+    shoe.params["Материал"] = ["хлопок", "хлопок"]
+    assert other.materials_of(shoe) == ["хлопок"]
+
+
 # ── SELA (Admitad): заголовок из <name>, узел = подпуть без корня и пола, префиксы ───────────
 
 
@@ -1803,6 +2007,7 @@ ALL_CONNECTORS = [
     "admitad_sportmaster",
     "admitad_thecultt",
     "admitad_sela",
+    "admitad_ekonika",
     "gdeslon_zarina",
 ]
 

@@ -1,0 +1,2056 @@
+<?xml version="1.0" encoding="utf-8"?>
+<yml_catalog date="26 Sep 2026 06:26:32">
+  <shop>
+    <name>Интернет-магазин женской обуви и аксессуаров FIXTURE.</name>
+    <company>Fixture Shoes</company>
+    <url>https://fixture-shoes.example</url>
+    <categories>
+      <category id="1">Обувь</category>
+      <category id="4">Сумки</category>
+      <category id="5">Аксессуары</category>
+      <category id="95">Уход за обувью</category>
+      <category id="60577" parentId="5">Кольцо</category>
+      <category id="177337" parentId="1">Мэри-джейн</category>
+      <category id="237069" parentId="5">Цепь на пояс</category>
+      <category id="166" parentId="1">Ботильоны</category>
+      <category id="53961" parentId="1">Сабо</category>
+      <category id="120218" parentId="4">Шоппер</category>
+      <category id="174" parentId="1">Мокасины</category>
+      <category id="242055" parentId="1">Угги</category>
+      <category id="237071" parentId="1">Лодочки</category>
+      <category id="177" parentId="1">Сапоги</category>
+      <category id="237072" parentId="1">Вьетнамки</category>
+      <category id="213" parentId="5">Перчатки</category>
+      <category id="84555" parentId="1">Кеды</category>
+      <category id="123972" parentId="1">Челси</category>
+      <category id="182295" parentId="5">Брелок</category>
+      <category id="237074" parentId="4">Кисет</category>
+      <category id="350" parentId="5">Серьги</category>
+      <category id="53976" parentId="4">Косметичка</category>
+      <category id="48502" parentId="1">Ботфорты</category>
+      <category id="53979" parentId="1">Лоферы</category>
+      <category id="48503" parentId="5">Ремень</category>
+      <category id="189217" parentId="1">Мюли</category>
+      <category id="48506" parentId="1">Ботинки</category>
+      <category id="48507" parentId="5">Визитница</category>
+      <category id="53985" parentId="5">Очки</category>
+      <category id="237079" parentId="4">Сумка-багет</category>
+      <category id="133" parentId="1">Балетки</category>
+      <category id="134" parentId="1">Кроссовки</category>
+      <category id="48510" parentId="5">Шарф</category>
+      <category id="120213" parentId="1">Казаки</category>
+      <category id="240287" parentId="5">Резинка для волос</category>
+      <category id="48511" parentId="5">Шапка</category>
+      <category id="60575" parentId="4">Клатч</category>
+      <category id="177334" parentId="1">Полусапоги</category>
+      <category id="159" parentId="1">Туфли</category>
+      <category id="240288" parentId="5">Платок</category>
+      <category id="120216" parentId="4">Мини-сумка</category>
+      <category id="177335" parentId="1">Жокейские сапоги</category>
+      <category id="237068" parentId="1">Слингбэки</category>
+      <category id="163" parentId="1">Полуботинки</category>
+      <category id="240289" parentId="1">Чопперы</category>
+      <category id="53960" parentId="1">Босоножки</category>
+    </categories>
+    <offers>
+      <offer id="261475" available="true" bid="">
+        <categoryId>166</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 1. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01805CN-24-ice-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные ботильоны FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Белый</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">узкое</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа/без подкладки</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">35 мм</param>
+        <param name="Приподнятость пятки">30 мм</param>
+        <param name="Высота подошвы">5 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Цвет фурнитуры">золото/в цвет модели</param>
+        <param name="Отделка каблука">обтяжка материалом верха</param>
+        <param name="Вес">0,6 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/223/fo2pq8ihn7ouqi6yzadek6o5cifpf81r/FX01805CN_24_ice_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/2ec/ymwbxd1dz4wy1fk21ad5k0sbco05u9vf/FX01805CN_24_ice_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/408/23slt3i0427t05421gr30r0j4ji1nx62/FX01805CN_24_ice_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e5e/j31hjr3hlobutmf3ro0xg8939vd6yc1t/FX01805CN_24_ice_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c61/aw3u0ys41zo22oz2a7561x616qlph66y/FX01805CN_24_ice_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b56/7wx0ka6tet60ovtz7v0b4zv27n2eg1tj/FX01805CN_24_ice_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/717/vfedhds5uo52umsmbfao5ju2mimmh71j/FX01805CN_24_ice_26W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/aef/umum8hc3pugb9af6zrx09ai1ke94124p/FX01805CN_24_ice_26W_7_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/df9/yh4jq0bnbowvkvz6vnxj2rwvw24comzu/FX01805CN_24_ice_26W_dop.jpg?v=1</picture>
+        <price>32990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261475%2F&amp;erid=E1</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01805CN-24-ice-26W</vendorCode>
+      </offer>
+      <offer id="246753" available="true" bid="">
+        <categoryId>53979</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 2. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01341CN-04-black-26S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные лоферы FIXTURE</name>
+        <oldprice>20990.00</oldprice>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная лакированная кожа</param>
+        <param name="Материал подкладки">текстиль/натуральная кожа</param>
+        <param name="Материал подошвы">тунит</param>
+        <param name="Высота видимой части каблука">20 мм</param>
+        <param name="Приподнятость пятки">20 мм</param>
+        <param name="Высота подошвы">10 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Отделка каблука">резина</param>
+        <param name="Вес">0,56 кг</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">57</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f4a/ihdqdbc40c34fdcupam9wb2v26bfazav/FX01341CN_04_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/647/pne6yd59w0a7dxjxfh3zfi845rdbxzu9/FX01341CN_04_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/88d/ss9klktxm3sxfw370dgbzjr8zycsf7u6/FX01341CN_04_black_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3b1/szcnsfjk4z9s3z4tomims2xgtic5agb5/FX01341CN_04_black_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ecb/eel25xmioxwxrtk4uz9ue4xp3e2o20l9/FX01341CN_04_black_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4fc/kbr8g6qu3jp641djavg3nfztf2k5u1s8/FX01341CN_04_black_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1c0/e5c3iu7g18lhu0s3m7oozbx7h46ir5v4/FX01341CN_04_black_26S_dop.jpg?v=1</picture>
+        <price>8990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F246753%2F&amp;erid=E2</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01341CN-04-black-26S</vendorCode>
+      </offer>
+      <offer id="235499" available="true" bid="">
+        <categoryId>237068</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 3. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01102CN-01-black-25S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские туфли с ремешком на пятке FIXTURE</name>
+        <oldprice>18990.00</oldprice>
+        <param name="Высота каблука" unit="см">4 - 6 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">низкий</param>
+        <param name="Стопа">узкая</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">40 мм</param>
+        <param name="Приподнятость пятки">40 мм</param>
+        <param name="Высота подошвы">2 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">резинка</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">0,4 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">63</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/0ca/eb9iymttiso677aiuyvuh1b020e8s20v/FX01102CN_01_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e60/w7b5ph0actixzqiru3xrhyf2ah7lowz2/FX01102CN_01_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f00/qqesmjloqhvlwajjkclfxo4unralq8rd/FX01102CN_01_black_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5bd/70ijwqv4dd7snfijkyddb3t7kyw9smci/FX01102CN_01_black_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4b9/aych3j41slo2g1u2m5ns8z5cbcetdt5w/FX01102CN_01_black_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/0d9/9hxgajypq64zjq2351jmwzl6o55ijiyx/FX01102CN_01_black_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/581/787bplgjinxnqu7s30vjxc1rex19sgwk/FX01102CN_01_black_25S_dop.jpg?v=1</picture>
+        <price>6990.00</price>
+        <store>false</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F235499%2F&amp;erid=E3</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01102CN-01-black-25S</vendorCode>
+      </offer>
+      <offer id="261451" available="true" bid="">
+        <categoryId>177</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 4. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01805CN-21-black-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные сапоги FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">узкое</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">текстиль/натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">35 мм</param>
+        <param name="Приподнятость пятки">30 мм</param>
+        <param name="Высота подошвы">5 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">3</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Цвет фурнитуры">золото/в цвет модели</param>
+        <param name="Отделка каблука">обтяжка материалом верха</param>
+        <param name="Вес">0,81 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/714/3ho9x7dnpi937aotx8mu79cwvrsbkjrh/FX01805CN_21_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/368/xny9g68sbw0lszi2liblonr60vzndpyo/FX01805CN_21_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6d0/5r2jh08s9arfyt0gyhaemjiytzjp0b2j/FX01805CN_21_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b48/0jjeh2ub73tb7h6owb6ijot5l0mab5zr/FX01805CN_21_black_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/964/yybgysn09b0ns9k0j33g0bdakk8krgcr/FX01805CN_21_black_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5d6/hs0r4tc9hd701h77i3h0yxasukpwp9xr/FX01805CN_21_black_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/156/hg0xi8cu7mq85p2kbjo65qxrrghqnjso/FX01805CN_21_black_26W_6_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/61b/m4w139v1li1ih6ng9i7cblv0i17iduju/FX01805CN_21_black_26W_7_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/aa5/g4gt8r61exy6dr2tpfn21lifj3wr5gte/FX01805CN_21_black_26W_dop.jpg?v=1</picture>
+        <price>46990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261451%2F&amp;erid=E4</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01805CN-21-black-26W</vendorCode>
+      </offer>
+      <offer id="239557" available="false" bid="">
+        <categoryId>53960</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 5. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01296CN-01-1-black-25S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские босоножки FIXTURE PREMIUM</name>
+        <oldprice>24990.00</oldprice>
+        <param name="Высота каблука" unit="см">8 - 10 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа (велюр)</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">80 мм</param>
+        <param name="Приподнятость пятки">80 мм</param>
+        <param name="Высота подошвы">4 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">пряжка</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Отделка каблука">обтяжка материалом верха</param>
+        <param name="Вес">0,41 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">48</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/668/e65f24jx2t8vx38md3pd86432b8hdox1/FX01296CN_01_1_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b27/bsyoebz3yf9gqo3u9fcemfhyc2ro8732/FX01296CN_01_1_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/577/a8wz87m05o8ohrudi6brnxbffjzutks3/FX01296CN_01_1_black_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b94/zrf06jgbexhsc14ylf0xzfq91fqk4q3r/FX01296CN_01_1_black_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/08e/5jmst8jased80a93npmtpb35z5w929jy/FX01296CN_01_1_black_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/8d6/vw71cjsihpqdzfmfx5ns488w16xycnwv/FX01296CN_01_1_black_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/05e/u21rjgorz3ylc6euupu73a092atl1bgh/FX01296CN_01_1_black_25S_dop.jpg?v=1</picture>
+        <price>12990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F239557%2F&amp;erid=E5</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01296CN-01-1-black-25S</vendorCode>
+      </offer>
+      <offer id="258738" available="false" bid="">
+        <categoryId>177337</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 6. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01565CN-03-coffee-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские балетки Мэри Джейн FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">до 2 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Коричневый</param>
+        <param name="Сезон">внесезонная</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральный мех (норка)/натуральная кожа</param>
+        <param name="Материал подкладки">текстиль/натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">10 мм</param>
+        <param name="Приподнятость пятки">10 мм</param>
+        <param name="Высота подошвы">4 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа (велюр)</param>
+        <param name="Вид застежки">пряжка</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">0,43 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/124/xp1k9r7n2idin4qgdhm9mfnbgxh56mpg/FX01565CN_03_coffee_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/8d6/yxj2trzhr442ga0lloezisp5264bk32u/FX01565CN_03_coffee_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a01/uo31aecbsiuyc9pf02nmvmaeovvizwbz/FX01565CN_03_coffee_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/348/81nwb3lavuijeox31rkbsozbe4mel49g/FX01565CN_03_coffee_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3c4/8a6ohmpxzvapfbev0kf8jgradya276k8/FX01565CN_03_coffee_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a3e/dmkiux4qp2oquir8hqfqe6n8vr1rfa1v/FX01565CN_03_coffee_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4f2/30otupy5g34bze3a1xzp8b2pq4ysl6h7/FX01565CN_03_coffee_26W_dop.jpg?v=1</picture>
+        <price>35990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F258738%2F&amp;erid=E6</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01565CN-03-coffee-26W</vendorCode>
+      </offer>
+      <offer id="261103" available="true" bid="">
+        <categoryId>177334</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 7. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01046CN-24-black-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные полусапоги FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">среднее</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">полушерсть</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">25 мм</param>
+        <param name="Приподнятость пятки">15 мм</param>
+        <param name="Высота подошвы">10 мм</param>
+        <param name="Температурный режим">-5..+10⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">полушерсть</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Отделка каблука">обтяжка кожей</param>
+        <param name="Вес">1 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/902/nkr3mvnkoi45av7m68cx9pib3aiwihu4/FX01046CN_24_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5c2/sv2odzlrg9bflz7owkrdolcydvjlahhw/FX01046CN_24_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/556/n6xi6448jz184a2w9av06apfq1127yno/FX01046CN_24_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c8e/mei4w8mf97x70hgugryzw9h0rsx9yc76/FX01046CN_24_black_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4f3/p4gastt042xj65uygticn76yk4pa82up/FX01046CN_24_black_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/36f/a46qr39des6oizagyk6oip6r1nwlgj6f/FX01046CN_24_black_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/2ee/5j24dgvbnwr79l3jnrxzprpdkmb2vwnx/FX01046CN_24_black_26W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/785/zhewkyg5dt2r5h6xucbsqp5t29mtnzwa/FX01046CN_24_black_26W_7_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a16/j7qrrlggcupl3c7ou7mhcvtibj7pkn5x/FX01046CN_24_black_26W_dop.jpg?v=1</picture>
+        <price>34990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261103%2F&amp;erid=E7</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01046CN-24-black-26W</vendorCode>
+      </offer>
+      <offer id="261067" available="true" bid="">
+        <categoryId>48506</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 8. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX00935CN-29-moro-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские зимние ботинки FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">34</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Размер" unit="RU">42</param>
+        <param name="Цвет">Коричневый</param>
+        <param name="Сезон">зимняя</param>
+        <param name="Голенище">среднее</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа (велюр)</param>
+        <param name="Материал подкладки">натуральный мех</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">35 мм</param>
+        <param name="Приподнятость пятки">15 мм</param>
+        <param name="Высота подошвы">18 мм</param>
+        <param name="Температурный режим">-20..-5⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральный мех</param>
+        <param name="Отделка каблука">резина</param>
+        <param name="Вес">0,88 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6c3/dg6p67z3blfpx2v7wfwwysunx5x5i6ph/FX00935CN_29_moro_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/456/2b5pt56th5ujb0myhebfq0jggxezlbmi/FX00935CN_29_moro_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9f5/jzhf8imo23d58jqrhjofxlu19ytzhedr/FX00935CN_29_moro_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/349/3bs8ic46m5rw2gitjjkb08higk52p36q/FX00935CN_29_moro_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a58/510tfsg2et7blu7t99f1fhjdeplm8aip/FX00935CN_29_moro_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5c8/zd0o289vo5fed58wvjxvwq7ayjwlr6hj/FX00935CN_29_moro_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/140/s2sdn0k018h3gw3x6bzht79ggb1jyidb/FX00935CN_29_moro_26W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a96/c59rg6svls63tb2s70uj1r5afax0o3rm/FX00935CN_29_moro_26W_dop.jpg?v=1</picture>
+        <price>34990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261067%2F&amp;erid=E8</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX00935CN-29-moro-26W</vendorCode>
+      </offer>
+      <offer id="247781" available="true" bid="">
+        <categoryId>159</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 9. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01671CN-03-cherry-26S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские туфли FIXTURE</name>
+        <oldprice>21990.00</oldprice>
+        <param name="Высота каблука" unit="см">от 10 см</param>
+        <param name="Размер" unit="RU">34</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">35.5</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">40.5</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Бордовый</param>
+        <param name="Сезон">внесезонная</param>
+        <param name="Подъём">низкий, средний</param>
+        <param name="Стопа">узкая, средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">100 мм</param>
+        <param name="Приподнятость пятки">100 мм</param>
+        <param name="Высота подошвы">3 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">пряжка</param>
+        <param name="Цвет фурнитуры">никель</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">0,45 кг</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">68</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/756/5sifrsg91b091umii63zu4isxqd4j1s8/FX01671CN_03_cherry_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d9e/czmw6dg32n7nqdcuijw1bw46k0iru4su/FX01671CN_03_cherry_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5b2/s8onzpel9xghpc5ic0zk74mmbh2jkd6a/FX01671CN_03_cherry_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/764/15gis8xw4j4cqmvon33zhw1aut0t32f6/FX01671CN_03_cherry_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5e0/iv24rgwnojriardt4lqgd1yzb7k2wt8r/FX01671CN_03_cherry_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/059/tpwgdpchgnxyfe9xxca995mwfnhgbj5v/FX01671CN_03_cherry_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/cbc/v2l1zap872sydud0d9mb6qyfh2wcqc3c/FX01671CN_03_cherry_26S_dop.jpg?v=1</picture>
+        <price>6990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F247781%2F&amp;erid=E9</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01671CN-03-cherry-26S</vendorCode>
+      </offer>
+      <offer id="261635" available="true" bid="">
+        <categoryId>84555</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 10. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01965CN-05-brown-white-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские зимние кеды FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">до 2 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Коричневый/Белый</param>
+        <param name="Сезон">зимняя</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа (велюр)/натуральный мех (овца)</param>
+        <param name="Материал подкладки">натуральный мех</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">5 мм</param>
+        <param name="Приподнятость пятки">5 мм</param>
+        <param name="Температурный режим">-5..+10⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральный мех</param>
+        <param name="Вид застежки">шнуровка</param>
+        <param name="Вес">0,7 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/85c/u1lo003mkf83jdwz1zdhv8b1d41x783w/FX01965CN_05_brown_white_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a6c/qobuhu269rhh8i2d8zlf0qzz18it7t6s/FX01965CN_05_brown_white_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e81/8z5zrkbdjkmyu77pp7hweooax60w28uu/FX01965CN_05_brown_white_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7a4/aystlluklogj27qd5jfje011zyfwig1b/FX01965CN_05_brown_white_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a59/zhjepi5231fn12kneavaugoib30ag8qt/FX01965CN_05_brown_white_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/77b/kp90f4foogj11su1m5fzi47eipzppiff/FX01965CN_05_brown_white_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d76/sfe8w52xysurhjpg4tkbkm8qa20uevba/FX01965CN_05_brown_white_26W_6_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/17a/fjvjeicro53o75k64sq4dcikhlbw7ot1/FX01965CN_05_brown_white_26W_dop.jpg?v=1</picture>
+        <price>28990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261635%2F&amp;erid=E10</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01965CN-05-brown-white-26W</vendorCode>
+      </offer>
+      <offer id="235323" available="true" bid="">
+        <categoryId>53961</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 11. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01056CN-01-black-25S</model>
+        <modified_time>1790317763</modified_time>
+        <name>женские летние сабо FIXTURE</name>
+        <oldprice>18990.00</oldprice>
+        <param name="Высота каблука" unit="см">до 2 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Размер" unit="RU">42</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит</param>
+        <param name="Высота видимой части каблука">10 мм</param>
+        <param name="Приподнятость пятки">5 мм</param>
+        <param name="Высота подошвы">2 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вес">0,42 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">32</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e48/fvvibwi2eqs18v9e5ieret6f6lhzo9ek/FX01056CN_01_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/802/bhyfzcz3r96aszi7mi9aqw0pp14nty9j/FX01056CN_01_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c2d/1ts6m9buqme4wl3aq97qyehzmvcjcv6q/FX01056CN_01_black_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/88d/qpbswbbp4o2i4rx8infnng78rb14uqds/FX01056CN_01_black_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/96c/buvpw4ra6rj1knrfuy6z75jgxp1zfdw8/FX01056CN_01_black_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f59/too3c8hbw86fihbz45dwqxwe3vpd3642/FX01056CN_01_black_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5ad/474cyegl88p1eg4a22hmx2mrji6ggh2g/FX01056CN_01_black_25S_dop.jpg?v=1</picture>
+        <price>12990.00</price>
+        <store>false</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F235323%2F&amp;erid=E11</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01056CN-01-black-25S</vendorCode>
+      </offer>
+      <offer id="261077" available="true" bid="">
+        <categoryId>163</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 12. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX00935CN-33-bambi-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные полуботинки FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">34</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Размер" unit="RU">42</param>
+        <param name="Цвет">Коричневый/Анималистичный принт</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Комплектация">комплект стелек: шерсть и мех</param>
+        <param name="Материал верха">натуральный мех (крс)</param>
+        <param name="Материал подкладки">полушерсть</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">35 мм</param>
+        <param name="Приподнятость пятки">15 мм</param>
+        <param name="Высота подошвы">18 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">полушерсть</param>
+        <param name="Вид застежки">шнуровка</param>
+        <param name="Отделка каблука">резина</param>
+        <param name="Вес">0,96 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/947/o02ox3axwccosw5ggl0wqt5pwy0bduji/FX00935CN_33_bambi_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7b1/qieeyc759i6b6t7lt29b1oqssz0i00z3/FX00935CN_33_bambi_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/691/imof7dnd5l0l3xo0p14f0hqjyzywkqdd/FX00935CN_33_bambi_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9aa/1r0gblvtsb3u547sbs9muzhrrvpkm6qw/FX00935CN_33_bambi_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9d2/n2r40i1d923acb9gtzlc6w3uyipj0pcz/FX00935CN_33_bambi_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/63d/okjii1q0610n55xv299fpz6d7lmqipke/FX00935CN_33_bambi_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ab8/5m2mfwo309bjox5anva8dg8ver0z15tg/FX00935CN_33_bambi_26W_6_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/07f/rtzicoim66nfrrbxwuzlhlxge8j9flqj/FX00935CN_33_bambi_26W_dop.jpg?v=1</picture>
+        <price>28990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261077%2F&amp;erid=E12</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX00935CN-33-bambi-26W</vendorCode>
+      </offer>
+      <offer id="241716" available="false" bid="">
+        <categoryId>177335</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 13. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01361CN-22-chocolate-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные жокейские сапоги FIXTURE</name>
+        <oldprice>38990.00</oldprice>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Коричневый</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">среднее</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">текстиль</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">30 мм</param>
+        <param name="Приподнятость пятки">20 мм</param>
+        <param name="Высота подошвы">10 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">текстиль</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Цвет фурнитуры">состаренное серебро</param>
+        <param name="Отделка каблука">обтяжка кожей</param>
+        <param name="Вес">1,3 кг</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">31</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/098/tbh7y562ke6n7nshbyvcsu98r1verlcl/FX01361CN_22_chocolate_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e04/xobtaw0y6itm1tzzd0ro2rtw4vbk11m4/FX01361CN_22_chocolate_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d3f/h1n76gcwqkr99q4hz6fo4zncqchaw2ki/FX01361CN_22_chocolate_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/200/rwgb302vf2zcs2ar59cizpve4qnz84yd/FX01361CN_22_chocolate_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3e3/nh0ha3mum68jzaf3k0stz3pybsj4fizr/FX01361CN_22_chocolate_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/af4/f7txelb45b4wm8nfl8wfdj418hqo8wzv/FX01361CN_22_chocolate_25W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/751/wocxtreeuspqz5tcmqqmmg6czw0pxp75/FX01361CN_22_chocolate_25W_dop.jpg?v=1</picture>
+        <price>26990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F241716%2F&amp;erid=E13</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01361CN-22-chocolate-25W</vendorCode>
+      </offer>
+      <offer id="247937" available="false" bid="">
+        <categoryId>133</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 14. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01721CN-01-walnut-26S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские балетки FIXTURE</name>
+        <oldprice>19990.00</oldprice>
+        <param name="Высота каблука" unit="см">до 2 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Коричневый</param>
+        <param name="Сезон">внесезонная</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит</param>
+        <param name="Высота видимой части каблука">5 мм</param>
+        <param name="Приподнятость пятки">5 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">пряжка</param>
+        <param name="Цвет фурнитуры">в цвет модели</param>
+        <param name="Вес">0,3 кг</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">65</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/819/xvf1jou69tuqfux30a36iybs9yb3t9ft/FX01721CN_01_walnut_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1e3/seta0dj7yn8dgbb77x21lkn5y9uc6hsm/FX01721CN_01_walnut_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d07/s978or5dk80fe32uiiz79v979ulpexxi/FX01721CN_01_walnut_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d0c/gbki4uzg85hjab0xubmhtwq0d0unpo7s/FX01721CN_01_walnut_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ed2/3jhn3iromo6crwupey8ba8g7it1t2v5b/FX01721CN_01_walnut_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/425/4tyunzsoxm70nuxwnshpl68tkct5fd47/FX01721CN_01_walnut_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/324/7xzrg1i5dqv986trb45839hpri137wf9/FX01721CN_01_walnut_26S_6_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e8a/ncuerctgmneaylc7ra6w2hk3pa532w2k/FX01721CN_01_walnut_26S_dop.jpg?v=1</picture>
+        <price>6990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F247937%2F&amp;erid=E14</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01721CN-01-walnut-26S</vendorCode>
+      </offer>
+      <offer id="260840" available="true" bid="">
+        <categoryId>120213</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 15. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX00187CN-35-brown-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные казаки FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">4 - 6 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Коричневый</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">среднее</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа (велюр)</param>
+        <param name="Материал подкладки">полушерсть</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">50 мм</param>
+        <param name="Приподнятость пятки">50 мм</param>
+        <param name="Высота подошвы">6 мм</param>
+        <param name="Температурный режим">-5..+10⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">полушерсть</param>
+        <param name="Цвет фурнитуры">серебро</param>
+        <param name="Отделка каблука">обтяжка кожей</param>
+        <param name="Вес">0,81 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/226/3viy5hy0q5lpzh6i8bhfc1fvm471zpxv/FX00187CN_35_brown_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b81/rkdj2df7rdjn0vo3gm9u98tq0y6e7ojf/FX00187CN_35_brown_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ade/3nm7us0tofmfu9rwshm532axri4ncatv/FX00187CN_35_brown_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b82/zpqtv93wzz4qn4fcoo0pe0pxz7ym58ci/FX00187CN_35_brown_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/943/n1zjzd1n0u8ql8fha9nwcnttek4luxia/FX00187CN_35_brown_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/83d/729wzpavm83ky67pj7xvr2jhig91cbzh/FX00187CN_35_brown_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/891/tjz0bahnq9cg4doybeenfpbrzhsgu9fi/FX00187CN_35_brown_26W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f21/nqjcgnhixh1d5o70c4u8oif6js0flsp7/FX00187CN_35_brown_26W_dop.jpg?v=1</picture>
+        <price>32990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F260840%2F&amp;erid=E15</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX00187CN-35-brown-26W</vendorCode>
+      </offer>
+      <offer id="239609" available="false" bid="">
+        <categoryId>134</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 16. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01987CN-07-black-25S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские летние кроссовки FIXTURE PREMIUM</name>
+        <oldprice>24990.00</oldprice>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">30 мм</param>
+        <param name="Приподнятость пятки">15 мм</param>
+        <param name="Высота подошвы">17 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">шнуровка</param>
+        <param name="Отделка каблука">резина</param>
+        <param name="Вес">0,56 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">40</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3f9/82koqggigaz8275msjgpybw6hy47v2x0/FX01987CN_07_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/15c/r17aowt7ww93yzq040xydbtbg77u87i5/FX01987CN_07_black_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/2e5/r1rx760qxz0ra71zrl3r0x2ib3bkaopk/FX01987CN_07_black_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/567/k3dpffjrui4s1bpwsxcxl8aruxwo4heu/FX01987CN_07_black_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f31/dd1f7fdlul1pqb6cc2el65kmpdrxiv9n/FX01987CN_07_black_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/684/1chs36hby4ni2erfnpyp4cq1ecmf2uzd/FX01987CN_07_black_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e9f/vtjdgj2oe34nbfoz05pojk9g9gp0b2x1/FX01987CN_07_black_25S_dop.jpg?v=1</picture>
+        <price>14990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F239609%2F&amp;erid=E16</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01987CN-07-black-25S</vendorCode>
+      </offer>
+      <offer id="244175" available="true" bid="">
+        <categoryId>123972</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 17. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01094CN-20-black-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные ботинки с эластичными вставками FIXTURE PREMIUM</name>
+        <oldprice>41990.00</oldprice>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">среднее</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">полушерсть</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">30 мм</param>
+        <param name="Приподнятость пятки">20 мм</param>
+        <param name="Высота подошвы">15 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">полушерсть</param>
+        <param name="Вид застежки">резинка</param>
+        <param name="Отделка каблука">обтяжка кожей</param>
+        <param name="Вес">0,96 кг</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">31</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/071/n9rgw60wqjmpso9nrjw8m1283slhe12r/FX01094CN_20_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/194/wo2xn4e9g1ngzfnczq6hledy5u466h3l/FX01094CN_20_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7be/8hvh3k0qzys74cvjvyvhgztq1yhvybsw/FX01094CN_20_black_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e4b/wvxaaovlijyf7z448mo7dpg2wduxaqqx/FX01094CN_20_black_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/125/0s0wq01e2lagpt7zkt9ocl870iozkljz/FX01094CN_20_black_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7b3/rcbymszra2bkwd5kbgjisn3imgmulzwe/FX01094CN_20_black_25W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b65/xmax0wy5siggbcqn7lxiy9z233y3o164/FX01094CN_20_black_25W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/945/lqeltnanb6wghfb63gcc9jay3yu3bi6p/FX01094CN_20_black_25W_dop.jpg?v=1</picture>
+        <price>28990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F244175%2F&amp;erid=E17</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01094CN-20-black-25W</vendorCode>
+      </offer>
+      <offer id="251063" available="true" bid="">
+        <categoryId>237072</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 18. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01761CN-02-black-26S</model>
+        <modified_time>1789800034</modified_time>
+        <name>женские летние вьетнамки FIXTURE PREMIUM</name>
+        <oldprice>23990.00</oldprice>
+        <param name="Высота каблука" unit="см">4 - 6 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">45 мм</param>
+        <param name="Приподнятость пятки">45 мм</param>
+        <param name="Высота подошвы">4 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Отделка каблука">обтяжка материалом верха</param>
+        <param name="Вес">0,41 кг</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">21</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/393/5tkexyxdtte25r6ukyxkqcdc1tdakzri/FX01761CN_02_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/bc1/87d1mlcpigsblzyidbwwlb8sml1volnr/FX01761CN_02_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d2b/12wb8dg9k0oc0db7xfkfdd7347lvhb9y/FX01761CN_02_black_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/95b/6hxvt73344a87bb35lek8rwia43cohot/FX01761CN_02_black_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6d9/j5yw1xm2gxf2g4qv6fyp8lnau9v4xs84/FX01761CN_02_black_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/fca/v0i16av0xpiasligxa1finlvyxbuxxbx/FX01761CN_02_black_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4de/8dr8qt7oqq8ooaptftuhvyya6xiy168s/FX01761CN_02_black_26S_6_dop.jpg?v=1</picture>
+        <price>18990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F251063%2F&amp;erid=E18</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01761CN-02-black-26S</vendorCode>
+      </offer>
+      <offer id="243396" available="true" bid="">
+        <categoryId>242055</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 19. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01460CN-20-black-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские зимние австралийские сапоги FIXTURE PORTAL</name>
+        <oldprice>24990.00</oldprice>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">зимняя</param>
+        <param name="Голенище">широкое</param>
+        <param name="Подъём">средний, высокий</param>
+        <param name="Стопа">средняя, широкая</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральный мех</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">20 мм</param>
+        <param name="Приподнятость пятки">5 мм</param>
+        <param name="Высота подошвы">4 мм</param>
+        <param name="Температурный режим">-20..-5⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральный мех</param>
+        <param name="Отделка каблука">резина</param>
+        <param name="Вес">0,7 кг</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">48</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/97b/lsprlvhosu313kewfzkv2ltbgxtqsm12/FX01460CN_20_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d99/p3afdmabyktczgjdzdwtqdc52x8dgorn/FX01460CN_20_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/440/wo9dura5mxlc3g1jpniatrcl0rp3mucs/FX01460CN_20_black_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/684/fotvzha52cfu4m7p8y0zptbuy02fffaf/FX01460CN_20_black_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/bec/xlo34uevybwgfgwt3zps3yaqn7tm13d6/FX01460CN_20_black_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a49/9zg3kif2xg1s12hdqsa60sy7ffl18ezt/FX01460CN_20_black_25W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/eaf/p3bolhdcquimy6zvfutrsx1tgmmsi2ik/FX01460CN_20_black_25W_6.jpg?v=1</picture>
+        <price>12990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F243396%2F&amp;erid=E19</url>
+        <vendor>FIXTURE PORTAL</vendor>
+        <vendorCode>FX01460CN-20-black-25W</vendorCode>
+      </offer>
+      <offer id="261147" available="true" bid="">
+        <categoryId>48502</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 20. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01422CN-22-black-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские демисезонные ботфорты FIXTURE PREMIUM</name>
+        <param name="Высота каблука" unit="см">8 - 10 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">среднее, узкое</param>
+        <param name="Подъём">низкий</param>
+        <param name="Стопа">узкая</param>
+        <param name="Материал верха">искусственная эластичная кожа/натуральная кожа</param>
+        <param name="Материал подкладки">текстиль/натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">80 мм</param>
+        <param name="Приподнятость пятки">80 мм</param>
+        <param name="Высота подошвы">4 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">3</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Цвет фурнитуры">золото/в цвет модели</param>
+        <param name="Отделка каблука">обтяжка материалом верха</param>
+        <param name="Вес">0,85 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b2a/z5zv2e26kii0wd4t8swaahml2pqosdqo/FX01422CN_22_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6de/rh83tpimx5agpjcnylxka2eq7b8ht2gn/FX01422CN_22_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/345/j4bnmck9ns795bywn5f5y9x8bqe0e2o9/FX01422CN_22_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3d7/m4s6ol3b9lmpweqjflaw15z52lfv54gn/FX01422CN_22_black_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/32f/yn6qajx19utsx8j15ioqr8ga9ji5tccw/FX01422CN_22_black_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a15/h1mmpd0pc5ksjdkien245yil4up6ssuo/FX01422CN_22_black_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/03f/1ng2uzwh37n08h7q51yz8z7atl1f9i75/FX01422CN_22_black_26W_6_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4a1/giosz6bg03xy67xvfy1174cxnf22sbsb/FX01422CN_22_black_26W_dop.jpg?v=1</picture>
+        <price>34990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F261147%2F&amp;erid=E20</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01422CN-22-black-26W</vendorCode>
+      </offer>
+      <offer id="260668" available="true" bid="">
+        <categoryId>240289</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 21. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01787CN-20-black-26W</model>
+        <modified_time>1789981351</modified_time>
+        <name>женские демисезонные чопперы FIXTURE PORTAL</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">широкое</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">искусственная кожа</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">20 мм</param>
+        <param name="Приподнятость пятки">55 мм</param>
+        <param name="Высота подошвы">35 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Отделка каблука">резина</param>
+        <param name="Вес">1,5 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b0c/myvdiuopawwo2uvziifdcg8fx7ryt47v/FX01787CN_20_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/cba/ujvq9zbmnzkwdrnp4ntfc143culf4m11/FX01787CN_20_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ec1/0wmvb2jrqmkh52p96hv543ee0jxz6yxf/FX01787CN_20_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/794/ni09wfte98b7131gnyy7b6pwf28ss65u/FX01787CN_20_black_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/802/ochhea43lm4np4nqaxw59ronfgtg3007/FX01787CN_20_black_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c83/6ehu2i2z9qbogwkhgs0spnqgi8ah26qm/FX01787CN_20_black_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1fc/69b7zzkexs012w2rbm0gnx0kl0ehw356/FX01787CN_20_black_26W_6_dop.jpg?v=1</picture>
+        <price>38990.00</price>
+        <store>false</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F260668%2F&amp;erid=E21</url>
+        <vendor>FIXTURE PORTAL</vendor>
+        <vendorCode>FX01787CN-20-black-26W</vendorCode>
+      </offer>
+      <offer id="236293" available="true" bid="">
+        <categoryId>174</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 22. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01251CN-02-elm-25S</model>
+        <modified_time>1788676041</modified_time>
+        <name>женские мокасины FIXTURE</name>
+        <oldprice>21990.00</oldprice>
+        <param name="Высота каблука" unit="см">до 2 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Зеленый</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">средний, высокий</param>
+        <param name="Стопа">средняя, широкая</param>
+        <param name="Материал верха">натуральная кожа (спилок)/натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">10 мм</param>
+        <param name="Приподнятость пятки">5 мм</param>
+        <param name="Высота подошвы">8 мм</param>
+        <param name="Полнота колодки">5</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Цвет фурнитуры">никель</param>
+        <param name="Вес">0,4 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">59</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/998/q6qaav04xcu1i2yqz17cwhni65pb4c9i/FX01251CN_02_elm_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a78/6b3n9qdkpoqx90l3stwms54qo0t1gppe/FX01251CN_02_elm_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/cd5/9nyeszyykjhkitpgyitglnzsr01fpqog/FX01251CN_02_elm_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/dfc/e41upx2lfigfbuhjyv3kwba142cp5hxl/FX01251CN_02_elm_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f94/a7mojiricun2349cytztl2l80nx5e6n4/FX01251CN_02_elm_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/bb3/9pxdkyx0ngjttkgo2ad3cz3lirerixad/FX01251CN_02_elm_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/491/m45egougwc4yzhy5p56qo5wzy5jh8lek/FX01251CN_02_elm_25S_dop.jpg?v=1</picture>
+        <price>8990.00</price>
+        <store>false</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F236293%2F&amp;erid=E22</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01251CN-02-elm-25S</vendorCode>
+      </offer>
+      <offer id="246515" available="true" bid="">
+        <categoryId>189217</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 23. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01278CN-06-black-26S</model>
+        <modified_time>1790145329</modified_time>
+        <name>женские мюли FIXTURE</name>
+        <oldprice>21990.00</oldprice>
+        <param name="Высота каблука" unit="см">от 10 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">100 мм</param>
+        <param name="Приподнятость пятки">100 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">пряжка</param>
+        <param name="Цвет фурнитуры">никель</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">0,47 кг</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">77</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/bcc/y1fcv8bvue0bqy679elfhpg8xoahsvav/FX01278CN_06_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/157/df52sl228ffxm9ziysk9t6hsrzlpi8i9/FX01278CN_06_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/906/ahgoefi1b48d2dxvqpi7zk0ybm0o2fxy/FX01278CN_06_black_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/18f/r4k494ywlyim707465hadfdqdw8wodc0/FX01278CN_06_black_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/283/f6dngd7xvxd8ixevfwu7hjw67gnx8nk7/FX01278CN_06_black_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/fb2/m034pibozf2modiux9fd9u8whcq23ypj/FX01278CN_06_black_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7b4/t4gg67ss2xw8gouj588h7se9v3ohkc9m/FX01278CN_06_black_26S_6_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3d7/v7jogmubyym9fea2u4we26myra58j390/FX01278CN_06_black_26S_dop.jpg?v=1</picture>
+        <price>4990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F246515%2F&amp;erid=E23</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01278CN-06-black-26S</vendorCode>
+      </offer>
+      <offer id="234847" available="true" bid="">
+        <categoryId>237071</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 24. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX00853CN-04-pink-25S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские туфли FIXTURE</name>
+        <oldprice>27990.00</oldprice>
+        <param name="Высота каблука" unit="см">от 10 см</param>
+        <param name="Размер" unit="RU">34</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Розовый</param>
+        <param name="Сезон">летняя</param>
+        <param name="Подъём">низкий, средний</param>
+        <param name="Стопа">узкая</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">100 мм</param>
+        <param name="Приподнятость пятки">100 мм</param>
+        <param name="Высота подошвы">2 мм</param>
+        <param name="Полнота колодки">3</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">0,44 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">46</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9d2/xn71gj2nnz1zdmjfq5u30ykxfdrcunc6/FX00853CN_04_pink_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/440/3qwp69qthw2vi3lnaknncvqhou8pzfr2/FX00853CN_04_pink_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/bab/2lmang84ocpjczuceelhhe43m4tg6n4x/FX00853CN_04_pink_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/55e/3ofq0rl7pgwxh62b96p20t6a7qa7xjh1/FX00853CN_04_pink_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/407/kmcymancy72917a5fvbh64ealr7y5baf/FX00853CN_04_pink_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/434/qu1j9bolrfjc2p7rns9oxb7isqvj4815/FX00853CN_04_pink_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5db/t5kramn18f3fl9lwuqzkk2roa2adxzky/FX00853CN_04_pink_25S_dop.jpg?v=1</picture>
+        <price>14990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F234847%2F&amp;erid=E24</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX00853CN-04-pink-25S</vendorCode>
+      </offer>
+      <offer id="240980" available="true" bid="">
+        <categoryId>237071</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 25. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01010CN-01-mediterra-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские туфли FIXTURE</name>
+        <oldprice>19990.00</oldprice>
+        <param name="Высота каблука" unit="см">от 10 см</param>
+        <param name="Размер" unit="RU">34</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">36.5</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">37.5</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">38.5</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">39.5</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Бирюзовый</param>
+        <param name="Сезон">внесезонная</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">100 мм</param>
+        <param name="Приподнятость пятки">100 мм</param>
+        <param name="Высота подошвы">2 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">0,45 кг</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">45</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ed9/auj1nobno6rie7kmxgk2isi7y88k0x5k/FX01010CN_01_mediterra_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/2ab/pboy1i9l7eu05bovn2yxeux6hvsbhe59/FX01010CN_01_mediterra_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/064/sxt5jftz2bxwkjxahlfhcszhbgks4hg5/FX01010CN_01_mediterra_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/8fb/61n4gs24ejwt50ogl19kz0pe5t4kuxx3/FX01010CN_01_mediterra_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e09/m8o155ht7grp4smohka5n1e70x74iv01/FX01010CN_01_mediterra_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/401/6d3mwwsuqgorei0363v2kp32cpswt77z/FX01010CN_01_mediterra_25W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/33e/qx3hmos2qcu00z3hnn0qh99wo3monsbb/FX01010CN_01_mediterra_25W_dop.jpg?v=1</picture>
+        <price>10990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F240980%2F&amp;erid=E25</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX01010CN-01-mediterra-25W</vendorCode>
+      </offer>
+      <offer id="240453" available="false" bid="">
+        <categoryId>53979</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 26. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX00446CN-06-dk.brown-25W</model>
+        <modified_time>1789541325</modified_time>
+        <name>женские демисезонные лоферы FIXTURE</name>
+        <oldprice>19990.00</oldprice>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">33</param>
+        <param name="Размер" unit="RU">34</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Размер" unit="RU">42</param>
+        <param name="Цвет">Коричневый</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа (велюр)</param>
+        <param name="Материал подкладки">текстиль/натуральная кожа</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">30 мм</param>
+        <param name="Приподнятость пятки">15 мм</param>
+        <param name="Высота подошвы">20 мм</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вес">0,56 кг</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">10</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c72/1ors7ucugn5z4rhp0hmfgaxzpi3qtfu8/FX00446CN_06_dk.brown_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ec7/7jninzux5w422ot9bx6vnr1syqwxgp9j/FX00446CN_06_dk.brown_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a30/iyulbuwf4evho3jdm2ax5xuk6vqg9gqo/FX00446CN_06_dk.brown_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d47/imp2m9ssevn6kv2qf5jscjusr4885q5v/FX00446CN_06_dk.brown_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/570/rwvqh3zr2runsfm1olrs9y3boq49fnqp/FX00446CN_06_dk.brown_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b78/vau2z2iwkw73apyt0mkf3cn4fw6w3kgs/FX00446CN_06_dk.brown_25W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/cbd/le06vxum8q2qliocwxjxfz1bdxxwuxgk/FX00446CN_06_dk.brown_25W_dop.jpg?v=1</picture>
+        <price>17990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F240453%2F&amp;erid=E26</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX00446CN-06-dk.brown-25W</vendorCode>
+      </offer>
+      <offer id="259521" available="false" bid="">
+        <categoryId>166</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 27. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX00761CN-21-dk.bordo-26W</model>
+        <modified_time>1790231304</modified_time>
+        <name>женские демисезонные ботильоны FIXTURE</name>
+        <oldprice>24990.00</oldprice>
+        <param name="Высота каблука" unit="см">8 - 10 см</param>
+        <param name="Размер" unit="RU">35</param>
+        <param name="Размер" unit="RU">36</param>
+        <param name="Размер" unit="RU">37</param>
+        <param name="Размер" unit="RU">38</param>
+        <param name="Размер" unit="RU">39</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Цвет">Бордовый</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">узкое</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">текстиль/натуральная кожа</param>
+        <param name="Материал подошвы">тунит/резина</param>
+        <param name="Высота видимой части каблука">80 мм</param>
+        <param name="Приподнятость пятки">80 мм</param>
+        <param name="Высота подошвы">2 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Цвет фурнитуры">в цвет модели</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">0,64 кг</param>
+        <param name="Collection">26W</param>
+        <param name="Скидка">20</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/119/vjzclki9of9yhw2p95dmzu29rdz24oi7/FX00761CN_21_dk.bordo_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c49/o1cbb165jx5u2g20vx6g253ill1plw95/FX00761CN_21_dk.bordo_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/8e7/wm5i3wdfuv4vl2lrw558hne6zo66qnpb/FX00761CN_21_dk.bordo_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1f2/ulekahqfqdlt75lufra2uwqk5ni0zq0n/FX00761CN_21_dk.bordo_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c80/8fp2voqs0idwjxbgozucic3w4qfxfcpy/FX00761CN_21_dk.bordo_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/85e/3qzma87l5ah5898s402dbnow6jy8e0at/FX00761CN_21_dk.bordo_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/89c/hh0j9bewefludo12t3ynsr0dyzqwfrcj/FX00761CN_21_dk.bordo_26W_6.jpg?v=1</picture>
+        <price>19990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F259521%2F&amp;erid=E27</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX00761CN-21-dk.bordo-26W</vendorCode>
+      </offer>
+      <offer id="259296" available="false" bid="">
+        <categoryId>120213</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 28. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01851CN-20-black-26W</model>
+        <modified_time>1789800034</modified_time>
+        <name>мужские демисезонные казаки FIXTURE × GOTLEB</name>
+        <param name="Высота каблука" unit="см">2 - 4 см</param>
+        <param name="Размер" unit="RU">40</param>
+        <param name="Размер" unit="RU">41</param>
+        <param name="Размер" unit="RU">42</param>
+        <param name="Размер" unit="RU">43</param>
+        <param name="Размер" unit="RU">44</param>
+        <param name="Размер" unit="RU">45</param>
+        <param name="Цвет">Черный</param>
+        <param name="Сезон">демисезонная</param>
+        <param name="Голенище">среднее</param>
+        <param name="Подъём">средний</param>
+        <param name="Стопа">средняя</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Материал подошвы">резина</param>
+        <param name="Высота видимой части каблука">35 мм</param>
+        <param name="Приподнятость пятки">25 мм</param>
+        <param name="Высота подошвы">10 мм</param>
+        <param name="Температурный режим">0..+15⁰C</param>
+        <param name="Полнота колодки">4</param>
+        <param name="Материал стельки">натуральная кожа</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Цвет фурнитуры">темный никель</param>
+        <param name="Отделка каблука">окраска</param>
+        <param name="Вес">1,14 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/371/2oo0cryi99bgz9fosvyx625kcqo8yfhl/EG01851CN_20_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/33a/k0xvatf98gp5omjvqt1hzqj76jtbz671/EG01851CN_20_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9ad/uu7h5zdma3wa7wk7vh5v4it17f5q8xo0/EG01851CN_20_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/af8/v1ze5niorzu229libj38idkzt30iqmxu/EG01851CN_20_black_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/368/rca2w0djjf0wenbb6bbiy2ihf6s71osz/EG01851CN_20_black_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5ca/zc6m3coshchh7e0zw9k0ps7w7966nb2m/EG01851CN_20_black_26W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b3e/5h5yfshnd4tmue2r9s9hp256u60f0vqd/EG01851CN_20_black_26W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/31f/j523wiyes4e81vzi8ols05anxog9pqwv/EG01851CN_20_black_26W_7.jpg?v=1</picture>
+        <price>33990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F259296%2F&amp;erid=E28</url>
+        <vendor>FIXTURE × GOTLEB</vendor>
+        <vendorCode>FX01851CN-20-black-26W</vendorCode>
+      </offer>
+      <offer id="244939" available="false" bid="">
+        <categoryId>237079</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 29. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX30915CN-01-black-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женская сумка-багет FIXTURE PREMIUM</name>
+        <oldprice>32990.00</oldprice>
+        <param name="Комплектация">короткая ручка и длинный ремень,  ремень текстильный</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">хлопок</param>
+        <param name="Высота">12 см</param>
+        <param name="Ширина">24,5 см</param>
+        <param name="Глубина сумки">8,5 см</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Высота ручек">30 cм</param>
+        <param name="Длина съемного ремешка">65 cм</param>
+        <param name="Модель сумки">на плечо</param>
+        <param name="Количество карманов">1</param>
+        <param name="Количество отделений">1</param>
+        <param name="Цвет фурнитуры">серебро</param>
+        <param name="Вес">0,53 кг</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">48</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/25f/15ly8y32hwz7neyogklir1yjou78xa7b/FX30915CN_01_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/357/wlc1bdsx86v7c1kula27pwee5zxedfw0/FX30915CN_01_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/bd6/o1ra884o0q0qxdx0zrgpqv5t06vm2urs/FX30915CN_01_black_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/89b/od8fh0tqrnc6avwwyjg7glh0hq0k7ci6/FX30915CN_01_black_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/dbc/bi6pghaj3f1k20k1d2o32qgbdjhxomjk/FX30915CN_01_black_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/833/0qlb1th19k0vjyjxphr63gzc66p00d7v/FX30915CN_01_black_25W_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/77d/1lv7q5b5l105mzpumi24o2iym8yi10wt/FX30915CN_01_black_25W_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c0e/7amjj09ecmzx41cs1xga38l2vpqdb7t0/FX30915CN_01_black_25W_7.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/034/s2j7cezl9nw2ghpugjjecvl4e45f45rd/FX30915CN_01_black_25W_dop.jpg?v=1</picture>
+        <price>16990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F244939%2F&amp;erid=E29</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX30915CN-01-black-25W</vendorCode>
+      </offer>
+      <offer id="248306" available="true" bid="">
+        <categoryId>120216</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 30. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX30427CN-01-black-26S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женская мини-сумка FIXTURE</name>
+        <oldprice>19990.00</oldprice>
+        <param name="Комплектация">короткая ручка и длинный ремень,  съемная цепочка</param>
+        <param name="Материал верха">натуральная кожа (велюр)</param>
+        <param name="Материал подкладки">полиэстер</param>
+        <param name="Высота">13 см</param>
+        <param name="Ширина">19,5 см</param>
+        <param name="Глубина сумки">7,5 см</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Высота ручек">8 cм</param>
+        <param name="Длина съемного ремешка">66 cм</param>
+        <param name="Модель сумки">на короткой ручке</param>
+        <param name="Количество карманов">2</param>
+        <param name="Количество отделений">2</param>
+        <param name="Цвет фурнитуры">никель</param>
+        <param name="Вес">0,53 кг</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">45</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/012/cftrsyepsz85dx3s2a34ragmr7esv6ng/FX30427CN_01_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5d3/4f5ynnok1tukb51r3yu55z5uytaix4te/FX30427CN_01_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/98f/wblrhhatqdx6htxj18iygbsx7vmhltgg/FX30427CN_01_black_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/63d/mmi0jaudi0d62nfvx5rnr2tza2zv9zl1/FX30427CN_01_black_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7a9/myygg4t3q23bximhunqbjvkly42bz18b/FX30427CN_01_black_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/912/j2svndyvl9l6k8aa16mk2sglx0bsqdaa/FX30427CN_01_black_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/634/l06dpr9ey58wefiwmthh7yr92evdau5l/FX30427CN_01_black_26S_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/633/ytk79wcyz8yynzbwuu0pjb7yl74pxjn8/FX30427CN_01_black_26S_7.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6c6/2n2uhfci46sr2joz6g6lemcf0wylhh2z/FX30427CN_01_black_26S_dop.jpg?v=1</picture>
+        <price>10990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F248306%2F&amp;erid=E30</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX30427CN-01-black-26S</vendorCode>
+      </offer>
+      <offer id="262280" available="false" bid="">
+        <categoryId>60575</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 31. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX30480-black-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женский клатч FIXTURE PREMIUM</name>
+        <param name="Комплектация">ремень-цепочка</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">искусственная кожа</param>
+        <param name="Высота">20 см</param>
+        <param name="Ширина">12 см</param>
+        <param name="Глубина сумки">4,5 см</param>
+        <param name="Вид застежки">замок</param>
+        <param name="Высота ручек">8 cм</param>
+        <param name="Длина съемного ремешка">120 cм</param>
+        <param name="Модель сумки">на короткой ручке</param>
+        <param name="Количество карманов">3</param>
+        <param name="Количество отделений">3</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">0,35 кг</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/920/swwgqcuq8kunsh8zltmuzskuk2ww5535/FX30480_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/0d2/btuiapaasduc7amkvk39izh08t0p44b5/FX30480_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/62c/xppojgidmt2z2lfd03fufo7d20mnkczy/FX30480_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/737/2s3x6pbyqq4qla1m0bqnpddbhid1xw34/FX30480_black_26W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/53e/7wi6jp1wcyp70qus0siu3st4ruio6659/FX30480_black_26W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/dd5/t2sfv8m58flcf0mixsx2lhawy2zaur2r/FX30480_black_26W_dop.jpg?v=1</picture>
+        <price>23990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F262280%2F&amp;erid=E31</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX30480-black-26W</vendorCode>
+      </offer>
+      <offer id="251277" available="true" bid="">
+        <categoryId>237074</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 32. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX30101CN-01-vanilla-26S</model>
+        <modified_time>1790231304</modified_time>
+        <name>женский кисет FIXTURE PREMIUM</name>
+        <param name="Комплектация">съемная цепочка, короткая ручка и длинный ремень</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">хлопок</param>
+        <param name="Высота">18 см</param>
+        <param name="Ширина">34 см</param>
+        <param name="Глубина сумки">10 см</param>
+        <param name="Вид застежки">магнитная кнопка</param>
+        <param name="Высота ручек">13 cм</param>
+        <param name="Длина съемного ремешка">35 cм</param>
+        <param name="Модель сумки">на короткой ручке</param>
+        <param name="Количество карманов">1</param>
+        <param name="Количество отделений">1</param>
+        <param name="Цвет фурнитуры">серебро</param>
+        <param name="Вес">0,49 кг</param>
+        <param name="Collection">26S</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/21e/anuzd9dwp75xqq3f3hn0o19xfjwgkine/FX30101CN_01_vanilla_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6d0/5zdp4vzq1g4v6kk1x01pedvly2zeebzs/FX30101CN_01_vanilla_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ee9/wngys27lusjcr60svzm8qlmyeft4qg33/FX30101CN_01_vanilla_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e6a/d9cyn56vzhyvsx8c03joy8tqyn06o1si/FX30101CN_01_vanilla_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d6b/lr06xmfjaxo5i1zts32r7oscp5ozoz8n/FX30101CN_01_vanilla_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a2b/lj9f8wkbjrz5ety5242vfszco0gx6mgg/FX30101CN_01_vanilla_26S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ecb/i76903psg4l4y175ys23l0yd8h2aofe7/FX30101CN_01_vanilla_26S_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f0a/5gdlco80vxfan3d9c3r2yskzellfey44/FX30101CN_01_vanilla_26S_7.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/886/ers0utah906e3q4ln8e975xr15v09muh/FX30101CN_01_vanilla_26S_dop.jpg?v=1</picture>
+        <price>28990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F251277%2F&amp;erid=E32</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX30101CN-01-vanilla-26S</vendorCode>
+      </offer>
+      <offer id="249859" available="true" bid="">
+        <categoryId>53976</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 33. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX01002-white-black-26S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женская косметичка FIXTURE PREMIUM</name>
+        <oldprice>5990.00</oldprice>
+        <param name="Материал верха">нейлон</param>
+        <param name="Материал подкладки">полиэстер</param>
+        <param name="Высота">11 см</param>
+        <param name="Ширина">18 см</param>
+        <param name="Вид застежки">молния</param>
+        <param name="Модель сумки">дорожная</param>
+        <param name="Количество карманов">3</param>
+        <param name="Количество отделений">1</param>
+        <param name="Цвет фурнитуры">серебро</param>
+        <param name="Вес">120 г</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">17</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f99/814blfctzlfcjj7ct3ms3aat6vzzojbb/FX01002_white_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/67c/4yrel7fbsv5msfacph8jm9aj5w38yut5/FX01002_white_black_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/312/lkbwsrpmpqbsfaeugrkb93308p60ezbh/FX01002_white_black_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1dd/d39e7u5a7td3kxcg4hg1qgo8v3fbwwla/FX01002_white_black_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/947/u1eo6lku2i6p0wbapdm21bdfs2ocb84e/FX01002_white_black_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/fd0/89wahs3ez2grn16on1im2qvqxzevhkcj/FX01002_white_black_26S_5_dop.jpg?v=1</picture>
+        <price>4990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F249859%2F&amp;erid=E33</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX01002-white-black-26S</vendorCode>
+      </offer>
+      <offer id="237326" available="true" bid="">
+        <categoryId>120218</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 34. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX39483CN-02-oak-25S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женский шоппер и кошелек (комплект) FIXTURE</name>
+        <oldprice>24990.00</oldprice>
+        <param name="Комплектация">длинный ремень,  съемный кошелек</param>
+        <param name="Материал верха">нат. кожа (спилок)/натуральная кожа/искусственная кожа</param>
+        <param name="Материал подкладки">полиэстер/спандекс</param>
+        <param name="Высота">25 см</param>
+        <param name="Ширина">34 см</param>
+        <param name="Глубина сумки">15 см</param>
+        <param name="Вид застежки">кнопки</param>
+        <param name="Высота ручек">11,5 cм</param>
+        <param name="Длина съемного ремешка">110 cм</param>
+        <param name="Модель сумки">на короткой ручке</param>
+        <param name="Количество карманов">2</param>
+        <param name="Количество отделений">1</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">1,1 кг</param>
+        <param name="Collection">25S</param>
+        <param name="Скидка">24</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/964/gv245xxtlxc1gavkhtzen0berqkn0xrc/FX39483CN_02_oak_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/a4a/p9uql0tr8soydye2ubidzondn2a6p9gj/FX39483CN_02_oak_25S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e85/miuwlqiw1zklvn09qsei4r703tn1jeq4/FX39483CN_02_oak_25S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/cf5/wzhsdklnlv69kxxkd1v7w9cgl4z5jz2w/FX39483CN_02_oak_25S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ba4/z1k1jfj4s91n2zccd6q3goxatzwukjlc/FX39483CN_02_oak_25S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/8f4/dhbvr105l6yltogg2qjutcvyxxcpzu5b/FX39483CN_02_oak_25S_5.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/18c/mpejavt2uudardo781w3qeqm6rftnzbs/FX39483CN_02_oak_25S_6.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/0c6/20d2742ceno0hr6bmvkd7kxhhxxwkp5h/FX39483CN_02_oak_25S_dop.jpg?v=1</picture>
+        <price>18990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F237326%2F&amp;erid=E34</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX39483CN-02-oak-25S</vendorCode>
+      </offer>
+      <offer id="242689" available="true" bid="">
+        <categoryId>48503</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 35. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX32192-berry-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женский ремень FIXTURE</name>
+        <oldprice>4990.00</oldprice>
+        <param name="Размер" unit="RU">70</param>
+        <param name="Размер" unit="RU">75</param>
+        <param name="Размер" unit="RU">80</param>
+        <param name="Размер" unit="RU">85</param>
+        <param name="Размер" unit="RU">90</param>
+        <param name="Размер" unit="RU">95</param>
+        <param name="Размер" unit="RU">100</param>
+        <param name="Цвет">Бордовый</param>
+        <param name="Материал верха">натуральная лакированная кожа</param>
+        <param name="Материал подкладки">натуральная кожа</param>
+        <param name="Ширина">1,4 см</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">80 г</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">40</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/88d/y6byln3b1ik3wzumyql5q7itcmexecif/FX32192_berry_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3eb/e6b8qo6trqva39ffl8fl4oqoocx0xo2q/FX32192_berry_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/110/3a2wpk331anxwdh0o6pc3etornqhqr9c/FX32192_berry_25W_dop.jpg?v=1</picture>
+        <price>2990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F242689%2F&amp;erid=E35</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX32192-berry-25W</vendorCode>
+      </offer>
+      <offer id="262376" available="true" bid="">
+        <categoryId>213</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 36. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX33026-black-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские перчатки FIXTURE PREMIUM</name>
+        <param name="Размер" unit="RU">6.5</param>
+        <param name="Размер" unit="RU">7</param>
+        <param name="Размер" unit="RU">7.5</param>
+        <param name="Размер" unit="RU">8</param>
+        <param name="Размер" unit="RU">8.5</param>
+        <param name="Цвет">Черный</param>
+        <param name="Длина">21,5 cм</param>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">полиэстер</param>
+        <param name="Высота">21,5 см</param>
+        <param name="Ширина">9,2 см</param>
+        <param name="Вес">70 г</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/719/dzbbx19ynpr13y3ewu7yawt5abh10rvs/FX33026_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/de3/molwf5wfymvhrbcjl2ce23cusom88ibp/FX33026_black_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1ea/zs0tv5hk07m7sozluq4hw65okbvfqewd/FX33026_black_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b47/g5057fnl39tp58xzx9aefayz0qa9usvj/FX33026_black_26W_dop.jpg?v=1</picture>
+        <price>6990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F262376%2F&amp;erid=E36</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX33026-black-26W</vendorCode>
+      </offer>
+      <offer id="245227" available="false" bid="">
+        <categoryId>48511</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 37. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX45018-black-25W</model>
+        <modified_time>1790145329</modified_time>
+        <name>женская шапка FIXTURE PREMIUM</name>
+        <param name="Материал верха">кашемир 100%</param>
+        <param name="Высота">26 см</param>
+        <param name="Ширина">24,5 см</param>
+        <param name="Вес">60 г</param>
+        <param name="Collection">25W</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/d39/54a4zg6aj0jcie26j42ghd3rnuqwx6wz/FX45018_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6b0/ae0rpje6q3jnvvdtlnkk58y0aqhrbixt/FX45018_black_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/008/smwvhw47xd12c06j34l437vmm1fgomoo/FX45018_black_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/7bd/cptoz4kwqu5aa87nkagmkaivj0ppct2t/FX45018_black_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/08e/mezcgsb6pboippjmhcf91b5685xefzf8/FX45018_black_25W_dop.jpg?v=1</picture>
+        <price>9990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F245227%2F&amp;erid=E37</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX45018-black-25W</vendorCode>
+      </offer>
+      <offer id="262063" available="true" bid="">
+        <categoryId>48510</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 38. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX44721-grey-crema-26W</model>
+        <modified_time>1789800034</modified_time>
+        <name>женский шарф FIXTURE</name>
+        <param name="Материал верха">шерсть 100%</param>
+        <param name="Высота">170 см</param>
+        <param name="Ширина">33 см</param>
+        <param name="Вес">130 г</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5e6/76hpc5mr8v72eiii25btjaqm4mtoa9yr/FX44721_grey_crema_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c9b/8lmaj41uevcxqholnmvtoyupgnm00mvf/FX44721_grey_crema_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/548/fc93isq5temj9l2t3m9vaatbpmd5lhni/FX44721_grey_crema_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/653/tv9igxm6t4e4iiuemkbu9osktr60p6wp/FX44721_grey_crema_26W_3_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9bf/wpsrrdavt80sgbw6kkxqkb3y4beowfba/FX44721_grey_crema_26W_dop.jpg?v=1</picture>
+        <price>6990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F262063%2F&amp;erid=E38</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX44721-grey-crema-26W</vendorCode>
+      </offer>
+      <offer id="258848" available="true" bid="">
+        <categoryId>240288</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 39. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX44184-01-multi-26W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женский платок FIXTURE PREMIUM</name>
+        <param name="Материал верха">мериносовая шерсть 75%/шелк 25%</param>
+        <param name="Высота">88 см</param>
+        <param name="Ширина">88 см</param>
+        <param name="Вес">170 г</param>
+        <param name="Collection">26W</param>
+        <pickup>true</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/23d/o1lwupa6tvefuhncmpev1oh3rwmu6qti/FX44184_01_multi_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/124/u2vn1ttlgzqynhx9acjuzfkh5d4kzqcy/FX44184_01_multi_26W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/3d3/rw65c7d0paifialgpzk2pjohd697kttl/FX44184_01_multi_26W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/e14/8wsj3b0yo9fyce1ehdib9crd38vixf75/FX44184_01_multi_26W_3_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/966/2lchu0t6jw3mgcuo8gospnmwwq68z182/FX44184_01_multi_26W_4_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ee0/3eppy8ijpzbt7tkdh0lr335i91ecab83/FX44184_01_multi_26W_dop.jpg?v=1</picture>
+        <price>15990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F258848%2F&amp;erid=E39</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX44184-01-multi-26W</vendorCode>
+      </offer>
+      <offer id="244974" available="false" bid="">
+        <categoryId>237069</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 40. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX32241-rich-gold-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женская цепь на пояс FIXTURE PREMIUM</name>
+        <oldprice>10990.00</oldprice>
+        <param name="Материал верха">цинковый сплав 100%</param>
+        <param name="Ширина">2,4 см</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">200 г</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">36</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b00/rfil2e2ussemnk5koi6m1yc5wksx4mf9/FX32241_rich_gold_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/506/ijikznp11qivkweqo1oxqdebxq6yg0c0/FX32241_rich_gold_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b4f/rxy39jm047sakc374ijbg0cqgx0mew3r/FX32241_rich_gold_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/99a/o514gebls9zkwrsuyw1tzz3l22iyoh27/FX32241_rich_gold_25W_4.jpg?v=1</picture>
+        <price>6990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F244974%2F&amp;erid=E40</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX32241-rich-gold-25W</vendorCode>
+      </offer>
+      <offer id="243197" available="true" bid="">
+        <categoryId>350</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 41. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX49605-silver-gold-25W</model>
+        <modified_time>1790403985</modified_time>
+        <name>женские серьги FIXTURE</name>
+        <param name="Материал верха">медь 100%</param>
+        <param name="Высота">2 см</param>
+        <param name="Ширина">1,6 см</param>
+        <param name="Вес">10 г</param>
+        <param name="Collection">25W</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c77/2uxqjvcepgg9lyog6zppasd60eys8rtk/FX49605_silver_gold_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/89d/o301jk2xm8xst7269xkwlnnjurfs97bj/FX49605_silver_gold_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ba6/rmxdnj434uw6af7w91656j78cn2n3hlz/FX49605_silver_gold_25W_dop.jpg?v=1</picture>
+        <price>4990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F243197%2F&amp;erid=E41</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX49605-silver-gold-25W</vendorCode>
+      </offer>
+      <offer id="248691" available="false" bid="">
+        <categoryId>60577</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 42. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX47989-white-gold-26S</model>
+        <modified_time>1790403985</modified_time>
+        <name>женское кольцо FIXTURE</name>
+        <param name="Размер" unit="RU">XS/S</param>
+        <param name="Размер" unit="RU">M/L</param>
+        <param name="Цвет">Белый/Золотой</param>
+        <param name="Материал верха">медь 65%/эпоксидная смола 35%</param>
+        <param name="Ширина">0,9 см</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">20 г</param>
+        <param name="Collection">26S</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/b9c/rsr9feu8zcd4345lz8bcbcbfit77on4c/FX47989_white_gold_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/788/yh9751b19ptcx5dod179wnedyzxz1y28/FX47989_white_gold_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1fd/fl2b3xngm2tpi0j2a8v5w32lytntwl3k/FX47989_white_gold_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/68d/ohrjmtsi736ksvm7vyj1vf0co6bizu0k/FX47989_white_gold_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/9b6/cyrujq7rq5ukms1spl8sws5kdl7vwwyg/FX47989_white_gold_26S_dop.jpg?v=1</picture>
+        <price>5990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F248691%2F&amp;erid=E42</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX47989-white-gold-26S</vendorCode>
+      </offer>
+      <offer id="248732" available="false" bid="">
+        <categoryId>53985</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 43. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX48877-gold-26S</model>
+        <modified_time>1790231304</modified_time>
+        <name>женские солнцезащитные очки FIXTURE</name>
+        <oldprice>6990.00</oldprice>
+        <param name="Комплектация">чехол,  салфетка,  комплект дополнительных винтов</param>
+        <param name="Длина дужки">14,5 cм</param>
+        <param name="Фильтр (UV filter)">uv400</param>
+        <param name="Категория фильтра">3</param>
+        <param name="Коэффициент пропускания солнечного света">8-18%</param>
+        <param name="Материал верха">сталь 60%/пластик 40%</param>
+        <param name="Высота">5,3 см</param>
+        <param name="Ширина">14,5 см</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">20 г</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">72</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/343/4qhlzz31mjvs3ceqai3lo2vs13hwb2j1/FX48877_gold_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/5fb/i71xpvvgeff2y1gjtjkr1tlj0rswx1n2/FX48877_gold_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/99b/4mw7nsurgt856t907besqlvhbqe7u01w/FX48877_gold_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/8e6/rx3em5pnoh52hptz87sc1bq72u23yi1t/FX48877_gold_26S_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/444/1c97y2jk6tjwwo2t2c8yz3nrnybsrogj/FX48877_gold_26S_dop.jpg?v=1</picture>
+        <price>1990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F248732%2F&amp;erid=E43</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX48877-gold-26S</vendorCode>
+      </offer>
+      <offer id="248708" available="false" bid="">
+        <categoryId>182295</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 44. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX48268-gold-white-26S</model>
+        <modified_time>1790063654</modified_time>
+        <name>женский брелок FIXTURE</name>
+        <oldprice>5990.00</oldprice>
+        <param name="Материал верха">медь 45%/цинковый сплав 45%/натуральная кожа 10%</param>
+        <param name="Высота">16,5 см</param>
+        <param name="Ширина">2,4 см</param>
+        <param name="Цвет фурнитуры">золото</param>
+        <param name="Вес">40 г</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">50</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/ba9/a8rwd6axh6lj3nsc9i6wwxilndtfz98x/FX48268_gold_white_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/024/x6010d9o699goi5ihbdpeu1yrfvxnm7w/FX48268_gold_white_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/c7e/h87bz92nof6oaknig8yzfok1ox7ithmn/FX48268_gold_white_26S_2_dop.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/923/1l8y8yz06gwbyadwlc1lvgfvdtce8da1/FX48268_gold_white_26S_dop.jpg?v=1</picture>
+        <price>2990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F248708%2F&amp;erid=E44</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX48268-gold-white-26S</vendorCode>
+      </offer>
+      <offer id="251565" available="true" bid="">
+        <categoryId>240287</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 45. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX46541-black-white-26S</model>
+        <modified_time>1784212512</modified_time>
+        <name>резинка для волос FIXTURE PREMIUM</name>
+        <oldprice>4990.00</oldprice>
+        <param name="Материал верха">шелк 100%</param>
+        <param name="Материал подкладки">шелк</param>
+        <param name="Ширина">4 см</param>
+        <param name="Вес">10 г</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">70</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f25/11bl3mlo2xe8i6kb7ccv67x4c3hh5gai/FX46541_black_white_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/716/y2jt0tp1kdvp0m6in9xuaiiojwhfnw0w/FX46541_black_white_26S_1.jpg?v=1</picture>
+        <price>1490.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F251565%2F&amp;erid=E45</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX46541-black-white-26S</vendorCode>
+      </offer>
+      <offer id="244945" available="true" bid="">
+        <categoryId>48507</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 46. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX31850-wine-25W</model>
+        <modified_time>1788417052</modified_time>
+        <name>женская визитница FIXTURE PREMIUM</name>
+        <oldprice>6990.00</oldprice>
+        <param name="Материал верха">натуральная кожа</param>
+        <param name="Материал подкладки">хлопок/натуральная кожа</param>
+        <param name="Высота">7,5 см</param>
+        <param name="Ширина">9,8 см</param>
+        <param name="Вес">30 г</param>
+        <param name="Collection">25W</param>
+        <param name="Скидка">29</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/83f/bfz6vwtlnoc1um0tpr23wodthaxx474i/FX31850_wine_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/32c/dq4mrpfad2ynldip1xovgp5zzvchzmzl/FX31850_wine_25W_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/6bf/2b068ho3rnljpbvwvyw63dr9nap496ri/FX31850_wine_25W_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/084/y5bzda2y11pcz1zb1c4ttxhpdp9c000d/FX31850_wine_25W_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/747/bhyh4vjvh797ikr9vgean1qwhb5f9h82/FX31850_wine_25W_4.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/862/1eq7rczu00mjtoc4x9x2fzwfempthbre/FX31850_wine_25W_5.jpg?v=1</picture>
+        <price>4990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F244945%2F&amp;erid=E46</url>
+        <vendor>FIXTURE PREMIUM</vendor>
+        <vendorCode>FX31850-wine-25W</vendorCode>
+      </offer>
+      <offer id="248685" available="true" bid="">
+        <categoryId>60577</categoryId>
+        <currencyId>RUR</currencyId>
+        <delivery>true</delivery>
+        <description>Описание модели 47. Натуральные материалы, аккуратная посадка.</description>
+        <model>FX47342-silver-26S</model>
+        <modified_time>1790145329</modified_time>
+        <name>женское кольцо FIXTURE</name>
+        <oldprice>3990.00</oldprice>
+        <param name="Размер" unit="RU">XS/S</param>
+        <param name="Размер" unit="RU">M/L</param>
+        <param name="Цвет">Серебряный</param>
+        <param name="Материал верха">сталь 100%</param>
+        <param name="Ширина">1,4 см</param>
+        <param name="Вес">10 г</param>
+        <param name="Collection">26S</param>
+        <param name="Скидка">75</param>
+        <pickup>false</pickup>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/f4d/wzzlyt741l4f7mr0e23307544gthyvz9/FX47342_silver_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/958/vmyq4jxflbxdbivnvy6x78xyb0argrwp/FX47342_silver_26S_1.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/4be/81ja5nxfqpuxbdhav347f82emseotbkh/FX47342_silver_26S_2.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/371/bhz003fzm05usp42wq5dh838lkk4p52e/FX47342_silver_26S_3.jpg?v=1</picture>
+        <picture>https://cdn.fixture-shoes.example/resize/w300/upload/iblock/1d4/sb1jdhvp63b3q7hzdsq6ptbijxzgzjuy/FX47342_silver_26S_dop.jpg?v=1</picture>
+        <price>990.00</price>
+        <store>true</store>
+        <url>https://ad.example/g/fixture/?ulp=https%3A%2F%2Ffixture-shoes.example%2Fcatalog%2F248685%2F&amp;erid=E47</url>
+        <vendor>FIXTURE</vendor>
+        <vendorCode>FX47342-silver-26S</vendorCode>
+      </offer>
+    </offers>
+  </shop>
+</yml_catalog>
