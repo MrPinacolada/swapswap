@@ -17,6 +17,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
   Easing,
+  Extrapolation,
   interpolate,
   ReduceMotion,
   runOnJS,
@@ -94,6 +95,17 @@ interface Props {
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
+/**
+ * Выброс карточки ведёт `dragProgress` дальше порога (1) до этой отметки: задняя карточка за время
+ * полёта доезжает РОВНО до позы верхней (масштаб 1, без сдвига вниз). Иначе она останавливалась
+ * на 0,99 в ожидании `onSwiped`, а став верхней, доскакивала последний процент рывком (owner
+ * 26.09, Android: «выезжает до точки, замирает, дёргается до места»). Во время перетаскивания
+ * прогресс по-прежнему упирается в 1 — «вдох» задней карточки не меняется.
+ */
+const HANDOFF = 1.25;
+/** Выброс с места отпускания: сразу в движении, замедление к позе верхней одним участком (по
+ *  умолчанию у withTiming inOut — старт с нуля скорости, после отпускания пальца это заминка). */
+const FLING_EASING = Easing.out(Easing.quad);
 // Демонстрация свайпа (owner 2026-09-14, полароид). Кругов ✕/♥ на кромке больше нет, и зрячему
 // человеку без них нечем понять, что карточку решают жестом. Карточка показывает жест сама:
 // уезжает влево до штампа «МИМО», держит его, возвращается, потом так же вправо до «ХОЧУ» — и
@@ -148,6 +160,9 @@ const Card = forwardRef<
     onSwiped: (d: Direction) => void;
     /** Shared 0→1 drag intensity of the ACTIVE card — the back card reads it to breathe (#2). */
     dragProgress: SharedValue<number>;
+    /** id карточки, которую прямо сейчас передают наверх: она держит позу верхней (HANDOFF),
+     *  что бы ни было с `dragProgress`, пока не станет верхней сама. */
+    promoted: SharedValue<number>;
     /** Set when this card is re-entering after an undo: it mounts off-screen and springs in (#3). */
     returning?: Direction | null;
     /** D-46: open try-on for this item (tap the card's top-right corner). Fit-groups only. */
@@ -159,10 +174,11 @@ const Card = forwardRef<
     onSignal?: (kind: CardSignalKind) => void;
   }
 >(function Card(
-  { item, active, onSwiped, dragProgress, returning, onTryOn, onOwnerPress, onSignal },
+  { item, active, onSwiped, dragProgress, promoted, returning, onTryOn, onOwnerPress, onSignal },
   ref,
 ) {
   const { width } = useWindowDimensions();
+  const itemId = item.id;
   // M-04: тап-зона примерки была константой 148 dp. На карточке 336 dp (окно 360) это верхняя
   // правая треть, на карточке 170 dp (леттербокс) — почти вся верхняя полоса, и пролистывание
   // фото в ней переставало работать. Потолок в половину карточки на живых телефонах не
@@ -292,7 +308,11 @@ const Card = forwardRef<
   // Button path (✕/✓): set from JS, commit when the fling finishes.
   const fling = useCallback(
     (dir: Direction) => {
-      dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
+      dragProgress.value = withTiming(HANDOFF, {
+        duration: FLING_MS,
+        easing: FLING_EASING,
+        reduceMotion: ReduceMotion.System,
+      });
       tx.value = withTiming(
         dir === 'take' ? offX : -offX,
         { duration: FLING_MS, reduceMotion: ReduceMotion.System },
@@ -390,8 +410,9 @@ const Card = forwardRef<
       const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
       if (past) {
         const dir: Direction = e.translationX > 0 ? 'take' : 'skip';
-        dragProgress.value = withTiming(1, {
+        dragProgress.value = withTiming(HANDOFF, {
           duration: FLING_MS,
+          easing: FLING_EASING,
           reduceMotion: ReduceMotion.System,
         });
         tx.value = withTiming(
@@ -450,13 +471,25 @@ const Card = forwardRef<
 
   const cardStyle = useAnimatedStyle(() => {
     // Back card (#2): rests slightly lower & smaller, then breathes UP as the top card is dragged
-    // toward commit — the physical «манок» that pulls you into the next decision. Sprung so the
-    // rest⇄active handoff (and every undo) stays smooth, never a pop.
+    // toward commit — the physical «манок» that pulls you into the next decision.
+    //
+    // Поза задней карточки задаётся ПРЯМО прогрессом, без пружины (owner 26.09, три видео по
+    // кадрам): пружина, перезапускаемая на каждом кадре, не успевала за выбросом, и её недоделанный
+    // хвост при передаче досчитывался скачком — «рывок» верхнего угла. Плавность даёт сам
+    // `dragProgress`: за пальцем во время перетаскивания, пружиной при отмене, по времени при
+    // выбросе — до HANDOFF, где задняя стоит ровно в позе верхней (масштаб 1, сдвиг 0), и смена
+    // ветки стиля ничего не двигает.
     if (!active) {
+      // Передаваемая наверх карточка стоит в позе верхней, пока смена не дошла до экрана:
+      // `dragProgress` к этому моменту уже обнулён для НОВОЙ задней (см. onSwiped).
+      const p = promoted.value === itemId ? HANDOFF : dragProgress.value;
       return {
         transform: [
-          { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
-          { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
+          // Сдвиг и масштаб идут в одном темпе на всём пути до HANDOFF: если сдвиг кончался на
+          // пороге, а масштаб доползал на выбросе, подъём шёл «быстро → почти стоит → доползает»
+          // (замер записи симулятора 26.09: 131→126 за 50 мс, 126→123 за 300 мс).
+          { translateY: interpolate(p, [0, 1, HANDOFF], [8, 2, 0], Extrapolation.CLAMP) },
+          { scale: interpolate(p, [0, 1, HANDOFF], [0.96, 0.99, 1], Extrapolation.CLAMP) },
         ],
       };
     }
@@ -465,10 +498,11 @@ const Card = forwardRef<
         { translateX: tx.value },
         { translateY: ty.value },
         { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
-        { scale: withSpring(1, SPRING) }, // peek → grow when it becomes active
+        // Без пружины: к моменту передачи задняя уже в масштабе 1 (HANDOFF).
+        { scale: 1 },
       ],
     };
-  }, [active, width]);
+  }, [active, width, itemId]);
   const takeOpacity = useAnimatedStyle(() => ({
     opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') : 0,
   }));
@@ -559,6 +593,8 @@ export function SwipeDeck({
   const [cursor, setCursor] = useState(0);
   const [returning, setReturning] = useState<Direction | null>(null); // #3: a card mid-undo-return
   const dragProgress = useSharedValue(0); // #2: active card's 0→1 drag, drives the back card's breath
+  // Карточка, которую передают наверх (см. `Card.promoted`), — до конца смены в позе верхней.
+  const promoted = useSharedValue(-1);
   const activeRef = useRef<CardHandle>(null);
   // D-55 PR-M1: счёт свайпов сессии деки; каждый 5-й поднимает карточку-нудж бота поверх деки.
   const swipeCount = useRef(0);
@@ -650,7 +686,12 @@ export function SwipeDeck({
         onSwipe?.(item, dir, signals); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
       }
       setReturning(null); // a fresh decision cancels any pending undo-entrance
-      dragProgress.value = 0; // the next stack starts at rest (#2)
+      // Передача (owner 26.09, два регресса подряд): следующая карточка закрепляется в позе
+      // верхней, и только ПОТОМ прогресс обнуляется — сразу, до рендера. Новая задняя
+      // монтируется уже в позе «сзади» (не видна из-под верхней), а передаваемая не откатывается
+      // назад на кадры, пока React не сделал её верхней.
+      promoted.value = items[cursor + 1]?.id ?? -1;
+      dragProgress.value = 0;
       setCursor((c) => c + 1);
       // D-55 PR-M1 (owner): после каждого 5-го свайпа — карточка «подключи бота» поверх деки.
       if (onTgConnect) {
@@ -662,7 +703,7 @@ export function SwipeDeck({
         if (swipeCount.current % 10 === 0) setTgNudgeUp(true);
       }
     },
-    [items, cursor, onSwipe, dragProgress, onTgConnect],
+    [items, cursor, onSwipe, onTgConnect, dragProgress, promoted],
   );
 
   if (!current) {
@@ -724,6 +765,7 @@ export function SwipeDeck({
               active={false}
               onSwiped={onSwiped}
               dragProgress={dragProgress}
+              promoted={promoted}
             />
           ) : null}
           <Card
@@ -733,6 +775,7 @@ export function SwipeDeck({
             active
             onSwiped={onSwiped}
             dragProgress={dragProgress}
+            promoted={promoted}
             returning={returning}
             onTryOn={onTryOn}
             onOwnerPress={onOwnerPress}

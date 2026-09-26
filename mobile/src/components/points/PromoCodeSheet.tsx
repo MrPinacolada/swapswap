@@ -80,8 +80,10 @@ export const PromoCodeSheet = forwardRef<BottomSheetModal, Props>(function Promo
       ref={ref}
       enableDynamicSizing
       enablePanDownToClose
+      // Режим клавиатуры Android — по умолчанию (adjustPan): шторка поднимается сама. С
+      // `adjustResize` gorhom ждёт, что окно ужмёт система, а при edge-to-edge (Expo SDK 54) оно
+      // не ужимается — клавиатура ложилась поверх поля (owner 26.09, промокод на Android).
       keyboardBehavior="interactive"
-      android_keyboardInputMode="adjustResize"
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
       backgroundStyle={styles.bg}

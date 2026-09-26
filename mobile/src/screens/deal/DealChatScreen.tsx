@@ -125,6 +125,13 @@ export function DealChatScreen() {
   const [deal, setDeal] = useState<Deal>(initialDeal);
   const [partner, setPartner] = useState<CounterpartyProfile | null>(null);
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
+  // Список перевёрнут: смещение 0 — самое новое сообщение внизу.
+  const listRef = useRef<FlatList<ChatMessage>>(null);
+  /** Своё только что отправленное должно быть видно, даже если человек листал историю выше
+   *  (owner 26.09: «нет скрола к последнему сообщению после отправки»). */
+  const scrollToNewest = useCallback(() => {
+    requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }));
+  }, []);
   const [reminderText, setReminderText] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -277,12 +284,13 @@ export function DealChatScreen() {
       .then((msg) => {
         setMessages((cur) => mergeNewest(cur ?? [], msg));
         setText('');
+        scrollToNewest();
       })
       .catch((e: unknown) => {
         showToast(e instanceof ApiClientError ? e.message : 'Сообщение не отправилось.');
       })
       .finally(() => setSending(false));
-  }, [deal.id, text, sending, showToast]);
+  }, [deal.id, text, sending, showToast, scrollToNewest]);
 
   /** Отправить один кадр. Общий путь для первой попытки и для ретрая — поэтому client_message_id
    *  берётся из outbox, а не генерируется здесь: повтор обязан прийти с тем же идентификатором. */
@@ -328,10 +336,11 @@ export function DealChatScreen() {
             setMessages((cur) => [optimisticPhoto(file.uri, localId), ...(cur ?? [])]);
             uploadPhoto(localId);
           }
+          if (photos.length > 0) scrollToNewest();
         })
         .catch(() => showToast('Не получилось открыть фото.'));
     },
-    [showToast, uploadPhoto],
+    [showToast, uploadPhoto, scrollToNewest],
   );
 
   const onReveal = useCallback(
@@ -515,6 +524,7 @@ export function DealChatScreen() {
           </View>
         ) : (
           <FlatList
+            ref={listRef}
             data={messages}
             inverted
             keyExtractor={(m) => String(m.id)}
