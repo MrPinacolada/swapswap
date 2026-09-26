@@ -12,25 +12,6 @@ const route = useRoute()
 // куда он попал и кто мы — вопрос доверия, а не навигации.
 const focused = computed(() => route.path === '/zaberem')
 
-// Прежняя главная живёт на /darom (2026-09-26) со своими секциями: там якоря ведут на неё саму.
-// С остальных страниц — на разделы новой главной (у неё своя шапка, эта там не рисуется).
-const onDarom = computed(() => route.path === '/darom')
-const home = computed(() => (onDarom.value ? '/darom' : '/'))
-const links = computed(() =>
-  onDarom.value
-    ? [
-        { hash: '#how', label: 'Как это работает' },
-        { hash: '#points', label: 'Баллы' },
-        { hash: '#faq', label: 'Вопросы' },
-      ]
-    : [
-        { hash: '#feeds', label: 'Ленты' },
-        { hash: '#how', label: 'Как' },
-        { hash: '#why', label: 'Зачем' },
-        { hash: '#faq', label: 'Вопросы' },
-      ],
-)
-
 // Section anchors live on the home page only; router-links with a hash work from
 // any route (scrollBehavior handles the offset + smooth scroll on arrival).
 function onBrandClick(e: MouseEvent) {
@@ -49,14 +30,16 @@ function onBrandClick(e: MouseEvent) {
         <BrandMark />
       </RouterLink>
       <nav v-if="!focused" class="hdr__nav" aria-label="Основная навигация">
-        <RouterLink v-for="l in links" :key="l.hash" :to="{ path: home, hash: l.hash }">{{ l.label }}</RouterLink>
+        <RouterLink :to="{ path: '/', hash: '#how' }">Как это работает</RouterLink>
+        <RouterLink :to="{ path: '/', hash: '#points' }">Баллы</RouterLink>
+        <RouterLink :to="{ path: '/', hash: '#faq' }">Вопросы</RouterLink>
       </nav>
       <!-- Дубль соцсетей вверху (owner 2026-08-27): в футере их не находили. На мобиле шапка
            и так пустая (нав и CTA скрыты) — чипы дают соцсетям видимость с первого экрана. -->
       <SocialLinks v-if="!focused" variant="icons" class="hdr__soc" />
       <RouterLink
         v-if="!focused"
-        :to="{ path: home, hash: '#download' }"
+        :to="{ path: '/', hash: '#download' }"
         class="btn btn--primary hdr__cta"
       >
         Скачать
