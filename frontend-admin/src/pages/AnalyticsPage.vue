@@ -16,8 +16,8 @@ import {
   useBlock,
 } from '../components/ui'
 import type { Column, Tone } from '../components/ui'
-import { int } from '../lib/format'
-import type { AnalyticsAcquisitionRow, LiquidityRow } from '../types'
+import { fmtDate, int } from '../lib/format'
+import type { AnalyticsAcquisitionRow, AppVersionRow, LiquidityRow } from '../types'
 
 // D-60: дашборд. Порядок блоков — PM-гейт: ликвидность (метрика №1) первой, потом воронки,
 // SMS/лента — агрегатные ratio (не entity-joined воронки — визуально отдельным блоком), DAU.
@@ -132,34 +132,7 @@ const termColumns = computed<Column[]>(() => [
   { key: 'users_14d', label: 'Регистраций за 14 дн', align: 'right', format: 'int' },
 ])
 
-// Бот: таблица «исход × окно».
-const BOT_COLUMNS: Column[] = [
-  { key: 'label', label: '' },
-  { key: 'w7', label: '7д', align: 'right', format: 'int' },
-  { key: 'w14', label: '14д', align: 'right', format: 'int' },
-  { key: 'all', label: 'всего', align: 'right', format: 'int' },
-]
-type BotRow = { label: string; w7: number; w14: number; all: number; good: boolean }
-const botRows = computed<BotRow[]>(() => {
-  const b = bot.data
-  if (!b) return []
-  return [
-    {
-      label: 'Попыток всего',
-      w7: b.window_7d.attempts_total,
-      w14: b.window_14d.attempts_total,
-      all: b.window_all.attempts_total,
-      good: false,
-    },
-    ...b.window_all.by_outcome.map((stage, i) => ({
-      label: stage.label,
-      w7: b.window_7d.by_outcome[i]?.count ?? 0,
-      w14: b.window_14d.by_outcome[i]?.count ?? 0,
-      all: stage.count,
-      good: stage.key === 'sent',
-    })),
-  ]
-})
+// Бот: подключения и коды входа. Нуджи «купи ещё» — в «Платных функциях» (D-160).
 function codeStage(key: string): number {
   return bot.data?.login_codes_14d.stages.find((s) => s.key === key)?.count ?? 0
 }
@@ -170,6 +143,21 @@ const dauPoints = computed(
 const regPoints = computed(
   () => audience.data?.users_series.map((d) => ({ day: d.day, value: d.count })) ?? [],
 )
+
+// D-161: кто на какой сборке и OTA. Строки и порядок — с бэка, здесь только подписи.
+const versionColumns: Column[] = [
+  { key: 'platform', label: 'Платформа' },
+  { key: 'app_version', label: 'Сборка' },
+  { key: 'update_id', label: 'Бандл поверх сборки' },
+  { key: 'users_total', label: 'Людей', align: 'right', format: 'int' },
+  { key: 'active_7d', label: 'Заходили за 7 дн', align: 'right', format: 'int' },
+]
+function bundleLabel(r: AppVersionRow): string {
+  if (!r.app_version) return '—'
+  if (!r.update_id) return 'встроенный, без OTA'
+  const when = r.update_created_at ? ` от ${fmtDate(r.update_created_at)}` : ''
+  return `OTA ${r.update_id.slice(0, 8)}${when}`
+}
 
 function platformName(p: string | null): string {
   return p === 'ios' ? 'iPhone' : p === 'android' ? 'Android' : 'неизвестно'
@@ -240,6 +228,26 @@ function ratioPct(num: number, den: number): string {
           </StatCard>
         </div>
 
+        <!-- D-161: «кто на какой версии апки сидит» (owner 2026-09-26) -->
+        <Section
+          title="Версии приложения"
+          meta="по последнему заходу"
+          explain="Сборка — нативная версия из стора или APK (0.1.3). Бандл — какой OTA работает поверх неё: «встроенный» значит OTA не применялась (свежая установка, или обновление скачалось, но ещё не включилось: OTA включается на второй холодный старт). «Нет данных» — приложение ещё не присылало версию: у человека бандл старше этой метрики. «Заходили за 7 дн» отделяет тех, кто реально сидит на версии, от тех, кто на ней просто перестал открывать приложение."
+        >
+          <DataTable
+            :columns="versionColumns"
+            :rows="audience.data.version_breakdown"
+            :row-class="(r) => (r.app_version ? undefined : 'muted-row')"
+          >
+            <template #cell-platform="{ row }">{{ platformName(row.platform) }}</template>
+            <template #cell-app_version="{ row }">
+              <strong v-if="row.app_version">{{ row.app_version }}</strong>
+              <template v-else>нет данных</template>
+            </template>
+            <template #cell-update_id="{ row }">{{ bundleLabel(row) }}</template>
+          </DataTable>
+        </Section>
+
         <!-- Гардероб и примерка: адопция фич (owner: «сколько воспользовались примеркой и луком») -->
         <Section
           title="Гардероб и примерка"
@@ -296,18 +304,16 @@ function ratioPct(num: number, den: number): string {
       </template>
     </AsyncBlock>
 
-    <!-- Бот: платёжная воронка (owner 2026-08-27: «сколько видят просьбу оплатить и почему
-         не видят») + доставка кодов входа + подключения. Нуджи и коды — РАЗДЕЛЬНО (BA-гейт):
-         разные знаменатели и разные инциденты. -->
+    <!-- Бот: подключения и доставка кодов входа. Просьбы оплатить (нуджи) с 2026-09-26 живут в
+         «Платных функциях» (D-160): они только про iOS и рядом с кассой читаются честно, а здесь
+         давали «0 попыток при 216 юзерах». -->
     <AsyncBlock :block="bot" skeleton="table">
       <Section
         v-if="bot.data"
-        title="Бот · просьбы оплатить"
-        meta="7 дней / 14 дней / всё время"
-        explain="Попытка = юзер упёрся в пустой баланс. «Бот не подключен» — главное узкое место: этим людям просьбу оплатить показать некуда. «Доставлено» — сообщение реально ушло в Telegram."
+        title="Бот · подключения и коды входа"
+        explain="Просьбы оплатить — в разделе «Платные функции»."
       >
-        <DataTable :columns="BOT_COLUMNS" :rows="botRows" dense :row-class="(r) => (r.good ? 'good-row' : undefined)" />
-        <div class="stat-row bot-stats">
+        <div class="stat-row">
           <StatCard
             flat
             label="Подключили бота"
@@ -460,9 +466,6 @@ function ratioPct(num: number, den: number): string {
 .small {
   font-size: var(--t-sm);
   margin-top: var(--s-2);
-}
-.bot-stats {
-  margin-top: var(--s-4);
 }
 /* Пометка «это два ряда, а не воронка» живёт вплотную под столбиками, а не в общей пояснялке
    внизу блока: её должен прочитать тот, кто смотрит на цифры, а не тот, кто дочитал до конца. */

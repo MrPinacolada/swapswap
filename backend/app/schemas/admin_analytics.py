@@ -66,6 +66,20 @@ class PlatformRow(BaseModel):
     users_total: int
 
 
+class AppVersionRow(BaseModel):
+    """D-161: сколько людей на какой сборке и OTA. `app_version=None` — клиент ещё не прислал
+    версию (бандл до D-161 или ни одного батча). `update_id=None` при версии — встроенный бандл
+    сборки, OTA поверх не применялась. `active_7d` — был хоть один батч за 7 дней МСК: без этого
+    числа «сидят на старой сборке» не отличить от «перестали открывать приложение»."""
+
+    platform: str | None
+    app_version: str | None
+    update_id: str | None
+    update_created_at: datetime | None
+    users_total: int
+    active_7d: int
+
+
 class AudienceOut(BaseModel):
     """Люди и адопция гардероба/примерки. «Пользователь» здесь = живой обычный аккаунт:
     без посевных (is_seed), без модераторов, без удалённых и без демо-аккаунта Apple-ревью."""
@@ -92,6 +106,7 @@ class AudienceOut(BaseModel):
     clicks_window_days: int
     users_unattributed: int
     platform_breakdown: list[PlatformRow]  # регистраций без опознанного источника
+    version_breakdown: list[AppVersionRow]
 
 
 class TimeseriesRow(BaseModel):
@@ -178,6 +193,74 @@ class BotFunnelOut(BaseModel):
     login_codes_7d: LoginCodesWindow
     login_codes_14d: LoginCodesWindow
     connected: TelegramConnectedOut
+
+
+class PaidPeople(BaseModel):
+    """Воронка людей кошелька за всё время, одна платформа (`all` — сумма)."""
+
+    platform: str  # all | android | ios | unknown (по users.last_platform)
+    granted_free: int  # получили бесплатное
+    used_free: int  # потратили хотя бы одну бесплатную
+    exhausted_free: int  # израсходовали всё бесплатное = упёрлись в оплату
+    on_zero_now: int  # сейчас на нуле (упёрлись и не докупили)
+    bought: int  # купили хоть раз
+    exhausted_and_bought: int  # упёрлись и купили
+    repeat_buyers: int  # купили 2+ раза
+
+
+class PaidWindow(BaseModel):
+    """События кошелька за окно. Счётчики анонимного потока — не люди (D-60)."""
+
+    days: int | None  # None = всё время
+    started: int
+    succeeded: int
+    failed: int
+    spends: int  # списания по журналу (у образа — только платные)
+    spenders: int
+    no_credits_api: int  # сервер ответил «примерок нет» (402)
+    paywall_shown_android: int  # client:paywall shown, Android — экран «закончились»
+    paywall_with_cassa: int  # из показов — с пакетами на экране (касса включена)
+    zero_screen_ios: int  # client:paywall shown, iOS — экран без кассы
+    pack_selected: int
+    paywall_closed: int  # закрыли кассу, не оплатив
+    pay_taps_app: int  # «Оплатить» по каналам (серверное tryon_purchase_initiated)
+    pay_taps_landing: int
+    pay_taps_bot: int
+    payments_created: int
+    payments_succeeded: int
+    payments_canceled: int
+    revenue_rub: int  # за вычетом возвратов
+    payers: int
+    avg_check_rub: int | None
+
+
+class PaidPack(BaseModel):
+    product_key: str
+    credits: int
+    price_rub: int
+    pay_taps: int  # за всё время
+    paid: int
+    revenue_rub: int
+
+
+class PaidWallet(BaseModel):
+    key: str  # tryon | look
+    title: str
+    free_rule: str  # сколько даётся бесплатно — текущие настройки
+    people: list[PaidPeople]
+    median_days_to_first_purchase: float | None
+    windows: list[PaidWindow]  # 7, 30, всё
+    packs: list[PaidPack]
+
+
+class PaidAnalyticsOut(BaseModel):
+    """Раздел «Платные функции» (owner 2026-09-26)."""
+
+    tz: str
+    note: str  # почему люди и события не делятся друг на друга
+    wallets: list[PaidWallet]
+    # Нуджи бота «купи ещё» — только iOS (на Android вместо них касса в приложении).
+    bot_nudges: list[BotFunnelWindow]  # 7, 30, всё
 
 
 class DailyLookItemRow(BaseModel):

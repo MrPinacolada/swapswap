@@ -9,7 +9,13 @@ import type {
   DailyLookRow,
   LiquidityRow,
   MoneyOut,
+  PaidAnalytics,
 } from '../types'
+
+/** Платные функции (D-160): люди по журналу, касса и оплата по окнам, пакеты, нуджи бота. */
+export function getPaid(): Promise<PaidAnalytics> {
+  return api<PaidAnalytics>('/admin/analytics/paid')
+}
 
 export function getSummary(): Promise<AnalyticsSummary> {
   return api<AnalyticsSummary>('/admin/analytics/summary')

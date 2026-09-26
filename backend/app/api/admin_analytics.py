@@ -37,6 +37,7 @@ from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_analytics import (
     AcquisitionRow,
     AcquisitionTermRow,
+    AppVersionRow,
     AudienceOut,
     BotFunnelOut,
     BotFunnelWindow,
@@ -52,14 +53,17 @@ from app.schemas.admin_analytics import (
     MoneyOut,
     MoneyRatesOut,
     MoneyUserRow,
+    PaidAnalyticsOut,
+    PaidWallet,
     PlatformRow,
     SummaryOut,
     TelegramConnectedOut,
     TimeseriesRow,
 )
-from app.services import acquisition_service, fx, money, money_tables
+from app.services import acquisition_service, fx, money, money_tables, paid_analytics
 from app.services.admin_user_service import telegram_stats
 from app.services.analytics import liquidity_cohort_sql
+from app.services.quota_hits import msk_today
 
 router = APIRouter(prefix="/admin/analytics", tags=["admin-analytics"])
 
@@ -482,9 +486,7 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
     acquisition_terms = [
         AcquisitionTermRow(term=t, clicks_14d=c, users_14d=u)
         # Регистрации важнее кликов: фраза, давшая человека, интереснее фразы, давшей трафик.
-        for t, (c, u) in sorted(terms.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))[
-            :_TERMS_TOP_N
-        ]
+        for t, (c, u) in sorted(terms.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))[:_TERMS_TOP_N]
     ]
 
     # iOS vs Android (owner 2026-08-27): по last_platform, NULL — честное «неизвестно»
@@ -497,6 +499,31 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
             .order_by(func.count().desc())
         )
     ).all()
+
+    # D-161: сборка × OTA по платформам. Сортировка в Python: версию '0.1.10' строковый
+    # ORDER BY поставил бы ниже '0.1.9'.
+    seen_since = msk_today() - timedelta(days=6)
+    version_rows = (
+        await session.execute(
+            select(
+                User.last_platform,
+                User.last_app_version,
+                User.last_update_id,
+                func.max(User.last_update_created_at),
+                func.count(),
+                func.count().filter(User.last_app_seen_on >= seen_since),
+            )
+            .where(*real)
+            .group_by(User.last_platform, User.last_app_version, User.last_update_id)
+        )
+    ).all()
+
+    def _version_order(row: Any) -> tuple[Any, ...]:
+        pl, ver, _uid, created, _n, _a = row
+        semver = tuple(-int(x) for x in ver.split(".")) if ver else (1,)
+        # Внутри сборки свежие OTA выше, встроенный бандл (created=None) под ними.
+        stamp = -created.timestamp() if created is not None else float("inf")
+        return ({"android": 0, "ios": 1}.get(pl, 2), semver, stamp)
 
     return AudienceOut(
         users_total=users_total,
@@ -524,6 +551,17 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
         users_unattributed=users_unattributed,
         platform_breakdown=[
             PlatformRow(platform=pl, users_total=int(c)) for pl, c in platform_rows
+        ],
+        version_breakdown=[
+            AppVersionRow(
+                platform=pl,
+                app_version=ver,
+                update_id=uid,
+                update_created_at=created,
+                users_total=int(n),
+                active_7d=int(a),
+            )
+            for pl, ver, uid, created, n, a in sorted(version_rows, key=_version_order)
         ],
     )
 
@@ -590,6 +628,7 @@ async def funnels(
         await stage("cancelled", "Отменено/таймаут", "deal_cancelled", did),
         await stage("disputed", "Споры", "deal_disputed", did),
     ]
+
     # P3.5: «вход в приложение» — первый шаг, который до публичного канала (P3) не измерялся
     # ничем: между «поставила» и «ввела номер» у нас не было ни одного события, а на дешёвом
     # install-трафике теряется там больше всего.
@@ -718,6 +757,27 @@ async def bot_funnel(_mod: ModeratorUser, session: SessionDep, sm: SessionmakerD
             blocked=stats.blocked,
             disabled=stats.disabled,
         ),
+    )
+
+
+@router.get("/paid", response_model=PaidAnalyticsOut)
+async def paid(_mod: ModeratorUser, session: SessionDep) -> PaidAnalyticsOut:
+    """Платные функции (owner 2026-09-26): бесплатное → упёрлись → касса → оплата, по кошелькам.
+
+    Расчёт — `services/paid_analytics.py` (там же, откуда какое число). Нуджи бота переехали
+    сюда из /bot: они только про iOS (на Android вместо них касса в приложении), и рядом с
+    кассой читаются честно, а в общем разделе давали «0 попыток при 216 юзерах».
+    """
+    wallets = await paid_analytics.paid_report(session, get_settings())
+    return PaidAnalyticsOut(
+        tz=_TZ,
+        note=(
+            "Люди считаются по журналу примерок и платежам, касса и кнопки — по анонимным "
+            "событиям приложения. Это разные знаменатели: сравнивать можно порядок величин, "
+            "делить одно на другое нельзя."
+        ),
+        wallets=[PaidWallet.model_validate(w) for w in wallets],
+        bot_nudges=[await _nudge_window(session, d) for d in (7, 30, None)],
     )
 
 

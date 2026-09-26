@@ -30,6 +30,7 @@ import {
   startPurchase,
   type BillingConfig,
 } from '../../lib/payments';
+import { paywallSession } from '../../lib/paywallTelemetry';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { tryonSlotLabel } from '../../lib/wardrobe';
 import { color, font, radius, space } from '../../theme';
@@ -104,6 +105,8 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     const [billing, setBilling] = useState<BillingConfig | null>(null);
     const [pack, setPack] = useState<string | null>(null);
     const [buying, setBuying] = useState(false);
+    // D-160: касса глазами приложения (`client:paywall`) — одна сессия на открытие шторки.
+    const [paywall] = useState(() => paywallSession('look'));
 
     // Зеркала для imperative-open и WS-listener'а (их замыкания создаются один раз — state там
     // протухший). Мутации — строго до useImperativeHandle (react-hooks/immutability).
@@ -140,6 +143,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           setBody(null);
           setProgress(null);
           setNoCredits(false);
+          paywall.reset();
           if (restore != null) {
             setStage('done');
             setAccepted(
@@ -166,7 +170,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
         },
         isBusy: () => busyRef.current,
       }),
-      [],
+      [paywall],
     );
 
     const renderBackdrop = useCallback(
@@ -245,13 +249,17 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           // D-55: пустой кошелёк ОБРАЗОВ — не ошибка, а zero-состояние с кассой луков.
           if (e instanceof ApiClientError && e.code === 'look_no_credits') {
             setNoCredits(true);
-            if (!paymentsAvailable) void nudgeBot('look');
+            if (!paymentsAvailable) {
+              void nudgeBot('look');
+              paywall.shown('api_402', false);
+            }
             if (paymentsAvailable) {
               void fetchBillingConfig().then((cfg) => {
                 setBilling(cfg);
                 const packs = cfg?.products.filter((p) => p.wallet === 'look') ?? [];
                 const preselect = packs[1] ?? packs[0];
                 if (cfg?.enabled && preselect) setPack(preselect.key);
+                paywall.shown('api_402', Boolean(cfg?.enabled && packs.length));
               });
             }
             setStage(resultUri ? 'done' : 'idle');
@@ -266,11 +274,12 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           setStage(resultUri ? 'done' : 'idle');
         }
       },
-      [lookId, resultUri],
+      [lookId, resultUri, paywall],
     );
 
     const buy = useCallback(async () => {
       if (!pack) return;
+      paywall.payTapped(); // «Оплатить» пишет сервер; здесь — чтобы закрытие не считалось уходом
       setBuying(true);
       try {
         await startPurchase(pack); // внешний браузер ЮKassa; зачисление придёт по WS/боту
@@ -282,7 +291,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
       } finally {
         setBuying(false);
       }
-    }, [pack]);
+    }, [pack, paywall]);
 
     // Вернулись в приложение из браузера с оплатой: пока платили, приложение было в фоне,
     // WebSocket отвалился и событие billing:credited потерялось — пересинхронизируем баланс
@@ -333,6 +342,10 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
         // gorhom v5: без этого dynamic sizing добавляет второй snap по контенту (баг «в потолок»).
         enableDynamicSizing={false}
         enablePanDownToClose
+        // D-160: ушла со стены, не нажав «Оплатить».
+        onDismiss={() => {
+          if (noCredits) paywall.closed();
+        }}
         backdropComponent={renderBackdrop}
         handleIndicatorStyle={styles.indicator}
         backgroundStyle={styles.bg}
@@ -458,7 +471,10 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
                     {billing.products.filter((p) => p.wallet === 'look').map((p) => (
                       <Pressable
                         key={p.key}
-                        onPress={() => setPack(p.key)}
+                        onPress={() => {
+                          setPack(p.key);
+                          paywall.packSelected(p.key);
+                        }}
                         accessibilityRole="radio"
                         accessibilityState={{ selected: pack === p.key }}
                         style={[styles.pack, pack === p.key && styles.packOn]}

@@ -54,6 +54,15 @@ def _mime_for_key(key: str) -> str:
     return "image/png" if key.lower().endswith(".png") else "image/jpeg"
 
 
+def _run_source(charge: str) -> str:
+    """Откуда прогон — для аналитики «Платных функций» (D-160): `paid` — списан платный лук,
+    `free` — бесплатный лук человека, `daily` — «образ дня» и промо (система, не нажатие). Без
+    этой метки «успешно» раздела смешивало нажатия «Примерить образ» с автоматикой образа дня."""
+    if charge.startswith("spend:"):
+        return "paid"
+    return "free" if charge == "quota" else "daily"
+
+
 def _charge_token(charge: str | bool) -> str:
     """Норм-форма charge: bool — legacy-джобы, поставленные до амендмента (True = quota)."""
     if charge is True:
@@ -385,7 +394,9 @@ async def _process_look_tryon(
             await _refund(sm, user_id, look_id, charge)  # полный провал — бесплатно (§4.1)
         async with sm() as session, session.begin():
             analytics.emit(
-                session, "look_tryon_failed", props={"steps_done": 0, "duration_sec": duration}
+                session,
+                "look_tryon_failed",
+                props={"steps_done": 0, "duration_sec": duration, "source": _run_source(charge)},
             )
         with contextlib.suppress(Exception):
             await manager.send_to_user(
@@ -453,7 +464,12 @@ async def _process_look_tryon(
             analytics.emit(
                 session,
                 "look_tryon_succeeded" if full else "look_tryon_partial",
-                props={"steps_done": done_steps, "steps_total": total, "duration_sec": duration},
+                props={
+                    "steps_done": done_steps,
+                    "steps_total": total,
+                    "duration_sec": duration,
+                    "source": _run_source(charge),
+                },
             )
 
     if stale:

@@ -22,7 +22,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Request, Response
@@ -32,6 +33,7 @@ from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, Session
 from app.core.config import get_settings
 from app.core.ratelimit import RateLimited, Window, client_ip, enforce, enforce_fixed, ip_bucket
 from app.services import acquisition_service, analytics
+from app.services.quota_hits import msk_today
 
 router = APIRouter(tags=["analytics"])
 _log = logging.getLogger("swap.client")
@@ -53,6 +55,44 @@ class AnalyticsBatchIn(BaseModel):
     events: list[ClientEventIn] = Field(min_length=1, max_length=_MAX_EVENTS)
     launch_id: str = Field(min_length=8, max_length=64)  # uuid эпизода приложения (BA-gate)
     platform: str | None = Field(default=None, max_length=20)
+    # D-161: сборка и OTA. Потолки длины с запасом, а проверка формы — мягкая (`_app_build`):
+    # незнакомое значение значит «версию не пишем», а не 422 на весь батч событий. Иначе смена
+    # политики runtimeVersion (например, на fingerprint-хэш) молча погасила бы ВСЮ аналитику.
+    app_version: str | None = Field(default=None, max_length=64)
+    update_id: str | None = Field(default=None, max_length=64)
+    update_created_at: str | None = Field(default=None, max_length=40)
+
+
+# runtimeVersion у нас = appVersion ('0.1.3'); UUID — формат updateId в expo-updates.
+_APP_VERSION_RE = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,4}")
+_UPDATE_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Раньше первого OTA проекта быть не может; дата из будущего — часы устройства или подделка.
+_OTA_EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _app_build(body: AnalyticsBatchIn) -> tuple[str, str | None, datetime | None] | None:
+    """(версия сборки, id OTA, дата публикации OTA) или None, если версию брать неоткуда.
+
+    Кривой `update_id` при нормальной версии даёт «встроенный бандл», а не отказ: версия сборки
+    сама по себе ответ на вопрос владельца, OTA — уточнение. Дата без id OTA не пишется.
+    """
+    if body.app_version is None or not _APP_VERSION_RE.fullmatch(body.app_version):
+        return None
+    update_id = (body.update_id or "").lower()
+    if not _UPDATE_ID_RE.fullmatch(update_id):
+        return body.app_version, None, None
+    created: datetime | None = None
+    if body.update_created_at:
+        try:
+            created = datetime.fromisoformat(body.update_created_at)
+        except ValueError:
+            created = None
+        if created is not None and (
+            created.tzinfo is None
+            or not _OTA_EPOCH <= created <= datetime.now(UTC) + timedelta(days=1)
+        ):
+            created = None
+    return body.app_version, update_id, created
 
 
 # Значение prop, непригодное для поиска в allowlist-frozenset (dict/list — unhashable).
@@ -123,13 +163,23 @@ async def ingest_batch(
     # строка до 20 символов молча ложилась в props каждого события. Теперь оно же кормит
     # отчётную колонку users.last_platform — мусор туда пускать нельзя (BA-гейт 2026-08-27).
     platform = body.platform if body.platform in ("android", "ios") else None
-    platform_changed = False
+    user_changed = False
     if platform is not None and user.last_platform != platform:
         # user и session делят один объект сессии (get_current_user берёт тот же get_session),
         # поэтому это мутация уже загруженного ORM-объекта, не отдельный UPDATE. Пишем только
         # при СМЕНЕ значения: до 60 батчей/час на юзера, слепой апдейт горячей users — шум.
         user.last_platform = platform
-        platform_changed = True
+        user_changed = True
+    build = _app_build(body)
+    if build is not None and (user.last_app_version, user.last_update_id) != build[:2]:
+        # D-161: тот же принцип «только при смене», что у платформы выше.
+        user.last_app_version, user.last_update_id, user.last_update_created_at = build
+        user_changed = True
+    today = msk_today()
+    if user.last_app_seen_on != today:
+        # Раз в сутки, и только дата — почему не время, см. комментарий у колонки (D-60).
+        user.last_app_seen_on = today
+        user_changed = True
     accepted = 0
     for ev in body.events:
         reason = _validate_event(ev)
@@ -171,9 +221,9 @@ async def ingest_batch(
             _log.warning("[analytics user=%s] drop %s: pd_key_in_props", user.id, ev.type)
             continue
         accepted += 1
-    if accepted or platform_changed:
-        # platform_changed без единого принятого события — тоже коммит: иначе смена платформы
-        # тихо терялась бы на батче, целиком отсеянном allowlist'ом старого APK.
+    if accepted or user_changed:
+        # user_changed без единого принятого события — тоже коммит: иначе смена платформы или
+        # версии тихо терялась бы на батче, целиком отсеянном allowlist'ом старого APK.
         await session.commit()
     return Response(status_code=204)
 

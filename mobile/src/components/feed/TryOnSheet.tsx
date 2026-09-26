@@ -30,6 +30,7 @@ import {
 } from '../../lib/payments';
 import { windowFit } from '../../lib/narrowLayout';
 import { tryOnBlocksReload } from '../../lib/otaReload';
+import { paywallSession, type PaywallTrigger } from '../../lib/paywallTelemetry';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { track } from '../../lib/telemetry';
 import { useCredits } from '../../store/credits';
@@ -92,6 +93,8 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
   // остаётся только честное «примерки закончились» (Apple 3.1.1).
   const [noCredits, setNoCredits] = useState(false);
   const [billing, setBilling] = useState<BillingConfig | null>(null);
+  // D-160: касса глазами приложения (`client:paywall`) — одна сессия на открытие шторки.
+  const [paywall] = useState(() => paywallSession('tryon'));
   const [pack, setPack] = useState<string | null>(null);
   const [buying, setBuying] = useState(false);
   // Открыта ли шторка ЛОГИЧЕСКИ. Нужен отдельно от present(): после возврата из внешней
@@ -114,22 +117,27 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
   const refreshCredits = useCredits((s) => s.refresh);
 
   /** Баланс → что показывать. Ноль = сразу касса, ещё до выбора фото. */
-  const applyBalance = useCallback((balance: number) => {
-    setRemaining(balance);
-    useCredits.getState().set('tryon', balance);
-    if (balance > 0) return;
-    setNoCredits(true);
-    if (paymentsAvailable) {
-      void fetchBillingConfig().then((cfg) => {
-        setBilling(cfg);
-        const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
-        const preselect = packs[1] ?? packs[0];
-        if (cfg?.enabled && preselect) setPack(preselect.key);
-      });
-    } else {
-      void nudgeBot('tryon');
-    }
-  }, []);
+  const applyBalance = useCallback(
+    (balance: number, trigger: PaywallTrigger) => {
+      setRemaining(balance);
+      useCredits.getState().set('tryon', balance);
+      if (balance > 0) return;
+      setNoCredits(true);
+      if (paymentsAvailable) {
+        void fetchBillingConfig().then((cfg) => {
+          setBilling(cfg);
+          const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
+          const preselect = packs[1] ?? packs[0];
+          if (cfg?.enabled && preselect) setPack(preselect.key);
+          paywall.shown(trigger, Boolean(cfg?.enabled && packs.length));
+        });
+      } else {
+        void nudgeBot('tryon');
+        paywall.shown(trigger, false);
+      }
+    },
+    [paywall],
+  );
 
   useImperativeHandle(
     ref,
@@ -139,6 +147,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
         setItem(next);
         setError(null);
         setNoCredits(false);
+        paywall.reset();
         // #1: повторное открытие на ТОЙ ЖЕ вещи возвращает прошлый результат (свежий кэш), иначе idle.
         const cached = lastTryOns.get(next.id);
         if (cached && Date.now() - cached.at < LAST_TRYON_TTL_MS) {
@@ -161,12 +170,12 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
         // выбора фото и загрузки. Один лёгкий запрос на открытие честнее минуты впустую.
         // Известное значение применяем синхронно, в том же кадре: моргать нечему.
         const known = useCredits.getState().tryon;
-        if (known != null) applyBalance(known);
+        if (known != null) applyBalance(known, 'open_zero');
         void refreshCredits(); // тихо освежаем на случай покупки с другого устройства
 
       },
     }),
-    [applyBalance, refreshCredits, onVisibleChange],
+    [applyBalance, refreshCredits, onVisibleChange, paywall],
   );
 
   // Возврат из ВНЕШНЕГО экрана — точка, где приложение обязано пересобрать состояние.
@@ -247,7 +256,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       // Раньше человек узнавал об этом только на следующей попытке: сначала выбирал фото, ждал,
       // и лишь потом получал 402 (owner 2026-07-30). Бот на iOS будится в тот же момент — до
       // стены, а не у стены.
-      if (out.remaining_today <= 0) applyBalance(out.remaining_today);
+      if (out.remaining_today <= 0) applyBalance(out.remaining_today, 'after_last');
       // #1: запоминаем на сессию — повторное открытие шторки на этой вещи вернёт результат.
       lastTryOns.set(item.id, {
         resultUri: out.result_url,
@@ -261,13 +270,17 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
         setNoCredits(true);
         // iOS: кассы в приложении нет, поэтому единственный способ дать человеку выход —
         // сообщение ВНЕ приложения. Экран о боте по-прежнему молчит (Apple 3.1.1(a)).
-        if (!paymentsAvailable) void nudgeBot('tryon');
+        if (!paymentsAvailable) {
+          void nudgeBot('tryon');
+          paywall.shown('api_402', false);
+        }
         if (paymentsAvailable) {
           void fetchBillingConfig().then((cfg) => {
             setBilling(cfg);
             const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
             const preselect = packs[1] ?? packs[0];
             if (cfg?.enabled && preselect) setPack(preselect.key);
+            paywall.shown('api_402', Boolean(cfg?.enabled && packs.length));
           });
         }
         setStage(resultUri ? 'done' : 'idle');
@@ -281,10 +294,11 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       );
       setStage(resultUri ? 'done' : 'idle');
     }
-  }, [item, resultUri, applyBalance]);
+  }, [item, resultUri, applyBalance, paywall]);
 
   const buy = useCallback(async () => {
     if (!pack) return;
+    paywall.payTapped(); // «Оплатить» пишет сервер; здесь — только чтобы закрытие не считалось уходом
     setBuying(true);
     // Отметка снимается ТОЛЬКО закрытием шторки, а не возвращением из фона. Снять её в
     // AppState-обработчике не выйдет: решение об автоперезагрузке принимается на том же событии,
@@ -301,7 +315,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
     } finally {
       setBuying(false);
     }
-  }, [pack]);
+  }, [pack, paywall]);
 
   // Страховка от вечного оверлея: onLoad может не прийти совсем — presigned-ссылка протухла,
   // сеть оборвалась, картинка битая. Тогда через 12с показываем что есть, а не крутим спиннер
@@ -336,6 +350,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       maxDynamicContentSize={Math.round(winH * 0.86)}
       enablePanDownToClose
       onDismiss={() => {
+        if (noCredits) paywall.closed(); // D-160: ушла со стены, не нажав «Оплатить»
         openRef.current = false;
         setOpen(false);
         setExternalPending(false);
@@ -449,7 +464,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
                       {billing.products.filter((p) => p.wallet === 'tryon').map((p) => (
                         <Pressable
                           key={p.key}
-                          onPress={() => setPack(p.key)}
+                          onPress={() => {
+                            setPack(p.key);
+                            paywall.packSelected(p.key);
+                          }}
                           accessibilityRole="radio"
                           accessibilityState={{ selected: pack === p.key }}
                           style={[styles.pack, pack === p.key && styles.packOn]}

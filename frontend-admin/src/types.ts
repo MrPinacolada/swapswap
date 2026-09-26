@@ -340,11 +340,23 @@ export interface AnalyticsAudience {
   clicks_window_days: number
   users_unattributed: number
   platform_breakdown: PlatformRow[]
+  version_breakdown: AppVersionRow[]
 }
 
 export interface PlatformRow {
   platform: string | null // null = «неизвестно»: юзер ещё не прислал ни одного батча
   users_total: number
+}
+
+/** D-161: платформа × сборка × OTA. Порядок строк задаёт бэк (Android, iPhone, неизвестно;
+ *  внутри — сборка по убыванию, свежий OTA выше встроенного бандла). */
+export interface AppVersionRow {
+  platform: string | null
+  app_version: string | null // null = версия не приходила (бандл до D-161 или ни одного батча)
+  update_id: string | null // null при версии = встроенный бандл сборки, OTA не применялась
+  update_created_at: string | null // когда опубликован этот OTA (ISO)
+  users_total: number
+  active_7d: number // открывали приложение за 7 дней МСК
 }
 
 export interface BotFunnelWindow {
@@ -358,6 +370,68 @@ export interface LoginCodesWindow {
   days: number | null
   stages: FunnelStage[]
   attrition: FunnelStage[]
+}
+
+// ── Платные функции (owner 2026-09-26, D-160) — зеркало schemas/admin_analytics.py ────────────
+export interface PaidPeople {
+  platform: 'all' | 'android' | 'ios' | 'unknown'
+  granted_free: number
+  used_free: number
+  exhausted_free: number
+  on_zero_now: number
+  bought: number
+  exhausted_and_bought: number
+  repeat_buyers: number
+}
+
+export interface PaidWindow {
+  days: number | null
+  started: number
+  succeeded: number
+  failed: number
+  spends: number
+  spenders: number
+  no_credits_api: number
+  paywall_shown_android: number
+  paywall_with_cassa: number
+  zero_screen_ios: number
+  pack_selected: number
+  paywall_closed: number
+  pay_taps_app: number
+  pay_taps_landing: number
+  pay_taps_bot: number
+  payments_created: number
+  payments_succeeded: number
+  payments_canceled: number
+  revenue_rub: number
+  payers: number
+  avg_check_rub: number | null
+}
+
+export interface PaidPack {
+  product_key: string
+  credits: number
+  price_rub: number
+  pay_taps: number
+  paid: number
+  revenue_rub: number
+}
+
+export interface PaidWallet {
+  key: 'tryon' | 'look'
+  title: string
+  free_rule: string
+  people: PaidPeople[]
+  median_days_to_first_purchase: number | null
+  windows: PaidWindow[]
+  packs: PaidPack[]
+}
+
+export interface PaidAnalytics {
+  tz: string
+  note: string
+  wallets: PaidWallet[]
+  bot_nudges: BotFunnelWindow[]
 }
 
 export interface BotFunnel {

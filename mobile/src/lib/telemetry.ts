@@ -16,6 +16,7 @@
  * момент появления токена и не персистится.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Updates from 'expo-updates';
 import { AppState, Platform } from 'react-native';
 
 import { api, postNoAuth } from '../api/client';
@@ -85,6 +86,34 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
 const preQueue: ClientEvent[] = [];
 let preFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** D-161: на какой сборке и каком OTA сидит человек. Едет рядом с `platform` в каждом
+ * авторизованном батче, бэк пишет в `users` только при смене. В дев-клиенте и Expo Go
+ * expo-updates выключен (`runtimeVersion` пуст) — тогда полей нет вовсе. `update_id` только у
+ * настоящего OTA: встроенный бандл тоже несёт UUID, но в отчёте он должен читаться как «сборка
+ * без OTA». В pre-auth канал версия не едет: там нет юзера, писать её некому. Старый бэк лишние
+ * поля молча игнорирует, так что порядок выката бэка и OTA не важен. */
+interface BuildFields {
+  app_version?: string;
+  update_id?: string | null;
+  update_created_at?: string | null;
+}
+let buildFields: BuildFields | null = null;
+
+function readBuild(): BuildFields {
+  try {
+    const runtime = Updates.runtimeVersion;
+    if (!runtime) return {};
+    const ota = !Updates.isEmbeddedLaunch;
+    return {
+      app_version: runtime,
+      update_id: ota ? Updates.updateId : null,
+      update_created_at: ota ? (Updates.createdAt?.toISOString() ?? null) : null,
+    };
+  } catch {
+    return {}; // телеметрия не имеет права падать на чтении собственной подписи
+  }
+}
+
 /** `batchLaunchId` переопределяется только для досылки персистированного `client:session_end`:
  * он мог быть записан в ПРОШЛОМ запуске, и штамповать его сегодняшним `launchId` значит смешать
  * два эпизода (P3, code-fixes.md §3.4). */
@@ -92,7 +121,12 @@ async function post(events: ClientEvent[], batchLaunchId: string = launchId): Pr
   if (!events.length) return;
   await api('/analytics/batch', {
     method: 'POST',
-    body: JSON.stringify({ events, launch_id: batchLaunchId, platform: Platform.OS }),
+    body: JSON.stringify({
+      events,
+      launch_id: batchLaunchId,
+      platform: Platform.OS,
+      ...(buildFields ??= readBuild()),
+    }),
   });
 }
 

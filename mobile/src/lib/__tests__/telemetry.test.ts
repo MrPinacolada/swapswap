@@ -30,6 +30,30 @@ jest.mock('react-native', () => ({
   Platform: { OS: 'android' },
 }));
 
+/** D-161: что видит модуль в expo-updates. Мутируется тестами версии; дефолт — встроенный бандл. */
+const updates: {
+  runtimeVersion: string | null;
+  updateId: string | null;
+  isEmbeddedLaunch: boolean;
+  createdAt: Date | null;
+} = { runtimeVersion: '0.1.3', updateId: 'embedded-uuid', isEmbeddedLaunch: true, createdAt: null };
+
+jest.mock('expo-updates', () => ({
+  __esModule: true,
+  get runtimeVersion() {
+    return updates.runtimeVersion;
+  },
+  get updateId() {
+    return updates.updateId;
+  },
+  get isEmbeddedLaunch() {
+    return updates.isEmbeddedLaunch;
+  },
+  get createdAt() {
+    return updates.createdAt;
+  },
+}));
+
 jest.mock('@react-native-async-storage/async-storage', () => ({
   __esModule: true,
   default: {
@@ -98,6 +122,12 @@ function batch(body: Record<string, unknown>): Batch {
 }
 
 beforeEach(() => {
+  Object.assign(updates, {
+    runtimeVersion: '0.1.3',
+    updateId: 'embedded-uuid',
+    isEmbeddedLaunch: true,
+    createdAt: null,
+  });
   store.clear();
   token = null;
   authed.length = 0;
@@ -258,5 +288,53 @@ describe('I2: граница эпизода на iOS', () => {
     expect(end?.props).toMatchObject({ swipes_take: 1, swipes_skip: 1 });
     fire('active');
     expect(resetSeq).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('D-161: сборка и OTA в батче', () => {
+  it('встроенный бандл — версия сборки без id OTA', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.trackScreen('Feed');
+    jest.advanceTimersByTime(10_000);
+    expect(authed[0]!.body).toMatchObject({
+      app_version: '0.1.3',
+      update_id: null,
+      update_created_at: null,
+    });
+  });
+
+  it('OTA — id и дата публикации бандла', async () => {
+    Object.assign(updates, {
+      updateId: '0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d',
+      isEmbeddedLaunch: false,
+      createdAt: new Date('2026-09-24T11:05:00Z'),
+    });
+    token = 'jwt';
+    const t = await load();
+    t.trackScreen('Feed');
+    jest.advanceTimersByTime(10_000);
+    expect(authed[0]!.body).toMatchObject({
+      app_version: '0.1.3',
+      update_id: '0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d',
+      update_created_at: '2026-09-24T11:05:00.000Z',
+    });
+  });
+
+  it('дев-клиент (runtimeVersion пуст) — полей нет, батч уходит как раньше', async () => {
+    updates.runtimeVersion = null;
+    token = 'jwt';
+    const t = await load();
+    t.trackScreen('Feed');
+    jest.advanceTimersByTime(10_000);
+    expect(authed).toHaveLength(1);
+    expect(authed[0]!.body).not.toHaveProperty('app_version');
+  });
+
+  it('в публичный pre-auth канал версия не едет: писать её некому', async () => {
+    const t = await load();
+    t.trackAppOpen();
+    jest.advanceTimersByTime(10_000);
+    expect(published[0]!.body).not.toHaveProperty('app_version');
   });
 });

@@ -53,6 +53,7 @@ export const router = createRouter({
     { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
     { path: '/analytics/looks', component: () => import('./pages/AnalyticsLooksPage.vue') },
     { path: '/analytics/money', component: () => import('./pages/AnalyticsMoneyPage.vue') },
+    { path: '/analytics/paid', component: () => import('./pages/AnalyticsPaidPage.vue') },
     // D-0.36: раздел «Магазины» (08-ui-final §3) — магазины-партнёры и очередь узлов категорий.
     { path: '/shop', redirect: '/shop/stores' },
     { path: '/shop/stores', component: () => import('./pages/ShopStoresPage.vue') },

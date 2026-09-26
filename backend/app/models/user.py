@@ -189,6 +189,19 @@ class User(Base, IdCreatedMixin):
     # дефолт на одну из платформ. Атрибуция установки (acq_*) — про ДРУГОЕ («какая кнопка
     # привела»), не смешивать.
     last_platform: Mapped[str | None] = mapped_column(String(10))
+    # D-161 (owner 2026-09-26: «кто на какой версии апки сидит»). Пишет тот же /analytics/batch:
+    # `last_app_version` = runtimeVersion нативной сборки ('0.1.3'), `last_update_id` = UUID
+    # OTA-бандла поверх неё, NULL при версии = встроенный бандл сборки (OTA не применялась),
+    # `last_update_created_at` = когда этот OTA опубликован (свойство бандла, не человека).
+    # Все NULL = клиент без этой правки (бандл до D-161 или дев-клиент).
+    last_app_version: Mapped[str | None] = mapped_column(String(20))
+    last_update_id: Mapped[str | None] = mapped_column(String(36))
+    last_update_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # День (МСК) последнего батча — чтобы отличать тех, кто на старой сборке СИДИТ, от тех, кто
+    # на ней просто перестал открывать приложение. Именно дата, а не время: точное время батча
+    # рядом с user.id сджойнилось бы с `analytics_events.created_at` и раскрыло бы `session_id`
+    # анонимного потока (D-60). Пишется не чаще раза в сутки.
+    last_app_seen_on: Mapped[date | None] = mapped_column(Date)
 
     # Баннер «сердечко ≠ заявка» (gates 2026-08-12): показан ли обучающий баннер после первого
     # успешного свайпа вправо. Server-side, а не AsyncStorage — «once ever» должен пережить

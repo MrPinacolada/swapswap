@@ -657,6 +657,85 @@ async def test_platform_capture_and_admin_breakdown(
     assert buckets.get(None) == 1  # юзер без единого батча — честное «неизвестно», не исключён
 
 
+async def test_app_version_capture_and_admin_breakdown(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """D-161 «кто на какой версии апки сидит»: сборка и OTA пишутся из батча, кривые значения
+    не роняют батч (422 погасил бы всю аналитику), день активности — только датой (D-60);
+    audience разбивает людей по платформе × сборке × OTA и отделяет активных за 7 дней."""
+    ota_user = await _user(sm, "+79996001060")
+    embedded = await _user(sm, "+79996001061")
+    dormant = await _user(sm, "+79996001062")
+    await _user(sm, "+79996001063")  # ни одного батча → строка «версия неизвестна»
+    mod = await _user(sm, "+79996001064", moderator=True)
+    ota = "0B1C2D3E-4F50-4a6b-8c7d-9e0f1a2b3c4d"
+
+    async def send(uid: int, n: int, **fields: object) -> None:
+        headers, _t = _auth(uid)
+        r = await api.post(
+            "/analytics/batch",
+            json={
+                "launch_id": f"launch-ver-{n:04d}",
+                "platform": "android",
+                "events": [{"type": "client:unknown_junk", "client_event_id": f"evt-ver-{n:04d}"}],
+                **fields,
+            },
+            headers=headers,
+        )
+        assert r.status_code == 204
+
+    await send(
+        ota_user,
+        1,
+        app_version="0.1.3",
+        update_id=ota,
+        update_created_at="2026-09-24T11:05:00.000Z",
+    )
+    await send(embedded, 2, app_version="0.1.2", update_id=None)
+    await send(dormant, 3, app_version="0.1.0")
+    async with sm() as s:
+        u = await s.get(User, ota_user)
+        assert u is not None
+        assert (u.last_app_version, u.last_update_id) == ("0.1.3", ota.lower())
+        assert u.last_update_created_at is not None and u.last_update_created_at.day == 24
+        assert u.last_app_seen_on is not None  # дата, не время: см. колонку
+        d = await s.get(User, dormant)
+        assert d is not None
+        d.last_app_seen_on = d.last_app_seen_on.replace(year=2025)  # type: ignore[union-attr]
+        await s.commit()
+
+    # Мусор и чужой формат версии (fingerprint-хэш) — не 422 и не затирают записанное.
+    await send(ota_user, 4, app_version="a" * 40, update_id="x" * 64, update_created_at="junk")
+    await send(ota_user, 5, app_version="latest")
+    async with sm() as s:
+        u = await s.get(User, ota_user)
+        assert u is not None and (u.last_app_version, u.last_update_id) == ("0.1.3", ota.lower())
+
+    # Дата OTA из будущего не пишется, сам id — да.
+    await send(
+        embedded, 6, app_version="0.1.2", update_id=ota, update_created_at="2099-01-01T00:00:00Z"
+    )
+    async with sm() as s:
+        e = await s.get(User, embedded)
+        assert (
+            e is not None and e.last_update_id == ota.lower() and e.last_update_created_at is None
+        )
+    await send(embedded, 7, app_version="0.1.2", update_id=None)
+
+    mh, _t = _auth(mod)
+    rows = (await api.get("/admin/analytics/audience", headers=mh)).json()["version_breakdown"]
+    got = [
+        (r["platform"], r["app_version"], r["update_id"], r["users_total"], r["active_7d"])
+        for r in rows
+    ]
+    assert got[:3] == [
+        ("android", "0.1.3", ota.lower(), 1, 1),
+        ("android", "0.1.2", None, 1, 1),
+        ("android", "0.1.0", None, 1, 0),  # старая сборка, но человек пропал: не «сидит»
+    ]
+    assert (None, None, None, 1, 0) in got[3:]  # без батча — честное «неизвестно»
+
+
 async def test_admin_bot_funnel_endpoint(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     mod = await _user(sm, "+79996001052", moderator=True)
     async with sm() as s, s.begin():
