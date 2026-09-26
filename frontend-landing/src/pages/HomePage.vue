@@ -14,7 +14,8 @@ import { useLegalModal } from '../lib/useLegalModal'
 
 /**
  * Главная с 2026-09-26 — концепт владельца из Claude Design (Golden Circle: зачем → как → что).
- * Прежняя главная целиком переехала на /darom (DaromPage), на неё ведёт подвал.
+ * Где она живёт — главная или /darom — решает NEW_HOME_RELEASE (src/lib/homeRelease.ts); прежний
+ * лендинг (DaromPage) занимает второй адрес, на него ведёт подвал.
  *
  * Сплэш остался прежний: первый заход на сайт открывается тем же бренд-моментом, а заодно
  * даёт картинке героя (её прелоад стартует из index.html параллельно с бандлом) доехать до того,
@@ -31,9 +32,12 @@ function onSplashDone() {
 </script>
 
 <script lang="ts">
-// Module scope: сплэш — бренд-момент первой загрузки, а не переход между страницами. Не играет,
-// если человек вошёл на подстраницу и вернулся на главную (см. DaromPage — там то же правило).
-let splashPlayed = window.location.pathname !== '/'
+import { NEW_HOME_PATH } from '../lib/homeRelease'
+
+// Module scope: сплэш — бренд-момент первой загрузки, а не переход между страницами. Играет только
+// при прямом заходе на эту страницу, где бы она ни жила (NEW_HOME_PATH: /darom до выхода Shop,
+// потом главная). При переходе с другой страницы чанк грузится ДО смены адреса — повтора нет.
+let splashPlayed = window.location.pathname !== NEW_HOME_PATH
 </script>
 
 <template>

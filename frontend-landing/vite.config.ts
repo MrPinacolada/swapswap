@@ -1,6 +1,43 @@
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import art from './src/assets/art/art.json'
+import { MAIN_SEO, NEW_HOME_PATH, type PageSeo } from './src/lib/homeRelease'
+
+/**
+ * SEO главной в index.html (метки __SEO_*__) из MAIN_SEO — страницы, которая сейчас стоит на `/`
+ * (NEW_HOME_RELEASE в src/lib/homeRelease.ts). Теги статичные, потому что их читают мессенджеры и
+ * роботы без JS; поэтому и подставляются на сборке, а не в рантайме. Работает и в dev.
+ * Падает громко, если в тексте спецсимвол HTML/JSON или в разметке осталась неизвестная метка:
+ * тихо уехавшая в прод «__SEO_TITLE__» хуже упавшей сборки.
+ */
+function mainSeo(): Plugin {
+  const keys: Record<string, keyof PageSeo> = {
+    TITLE: 'title',
+    DESCRIPTION: 'description',
+    OG_TITLE: 'ogTitle',
+    OG_DESCRIPTION: 'ogDescription',
+    OG_IMAGE: 'ogImage',
+    OG_IMAGE_TYPE: 'ogImageType',
+    OG_IMAGE_ALT: 'ogImageAlt',
+    APP_DESCRIPTION: 'appDescription',
+    ORG_DESCRIPTION: 'orgDescription',
+  }
+  return {
+    name: 'swap-main-seo',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        return html.replace(/__SEO_([A-Z_]+?)__/g, (_m, k: string) => {
+          const field = keys[k]
+          if (!field) throw new Error(`index.html: неизвестная метка __SEO_${k}__`)
+          const value = MAIN_SEO[field]
+          if (/[<>&"\\]/.test(value)) throw new Error(`SEO ${field}: спецсимвол в «${value}»`)
+          return value
+        })
+      },
+    },
+  }
+}
 
 /**
  * Прелоад картинки героя главной прямо из index.html (концепт 2026-09-26).
@@ -34,7 +71,8 @@ function heroPreload(): Plugin {
         const srcset = hero.widths.map((w: number) => `${url(`hero-swap-${w}.avif`)} ${w}w`).join(', ')
         const mobile = url('hero-swap-m.avif')
         const js =
-          `(function(){if(location.pathname!=='/')return;var l=document.createElement('link');` +
+          // Только там, где сейчас живёт новый лендинг (src/lib/homeRelease.ts).
+          `(function(){if(location.pathname!==${JSON.stringify(NEW_HOME_PATH)})return;var l=document.createElement('link');` +
           `l.rel='preload';l.as='image';l.type='image/avif';` +
           `if(window.matchMedia(${JSON.stringify(hero.mobile.media)}).matches)l.href=${JSON.stringify(mobile)};` +
           `else{l.setAttribute('imagesrcset',${JSON.stringify(srcset)});l.setAttribute('imagesizes',${JSON.stringify(hero.sizes)})}` +
@@ -47,7 +85,7 @@ function heroPreload(): Plugin {
 
 // SWAP landing — Vue 3 SPA. Self-hosted fonts via @fontsource (no CDN — 152-ФЗ + скорость).
 export default defineConfig({
-  plugins: [vue(), heroPreload()],
+  plugins: [vue(), mainSeo(), heroPreload()],
   server: { port: 5173, host: true },
   build: { target: 'es2020', cssTarget: 'chrome100' },
 })

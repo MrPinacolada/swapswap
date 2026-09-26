@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandMark from './BrandMark.vue'
 import SocialLinks from './SocialLinks.vue'
+import { DAROM_PATH, NEW_HOME_RELEASE } from '../lib/homeRelease'
 
 const route = useRoute()
 
@@ -11,6 +12,26 @@ const route = useRoute()
 // который мы оплатили, и уводят человека с оплаченного действия на другое. Логотип остаётся:
 // куда он попал и кто мы — вопрос доверия, а не навигации.
 const focused = computed(() => route.path === '/zaberem')
+
+// Два лендинга (src/lib/homeRelease.ts). Эта шапка стоит на прежнем «Отдай, что не носишь» и на
+// подстраницах; у нового своя. На прежнем якоря ведут на него самого. С подстраниц — на главную:
+// до выхода Shop это тот же прежний лендинг, после — новый со своими разделами.
+const daromLinks = computed(() => !NEW_HOME_RELEASE || route.path === DAROM_PATH)
+const base = computed(() => (daromLinks.value ? DAROM_PATH : '/'))
+const links = computed(() =>
+  daromLinks.value
+    ? [
+        { hash: '#how', label: 'Как это работает' },
+        { hash: '#points', label: 'Баллы' },
+        { hash: '#faq', label: 'Вопросы' },
+      ]
+    : [
+        { hash: '#feeds', label: 'Ленты' },
+        { hash: '#how', label: 'Как' },
+        { hash: '#why', label: 'Зачем' },
+        { hash: '#faq', label: 'Вопросы' },
+      ],
+)
 
 // Section anchors live on the home page only; router-links with a hash work from
 // any route (scrollBehavior handles the offset + smooth scroll on arrival).
@@ -30,16 +51,14 @@ function onBrandClick(e: MouseEvent) {
         <BrandMark />
       </RouterLink>
       <nav v-if="!focused" class="hdr__nav" aria-label="Основная навигация">
-        <RouterLink :to="{ path: '/', hash: '#how' }">Как это работает</RouterLink>
-        <RouterLink :to="{ path: '/', hash: '#points' }">Баллы</RouterLink>
-        <RouterLink :to="{ path: '/', hash: '#faq' }">Вопросы</RouterLink>
+        <RouterLink v-for="l in links" :key="l.hash" :to="{ path: base, hash: l.hash }">{{ l.label }}</RouterLink>
       </nav>
       <!-- Дубль соцсетей вверху (owner 2026-08-27): в футере их не находили. На мобиле шапка
            и так пустая (нав и CTA скрыты) — чипы дают соцсетям видимость с первого экрана. -->
       <SocialLinks v-if="!focused" variant="icons" class="hdr__soc" />
       <RouterLink
         v-if="!focused"
-        :to="{ path: '/', hash: '#download' }"
+        :to="{ path: base, hash: '#download' }"
         class="btn btn--primary hdr__cta"
       >
         Скачать

@@ -2,6 +2,8 @@
 import { FOOTER_DOC_LIST } from '../../lib/legalDocs'
 import SocialLinks from '../SocialLinks.vue'
 import { SOCIAL_FOOTNOTES } from '../../data/socials'
+// Прежний лендинг: главная до выхода Shop, потом /darom (src/lib/homeRelease.ts).
+import { DAROM_PATH } from '../../lib/homeRelease'
 
 // Подвал главной (концепт 2026-09-26): тёмный, под ночную сцену финального экрана. Набор ссылок
 // шире макета, и это не украшение: правила рекомендаций обязаны быть публично доступны
@@ -17,7 +19,7 @@ import { SOCIAL_FOOTNOTES } from '../../data/socials'
         <span class="zf__mark-b">SWAP</span>
       </div>
       <nav class="zf__nav" aria-label="Документы и разделы">
-        <RouterLink to="/darom" class="zf__lead">Как работает SWAP Даром</RouterLink>
+        <RouterLink :to="DAROM_PATH" class="zf__lead">Как работает SWAP Даром</RouterLink>
         <RouterLink v-for="d in FOOTER_DOC_LIST" :key="d.slug" :to="`/legal/${d.slug}`">{{ d.label }}</RouterLink>
         <RouterLink to="/pricing">Цены</RouterLink>
         <RouterLink to="/delete-account">Удалить аккаунт</RouterLink>

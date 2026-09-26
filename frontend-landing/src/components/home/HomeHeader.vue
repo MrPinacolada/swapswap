@@ -27,7 +27,7 @@ function toTop(e: MouseEvent) {
   <header class="zh">
     <div class="zh__paper" aria-hidden="true"></div>
     <div class="zh__row">
-      <a href="/" class="zh__brand" aria-label="SWAP, наверх" @click="toTop">
+      <a :href="route.path" class="zh__brand" aria-label="SWAP, наверх" @click="toTop">
         <span>SWAP</span>
         <span class="zh__brand-b">SWAP</span>
       </a>

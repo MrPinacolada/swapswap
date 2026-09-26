@@ -4,8 +4,10 @@ import {
   type RouteLocationNormalized,
 } from 'vue-router'
 import HomePage from './pages/HomePage.vue'
+import DaromPage from './pages/DaromPage.vue'
 import { trackPageView } from './lib/analytics'
 import { isLegalSlug, legalLabel } from './lib/legalDocs'
+import { DAROM_PATH, NEW_HOME_PATH, NEW_HOME_RELEASE, SEO } from './lib/homeRelease'
 
 // History mode (clean paths) — Google Play needs direct, shareable URLs for the
 // privacy policy and the account-deletion page. Both nginx.conf (try_files →
@@ -26,10 +28,9 @@ function routeDescription(to: RouteLocationNormalized): string {
     const label = legalLabel(String(to.params.slug))
     return label ? `${label} сервиса SWAPSWAP. Официальная редакция документа.` : DEFAULT_DESCRIPTION
   }
-  // Прежняя главная и её ведущий запрос «отдать ОДЕЖДУ даром» (SEO-гейт 2026-08-01) — с 2026-09-26
-  // здесь; у главной своё описание в index.html.
-  if (to.path === '/darom')
-    return 'Отдай одежду, которую не носишь, и забери понравившуюся бесплатно. Без денег и комиссий, за баллы. Больше всего вещей в Казани.'
+  // Лендинг, который сейчас НЕ на главной (src/lib/homeRelease.ts); у главной описание в index.html.
+  if (to.path !== '/' && to.path === NEW_HOME_PATH) return SEO.newHome.description
+  if (to.path !== '/' && to.path === DAROM_PATH) return SEO.darom.description
   if (to.path === '/delete-account')
     return 'Как удалить аккаунт SWAPSWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
   if (to.path === '/pricing')
@@ -46,15 +47,30 @@ function routeDescription(to: RouteLocationNormalized): string {
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    // Главная — концепт 2026-09-26 (Claude Design, owner). Своя шапка и подвал в комикс-слое,
-    // поэтому `chrome: 'zine'`: App.vue по нему ставит их вместо общих.
-    { path: '/', component: HomePage, meta: { chrome: 'zine' } },
-    // Прежняя главная («Отдай, что не носишь») целиком, как была до 2026-09-26: на неё ведёт
-    // «Как работает SWAP Даром» из подвала новой главной. Лениво — новой главной её секции не нужны.
+    // Два лендинга, какой на главной — решает NEW_HOME_RELEASE (src/lib/homeRelease.ts, owner
+    // 2026-09-26): до выхода Shop в мобилке главная — прежний «Отдай, что не носишь», новый
+    // (концепт Claude Design: Shop, Kids, Даром) — на /darom и закрыт от индексации.
+    // Страница на главной грузится с бандлом, вторая — отдельным чанком: ветку с константой Rollup
+    // выкидывает на сборке, и статический импорт второй страницы уходит вместе с ней.
+    //
+    // Новый лендинг: своя шапка и подвал в комикс-слое, поэтому `chrome: 'zine'` — App.vue по
+    // нему ставит их вместо общих.
     {
-      path: '/darom',
-      component: () => import('./pages/DaromPage.vue'),
-      meta: { title: 'Отдать одежду даром: как работает SWAP Даром' satisfies MetaTitle },
+      path: NEW_HOME_PATH,
+      component: NEW_HOME_RELEASE ? HomePage : () => import('./pages/HomePage.vue'),
+      meta: NEW_HOME_RELEASE
+        ? { chrome: 'zine' }
+        : {
+            chrome: 'zine',
+            title: SEO.newHome.routeTitle satisfies MetaTitle,
+            // Превью: рассказывает про ленты, которых у пользователей в приложении ещё нет.
+            robots: 'noindex',
+          },
+    },
+    {
+      path: DAROM_PATH,
+      component: NEW_HOME_RELEASE ? () => import('./pages/DaromPage.vue') : DaromPage,
+      meta: NEW_HOME_RELEASE ? { title: SEO.darom.routeTitle satisfies MetaTitle } : {},
     },
     {
       path: '/legal/:slug',
