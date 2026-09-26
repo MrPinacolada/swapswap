@@ -77,7 +77,9 @@ def main() -> int:
             if stripped.startswith(("//", "*", "/*", "<!--")):
                 continue  # пример в комментарии ценой не является
             for price in price_values:
-                if re.search(rf"\b{price}\b", line):
+                # Хвост числа с разделителем разрядов — не цена тарифа: «12 990 ₽» у демо-карточки
+                # товара на главной это 12 990, а не 990 (ложное срабатывание 2026-09-26).
+                if re.search(rf"(?<!\d[   ])\b{price}\b", line):
                     rel = path.relative_to(ROOT)
                     errors.append(f"хардкод цены {price} ₽ на лендинге: {rel}:{line_no}")
 
