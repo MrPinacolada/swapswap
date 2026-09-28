@@ -273,8 +273,11 @@ async def test_feed_filters_and_disabled_store(
     assert ids["a4"] in ignored and len(ignored) > 1
     assert (await _feed_ids(api, uid, price_max=2000))[0] == [ids["a4"]]
     assert (await _feed_ids(api, uid, categories="OUTERWEAR_COATS"))[0] == [ids["a2"]]
-    assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["a1"]]
-    assert (await _feed_ids(api, uid, sizes="APPAREL_46"))[0] == []  # остаток 0 — не в наличии
+    # D-162: «мой размер» прячет только точный промах. У a2, a3, a4, b1 данных о размерах нет —
+    # они проходят; у a1 размер 46 есть, но остаток 0 — не в наличии, и a1 уходит.
+    unknown = {ids["a2"], ids["a3"], ids["a4"], ids["b1"]}
+    assert set((await _feed_ids(api, uid, sizes="APPAREL_44"))[0]) == {ids["a1"], *unknown}
+    assert set((await _feed_ids(api, uid, sizes="APPAREL_46"))[0]) == unknown
     assert set((await _feed_ids(api, uid, stores=ids["store_b"]))[0]) == {ids["b1"]}
     # Магазин выключен из CRM → его товары уходят из ленты.
     async with sm() as s, s.begin():
@@ -1146,8 +1149,17 @@ async def _catalogue(
     return d_ids, c_ids
 
 
+@pytest.fixture
+def fresh_rank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Тесты разведки: «пальто ранг не покажет никогда» держится на том, что пальто на две недели
+    старше платьев. Свежести в ленте больше нет (D-163), поэтому здесь она — условие теста, а не
+    поведение ленты: проверяется ε-слот, а не вес свежести."""
+    monkeypatch.setattr(get_settings(), "shop_w_fresh", 35.0)
+    monkeypatch.setattr(get_settings(), "shop_live_w_fresh", 20.0)
+
+
 async def test_first_page_explores_a_category_the_rank_would_never_show(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
+    api: httpx.AsyncClient, sm: SM, shop_on: None, fresh_rank: None
 ) -> None:
     """§2 п.4: положительный отбор вымывает сам себя — чем точнее лента попадает, тем уже
     становится. ε-слот на первой странице показывает категорию, которой в ранжированной
@@ -1171,7 +1183,7 @@ async def test_first_page_explores_a_category_the_rank_would_never_show(
 
 
 async def test_feed_card_marks_the_explore_slot_for_the_decision_log(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
+    api: httpx.AsyncClient, sm: SM, shop_on: None, fresh_rank: None
 ) -> None:
     """S-LOG: клиент возвращает `explore` в теле решения, значит карточка колоды обязана его нести.
     Ровно ε-слот помечен, ранжированные — нет; на второй странице — свой ε-слот (L12)."""
@@ -1195,7 +1207,11 @@ async def test_feed_card_marks_the_explore_slot_for_the_decision_log(
 
 
 async def test_explore_off_gives_pure_rank(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient,
+    sm: SM,
+    shop_on: None,
+    fresh_rank: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
     d_ids, _c_ids = await _catalogue(sm, dresses=25, coats=5)
@@ -1424,7 +1440,8 @@ async def test_size_lifts_and_lowers_only_inside_its_scale(
 ) -> None:
     """Размер одежды известен (44 — из шторки первой страницы, память 30 дней): товар с 44 в
     наличии выше, товар той же шкалы без 44 ниже, обувь и товар без размеров — как были. И все
-    четыре на странице: ранжируем, а не прячем (§3а.2 против §3)."""
+    четыре на странице: ранжируем, а не прячем (§3а.2 против §3). Сам фильтр прячет только
+    точный промах своей шкалы (D-162): обувь и товар без размеров под фильтром 44 остаются."""
     monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
     ids = await _flat_catalogue(
         sm,
@@ -1436,7 +1453,9 @@ async def test_size_lifts_and_lowers_only_inside_its_scale(
         },
     )
     uid = await _user(sm, "+79995550081")
-    assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["mine"]]
+    filtered = (await _feed_ids(api, uid, sizes="APPAREL_44"))[0]
+    assert filtered[0] == ids["mine"], filtered
+    assert set(filtered) == {ids["mine"], ids["shoe"], ids["none"]}
     page, _ = await _feed_ids(api, uid)
     assert len(page) == 4, page
     assert page[0] == ids["mine"] and page[-1] == ids["other"], page
@@ -1567,9 +1586,10 @@ async def test_complement_lifts_the_empty_group_and_lowers_the_lopsided_one(
 async def test_my_size_filter_reads_the_materialized_column(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
-    """Фильтр «Мой размер» — по `sizes_in_stock`, а не по строкам `shop_skus`: карточка с колонкой
-    и без SKU находится, карточка с SKU и пустой колонкой — нет (снятие такого не производит, это
-    нарочно рассогласованная строка, чтобы увидеть, кто источник)."""
+    """Фильтр «Мой размер» — по `sizes_in_stock`, а не по строкам `shop_skus`: у карточки с SKU 44
+    и пустой (NULL) колонкой данных о размерах для фильтра нет, и она проходит ЛЮБОЙ размер
+    (D-162), в том числе 50 — будь источником SKU, её спрятал бы размер 50. Снятие такого не
+    производит, это нарочно рассогласованная строка, чтобы увидеть, кто источник."""
     ids = await _flat_catalogue(
         sm, {"col": {"sizes_in_stock": ["APPAREL_44"]}, "sku_only": {"has_sizes": True}}
     )
@@ -1584,8 +1604,38 @@ async def test_my_size_filter_reads_the_materialized_column(
             )
         )
     uid = await _user(sm, "+79995550089")
-    assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["col"]]
-    assert (await _feed_ids(api, uid, sizes="APPAREL_50"))[0] == []
+    assert set((await _feed_ids(api, uid, sizes="APPAREL_44"))[0]) == {ids["col"], ids["sku_only"]}
+    assert (await _feed_ids(api, uid, sizes="APPAREL_50"))[0] == [ids["sku_only"]]
+
+
+async def test_size_filter_hides_only_known_misses(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """D-162 (владелец 28.09): «если магазин не отдаёт размеры и мы их не знаем — по умолчанию
+    считаем, что они есть». Прячется только то, что точно не подходит:
+    - NULL (данных нет) проходит; `[]` (размеры есть, в наличии ни одного) — нет;
+    - по каждой выбранной шкале товар с размерами этой шкалы обязан иметь выбранный; размеров
+      этой шкалы нет — шкала его не касается.
+    Магазин, который размеров не отдаёт вовсе («blind»), из-под фильтра не пропадает."""
+    ids = await _flat_catalogue(
+        sm,
+        {
+            "fit": {"sizes_in_stock": ["APPAREL_44", "SHOE_38"]},
+            "wrong": {"sizes_in_stock": ["APPAREL_50"]},
+            "shoe_only": {"sizes_in_stock": ["SHOE_40"]},
+            "unknown": {},
+            "sold_out": {"sizes_in_stock": []},
+            "blind": {"store": "blind"},
+        },
+        stores={"x": {}, "blind": {}},
+    )
+    uid = await _user(sm, "+79995550090")
+    everything = set(ids.values())
+    assert set((await _feed_ids(api, uid))[0]) == everything
+    apparel = set((await _feed_ids(api, uid, sizes="APPAREL_44"))[0])
+    assert apparel == {ids["fit"], ids["shoe_only"], ids["unknown"], ids["blind"]}
+    both = set((await _feed_ids(api, uid, sizes=["APPAREL_44", "SHOE_38"]))[0])
+    assert both == {ids["fit"], ids["unknown"], ids["blind"]}
 
 
 async def test_lifted_price_ceiling_brings_dear_products_back_at_once(

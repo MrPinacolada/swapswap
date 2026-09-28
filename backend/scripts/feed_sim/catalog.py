@@ -259,6 +259,7 @@ async def load_items(session: Any, position: Position) -> list[ItemView]:
                     f.kids_gender if f else None, f.feed_gender if f else None, text
                 ),
                 sizes=frozenset(prod.sizes_in_stock or ()),
+                sizes_known=prod.sizes_in_stock is not None,
                 pictures=len(prod.pictures or []),
                 text=text,
             )

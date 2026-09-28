@@ -119,6 +119,9 @@ class ItemView:
     sizes: frozenset[str]
     pictures: int
     text: str  # название + описание, нижний регистр
+    # `sizes_in_stock IS NOT NULL`: про размеры что-то известно. `sizes` пусто при True — всё
+    # распродано (SZ-NULL); при False — фид размеров не отдаёт (D-162).
+    sizes_known: bool = True
 
 
 SCALES: tuple[str, ...] = ("APPAREL_", "SHOE_", "KIDS_H_", "KIDS_S_")

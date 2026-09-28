@@ -69,7 +69,33 @@ def configure_env(db_url: str, redis_url: str) -> None:
     os.environ["STORAGE_BACKEND"] = "memory"
 
 
-def apply_settings(settings_file: Path | None, preset: str, arm: str) -> dict[str, Any]:
+def parse_overrides(pairs: list[str] | None) -> dict[str, Any]:
+    """`--set shop_w_fresh=0` → {"shop_w_fresh": 0.0}: тип — по аннотации поля `Settings`."""
+    from app.core.config import Settings
+
+    out: dict[str, Any] = {}
+    for pair in pairs or []:
+        name, _, raw = pair.partition("=")
+        field = Settings.model_fields.get(name.strip())
+        if field is None:
+            raise SystemExit(f"--set: нет настройки {name!r}")
+        ann = field.annotation
+        value: Any
+        if ann is bool:
+            value = raw.strip().lower() in {"1", "true", "yes", "on"}
+        elif ann is int:
+            value = int(raw)
+        elif ann is float:
+            value = float(raw)
+        else:
+            value = raw
+        out[name.strip()] = value
+    return out
+
+
+def apply_settings(
+    settings_file: Path | None, preset: str, arm: str, overrides: dict[str, Any] | None = None
+) -> dict[str, Any]:
     from app.core.config import get_settings
 
     s = get_settings()
@@ -80,6 +106,8 @@ def apply_settings(settings_file: Path | None, preset: str, arm: str) -> dict[st
     if preset == "dev":
         source.update(DEV_FLAGS)
     source.update(SIM_FLAGS)
+    # Эксперимент (`--set`): поверх прод-настроек — то, что проверяем.
+    source.update(overrides or {})
     # Плечо: v2 — живой профиль всем (холдаута нет), v1 — вся взрослая лента на формуле волны A.
     source["feed_holdout_pct"] = 0 if arm == "v2" else 100
     for name, value in source.items():
@@ -114,19 +142,25 @@ class PersonaRun:
     decided_before: dict[int, frozenset[int]] = field(default_factory=dict)
     understanding: list[dict[str, Any]] = field(default_factory=list)
     sessions_len: list[int] = field(default_factory=list)
+    filters: dict[str, Any] = field(default_factory=dict)
 
 
-def _filters(p: Persona) -> dict[str, Any]:
+def effective_filters(p: Persona, offered: frozenset[str]) -> dict[str, Any]:
+    """Шторка, как её выставит человек: свои размеры — только из тех чипов, что шторка её ленты
+    предлагает (`shop_service.filters`: чипы строятся по размерам товаров ленты). Нет ни одного
+    её чипа — фильтра по размеру нет (28.09: в детской ленте прода размеров нет ни у одного
+    товара, и персона с ростом в фильтре получала пустую ленту, которой в приложении не бывает)."""
     out: dict[str, Any] = {}
     if p.filter_sizes and p.sizes:
-        out["sizes"] = list(p.sizes)
+        mine = [z for z in p.sizes if z in offered]
+        if mine:
+            out["sizes"] = mine
     if p.filter_price_max is not None:
         out["price_max"] = p.filter_price_max
     return out
 
 
-def _ghost_key(p: Persona) -> str:
-    f = _filters(p)
+def _ghost_key(p: Persona, f: dict[str, Any]) -> str:
     return json.dumps([p.position, p.city, f.get("sizes"), f.get("price_max")], ensure_ascii=False)
 
 
@@ -177,7 +211,7 @@ async def run_session(
     p = run.persona
     util = run.utils[session_no]
     hdr = {"Authorization": f"Bearer {run.token}"}
-    filters = _filters(p)
+    filters = run.filters
     run.decided_before[session_no] = frozenset(run.decided)
     cursor: str | None = None
     seen = streak = page_no = 0
@@ -310,7 +344,7 @@ async def nightly(sm: Any, redis: Any) -> None:
 
 async def main_async(args: argparse.Namespace) -> dict[str, Any]:
     configure_env(args.db, args.redis)
-    applied = apply_settings(args.settings, args.preset, args.arm)
+    applied = apply_settings(args.settings, args.preset, args.arm, parse_overrides(args.set))
     import logging
 
     for name in ("httpx", "app", "swap"):
@@ -335,8 +369,16 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
 
     personas = by_id(args.personas)
     t0 = time.perf_counter()
+    from app.services import shop_service
+
     async with SessionFactory() as session:
         views = {pos: await cat.load_items(session, pos) for pos in ("main", "kids")}
+        offered = {
+            pos: frozenset(
+                z.key.value for z in (await shop_service.filters(session, position=pos)).sizes
+            )
+            for pos in ("main", "kids")
+        }
     items_by_id = {it.id: it for pos in views for it in views[pos]}
 
     runs: list[PersonaRun] = []
@@ -344,8 +386,13 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
         uid = await _create_user(
             SessionFactory, phone=f"+7999{args.seed:02d}{i:05d}", name=p.name, city=p.city
         )
-        run = PersonaRun(persona=p, user_id=uid, token=create_access_token(uid))
-        pool = metrics.filtered_pool(p, views[p.position])
+        run = PersonaRun(
+            persona=p,
+            user_id=uid,
+            token=create_access_token(uid),
+            filters=effective_filters(p, offered[p.position]),
+        )
+        pool = metrics.filtered_pool(views[p.position], run.filters)
         for sess in range(1, p.sessions + 1):
             taste = p.taste_at(sess)
             prev = run.utils.get(sess - 1)
@@ -361,8 +408,9 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
     async with httpx.AsyncClient(transport=transport, base_url="http://sim", timeout=120) as client:
         # Неперсональная лента на каждое сочетание (лента, город, фильтры).
         ghosts: dict[str, list[int]] = {}
-        for p in personas:
-            key = _ghost_key(p)
+        for run in runs:
+            p = run.persona
+            key = _ghost_key(p, run.filters)
             if key in ghosts:
                 continue
             gid = await _create_user(
@@ -372,7 +420,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                 city=p.city,
             )
             ghosts[key] = await ghost_order(
-                client, create_access_token(gid), p.position, _filters(p)
+                client, create_access_token(gid), p.position, run.filters
             )
         print(f"[seed {args.seed}] неперсональные ленты: {len(ghosts)}", file=sys.stderr)  # noqa: T201
 
@@ -395,15 +443,17 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                             user_id=run.user_id,
                             lane=lane,
                             position=run.persona.position,
-                            filters=_filters(run.persona),
+                            filters=run.filters,
                             util=run.utils[day],
                             pool=[
                                 it.id
                                 for it in metrics.filtered_pool(
-                                    run.persona, views[run.persona.position]
+                                    views[run.persona.position], run.filters
                                 )
                             ],
                             day=day,
+                            exclude=frozenset(run.decided),
+                            util_next=run.utils.get(day + 1),
                         )
                     )
             await shift_day(engine)
@@ -437,13 +487,16 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
     out = {
         "seed": args.seed,
         "arm": args.arm,
+        "preset": args.preset,
+        "catalog": {pos: len(v) for pos, v in views.items()},
+        "overrides": args.set or [],
         "settings": applied,
         "ghosts": ghosts,
         "personas": [
             metrics.persona_result(
                 run,
-                ghost=ghosts[_ghost_key(run.persona)],
-                pool=metrics.filtered_pool(run.persona, views[run.persona.position]),
+                ghost=ghosts[_ghost_key(run.persona, run.filters)],
+                pool=metrics.filtered_pool(views[run.persona.position], run.filters),
                 shop_profile=profiles[run.persona.id],
             )
             for run in runs
@@ -464,6 +517,7 @@ def main() -> None:
     ap.add_argument("--settings", type=Path)
     ap.add_argument("--preset", choices=("prod", "dev"), default="prod")
     ap.add_argument("--personas")
+    ap.add_argument("--set", action="append", help="настройка=значение поверх прод-настроек")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     result = asyncio.run(main_async(args))

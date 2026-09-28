@@ -1,5 +1,7 @@
 # Product
 
+> **С 2026-09-28 подача Shop-first** (владелец): SWAP наружу это приложение для выбора одежды свайпом, ленты SWAP Shop → Kids → Даром. Разделы ниже писались под «отдать даром» и лендинг с APK; где они расходятся с [docs/positioning.md](docs/positioning.md), прав он. Эталон текущего голоса: новая главная лендинга (`frontend-landing/src/components/home/`).
+
 ## Register
 
 brand

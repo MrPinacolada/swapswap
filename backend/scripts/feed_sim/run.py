@@ -41,14 +41,53 @@ PG = "postgresql+asyncpg://bob@localhost:5432"
 TEMPLATE = "swap_sim"
 
 
-async def _clone(name: str) -> None:
+async def _clone(name: str, template: str = TEMPLATE) -> None:
     admin, _ = cat._admin_dsn(f"{PG}/{TEMPLATE}")
     conn = await asyncpg.connect(admin)
     try:
         await conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
-        await conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{TEMPLATE}"')
+        # Копия шаблона падает, пока шаблон клонирует соседний слот («source database is being
+        # accessed»): это секунда, повторяем.
+        for attempt in range(30):
+            try:
+                await conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+                break
+            except asyncpg.ObjectInUseError:
+                if attempt == 29:
+                    raise
+                await asyncio.sleep(1.0)
     finally:
         await conn.close()
+
+
+# Подмножества каталога (владелец 28.09): «прогнать замеры только на товарах с признаками
+# Sonnet — так мы явно понимаем, что с алгоритмом сейчас, признаки доедут рано или поздно».
+SUBSETS: dict[str, str] = {
+    "sonnet": (
+        "DELETE FROM shop_products p WHERE NOT EXISTS (SELECT 1 FROM shop_product_features f "
+        "WHERE f.product_id = p.id AND f.source = 'sonnet')"
+    ),
+}
+
+
+async def _subset(kind: str) -> dict[str, int]:
+    name = f"{TEMPLATE}_{kind}"
+    await _clone(name)
+    conn = await asyncpg.connect(cat.raw_dsn(f"{PG}/{name}"))
+    try:
+        await conn.execute(SUBSETS[kind])
+        rows = await conn.fetch(
+            "SELECT s.name, count(p.id) AS n FROM shop_stores s LEFT JOIN shop_products p "
+            "ON p.store_id = s.id AND p.status = 'ACTIVE' GROUP BY s.name ORDER BY n DESC"
+        )
+    finally:
+        await conn.close()
+    return {str(r["name"]): int(r["n"]) for r in rows}
+
+
+def cmd_subset(args: argparse.Namespace) -> None:
+    res = asyncio.run(_subset(args.kind))
+    print(json.dumps({"template": f"{TEMPLATE}_{args.kind}", "active": res}, ensure_ascii=False))  # noqa: T201
 
 
 async def _drop(name: str) -> None:
@@ -89,27 +128,34 @@ def cmd_personas(args: argparse.Namespace) -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    # Один прогон за раз: у всех сидов общий номер базы Valkey, и каждый сид чистит её на старте —
-    # второй прогон рядом молча портит первому множества отданного и кэши (случилось 28.09).
+    # Один прогон на слот: у сидов слота общий номер базы Valkey, и каждый сид чистит её на старте —
+    # второй прогон в том же слоте молча портит первому множества отданного и кэши (случилось
+    # 28.09). Разные слоты (`--slot 0…3`) — свои базы и свой номер Valkey, их можно гнать рядом.
     WORKDIR.mkdir(parents=True, exist_ok=True)
-    lock = (WORKDIR / "run.lock").open("w")
+    slot = args.slot
+    lock_name = "run.lock" if slot == 0 else f"run-{slot}.lock"
+    lock = (WORKDIR / lock_name).open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise SystemExit("прогон уже идёт (tmp-feed-sim/run.lock)") from None
+        raise SystemExit(f"в слоте {slot} прогон уже идёт (tmp-feed-sim/{lock_name})") from None
+    # Свободные номера Valkey на дев-машине (0–2, 4, 11 — дев-бэк и воркеры, 15 — тесты).
+    redis_url = f"redis://localhost:6379/{(12, 13, 14, 10)[slot]}"
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    out_dir = WORKDIR / "runs" / f"{stamp}-{args.arm}"
+    out_dir = WORKDIR / "runs" / f"{stamp}-{args.arm}{'-' + args.tag if args.tag else ''}"
     out_dir.mkdir(parents=True, exist_ok=True)
     settings = WORKDIR / "settings.json"
     for seed in range(args.seeds):
-        db = f"swap_sim_s{seed}"
-        asyncio.run(_clone(db))
+        db = f"swap_sim_s{seed}" if slot == 0 else f"swap_sim_k{slot}_s{seed}"
+        asyncio.run(_clone(db, args.template))
         cmd = [
             sys.executable,
             "-m",
             "scripts.feed_sim.harness",
             "--db",
             f"{PG}/{db}",
+            "--redis",
+            redis_url,
             "--seed",
             str(seed),
             "--arm",
@@ -123,13 +169,15 @@ def cmd_run(args: argparse.Namespace) -> None:
             cmd += ["--settings", str(settings)]
         if args.personas:
             cmd += ["--personas", args.personas]
+        for pair in args.set or []:
+            cmd += ["--set", pair]
         print(f"сид {seed}: {db}", file=sys.stderr)  # noqa: T201
         try:
             subprocess.run(cmd, cwd=BACKEND, check=True)  # noqa: S603 — фиксированная команда
         finally:
             if not args.keep:
                 asyncio.run(_drop(db))
-    (WORKDIR / "runs" / "latest").write_text(str(out_dir))
+    (WORKDIR / "runs" / ("latest" if slot == 0 else f"latest-{slot}")).write_text(str(out_dir))
     print(out_dir)  # noqa: T201
 
 
@@ -142,10 +190,21 @@ def cmd_report(args: argparse.Namespace) -> None:
         if args.findings
         else []
     )
+    levers = [(label, Path(d)) for label, _, d in (x.partition("=") for x in (args.lever or []))]
     path = report.build(
-        run_dir, compare=Path(args.compare) if args.compare else None, findings=findings
+        run_dir,
+        compare=Path(args.compare) if args.compare else None,
+        findings=findings,
+        levers=levers,
+        ceiling=args.ceiling,
     )
     print(path)  # noqa: T201
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    from . import report
+
+    print(report.compare_runs([Path(d) for d in args.runs]))  # noqa: T201
 
 
 def main() -> None:
@@ -163,12 +222,32 @@ def main() -> None:
     r.add_argument("--preset", choices=("prod", "dev"), default="prod")
     r.add_argument("--personas", help="N01,K02 или буквы архетипов: N,K")
     r.add_argument("--keep", action="store_true", help="не удалять базы сидов")
+    r.add_argument(
+        "--set", action="append", help="эксперимент: настройка=значение поверх прод-настроек"
+    )
+    r.add_argument("--tag", help="метка папки прогона (например, d163)")
+    r.add_argument("--template", default=TEMPLATE, help="шаблон каталога (swap_sim_sonnet …)")
+    r.add_argument(
+        "--slot",
+        type=int,
+        default=0,
+        choices=range(4),
+        help="параллельный слот: своя база и свой номер Valkey",
+    )
     r.set_defaults(fn=cmd_run)
     rep = sub.add_parser("report", help="HTML-отчёт")
     rep.add_argument("--run", help="папка прогона (по умолчанию последний)")
     rep.add_argument("--compare", help="папка второго прогона (например, плечо v1)")
     rep.add_argument("--findings", help="файл с находками, по строке на пункт (HTML можно)")
+    rep.add_argument("--lever", action="append", help="строка таблицы рычагов: подпись=папка")
+    rep.add_argument("--ceiling", type=float, help="потолок «идеальный ученик», из 10")
     rep.set_defaults(fn=cmd_report)
+    sb = sub.add_parser("subset", help="шаблон-подмножество каталога (sonnet)")
+    sb.add_argument("kind", choices=sorted(SUBSETS))
+    sb.set_defaults(fn=cmd_subset)
+    cmp_ = sub.add_parser("compare", help="три числа по нескольким прогонам")
+    cmp_.add_argument("runs", nargs="+")
+    cmp_.set_defaults(fn=cmd_compare)
     args = ap.parse_args()
     args.fn(args)
 

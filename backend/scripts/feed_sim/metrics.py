@@ -23,7 +23,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from .model import ItemView, Persona, Utility
+from .model import ItemView, Persona, Utility, scale_of
 
 AXES = (
     "group",
@@ -41,15 +41,33 @@ MIN_SUPPORT = 15  # значение оси в сравнении, если у �
 _CHUNK = 10_000
 
 
-def filtered_pool(p: Persona, items: Sequence[ItemView]) -> list[ItemView]:
-    """Что лента вообще может ей показать: её лента плюс её фильтры (фильтр прячет, профиль —
-    нет)."""
+def filtered_pool(items: Sequence[ItemView], filters: dict[str, Any]) -> list[ItemView]:
+    """Что лента вообще может ей показать: её лента плюс её шторка (фильтр прячет, профиль —
+    нет). Шторка — та, что выставлена на самом деле (`harness.effective_filters`). Размер — по
+    правилу ленты (D-162, `shop_service._size_filter`): нет данных — проходит, `[]` — нет, по
+    каждой выбранной шкале товар с размерами этой шкалы обязан иметь выбранный."""
     out = list(items)
-    if p.filter_sizes and p.sizes:
-        mine = set(p.sizes)
-        out = [it for it in out if it.sizes & mine]
-    if p.filter_price_max is not None:
-        out = [it for it in out if it.price <= p.filter_price_max]
+    if filters.get("sizes"):
+        chosen: dict[str, set[str]] = defaultdict(set)
+        for z in filters["sizes"]:
+            scale = scale_of(z)
+            if scale is not None:
+                chosen[scale].add(z)
+
+        def passes(it: ItemView) -> bool:
+            if not it.sizes_known:
+                return True
+            if not it.sizes:
+                return False
+            for scale, codes in chosen.items():
+                mine = {z for z in it.sizes if z.startswith(scale)}
+                if mine and not (mine & codes):
+                    return False
+            return True
+
+        out = [it for it in out if passes(it)]
+    if filters.get("price_max") is not None:
+        out = [it for it in out if it.price <= filters["price_max"]]
     return out
 
 
@@ -193,7 +211,13 @@ async def understanding(
     util: Utility,
     pool: Sequence[int],
     day: int,
+    exclude: frozenset[int] = frozenset(),
+    util_next: Utility | None = None,
 ) -> dict[str, Any]:
+    """Понимание на конец дня. Плюс «знает, но не отдаёт» (владелец 28.09): топ-10/40 по вере
+    самой ленты среди ещё не решённого (`exclude`) — сколько из него ей нравится завтра
+    (`util_next`, у дрейфа вкус меняется). Сравнивается с тем, что лента на следующий день
+    реально показала: разница — цена правил выдачи (квоты, свежесть, разведка)."""
     from app.core.config import get_settings
     from app.services import feed_profile
 
@@ -212,13 +236,17 @@ async def understanding(
     uu = [util.u.get(i, 0.0) for i in ids]
     mean_sc = sum(sc) / len(sc) if sc else 0.0
 
-    # Истинный лифт по значениям осей ленты (в её же признаках) против выученного вклада.
-    mass: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])
+    # Оси. Правда: log2(средняя u вещей со значением / средняя u всех). Выученное: средняя вера
+    # ленты по тем же вещам минус средняя вера по всем — МАРГИНАЛ, как и правда. Сравнивать
+    # правду с `prof.terms` нельзя: лента учит иерархически (атомик — остаток к группе, цвет —
+    # к атомику), и любимый атомик внутри любимой группы выглядел бы там нулём или минусом.
+    mass: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
     for i in ids:
         for key in feats[i].feats():
             cell = mass[key]
             cell[0] += util.u.get(i, 0.0)
             cell[1] += 1.0
+            cell[2] += full[i]
     mean_all = sum(uu) / len(uu) if uu else 0.0
     axes: dict[str, Any] = {}
     for axis in AXES:
@@ -226,7 +254,7 @@ async def understanding(
         if len(vals) < 2 or mean_all <= 0:
             continue
         true = {v: math.log2(max(c[0] / c[1], 1e-6) / mean_all) for v, c in vals}
-        learned = {v: prof.terms.get((axis, v), 0.0) for v, _c in vals}
+        learned = {v: c[2] / c[1] - mean_sc for v, c in vals}
         keys = sorted(true)
         top_true = sorted(keys, key=lambda v: -true[v])[:3]
         top_learned = sorted(keys, key=lambda v: -learned[v])[:3]
@@ -234,9 +262,7 @@ async def understanding(
             "values": len(keys),
             "spearman": spearman([true[v] for v in keys], [learned[v] for v in keys]),
             "top_true": [(v, round(true[v], 2), round(learned[v], 3)) for v in top_true],
-            "top_hits": len(set(top_true) & set(top_learned))
-            if any(learned[v] != 0 for v in keys)
-            else 0,
+            "top_hits": len(set(top_true) & set(top_learned)),
             "worst_true": [
                 (v, round(true[v], 2), round(learned[v], 3))
                 for v in sorted(keys, key=lambda v: true[v])[:2]
@@ -254,13 +280,37 @@ async def understanding(
         "auc_live": soft_auc(sl, uu),
         # Разброс веры: у шумной персоны уверенного профиля быть не должно.
         "belief_sd": math.sqrt(sum((x - mean_sc) ** 2 for x in sc) / len(sc)) if sc else None,
+        **_top_k(ids, full, live_only, util_next or util, exclude),
         "axes": axes,
     }
+
+
+def _top_k(
+    ids: Sequence[int],
+    full: dict[int, float],
+    live_only: dict[int, float],
+    util: Utility,
+    exclude: frozenset[int],
+) -> dict[str, float | None]:
+    """Средняя u лучших по вере ленты / по живому профилю / по правде среди нерешённого."""
+    rest = [i for i in ids if i not in exclude]
+    out: dict[str, float | None] = {}
+    for k in (10, 40):
+        by_belief = sorted(rest, key=lambda i: (-full[i], i))[:k]
+        by_live = sorted(rest, key=lambda i: (-live_only[i], i))[:k]
+        out[f"belief_top{k}_u"] = _mean(util.u.get(i, 0.0) for i in by_belief)
+        out[f"live_top{k}_u"] = _mean(util.u.get(i, 0.0) for i in by_live)
+        out[f"oracle_top{k}_u"] = _mean(
+            sorted((util.u.get(i, 0.0) for i in rest), reverse=True)[:k]
+        )
+    out["rest_mean_u"] = _mean(util.u.get(i, 0.0) for i in rest)
+    return out
 
 
 def persona_result(
     run: Any, *, ghost: Sequence[int], pool: Sequence[ItemView], shop_profile: dict[str, Any]
 ) -> dict[str, Any]:
+    """Итог персоны за прогон; `filters` — шторка, выставленная на самом деле."""
     p: Persona = run.persona
     pool_ids = [it.id for it in pool]
     store_of = {it.id: it.store for it in pool}
@@ -333,6 +383,7 @@ def persona_result(
         ],
         "understanding": run.understanding,
         "sizes": list(p.sizes),
+        "filters": run.filters,
         "budget": [p.taste.price_lo, p.taste.price_hi, p.taste.price_max],
         "shop_profile": shop_profile,
     }

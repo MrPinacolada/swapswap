@@ -182,9 +182,12 @@ async def test_sold_out_by_feed_leaves_the_feed_and_the_size_filter(
     # Распроданного в выдаче 0.
     feed = await _feed_ids(api, uid)
     assert sorted(feed) == sorted([rows["mixed"].id, rows["fine"].id])
-    # «Мой размер» не пропускает недоступный SKU.
-    assert await _feed_ids(api, uid, sizes="APPAREL_46") == []
-    assert await _feed_ids(api, uid, sizes="APPAREL_44") == [rows["mixed"].id]
+    # «Мой размер» не пропускает недоступный SKU: у mixed 46 снят фидом — под 46 его нет.
+    # fine размеров не отдаёт вовсе — проходит любой размер (D-162: нет данных — считаем, что есть).
+    assert await _feed_ids(api, uid, sizes="APPAREL_46") == [rows["fine"].id]
+    assert sorted(await _feed_ids(api, uid, sizes="APPAREL_44")) == sorted(
+        [rows["mixed"].id, rows["fine"].id]
+    )
     # Карточка не показывает распроданный размер.
     r = await api.get(f"/shop/products/{rows['mixed'].id}", headers=_auth(uid))
     assert r.status_code == 200, r.text

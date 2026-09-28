@@ -74,7 +74,20 @@ def _q(xs: Iterable[float | None], q: float) -> float | None:
 
 
 def _pct(x: float | None, digits: int = 0) -> str:
-    return "—" if x is None else f"{x * 100:.{digits}f} %".replace(".", ",")
+    if x is None:
+        return "—"
+    v = round(x * 100, digits) + 0.0  # −0,0 → 0
+    return f"{v:.{digits}f}\u00a0%".replace(".", ",").replace("-", "−")
+
+
+def _seeds(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        tail = "сид"
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        tail = "сида"
+    else:
+        tail = "сидов"
+    return f"{n}\u00a0{tail}"
 
 
 def _num(x: float | None, digits: int = 2) -> str:
@@ -123,7 +136,9 @@ def per_persona(runs: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             a["seeds"].append(p)
     out: dict[str, dict[str, Any]] = {}
     for pid, a in acc.items():
-        seeds = a["seeds"]
+        seeds = [s for s in a["seeds"] if s["sessions"] and s["understanding"]]
+        if not seeds:
+            continue
         n_sess = max(len(s["sessions"]) for s in seeds)
         sess = []
         for i in range(n_sess):
@@ -360,6 +375,44 @@ def headline(per: dict[str, dict[str, Any]]) -> dict[str, float | None]:
     }
 
 
+def three_numbers(run: dict[str, Any]) -> dict[str, float | None]:
+    """Три числа владельца (28.09) по одному сиду, «сколько из 10», персоны со вкусом:
+    - «отдаёт» — нравится из показанного в последний день;
+    - «понимает» — нравится из 10 лучших по вере самой ленты на конец последнего дня;
+    - «учится» — то же после первой сессии (≈40 карточек): чем выше, тем быстрее учёба."""
+    real = [p for p in run["personas"] if p["archetype"] not in NOISE and p["sessions"]]
+    last = [p["understanding"][-1].get("belief_top10_u") for p in real]
+    first = [p["understanding"][0].get("belief_top10_u") for p in real]
+    return {
+        "serves": tens(_mean(p["sessions"][-1]["shown_u"] for p in real)),
+        "knows": tens(_mean(last)),
+        "learns": tens(_mean(first)),
+        "oracle10": tens(_mean(p["understanding"][-1].get("oracle_top10_u") for p in real)),
+        "newbie": tens(_mean(p["sessions"][-1]["base_u"] for p in real)),
+        "random": tens(_mean(p["sessions"][-1]["random_u"] for p in real)),
+    }
+
+
+def compare_runs(dirs: Sequence[Path]) -> str:
+    """Таблица «вариант × три числа» (среднее по сидам и размах)."""
+    lines = [f"{'вариант':34s} {'отдаёт':>13s} {'понимает':>13s} {'учится':>13s} {'новичок':>8s}"]
+    for d in dirs:
+        runs = load_runs(d)
+        if not runs:
+            continue
+        per_seed = [three_numbers(r) for r in runs]
+        cells = []
+        for k in ("serves", "knows", "learns"):
+            v = [x[k] for x in per_seed if x[k] is not None]
+            cells.append(f"{_num(_mean(v), 2)} ({_num(min(v), 1)}–{_num(max(v), 1)})" if v else "—")
+        newbie = _mean(x["newbie"] for x in per_seed)
+        tag = d.name.split("-", 2)[-1]
+        lines.append(
+            f"{tag:34s} {cells[0]:>13s} {cells[1]:>13s} {cells[2]:>13s} {_num(newbie, 2):>8s}"
+        )
+    return "\n".join(lines)
+
+
 def seed_spread(runs: Sequence[dict[str, Any]]) -> dict[str, tuple[float | None, float | None]]:
     """Разброс главных чисел между сидами: (мин, макс) медиан по сиду."""
     vals: dict[str, list[float | None]] = defaultdict(list)
@@ -376,7 +429,27 @@ def seed_spread(runs: Sequence[dict[str, Any]]) -> dict[str, tuple[float | None,
     }
 
 
-def build(run_dir: Path, *, compare: Path | None = None, findings: Sequence[str] = ()) -> Path:
+def tens(x: float | None) -> float | None:
+    """Доля → «сколько из 10 карточек»."""
+    return None if x is None else x * 10
+
+
+def _ratio_pill(shown: float | None, base: float | None) -> str:
+    if not shown or not base:
+        return ""
+    k = shown / base
+    cls = "v-ok" if k >= 2 else "v-warn" if k >= 1.2 else "v-bad"
+    return f'<span class="verdict {cls}">в {_num(k, 1)} раза больше, чем у ленты новичка</span>'
+
+
+def build(
+    run_dir: Path,
+    *,
+    compare: Path | None = None,
+    findings: Sequence[str] = (),
+    levers: Sequence[tuple[str, Path]] = (),
+    ceiling: float | None = None,
+) -> Path:
     runs = load_runs(run_dir)
     if not runs:
         raise SystemExit(f"нет seed*.json в {run_dir}")
@@ -390,12 +463,9 @@ def build(run_dir: Path, *, compare: Path | None = None, findings: Sequence[str]
     sess_labels = [f"день {i + 1}" for i in range(n_sess)]
 
     # Пункт 1: доля разрыва, первая и последняя сессия.
-    gap_first = [p["sessions"][0]["gap_closed"] for p in real]
-    gap_last = [p["sessions"][-1]["gap_closed"] for p in real]
     shown_last = _mean(p["sessions"][-1]["shown_u"] for p in real)
+    shown_first = _mean(p["sessions"][0]["shown_u"] for p in real)
     base_last = _mean(p["sessions"][-1]["base_u"] for p in real)
-    rand_last = _mean(p["sessions"][-1]["random_u"] for p in real)
-    auc_first = [p["understanding"][0]["auc"] for p in real]
     auc_last = [p["understanding"][-1]["auc"] for p in real]
 
     curve = [
@@ -554,13 +624,27 @@ def build(run_dir: Path, *, compare: Path | None = None, findings: Sequence[str]
             "</tr>"
         )
 
-    src = (
-        "прод"
-        if runs[0]["settings"].get("feed_signals_enabled")
-        and manifest.get("tables", {}).get("shop_stores", {}).get("rows", 0) > 7
-        else "дев"
-    )
+    # Прод-выгрузка идёт с прод-флагами (`--preset prod`); дев-каталог гоняется с флагами дев-бэка.
+    # Прогоны до 28.09 вечера пресет не писали — тогда по флагам выгрузки рядом с манифестом.
+    preset = runs[0].get("preset")
+    if preset is None:
+        archive_settings = run_dir.parents[1] / "settings.json"
+        signals = archive_settings.exists() and bool(
+            json.loads(archive_settings.read_text()).get("feed_signals_enabled")
+        )
+        preset = "prod" if signals else "dev"
+    src = "прод" if preset == "prod" else "дев"
     rows = manifest.get("tables", {})
+    # Сколько товаров было в ленте прогона (подмножество каталога — меньше, чем в выгрузке).
+    seen = runs[0].get("catalog")
+    catalog_line = (
+        f"в ленте {seen.get('main', 0):,} взрослых и {seen.get('kids', 0):,} детских товаров".replace(
+            ",", "\u00a0"
+        )
+        if seen
+        else f"{rows.get('shop_products', {}).get('rows', '—')} товаров, "
+        f"{rows.get('shop_stores', {}).get('rows', '—')} магазинов"
+    )
     find_html = "".join(f"<li>{f}</li>" for f in findings)
     spread = seed_spread(runs) if len(runs) > 1 else {}
 
@@ -568,6 +652,58 @@ def build(run_dir: Path, *, compare: Path | None = None, findings: Sequence[str]
         lo, hi = spread.get(key, (None, None))
         return f" (по сидам {fmt(lo)}…{fmt(hi)})" if lo is not None and hi is not None else ""
 
+    per_seed3 = [three_numbers(r) for r in runs]
+    three = {
+        k: _mean(x[k] for x in per_seed3)
+        for k in ("serves", "knows", "learns", "newbie", "random", "oracle10")
+    }
+
+    def spread3(key: str) -> str:
+        v = [x[key] for x in per_seed3 if x[key] is not None]
+        if len(v) < 2:
+            return ""
+        return f" (по сидам {_num(min(v), 1)}…{_num(max(v), 1)})"
+
+    learn_curve = [
+        tens(
+            _mean(
+                p["understanding"][d].get("belief_top10_u")
+                for r in runs
+                for p in r["personas"]
+                if p["archetype"] not in NOISE and len(p["understanding"]) > d
+            )
+        )
+        for d in range(n_sess)
+    ]
+    ceiling_line = (
+        f"Если бы лента знала вкус идеально, но только по своим признакам товара, было бы "
+        f"около {_num(ceiling, 1)}; «читает мысли» — {_num(three['oracle10'], 1)}. "
+        if ceiling is not None
+        else ""
+    )
+    levers_html = ""
+    if levers:
+        lever_rows = []
+        for label, d in levers:
+            lr = load_runs(d)
+            if not lr:
+                continue
+            ps = [three_numbers(x) for x in lr]
+            lever_rows.append(
+                f"<tr><td>{_esc(label)}</td>"
+                + "".join(
+                    f"<td class=n>{_num(_mean(x[k] for x in ps), 2)}</td>"
+                    for k in ("serves", "knows", "learns")
+                )
+                + "</tr>"
+            )
+        levers_html = (
+            "<section><h2>Что двигает три числа</h2>"
+            "<p class=muted>Тот же каталог и те же 50 человек, по 3 сида; меняется одно — "
+            "то, что в строке. Сколько из 10 ей нравится.</p>"
+            "<div class=scroll><table><tr><th>вариант</th><th>отдаёт</th><th>понимает</th>"
+            f"<th>учится</th></tr>{''.join(lever_rows)}</table></div></section>"
+        )
     compare_html = ""
     if compare is not None:
         other_runs = load_runs(compare)
@@ -600,18 +736,22 @@ def build(run_dir: Path, *, compare: Path | None = None, findings: Sequence[str]
 <style>{CSS}</style></head><body><main>
 <header><h1>Лента Shop на 50 синтетических людях</h1>
 <div class="meta"><span>Каталог: {_esc(src)}, выгрузка {_esc(manifest.get("exported_at", "—")[:16].replace("T", " "))}</span>
-<span>{_esc(rows.get("shop_products", {}).get("rows", "—"))} товаров, {_esc(rows.get("shop_stores", {}).get("rows", "—"))} магазинов</span>
-<span>Плечо {_esc(arm)}</span><span>{len(runs)} сид(а), {len(per)} персон, {n_sess} дней</span></div></header>
+<span>{catalog_line}</span>
+<span>Плечо {_esc(arm)}</span><span>{_seeds(len(runs))}, {len(per)} персон, {n_sess} дней</span></div></header>
 
 <div class="answers">
-<div class="answer"><div class="q">1. Показывает ли лента то, что ей нравится?</div>
-<div class="big">{_pct(_median(gap_last))} <small>разрыва закрыто к {n_sess}-му дню{rng("gap_last", _pct)}</small></div>
-<p>Медиана по {len(real)} персонам со вкусом. В первый день {_pct(_median(gap_first))}. Доля сердец на показанном в последний день {_pct(shown_last, 1)}, у неперсональной ленты {_pct(base_last, 1)}, у случайной {_pct(rand_last, 1)}.</p>
-{_verdict(_median(gap_last), 0.4, 0.2)} <span class="muted" style="font-size:12px">порог: от 40 % работает, 20–40 % слабо</span></div>
-<div class="answer"><div class="q">2. Поняла ли лента, что ей нравится?</div>
-<div class="big">{_num(_median(auc_last))} <small>AUC к {n_sess}-му дню{rng("auc_last", _num)}</small></div>
-<p>Вероятность, что вещь, которая ей нравится, стоит у ленты выше той, что не нравится (0,5 — наугад, 1 — идеально). В первый день {_num(_median(auc_first))}. Считается по всему каталогу её ленты, а не только по показанному.</p>
-{_verdict(_median(auc_last), 0.75, 0.62)} <span class="muted" style="font-size:12px">порог: от 0,75 работает, 0,62–0,75 слабо</span></div></div>
+<div class="answer"><div class="q">Отдаёт: сколько из показанного ей нравится</div>
+<div class="big">{_num(three["serves"], 1)} из 10 <small>карточек на {n_sess}-й день{spread3("serves")}</small></div>
+<p>Лента новичка без персонализации даёт {_num(three["newbie"], 1)}, случайная {_num(three["random"], 1)}. В первый день наша лента даёт {_num(tens(shown_first), 1)}.</p>
+{_ratio_pill(shown_last, base_last)}</div>
+<div class="answer"><div class="q">Понимает: из 10 лучших вещей по её мнению нравится</div>
+<div class="big">{_num(three["knows"], 1)} из 10 <small>на конец {n_sess}-го дня{spread3("knows")}</small></div>
+<p>Десятка, которую лента сама считает лучшей для человека (среди ещё не показанного). {ceiling_line}AUC по всему каталогу {_num(_median(auc_last))}: в {_num((_median(auc_last) or 0) * 100, 0)} парах «нравится / нет» из 100 лента ставит первую выше.</p></div>
+<div class="answer"><div class="q">Учится: как растёт понимание</div>
+<div class="big">{_num(three["learns"], 1)} из 10 <small>после первой сессии{spread3("learns")}</small></div>
+<p>По дням: {" → ".join(_num(v, 1) for v in learn_curve)}. Первая сессия — около 40 карточек, дальше по 40 в день.</p></div>
+</div>
+{levers_html}
 {compare_html}
 
 {"<section><h2>Что видно</h2><ol class=find>" + find_html + "</ol></section>" if find_html else ""}

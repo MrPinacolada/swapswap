@@ -108,10 +108,12 @@ from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.enums import (
+    SIZE_SCALE_MEMBERS,
     ItemSize,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
+    SizeScale,
     TasteLane,
     TasteSeason,
 )
@@ -512,10 +514,39 @@ def _filter_where(filters: FeedFilters) -> list[ColumnElement[bool]]:
     if filters.stores:
         where.append(ShopProduct.store_id.in_(filters.stores))
     if filters.sizes:
-        # D-0.49: по материализованной `sizes_in_stock` (GIN, `&&`), а не коррелированным
-        # `EXISTS (… FROM shop_skus)` на каждую строку каталога — тот уводил ленту в seq scan.
-        where.append(ShopProduct.sizes_in_stock.overlap([z.value for z in filters.sizes]))
+        where.append(_size_filter(filters.sizes))
     return where
+
+
+def _size_filter(sizes: Sequence[ItemSize]) -> ColumnElement[bool]:
+    """«Есть мой размер» прячет только то, что ТОЧНО не подходит (D-162, владелец 28.09: «если
+    магазин не отдаёт размеры и мы их не знаем — по умолчанию считаем, что они есть»).
+
+    - `sizes_in_stock IS NULL` — про размеры данных нет (Love Republic, SELA, Ostin не отдают их
+      вовсе, у сумок их нет по природе) → проходит. Прежний `&&` прятал такие товары целиком: кто
+      выбирал размер, терял одежду трёх магазинов из шести, и лента становилась обувью Эконики
+      (офлайн-симуляция 28.09);
+    - `[]` — размеры есть, в наличии ни одного (SZ-NULL) → не проходит: тут мы знаем точно;
+    - по каждой шкале, где человек выбрал размер: товар с размерами этой шкалы обязан иметь в
+      наличии хоть один выбранный; размеров этой шкалы у товара нет — шкала его не касается
+      (выбрала только одежду 44 — обувь остаётся). Так же шкалы разводит `shop_profile.terms`.
+
+    По материализованной `sizes_in_stock` (`&&`), без коррелированного `EXISTS (… shop_skus)`
+    (D-0.49: тот уводил ленту в seq scan)."""
+    col = ShopProduct.sizes_in_stock
+    chosen: dict[SizeScale, list[str]] = {}
+    for z in sizes:
+        for scale, members in SIZE_SCALE_MEMBERS.items():
+            if z in members:
+                chosen.setdefault(scale, []).append(z.value)
+    per_scale = [
+        or_(
+            ~col.overlap([m.value for m in SIZE_SCALE_MEMBERS[scale]]),
+            col.overlap(codes),
+        )
+        for scale, codes in sorted(chosen.items())
+    ]
+    return or_(col.is_(None), and_(func.cardinality(col) > 0, *per_scale))
 
 
 def _user_exclusions(
@@ -740,6 +771,96 @@ async def _explore_rows(
             break
         rows.extend(got)
     return rows, props
+
+
+def smart_explore_slots(s: Settings, n_decisions: float, limit: int) -> list[int]:
+    """Позиции разведочных слотов умной разведки: доля падает с числом решений человека,
+    ε = min + (max − min)·k/(k + n); слоты разнесены по странице ровно."""
+    if limit < 2:
+        return []
+    k = s.shop_smart_explore_half_n
+    eps = s.shop_smart_explore_eps_min + (
+        s.shop_smart_explore_eps_max - s.shop_smart_explore_eps_min
+    ) * k / (k + max(n_decisions, 0.0))
+    n = min(max(round(eps * limit), 1 if eps > 0 else 0), limit - 1)
+    return [int((i + 0.5) * limit / n) for i in range(n)] if n > 0 else []
+
+
+# Признаки, по которым меряется «человек этого ещё не видел» (вес — вес признака в профиле).
+_NOVELTY_FEATURES: frozenset[str] = frozenset(
+    {feed_profile.F_ATOM, feed_profile.F_STORE, feed_profile.F_PRICE, "color1", "style", "print"}
+)
+
+
+async def _smart_explore_rows(
+    session: AsyncSession,
+    s: Settings,
+    prof: feed_profile.LiveProfile,
+    *,
+    scope: Sequence[ColumnElement[bool]],
+    taken_ids: Sequence[int],
+    n: int,
+) -> list[Any]:
+    """Самые информативные карточки из случайной выборки пула: новизна — сумма по признакам
+    вещи веса признака / (1 + сколько человеку уже показано этого значения), плюс поправка на
+    персональный скор (разведка не должна быть заведомо мимо). Выбор жадный: взятая карточка
+    добавляет своим значениям показ, и следующая уходит в другую сторону."""
+    if n <= 0:
+        return []
+    where = list(scope)
+    if taken_ids:
+        where.append(ShopProduct.id != all_(literal(sorted(taken_ids), ARRAY(BigInteger))))
+    cand = (
+        await session.execute(
+            select(
+                ShopProduct.id.label("id"),
+                ShopProduct.store_id.label("store_id"),
+                ShopProduct.category_key.label("category_key"),
+            )
+            .select_from(ShopProduct)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .where(*where)
+            .order_by(func.random())
+            .limit(s.shop_smart_explore_sample)
+        )
+    ).all()
+    if not cand:
+        return []
+    feats = await feed_profile.shop_features(
+        session, [int(r.id) for r in cand] + list(taken_ids), s
+    )
+    seen: dict[tuple[str, str], float] = {}
+    for key, cell in prof.long.items():
+        if key[0] in _NOVELTY_FEATURES:
+            seen[key] = cell[1] + cell[2]
+    for i in taken_ids:  # то, что уже на этой странице, — тоже показано
+        cf = feats.get(int(i))
+        for key in cf.feats() if cf else ():
+            seen[key] = seen.get(key, 0.0) + 1.0
+    personal = feed_profile.score_many(
+        prof, [feats[int(r.id)] for r in cand if int(r.id) in feats], seed=None
+    ).scores
+    cap = prof.cap or 40.0
+    picked: list[Any] = []
+    pool = [r for r in cand if int(r.id) in feats]
+    while pool and len(picked) < n:
+        best_i, best = 0, -math.inf
+        for i, r in enumerate(pool):
+            cf = feats[int(r.id)]
+            novelty = sum(
+                prof.weights.get(f, 0.0) / (1.0 + seen.get((f, v), 0.0))
+                for f, v in cf.feats()
+                if f in _NOVELTY_FEATURES
+            )
+            rel = (personal.get(int(r.id), 0.0) + cap) / (2 * cap)
+            v = novelty + s.shop_smart_explore_relevance * rel * sum(prof.weights.values())
+            if v > best:
+                best, best_i = v, i
+        r = pool.pop(best_i)
+        picked.append(r)
+        for key in feats[int(r.id)].feats():
+            seen[key] = seen.get(key, 0.0) + 1.0
+    return picked
 
 
 def _insert_at[T](rows: Sequence[T], pins: Sequence[T], positions: Sequence[int]) -> list[T]:
@@ -1522,7 +1643,11 @@ async def feed(
     # клиента. L12: в режиме множества — на каждой странице (подмешанное ложится в отданное и
     # больше не придёт). В фолбэке — только на первой: исключить подмешанное с прошлых страниц
     # keyset умеет лишь списком id в курсоре, а курсор должен оставаться коротким.
-    pins = _explore_positions(s, limit) if (first_page or not keyset) else []
+    smart = s.shop_smart_explore and live and prof is not None and not keyset
+    if smart and prof is not None:
+        pins = smart_explore_slots(s, prof.n_lane, limit)
+    else:
+        pins = _explore_positions(s, limit) if (first_page or not keyset) else []
     ranked_limit = limit - len(pins)
 
     stmt = select(
@@ -1559,7 +1684,11 @@ async def feed(
         rows = rows[:ranked_limit]
     explore_rows: list[Any] = []
     explore_props: dict[int, float] = {}
-    if pins and rows:
+    if pins and rows and smart and prof is not None:
+        explore_rows = await _smart_explore_rows(
+            session, s, prof, scope=explore_scope, taken_ids=[int(r.id) for r in rows], n=len(pins)
+        )
+    elif pins and rows:
         explore_rows, explore_props = await _explore_rows(
             session,
             scope=explore_scope,

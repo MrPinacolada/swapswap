@@ -900,11 +900,12 @@ async def test_loved_store_gets_more_than_equal_share_but_not_the_page(
     assert len(set(twenty)) == len(twenty)  # без дублей между страницами
 
 
-async def test_even_a_strong_store_love_is_capped_at_forty_percent(
+async def test_even_a_strong_store_love_is_capped_at_half_a_page(
     api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ф5: сколько ни люби магазин, он не больше 40 % страницы — лента магазинов не превращается
-    в витрину одного бренда; остальное место — другим магазинам, а не пустота."""
+    """Ф5: сколько ни люби магазин, он не больше половины страницы (D-163, владелец 28.09: 5 из
+    10, было 4) — лента магазинов не превращается в витрину одного бренда; остальное место —
+    другим магазинам, а не пустота."""
     monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
     monkeypatch.setattr(shop_live, "profile_thompson_cap", 0.0)
     monkeypatch.setattr(shop_live, "shop_store_repeat_penalty", 0.0)  # только потолок
@@ -919,7 +920,7 @@ async def test_even_a_strong_store_love_is_capped_at_forty_percent(
     body = await _page(api, uid)
     ids = [int(it["id"]) for it in body["items"]]
     assert len(ids) == 10
-    assert sum(1 for pid in ids if pid in set(by_store[loved])) == 4
+    assert sum(1 for pid in ids if pid in set(by_store[loved])) == 5
 
 
 # ── Гейт security волны D: профиль не роняет страницу ────────────────────────────────────────
@@ -1008,3 +1009,53 @@ def test_wardrobe_palette_is_the_colour_cold_start(shop_live: Settings) -> None:
     prof = shop_profile.ShopProfile(colors={"RED"}, color_words=("красный",))
     assert len(shop_profile.terms(shop_live, prof, live_color=False)) == 1
     assert shop_profile.terms(shop_live, prof, live_color=True) == []
+
+
+# ── Умная разведка (владелец 28.09, офлайн-симуляция ленты) ───────────────────────────────────
+
+
+def test_smart_explore_share_falls_with_decisions() -> None:
+    """Доля разведочных слотов падает с числом решений: у новичка половина страницы, после
+    `half_n` решений — посередине между максимумом и минимумом, у давней — минимум."""
+    s = get_settings().model_copy(
+        update={
+            "shop_smart_explore_eps_max": 0.5,
+            "shop_smart_explore_eps_min": 0.1,
+            "shop_smart_explore_half_n": 40.0,
+        }
+    )
+    fresh = shop_service.smart_explore_slots(s, 0.0, 10)
+    assert len(fresh) == 5 and len(set(fresh)) == 5 and all(0 <= p < 10 for p in fresh)
+    assert len(shop_service.smart_explore_slots(s, 40.0, 10)) == 3
+    assert len(shop_service.smart_explore_slots(s, 10_000.0, 10)) == 1
+
+
+async def test_smart_explore_spreads_a_newcomer_page_across_categories(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Новичок: половина первой страницы — разведка, помеченная `explore`, без повторов. Она
+    добирает то, чего человеку ещё не показали: каждая категория, которой нет в ранжированной
+    части страницы, приходит разведкой, и на странице оказываются все четыре. (Сколько раз какая —
+    не инвариант: жадный выбор берёт наименее показанное, и при перекосе ранга одна категория
+    может прийти трижды.)"""
+    monkeypatch.setattr(shop_live, "shop_smart_explore", True)
+    by_cat = await _catalogue(sm, stores=3, per_cat=8)
+    cat_of = {pid: key for key, ids in by_cat.items() for pid in ids}
+    uid = await _user(sm, "+79996660091")
+    items = (await _page(api, uid))["items"]
+    explored = [it for it in items if it["explore"]]
+    assert len(items) == 10 and len({it["id"] for it in items}) == 10
+    assert len(explored) == 5, items
+    assert {cat_of[int(it["id"])] for it in items} == set(by_cat), items
+    ranked = {cat_of[int(it["id"])] for it in items if not it["explore"]}
+    assert set(by_cat) - ranked <= {cat_of[int(it["id"])] for it in explored}, items
+
+
+async def test_smart_explore_off_keeps_the_single_random_slot(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings
+) -> None:
+    """Флаг выключен (прод по умолчанию) — прежний ε-слот: одна разведочная карточка на страницу."""
+    await _catalogue(sm, stores=3, per_cat=8)
+    uid = await _user(sm, "+79996660092")
+    items = (await _page(api, uid))["items"]
+    assert sum(1 for it in items if it["explore"]) == 1, items
