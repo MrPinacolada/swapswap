@@ -5,18 +5,21 @@ import { StyleSheet, View } from 'react-native';
 import { blurCacheKey, TEXT_BLUR_PT } from '../../lib/glassBand';
 import { color } from '../../theme';
 
-const TRANSITION_MS = 180;
+/** Кадр карточки для подложки: адрес и то, как он лежит в карточке (`cardPhotoFit`). */
+export interface BlurFrame {
+  url: string;
+  fit: 'cover' | 'contain';
+  position: 'top' | 'center';
+}
 
 interface Props {
-  /** Текущий кадр карточки: подложка — его размытая копия. Нет — подложки нет. */
-  photoUrl: string | null;
-  /** Как кадр лежит в карточке (`cardPhotoFit`) — копия ложится так же. */
-  fit: 'cover' | 'contain';
-  contentPosition: 'top' | 'center' | undefined;
+  /** Все кадры карточки по порядку и текущий. Пусто — подложки нет. */
+  frames: readonly BlurFrame[];
+  index: number;
   /** Где лежит сама подложка в координатах карточки и размер карточки; до замера — ничего. */
   origin: { x: number; y: number } | null;
   card: { width: number; height: number } | null;
-  /** Скругление родителя: подложка повторяет его форму (пилюля у кнопки). */
+  /** Скругление родителя: подложка повторяет его форму. */
   radius: number;
   /** Часть родителя (в его координатах) — для фигурного стекла по строкам; нет — весь родитель. */
   rect?: { x: number; y: number; w: number; h: number } | null;
@@ -35,17 +38,28 @@ interface Props {
  * Блюр — фильтр `expo-image` (как у клиентской полосы), не blur-вью: работает и на Android.
  */
 export const BlurBackdrop = memo(function BlurBackdrop({
-  photoUrl,
-  fit,
-  contentPosition,
+  frames,
+  index,
   origin,
   card,
   radius,
   recyclingKey,
   rect = null,
 }: Props) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (!photoUrl || photoUrl === failedUrl || !origin || !card) return null;
+  // Прогрев (владелец 28.09: «блюр текста моргает при переключении фоток»). Слой кадра — своя
+  // вьюха на адрес (иначе блюр не применяется заново, B-82), и новая вьюха пуста, пока кадр не
+  // декодирован и не размыт. Поэтому слои текущего кадра, соседних (±1) и уже просмотренных
+  // смонтированы заранее, а виден только текущий: листание — смена видимого слоя, без загрузки.
+  // Показывать под текстом блюр ДРУГОГО кадра нельзя ни на миг — лучше голое фото.
+  const [seen, setSeen] = useState<ReadonlySet<number>>(() => new Set([index]));
+  if (!seen.has(index)) setSeen(new Set(seen).add(index));
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  if (!origin || !card || frames.length === 0) return null;
+
+  const warm = new Set(seen);
+  for (const i of [index - 1, index, index + 1]) if (i >= 0 && i < frames.length) warm.add(i);
+  const current = frames[index];
+
   return (
     <View
       pointerEvents="none"
@@ -56,30 +70,43 @@ export const BlurBackdrop = memo(function BlurBackdrop({
         styles.clip,
         { borderRadius: radius },
         // Вписанный квадратный кадр лежит на фоне карточки — поля копии того же цвета.
-        fit === 'contain' ? styles.surface : null,
+        current?.fit === 'contain' ? styles.surface : null,
       ]}
     >
-      <Image
-        // Свой ключ кэша: с общим размытая копия подменила бы само фото карточки.
-        source={{ uri: photoUrl, cacheKey: blurCacheKey(photoUrl, TEXT_BLUR_PT) }}
-        style={{
-          position: 'absolute',
-          left: -(origin.x + (rect?.x ?? 0)),
-          top: -(origin.y + (rect?.y ?? 0)),
-          width: card.width,
-          height: card.height,
-        }}
-        contentFit={fit}
-        contentPosition={contentPosition ?? 'center'}
-        blurRadius={TEXT_BLUR_PT}
-        cachePolicy="memory-disk"
-        transition={TRANSITION_MS}
-        // С адресом кадра: блюр — преобразование картинки, и переиспользованная вьюха без смены
-        // ключа показала бы прежний битмап (B-82, см. `GlassBand`).
-        recyclingKey={`${recyclingKey}-${blurCacheKey(photoUrl, TEXT_BLUR_PT)}`}
-        onError={() => setFailedUrl(photoUrl)}
-        accessible={false}
-      />
+      {[...warm]
+        .sort((a, b) => a - b)
+        .map((i) => {
+          const f = frames[i];
+          if (!f || failed.has(f.url)) return null;
+          const visible = i === index;
+          return (
+            <Image
+              key={f.url}
+              // Свой ключ кэша: с общим размытая копия подменила бы само фото карточки.
+              source={{ uri: f.url, cacheKey: blurCacheKey(f.url, TEXT_BLUR_PT) }}
+              style={{
+                position: 'absolute',
+                left: -(origin.x + (rect?.x ?? 0)),
+                top: -(origin.y + (rect?.y ?? 0)),
+                width: card.width,
+                height: card.height,
+                opacity: visible ? 1 : 0,
+              }}
+              contentFit={f.fit}
+              contentPosition={f.position}
+              blurRadius={TEXT_BLUR_PT}
+              cachePolicy="memory-disk"
+              // Без проявления: слой готов заранее и должен смениться в тот же кадр, что и фото.
+              transition={0}
+              priority={visible ? 'normal' : 'low'}
+              // С адресом кадра: блюр — преобразование картинки, и переиспользованная вьюха без
+              // смены ключа показала бы прежний битмап (B-82, см. `GlassBand`).
+              recyclingKey={`${recyclingKey}-${blurCacheKey(f.url, TEXT_BLUR_PT)}`}
+              onError={() => setFailed((prev) => new Set(prev).add(f.url))}
+              accessible={false}
+            />
+          );
+        })}
     </View>
   );
 });

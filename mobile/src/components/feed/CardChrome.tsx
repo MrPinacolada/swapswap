@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Image, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { StyleProp, TextLayoutEvent, ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -32,6 +32,7 @@ import type { FeedItem } from '../../types/item';
 import type { ShopProductCard, ShopStoreBrief } from '../../types/shop';
 import { Img } from '../ui/Img';
 import { BlurBackdrop } from './BlurBackdrop';
+import type { BlurFrame } from './BlurBackdrop';
 import { GlassBand } from './GlassBand';
 import { PhotoDashes } from './PhotoDashes';
 import { TryOnBadge } from './TryOnBadge';
@@ -299,12 +300,22 @@ export function CardChrome(props: Props) {
   }, []);
   const textLines = (e: TextLayoutEvent): TextLine[] =>
     (e.nativeEvent.lines ?? []).map((l) => ({ x: l.x, y: l.y, width: l.width, height: l.height }));
-  const photoUrl =
-    (props.kind === 'product' ? productPhotoUris(props.product)[idx] : props.item.photos[idx]) ??
-    null;
-  const photoFit =
-    props.kind === 'product' ? cardPhotoFit('product', picture) : cardPhotoFit('item');
-  const photoPosition = photoFit === 'contain' ? 'center' : cardPhotoPosition();
+  // Кадры карточки для подложки текста: адрес и как лежит каждый (квадратный — целиком).
+  const blurSource = props.kind === 'product' ? props.product : props.item;
+  const blurFrames = useMemo<BlurFrame[]>(() => {
+    if (!CARD_TEXT_BLUR) return [];
+    const frame = (url: string, fit: 'cover' | 'contain'): BlurFrame => ({
+      url,
+      fit,
+      position: fit === 'contain' ? 'center' : (cardPhotoPosition() ?? 'center'),
+    });
+    return props.kind === 'product'
+      ? productPhotoUris(props.product).map((url, i) =>
+          frame(url, cardPhotoFit('product', productPicture(props.product, i))),
+        )
+      : props.item.photos.map((url) => frame(url, cardPhotoFit('item')));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- кадры зависят только от предмета
+  }, [blurSource]);
   const rowXY = useRef({ x: 0, y: 0 });
   const chipFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
   const brandFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
@@ -427,9 +438,8 @@ export function CardChrome(props: Props) {
             {titleShape.map((rect, i) => (
               <BlurBackdrop
                 key={i}
-                photoUrl={CARD_TEXT_BLUR ? photoUrl : null}
-                fit={photoFit}
-                contentPosition={photoPosition}
+                frames={blurFrames}
+                index={idx}
                 origin={titleOrigin}
                 card={cardSize}
                 rect={rect}
