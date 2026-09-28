@@ -86,3 +86,4 @@ tmp-frames-pilot/
 tmp-packshot/
 # Выгрузка сырых analytics_events с прода (не в историю)
 tmp-analytics-export/
+tmp-feed-sim/
