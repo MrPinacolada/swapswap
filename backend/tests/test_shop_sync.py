@@ -1024,8 +1024,108 @@ async def test_url_allowed_resolved_rejects_names_pointing_inside(monkeypatch) -
 
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(shop_media, "_resolve_ok_until", {})  # кэш вердиктов — свой на тест
     assert await shop_media.url_allowed_resolved("https://evil.example/x.jpg") is False
     assert await shop_media.url_allowed_resolved("https://cdn.example/x.jpg") is True
+
+
+async def test_url_verdict_caches_ok_but_never_a_failure(monkeypatch) -> None:
+    """Прод 24.09: на импорте магазина DNS за 4 минуты отказал 10 946 раз — тысячи одинаковых
+    резолвов одного CDN. Положительный ответ по хосту живёт минуту; отказ не кэшируется, а
+    «DNS не ответил» отличается от «такого имени нет»: первое — повод повторить, второе — ответ."""
+    import asyncio
+    import socket
+
+    lookups: list[str] = []
+
+    async def fake_getaddrinfo(host, port, **kw):
+        lookups.append(host)
+        if host == "flaky.example":
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        if host == "gone.example":
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [(None, None, None, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(shop_media, "_resolve_ok_until", {})
+
+    for _ in range(3):
+        assert await shop_media.url_verdict("https://cdn.example/a.jpg") == "ok"
+    assert lookups == ["cdn.example"]
+
+    assert await shop_media.url_verdict("https://flaky.example/a.jpg") == "dns_failed"
+    assert await shop_media.url_verdict("https://flaky.example/b.jpg") == "dns_failed"
+    assert await shop_media.url_verdict("https://gone.example/a.jpg") == "no_such_host"
+    assert lookups.count("flaky.example") == 2  # сбой не запомнен — следующий раз спросим снова
+    assert await shop_media.url_verdict("http://127.0.0.1/a.jpg") == "blocked"
+
+
+async def test_download_tells_transient_failures_from_dead_links(monkeypatch) -> None:
+    """Счётчик до «мёртвого» кадра (`MEDIA_DEAD_AFTER`) должен считать только ответы про саму
+    ссылку. Сбой сети, DNS и 5xx CDN с `raise_transient` — исключение, 404 — по-прежнему None;
+    без флага (примерка из шкафа, логотип) контракт прежний: None на всё."""
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/busy.jpg":
+            return httpx.Response(503)
+        if request.url.path == "/gone.jpg":
+            return httpx.Response(404)
+        raise httpx.ConnectError("connection reset", request=request)
+
+    verdicts = {"dns.example": "dns_failed", "inside.example": "blocked"}
+
+    async def _verdict(url: str) -> str:
+        return verdicts.get(httpx.URL(url).host, "ok")
+
+    monkeypatch.setattr(shop_media, "url_verdict", _verdict)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+
+        async def get(url: str, transient: bool) -> object:
+            try:
+                return await shop_media.download_image_meta(
+                    client, url, max_bytes=1_000_000, raise_transient=transient
+                )
+            except shop_media.TransientFetchError:
+                return "transient"
+
+        assert await get("https://cdn.example/busy.jpg", True) == "transient"
+        assert await get("https://cdn.example/reset.jpg", True) == "transient"
+        assert await get("https://dns.example/a.jpg", True) == "transient"
+        assert await get("https://cdn.example/gone.jpg", True) is None
+        assert await get("https://inside.example/a.jpg", True) is None
+        for url in ("https://cdn.example/busy.jpg", "https://dns.example/a.jpg"):
+            assert await get(url, False) is None
+
+
+async def test_media_transient_failure_does_not_count_toward_dead(sm: SM) -> None:
+    """Временный сбой не двигает счётчик попыток: кадр остаётся как был и подберётся следующим
+    запуском. Окончательный отказ (None) — по-прежнему попытка."""
+    storage = MemoryStorageProvider()
+    flaky, dead = "https://cdn.example/flaky.jpg", "https://cdn.example/dead.jpg"
+
+    async def _fetch(url: str) -> bytes | None:
+        raise AssertionError("обработка с fetch_meta не ходит в fetch")
+
+    async def _fetch_meta(url: str) -> tuple[bytes, str | None] | None:
+        if url == flaky:
+            raise shop_media.TransientFetchError("http 503")
+        return None
+
+    product_id = await _seed_product_with_pictures(sm, [flaky, dead])
+    for _ in range(3):
+        n = await shop_media.process_product_media(
+            sm, storage, product_id, fetch=_fetch, fetch_meta=_fetch_meta, max_dim=1200
+        )
+        assert n == 0
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        first, second = p.pictures
+    from app.services.shop_sync_service import is_media_dead, media_fails
+
+    assert media_fails(first) == 0 and not is_media_dead(first)
+    assert media_fails(second) == 3 and is_media_dead(second)
 
 
 # ── QA 21.09, дефект 2: узел-подсказка группы не раздаёт свой атомик соседям ─────────────────

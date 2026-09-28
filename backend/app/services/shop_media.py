@@ -26,9 +26,10 @@ import io
 import ipaddress
 import logging
 import socket
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -53,9 +54,29 @@ BAND_SCRIM_RGB = (39, 33, 40)
 BAND_SCRIM_ALPHA = 0.10
 
 DOWNLOAD_TIMEOUT_SEC = 20.0
+# Сколько живёт положительный вердикт резолва хоста (прод 24.09: на импорте нового магазина DNS
+# за 4 минуты отказал 10 946 раз — тысячи одинаковых getaddrinfo на один CDN). Держим только
+# «адреса публичные»; отказ не кэшируется. Минута не ослабляет гард: между нашей проверкой и
+# соединением httpx резолвит имя заново и без кэша, это окно у проверки было всегда.
+RESOLVE_OK_TTL_SEC = 60.0
 # Параллельных скачиваний на одну карточку: CDN магазина — не наш, и пачка из пяти картинок
 # по одной карточке не должна выглядеть как скан.
 DOWNLOADS_PER_PRODUCT = 3
+
+
+class TransientFetchError(Exception):
+    """Кадр не скачался по причине, которая ничего не говорит о самой ссылке: DNS не ответил,
+    таймаут, обрыв, 5xx/408/429 от CDN. Такой провал не засчитывается в `MEDIA_DEAD_AFTER`:
+    иначе сбой сети на импорте крупного магазина хоронил бы живые кадры навсегда."""
+
+
+class UrlRejected(httpx.RequestError):
+    """Гард отверг адрес перехода по редиректу. `verdict` — почему (см. `url_verdict`)."""
+
+    def __init__(self, verdict: str, *, request: httpx.Request) -> None:
+        super().__init__(f"url rejected ({verdict})", request=request)
+        self.verdict = verdict
+
 
 Fetch = Callable[[str], Awaitable[bytes | None]]
 #: Загрузка с меткой версии: (байты, ETag или Last-Modified) — чтобы позже понять, сменился ли
@@ -133,7 +154,7 @@ def _ip_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 def url_allowed(url: str) -> bool:
     """Синхронная часть SSRF-гарда: http(s), хост с точкой (не «127.1», не «2130706433»,
-    не hex), не localhost, IP-литерал не внутренний. Резолв имени — в `url_allowed_resolved`."""
+    не hex), не localhost, IP-литерал не внутренний. Резолв имени — в `url_verdict`."""
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -154,39 +175,69 @@ def url_allowed(url: str) -> bool:
     return True
 
 
-async def url_allowed_resolved(url: str) -> bool:
+#: ok — можно качать; blocked — адрес или его резолв внутренний, либо не http(s);
+#: no_such_host — имени нет (мёртвый домен в фиде, это ответ); dns_failed — DNS не ответил
+#: (временно, повтор имеет смысл).
+UrlVerdict = Literal["ok", "blocked", "no_such_host", "dns_failed"]
+_NO_SUCH_HOST = {
+    code
+    for name in ("EAI_NONAME", "EAI_NODATA", "EAI_ADDRFAMILY")
+    if (code := getattr(socket, name, None)) is not None
+}
+_resolve_ok_until: dict[str, float] = {}
+
+
+async def url_verdict(url: str) -> UrlVerdict:
     """`url_allowed` плюс резолв: все адреса имени должны быть публичными (DNS на 10.x /
-    169.254.x / ::1 отвергается). Резолв в thread-pool через `getaddrinfo`; ошибка = запрет."""
+    169.254.x / ::1 отвергается). Резолв в thread-pool через `getaddrinfo`. Положительный
+    ответ по хосту кэшируется на `RESOLVE_OK_TTL_SEC`."""
     if not url_allowed(url):
-        return False
+        return "blocked"
     host = urlsplit(url).hostname or ""
     try:
         ipaddress.ip_address(host)
-        return True  # литерал уже проверен
+        return "ok"  # литерал уже проверен
     except ValueError:
         pass
+    now = time.monotonic()
+    if _resolve_ok_until.get(host, 0.0) > now:
+        return "ok"
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except (socket.gaierror, OSError):
-        return False
+    except socket.gaierror as exc:
+        return "no_such_host" if exc.errno in _NO_SUCH_HOST else "dns_failed"
+    except OSError:
+        return "dns_failed"
     addrs = {info[4][0] for info in infos}
     if not addrs:
-        return False
+        return "no_such_host"
     for raw in addrs:
         try:
             if _ip_forbidden(ipaddress.ip_address(raw.split("%", 1)[0])):
-                return False
+                return "blocked"
         except ValueError:
-            return False
-    return True
+            return "blocked"
+    if len(_resolve_ok_until) > 1024:  # хостов у нас десятки; потолок — от мусорного фида
+        _resolve_ok_until.clear()
+    _resolve_ok_until[host] = now + RESOLVE_OK_TTL_SEC
+    return "ok"
+
+
+async def url_allowed_resolved(url: str) -> bool:
+    return await url_verdict(url) == "ok"
+
+
+def _transient_status(code: int) -> bool:
+    return code >= 500 or code in (408, 425, 429)
 
 
 async def guard_request(request: httpx.Request) -> None:
     """Event hook httpx на КАЖДЫЙ запрос, включая переходы по редиректу: CDN магазина (или
     открытый редирект на нём) не должен уводить нас на внутренний хост (security 24.09, M-1).
     `download_image*` проверяет только первый адрес, остальное — этот хук."""
-    if not await url_allowed_resolved(str(request.url)):
-        raise httpx.RequestError("url rejected", request=request)
+    verdict = await url_verdict(str(request.url))
+    if verdict != "ok":
+        raise UrlRejected(verdict, request=request)
 
 
 def guarded_client(
@@ -214,18 +265,27 @@ def version_tag(headers: Any) -> str | None:
 
 
 async def download_image_meta(
-    client: httpx.AsyncClient, url: str, *, max_bytes: int
+    client: httpx.AsyncClient, url: str, *, max_bytes: int, raise_transient: bool = False
 ) -> tuple[bytes, str | None] | None:
     """Байты картинки и метка версии, или None (не image/*, больше потолка, не 200, сетевой
     сбой). Причина — в лог без URL: ссылка CDN сама по себе не секрет, но в логах ей делать
-    нечего."""
-    if not await url_allowed_resolved(url):
-        _log.warning("shop media: url rejected (scheme/host/resolve)")
+    нечего.
+
+    `raise_transient` — временный сбой (DNS не ответил, таймаут, обрыв, 5xx/408/429) бросает
+    `TransientFetchError` вместо None. Нужен обработке кадров магазина, которая считает попытки
+    до «мёртвого» кадра; остальным вызывающим разница не важна."""
+    verdict = await url_verdict(url)
+    if verdict != "ok":
+        _log.warning("shop media: url rejected (%s)", verdict)
+        if raise_transient and verdict == "dns_failed":
+            raise TransientFetchError(verdict)
         return None
     try:
         async with client.stream("GET", url) as resp:
             if resp.status_code != 200:
                 _log.warning("shop media: http %s", resp.status_code)
+                if raise_transient and _transient_status(resp.status_code):
+                    raise TransientFetchError(f"http {resp.status_code}")
                 return None
             ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if not ctype.startswith("image/"):
@@ -242,8 +302,20 @@ async def download_image_meta(
                     _log.warning("shop media: body over cap")
                     return None
             return bytes(buf), version_tag(resp.headers)
+    except UrlRejected as exc:  # редирект увёл на запрещённый адрес — ответ, а не сбой
+        _log.warning("shop media: redirect rejected (%s)", exc.verdict)
+        if raise_transient and exc.verdict == "dns_failed":
+            raise TransientFetchError(exc.verdict) from exc
+        return None
     except httpx.HTTPError as exc:
         _log.warning("shop media: download failed (%s)", type(exc).__name__)
+        # Сетевые сбои временные; петля редиректов и чужая схема — свойство ссылки.
+        if (
+            raise_transient
+            and isinstance(exc, httpx.TransportError)
+            and not isinstance(exc, httpx.UnsupportedProtocol)
+        ):
+            raise TransientFetchError(type(exc).__name__) from exc
         return None
 
 
@@ -257,7 +329,7 @@ async def head_version(client: httpx.AsyncClient, url: str) -> str | None:
     """HEAD за меткой версии. Ничего не качает; None — не узнать (CDN без ETag/Last-Modified,
     не 200, сеть). «Не узнать» трактуется как «не менялось»: перекачивать весь каталог из-за
     молчаливого CDN нельзя."""
-    if not await url_allowed_resolved(url):
+    if await url_verdict(url) != "ok":
         return None
     try:
         resp = await client.head(url)
@@ -277,8 +349,11 @@ def make_fetch(client: httpx.AsyncClient, *, max_bytes: int) -> Fetch:
 
 
 def make_fetch_meta(client: httpx.AsyncClient, *, max_bytes: int) -> FetchMeta:
+    """Скачиватель обработки кадров магазина: временный сбой — `TransientFetchError`, чтобы он
+    не засчитывался в попытки до «мёртвого» кадра (`process_product_media`)."""
+
     async def _fetch(url: str) -> tuple[bytes, str | None] | None:
-        return await download_image_meta(client, url, max_bytes=max_bytes)
+        return await download_image_meta(client, url, max_bytes=max_bytes, raise_transient=True)
 
     return _fetch
 
@@ -431,21 +506,27 @@ async def process_product_media(
 
     sem = asyncio.Semaphore(DOWNLOADS_PER_PRODUCT)
 
-    async def _one(src: str) -> tuple[str, dict[str, Any] | None]:
+    async def _one(src: str) -> tuple[str, dict[str, Any] | None, bool]:
+        """(src, готовая запись или None, был ли провал временным)."""
         async with sem:
-            return src, await process_one_picture(
-                src,
-                store_id=store_id,
-                product_id=product_id,
-                fetch=fetch,
-                storage=storage,
-                max_dim=max_dim,
-                fetch_meta=fetch_meta,
-            )
+            try:
+                entry = await process_one_picture(
+                    src,
+                    store_id=store_id,
+                    product_id=product_id,
+                    fetch=fetch,
+                    storage=storage,
+                    max_dim=max_dim,
+                    fetch_meta=fetch_meta,
+                )
+            except TransientFetchError:
+                return src, None, True
+            return src, entry, False
 
-    results = dict(await asyncio.gather(*(_one(src) for src in todo)))
-    done = {src: entry for src, entry in results.items() if entry is not None}
-    failed = {src for src, entry in results.items() if entry is None}
+    results = await asyncio.gather(*(_one(src) for src in todo))
+    done = {src: entry for src, entry, _transient in results if entry is not None}
+    # Временный сбой (сеть, DNS, 5xx CDN) кадр не трогает: ни попытки в счётчик, ни отметки.
+    failed = {src for src, entry, transient in results if entry is None and not transient}
     if not done and not failed:
         return 0
 

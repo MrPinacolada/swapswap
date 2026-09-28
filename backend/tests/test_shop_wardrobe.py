@@ -315,11 +315,11 @@ def _cdn_transport(monkeypatch: pytest.MonkeyPatch, *, redirect_inside: bool) ->
     def _client(timeout: float, **_: Any) -> httpx.AsyncClient:
         return real(timeout, transport=httpx.MockTransport(handler))
 
-    async def _resolved(url: str) -> bool:
-        return shop_media.url_allowed(url)
+    async def _verdict(url: str) -> str:
+        return "ok" if shop_media.url_allowed(url) else "blocked"
 
     monkeypatch.setattr(shop_media, "guarded_client", _client)
-    monkeypatch.setattr(shop_media, "url_allowed_resolved", _resolved)
+    monkeypatch.setattr(shop_media, "url_verdict", _verdict)
     return hits
 
 
