@@ -24,6 +24,7 @@ import {
   SHOP_FILTERS_EMPTY,
   shopFiltersActive,
   showProductsLabel,
+  sizeGroups,
 } from '../../lib/shopScreen';
 import type { ShopFilterState } from '../../lib/shopScreen';
 import { LAYER_SIZE } from '../../lib/layerWordmark';
@@ -240,16 +241,23 @@ export const ShopFilterSheet = forwardRef<ShopFilterHandle, Props>(function Shop
         {(catalog?.sizes.length ?? 0) > 0 ? (
           <>
             <Text style={styles.section}>{SHOP_COPY.filtersSize}</Text>
-            <View style={styles.chips}>
-              {catalog!.sizes.map((s) => (
-                <FilterChip
-                  key={s.key}
-                  label={s.label}
-                  active={draft.sizes.includes(s.key)}
-                  onPress={() => patch({ sizes: toggleIn(draft.sizes, s.key) })}
-                />
-              ))}
-            </View>
+            {/* Подгруппы по шкале (28.09): одежда и обувь (на Kids рост и обувь) раздельно. Одна
+                шкала — без подзаголовка, как было. */}
+            {sizeGroups(catalog!.sizes).map((group, _, all) => (
+              <View key={group.label} style={styles.sizeGroup}>
+                {all.length > 1 ? <Text style={styles.subsection}>{group.label}</Text> : null}
+                <View style={styles.chips}>
+                  {group.sizes.map((s) => (
+                    <FilterChip
+                      key={s.key}
+                      label={s.label}
+                      active={draft.sizes.includes(s.key)}
+                      onPress={() => patch({ sizes: toggleIn(draft.sizes, s.key) })}
+                    />
+                  ))}
+                </View>
+              </View>
+            ))}
           </>
         ) : null}
 
@@ -462,6 +470,8 @@ const styles = StyleSheet.create({
   reset: { fontFamily: font.semibold, fontSize: 15, color: color.accentDeep },
   section: { fontFamily: font.semibold, fontSize: 14, color: color.ink, marginTop: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sizeGroup: { gap: 8 },
+  subsection: { fontFamily: font.medium, fontSize: 13, color: color.muted },
   // ── «Что ищем»: поиск + строки (вариант H) ──────────────────────────────────────────────────
   searchWrap: {
     flexDirection: 'row',

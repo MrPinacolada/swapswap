@@ -14,11 +14,11 @@ import Animated, {
 
 import { getItem } from '../../api/items';
 import { pointsLabel } from '../../lib/format';
-import { cardPhotoPosition } from '../../lib/glassBand';
+import { cardPhotoFit, cardPhotoPosition } from '../../lib/glassBand';
 import { conditionLabel, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { photoRecyclingKey } from '../../lib/photoPager';
-import { productBlurhashes, productPhotoUris } from '../../lib/shopCard';
+import { productBlurhashes, productPhotoUris, productPicture } from '../../lib/shopCard';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem, Item } from '../../types/item';
@@ -128,6 +128,10 @@ export function SwipeCard(props: Props) {
   const count = photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const photo = photos[idx];
+  const fit =
+    props.kind === 'product'
+      ? cardPhotoFit('product', productPicture(props.product, idx))
+      : cardPhotoFit('item');
 
   // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
   const hint = useSharedValue(0);
@@ -193,11 +197,13 @@ export function SwipeCard(props: Props) {
   const photoNode = photo ? (
     // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
     <PinchZoom style={styles.photo} onZoom={onZoom}>
+      {/* 28.09: квадратный кадр товара вписан целиком (`cardPhotoFit`), поля — фон карточки. */}
       {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
           качается с приоритетом (сосед в деке подождёт). */}
       <Img
         uri={photo}
         style={StyleSheet.absoluteFill}
+        contentFit={fit}
         // B-82: ключ вещи/товара, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
         // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
         // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
@@ -207,7 +213,7 @@ export function SwipeCard(props: Props) {
         priority={active ? 'high' : 'normal'}
         // D-0.20: под флагом кроп сверху (`top`): студийные пэкшоты держат голову у верхнего
         // края, для вещей Даром это тоже безопасно. Без флага `undefined` — центр, как сегодня.
-        contentPosition={cardPhotoPosition()}
+        contentPosition={fit === 'contain' ? 'center' : cardPhotoPosition()}
       />
     </PinchZoom>
   ) : (

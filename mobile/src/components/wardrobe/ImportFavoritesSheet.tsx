@@ -13,8 +13,8 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import { getFavorites } from '../../api/favorites';
-import { addFeedItemToWardrobe } from '../../api/wardrobe';
+import { getFavoriteEntries } from '../../api/favorites';
+import { addFavoriteToWardrobe } from '../../api/wardrobe';
 import type { TabParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -22,9 +22,10 @@ import {
   canImportFavorite,
   favoriteBlockedLabel,
   favoriteImportCandidates,
+  favoriteImportRows,
   favoriteImportTaken,
 } from '../../lib/wardrobe';
-import type { FavoriteItem } from '../../types/favorite';
+import type { FavoriteImportRow } from '../../lib/wardrobe';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
@@ -67,6 +68,9 @@ interface Props {
  * Фон: `POST /wardrobe/items/from-feed` снапшотит только то, что человек реально видит, то есть
  * ACTIVE-вещь = ровно `available`. Так ручку закрыл security review 2026-08-19 (H-1): раньше по
  * чужой RESERVED/HANDED_OVER утекали фото и заголовок, теперь на них 404.
+ *
+ * С 28.09 (выкат Shop) в списке и сохранённые товары магазинов: строки обоих видов —
+ * `lib/wardrobe.FavoriteImportRow`, добавление — `api/wardrobe.addFavoriteToWardrobe`.
  */
 export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   function ImportFavoritesSheet({ onAdded }, ref) {
@@ -75,13 +79,14 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   // Тупик пустого списка → прямой мост в ленту (гейты §8: «доводка тупика до перехода на таб»).
   const tabNav = useNavigation<BottomTabNavigationProp<TabParamList>>();
   const showToast = useToast((s) => s.show);
-  const [items, setItems] = useState<FavoriteItem[] | null>(null);
-  const [added, setAdded] = useState<Set<number>>(new Set());
-  const [dismissed, setDismissed] = useState<Set<number>>(new Set());
+  const [items, setItems] = useState<FavoriteImportRow[] | null>(null);
+  // Ключи строк (`FavoriteImportRow.key`): у вещи и товара id из разных таблиц.
+  const [added, setAdded] = useState<Set<string>>(new Set());
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   // Вещи, которые забрали, пока шит открыт (бэк ответил 404 на добавление). Держим локально:
   // перезапрашивать всё избранное ради одной плитки незачем, а плашка нужна сразу.
-  const [raced, setRaced] = useState<Set<number>>(new Set());
-  const [pendingId, setPendingId] = useState<number | null>(null);
+  const [raced, setRaced] = useState<Set<string>>(new Set());
+  const [pendingId, setPendingId] = useState<string | null>(null);
   // B-89: «пусто» стало значить два разных состояния — лайков нет вовсе или всё лайкнутое уже
   // перенесено. Второму человеку «лайкни что-нибудь в ленте» врёт про его же работу.
   const [allTaken, setAllTaken] = useState(false);
@@ -97,7 +102,8 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
         setRaced(new Set());
         setPendingId(null);
         sheet.current?.present();
-        getFavorites()
+        getFavoriteEntries()
+          .then(favoriteImportRows)
           // B-89: снимок «что ещё НЕ в шкафу» берётся здесь, на открытии, и дальше не
           // пересчитывается — иначе добавленная вещь исчезала бы из-под пальца, а счётчик
           // «Готово · N» перестал бы совпадать с тем, что человек видит.
@@ -120,14 +126,14 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   );
 
   const add = useCallback(
-    (item: FavoriteItem) => {
-      if (added.has(item.item_id) || pendingId != null) return;
-      setPendingId(item.item_id);
-      addFeedItemToWardrobe(item.item_id)
+    (item: FavoriteImportRow) => {
+      if (added.has(item.key) || pendingId != null) return;
+      setPendingId(item.key);
+      addFavoriteToWardrobe(item)
         .then((wi) => {
-          setAdded((prev) => new Set(prev).add(item.item_id));
+          setAdded((prev) => new Set(prev).add(item.key));
           showToast('Добавлено в гардероб');
-          onAdded(wi);
+          if (wi) onAdded(wi);
         })
         .catch((e: unknown) => {
           // Страховка на гонку: пока шит открыт, вещь могли забрать или снять — бэк отвечает 404
@@ -135,8 +141,19 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
           // которая перед глазами, выглядит поломкой, поэтому этот код переводим и сразу гасим
           // плитку плашкой «Уже ушла».
           if (e instanceof ApiClientError && e.code === 'item_not_found') {
-            setRaced((prev) => new Set(prev).add(item.item_id));
+            setRaced((prev) => new Set(prev).add(item.key));
             showToast('Эту вещь уже забрали.');
+            return;
+          }
+          // Товар распродали или сняли, пока шит открыт: 422 `sold_out` / 404. Плитку гасим так
+          // же, как ушедшую вещь, текст — от бэка («Товар распродан.»).
+          if (
+            item.kind === 'product' &&
+            e instanceof ApiClientError &&
+            (e.code === 'sold_out' || e.status === 404)
+          ) {
+            setRaced((prev) => new Set(prev).add(item.key));
+            showToast(e.message);
             return;
           }
           showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить.');
@@ -146,7 +163,7 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
     [added, pendingId, onAdded, showToast],
   );
 
-  const dismiss = useCallback((id: number) => {
+  const dismiss = useCallback((id: string) => {
     setDismissed((prev) => new Set(prev).add(id));
   }, []);
 
@@ -167,7 +184,7 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
     [insets.bottom, addedCount],
   );
 
-  const visible = items?.filter((i) => !dismissed.has(i.item_id)) ?? null;
+  const visible = items?.filter((i) => !dismissed.has(i.key)) ?? null;
 
   return (
     <BottomSheetModal
@@ -213,15 +230,15 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
             {visible.map((it) => {
               // Ушла (или проиграли гонку) — терминально, к плашке добавляется × для уборки из
               // списка; забронированная и обновляемая ещё могут вернуться, их не выкидываем.
-              const gone = it.state === 'gone' || raced.has(it.item_id);
+              const gone = it.state === 'gone' || raced.has(it.key);
               // Тапабельность — ТОЛЬКО по allow-list'у: неизвестное состояние с бэка закрывается
               // само. Плашка — отдельным вопросом, она лишь объясняет причину.
               const canAdd = !gone && canImportFavorite(it.state);
               const blocked = canAdd ? null : favoriteBlockedLabel(gone ? 'gone' : it.state);
-              const done = added.has(it.item_id);
-              const loading = pendingId === it.item_id;
+              const done = added.has(it.key);
+              const loading = pendingId === it.key;
               return (
-                <View key={it.item_id} style={styles.tile}>
+                <View key={it.key} style={styles.tile}>
                   <Pressable
                     style={styles.photoWrap}
                     onPress={() => add(it)}
@@ -234,7 +251,7 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
                       uri={it.photos[0]}
                       style={StyleSheet.absoluteFill}
                       contentFit="cover"
-                      recyclingKey={`import-${it.item_id}`}
+                      recyclingKey={`import-${it.key}`}
                     />
                     {blocked ? (
                       <View style={styles.gone} pointerEvents="none">
@@ -256,7 +273,7 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
                   {gone ? (
                     <Pressable
                       style={styles.dismiss}
-                      onPress={() => dismiss(it.item_id)}
+                      onPress={() => dismiss(it.key)}
                       hitSlop={8}
                       accessibilityRole="button"
                       accessibilityLabel="Убрать из списка"

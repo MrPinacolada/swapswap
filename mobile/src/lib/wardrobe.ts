@@ -5,7 +5,7 @@
  * time — set EXPO_PUBLIC_WARDROBE_ENABLED=1 in mobile/.env and restart Metro with `-c`. When off,
  * the entry row + «В гардероб» action stay hidden (the backend routes 404 anyway).
  */
-import type { FavoriteState } from '../types/favorite';
+import type { FavoriteEntry, FavoriteState } from '../types/favorite';
 import type { LookSlot } from '../types/wardrobe';
 
 export const WARDROBE_ENABLED = process.env.EXPO_PUBLIC_WARDROBE_ENABLED === '1';
@@ -314,6 +314,62 @@ export function favoriteImportTaken<
   return favs.filter(
     (f) => isFavoriteImportListed(f.state) && f.photos.length > 0 && f.in_wardrobe === true,
   );
+}
+
+/**
+ * Строка «из избранного» для гардероба: вещь Даром ИЛИ товар магазина.
+ *
+ * Владелец 28.09, сразу после выката Shop: сохранённые товары в гардеробе не появлялись — оба
+ * места импорта (шторка «Из понравившегося» и полоса пустого шкафа) читали только `GET /favorites`,
+ * то есть одни вещи. Теперь источник — единое избранное (`getFavoriteEntries`), а строки обоих
+ * видов приводятся к одной форме, которую понимают `favoriteImportCandidates`/`…Taken` и гейт
+ * тапа. Как добавлять, решает `kind`: вещь — `from-feed`, товар — ручка товара.
+ *
+ * Товар попадает в список, только пока его реально можно положить в шкаф: распроданный бэк не
+ * примет (422 `sold_out`), снятый или из выключенного магазина — 404. Плашки для них нет: слова
+ * «ушла» и «забронирована» про вещи Даром, а про товар «распродан» честнее просто не предлагать.
+ */
+export interface FavoriteImportRow {
+  /** Уникален между видами: `i:12` / `p:12` (id вещи и товара из разных таблиц). */
+  key: string;
+  kind: 'item' | 'product';
+  id: number;
+  title: string;
+  photos: string[];
+  /** В терминах таблицы импорта (`favoriteImportRule`); товар в продаже — `available`. */
+  state: string;
+  in_wardrobe?: boolean;
+}
+
+export function favoriteImportRows(entries: readonly FavoriteEntry[]): FavoriteImportRow[] {
+  const rows: FavoriteImportRow[] = [];
+  for (const e of entries) {
+    if (e.kind === 'item' && e.item) {
+      const it = e.item;
+      rows.push({
+        key: `i:${it.item_id}`,
+        kind: 'item',
+        id: it.item_id,
+        title: it.title,
+        photos: it.photos,
+        state: it.state,
+        in_wardrobe: it.in_wardrobe,
+      });
+    } else if (e.kind === 'product' && e.product) {
+      const p = e.product;
+      if (p.sold_out || p.status !== 'ACTIVE') continue;
+      rows.push({
+        key: `p:${p.id}`,
+        kind: 'product',
+        id: p.id,
+        title: p.title,
+        photos: p.pictures,
+        state: 'available',
+        in_wardrobe: p.in_wardrobe,
+      });
+    }
+  }
+  return rows;
 }
 
 /** Показывать ли вещь в шторке импорта (`mine`/`pending` — нет). */

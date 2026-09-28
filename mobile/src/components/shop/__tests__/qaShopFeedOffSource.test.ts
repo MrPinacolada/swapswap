@@ -127,7 +127,9 @@ describe('п.2: без флага UI как сегодня', () => {
   it('SwipeCard: фото товара и второй экран — товар только по kind="product", вещь как раньше', () => {
     const src = read('components/feed/SwipeCard.tsx');
     expect(src).toMatch(/props\.kind === 'product' \? \{ kind: 'product', product: props\.product \} : \{ item: props\.item \}/);
-    expect(src).toMatch(/contentPosition=\{cardPhotoPosition\(\)\}/);
+    // Вещь (`cover`) по-прежнему кадрируется через `cardPhotoPosition()`; вписанный кадр товара
+    // (макет 28.09) — по центру.
+    expect(src).toMatch(/contentPosition=\{fit === 'contain' \? 'center' : cardPhotoPosition\(\)\}/);
   });
 
   it('App.tsx: оба мостика зовутся без условий, а выходят по флагу сами', () => {
@@ -146,7 +148,6 @@ describe('п.7: инварианты §0 в Shop', () => {
     'components/shop/ShopGridCard.tsx',
     'components/shop/ShopEmptyState.tsx',
     'components/shop/ShopFilterSheet.tsx',
-    'components/shop/ShopReturnBanner.tsx',
     'components/shop/HintTooltip.tsx',
     'components/shop/UnseenBadge.tsx',
     'screens/shop/ShopFeedScreen.tsx',
@@ -233,7 +234,6 @@ describe('п.7: инварианты §0 в Shop', () => {
     expect(copy).toContain("noFeedTitle: 'Магазины подключаются'");
     expect(copy).toContain("deckEndTitle: 'Ты пересмотрела всё'");
     expect(copy).toContain("storeConditions: 'Продавец и условия покупки на сайте магазина'");
-    expect(copy).toMatch(/в сохранённых, если передумаешь/);
     // «Try on» не переводим: в копии Shop нет «Примерить» как подписи бейджа.
     expect(copy).not.toMatch(/'Примерь'|'Примерить'/);
   });

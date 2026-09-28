@@ -731,9 +731,11 @@ async def _seed_product_with_pictures(sm: SM, pictures: list[Any]) -> int:
         return p.id
 
 
-async def test_media_is_idempotent_by_src(sm: SM) -> None:
+async def test_media_is_idempotent_by_src(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
     """Повторный запуск не перекачивает обработанные `src`; смена набора картинок сохраняет
-    обработанные и докачивает только новые. Ключи публичные (`shop/…`), полоса — PNG."""
+    обработанные и докачивает только новые. Ключи публичные (`shop/…`), полоса — PNG (полоса —
+    по флагу `shop_media_bands`, выключен с 28.09; здесь проверяется путь с ней)."""
+    monkeypatch.setattr(get_settings(), "shop_media_bands", True)
     storage = MemoryStorageProvider()
     fetched: list[str] = []
 
@@ -782,10 +784,11 @@ async def test_media_is_idempotent_by_src(sm: SM) -> None:
         assert p.picture_blur == entries[1]["band_key"]
 
 
-async def test_media_limit_takes_first_frames_only(sm: SM) -> None:
+async def test_media_limit_takes_first_frames_only(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
     """Владелец 21.09: снятие фида готовит только первые кадры карточки, остальные ждут сигнала
     из ленты. Потолок считается по ПЕРВЫМ кадрам, а не по первым необработанным, иначе каждое
     ночное снятие доедало бы ещё по три и ленивая обработка растаяла бы сама собой."""
+    monkeypatch.setattr(get_settings(), "shop_media_bands", True)
     storage = MemoryStorageProvider()
     fetched: list[str] = []
 
@@ -823,10 +826,13 @@ async def test_media_limit_takes_first_frames_only(sm: SM) -> None:
         assert all(shop_media.is_processed(e) for e in p.pictures)
 
 
-async def test_media_failed_picture_stays_unprocessed(sm: SM) -> None:
+async def test_media_failed_picture_stays_unprocessed(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Сбой скачивания одной картинки не роняет карточку: элемент остаётся необработанным (с
     23.09 — словарь со счётчиком неудач, а не голая строка) и подберётся следующим запуском;
     обработанные соседи записываются, полоса берётся с первого ОБРАБОТАННОГО кадра."""
+    monkeypatch.setattr(get_settings(), "shop_media_bands", True)
     storage = MemoryStorageProvider()
 
     async def _fetch(url: str) -> bytes | None:
@@ -1495,3 +1501,80 @@ async def test_sync_writes_feed_features_and_updates_them_on_change(
     async with sm() as s:
         row = await s.get(ShopProductFeatures, pid)
     assert row is not None and row.price_band == 0
+
+
+async def test_media_without_bands_by_default(sm: SM) -> None:
+    """Владелец 28.09: стекла под подписью на карточке нет — по умолчанию кадр обрабатывается без
+    полосы: ни `band_key`, ни PNG в хранилище, у карточки `picture_blur` пустой."""
+    storage = MemoryStorageProvider()
+
+    async def _fetch(url: str) -> bytes | None:
+        return _jpeg(600, 900)
+
+    product_id = await _seed_product_with_pictures(sm, ["https://cdn.example/a.jpg"])
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 1
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        (entry,) = p.pictures
+    assert shop_media.is_processed(entry)
+    assert "band_key" not in entry and "band_h" not in entry
+    assert p.picture_blur is None
+    assert not any(k.endswith("-band.png") for k in storage.store)
+
+
+async def test_drop_bands_script_strips_db_then_deletes_files(sm: SM) -> None:
+    """Разовый снос полос (28.09): сухой прогон только считает; `apply` убирает `band_key`/
+    `band_h` из кадров и `picture_blur` у карточки, потом удаляет файлы. Уже пропавший файл —
+    не ошибка; превью и остальные поля кадра не трогаются."""
+    from app.scripts.shop_drop_bands import run
+
+    storage = MemoryStorageProvider()
+    a, b = "https://cdn.example/a.jpg", "https://cdn.example/b.jpg"
+    product_id = await _seed_product_with_pictures(sm, [a, b])
+    async with sm() as s, s.begin():
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        p.pictures = [
+            {
+                "src": a,
+                "preview_key": "shop/1/1/a.jpg",
+                "band_key": "shop/1/1/a-band.png",
+                "band_h": 144,
+                "blurhash": "LEHV6nWB",
+                "w": 600,
+                "h": 900,
+            },
+            {
+                "src": b,
+                "preview_key": "shop/1/1/b.jpg",
+                "band_key": "shop/1/1/b-band.png",
+                "band_h": 144,
+                "blurhash": "LEHV6nWB",
+                "w": 600,
+                "h": 900,
+            },
+        ]
+        p.picture_blur = "shop/1/1/a-band.png"
+    for key in ("shop/1/1/a.jpg", "shop/1/1/b.jpg", "shop/1/1/a-band.png"):
+        await storage.put(key, b"x", "image/png")  # b-band.png уже пропал — не ошибка
+
+    dry = await run(sm, storage, apply=False)
+    assert (dry["products"], dry["bands"], dry["products_updated"]) == (1, 2, 0)
+    assert "shop/1/1/a-band.png" in storage.store
+
+    done = await run(sm, storage, apply=True)
+    assert done["products_updated"] == 1
+    # Удаление отсутствующего ключа идемпотентно (и в памяти, и в S3 `DeleteObject`): считается
+    # удалённым, а не ошибкой.
+    assert (done["files_deleted"], done["files_failed"]) == (2, 0)
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        assert p.picture_blur is None
+        assert all("band_key" not in e and "band_h" not in e for e in p.pictures)
+        assert [e["preview_key"] for e in p.pictures] == ["shop/1/1/a.jpg", "shop/1/1/b.jpg"]
+        assert p.pictures[0]["blurhash"] == "LEHV6nWB"
+    assert set(storage.store) == {"shop/1/1/a.jpg", "shop/1/1/b.jpg"}
+    assert (await run(sm, storage, apply=False))["products"] == 0  # повтор — пусто

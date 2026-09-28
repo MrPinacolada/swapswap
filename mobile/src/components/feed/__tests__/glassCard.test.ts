@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { cardBand, cardPhotoPosition } from '../../../lib/glassBand';
+import { cardBand, cardPhotoFit, cardPhotoPosition } from '../../../lib/glassBand';
 import { SHOP_FEED } from '../../../lib/shopFeed';
 
 const read = (name: string): string => {
@@ -69,7 +69,9 @@ describe('без флага карточка не меняется ни на п�
   });
 
   it('кроп фото — через cardPhotoPosition(): без флага центр, как сегодня', () => {
-    expect(CARD).toMatch(/contentPosition=\{cardPhotoPosition\(\)\}/);
+    // Макет 28.09: вписанный целиком кадр товара стоит по центру, остальные — через
+    // `cardPhotoPosition()`, как раньше.
+    expect(CARD).toMatch(/contentPosition=\{fit === 'contain' \? 'center' : cardPhotoPosition\(\)\}/);
     expect(CARD).not.toMatch(/contentPosition="top"/);
   });
 
@@ -164,9 +166,9 @@ describe('грамматики товара против вещи (обход §
     expect(CHROME).toMatch(/brandRow: \{ alignSelf: 'flex-start', maxWidth: '70%' \}/);
     expect(CHROME).toMatch(/brand: \{\s*fontSize: 12,\s*lineHeight: 15,\s*fontFamily: font\.semibold,\s*letterSpacing: 0\.36,/);
     expect(CHROME).toMatch(/brandDark: \{\s*color: 'rgba\(255,255,255,0\.82\)',\s*textShadowColor: 'rgba\(0,0,0,0\.45\)'/);
-    // Бренд и название — одна группа: зазор полосы 12 ужат до 3 только под строкой бренда.
-    expect(CHROME).toMatch(/subject\.store != null && styles\.titleRowUnderBrand/);
-    expect(CHROME).toMatch(/titleRowUnderBrand: \{ marginTop: -9 \}/);
+    // Бренд и название — одна группа (с 28.09 и один блок стекла): зазор между ними 3.
+    expect(CHROME).toMatch(/subject\.store != null && styles\.titleWrapWithBrand/);
+    expect(CHROME).toMatch(/titleWrapWithBrand: \{ gap: 3 \}/);
     expect(CHROME).not.toMatch(/StoreChip|StoreLogo|storeChipStyle|storeMarkSize|logo_url|STORE_CHIP_LOGO/);
     // Хозяйки у товара нет, магазина у вещи нет.
     expect(CHROME).toMatch(/owner: null,\s*store: product\.store,/);
@@ -228,7 +230,8 @@ describe('товар в SwipeCard', () => {
     expect(CHROME).toMatch(/onStoreFrame\?: \(frame: \{ x: number; y: number; w: number; h: number \}\) => void;/);
     // Строка 15 pt раздаётся до тап-таргета: 15 + 2×8 + слоп деки 2×9 = 49 ≥ 44.
     expect(CHROME).toMatch(/const BRAND_TAP_PAD = 8;/);
-    expect(CHROME).toMatch(/y: infoY\.current \+ b\.y - BRAND_TAP_PAD,\s*w: b\.w,\s*h: b\.h \+ 2 \* BRAND_TAP_PAD,/);
+    // С 28.09 бренд внутри блока названия: к его y добавляются ряд и блок (info → ряд → блок).
+    expect(CHROME).toMatch(/y: infoY\.current \+ row\.y \+ block\.y \+ b\.y - BRAND_TAP_PAD,\s*w: b\.w,\s*h: b\.h \+ 2 \* BRAND_TAP_PAD,/);
     expect(CHROME).not.toMatch(/<Pressable|onPress=/);
   });
 
@@ -271,5 +274,17 @@ describe('контракт карточки товара (types/shop.ts = schema
       const src = readFileSync(join(__dirname, '..', '..', '..', rel), 'utf8');
       expect(src).not.toMatch(/'sold_out'|'unmapped'|status === 'active'|status: 'active'/);
     }
+  });
+});
+
+describe('кадр товара: квадратный — целиком, остальные — как было (владелец 28.09)', () => {
+  it('квадрат и шире — contain на фоне карточки; 3:4, вытянутый, без размеров и вещи — cover', () => {
+    expect(cardPhotoFit('product', { w: 1200, h: 1200 })).toBe('contain'); // Эконика
+    expect(cardPhotoFit('product', { w: 1600, h: 1200 })).toBe('contain');
+    expect(cardPhotoFit('product', { w: 900, h: 1200 })).toBe('cover'); // 3:4, Спортмастер
+    expect(cardPhotoFit('product', { w: 800, h: 1200 })).toBe('cover');
+    expect(cardPhotoFit('product', { w: null, h: null })).toBe('cover');
+    expect(cardPhotoFit('product', null)).toBe('cover');
+    expect(cardPhotoFit('item')).toBe('cover');
   });
 });

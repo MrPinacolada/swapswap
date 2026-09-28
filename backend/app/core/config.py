@@ -1371,6 +1371,12 @@ class Settings(BaseSettings):
     # Удаление в общем бакете необратимо, и первый запуск на проде обязан показать цифры, а не
     # удалить их. Владелец включает, когда цифры сошлись с ожиданием.
     shop_media_orphan_delete: bool = False
+    # Владелец 28.09 (редизайн карточки Shop): пред-размытая полоса под подписью больше не нужна —
+    # стекла под текстом на карточке нет. Новые кадры обрабатываются без `band_key`, старые полосы
+    # сносит разовый `python -m app.scripts.shop_drop_bands`. Клиенты со старым бандлом, где полоса
+    # ещё рисуется, без `band_url` переходят на клиентский блюр кадра (`glassBandMode` → blur) —
+    # вид почти тот же. `true` вернёт генерацию полос.
+    shop_media_bands: bool = False
     swipe_left_retention_days: int = Field(7, ge=1)  # physical cleanup of old left-swipes
     # D-60 (legal): потолок хранения session-псевдонимных analytics-строк (ст.5 ч.1 п.7);
     # агрегатные записи без session_id живут без purge (D-34 by design).

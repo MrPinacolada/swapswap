@@ -69,7 +69,6 @@ describe('тексты экранов Shop (§0)', () => {
     'screens/shop/ShopStoreScreen.tsx',
     'components/shop/ShopFilterSheet.tsx',
     'components/shop/ShopEmptyState.tsx',
-    'components/shop/ShopReturnBanner.tsx',
     'components/shop/HintTooltip.tsx',
     'components/shop/ShopSwipeDeck.tsx',
     'components/shop/ShopSwipeCard.tsx',

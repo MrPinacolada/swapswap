@@ -690,6 +690,8 @@ async def test_media_prefetch_follows_display_order(
 ) -> None:
     """`limit=1` обрабатывает первый кадр ПОКАЗА (после перестановки это C, а не A)."""
     _settings(monkeypatch)
+    # Полоса карточки — по флагу (выключен с 28.09); здесь проверяется, что она от C.
+    monkeypatch.setattr(get_settings(), "shop_media_bands", True)
     ids = await _seed(sm)
     async with sm() as s, s.begin():
         p1 = await s.get(ShopProduct, ids["ff1"])

@@ -80,21 +80,6 @@ function ZoneLabel({ icon, text }: { icon: 'eye-outline' | 'eye-off-outline'; te
   );
 }
 
-/** One rule of the points loop. The colored sign teaches the system: green = ты отдаёшь, роза = ты берёшь. */
-function Rule({ sign, tint, ink, title, body }: { sign: string; tint: string; ink: string; title: string; body: string }) {
-  return (
-    <View style={styles.rule}>
-      <View style={[styles.sign, { backgroundColor: tint }]}>
-        <Text style={[styles.signText, { color: ink }]}>{sign}</Text>
-      </View>
-      <View style={styles.ruleText}>
-        <Text style={styles.ruleTitle}>{title}</Text>
-        <Text style={styles.ruleBody}>{body}</Text>
-      </View>
-    </View>
-  );
-}
-
 export function ProfileScreen() {
   const tabBarInset = useTabBarInset(); // бар лежит поверх экрана стеклом
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -782,34 +767,9 @@ export function ProfileScreen() {
           </Pressable>
         </View>
 
-        <Text style={styles.sectionTitle}>Как это работает</Text>
-        <View style={styles.rules}>
-          <Rule
-            sign="+"
-            tint={color.giveTint}
-            ink={color.giveDeep}
-            title="Отдаёшь вещь"
-            body="Как только её забрали — баллы становятся твоими."
-          />
-          <Rule
-            sign="−"
-            tint={color.accentTint}
-            ink={color.accentDeep}
-            title="Берёшь чужое"
-            body="Баллы замораживаются, пока вещь у тебя в заявке."
-          />
-          <Rule
-            sign="★"
-            tint={color.surfaceSunk}
-            ink={color.ink}
-            title="Приходишь на встречу"
-            body="Рейтинг надёжности растёт, и тебя выбирают чаще."
-          />
-        </View>
-
-        {/* D-132: единственная точка входа в приглашения. Стоит после правил и перед выходом —
-            внизу экрана, где человек уже понял, как работает продукт, и ниже всего, что он сюда
-            пришёл сделать. */}
+        {/* D-132: единственная точка входа в приглашения. Стоит перед выходом — внизу экрана,
+            ниже всего, что человек сюда пришёл сделать. Блок «Как это работает» над ней убран
+            владельцем 28.09 (выкат Shop). */}
         <ReferralCard />
 
         {/* S-02 (QA-отчёт 2026-08-20): выход был в один тап, без вопроса. Цена промаха здесь выше
@@ -1078,14 +1038,6 @@ const styles = StyleSheet.create({
     borderColor: color.primaryDeep,
     transform: [{ rotate: '45deg' }],
   },
-  sectionTitle: { color: color.ink, fontFamily: font.bold, fontSize: 17, marginTop: 4 },
-  rules: { gap: 12 },
-  rule: { flexDirection: 'row', gap: 14, alignItems: 'flex-start' },
-  sign: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  signText: { fontFamily: font.bold, fontSize: 20, lineHeight: 24 },
-  ruleText: { flex: 1, gap: 2, paddingTop: 1 },
-  ruleTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 15 },
-  ruleBody: { color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
   deleteRow: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
   deleteText: { color: color.muted, fontFamily: font.medium, fontSize: 14 },
 });

@@ -1,6 +1,7 @@
 import type { PhotoFile } from './items';
 import type { VisualAttrs } from './vision';
 import { api, apiForm } from './client';
+import { addProductToWardrobe } from './shop';
 import type {
   DailySlate,
   Look,
@@ -52,6 +53,21 @@ export function getWardrobePage(opts?: {
  *  поиск находил бы вещь через раз. */
 export function getWardrobeItem(id: number): Promise<WardrobeItem> {
   return api<WardrobeItem>(`/wardrobe/items/${id}`);
+}
+
+/**
+ * «В шкаф» из избранного (`lib/wardrobe.FavoriteImportRow`): вещь Даром — `from-feed`, товар
+ * магазина — `POST /shop/products/{id}/wardrobe` с `entry: 'favorites'`. Ручка товара отвечает
+ * только id вещи гардероба, поэтому вещь дочитывается отдельно: экрану нужна она сама, чтобы
+ * положить в сетку, не перечитывая шкаф. `null` — сервер вещь не назвал (старый бэк).
+ */
+export async function addFavoriteToWardrobe(row: {
+  kind: 'item' | 'product';
+  id: number;
+}): Promise<WardrobeItem | null> {
+  if (row.kind === 'item') return addFeedItemToWardrobe(row.id);
+  const res = await addProductToWardrobe(row.id, 'favorites');
+  return res.wardrobe_item_id == null ? null : getWardrobeItem(res.wardrobe_item_id);
 }
 
 /**

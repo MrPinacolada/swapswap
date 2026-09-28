@@ -21,7 +21,6 @@ import { HintTooltip } from '../../components/shop/HintTooltip';
 import { ShopEmptyState } from '../../components/shop/ShopEmptyState';
 import { ShopFilterSheet } from '../../components/shop/ShopFilterSheet';
 import type { ShopFilterHandle } from '../../components/shop/ShopFilterSheet';
-import { ShopReturnBanner } from '../../components/shop/ShopReturnBanner';
 import { ShopSwipeDeck } from '../../components/shop/ShopSwipeDeck';
 import type { ShopCardSignals, ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -53,7 +52,7 @@ import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
 import { installShopProbe, reportShopResponse } from '../../store/shopAvailability';
-import type { ShopReturn, ShopWardrobeNote } from '../../store/shop';
+import type { ShopWardrobeNote } from '../../store/shop';
 import { useToast } from '../../store/toast';
 import { color, space } from '../../theme';
 import type { CategoryGroup } from '../../types/category';
@@ -303,10 +302,9 @@ export function ShopFeedScreen() {
     return () => clearTimeout(hide);
   }, [hintUp, markHintSeen]);
 
-  // ── Плашка после возврата с сайта магазина (кадр 9) ──────────────────────────────────────────
+  // ── Возврат с сайта магазина ────────────────────────────────────────────────────────────────
+  // Плашки «осталось в сохранённых» (кадр 9) больше нет: владелец 28.09 убрал её после выката.
   const outSeq = useShop((s) => s.outSeq);
-  const takeReturn = useShop((s) => s.takeReturn);
-  const [banner, setBanner] = useState<ShopReturn | null>(null);
   // Ушли к магазину: товар уезжает из колоды, если ещё впереди («лента на следующей карточке»).
   useEffect(() => {
     if (outSeq === 0) return;
@@ -331,22 +329,14 @@ export function ShopFeedScreen() {
       }),
     [],
   );
-  // Вернулись на передний план (или на ленту): плашка один раз на уход; заодно свежий счётчик
-  // на сердце — сохранить могли и с другого устройства.
+  // Вернулись на передний план: свежий счётчик на сердце — сохранить могли и с другого устройства.
   const refreshUnseen = useShop((s) => s.refreshUnseen);
   useEffect(() => {
-    const check = (): void => {
-      const r = takeReturn();
-      if (r) setBanner(r);
-    };
-    if (feedFocused && AppState.currentState === 'active') check();
     const sub = AppState.addEventListener('change', (next) => {
-      if (next !== 'active') return;
-      check();
-      void refreshUnseen();
+      if (next === 'active') void refreshUnseen();
     });
     return () => sub.remove();
-  }, [feedFocused, takeReturn, refreshUnseen]);
+  }, [refreshUnseen]);
 
   // ── Свайпы и тап ─────────────────────────────────────────────────────────────────────────────
   const dispatchUnseen = useShop((s) => s.dispatchUnseen);
@@ -504,10 +494,6 @@ export function ShopFeedScreen() {
       <UpdateBanner />
       <PushBanner />
       <EventBanner />
-
-      {banner ? (
-        <ShopReturnBanner title={banner.title} photo={banner.photo} onClose={() => setBanner(null)} />
-      ) : null}
 
       {state === 'failed' ? (
         <EmptyState

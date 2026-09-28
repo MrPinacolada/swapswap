@@ -16,7 +16,7 @@ import {
 import Animated, { FadeIn, FadeOut, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
 
 import {
-  addFeedItemToWardrobe,
+  addFavoriteToWardrobe,
   deleteWardrobeItem,
   getDailySlate,
   getLooks,
@@ -29,7 +29,7 @@ import {
   setWardrobeItemsOrder,
   saveDailyLook,
 } from '../../api/wardrobe';
-import { getFavorites } from '../../api/favorites';
+import { getFavoriteEntries } from '../../api/favorites';
 import { ApiClientError } from '../../api/client';
 import { useToast, UNDO_TOAST_MS } from '../../store/toast';
 import { CreateCategoryDialog } from '../../components/wardrobe/CreateCategoryDialog';
@@ -73,7 +73,9 @@ import {
   bucketOf,
   canImportFavorite,
   favoriteImportCandidates,
+  favoriteImportRows,
   wardrobeFetchFailure,
+  type FavoriteImportRow,
   type WardrobeBucket,
   type WardrobeFetchFailure,
   type WardrobePickerBucket,
@@ -95,7 +97,6 @@ import {
 } from '../../lib/wardrobeHome';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { color, font, radius, space, type } from '../../theme';
-import type { FavoriteItem } from '../../types/favorite';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type {
   DailySlate,
@@ -669,12 +670,14 @@ export function WardrobeScreen() {
   // ---- seed: материал для первого шкафа ----
   // Полоса реальных миниатюр из «Сохранённого». Лечение пустого шкафа чужим материалом —
   // схождение Cladwell + Whering + Alta (§3 спеки): первые вещи вообще не фотографируют.
-  const [favs, setFavs] = useState<FavoriteItem[] | null>(null);
+  // С 28.09 (выкат Shop) — и сохранённые товары магазинов (`lib/wardrobe.FavoriteImportRow`).
+  const [favs, setFavs] = useState<FavoriteImportRow[] | null>(null);
   const favsAsked = useRef(false);
   useEffect(() => {
     if (!seed || favsAsked.current) return;
     favsAsked.current = true;
-    getFavorites()
+    getFavoriteEntries()
+      .then(favoriteImportRows)
       // Показываем ТОЛЬКО то, что реально забирается: полоса с мёртвыми плитками читается
       // сломанной, а гейт тапабельности один на всё приложение (`canImportFavorite`).
       .then((f) =>
@@ -683,17 +686,22 @@ export function WardrobeScreen() {
       .catch(() => setFavs([]));
   }, [seed]);
 
-  const [favBusy, setFavBusy] = useState<number | null>(null);
+  const [favBusy, setFavBusy] = useState<string | null>(null);
   /** «В шкаф» с миниатюры: одно касание — одна вещь, с окном отмены. */
   const addFav = useCallback(
-    (f: FavoriteItem) => {
+    (f: FavoriteImportRow) => {
       if (favBusy != null) return;
-      setFavBusy(f.item_id);
-      addFeedItemToWardrobe(f.item_id)
+      setFavBusy(f.key);
+      addFavoriteToWardrobe(f)
         .then((wi) => {
           haptics.tick();
+          setFavs((prev) => (prev ?? []).filter((x) => x.key !== f.key));
+          if (wi == null) {
+            // Старый бэк не назвал вещь гардероба: положили, но отменить отсюда нечем.
+            showToast('Добавили в гардероб');
+            return;
+          }
           onAdded(wi);
-          setFavs((prev) => (prev ?? []).filter((x) => x.item_id !== f.item_id));
           showToast('Добавили в гардероб · Отменить', {
             variant: 'action',
             durationMs: UNDO_TOAST_MS,
@@ -702,7 +710,7 @@ export function WardrobeScreen() {
                 .then(() => {
                   haptics.oops();
                   onDeleted(wi.id);
-                  setFavs((prev) => [f, ...(prev ?? []).filter((x) => x.item_id !== f.item_id)]);
+                  setFavs((prev) => [f, ...(prev ?? []).filter((x) => x.key !== f.key)]);
                 })
                 .catch(() => showToast('Не получилось убрать.'));
             },
@@ -712,8 +720,18 @@ export function WardrobeScreen() {
           // Гонка: пока экран открыт, вещь могли забрать или снять — бэк отвечает 404.
           // Дословное «Вещь не найдена» про плитку перед глазами выглядит поломкой.
           if (e instanceof ApiClientError && e.code === 'item_not_found') {
-            setFavs((prev) => (prev ?? []).filter((x) => x.item_id !== f.item_id));
+            setFavs((prev) => (prev ?? []).filter((x) => x.key !== f.key));
             showToast('Эту вещь уже забрали.');
+            return;
+          }
+          // Товар распродали или сняли: 422 `sold_out` / 404, текст — от бэка.
+          if (
+            f.kind === 'product' &&
+            e instanceof ApiClientError &&
+            (e.code === 'sold_out' || e.status === 404)
+          ) {
+            setFavs((prev) => (prev ?? []).filter((x) => x.key !== f.key));
+            showToast(e.message);
             return;
           }
           showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить.');
@@ -1083,13 +1101,13 @@ export function WardrobeScreen() {
                           keyboardShouldPersistTaps="always"
                         >
                           {favs.slice(0, SEED_FAV_LIMIT).map((f) => (
-                            <View key={f.item_id} style={styles.favCard}>
+                            <View key={f.key} style={styles.favCard}>
                               {/* `Img`, а не голый `Image`: кадр уже лежит в дисковом кэше после
                                   ленты, и второй раз по сети он не поедет. */}
                               <Img
                                 uri={f.photos[0]}
                                 style={styles.favPhoto}
-                                recyclingKey={`seedfav-${f.item_id}`}
+                                recyclingKey={`seedfav-${f.key}`}
                               />
                               {/* Кнопка внутри горизонтального скролла. `Pressable` реагирует на
                                   касание без задержки (в отличие от `Touchable*` с их

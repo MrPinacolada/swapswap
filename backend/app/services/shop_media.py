@@ -36,6 +36,7 @@ import httpx
 from PIL import Image, ImageFilter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.models.shop import ShopProduct
 from app.services.images import FEED_EXTRA_FORMATS, InvalidImage, process_image_full_async
 from app.services.shop_sync_service import media_fails, picture_src
@@ -417,24 +418,28 @@ async def process_one_picture(
     except InvalidImage as exc:
         _log.warning("shop media: product %s: %s", product_id, exc.message)
         return None
-    band = await asyncio.to_thread(make_band_png, img.data)
     preview_key = picture_key(store_id, product_id, src, img.ext)
-    band_key = band_key_for(preview_key)
     await storage.put(preview_key, img.data, img.content_type)
-    await storage.put(band_key, band, "image/png")
-    return {
+    entry: dict[str, Any] = {
         "src": src,
         "preview_key": preview_key,
-        "band_key": band_key,
         "blurhash": img.blurhash,
         "w": img.width,
         "h": img.height,
-        # Высота полосы в px превью: клиент выравнивает её с фото по этому числу, а не по доле.
-        "band_h": band_geometry(img.height)[0],
         # Метка версии исходника (ETag / Last-Modified): по ней перепроверка узнаёт, что кадр
         # под тем же адресом подменили. None — CDN метки не даёт, перепроверять нечем.
         "etag": etag,
     }
+    # Полоса под подписью — только по флагу (`shop_media_bands`, выключен с 28.09: стекла под
+    # текстом на карточке больше нет).
+    if get_settings().shop_media_bands:
+        band = await asyncio.to_thread(make_band_png, img.data)
+        band_key = band_key_for(preview_key)
+        await storage.put(band_key, band, "image/png")
+        entry["band_key"] = band_key
+        # Высота полосы в px превью: клиент выравнивает её с фото по этому числу, а не по доле.
+        entry["band_h"] = band_geometry(img.height)[0]
+    return entry
 
 
 async def process_product_media(
@@ -551,5 +556,6 @@ async def process_product_media(
                 merged.append(entry)
         product.pictures = merged
         first = next((e for e in ordered_pictures(product) if is_processed(e)), None)
-        product.picture_blur = str(first["band_key"]) if first else None
+        band = first.get("band_key") if first else None
+        product.picture_blur = str(band) if band else None
     return len(done)

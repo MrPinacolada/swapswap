@@ -88,42 +88,6 @@ export function deckEndBody(city: string | null | undefined): string {
   return `Новые товары приходят каждый день. А пока посмотри${tail}`;
 }
 
-/**
- * Кадр 9: плашка после возврата с сайта магазина — «<Вещь> осталась в сохранённых, если
- * передумаешь» (спек §2.5).
- *
- * Род — по последней букве ПЕРВОГО слова названия: у товаров из фидов заглавие начинается с
- * существительного («Куртка джинсовая», «Пальто женское», «Джинсы прямые»). Хелпера рода на
- * мобилке нет, и полноценная морфология сюда не поедет ради одной строки; окончание даёт
- * верный род в подавляющем большинстве названий одежды. Там, где окончание НЕ решает (мягкий
- * знак: «Шаль» женского рода, «Ремень» мужского; латиница; цифра), имя вещи из строки уходит
- * вовсе: безличное «Товар остался» читается нормально, а «Шаль остался» — нет.
- */
-export function returnBannerText(title: string): string {
-  const name = title.trim();
-  const form = stayedForm(name);
-  return form == null
-    ? 'Товар остался в сохранённых, если передумаешь'
-    : `${name} ${form} в сохранённых, если передумаешь`;
-}
-
-/** Несклоняемые названия одежды на -и: окончание сказало бы «множественное», а это не так. */
-const INDECLINABLE_NEUTER = new Set(['худи', 'сари', 'кимоно', 'пончо', 'болеро', 'поло', 'жабо']);
-
-/** «осталась» / «остался» / «осталось» / «остались»; `null` — род по слову не определяется. */
-export function stayedForm(title: string): string | null {
-  const first = title.trim().split(/\s+/)[0]?.toLowerCase().replace(/[^а-яё]+$/u, '') ?? '';
-  if (first.length === 0 || !/^[а-яё]+$/u.test(first)) return null;
-  if (INDECLINABLE_NEUTER.has(first)) return 'осталось';
-  const last = first.slice(-1);
-  if (last === 'а' || last === 'я') return 'осталась';
-  if (last === 'о' || last === 'е' || last === 'ё') return 'осталось';
-  if (last === 'ы' || last === 'и') return 'остались';
-  // Мягкий знак не решает: «Шаль» женского рода, «Ремень» мужского. Гадать нельзя.
-  if (last === 'ь') return null;
-  return 'остался';
-}
-
 // ── Деньги ────────────────────────────────────────────────────────────────────────────────────
 
 /** «2 490 ₽»: разряды и знак рубля через неразрывные пробелы, чтобы цена не рвалась по строкам.
@@ -137,6 +101,32 @@ export function formatRub(n: number): string {
 /** «до 2 000 ₽» / «любая». */
 export function pricePresetLabel(max: number | null): string {
   return max == null ? SHOP_COPY.filtersAnyPrice : `до ${formatRub(max)}`;
+}
+
+/**
+ * Подгруппы размеров в шторке фильтров (владелец 28.09: «размеры обуви и одежды в одной куче»).
+ * Шкала зашита в префиксе ключа (`ItemSize` на бэке, D-52): `APPAREL_` — одежда, `SHOE_` и
+ * `KIDS_S_` — обувь, `KIDS_H_` — рост. Незнакомая шкала (новая на бэке раньше OTA) уходит в
+ * «Другие», а не пропадает. Порядок групп — порядок сервера: он уже сортирует по шкалам.
+ */
+export const SIZE_GROUPS: readonly (readonly [prefix: string, label: string])[] = [
+  ['APPAREL_', 'Одежда'],
+  ['SHOE_', 'Обувь'],
+  ['KIDS_H_', 'Рост'],
+  ['KIDS_S_', 'Обувь'],
+];
+
+export function sizeGroups<T extends { key: string }>(
+  sizes: readonly T[],
+): { label: string; sizes: T[] }[] {
+  const groups = new Map<string, T[]>();
+  for (const s of sizes) {
+    const label = SIZE_GROUPS.find(([prefix]) => s.key.startsWith(prefix))?.[1] ?? 'Другие';
+    const group = groups.get(label);
+    if (group) group.push(s);
+    else groups.set(label, [s]);
+  }
+  return [...groups].map(([label, list]) => ({ label, sizes: list }));
 }
 
 /** «Показать 84 товара» — склонение по числу. */

@@ -15,14 +15,13 @@ import {
   orderSkus,
   pickShopFeedState,
   pricePresetLabel,
-  returnBannerText,
-  stayedForm,
   SHOP_COPY,
   SHOP_FILTERS_EMPTY,
   shopFilterSummary,
   shopFiltersActive,
   shopFiltersEqual,
   showProductsLabel,
+  sizeGroups,
   storeInitial,
   toStoreLabel,
 } from '../shopScreen';
@@ -95,39 +94,6 @@ describe('деньги и подписи', () => {
     expect(showProductsLabel(84)).toBe('Показать 84 товара');
     expect(showProductsLabel(11)).toBe('Показать 11 товаров');
     expect(showProductsLabel(null)).toBe('Показать товары');
-  });
-  // QA-10: раньше здесь на любой заголовок стоял средний род («Куртка осталось»). Род берётся
-  // из окончания первого слова; там, где окончание не решает, имя вещи из строки уходит вовсе.
-  it('плашка возврата (кадр 9): род по заголовку', () => {
-    expect(returnBannerText(' Пальто ')).toBe('Пальто осталось в сохранённых, если передумаешь');
-    expect(returnBannerText('Куртка джинсовая')).toBe(
-      'Куртка джинсовая осталась в сохранённых, если передумаешь',
-    );
-    expect(returnBannerText('Свитер оверсайз')).toBe(
-      'Свитер оверсайз остался в сохранённых, если передумаешь',
-    );
-    expect(returnBannerText('Джинсы прямые')).toBe(
-      'Джинсы прямые остались в сохранённых, если передумаешь',
-    );
-  });
-
-  it('плашка возврата: неоднозначный заголовок — без имени вещи, а не с чужим родом', () => {
-    // «Шаль» женского рода, «Ремень» мужского: мягкий знак не решает ничего.
-    expect(returnBannerText('Шаль кашемировая')).toBe(
-      'Товар остался в сохранённых, если передумаешь',
-    );
-    expect(returnBannerText('Zarina пальто')).toBe('Товар остался в сохранённых, если передумаешь');
-    expect(returnBannerText('   ')).toBe('Товар остался в сохранённых, если передумаешь');
-  });
-
-  it('род слова: окончания и несклоняемые', () => {
-    expect(stayedForm('Юбка')).toBe('осталась');
-    expect(stayedForm('Платье')).toBe('осталось');
-    expect(stayedForm('Кардиган')).toBe('остался');
-    expect(stayedForm('Кроссовки')).toBe('остались');
-    expect(stayedForm('Худи')).toBe('осталось');
-    expect(stayedForm('Ремень')).toBeNull();
-    expect(stayedForm('42')).toBeNull();
   });
 
   it('конец колоды (кадр 11): город из профиля; без города строка та же, но короче', () => {
@@ -259,18 +225,31 @@ describe('тексты (§0, §2.5)', () => {
   });
 
   it('запрещённых слов и длинного тире нет ни в одной строке', () => {
-    // Собранные строки тоже: с QA-5 и QA-10 конец колоды и плашка возврата — функции, и мимо
-    // `SHOP_COPY` они бы проехали без проверки.
-    const all = [
-      ...Object.values(SHOP_COPY),
-      deckEndBody('Казань'),
-      deckEndBody(null),
-      returnBannerText('Куртка'),
-      returnBannerText('Шаль'),
-    ].join('\n');
+    // Собранные строки тоже: с QA-5 конец колоды — функция, и мимо `SHOP_COPY` она бы проехала
+    // без проверки. Плашку возврата (QA-10) владелец убрал 28.09.
+    const all = [...Object.values(SHOP_COPY), deckEndBody('Казань'), deckEndBody(null)].join('\n');
     expect(all).not.toMatch(/сосед|рядом|в твоём районе|матч/i);
     expect(all).not.toContain('—');
     // «Try on» не переводим: русской «примерки» в копии Shop быть не должно.
     expect(all).not.toMatch(/примерк/i);
+  });
+});
+
+describe('размеры в шторке фильтров по шкалам (владелец 28.09)', () => {
+  const size = (key: string) => ({ key, label: key, count: 1 });
+
+  it('основная лента: одежда и обувь раздельно, порядок сервера', () => {
+    const groups = sizeGroups([size('APPAREL_40'), size('APPAREL_42'), size('SHOE_35'), size('SHOE_40')]);
+    expect(groups.map((g) => g.label)).toEqual(['Одежда', 'Обувь']);
+    expect(groups[1]!.sizes.map((s) => s.key)).toEqual(['SHOE_35', 'SHOE_40']);
+  });
+
+  it('Kids: рост и детская обувь; незнакомая шкала — в «Другие», а не пропадает', () => {
+    const groups = sizeGroups([size('KIDS_H_104'), size('KIDS_S_30'), size('ONE_SIZE')]);
+    expect(groups.map((g) => [g.label, g.sizes.length])).toEqual([
+      ['Рост', 1],
+      ['Обувь', 1],
+      ['Другие', 1],
+    ]);
   });
 });

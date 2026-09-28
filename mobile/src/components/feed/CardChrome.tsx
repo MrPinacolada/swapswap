@@ -1,14 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Image, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import type { StyleProp, ViewStyle } from 'react-native';
+import type { StyleProp, TextLayoutEvent, ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import type { AnimatedStyle } from 'react-native-reanimated';
 
 import type { BandTheme } from '../../lib/bandLuma';
 import { pointsLabel } from '../../lib/format';
 import type { GlassPicture } from '../../lib/glassBand';
-import { cardBand } from '../../lib/glassBand';
+import {
+  cardBand,
+  cardPhotoFit,
+  cardPhotoPosition,
+  CARD_TEXT_BLUR,
+  CARD_TEXT_GLASS,
+} from '../../lib/glassBand';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { CARD_CHIP_MAX_FONT_SCALE, windowFit } from '../../lib/narrowLayout';
 import { photoRecyclingKey } from '../../lib/photoPager';
@@ -16,6 +22,7 @@ import {
   priceLabel,
   productBlurhashes,
   productPhotoCount,
+  productPhotoUris,
   productPicture,
 } from '../../lib/shopCard';
 import { productFactChips } from '../../lib/shopWardrobe';
@@ -24,6 +31,7 @@ import { color, font, radius } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import type { ShopProductCard, ShopStoreBrief } from '../../types/shop';
 import { Img } from '../ui/Img';
+import { BlurBackdrop } from './BlurBackdrop';
 import { GlassBand } from './GlassBand';
 import { PhotoDashes } from './PhotoDashes';
 import { TryOnBadge } from './TryOnBadge';
@@ -164,6 +172,64 @@ type Props = CardSubjectProps & {
  * (размеры — на экране товара). Под инфо-полосой вместо виньетки стекло (`GlassBand`,
  * `lib/glassBand`).
  */
+type XY = { x: number; y: number };
+type Rect = XY & { w: number; h: number };
+type TextLine = { x: number; y: number; width: number; height: number };
+const sameRects = (a: readonly Rect[], b: readonly Rect[]): boolean =>
+  a.length === b.length &&
+  a.every((r, i) => {
+    const q = b[i];
+    return q != null && r.x === q.x && r.y === q.y && r.w === q.w && r.h === q.h;
+  });
+
+/**
+ * Фигура стекла блока «бренд + название» в координатах блока (владелец 28.09: «фигурный, а не
+ * прямоугольник»): по плашке на строку, шириной в строку плюс поля. Плашки стыкуются без
+ * зазора — каждая тянется вниз до начала следующей, — поэтому фигура сплошная, а короткая строка
+ * не тянет за собой стекло на всю ширину. Поля сверху у первой и снизу у последней — поля блока.
+ * Пока строки не измерены, фигуры нет.
+ */
+function titleFigure(s: {
+  brandRow: XY | null;
+  brandText: XY | null;
+  brandLines: TextLine[];
+  titleText: XY | null;
+  titleLines: TextLine[];
+}): Rect[] {
+  const lines: { left: number; top: number; width: number; bottom: number }[] = [];
+  const add = (origin: XY | null, ls: TextLine[]): void => {
+    if (!origin) return;
+    for (const l of ls) {
+      if (l.width <= 0) continue;
+      lines.push({ left: origin.x + l.x, top: origin.y + l.y, width: l.width, bottom: origin.y + l.y + l.height });
+    }
+  };
+  if (s.brandRow && s.brandText) {
+    add({ x: s.brandRow.x + s.brandText.x, y: s.brandRow.y + s.brandText.y }, s.brandLines);
+  }
+  add(s.titleText, s.titleLines);
+  if (s.titleText && s.titleLines.length === 0) return [];
+  return lines.map((l, i) => {
+    const top = i === 0 ? l.top - TITLE_BACKDROP_PAD_Y : (lines[i - 1]?.bottom ?? l.top);
+    const next = lines[i + 1];
+    const bottom = next ? next.top : l.bottom + TITLE_BACKDROP_PAD_Y;
+    return {
+      x: Math.round(l.left - TITLE_BACKDROP_PAD_X),
+      y: Math.round(top),
+      w: Math.round(l.width + 2 * TITLE_BACKDROP_PAD_X),
+      h: Math.round(bottom - top),
+    };
+  });
+}
+const sameXY = (a: XY | null, b: XY | null): boolean =>
+  a === b || (a != null && b != null && a.x === b.x && a.y === b.y);
+/** Скругление подложки названия: блок текста прямоугольный, мягкий угол — чтобы не резал глаз. */
+const TITLE_BACKDROP_RADIUS = 8;
+/** Поля подложки вокруг названия. Сам текст не двигается: поля съедают такие же отрицательные
+ *  отступы обёртки. По горизонтали 6, а не больше: до пилюли в ряду всего 10. */
+const TITLE_BACKDROP_PAD_X = 6;
+const TITLE_BACKDROP_PAD_Y = 3;
+
 export function CardChrome(props: Props) {
   const { photoIndex = 0, handleStyle, onOwnerFrame, onStoreFrame, onInfoLayout } = props;
   // M-04: чипы верхней полосы (баллы слева, «Примерить» справа) — ОДИН ряд, а не два независимых
@@ -195,6 +261,50 @@ export function CardChrome(props: Props) {
   // Чип хозяйки (вещь): складываем три onLayout'а (info → row → chip) в фрейм относительно
   // карточки — деке для тап-зоны. Строка бренда (товар) — прямой ребёнок info, ей хватает двух.
   const infoY = useRef(0);
+  // 28.09: прозрачный блюр под названием и под «Подробнее» (`BlurBackdrop`). Подложке нужно своё
+  // место в карточке (info → ряд → элемент) и размер карточки, чтобы сдвинуть копию кадра.
+  const [cardSize, setCardSize] = useState<{ width: number; height: number } | null>(null);
+  const spots = useRef<{
+    origin: XY;
+    titleRow: XY;
+    title: XY | null;
+    // Фигура стекла блока «бренд + название» (владелец 28.09): строки внутри блока.
+    brandRow: XY | null;
+    brandText: XY | null;
+    brandLines: TextLine[];
+    titleText: XY | null;
+    titleLines: TextLine[];
+  }>({
+    origin: { x: 0, y: 0 },
+    titleRow: { x: 0, y: 0 },
+    title: null,
+    brandRow: null,
+    brandText: null,
+    brandLines: [],
+    titleText: null,
+    titleLines: [],
+  });
+  // Где блок «бренд + название» лежит в карточке: от него сдвигается копия кадра в стекле.
+  const [titleOrigin, setTitleOrigin] = useState<XY | null>(null);
+  const [titleShape, setTitleShape] = useState<Rect[]>([]);
+  const placeBackdrops = useCallback(() => {
+    if (!CARD_TEXT_BLUR) return;
+    const { origin, titleRow, title } = spots.current;
+    const next = title
+      ? { x: origin.x + titleRow.x + title.x, y: origin.y + titleRow.y + title.y }
+      : null;
+    setTitleOrigin((prev) => (sameXY(prev, next) ? prev : next));
+    const shape = titleFigure(spots.current);
+    setTitleShape((prev) => (sameRects(prev, shape) ? prev : shape));
+  }, []);
+  const textLines = (e: TextLayoutEvent): TextLine[] =>
+    (e.nativeEvent.lines ?? []).map((l) => ({ x: l.x, y: l.y, width: l.width, height: l.height }));
+  const photoUrl =
+    (props.kind === 'product' ? productPhotoUris(props.product)[idx] : props.item.photos[idx]) ??
+    null;
+  const photoFit =
+    props.kind === 'product' ? cardPhotoFit('product', picture) : cardPhotoFit('item');
+  const photoPosition = photoFit === 'contain' ? 'center' : cardPhotoPosition();
   const rowXY = useRef({ x: 0, y: 0 });
   const chipFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
   const brandFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
@@ -211,10 +321,13 @@ export function CardChrome(props: Props) {
   const reportBrandFrame = useCallback(() => {
     const b = brandFrame.current;
     if (!onStoreFrame || b.w === 0) return;
+    // Бренд живёт в блоке названия (28.09): info → ряд названия → блок → строка бренда.
+    const row = spots.current.titleRow;
+    const block = spots.current.title ?? { x: 0, y: 0 };
     // Строка 15 pt: фрейм раздаётся по вертикали до тап-таргета (15 + 2×8 + слоп деки 2×9 = 49).
     onStoreFrame({
-      x: b.x,
-      y: infoY.current + b.y - BRAND_TAP_PAD,
+      x: row.x + block.x + b.x,
+      y: infoY.current + row.y + block.y + b.y - BRAND_TAP_PAD,
       w: b.w,
       h: b.h + 2 * BRAND_TAP_PAD,
     });
@@ -222,6 +335,19 @@ export function CardChrome(props: Props) {
 
   return (
     <>
+      {CARD_TEXT_BLUR ? (
+        // Замер карточки для подложек: одежда лежит абсолютом прямо в карточке.
+        <View
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            setCardSize((prev) =>
+              prev && prev.width === width && prev.height === height ? prev : { width, height },
+            );
+          }}
+        />
+      ) : null}
       {/* Чёрточки и «Try on» тоже одного тона на всех карточках (владелец 21.09): раньше он
           считался по яркости ВЕРХА кадра, и на соседних фото элементы перекрашивались. */}
       <PhotoDashes count={count} index={idx} tone={FIXED_TONE} />
@@ -248,7 +374,10 @@ export function CardChrome(props: Props) {
 
       {cardBand() === 'glass' ? (
         // D-0.20: фото под тёмным стеклом. Один `expo-image`, без blur-вью; тапы не ловит.
-        <GlassBand picture={picture} blurhash={blurhash} recyclingKey={subject.recyclingKey} />
+        // С 28.09 выключено владельцем (`CARD_TEXT_GLASS`): подпись стоит прямо на фото.
+        CARD_TEXT_GLASS ? (
+          <GlassBand picture={picture} blurhash={blurhash} recyclingKey={subject.recyclingKey} />
+        ) : null
       ) : (
         <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
       )}
@@ -257,6 +386,8 @@ export function CardChrome(props: Props) {
         onLayout={(e) => {
           const { x, y, width: w, height: h } = e.nativeEvent.layout;
           infoY.current = y;
+          spots.current.origin = { x, y };
+          placeBackdrops();
           reportChipFrame();
           reportBrandFrame();
           // info — прямой ребёнок карточки и позиционирован абсолютом внутри неё, поэтому его
@@ -268,45 +399,103 @@ export function CardChrome(props: Props) {
             логотипа и без чипа (владелец 22.09: вордмарки сетей не садятся ни в чип, ни сами по
             себе). `display_name` коннектора («O'STIN»). Тап → экран магазина: строка только
             меряется, жест ловит дека по фрейму, раздатому до тап-таргета (`BRAND_TAP_PAD`). */}
-        {subject.store ? (
-          <View
-            style={styles.brandRow}
-            onLayout={(e) => {
-              const { x, y, width: w, height: h } = e.nativeEvent.layout;
-              brandFrame.current = { x, y, w, h };
-              reportBrandFrame();
-            }}
-          >
-            <Text
-              style={[styles.brand, band.brand]}
-              numberOfLines={1}
-              accessibilityRole="button"
-              accessibilityLabel={`Магазин ${subject.store.name}`}
-            >
-              {subject.store.name}
-            </Text>
-          </View>
-        ) : null}
         {/* Название и ручка — один ряд. Ужимается ТОЛЬКО название: обрезанная ручка перестаёт
             быть аффордансом, а обрезанное название остаётся названием. */}
-        <View style={[styles.titleRow, subject.store != null && styles.titleRowUnderBrand]}>
+        <View
+          style={styles.titleRow}
+          onLayout={(e) => {
+            const { x, y } = e.nativeEvent.layout;
+            spots.current.titleRow = { x, y };
+            placeBackdrops();
+            reportBrandFrame();
+          }}
+        >
           {/* Две строки, а не одна (симулятор 2026-09-10): даже с компактной пилюлей название в
               18 знаков не помещалось. Полоса прибита к низу карточки абсолютом, поэтому вторая
               строка растит её ВВЕРХ — ничего под ней не двигается. */}
-          <Text style={[styles.title, band.title]} numberOfLines={2}>
-            {subject.title}
-          </Text>
+          <View
+            style={[styles.titleWrap, subject.store != null && styles.titleWrapWithBrand]}
+            onLayout={(e) => {
+              const { x, y } = e.nativeEvent.layout;
+              spots.current.title = { x, y };
+              placeBackdrops();
+              reportBrandFrame();
+            }}
+          >
+            {/* Стекло фигурой по строкам (владелец 28.09): своя плашка на каждую строку бренда и
+                названия, по её ширине, стык в стык — лишнего справа от короткой строки нет. */}
+            {titleShape.map((rect, i) => (
+              <BlurBackdrop
+                key={i}
+                photoUrl={CARD_TEXT_BLUR ? photoUrl : null}
+                fit={photoFit}
+                contentPosition={photoPosition}
+                origin={titleOrigin}
+                card={cardSize}
+                rect={rect}
+                radius={TITLE_BACKDROP_RADIUS}
+                recyclingKey={`${subject.recyclingKey}-title-blur${i}`}
+              />
+            ))}
+            {/* Бренд — в том же блоке стекла, что и название (владелец 28.09): одна группа. */}
+            {subject.store ? (
+              <View
+                style={styles.brandRow}
+                onLayout={(e) => {
+                  const { x, y, width: w, height: h } = e.nativeEvent.layout;
+                  brandFrame.current = { x, y, w, h };
+                  reportBrandFrame();
+                  spots.current.brandRow = { x, y };
+                  placeBackdrops();
+                }}
+              >
+                <Text
+                  onLayout={(e) => {
+                    const { x, y } = e.nativeEvent.layout;
+                    spots.current.brandText = { x, y };
+                    placeBackdrops();
+                  }}
+                  onTextLayout={(e) => {
+                    spots.current.brandLines = textLines(e);
+                    placeBackdrops();
+                  }}
+                  style={[styles.brand, band.brand]}
+                  numberOfLines={1}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Магазин ${subject.store.name}`}
+                >
+                  {subject.store.name}
+                </Text>
+              </View>
+            ) : null}
+            <Text style={[styles.title, band.title]} numberOfLines={2}
+              onLayout={(e) => {
+                const { x, y } = e.nativeEvent.layout;
+                spots.current.titleText = { x, y };
+                placeBackdrops();
+              }}
+              onTextLayout={(e) => {
+                spots.current.titleLines = textLines(e);
+                placeBackdrops();
+              }}
+            >
+              {subject.title}
+            </Text>
+          </View>
           {/* Visual only: тап ловит жест деки по фрейму инфо-блока (как у чипа владелицы и
               «Примерить») — иначе Pressable внутри карточки дрался бы со свайпом. */}
           <Animated.View
-            style={[styles.handle, pill.handle, handleStyle]}
+            style={[styles.handle, pill.handle, CARD_TEXT_BLUR && styles.handleSolid, handleStyle]}
             accessibilityRole="button"
             accessibilityLabel={subject.handleLabel}
           >
-            <Text style={[styles.handleText, pill.handleText]} numberOfLines={1}>
+            <Text
+              style={[styles.handleText, pill.handleText, CARD_TEXT_BLUR && styles.handleSolidText]}
+              numberOfLines={1}
+            >
               Подробнее
             </Text>
-            <Ionicons name="chevron-forward" size={HANDLE_CHEVRON} color={pill.handleFg} />
+            <Ionicons name="chevron-forward" size={HANDLE_CHEVRON} color={CARD_TEXT_BLUR ? color.white : pill.handleFg} />
           </Animated.View>
         </View>
         {/* Ряд чипов только когда в нём что-то есть: у товара он пустой всегда, и пустой ряд
@@ -494,8 +683,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  // Под строкой бренда зазор полосы 12 велик: бренд и название — одна группа, между ними 3.
-  titleRowUnderBrand: { marginTop: -9 },
   // Тень вместо скрима: на тёмных фото не видна, на светлых не даёт заголовку раствориться.
   //
   // 20, а не 22 (симулятор 2026-09-10): в паре с ручкой на 22 обрезалось КАЖДОЕ название сида —
@@ -504,6 +691,26 @@ const styles = StyleSheet.create({
   // `flexShrink: 1` + `minWidth: 0` вместо `flex: 1`: ужимается ТОЛЬКО заголовок, пилюля со своим
   // текстом не сжимается никогда.
   title: { flexShrink: 1, minWidth: 0, fontFamily: font.bold, fontSize: 20, lineHeight: 25 },
+  // Обёртка названия под подложку (28.09): ужимается вместо самого текста, форму подложке задаёт она.
+  titleWrap: {
+    flexShrink: 1,
+    minWidth: 0,
+    paddingHorizontal: TITLE_BACKDROP_PAD_X,
+    paddingVertical: TITLE_BACKDROP_PAD_Y,
+    marginHorizontal: -TITLE_BACKDROP_PAD_X,
+    marginVertical: -TITLE_BACKDROP_PAD_Y,
+  },
+  // Бренд и название — одна группа внутри блока стекла: между ними 3, как было между рядами.
+  titleWrapWithBrand: { gap: 3 },
+  // «Подробнее» — сплошная графитовая пилюля, как цена сверху (владелец 28.09): на белых
+  // пэкшотах прозрачная кнопка с белой обводкой пропадала совсем. Обводки нет, поля шире на
+  // снятую рамку — размер пилюли прежний.
+  handleSolid: {
+    borderWidth: 0,
+    paddingHorizontal: HANDLE_PAD_X + 1.5,
+    backgroundColor: color.btnBg,
+  },
+  handleSolidText: { color: color.white },
   // Ручка сознательно компактная: она делит строку с названием и в полном кегле съедала треть
   // ряда. Тап-таргет от этого не страдает — жест ловит ВСЮ полосу, а не пилюлю.
   handle: {

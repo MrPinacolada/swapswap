@@ -14,6 +14,7 @@ import {
   parseFavoriteProduct,
   priceDropLabel,
 } from '../favoriteEntries';
+import { favoriteImportCandidates, favoriteImportRows, favoriteImportTaken } from '../wardrobe';
 import type { FavoriteItem } from '../../types/favorite';
 
 const card = {
@@ -166,5 +167,38 @@ describe('чип «Дешевле на N ₽»', () => {
     expect(priceDropLabel({ price_drop: 1000 })).toBe('Дешевле на 1 000 ₽');
     expect(priceDropLabel({ price_drop: null })).toBeNull();
     expect(priceDropLabel({ price_drop: 0 })).toBeNull();
+  });
+});
+
+/**
+ * Владелец 28.09 после выката Shop: сохранённые товары не появлялись в гардеробе там, где
+ * «добавить из избранного». Обе точки импорта теперь читают единое избранное через эти строки.
+ */
+describe('favoriteImportRows: вещи и товары для гардероба', () => {
+  const rows = () =>
+    favoriteImportRows(
+      parseFavoriteEntries([
+        { kind: 'product', product: product({ id: 11, in_wardrobe: false }) },
+        { kind: 'item', item: { ...item(11), photos: ['https://s3/i.jpg'], in_wardrobe: true } },
+        { kind: 'product', product: product({ id: 12, sold_out: true }) },
+        { kind: 'product', product: product({ id: 13, status: 'HIDDEN' }) },
+        { kind: 'product', product: product({ id: 14, in_wardrobe: true }) },
+      ]),
+    );
+
+  it('товар и вещь с одинаковым id — разные строки; распроданное и снятое не предлагаем', () => {
+    expect(rows().map((r) => r.key)).toEqual(['p:11', 'i:11', 'p:14']);
+    expect(rows()[0]).toMatchObject({
+      kind: 'product',
+      id: 11,
+      title: 'Пальто',
+      photos: ['https://cdn/a.jpg'],
+      state: 'available',
+    });
+  });
+
+  it('уже лежащее в шкафу отсеивает общий фильтр импорта — и вещи, и товары', () => {
+    expect(favoriteImportCandidates(rows()).map((r) => r.key)).toEqual(['p:11']);
+    expect(favoriteImportTaken(rows()).map((r) => r.key)).toEqual(['i:11', 'p:14']);
   });
 });

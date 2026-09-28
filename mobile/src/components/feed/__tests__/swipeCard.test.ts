@@ -112,7 +112,8 @@ describe('ручка «Подробнее» (§2)', () => {
     // Название — обычный `Text` в потоке полосы: двери увозят полосу целиком, ничего не меряют и
     // не подменяют (редакция §4б, 2026-09-10).
     const title =
-      /<Text style=\{\[styles\.title, band\.title\]\} numberOfLines=\{2\}>[\s\S]*?<\/Text>/.exec(
+      // После `numberOfLines` стоят замеры строк — фигура стекла под текстом (28.09).
+      /<Text style=\{\[styles\.title, band\.title\]\} numberOfLines=\{2\}[\s\S]*?>\s*\{subject\.title\}[\s\S]*?<\/Text>/.exec(
         CHROME,
       );
     expect(title).not.toBeNull(); // мета-замок: пустой разбор прошёл бы toMatch молча
