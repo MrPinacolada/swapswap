@@ -51,10 +51,10 @@ describe('раскладка бара', () => {
     for (const p of FEED_POSITIONS) {
       expect(barLayout(p, false)).toEqual({ giveSlot: true, disc: true });
     }
-    // Дефолтный параметр функции — сама константа: пока она false, живой навигатор получает
-    // ровно эту ветку.
-    expect(SHOP_FEED).toBe(false);
-    expect(barLayout('main')).toEqual({ giveSlot: true, disc: true });
+    // Дефолтный параметр функции — сама константа: с 28.09 она поднята, и живой навигатор на
+    // Shop получает раскладку без диска.
+    expect(SHOP_FEED).toBe(true);
+    expect(barLayout('main')).toEqual({ giveSlot: false, disc: false });
   });
 
   it('слот и диск ходят парой: нет случая «слот есть, диска нет» или наоборот', () => {
@@ -68,8 +68,8 @@ describe('раскладка бара', () => {
 });
 
 describe('навигатор применяет раскладку', () => {
-  it('флаг — константа false в lib/shopFeed', () => {
-    expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = false;$/m);
+  it('флаг — константа в lib/shopFeed, поднята 28.09', () => {
+    expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = true;$/m);
   });
 
   it('триггер — позиция ленты из стора плюс таб гардероба (владелец 22.09)', () => {

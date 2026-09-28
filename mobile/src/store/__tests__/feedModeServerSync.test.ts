@@ -30,6 +30,8 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 // eslint-disable-next-line import/first
+import { SHOP_FEED } from '../../lib/shopFeed';
+// eslint-disable-next-line import/first
 import {
   applyServerFeedPosition,
   installFeedPositionWriter,
@@ -83,14 +85,15 @@ describe('ответ сервера', () => {
     expect(useFeedMode.getState().feedPosition).toBe('kids');
   });
 
-  it('чужое и недоступное без флага значение сворачивается нормализацией', () => {
-    applyServerFeedPosition('main'); // без SHOP_FEED main недоступен → free
-    expect(useFeedMode.getState().feedPosition).toBe('free');
+  it('чужое значение сворачивается нормализацией; main с флагом (с 28.09) проходит как есть', () => {
+    applyServerFeedPosition('main');
+    expect(useFeedMode.getState().feedPosition).toBe(SHOP_FEED ? 'main' : 'free');
     applyServerFeedPosition('kids');
     applyServerFeedPosition('WAT');
-    expect(useFeedMode.getState().feedPosition).toBe('free'); // незнакомое → дефолт
+    // незнакомое → дефолт: Shop с флагом, Даром без него
+    expect(useFeedMode.getState().feedPosition).toBe(SHOP_FEED ? 'main' : 'free');
     applyServerFeedPosition(null); // «поля нет» — ничего не меняем
-    expect(useFeedMode.getState().feedPosition).toBe('free');
+    expect(useFeedMode.getState().feedPosition).toBe(SHOP_FEED ? 'main' : 'free');
   });
 
   it('поздняя гидрация диска не откатывает ответ сервера', async () => {

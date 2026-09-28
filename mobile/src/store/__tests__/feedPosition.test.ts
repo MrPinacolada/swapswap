@@ -47,13 +47,42 @@ beforeEach(() => {
   useFeedMode.setState({ feedPosition: 'free', kids: false });
 });
 
+// С 28.09 `SHOP_FEED_RELEASE` поднят (выкат Shop). Проверки «прод без Shop» ниже сторожат ОТКАТ:
+// вернут `false` в lib/shopFeed — и они снова обязаны пройти как есть. При поднятом флаге они
+// пропускаются: проверять поведение без Shop на бандле с Shop нечего.
+const describeOff = SHOP_FEED ? describe.skip : describe;
+
 describe('флаг', () => {
-  it('выключен: в main ничего не должно измениться, пока владелец не перевернёт константу', () => {
-    expect(SHOP_FEED).toBe(false);
+  it('поднят 28.09 (выкат Shop)', () => {
+    expect(SHOP_FEED).toBe(true);
   });
 });
 
-describe('стор без флага (как сегодня)', () => {
+describe('живой стор с флагом (с 28.09)', () => {
+  it('дефолт — Shop, kids выключен', () => {
+    expect(defaultFeedPosition()).toBe('main');
+    expect(normalizeFeedPosition('nope')).toBe('main');
+  });
+
+  it('main — полноценная третья позиция, не сворачивается в free', async () => {
+    useFeedMode.getState().setFeedPosition('main');
+    expect(useFeedMode.getState()).toMatchObject({ feedPosition: 'main', kids: false });
+    await flush();
+    expect(disk.get(POSITION_KEY)).toBe('main');
+    expect(disk.get(KEY)).toBe('0');
+  });
+
+  it('setKids(false) уводит из Kids в Даром, а с Shop и Даром ничего не делает', () => {
+    useFeedMode.getState().setKids(true);
+    useFeedMode.getState().setKids(false);
+    expect(useFeedMode.getState().feedPosition).toBe('free');
+    useFeedMode.getState().setFeedPosition('main');
+    useFeedMode.getState().setKids(false);
+    expect(useFeedMode.getState().feedPosition).toBe('main');
+  });
+});
+
+describeOff('стор без флага (путь отката)', () => {
   it('стартует с общей ленты, kids выключен', () => {
     expect(defaultFeedPosition()).toBe('free');
     expect(useFeedMode.getState().kids).toBe(false);

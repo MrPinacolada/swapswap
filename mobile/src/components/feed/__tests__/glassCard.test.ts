@@ -48,10 +48,12 @@ const branches = (src: string, cond: string): [string, string] => {
 };
 
 describe('без флага карточка не меняется ни на пиксель', () => {
-  it('флаг в репозитории выключен', () => {
-    expect(SHOP_FEED).toBe(false);
-    expect(cardBand()).toBe('vignette');
-    expect(cardPhotoPosition()).toBeUndefined();
+  it('флаг поднят 28.09: карточка — стекло, фото сверху; без флага — виньетка, центр', () => {
+    expect(SHOP_FEED).toBe(true);
+    expect(cardBand()).toBe('glass');
+    expect(cardPhotoPosition()).toBe('top');
+    expect(cardBand(false)).toBe('vignette');
+    expect(cardPhotoPosition(false)).toBeUndefined();
   });
 
   it('CardChrome по-прежнему импортирует виньетку и ставит её в ветке «не стекло»', () => {

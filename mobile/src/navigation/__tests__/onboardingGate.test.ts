@@ -19,8 +19,8 @@ const SYNC = readFileSync(join(__dirname, '..', '..', 'store', 'onboardingSync.t
 
 describe('флаг', () => {
   it('константа false в lib/shopFeed', () => {
-    expect(SHOP_FEED).toBe(false);
-    expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = false;$/m);
+    expect(SHOP_FEED).toBe(true); // поднят 28.09 (выкат Shop)
+    expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = true;$/m);
   });
 });
 

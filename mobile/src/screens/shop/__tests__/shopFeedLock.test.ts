@@ -24,8 +24,8 @@ const FEED = read('screens/feed/FeedScreen.tsx');
 const ROOT_NAV = read('navigation/RootNavigator.tsx');
 
 describe('флаг', () => {
-  it('SHOP_FEED выключен до выкатки', () => {
-    expect(SHOP_FEED).toBe(false);
+  it('SHOP_FEED поднят (выкат 28.09)', () => {
+    expect(SHOP_FEED).toBe(true);
   });
 });
 

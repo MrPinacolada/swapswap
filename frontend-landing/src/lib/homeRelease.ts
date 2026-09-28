@@ -11,7 +11,8 @@
  *     сами (всё читает этот модуль);
  *  2. вернуть `https://swapswap.ru/darom` в public/sitemap.xml (сейчас там лежит закрытое превью).
  */
-export const NEW_HOME_RELEASE: boolean = false
+// Включено 2026-09-28 вместе с OTA Shop (`SHOP_FEED_RELEASE = true` в мобилке).
+export const NEW_HOME_RELEASE: boolean = true
 
 /** Где живёт новый лендинг: главная после выхода Shop, до того — /darom. */
 export const NEW_HOME_PATH = NEW_HOME_RELEASE ? '/' : '/darom'

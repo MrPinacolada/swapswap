@@ -37,8 +37,18 @@ describe('счётчик на сердце (D-0.21)', () => {
     expect(useShop.getState().unseenCount).toBe(0);
   });
 
-  it('без флага markSeen и refreshUnseen в сеть не ходят', async () => {
-    expect(SHOP_FEED).toBe(false);
+  it('с флагом (с 28.09) markSeen гасит локально и шлёт seen, refreshUnseen берёт число с сервера', async () => {
+    if (!SHOP_FEED) return; // путь отката проверяет соседний тест
+    useShop.setState({ unseenCount: 3 });
+    useShop.getState().markSeen();
+    expect(useShop.getState().unseenCount).toBe(0);
+    expect(markFavoritesSeen).toHaveBeenCalledTimes(1);
+    await useShop.getState().refreshUnseen();
+    expect(getFavoritesUnseen).toHaveBeenCalledTimes(1);
+  });
+
+  // Путь отката: вернут `SHOP_FEED_RELEASE = false` — тест снова активен.
+  (SHOP_FEED ? it.skip : it)('без флага markSeen и refreshUnseen в сеть не ходят', async () => {
     useShop.setState({ unseenCount: 3 });
     useShop.getState().markSeen();
     await useShop.getState().refreshUnseen();

@@ -95,13 +95,18 @@ beforeEach(() => {
   markFavoritesSeen.mockClear();
 });
 
+// С 28.09 `SHOP_FEED_RELEASE` поднят (выкат Shop). Проверки «прод без Shop» ниже сторожат ОТКАТ:
+// вернут `false` в lib/shopFeed — и они снова обязаны пройти как есть. При поднятом флаге они
+// пропускаются: проверять поведение без Shop на бандле с Shop нечего.
+const describeOff = SHOP_FEED ? describe.skip : describe;
+
 describe('флаг', () => {
-  it('SHOP_FEED в репозитории выключен (иначе весь этот файл проверяет не то)', () => {
-    expect(SHOP_FEED).toBe(false);
+  it('поднят 28.09: блоки «без флага» ниже ждут отката', () => {
+    expect(SHOP_FEED).toBe(true);
   });
 });
 
-describe('позиция ленты без флага (п.5)', () => {
+describeOff('позиция ленты без флага (п.5)', () => {
   it('installFeedPositionSync ничего не подключает: смена ленты не уходит PUT-ом на сервер', () => {
     installFeedPositionSync();
     useFeedMode.getState().setFeedPosition('kids');
@@ -131,7 +136,7 @@ describe('позиция ленты без флага (п.5)', () => {
   });
 });
 
-describe('онбординг без флага (п.2/3)', () => {
+describeOff('онбординг без флага (п.2/3)', () => {
   it('installOnboardingSync не ставит порт: completeV2 не шлёт POST /onboarding/complete', async () => {
     installOnboardingSync();
     useProfile.getState().applyUser(oldMe());
@@ -203,7 +208,7 @@ describe('профиль на старом ответе /users/me (п.2)', () =>
   });
 });
 
-describe('счётчик непросмотренного без флага (п.6)', () => {
+describeOff('счётчик непросмотренного без флага (п.6)', () => {
   it('markSeen / refreshUnseen молчат, dispatch работает локально, бейдж не рисуется', async () => {
     useShop.getState().dispatchUnseen({ type: 'optimistic_add' });
     useShop.getState().dispatchUnseen({ type: 'server', count: 4 });
