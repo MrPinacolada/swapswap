@@ -321,6 +321,7 @@ table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:ta
 th{text-align:left;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);padding:6px 8px;white-space:nowrap}
 td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
 td.n{text-align:right;white-space:nowrap}
+td.who{min-width:220px}
 tr:last-child td{border-bottom:0}
 .chip{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin:2px;font-size:12px;background:var(--bg)}
 .quad{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -338,6 +339,7 @@ summary:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 def _verdict(x: float | None, good: float, ok: float) -> str:
     if x is None:
         return ""
+    x = round(x, 2)  # плашка обязана совпадать с округлённым числом на странице
     if x >= good:
         return '<span class="verdict v-ok">работает</span>'
     if x >= ok:
@@ -539,7 +541,7 @@ def build(run_dir: Path, *, compare: Path | None = None, findings: Sequence[str]
         b = p["budget"]
         persona_rows.append(
             "<tr>"
-            f"<td><b>{_esc(p['id'])}</b> {_esc(p['name'])}<br><span class=muted>{_esc(p['about'])}</span></td>"
+            f"<td class=who><b>{_esc(p['id'])}</b> {_esc(p['name'])}<br><span class=muted>{_esc(p['about'])}</span></td>"
             f"<td>{_esc(p['archetype'])}</td>"
             f"<td class=n>{p['pool']:,}".replace(",", " ")
             + f"<br><span class=muted>{p['loves']} любимых</span></td>"

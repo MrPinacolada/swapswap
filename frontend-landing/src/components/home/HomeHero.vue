@@ -72,7 +72,7 @@ function replay() {
         <SwapMark ref="markCmp" lines label="SWAP" class="hh__mark" @mouseenter="replay" />
         <h1 class="hh__title">Шкаф полный, а надеть нечего? <span>Свайпни это.</span></h1>
         <p class="hh__lead">
-          Шопинг в телефоне, который знает твой вкус. Свайпай, собирай образы до покупки, а то, что
+          Шопинг в приложении, которое знает твой вкус. Свайпай, собирай образы до покупки, а то, что
           не носишь, отдавай другим.
         </p>
         <div class="hh__actions">

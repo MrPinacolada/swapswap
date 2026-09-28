@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import json
 import subprocess
 import sys
@@ -88,6 +89,14 @@ def cmd_personas(args: argparse.Namespace) -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
+    # Один прогон за раз: у всех сидов общий номер базы Valkey, и каждый сид чистит её на старте —
+    # второй прогон рядом молча портит первому множества отданного и кэши (случилось 28.09).
+    WORKDIR.mkdir(parents=True, exist_ok=True)
+    lock = (WORKDIR / "run.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("прогон уже идёт (tmp-feed-sim/run.lock)") from None
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out_dir = WORKDIR / "runs" / f"{stamp}-{args.arm}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -128,7 +137,14 @@ def cmd_report(args: argparse.Namespace) -> None:
     from . import report
 
     run_dir = Path(args.run) if args.run else Path((WORKDIR / "runs" / "latest").read_text())
-    path = report.build(run_dir, compare=Path(args.compare) if args.compare else None)
+    findings = (
+        [x.strip() for x in Path(args.findings).read_text().splitlines() if x.strip()]
+        if args.findings
+        else []
+    )
+    path = report.build(
+        run_dir, compare=Path(args.compare) if args.compare else None, findings=findings
+    )
     print(path)  # noqa: T201
 
 
@@ -151,6 +167,7 @@ def main() -> None:
     rep = sub.add_parser("report", help="HTML-отчёт")
     rep.add_argument("--run", help="папка прогона (по умолчанию последний)")
     rep.add_argument("--compare", help="папка второго прогона (например, плечо v1)")
+    rep.add_argument("--findings", help="файл с находками, по строке на пункт (HTML можно)")
     rep.set_defaults(fn=cmd_report)
     args = ap.parse_args()
     args.fn(args)
