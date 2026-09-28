@@ -5,6 +5,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import LottieView, { type AnimationObject } from 'lottie-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   BackHandler,
   Pressable,
   ScrollView,
@@ -1101,7 +1102,18 @@ export function WardrobeScreen() {
                           keyboardShouldPersistTaps="always"
                         >
                           {favs.slice(0, SEED_FAV_LIMIT).map((f) => (
-                            <View key={f.key} style={styles.favCard}>
+                            // Тап по самой миниатюре кладёт вещь в шкаф (владелец 28.09: кнопки
+                            // «В шкаф» под каждой — «кринж»). Знак «+» в углу — тот же, что у шторки
+                            // «Из понравившегося». `Pressable` в горизонтальном скролле не съедает
+                            // скролл: поехал палец — нажатие отменяется.
+                            <Pressable
+                              key={f.key}
+                              onPress={() => addFav(f)}
+                              disabled={favBusy != null}
+                              style={({ pressed }) => [styles.favCard, pressed ? styles.favCardPressed : null]}
+                              accessibilityRole="button"
+                              accessibilityLabel={`В шкаф: ${f.title}`}
+                            >
                               {/* `Img`, а не голый `Image`: кадр уже лежит в дисковом кэше после
                                   ленты, и второй раз по сети он не поедет. */}
                               <Img
@@ -1109,26 +1121,15 @@ export function WardrobeScreen() {
                                 style={styles.favPhoto}
                                 recyclingKey={`seedfav-${f.key}`}
                               />
-                              {/* Кнопка внутри горизонтального скролла. `Pressable` реагирует на
-                                  касание без задержки (в отличие от `Touchable*` с их
-                                  `delayPressIn`) и сам отменяет нажатие, когда палец поехал, —
-                                  то есть скролл полосы тап не «съедает», а честно перебивает.
-                                  От нас требуется размер: 44pt по высоте плюс слоп, иначе на
-                                  92-пиксельной карточке промахнуться легче, чем попасть. */}
-                              <Pressable
-                                onPress={() => addFav(f)}
-                                hitSlop={6}
-                                disabled={favBusy != null}
-                                style={({ pressed }) => [
-                                  styles.favBtn,
-                                  pressed ? styles.favBtnPressed : null,
-                                ]}
-                                accessibilityRole="button"
-                                accessibilityLabel={`В шкаф: ${f.title}`}
-                              >
-                                <Text style={styles.favBtnText}>В шкаф</Text>
-                              </Pressable>
-                            </View>
+                              <View style={styles.favBadge} pointerEvents="none">
+                                <Ionicons name="add" size={16} color={color.white} />
+                              </View>
+                              {favBusy === f.key ? (
+                                <View style={styles.favBusy} pointerEvents="none">
+                                  <ActivityIndicator color={color.white} />
+                                </View>
+                              ) : null}
+                            </Pressable>
                           ))}
                         </ScrollView>
                       </View>
@@ -1433,24 +1434,36 @@ const styles = StyleSheet.create({
   favTitle: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   favHint: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   favRow: { gap: 10, paddingRight: space.gutter },
-  favCard: { width: 92, gap: 6 },
+  favCard: { width: 92, height: 92, borderRadius: radius.md, overflow: 'hidden' },
+  favCardPressed: { opacity: 0.85 },
   favPhoto: {
     width: 92,
     height: 92,
     borderRadius: radius.md,
     backgroundColor: color.surfaceSunk,
   },
-  favBtn: {
-    minHeight: 44,
+  // «+» в углу миниатюры — та же метка, что у шторки «Из понравившегося», под 92-pt плитку.
+  favBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: color.primaryDeep,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radius.btn,
-    backgroundColor: color.surface,
-    borderWidth: 1,
-    borderColor: color.line,
   },
-  favBtnPressed: { backgroundColor: color.surfaceSunk },
-  favBtnText: { fontFamily: font.semibold, fontSize: 14, color: color.primaryDeep },
+  favBusy: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(39,33,40,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   // ---- заголовок сетки ----
   gridHead: {
     flexDirection: 'row',
