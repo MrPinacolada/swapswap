@@ -266,10 +266,26 @@ iOS-бандле — публиковать нельзя, это 2.3.1 (скры
 
 ```bash
 cd mobile && mv .env /tmp/env_backup            # вернуть ОБЯЗАТЕЛЬНО, лучше через trap
+rm -rf "$TMPDIR"/metro-cache "$TMPDIR"/metro-file-map-*   # см. 🔴 ниже
 export JAVA_HOME=/Library/Java/JavaVirtualMachines/zulu-17.jdk/Contents/Home
 CI=1 eas build -p android --profile production --local --output ../build/swap.aab
 mv /tmp/env_backup .env
 ```
+
+🔴 **Кеш Metro перед локальной сборкой — чистить (инцидент 2026-09-29).** Gradle-задача бандлинга
+зовёт Metro без сброса кеша, а кеш трансформаций лежит ОБЩИЙ, в `$TMPDIR/metro-cache`, и его ключ
+не учитывает значения `EXPO_PUBLIC_*`. Если до сборки на этой машине работал дев-Metro или любая
+сборка с дев-`.env`, `eas build --local` молча берёт их трансформации: 29.09 две APK подряд вышли
+с `http://localhost:8000`, без прод-API и без ключа AppMetrica, хотя `.env` во второй раз был
+убран. Проверка готового артефакта (обязательна перед раздачей), в корне репо:
+
+```bash
+python3 -c "import zipfile;b=zipfile.ZipFile('build/<файл>.apk').read('assets/index.android.bundle');print({s:b.count(s.encode()) for s in ['api.swapswap.ru','localhost:8000','8c561231-e407','eyJhbGciOi']})"
+# ожидается: api.swapswap.ru ≥1, localhost:8000 = 0, 8c561231-e407 ≥1, eyJhbGciOi = 0
+```
+
+`strings`/`grep` по Hermes-бандлу для этого не годятся: строки пула склеены, длинные строки
+режутся, и счётчики врут. Для AAB путь внутри архива `base/assets/index.android.bundle`.
 
 Облачная сборка (`production-ios`, без `--local`) этой болезнью не страдает по другой причине:
 `.env` не попадает в архив, потому что он в списке игнорируемого. Точная формулировка важна —
@@ -306,7 +322,7 @@ mv /tmp/env_backup .env
   `export` в этом документе). OTA без ключа молча выключает атрибуцию рекламы на всех сборках
   0.1.4+; если это нужно специально, это и есть выключатель. Старым линиям ключ безвреден: без
   нативной части `src/lib/appMetrica.ts` ничего не делает.
-- **runtimeVersion = версия приложения** (`0.1.3` с 2026-09-24; живые линии `0.1.3`, `0.1.2`, `0.1.1`, `0.1.0`). Канал OTA = `production`.
+- **runtimeVersion = версия приложения** (`0.1.4` с 2026-09-29, D-165: нативная AppMetrica; живые линии `0.1.4`, `0.1.3`, `0.1.2`, `0.1.1`, `0.1.0`). Канал OTA = `production`.
 - **Статус 2026-09-24:** сборка 0.1.3 отправлена на ревью — Android versionCode 8 (`build/swap-0.1.3.aab`), iOS build 30 (EAS `c8b86406…`, submission `aa756ca1…`). После выхода в сторе платформы — `APP_UPDATE_<PLATFORM>_VERSION=0.1.3`.
 - 🔴 **Линия `0.1.2` OTA НЕ получает никогда** (сертификат подписи вшит, а подпись требует EAS Enterprise, которого нет — см. ниже). Люди с 0.1.2 выходят только через магазин: после публикации 0.1.3 в сторах выставить `APP_UPDATE_ANDROID_VERSION` / `APP_UPDATE_IOS_VERSION` = `0.1.3` — плашка «Вышла новая версия» живёт и во вшитом JS 0.1.2. **0.1.3 собрана БЕЗ блока подписи** в `app.json`; все публикации — без `--private-key-path`.
 - **Орфанинг старых установок при бампе версии.** Как только выпускаешь билд `0.1.2`, его runtimeVersion становится `0.1.2`. OTA на канал `production` теперь целится в `0.1.2`. Установки `0.1.1`/`0.1.0` **перестают получать OTA**, пока не обновятся до нового билда из стора. То есть после бампа живут ТРИ линии, и одна публикация закрывает только одну. Процедура публикации под все линии сразу:
@@ -319,12 +335,13 @@ mv /tmp/env_backup .env
          EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793" \
          EXPO_PUBLIC_WARDROBE_ENABLED="1"
   unset EXPO_PUBLIC_DEV_TOKEN
-  # боевая линия — версия из app.json (0.1.3), без подписи
+  # боевая линия — версия из app.json (0.1.4 с D-165), без подписи
   CI=1 eas update --branch production --clear-cache --non-interactive -m "..."
   # старые линии — временно подменяем version (runtimeVersion = appVersion), app.json вернёт trap.
   # 0.1.2 НЕ публикуем: её сборка ждёт подписанное обновление и неподписанное не применит.
-  for v in 0.1.1 0.1.0; do
-    sed -i '' "s/\"version\": \"0\.1\.3\"/\"version\": \"$v\"/" app.json
+  # 0.1.3 — без нативной AppMetrica: JS грузит её через проверку модуля (D-165), OTA ей безопасна.
+  for v in 0.1.3 0.1.1 0.1.0; do
+    sed -i '' "s/\"version\": \"0\.1\.4\"/\"version\": \"$v\"/" app.json
     CI=1 eas update --branch production --clear-cache --non-interactive -m "... ($v)"
     git checkout -- app.json
   done

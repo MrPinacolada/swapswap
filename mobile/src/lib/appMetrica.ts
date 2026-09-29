@@ -74,7 +74,7 @@ function activate(firstActivationAsUpdate: boolean): void {
       nativeCrashReporting: false,
       revenueAutoTrackingEnabled: false,
       appOpenTrackingEnabled: false,
-      logs: false,
+      logs: __DEV__, // в дев-сборке SDK пишет в системный лог активацию и события — так её проверяют
     });
     sdk = mod;
   } catch {

@@ -14,6 +14,9 @@ const KEY = 'swap.appmetrica.consent';
 
 function load(opts: { native: boolean; key?: string; stored?: string | null }) {
   jest.resetModules();
+  // В приложении `__DEV__` задаёт React Native; в этом jest-окружении его нет (как и в
+  // authRefresh.test.ts), а без него `activate` падал бы в свой catch и тест врал бы про SDK.
+  (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
   process.env.EXPO_PUBLIC_APPMETRICA_API_KEY = opts.key ?? 'test-key';
   const storage = new Map<string, string>();
   if (opts.stored) storage.set(KEY, opts.stored);

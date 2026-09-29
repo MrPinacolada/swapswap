@@ -99,6 +99,7 @@ Telegram Ads рекламирует только ссылки внутри Teleg
 | # | Шаг | Кто |
 |---|---|---|
 | 9 | Трекеры AppMetrica: Директ Android, Директ iOS (партнёр Yandex.Direct), VK Android (партнёр VK Ads, `click_id={clickid}`), «Сайт» для `/get` | владелец, инструкция от Claude |
+| 9а | iOS: в настройках приложения AppMetrica включить SKAdNetwork (схема конверсионных значений). Без неё SDK пишет `skad_attribution_parsing_error` (видно в проверке 29.09), и Директ по iOS учится вслепую | владелец |
 | 10 | Постбэки в VK: получатель «VK Ads (ex. myTarget)», `Install_postback` + `Event_postback`, `&mt_app_id=<код из VK>` | владелец |
 | 11 | Кампании по §2-3 | владелец (Директ можно через API по команде) |
 | 12 | `/get`: с ПК на главную; после SDK на трекинговые ссылки AppMetrica по платформе | Claude |
