@@ -318,6 +318,12 @@ class Settings(BaseSettings):
     promo_attempts_subnet_per_hour: int = Field(20, ge=1)  # /24 или /64, ratelimit.ip_bucket
     promo_fail_block_threshold: int = Field(10, ge=1)  # неудач за сутки → блок погашения
     promo_fail_block_hours: int = Field(24, ge=1)
+    # D-166: промокоды для листовок — один код на многих, каждому один раз. Возраст аккаунта 0:
+    # главный сценарий «увидел листовку, поставил, сразу ввёл»; фарм держат SMS-номер и потолки.
+    promo_campaign_min_account_age_hours: int = Field(0, ge=0)
+    # Σ погашений ВСЕХ кампаний за московские сутки. Свой бюджет: суточный потолок одноразовых
+    # (`promo_daily_emission_max_points`) кампании не трогают, иначе листовка закрывала бы коды.
+    promo_campaign_daily_emission_max_points: int = Field(500, ge=0)
 
     # D-84: серверная выгрузка конверсий в Яндекс.Метрику по ClientID.
     # Мотив: клиентская цель не уходит у людей с блокировщиками, а Директ на оплате за конверсии

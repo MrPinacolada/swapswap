@@ -1,5 +1,9 @@
 """D-151: одноразовые промокоды на баллы — выпуск, погашение, отзыв, список для CRM.
 
+Промокоды для листовок (D-166, один код на многих) живут в `promo_campaign_service`: общие с
+этим модулем только формат кода, HMAC, ручка погашения и тип строки журнала. Код, которого нет
+среди одноразовых, `redeem` передаёт туда — со своим порядком локов.
+
 Инварианты (гейты PM/BA/security 2026-09-24):
   · код в открытом виде существует ровно один раз — в ответе на создание. В БД — HMAC под
     `PROMO_CODE_HMAC_KEY` + last4; в журнал аудита, логи, аналитику и тексты исключений код не
@@ -32,6 +36,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.enums import AdminAuditAction, PointsTxType
 from app.models.points_transaction import PointsTransaction as PT
+from app.models.promo_campaign import PromoCampaign
 from app.models.promo_code import PromoCode
 from app.models.user import User, is_admin_phone
 from app.services import analytics, audit_service, points_service
@@ -112,14 +117,28 @@ def _msk_day_start(now: datetime) -> datetime:
 
 
 async def today_emitted(session: AsyncSession, now: datetime | None = None) -> int:
-    """Σ PROMO по всем пользователям с начала московских суток. Источник — журнал баллов."""
+    """Σ погашений ОДНОРАЗОВЫХ кодов по всем пользователям с начала московских суток. Источник —
+    журнал баллов; одноразовые отличаются ключом `promo:{id}`. Кампании (D-166, ключ
+    `promo_campaign:…`) сюда не входят: у них свой суточный бюджет, иначе пять погашений листовки
+    закрывали бы одноразовые коды до полуночи (security 29.09, H-1)."""
     since = _msk_day_start(now or datetime.now(UTC))
     total = await session.scalar(
         select(func.coalesce(func.sum(PT.amount), 0)).where(
-            PT.type == PointsTxType.PROMO, PT.created_at >= since
+            PT.type == PointsTxType.PROMO,
+            PT.idempotency_key.like("promo:%"),
+            PT.created_at >= since,
         )
     )
     return int(total or 0)
+
+
+async def hash_taken(session: AsyncSession, digest: str) -> bool:
+    """Хеш уже занят кодом любого вида. Погашение ищет его сначала у одноразовых, потом у
+    кампаний: совпади он между таблицами, один код молча перекрыл бы другой (BA 29.09)."""
+    for model in (PromoCode, PromoCampaign):
+        if await session.scalar(select(model.id).where(model.code_hash == digest)) is not None:
+            return True
+    return False
 
 
 async def _user_lifetime(session: AsyncSession, user_id: int) -> int:
@@ -169,8 +188,7 @@ async def create(
         for _ in range(5):
             normalized = generate_code()
             digest = code_hash(settings, normalized)
-            taken = await session.scalar(select(PromoCode.id).where(PromoCode.code_hash == digest))
-            if taken is None:
+            if not await hash_taken(session, digest):
                 break
         else:  # pragma: no cover
             raise AppError("promo_generate_failed", "Не удалось выпустить код, повтори.", 500)
@@ -220,7 +238,16 @@ async def redeem(
             select(PromoCode).where(PromoCode.code_hash == digest).with_for_update()
         )
         if code is None:
-            raise PromoInvalid()
+            # D-166: не одноразовый — может быть кодом листовки. Локов этот путь ещё не взял
+            # (FOR UPDATE по пустой выборке ничего не держит), дальше порядок кампаний.
+            from app.services import promo_campaign_service  # цикл: тот модуль берёт хелперы отсюда
+
+            campaign = await promo_campaign_service.redeem_in(
+                session, settings, user_id=user_id, digest=digest
+            )
+            if campaign is None:
+                raise PromoInvalid()
+            return campaign
         # 2. получатель — тот же лок, что берёт `apply_ledger_entry` (реентерабелен); берём ДО
         #    чтения пожизненной суммы, иначе два разных кода одного человека проскочат лимит.
         await session.execute(select(func.pg_advisory_xact_lock(user_id)))

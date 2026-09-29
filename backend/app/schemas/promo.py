@@ -1,11 +1,11 @@
-"""D-151: промокоды на баллы — контракт (источник правды для mobile и frontend-admin)."""
+"""D-151 / D-166: промокоды на баллы — контракт (источник правды для mobile и frontend-admin)."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class PromoRedeemIn(BaseModel):
@@ -52,3 +52,74 @@ class PromoCodeListOut(BaseModel):
     today_emitted: int  # Σ погашений за московские сутки
     daily_cap: int
     enabled: bool
+
+
+# ---- D-166: промокоды для листовок ----------------------------------------------------------
+
+
+class PromoCampaignCreateIn(BaseModel):
+    # Код не задаётся: только генерация (security 29.09, M-3). Лишние поля — 422.
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    # Верхняя граница — `promo_code_max_points` из конфига, проверяется в роутере.
+    points: int = Field(ge=1)
+    # Границы = `promo_campaign_service.MAX_TTL_DAYS` / `MAX_REDEMPTIONS` (и CHECK в БД).
+    expires_in_days: int = Field(default=90, ge=1, le=365)
+    max_redemptions: int = Field(ge=1, le=1000)
+    # Не больше `max_redemptions` — проверяется в роутере. Не задано — 30, но не больше
+    # потолка кода.
+    daily_max_redemptions: int | None = Field(default=None, ge=1, le=1000)
+
+
+class PromoCampaignCreatedOut(BaseModel):
+    id: int
+    code: str  # ПОЛНЫЙ код XXXX-XXXX-XXXX
+    last4: str
+    label: str
+    points: int
+    expires_at: datetime
+    max_redemptions: int
+    daily_max_redemptions: int
+    created_at: datetime
+
+
+class PromoCampaignRow(BaseModel):
+    id: int
+    label: str
+    last4: str
+    points: int
+    status: Literal["active", "exhausted", "expired", "revoked"]
+    created_at: datetime
+    created_by_name: str | None
+    expires_at: datetime
+    max_redemptions: int
+    daily_max_redemptions: int
+    redemptions_count: int
+    today_redemptions: int
+    emitted_points: int  # номинал × погашения
+    revoked_at: datetime | None
+
+
+class PromoCampaignListOut(BaseModel):
+    items: list[PromoCampaignRow]
+    total: int
+    today_emitted: int  # Σ погашений всех кампаний за московские сутки
+    daily_cap: int
+    enabled: bool
+
+
+class PromoCampaignCodeOut(BaseModel):
+    code: str
+
+
+class PromoCampaignRedemptionRow(BaseModel):
+    user_id: int | None
+    user_name: str | None
+    points: int
+    created_at: datetime
+
+
+class PromoCampaignRedemptionListOut(BaseModel):
+    items: list[PromoCampaignRedemptionRow]
+    total: int

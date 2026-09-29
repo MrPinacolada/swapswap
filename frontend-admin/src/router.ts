@@ -43,6 +43,8 @@ export const router = createRouter({
     { path: '/pickup-requests', component: () => import('./pages/PickupRequestsPage.vue') },
     // D-151: промокоды на баллы. Видят все модераторы; создавать/отзывать — только владелец (бэк 403).
     { path: '/promo-codes', component: () => import('./pages/PromoCodesPage.vue') },
+    // D-166: промокоды для листовок — вкладка того же раздела, только владелец.
+    { path: '/promo-campaigns', component: () => import('./pages/PromoCampaignsPage.vue') },
     { path: '/seed-accounts', component: () => import('./pages/SeedAccountsPage.vue') },
     { path: '/passkeys', component: () => import('./pages/PasskeysPage.vue') },
     { path: '/notify-targets', component: () => import('./pages/NotifyTargetsPage.vue') },

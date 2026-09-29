@@ -643,6 +643,11 @@ class AdminAuditAction(enum.StrEnum):
     # (полного кода в журнале нет и быть не должно).
     PROMO_CODE_CREATED = "PROMO_CODE_CREATED"
     PROMO_CODE_REVOKED = "PROMO_CODE_REVOKED"
+    # D-166: промокоды для листовок. То же правило: в `amount` — номинал, в `reason` — только
+    # `last4`. Показ полного кода в CRM — отдельное событие: код открывают для допечатки листовки.
+    PROMO_CAMPAIGN_CREATED = "PROMO_CAMPAIGN_CREATED"
+    PROMO_CAMPAIGN_REVOKED = "PROMO_CAMPAIGN_REVOKED"
+    PROMO_CAMPAIGN_CODE_REVEALED = "PROMO_CAMPAIGN_CODE_REVEALED"
 
 
 class InteractionOutcome(enum.StrEnum):

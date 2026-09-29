@@ -4,7 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '../api/client'
 import { createPromoCode, listPromoCodes, revokePromoCode, type PromoCodeFilter } from '../api/promoCodes'
-import { EmptyState, PageHeader, Pager } from '../components/ui'
+import { EmptyState, PageHeader, Pager, PROMO_SUBNAV, SubNav } from '../components/ui'
 import { fmtDate, plural } from '../lib/format'
 import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
@@ -179,6 +179,7 @@ async function revoke(r: AdminPromoCodeRow): Promise<void> {
       <button class="btn small ghost" type="button" :disabled="loading" @click="load">Обновить</button>
     </template>
   </PageHeader>
+  <SubNav :items="PROMO_SUBNAV" aria-label="Виды промокодов" class="promo-subnav" />
 
   <div v-if="loaded" class="status-line">
     <span class="num">
@@ -303,6 +304,9 @@ async function revoke(r: AdminPromoCodeRow): Promise<void> {
 </template>
 
 <style scoped>
+.promo-subnav {
+  margin-bottom: var(--s-4);
+}
 .status-line {
   display: flex;
   align-items: center;

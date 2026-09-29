@@ -1446,3 +1446,65 @@ export interface AdminPromoCodeListOut {
   daily_cap: number
   enabled: boolean
 }
+
+/** D-166, владелец 29.09: промокоды для листовок — один код на многих, каждому один раз.
+ *  Контракт — backend admin promo-campaigns. Полный `code` — в ответе создания и в ручке показа
+ *  (каждый показ пишется в аудит); в списке — лишь `last4`. */
+export type PromoCampaignStatus = 'active' | 'exhausted' | 'expired' | 'revoked'
+
+export interface AdminPromoCampaignCreateIn {
+  label: string
+  points: number
+  expires_in_days: number
+  max_redemptions: number
+  daily_max_redemptions: number
+}
+
+export interface AdminPromoCampaignCreated {
+  id: number
+  code: string
+  last4: string
+  label: string
+  points: number
+  expires_at: string
+  max_redemptions: number
+  daily_max_redemptions: number
+  created_at: string
+}
+
+export interface AdminPromoCampaignRow {
+  id: number
+  label: string
+  last4: string
+  points: number
+  status: PromoCampaignStatus
+  created_at: string
+  created_by_name: string | null
+  expires_at: string
+  max_redemptions: number
+  daily_max_redemptions: number
+  redemptions_count: number
+  today_redemptions: number
+  emitted_points: number
+  revoked_at: string | null
+}
+
+export interface AdminPromoCampaignListOut {
+  items: AdminPromoCampaignRow[]
+  total: number
+  today_emitted: number
+  daily_cap: number
+  enabled: boolean
+}
+
+export interface AdminPromoCampaignRedemption {
+  user_id: number | null
+  user_name: string | null
+  points: number
+  created_at: string
+}
+
+export interface AdminPromoCampaignRedemptionList {
+  items: AdminPromoCampaignRedemption[]
+  total: number
+}
