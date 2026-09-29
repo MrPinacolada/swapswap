@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import { refreshTokens } from '../api/auth';
 import { swipeQueue } from '../api/swipeQueue';
 import { isTokenExpiring } from '../lib/jwt';
+import { onAppMetricaStoredSession, reportAppMetricaEvent } from '../lib/appMetrica';
 import { getMe } from '../api/users';
 import {
   ApiClientError,
@@ -88,7 +89,10 @@ export const useAuth = create<AuthState>((set) => ({
     void saveRefresh(token.refresh_token);
     // Свежезарегистрированный номер обязан увидеть онбординг, что бы устройство ни помнило:
     // флаг там один на установку, и первый прошедший его человек гасил его для всех следующих.
-    if (token.is_new_user) useOnboarding.getState().reset();
+    if (token.is_new_user) {
+      useOnboarding.getState().reset();
+      reportAppMetricaEvent('registration_completed'); // D-165: номер подтверждён, аккаунт новый
+    }
     set({
       accessToken: token.access_token,
       refreshToken: token.refresh_token,
@@ -269,6 +273,9 @@ if (!devToken) {
       useAuth.setState({ hydrated: true });
       return;
     }
+    // D-165: сохранённая сессия = человек вошёл раньше и документы на экране входа принял.
+    // До исхода рефреша: согласие от сети не зависит.
+    onAppMetricaStoredSession();
 
     // Оживление НЕ отменяется по таймауту, а доводится в фоне — и это принципиально.
     // /auth/refresh РОТИРУЕТ refresh-токен: если оборвать запрос после того, как сервер уже

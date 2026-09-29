@@ -175,6 +175,7 @@ if [ "$DO_OTA" = 1 ]; then
       export EXPO_PUBLIC_API_URL="https://api.swapswap.ru"
       export EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru"
       export EXPO_PUBLIC_YANDEX_MAPKIT_KEY="${EXPO_PUBLIC_YANDEX_MAPKIT_KEY:-fd5721f9-2a4c-4319-97e1-22b95fe6a59a}"
+      export EXPO_PUBLIC_APPMETRICA_API_KEY="${EXPO_PUBLIC_APPMETRICA_API_KEY:-8c561231-e407-4591-b789-bf8710b89793}"
       export EXPO_PUBLIC_WARDROBE_ENABLED="1"
       echo "  окружение: значения из docs/operations/releasing.md"
     fi

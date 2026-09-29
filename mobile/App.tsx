@@ -42,11 +42,17 @@ import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 import { initYandexMaps } from './src/lib/maps';
+import { startAppMetricaOnLaunch } from './src/lib/appMetrica';
 
 // B-55: initialise the Yandex MapKit SDK once at startup, from the env key. No-op (safe) when the
 // key is unset — e.g. Expo Go, where the native module is absent — so the rest of the app is
 // unaffected until a dev-client/EAS build ships the key (EXPO_PUBLIC_YANDEX_MAPKIT_KEY).
 initYandexMaps();
+
+// D-165: AppMetrica (атрибуция рекламы). Включается только там, где согласие уже дано на этом
+// устройстве; первое включение — на «Получить код» (PhoneScreen). Без ключа или без нативной
+// части (линии до 0.1.4) ничего не делает.
+void startAppMetricaOnLaunch();
 
 // React Navigation's DefaultTheme background is near-white (rgb 242,242,242); our bg is pink. Theme
 // the container to our bg so nothing white peeks through where a screen doesn't cover.

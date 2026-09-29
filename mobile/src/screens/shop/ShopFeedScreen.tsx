@@ -28,6 +28,7 @@ import { Screen } from '../../components/ui/Screen';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { reportAppMetricaEvent } from '../../lib/appMetrica';
 import { deckTailReduce } from '../../lib/deckTail';
 import { MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { newInteractionId, nextFeedSessionSeq, recordPagePositions } from '../../lib/feedSignals';
@@ -280,6 +281,7 @@ export function ShopFeedScreen() {
   const viewedOnce = useRef(false);
   useEffect(() => {
     track('client:shop_view', { position, source: viewedOnce.current ? 'switcher' : 'open' });
+    if (!viewedOnce.current) reportAppMetricaEvent('shop_opened'); // D-165: пользователь Shop
     viewedOnce.current = true;
   }, [position]);
 

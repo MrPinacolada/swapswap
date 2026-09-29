@@ -30,6 +30,7 @@ import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import type { PickupPoint } from '../../components/upload/PickupLocationPicker';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
+import { reportAppMetricaEvent } from '../../lib/appMetrica';
 import { cityCenter, resolveCity } from '../../lib/cityCenters';
 import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
@@ -442,6 +443,7 @@ export function UploadItemScreen() {
         wardrobeItemId: wardrobeGiveId ?? undefined,
         wardrobeGiveSource: fromWardrobe ? (params?.source ?? 'sheet') : undefined,
       });
+      reportAppMetricaEvent('item_uploaded'); // D-165: линия Даром, для сравнения кампаний
       /**
        * FR-1: черновик из шкафа кончается иначе, чем обычная отдача.
        *

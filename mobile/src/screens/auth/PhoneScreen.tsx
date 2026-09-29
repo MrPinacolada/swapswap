@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { requestCode } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
 import { LegalLink } from '../../components/consent/LegalLink';
+import { grantAppMetricaConsent } from '../../lib/appMetrica';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { SwapLogo } from '../../components/ui/SwapLogo';
@@ -46,6 +47,10 @@ export function PhoneScreen({ navigation }: Props) {
 
   const submit = async () => {
     if (!valid) return;
+    // D-165: нажатие «Получить код» и есть принятие документов под кнопкой — с этого момента
+    // установка видна рекламе (политика ПД, п. 3.14). До запроса кода: отказ SMS-канала согласия
+    // не отменяет.
+    grantAppMetricaConsent();
     setBusy(true);
     setError(null);
     try {
@@ -115,8 +120,13 @@ export function PhoneScreen({ navigation }: Props) {
         <View style={styles.terms}>
           <Text style={styles.termsText}>Продолжая, ты принимаешь</Text>
           <LegalLink slug="tos" label="Пользовательское соглашение" />
+          {/* Без запятой: ссылки — отдельные элементы строки с columnGap, знак препинания
+              отдельным <Text> встал бы через пробел. */}
           <Text style={styles.termsText}>и</Text>
           <LegalLink slug="community-rules" label="Правила сообщества" />
+          <Text style={styles.termsText}>и</Text>
+          {/* D-165: с этого нажатия работает AppMetrica, а она описана в политике (п. 3.14). */}
+          <LegalLink slug="privacy" label="Политику конфиденциальности" />
         </View>
       </ScrollView>
     </Screen>

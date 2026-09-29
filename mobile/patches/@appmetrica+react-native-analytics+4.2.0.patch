@@ -1,0 +1,17 @@
+diff --git a/node_modules/@appmetrica/react-native-analytics/appmetrica-react-native-analytics.podspec b/node_modules/@appmetrica/react-native-analytics/appmetrica-react-native-analytics.podspec
+index e7fdc1a..c4e58d4 100644
+--- a/node_modules/@appmetrica/react-native-analytics/appmetrica-react-native-analytics.podspec
++++ b/node_modules/@appmetrica/react-native-analytics/appmetrica-react-native-analytics.podspec
+@@ -16,7 +16,11 @@ Pod::Spec.new do |s|
+ 
+   s.source_files = "ios/**/*.{h,m,mm}"
+ 
+-  s.dependency "AppMetricaAnalytics", ">= 5.16.0", "< 7.0.0"
++  # SWAP D-165: только ядро и крэши — ровно те заголовки, что импортирует плагин. Зонтичный
++  # AppMetricaAnalytics тянет AppMetricaAdSupport (IDFA, NSPrivacyTracking = true → без ATT отказ
++  # Apple по 5.1.2), а ещё WebKit, Screenshot и IDSync. Версия зафиксирована: мажор = новый гейт.
++  s.dependency "AppMetricaCore", "6.7.0"
++  s.dependency "AppMetricaCrashes", "6.7.0"
+ 
+   install_modules_dependencies(s)
+ end

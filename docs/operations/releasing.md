@@ -178,6 +178,7 @@ cd mobile && mv .env /tmp/env_backup
 export EXPO_PUBLIC_API_URL="https://api.swapswap.ru" \
        EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru" \
        EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
+       EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793" \
        EXPO_PUBLIC_WARDROBE_ENABLED="1"
 CI=1 eas update --branch production --clear-cache -m "..."
 mv /tmp/env_backup .env
@@ -300,6 +301,11 @@ mv /tmp/env_backup .env
 
 ## Операционные правила именно для SWAP
 
+- 🔴 **AppMetrica (D-165, со сборки 0.1.4): ключ `EXPO_PUBLIC_APPMETRICA_API_KEY` впекается в JS так же,
+  как MapKit.** Он обязан стоять в `env` профилей `eas.json` И в экспорте каждой OTA (оба блока
+  `export` в этом документе). OTA без ключа молча выключает атрибуцию рекламы на всех сборках
+  0.1.4+; если это нужно специально, это и есть выключатель. Старым линиям ключ безвреден: без
+  нативной части `src/lib/appMetrica.ts` ничего не делает.
 - **runtimeVersion = версия приложения** (`0.1.3` с 2026-09-24; живые линии `0.1.3`, `0.1.2`, `0.1.1`, `0.1.0`). Канал OTA = `production`.
 - **Статус 2026-09-24:** сборка 0.1.3 отправлена на ревью — Android versionCode 8 (`build/swap-0.1.3.aab`), iOS build 30 (EAS `c8b86406…`, submission `aa756ca1…`). После выхода в сторе платформы — `APP_UPDATE_<PLATFORM>_VERSION=0.1.3`.
 - 🔴 **Линия `0.1.2` OTA НЕ получает никогда** (сертификат подписи вшит, а подпись требует EAS Enterprise, которого нет — см. ниже). Люди с 0.1.2 выходят только через магазин: после публикации 0.1.3 в сторах выставить `APP_UPDATE_ANDROID_VERSION` / `APP_UPDATE_IOS_VERSION` = `0.1.3` — плашка «Вышла новая версия» живёт и во вшитом JS 0.1.2. **0.1.3 собрана БЕЗ блока подписи** в `app.json`; все публикации — без `--private-key-path`.
@@ -310,6 +316,7 @@ mv /tmp/env_backup .env
   export EXPO_PUBLIC_API_URL="https://api.swapswap.ru" \
          EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru" \
          EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
+         EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793" \
          EXPO_PUBLIC_WARDROBE_ENABLED="1"
   unset EXPO_PUBLIC_DEV_TOKEN
   # боевая линия — версия из app.json (0.1.3), без подписи

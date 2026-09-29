@@ -1,0 +1,130 @@
+/**
+ * Яндекс.AppMetrica: атрибуция установок из рекламы в Директе и VK (D-165, дополняет D-34).
+ *
+ * ⚠️ Пакет `@appmetrica/react-native-analytics` при ИМПОРТЕ зовёт
+ * `TurboModuleRegistry.getEnforcing('AppMetrica')`. Нативная часть есть только со сборки 0.1.4,
+ * а OTA-бандл один на все линии (0.1.3 / 0.1.1 / 0.1.0): статический импорт уронил бы их на
+ * старте. Поэтому наличие модуля спрашиваем `TurboModuleRegistry.get` (он отдаёт null, а не
+ * бросает), а сам пакет грузим ТОЛЬКО здесь и ТОЛЬКО через `require` внутри функции. Тот же приём,
+ * что у карт (`maps.ts`).
+ *
+ * Что уходит в AppMetrica и когда, записано в политике ПД (п. 3.14). Отсюда правила:
+ * - активация только после согласия (`grantAppMetricaConsent`), дальше при каждом запуске;
+ * - геолокация, отчёты о сбоях и учёт покупок выключены флагами (а модули ещё и вырезаны
+ *   сборкой: `plugins/withAppMetricaAndroidModules.js`, патч podspec);
+ * - `setUserProfileID`, профили, revenue и ecommerce не вызываются НИКОГДА: телефон, имя и наш id
+ *   пользователя в AppMetrica не уходят;
+ * - события только из закрытого списка `AppMetricaEvent` и без параметров.
+ *
+ * Ключ клиентский (он всё равно зашит в приложение), поэтому, как ключ MapKit, лежит в `env`
+ * профилей `eas.json` и в экспорте OTA (`docs/operations/releasing.md`). В дев-`.env` его нет:
+ * дев-запуски не должны писать в боевую статистику. Выключатель без сборки: OTA без ключа.
+ */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { TurboModuleRegistry } from 'react-native';
+
+export const APPMETRICA_API_KEY = process.env.EXPO_PUBLIC_APPMETRICA_API_KEY ?? '';
+
+// `AppMetrica` — имя TurboModule в ядре (spec `NativeAppMetrica`), не имя npm-пакета. В try: модуль
+// импортирует стор авторизации, а значит, грузится в любом окружении, в том числе без реестра.
+function nativeAvailable(): boolean {
+  try {
+    return TurboModuleRegistry.get('AppMetrica') != null;
+  } catch {
+    return false;
+  }
+}
+const NATIVE_AVAILABLE = nativeAvailable();
+
+/** Есть ключ и нативная часть. Всё остальное в модуле без этого не делает ничего. */
+export const APPMETRICA_ENABLED = APPMETRICA_API_KEY.length > 0 && NATIVE_AVAILABLE;
+
+/** Закрытый список: новое событие = правка политики ПД (п. 3.14) и этого типа вместе. */
+export type AppMetricaEvent =
+  | 'registration_completed'
+  | 'shop_opened'
+  | 'shop_out'
+  | 'item_uploaded';
+
+/** Согласие дано на этом устройстве: дальше SDK включается на каждом холодном старте. */
+export const APPMETRICA_CONSENT_KEY = 'swap.appmetrica.consent';
+
+type Sdk = {
+  activate(config: Record<string, unknown>): void;
+  reportEvent(name: string): void;
+};
+
+let sdk: Sdk | null = null;
+
+function activate(firstActivationAsUpdate: boolean): void {
+  if (sdk || !APPMETRICA_ENABLED) return;
+  try {
+    // Имя пакета обязано остаться строковым литералом: по нему матчится `jest.mock` в тестах.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@appmetrica/react-native-analytics').default as Sdk;
+    mod.activate({
+      apiKey: APPMETRICA_API_KEY,
+      // Имеет силу только при самой первой активации на устройстве, дальше SDK его не читает.
+      firstActivationAsUpdate,
+      // Android: рекламный идентификатор Google нужен для атрибуции. На iOS модуля AdSupport в
+      // сборке нет, IDFA не собирается, атрибуция идёт через SKAdNetwork.
+      advIdentifiersTracking: true,
+      locationTracking: false, // на iOS по умолчанию true и взял бы наше разрешение на гео
+      crashReporting: false,
+      nativeCrashReporting: false,
+      revenueAutoTrackingEnabled: false,
+      appOpenTrackingEnabled: false,
+      logs: false,
+    });
+    sdk = mod;
+  } catch {
+    // Модуль есть, но активация упала (битый ключ и т. п.): тихо живём без атрибуции.
+    sdk = null;
+  }
+}
+
+function rememberConsent(): void {
+  void AsyncStorage.setItem(APPMETRICA_CONSENT_KEY, '1').catch(() => undefined);
+}
+
+/** Холодный старт: согласие на этом устройстве уже было — включаем сразу. */
+export async function startAppMetricaOnLaunch(): Promise<void> {
+  if (!APPMETRICA_ENABLED) return;
+  try {
+    if ((await AsyncStorage.getItem(APPMETRICA_CONSENT_KEY)) === '1') activate(false);
+  } catch {
+    // Хранилище недоступно: без флага ждём следующей точки согласия.
+  }
+}
+
+/**
+ * Точка согласия (D-165, владелец 2026-09-29): человек нажал «Получить код», приняв документы,
+ * ссылки на которые стоят под кнопкой. С этого момента установка видна рекламе.
+ */
+export function grantAppMetricaConsent(): void {
+  if (!APPMETRICA_ENABLED) return;
+  rememberConsent();
+  activate(false);
+}
+
+/**
+ * Холодный старт с сохранённой сессией: человек вошёл раньше и документы на экране входа уже
+ * принял. Первую активацию SDK у такого человека считаем ОБНОВЛЕНИЕМ, иначе каждый старый
+ * пользователь, обновившийся до 0.1.4, записался бы рекламе как новая установка. Если SDK на
+ * устройстве уже включался, флаг ни на что не влияет.
+ */
+export function onAppMetricaStoredSession(): void {
+  if (!APPMETRICA_ENABLED) return;
+  rememberConsent();
+  activate(true);
+}
+
+/** Событие из закрытого списка. До активации ничего не копим: такие события просто теряются. */
+export function reportAppMetricaEvent(event: AppMetricaEvent): void {
+  if (!sdk) return;
+  try {
+    sdk.reportEvent(event);
+  } catch {
+    // Атрибуция не стоит падения экрана.
+  }
+}

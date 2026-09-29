@@ -113,7 +113,8 @@
           "mode": "production"
         }
       ],
-      "./plugins/withPushNativeGuards.js"
+      "./plugins/withPushNativeGuards.js",
+      "./plugins/withAppMetricaAndroidModules.js"
     ],
     "extra": {
       "_buildNotes": {

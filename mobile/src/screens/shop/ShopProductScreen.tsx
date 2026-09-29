@@ -34,6 +34,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
+import { reportAppMetricaEvent } from '../../lib/appMetrica';
 import { blurCacheKey } from '../../lib/glassBand';
 import { haptics } from '../../lib/haptics';
 import { productBlurhashes, productPhotoCount, productRecyclingKey } from '../../lib/shopCard';
@@ -200,6 +201,7 @@ export function ShopProductScreen() {
           return Linking.openURL(url);
         })
         .then(() => {
+          reportAppMetricaEvent('shop_out'); // D-165: продуктовая конверсия Shop для рекламы
           if (!saved) {
             setSaved(true);
             favoriteProduct(product.id)
