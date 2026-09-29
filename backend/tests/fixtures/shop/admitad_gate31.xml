@@ -1,0 +1,1283 @@
+<?xml version="1.0" encoding="utf-8"?>
+<yml_catalog date="28 Sep 2026 03:24:39">
+  <shop>
+    <name>FIXTURE</name>
+    <company>Fixture Wear</company>
+    <url>https://www.fixture-wear.example/</url>
+    <categories>
+      <category id="cc1c8253e1">ЖЕНСКОЕ</category>
+      <category id="d067d906cf" parentId="cc1c8253e1">ТОПЫ И ФУТБОЛКИ</category>
+      <category id="bef91b56ca" parentId="cc1c8253e1">БРЮКИ И ДЖИНСЫ</category>
+      <category id="47a995197c" parentId="cc1c8253e1">ВЕРХНЯЯ ОДЕЖДА</category>
+      <category id="73641321bb" parentId="47a995197c">ПЛАЩИ И ТРЕНЧИ</category>
+      <category id="03245ebd0b">КОЛЛЕКЦИИ</category>
+      <category id="bbd0ea62bb" parentId="03245ebd0b">НОВИНКИ КОЛЛЕКЦИИ</category>
+      <category id="e866e1d4c9" parentId="cc1c8253e1">АКСЕССУАРЫ</category>
+      <category id="8ab9611f8a" parentId="e866e1d4c9">ШАПКИ И ШАРФЫ</category>
+      <category id="7ce492962e" parentId="cc1c8253e1">ЖАКЕТЫ И ЖИЛЕТЫ</category>
+      <category id="0b3314e1e4" parentId="03245ebd0b">СЕРТИФИКАТ</category>
+      <category id="5d6a8ad811" parentId="cc1c8253e1">БЛУЗЫ И РУБАШКИ</category>
+      <category id="889c7dfa35" parentId="47a995197c">КУРТКИ</category>
+      <category id="8ba873eb50" parentId="47a995197c">ПАЛЬТО</category>
+      <category id="40e9950d4d" parentId="cc1c8253e1">ПЛАТЬЯ</category>
+      <category id="4123df5ec6" parentId="e866e1d4c9">СУМКИ И ПОРТМОНЕ</category>
+      <category id="9d027b8275" parentId="e866e1d4c9">ДРУГОЕ</category>
+      <category id="7c2706065a" parentId="cc1c8253e1">СВИТЕРЫ И КАРДИГАНЫ</category>
+      <category id="feed64bf2b" parentId="47a995197c">Пальто утепленные</category>
+      <category id="76bc2557ff" parentId="cc1c8253e1">ХУДИ И СВИТШОТЫ</category>
+    </categories>
+    <offers>
+      <offer id="830365381" available="true">
+        <categoryId>73641321bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Тренч Вермонт с воротником-стойкой: описание модели для фикстуры.
+
+Тренч из фикстуры, вторая строка. </description>
+        <name>Тренч Вермонт с воротником-стойкой</name>
+        <param name="size">S</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/897/3195290497/2207_FX_8102.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/601/3195290201/51656JK_%D0%A2%D1%80%D0%B5%D0%BD%D1%87_%D0%92%D0%B5%D1%80%D0%BC%D0%BE%D0%BD%D1%82_%D1%81_%D0%B2%D0%BE%D1%80%D0%BE%D1%82%D0%BD%D0%B8%D0%BA%D0%BE%D0%BC-%D1%81%D1%82%D0%BE%D0%B8%CC%86%D0%BA%D0%BE%D0%B8%CC%86_%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B8%CC%86.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/945/3195290545/2207_FX_8067.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/913/3195290513/2207_FX_8095.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/881/3195290481/2207_FX_8109.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/857/3195290457/2207_FX_8121.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/929/3195290529/2207_FX_8070.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/873/3195290473/2207_FX_8118.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/905/3195290505/2207_FX_8097.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/921/3195290521/2207_FX_8073.webp</picture>
+        <price>28990.0</price>
+        <url>https://ad.admitad.example/g/fx0000/?erid=FxErid000&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Ftrench-vermont-s-vorotnikom-stoykoy%3Fvariant_id%3D830365381</url>
+      </offer>
+      <offer id="830365387" available="true">
+        <categoryId>73641321bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Тренч Вермонт с воротником-стойкой: описание модели для фикстуры.
+
+Тренч из фикстуры, вторая строка. </description>
+        <name>Тренч Вермонт с воротником-стойкой</name>
+        <param name="size">XL</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/897/3195290497/2207_FX_8102.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/601/3195290201/51656JK_%D0%A2%D1%80%D0%B5%D0%BD%D1%87_%D0%92%D0%B5%D1%80%D0%BC%D0%BE%D0%BD%D1%82_%D1%81_%D0%B2%D0%BE%D1%80%D0%BE%D1%82%D0%BD%D0%B8%D0%BA%D0%BE%D0%BC-%D1%81%D1%82%D0%BE%D0%B8%CC%86%D0%BA%D0%BE%D0%B8%CC%86_%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B8%CC%86.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/945/3195290545/2207_FX_8067.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/913/3195290513/2207_FX_8095.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/881/3195290481/2207_FX_8109.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/857/3195290457/2207_FX_8121.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/929/3195290529/2207_FX_8070.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/873/3195290473/2207_FX_8118.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/905/3195290505/2207_FX_8097.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/921/3195290521/2207_FX_8073.webp</picture>
+        <price>28990.0</price>
+        <url>https://ad.admitad.example/g/fx0001/?erid=FxErid001&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Ftrench-vermont-s-vorotnikom-stoykoy%3Fvariant_id%3D830365387</url>
+      </offer>
+      <offer id="809810168" available="true">
+        <categoryId>73641321bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Парка Парма со съемным капюшоном: описание модели для фикстуры.
+
+Парка из фикстуры, вторая строка. </description>
+        <name>Парка Парма со съемным капюшоном</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Бежевый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5673/3230103081/1108FX_4148.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3177/3199970409/49053JK_%D0%9F%D0%B0%D1%80%D0%BA%D0%B0_%D0%9F%D0%B0%D1%80%D0%BC%D0%B0_%D1%81%D0%BE_%D1%81%D1%8A%D0%B5%D0%BC%D0%BD%D1%8B%D0%BC_%D0%BA%D0%B0%D0%BF%D1%8E%D1%88%D0%BE%D0%BD%D0%BE%D0%BC_%D0%91%D0%B5%D0%B6%D0%B5%D0%B2%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5657/3230103065/1108FX_4167.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5665/3230103073/1108FX_4157.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5689/3230103097/1108FX_4121.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5705/3230103113/1108FX_4105.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5729/3230103137/1108FX_4092.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5681/3230103089/1108FX_4132.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5697/3230103105/1108FX_4116.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5721/3230103129/1108FX_4100.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0002/?erid=FxErid002&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fparka-parma-so-semnym-kapyushonom-2%3Fvariant_id%3D809810168</url>
+      </offer>
+      <offer id="809810171" available="true">
+        <categoryId>73641321bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Парка Парма со съемным капюшоном: описание модели для фикстуры.
+
+Парка из фикстуры, вторая строка. </description>
+        <name>Парка Парма со съемным капюшоном</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Бежевый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5673/3230103081/1108FX_4148.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3177/3199970409/49053JK_%D0%9F%D0%B0%D1%80%D0%BA%D0%B0_%D0%9F%D0%B0%D1%80%D0%BC%D0%B0_%D1%81%D0%BE_%D1%81%D1%8A%D0%B5%D0%BC%D0%BD%D1%8B%D0%BC_%D0%BA%D0%B0%D0%BF%D1%8E%D1%88%D0%BE%D0%BD%D0%BE%D0%BC_%D0%91%D0%B5%D0%B6%D0%B5%D0%B2%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5657/3230103065/1108FX_4167.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5665/3230103073/1108FX_4157.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5689/3230103097/1108FX_4121.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5705/3230103113/1108FX_4105.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5729/3230103137/1108FX_4092.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5681/3230103089/1108FX_4132.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5697/3230103105/1108FX_4116.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5721/3230103129/1108FX_4100.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0003/?erid=FxErid003&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fparka-parma-so-semnym-kapyushonom-2%3Fvariant_id%3D809810171</url>
+      </offer>
+      <offer id="787338763" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Брюки Иви с завязками: описание модели для фикстуры.
+
+Брюки из фикстуры, вторая строка. </description>
+        <name>Брюки Иви с завязками</name>
+        <param name="size">S</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7449/2171804953/kO3719h9ICZWqKNRRMoPBvK_KRFzobiHJfr3a2pY3DsGq2qGCDRT86YukDpbDENO-6c1UUCPDNtIT_QmDa3AEQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6466/979695938/vgPjgGjK0QMUc7OVZ4p4bA4PzCRLDgimSQpEneFfAvTHIYniAVpqJK41EJONZcP43CvpR8DI9AL5nXg6oRHtAw__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7409/2171804913/kO3719h9ICZWqKNRRMoPBk6_oCBLr_KLLNet6TOIW9q2Ol6jZH7Iw4bC1YwxvNqLpxrYio8UE7d0AyTPmtDfqw__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7425/2171804929/kO3719h9ICZWqKNRRMoPBrKB-ms2iyUmvJCc00_lm5YwqVNE0BlUWYBeXN3iNxZRkFspIT58NfAiMc2Nf1Fu7Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7441/2171804945/kO3719h9ICZWqKNRRMoPBo52Sq6ggDvlL7TLk6Zz59OnhxVftIaNqbjWlXjvjdMEw2RVpFbQoKnLdHU8k_8lnQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7385/2171804889/kO3719h9ICZWqKNRRMoPBi8Zf9lGM3AKa6260_HHxZfYS2EDR1ZzGK4SAIDxKlkc7ZRhO1aZYnAVAQ-nHaqc0Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7433/2171804937/kO3719h9ICZWqKNRRMoPBjbpzWuhZkmnNhkD3px5EGlvMDlJcE_hexvYhPuy0kFfyOZFtgkgwuyEPThcuIl4-g__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7457/2171804961/kO3719h9ICZWqKNRRMoPBhPoOdTAqc5MF9IKjx15e4pc5t6yVXD-kGcQxrIHwyIyfSDXZyw3RlZSHH4XMu6Z_g__.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0004/?erid=FxErid004&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fbryuki-ivi-s-zavyazkami-fe9440%3Fvariant_id%3D787338763</url>
+      </offer>
+      <offer id="787338764" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Брюки Иви с завязками: описание модели для фикстуры.
+
+Брюки из фикстуры, вторая строка. </description>
+        <name>Брюки Иви с завязками</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7449/2171804953/kO3719h9ICZWqKNRRMoPBvK_KRFzobiHJfr3a2pY3DsGq2qGCDRT86YukDpbDENO-6c1UUCPDNtIT_QmDa3AEQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6466/979695938/vgPjgGjK0QMUc7OVZ4p4bA4PzCRLDgimSQpEneFfAvTHIYniAVpqJK41EJONZcP43CvpR8DI9AL5nXg6oRHtAw__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7409/2171804913/kO3719h9ICZWqKNRRMoPBk6_oCBLr_KLLNet6TOIW9q2Ol6jZH7Iw4bC1YwxvNqLpxrYio8UE7d0AyTPmtDfqw__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7425/2171804929/kO3719h9ICZWqKNRRMoPBrKB-ms2iyUmvJCc00_lm5YwqVNE0BlUWYBeXN3iNxZRkFspIT58NfAiMc2Nf1Fu7Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7441/2171804945/kO3719h9ICZWqKNRRMoPBo52Sq6ggDvlL7TLk6Zz59OnhxVftIaNqbjWlXjvjdMEw2RVpFbQoKnLdHU8k_8lnQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7385/2171804889/kO3719h9ICZWqKNRRMoPBi8Zf9lGM3AKa6260_HHxZfYS2EDR1ZzGK4SAIDxKlkc7ZRhO1aZYnAVAQ-nHaqc0Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7433/2171804937/kO3719h9ICZWqKNRRMoPBjbpzWuhZkmnNhkD3px5EGlvMDlJcE_hexvYhPuy0kFfyOZFtgkgwuyEPThcuIl4-g__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7457/2171804961/kO3719h9ICZWqKNRRMoPBhPoOdTAqc5MF9IKjx15e4pc5t6yVXD-kGcQxrIHwyIyfSDXZyw3RlZSHH4XMu6Z_g__.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0005/?erid=FxErid005&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fbryuki-ivi-s-zavyazkami-fe9440%3Fvariant_id%3D787338764</url>
+      </offer>
+      <offer id="787338762" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Брюки Иви с завязками: описание модели для фикстуры.
+
+Брюки из фикстуры, вторая строка. </description>
+        <name>Брюки Иви с завязками</name>
+        <param name="size">XS</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7449/2171804953/kO3719h9ICZWqKNRRMoPBvK_KRFzobiHJfr3a2pY3DsGq2qGCDRT86YukDpbDENO-6c1UUCPDNtIT_QmDa3AEQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6466/979695938/vgPjgGjK0QMUc7OVZ4p4bA4PzCRLDgimSQpEneFfAvTHIYniAVpqJK41EJONZcP43CvpR8DI9AL5nXg6oRHtAw__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7409/2171804913/kO3719h9ICZWqKNRRMoPBk6_oCBLr_KLLNet6TOIW9q2Ol6jZH7Iw4bC1YwxvNqLpxrYio8UE7d0AyTPmtDfqw__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7425/2171804929/kO3719h9ICZWqKNRRMoPBrKB-ms2iyUmvJCc00_lm5YwqVNE0BlUWYBeXN3iNxZRkFspIT58NfAiMc2Nf1Fu7Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7441/2171804945/kO3719h9ICZWqKNRRMoPBo52Sq6ggDvlL7TLk6Zz59OnhxVftIaNqbjWlXjvjdMEw2RVpFbQoKnLdHU8k_8lnQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7385/2171804889/kO3719h9ICZWqKNRRMoPBi8Zf9lGM3AKa6260_HHxZfYS2EDR1ZzGK4SAIDxKlkc7ZRhO1aZYnAVAQ-nHaqc0Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7433/2171804937/kO3719h9ICZWqKNRRMoPBjbpzWuhZkmnNhkD3px5EGlvMDlJcE_hexvYhPuy0kFfyOZFtgkgwuyEPThcuIl4-g__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7457/2171804961/kO3719h9ICZWqKNRRMoPBhPoOdTAqc5MF9IKjx15e4pc5t6yVXD-kGcQxrIHwyIyfSDXZyw3RlZSHH4XMu6Z_g__.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0006/?erid=FxErid006&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fbryuki-ivi-s-zavyazkami-fe9440%3Fvariant_id%3D787338762</url>
+      </offer>
+      <offer id="787338761" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Брюки Иви с завязками: описание модели для фикстуры.
+
+Брюки из фикстуры, вторая строка. </description>
+        <name>Брюки Иви с завязками</name>
+        <param name="size">XXS</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7449/2171804953/kO3719h9ICZWqKNRRMoPBvK_KRFzobiHJfr3a2pY3DsGq2qGCDRT86YukDpbDENO-6c1UUCPDNtIT_QmDa3AEQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6466/979695938/vgPjgGjK0QMUc7OVZ4p4bA4PzCRLDgimSQpEneFfAvTHIYniAVpqJK41EJONZcP43CvpR8DI9AL5nXg6oRHtAw__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7409/2171804913/kO3719h9ICZWqKNRRMoPBk6_oCBLr_KLLNet6TOIW9q2Ol6jZH7Iw4bC1YwxvNqLpxrYio8UE7d0AyTPmtDfqw__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7425/2171804929/kO3719h9ICZWqKNRRMoPBrKB-ms2iyUmvJCc00_lm5YwqVNE0BlUWYBeXN3iNxZRkFspIT58NfAiMc2Nf1Fu7Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7441/2171804945/kO3719h9ICZWqKNRRMoPBo52Sq6ggDvlL7TLk6Zz59OnhxVftIaNqbjWlXjvjdMEw2RVpFbQoKnLdHU8k_8lnQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7385/2171804889/kO3719h9ICZWqKNRRMoPBi8Zf9lGM3AKa6260_HHxZfYS2EDR1ZzGK4SAIDxKlkc7ZRhO1aZYnAVAQ-nHaqc0Q__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7433/2171804937/kO3719h9ICZWqKNRRMoPBjbpzWuhZkmnNhkD3px5EGlvMDlJcE_hexvYhPuy0kFfyOZFtgkgwuyEPThcuIl4-g__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7457/2171804961/kO3719h9ICZWqKNRRMoPBhPoOdTAqc5MF9IKjx15e4pc5t6yVXD-kGcQxrIHwyIyfSDXZyw3RlZSHH4XMu6Z_g__.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0007/?erid=FxErid007&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fbryuki-ivi-s-zavyazkami-fe9440%3Fvariant_id%3D787338761</url>
+      </offer>
+      <offer id="710892035" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Джинсы прямые со средней посадкой: описание модели для фикстуры.
+
+Джинсы из фикстуры, вторая строка. </description>
+        <name>Джинсы прямые со средней посадкой</name>
+        <param name="size">W28L30</param>
+        <param name="gender">female</param>
+        <param name="color">Синий</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6329/2218784953/2907_46872.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/465/2207629777/009310JN_%D0%94%D0%B6%D0%B8%D0%BD%D1%81%D1%8B_%D0%BF%D1%80%D1%8F%D0%BC%D1%8B%D0%B5_%D1%81%D0%BE_%D1%81%D1%80%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9_%D0%BF%D0%BE%D1%81%D0%B0%D0%B4%D0%BA%D0%BE%D0%B9__%D0%A1%D0%B8%D0%BD%D0%B8%D0%B9_.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6361/2218784985/2907_46827.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6353/2218784977/2907_46830.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6321/2218784945/2907_46880.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6345/2218784969/2907_46838.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6313/2218784937/2907_46882.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6337/2218784961/2907_46852.jpg</picture>
+        <price>12990.0</price>
+        <url>https://ad.admitad.example/g/fx0008/?erid=FxErid008&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fdzhinsy-emma-s-vysokoy-posadkoy%3Fvariant_id%3D710892035</url>
+      </offer>
+      <offer id="2306112681" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Джинсы прямые со средней посадкой: описание модели для фикстуры.
+
+Джинсы из фикстуры, вторая строка. </description>
+        <name>Джинсы прямые со средней посадкой</name>
+        <param name="size">W29L30</param>
+        <param name="gender">female</param>
+        <param name="color">Синий</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6329/2218784953/2907_46872.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/465/2207629777/009310JN_%D0%94%D0%B6%D0%B8%D0%BD%D1%81%D1%8B_%D0%BF%D1%80%D1%8F%D0%BC%D1%8B%D0%B5_%D1%81%D0%BE_%D1%81%D1%80%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9_%D0%BF%D0%BE%D1%81%D0%B0%D0%B4%D0%BA%D0%BE%D0%B9__%D0%A1%D0%B8%D0%BD%D0%B8%D0%B9_.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6361/2218784985/2907_46827.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6353/2218784977/2907_46830.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6321/2218784945/2907_46880.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6345/2218784969/2907_46838.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6313/2218784937/2907_46882.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6337/2218784961/2907_46852.jpg</picture>
+        <price>12990.0</price>
+        <url>https://ad.admitad.example/g/fx0009/?erid=FxErid009&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fdzhinsy-emma-s-vysokoy-posadkoy%3Fvariant_id%3D2306112681</url>
+      </offer>
+      <offer id="710892025" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Джинсы прямые со средней посадкой: описание модели для фикстуры.
+
+Джинсы из фикстуры, вторая строка. </description>
+        <name>Джинсы прямые со средней посадкой</name>
+        <param name="size">W25L30</param>
+        <param name="gender">female</param>
+        <param name="color">Синий</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6329/2218784953/2907_46872.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/465/2207629777/009310JN_%D0%94%D0%B6%D0%B8%D0%BD%D1%81%D1%8B_%D0%BF%D1%80%D1%8F%D0%BC%D1%8B%D0%B5_%D1%81%D0%BE_%D1%81%D1%80%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9_%D0%BF%D0%BE%D1%81%D0%B0%D0%B4%D0%BA%D0%BE%D0%B9__%D0%A1%D0%B8%D0%BD%D0%B8%D0%B9_.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6361/2218784985/2907_46827.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6353/2218784977/2907_46830.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6321/2218784945/2907_46880.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6345/2218784969/2907_46838.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6313/2218784937/2907_46882.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6337/2218784961/2907_46852.jpg</picture>
+        <price>12990.0</price>
+        <url>https://ad.admitad.example/g/fx0010/?erid=FxErid010&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fdzhinsy-emma-s-vysokoy-posadkoy%3Fvariant_id%3D710892025</url>
+      </offer>
+      <offer id="710892028" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Джинсы прямые со средней посадкой: описание модели для фикстуры.
+
+Джинсы из фикстуры, вторая строка. </description>
+        <name>Джинсы прямые со средней посадкой</name>
+        <param name="size">W26L30</param>
+        <param name="gender">female</param>
+        <param name="color">Синий</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6329/2218784953/2907_46872.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/465/2207629777/009310JN_%D0%94%D0%B6%D0%B8%D0%BD%D1%81%D1%8B_%D0%BF%D1%80%D1%8F%D0%BC%D1%8B%D0%B5_%D1%81%D0%BE_%D1%81%D1%80%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9_%D0%BF%D0%BE%D1%81%D0%B0%D0%B4%D0%BA%D0%BE%D0%B9__%D0%A1%D0%B8%D0%BD%D0%B8%D0%B9_.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6361/2218784985/2907_46827.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6353/2218784977/2907_46830.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6321/2218784945/2907_46880.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6345/2218784969/2907_46838.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6313/2218784937/2907_46882.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6337/2218784961/2907_46852.jpg</picture>
+        <price>12990.0</price>
+        <url>https://ad.admitad.example/g/fx0011/?erid=FxErid011&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fdzhinsy-emma-s-vysokoy-posadkoy%3Fvariant_id%3D710892028</url>
+      </offer>
+      <offer id="710892031" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Джинсы прямые со средней посадкой: описание модели для фикстуры.
+
+Джинсы из фикстуры, вторая строка. </description>
+        <name>Джинсы прямые со средней посадкой</name>
+        <param name="size">W27L30</param>
+        <param name="gender">female</param>
+        <param name="color">Синий</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6329/2218784953/2907_46872.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/465/2207629777/009310JN_%D0%94%D0%B6%D0%B8%D0%BD%D1%81%D1%8B_%D0%BF%D1%80%D1%8F%D0%BC%D1%8B%D0%B5_%D1%81%D0%BE_%D1%81%D1%80%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9_%D0%BF%D0%BE%D1%81%D0%B0%D0%B4%D0%BA%D0%BE%D0%B9__%D0%A1%D0%B8%D0%BD%D0%B8%D0%B9_.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6361/2218784985/2907_46827.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6353/2218784977/2907_46830.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6321/2218784945/2907_46880.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6345/2218784969/2907_46838.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6313/2218784937/2907_46882.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6337/2218784961/2907_46852.jpg</picture>
+        <price>12990.0</price>
+        <url>https://ad.admitad.example/g/fx0012/?erid=FxErid012&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fdzhinsy-emma-s-vysokoy-posadkoy%3Fvariant_id%3D710892031</url>
+      </offer>
+      <offer id="2234056057" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Леггинсы укороченные Base Slim: описание модели для фикстуры.
+
+Леггинсы из фикстуры, вторая строка. </description>
+        <name>Леггинсы укороченные Base Slim</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6161/3140130833/2406_FX_5035__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8001/3140157249/B085TR_%D0%9B%D0%B5%D0%B3%D0%B3%D0%B8%D0%BD%D1%81%D1%8B_%D1%83%D0%BA%D0%BE%D1%80%D0%BE%D1%87%D0%B5%D0%BD%D0%BD%D1%8B%D0%B5_Base_Slim.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2753/3157052097/2406_FX_4888.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6153/3140130825/2406_FX_5045.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6169/3140130841/2406_FX_5017.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6177/3140130849/2406_FX_4986__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2745/3157052089/2406_FX_4893.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2721/3157052065/2406_FX_4900.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6145/3140130817/2406_FX_5066.webp</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0013/?erid=FxErid013&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Flegginsy-ukorochennye-base-slim%3Fvariant_id%3D2234056057</url>
+      </offer>
+      <offer id="2234056033" available="true">
+        <categoryId>bef91b56ca</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Леггинсы укороченные Base Slim: описание модели для фикстуры.
+
+Леггинсы из фикстуры, вторая строка. </description>
+        <name>Леггинсы укороченные Base Slim</name>
+        <param name="size">S</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6161/3140130833/2406_FX_5035__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8001/3140157249/B085TR_%D0%9B%D0%B5%D0%B3%D0%B3%D0%B8%D0%BD%D1%81%D1%8B_%D1%83%D0%BA%D0%BE%D1%80%D0%BE%D1%87%D0%B5%D0%BD%D0%BD%D1%8B%D0%B5_Base_Slim.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2753/3157052097/2406_FX_4888.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6153/3140130825/2406_FX_5045.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6169/3140130841/2406_FX_5017.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6177/3140130849/2406_FX_4986__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2745/3157052089/2406_FX_4893.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2721/3157052065/2406_FX_4900.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6145/3140130817/2406_FX_5066.webp</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0014/?erid=FxErid014&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Flegginsy-ukorochennye-base-slim%3Fvariant_id%3D2234056033</url>
+      </offer>
+      <offer id="765873361" available="true">
+        <categoryId>5d6a8ad811</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Рубашка Рэй: описание модели для фикстуры.
+
+Рубашка из фикстуры, вторая строка. </description>
+        <name>Рубашка Рэй</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Голубой</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8025/2564808537/2511FX_26416.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1921/2106468225/3548BL_%D0%A0%D1%83%D0%B1%D0%B0%D1%88%D0%BA%D0%B0_%D0%A0%D1%8D%D0%B9_%D0%B3%D0%BE%D0%BB%D1%83%D0%B1%D0%BE%D0%B9_.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8081/2564808593/2511FX_26344.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8073/2564808585/2511FX_26347.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8049/2564808561/2511FX_26380.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8065/2564808577/2511FX_26350.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8057/2564808569/2511FX_26362.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8033/2564808545/2511FX_26407.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8041/2564808553/2511FX_26400.jpg</picture>
+        <price>9990.0</price>
+        <url>https://ad.admitad.example/g/fx0015/?erid=FxErid015&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Frubashka-rey-e8ee9e%3Fvariant_id%3D765873361</url>
+      </offer>
+      <offer id="2246524345" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Футболка Салли с кнопками: описание модели для фикстуры.
+
+Футболка из фикстуры, вторая строка. </description>
+        <name>Футболка Салли с кнопками</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Белый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2129/3165669457/3006_1019.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5817/3200128697/36967BBL_%D0%A4%D1%83%D1%82%D0%B1%D0%BE%D0%BB%D0%BA%D0%B0_%D0%A1%D0%B0%D0%BB%D0%BB%D0%B8_%D1%81_%D0%BA%D0%BD%D0%BE%D0%BF%D0%BA%D0%B0%D0%BC%D0%B8_%D0%91%D0%B5%D0%BB%D1%8B%D0%B8%CC%86.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/57/3150676025/3006_1046.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/105/3150676073/3006_0994.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/113/3150676081/3006_0987.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/65/3150676033/3006_1039.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/97/3150676065/3006_0999.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/129/3150676097/3006_0975.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/73/3150676041/3006_1022.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/89/3150676057/3006_1002.webp</picture>
+        <price>4290.0</price>
+        <url>https://ad.admitad.example/g/fx0016/?erid=FxErid016&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Ffutbolka-salli-s-knopkami%3Fvariant_id%3D2246524345</url>
+      </offer>
+      <offer id="2220551793" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Топ асимметричный Base Slim: описание модели для фикстуры.
+
+Топ из фикстуры, вторая строка. </description>
+        <name>Топ асимметричный Base Slim</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4921/3140121401/2406_FX_4471.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/425/3147801001/28866BBL_%D0%A2%D0%BE%D0%BF_%D0%B0%D1%81%D0%B8%D0%BC%D0%BC%D0%B5%D1%82%D1%80%D0%B8%D1%87%D0%BD%D1%8B%D0%B8%CC%86_Base_Slim.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4913/3140121393/2406_FX_4475.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4881/3140121361/2406_FX_4528.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4873/3140121353/2406_FX_4541.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4889/3140121369/2406_FX_4507.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/89/3157016665/2406_FX_4515.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4897/3140121377/2406_FX_4481.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4905/3140121385/2406_FX_4480.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/105/3157016681/2406_FX_4496.webp</picture>
+        <price>2990.0</price>
+        <url>https://ad.admitad.example/g/fx0017/?erid=FxErid017&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Ftop-asimmetrichnyy-base-slim%3Fvariant_id%3D2220551793</url>
+      </offer>
+      <offer id="2220551801" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Топ асимметричный Base Slim: описание модели для фикстуры.
+
+Топ из фикстуры, вторая строка. </description>
+        <name>Топ асимметричный Base Slim</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4921/3140121401/2406_FX_4471.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/425/3147801001/28866BBL_%D0%A2%D0%BE%D0%BF_%D0%B0%D1%81%D0%B8%D0%BC%D0%BC%D0%B5%D1%82%D1%80%D0%B8%D1%87%D0%BD%D1%8B%D0%B8%CC%86_Base_Slim.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4913/3140121393/2406_FX_4475.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4881/3140121361/2406_FX_4528.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4873/3140121353/2406_FX_4541.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4889/3140121369/2406_FX_4507.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/89/3157016665/2406_FX_4515.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4897/3140121377/2406_FX_4481.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4905/3140121385/2406_FX_4480.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/105/3157016681/2406_FX_4496.webp</picture>
+        <price>2990.0</price>
+        <url>https://ad.admitad.example/g/fx0018/?erid=FxErid018&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Ftop-asimmetrichnyy-base-slim%3Fvariant_id%3D2220551801</url>
+      </offer>
+      <offer id="2225085889" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Лонгслив София: описание модели для фикстуры.
+
+Лонгслив из фикстуры, вторая строка. </description>
+        <name>Лонгслив София</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Молочный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7729/3122617905/10.06-_-FX_27767.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1841/3122620209/29067BBL_%D0%9B%D0%BE%D0%BD%D0%B3%D1%81%D0%BB%D0%B8%D0%B2_%D0%A1%D0%BE%D1%84%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7705/3122617881/10.06-_-FX_27800.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7721/3122617897/10.06-_-FX_27781.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7737/3122617913/10.06-_-FX_27756.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7745/3122617921/10.06-_-FX_27750.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7713/3122617889/10.06-_-FX_27788.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7753/3122617929/10.06-_-FX_27746.webp</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0019/?erid=FxErid019&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Flongsliv-sofiya%3Fvariant_id%3D2225085889</url>
+      </offer>
+      <offer id="2225107537" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Лонгслив София: описание модели для фикстуры.
+
+Лонгслив из фикстуры, вторая строка. </description>
+        <name>Лонгслив София</name>
+        <param name="size">XXS</param>
+        <param name="gender">female</param>
+        <param name="color">Молочный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7729/3122617905/10.06-_-FX_27767.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1841/3122620209/29067BBL_%D0%9B%D0%BE%D0%BD%D0%B3%D1%81%D0%BB%D0%B8%D0%B2_%D0%A1%D0%BE%D1%84%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7705/3122617881/10.06-_-FX_27800.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7721/3122617897/10.06-_-FX_27781.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7737/3122617913/10.06-_-FX_27756.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7745/3122617921/10.06-_-FX_27750.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7713/3122617889/10.06-_-FX_27788.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7753/3122617929/10.06-_-FX_27746.webp</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0020/?erid=FxErid020&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Flongsliv-sofiya%3Fvariant_id%3D2225107537</url>
+      </offer>
+      <offer id="2177319513" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Майка Зои: описание модели для фикстуры.
+
+Майка из фикстуры, вторая строка. </description>
+        <name>Майка Зои</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Белый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1881/3018491737/2904_14025.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3737/3018100377/28465BBL_%D0%9C%D0%B0%D0%B8%CC%86%D0%BA%D0%B0_%D0%97%D0%BE%D0%B8_%D0%B1%D0%B5%D0%BB%D1%8B%D0%B8%CC%86_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1913/3018491769/2904_13942.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1905/3018491761/2904_13958.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1857/3018491713/2904_13925.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1945/3018491801/2904_13917.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1889/3018491745/2904_13963.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1929/3018491785/2904_13939.webp</picture>
+        <price>4490.0</price>
+        <url>https://ad.admitad.example/g/fx0021/?erid=FxErid021&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fmayka-zoi%3Fvariant_id%3D2177319513</url>
+      </offer>
+      <offer id="1774214089" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Корсет Мелинда с асимметричной застежкой: описание модели для фикстуры.
+
+Корсет из фикстуры, вторая строка. </description>
+        <name>Корсет Мелинда с асимметричной застежкой</name>
+        <param name="size">S</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3681/2331938401/%D0%91%D0%B5%D0%B7%D1%8B%D0%BC%D1%8F%D0%BD%D0%BD%D1%8B%D0%B9_%D0%BA%D0%B0%D0%B4%D1%801883.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7913/2199707369/351BL_%D0%9A%D0%BE%D1%80%D1%81%D0%B5%D1%82_%D0%9C%D0%B5%D0%BB%D0%B8%D0%BD%D0%B4%D0%B0_%D1%81_%D0%B0%D1%81%D0%B8%D0%BC%D0%BC%D0%B5%D1%82%D1%80%D0%B8%D1%87%D0%BD%D0%BE%D0%B9_%D0%B7%D0%B0%D1%81%D1%82%D0%B5%D0%B6%D0%BA%D0%BE%D0%B9_%D1%87%D0%B5%D1%80%D0%BD%D1%8B%D0%B9.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3705/2331938425/%D0%91%D0%B5%D0%B7%D1%8B%D0%BC%D1%8F%D0%BD%D0%BD%D1%8B%D0%B9_%D0%BA%D0%B0%D0%B4%D1%801858.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3673/2331938393/%D0%91%D0%B5%D0%B7%D1%8B%D0%BC%D1%8F%D0%BD%D0%BD%D1%8B%D0%B9_%D0%BA%D0%B0%D0%B4%D1%801902.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3689/2331938409/%D0%91%D0%B5%D0%B7%D1%8B%D0%BC%D1%8F%D0%BD%D0%BD%D1%8B%D0%B9_%D0%BA%D0%B0%D0%B4%D1%801869.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3697/2331938417/%D0%91%D0%B5%D0%B7%D1%8B%D0%BC%D1%8F%D0%BD%D0%BD%D1%8B%D0%B9_%D0%BA%D0%B0%D0%B4%D1%801867.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0022/?erid=FxErid022&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkorset-melinda-s-asimmetrichnoy-zastezhkoy-2%3Fvariant_id%3D1774214089</url>
+      </offer>
+      <offer id="2089287601" available="true">
+        <categoryId>d067d906cf</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Боди Кира со сборкой спереди: описание модели для фикстуры.
+
+Боди из фикстуры, вторая строка. </description>
+        <name>Боди Кира со сборкой спереди</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Молочный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1729/2849179329/1103_FX_28014.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6329/2853886137/1103_FX_28632.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1633/2849179233/1103_FX_27976.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1649/2849179249/1103_FX_27988.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1737/2849179337/1103_FX_28022.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1681/2849179281/1103_FX_28010.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1657/2849179257/1103_FX_27995.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1641/2849179241/1103_FX_27981.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1673/2849179273/1103_FX_28000.webp</picture>
+        <price>5990.0</price>
+        <url>https://ad.admitad.example/g/fx0023/?erid=FxErid023&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fbodi-kira-so-sborkoy-speredi-3%3Fvariant_id%3D2089287601</url>
+      </offer>
+      <offer id="2010798177" available="true">
+        <categoryId>76bc2557ff</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Худи Лима укороченное: описание модели для фикстуры.
+
+Худи из фикстуры, вторая строка. </description>
+        <name>Худи Лима укороченное</name>
+        <param name="size">XL</param>
+        <param name="gender">female</param>
+        <param name="color">Серый меланж</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6969/2678627129/2101_FX_1555_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6665/2690365961/27461BBL_%D0%A5%D1%83%D0%B4%D0%B8_%D0%9B%D0%B8%D0%BC%D0%B0_%D1%83%D0%BA%D0%BE%D1%80%D0%BE%D1%87%D0%B5%D0%BD%D0%BD%D0%BE%D0%B5___%D1%81%D0%B5%D1%80%D1%8B%D0%B9_%D0%BC%D0%B5%D0%BB%D0%B0%D0%BD%D0%B6__.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5897/2678626057/2101_FX_1467_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5905/2678626065/2101_FX_1465_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5881/2678626041/2101_FX_1473_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5913/2678626073/2101_FX_1455_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5873/2678626033/2101_FX_1479_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5865/2678626025/2101_FX_1481_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <price>9990.0</price>
+        <url>https://ad.admitad.example/g/fx0024/?erid=FxErid024&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fhudi-lima-ukorochennoe%3Fvariant_id%3D2010798177</url>
+      </offer>
+      <offer id="787326535" available="true">
+        <categoryId>7c2706065a</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Кардиган Моника с кашемиром: описание модели для фикстуры.
+
+Кардиган из фикстуры, вторая строка. </description>
+        <name>Кардиган Моника с кашемиром</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4673/3230143041/1108FX_4277.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4289/3229438145/25805KNT_%D0%9A%D0%B0%D1%80%D0%B4%D0%B8%D0%B3%D0%B0%D0%BD_%D0%9C%D0%BE%D0%BD%D0%B8%D0%BA%D0%B0_%D1%81_%D0%BA%D0%B0%D1%88%D0%B5%D0%BC%D0%B8%D1%80%D0%BE%D0%BC_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4681/3230143049/1108FX_4271.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4713/3230143081/1108FX_4239.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4689/3230143057/1108FX_4253.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4705/3230143073/1108FX_4242.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4665/3230143033/1108FX_4287.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4697/3230143065/1108FX_4243.webp</picture>
+        <price>18990.0</price>
+        <url>https://ad.admitad.example/g/fx0025/?erid=FxErid025&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkardigan-monika-s-kashemirom-2%3Fvariant_id%3D787326535</url>
+      </offer>
+      <offer id="787326534" available="true">
+        <categoryId>7c2706065a</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Кардиган Моника с кашемиром: описание модели для фикстуры.
+
+Кардиган из фикстуры, вторая строка. </description>
+        <name>Кардиган Моника с кашемиром</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4673/3230143041/1108FX_4277.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4289/3229438145/25805KNT_%D0%9A%D0%B0%D1%80%D0%B4%D0%B8%D0%B3%D0%B0%D0%BD_%D0%9C%D0%BE%D0%BD%D0%B8%D0%BA%D0%B0_%D1%81_%D0%BA%D0%B0%D1%88%D0%B5%D0%BC%D0%B8%D1%80%D0%BE%D0%BC_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4681/3230143049/1108FX_4271.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4713/3230143081/1108FX_4239.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4689/3230143057/1108FX_4253.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4705/3230143073/1108FX_4242.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4665/3230143033/1108FX_4287.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4697/3230143065/1108FX_4243.webp</picture>
+        <price>18990.0</price>
+        <url>https://ad.admitad.example/g/fx0026/?erid=FxErid026&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkardigan-monika-s-kashemirom-2%3Fvariant_id%3D787326534</url>
+      </offer>
+      <offer id="2196778681" available="true">
+        <categoryId>40e9950d4d</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Платье-жакет Ронда с объёмными рукавами: описание модели для фикстуры.
+
+Платье-жакет из фикстуры, вторая строка. </description>
+        <name>Платье-жакет Ронда с объёмными рукавами</name>
+        <param name="size">XS</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1609/3041248841/_488412JK_%D0%9F%D0%BB%D0%B0%D1%82%D1%8C%D0%B5-%D0%B6%D0%B0%D0%BA%D0%B5%D1%82_%D0%A0%D0%BE%D0%BD%D0%B4%D0%B0_%D1%81_%D0%BE%D0%B1%D1%8A%D0%B5%D0%BC%D0%BD%D1%8B%D0%BC%D0%B8_%D1%80%D1%83%D0%BA%D0%B0%D0%B2%D0%B0%D0%BC%D0%B8.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0027/?erid=FxErid027&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fplatie-zhaket-ronda-s-obemnymi-rukavami-3%3Fvariant_id%3D2196778681</url>
+      </offer>
+      <offer id="2257761529" available="true">
+        <categoryId>7ce492962e</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Жакет Лидс: описание модели для фикстуры.
+
+Жакет из фикстуры, вторая строка. </description>
+        <name>Жакет Лидс</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1521/3184018929/1607_FX_1651.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7745/3163266625/596JK_%D0%96%D0%B0%D0%BA%D0%B5%D1%82_%D0%9B%D0%B8%D0%B4%D1%81.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1513/3184018921/1607_FX_1658.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1569/3184018977/1607_FX_1596.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1545/3184018953/1607_FX_1619.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1553/3184018961/1607_FX_1611.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1561/3184018969/1607_FX_1608.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1537/3184018945/1607_FX_1637.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0028/?erid=FxErid028&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fzhaket-lids%3Fvariant_id%3D2257761529</url>
+      </offer>
+      <offer id="2257761513" available="true">
+        <categoryId>7ce492962e</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Жакет Лидс: описание модели для фикстуры.
+
+Жакет из фикстуры, вторая строка. </description>
+        <name>Жакет Лидс</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1521/3184018929/1607_FX_1651.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7745/3163266625/596JK_%D0%96%D0%B0%D0%BA%D0%B5%D1%82_%D0%9B%D0%B8%D0%B4%D1%81.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1513/3184018921/1607_FX_1658.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1569/3184018977/1607_FX_1596.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1545/3184018953/1607_FX_1619.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1553/3184018961/1607_FX_1611.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1561/3184018969/1607_FX_1608.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1537/3184018945/1607_FX_1637.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0029/?erid=FxErid029&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fzhaket-lids%3Fvariant_id%3D2257761513</url>
+      </offer>
+      <offer id="478920011" available="true">
+        <categoryId>7ce492962e</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Манишка Бухара из сукна: описание модели для фикстуры.
+
+Манишка из фикстуры, вторая строка. </description>
+        <name>Манишка Бухара из сукна</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2945/1984867201/2406FX_29496.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1181/987112605/vgPjgGjK0QMUc7OVZ4p4bK2TJSkmeoc7r679P4jByGddglSrvB3wUJNDAuuDOB0pGkYxloATTDZtzSGfHNFlfA__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5121/1984869377/2406FX_29461.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5761/1984870017/2406FX_29458.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1793/1984866049/2406FX_29510.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2433/1984866689/2406FX_29506.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3457/1984867713/2406FX_29487.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4097/1984868353/2406FX_29474.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4225/1984868481/2406FX_29468.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0030/?erid=FxErid030&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fmanishka-buhara-iz-sukna%3Fvariant_id%3D478920011</url>
+      </offer>
+      <offer id="697220315" available="true">
+        <categoryId>7ce492962e</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Корсет Стелла со скошенным краем борта: описание модели для фикстуры.
+
+Корсет из фикстуры, вторая строка. </description>
+        <name>Корсет Стелла со скошенным краем борта</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2537/2448722409/1510_FX_10801.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7957/992354069/-SinMaQv3Rrr1G5T9tAFuaXamE8Vj3Y6Rpq-RCXutkgJYnmSicRc9PbmVnj7JJhh7v-AQ8IxjGCgAtjEKtAlMQ__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2593/2448722465/1510_FX_10759.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2585/2448722457/1510_FX_10766.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2553/2448722425/1510_FX_10779.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2577/2448722449/1510_FX_10777.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2545/2448722417/1510_FX_10788.jpg</picture>
+        <price>7990.0</price>
+        <url>https://ad.admitad.example/g/fx0031/?erid=FxErid031&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkorset-stella-so-skoshennym-kraem-borta-2%3Fvariant_id%3D697220315</url>
+      </offer>
+      <offer id="1824617841" available="true">
+        <categoryId>889c7dfa35</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Куртка Саппоро со сборкой: описание модели для фикстуры.
+
+Куртка из фикстуры, вторая строка. </description>
+        <name>Куртка Саппоро со сборкой</name>
+        <param name="size">S</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3497/3305409961/1509_FX_18504.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3289/3305409753/543510JK_%D0%9A%D1%83%D1%80%D1%82%D0%BA%D0%B0_%D0%A1%D0%B0%D0%BF%D0%BF%D0%BE%D1%80%D0%BE_%D1%81%D0%BE_%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%BE%D0%B8%CC%86_%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B8%CC%86.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3481/3305409945/1509_FX_18525.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3489/3305409953/1509_FX_18517.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3505/3305409969/1509_FX_18486.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3513/3305409977/1509_FX_18480.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3521/3305409985/1509_FX_18473.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3537/3305410001/1509_FX_18461.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3545/3305410009/1509_FX_18453.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3529/3305409993/1509_FX_18467.webp</picture>
+        <price>24990.0</price>
+        <url>https://ad.admitad.example/g/fx0032/?erid=FxErid032&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkurtka-sapporo-so-sborkoy%3Fvariant_id%3D1824617841</url>
+      </offer>
+      <offer id="1824617825" available="true">
+        <categoryId>889c7dfa35</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Куртка Саппоро со сборкой: описание модели для фикстуры.
+
+Куртка из фикстуры, вторая строка. </description>
+        <name>Куртка Саппоро со сборкой</name>
+        <param name="size">XS</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3497/3305409961/1509_FX_18504.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3289/3305409753/543510JK_%D0%9A%D1%83%D1%80%D1%82%D0%BA%D0%B0_%D0%A1%D0%B0%D0%BF%D0%BF%D0%BE%D1%80%D0%BE_%D1%81%D0%BE_%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%BE%D0%B8%CC%86_%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B8%CC%86.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3481/3305409945/1509_FX_18525.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3489/3305409953/1509_FX_18517.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3505/3305409969/1509_FX_18486.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3513/3305409977/1509_FX_18480.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3521/3305409985/1509_FX_18473.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3537/3305410001/1509_FX_18461.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3545/3305410009/1509_FX_18453.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3529/3305409993/1509_FX_18467.webp</picture>
+        <price>24990.0</price>
+        <url>https://ad.admitad.example/g/fx0033/?erid=FxErid033&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkurtka-sapporo-so-sborkoy%3Fvariant_id%3D1824617825</url>
+      </offer>
+      <offer id="1935336089" available="true">
+        <categoryId>889c7dfa35</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Куртка Саппоро со сборкой: описание модели для фикстуры.
+
+Куртка из фикстуры, вторая строка. </description>
+        <name>Куртка Саппоро со сборкой</name>
+        <param name="size">XS</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2369/2553391425/1811FX_23412.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5465/2532996441/_5439510JK_%D0%9A%D1%83%D1%80%D1%82%D0%BA%D0%B0_%D0%A1%D0%B0%D0%BF%D0%BF%D0%BE%D1%80%D0%BE_%D1%81%D0%BE_%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%BE%D0%B9__M__%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B9_-%D0%BD%D0%BE%D0%B2%D1%8B%D0%B9_%D0%B0%D1%80%D1%82%D0%B8%D0%BA%D1%83%D0%BB_%D0%B4%D1%80%D1%83%D0%B3%D0%B0%D1%8F_%D1%82%D0%BA%D0%B0%D0%BD%D1%8C.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2329/2553391385/1811FX_23442.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2377/2553391433/1811FX_23393.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2361/2553391417/1811FX_23421.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2313/2553391369/1811FX_23446.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2345/2553391401/1811FX_23431.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2353/2553391409/1811FX_23427.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2337/2553391393/1811FX_23435.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2305/2553391361/1811FX_23452.jpg</picture>
+        <price>24990.0</price>
+        <url>https://ad.admitad.example/g/fx0034/?erid=FxErid034&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkurtka-sapporo-so-sborkoy-2%3Fvariant_id%3D1935336089</url>
+      </offer>
+      <offer id="1935336113" available="true">
+        <categoryId>889c7dfa35</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Куртка Саппоро со сборкой: описание модели для фикстуры.
+
+Куртка из фикстуры, вторая строка. </description>
+        <name>Куртка Саппоро со сборкой</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2369/2553391425/1811FX_23412.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5465/2532996441/_5439510JK_%D0%9A%D1%83%D1%80%D1%82%D0%BA%D0%B0_%D0%A1%D0%B0%D0%BF%D0%BF%D0%BE%D1%80%D0%BE_%D1%81%D0%BE_%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%BE%D0%B9__M__%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B9_-%D0%BD%D0%BE%D0%B2%D1%8B%D0%B9_%D0%B0%D1%80%D1%82%D0%B8%D0%BA%D1%83%D0%BB_%D0%B4%D1%80%D1%83%D0%B3%D0%B0%D1%8F_%D1%82%D0%BA%D0%B0%D0%BD%D1%8C.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2329/2553391385/1811FX_23442.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2377/2553391433/1811FX_23393.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2361/2553391417/1811FX_23421.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2313/2553391369/1811FX_23446.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2345/2553391401/1811FX_23431.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2353/2553391409/1811FX_23427.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2337/2553391393/1811FX_23435.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2305/2553391361/1811FX_23452.jpg</picture>
+        <price>24990.0</price>
+        <url>https://ad.admitad.example/g/fx0035/?erid=FxErid035&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fkurtka-sapporo-so-sborkoy-2%3Fvariant_id%3D1935336113</url>
+      </offer>
+      <offer id="2035866369" available="true">
+        <categoryId>889c7dfa35</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Бомбер Лос-Анджелес: описание модели для фикстуры.
+
+Бомбер из фикстуры, вторая строка. </description>
+        <name>Бомбер Лос-Анджелес</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1729/3286361793/075A8865.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1785/2721326841/53461JK_%D0%91%D0%BE%D0%BC%D0%B1%D0%B5%D1%80_%D0%9B%D0%BE%D1%81-%D0%90%D0%BD%D0%B4%D0%B6%D0%B5%D0%BB%D0%B5%D1%81__%D1%81%D0%B5%D1%80%D1%8B%D0%B9_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F_3.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1713/3286361777/075A8873.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1785/3286361849/075A8800.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1753/3286361817/075A8835.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1745/3286361809/075A8853.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1777/3286361841/075A8810.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1769/3286361833/075A8817.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1761/3286361825/075A8827.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0036/?erid=FxErid036&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fbomber-los-andzheles%3Fvariant_id%3D2035866369</url>
+      </offer>
+      <offer id="2319412201" available="true">
+        <categoryId>8ba873eb50</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Пальто Роттердам: описание модели для фикстуры.
+
+Пальто из фикстуры, вторая строка. </description>
+        <name>Пальто Роттердам</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4001/3280637857/075A8499.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2249/3280652489/59769JK_%D0%9F%D0%B0%D0%BB%D1%8C%D1%82%D0%BE_%D0%A0%D0%BE%D1%82%D1%82%D0%B5%D1%80%D0%B4%D0%B0%D0%BC_%D0%A1%D0%B5%D1%80%D1%8B%D0%B9__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3985/3280637841/075A8518.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4105/3280637961/075A8454.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4049/3280637905/075A8479.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4025/3280637881/075A8487.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4009/3280637865/075A8494.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4041/3280637897/075A8484.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4065/3280637921/075A8470.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4081/3280637937/075A8459.webp</picture>
+        <price>38990.0</price>
+        <url>https://ad.admitad.example/g/fx0037/?erid=FxErid037&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fpalto-rotterdam%3Fvariant_id%3D2319412201</url>
+      </offer>
+      <offer id="2319412193" available="true">
+        <categoryId>8ba873eb50</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Пальто Роттердам: описание модели для фикстуры.
+
+Пальто из фикстуры, вторая строка. </description>
+        <name>Пальто Роттердам</name>
+        <param name="size">XXS</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4001/3280637857/075A8499.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2249/3280652489/59769JK_%D0%9F%D0%B0%D0%BB%D1%8C%D1%82%D0%BE_%D0%A0%D0%BE%D1%82%D1%82%D0%B5%D1%80%D0%B4%D0%B0%D0%BC_%D0%A1%D0%B5%D1%80%D1%8B%D0%B9__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3985/3280637841/075A8518.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4105/3280637961/075A8454.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4049/3280637905/075A8479.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4025/3280637881/075A8487.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4009/3280637865/075A8494.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4041/3280637897/075A8484.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4065/3280637921/075A8470.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4081/3280637937/075A8459.webp</picture>
+        <price>38990.0</price>
+        <url>https://ad.admitad.example/g/fx0038/?erid=FxErid038&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fpalto-rotterdam%3Fvariant_id%3D2319412193</url>
+      </offer>
+      <offer id="1840287201" available="true">
+        <categoryId>8ba873eb50</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Жакет-кардиган Эдинбург: описание модели для фикстуры.
+
+Жакет-кардиган из фикстуры, вторая строка. </description>
+        <name>Жакет-кардиган Эдинбург</name>
+        <param name="size">XXS</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3785/3195285193/2207_FX_8053.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3657/3195285065/53258JK_%D0%96%D0%B0%D0%BA%D0%B5%D1%82-%D0%BA%D0%B0%D1%80%D0%B4%D0%B8%D0%B3%D0%B0%D0%BD_%D0%AD%D0%B4%D0%B8%D0%BD%D0%B1%D1%83%D1%80%D0%B3_%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4889/3212186393/2207_FX_8017-2.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3809/3195285217/2207_FX_8040.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3817/3195285225/2207_FX_8032.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3801/3195285209/2207_FX_8046.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3825/3195285233/2207_FX_8027.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3833/3195285241/2207_FX_8022.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3793/3195285201/2207_FX_8051.webp</picture>
+        <price>22990.0</price>
+        <url>https://ad.admitad.example/g/fx0039/?erid=FxErid039&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fzhaket-kardigan-edinburg-2%3Fvariant_id%3D1840287201</url>
+      </offer>
+      <offer id="768822137" available="true">
+        <categoryId>8ba873eb50</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Шуба Ле-Ман со съёмным поясом: описание модели для фикстуры.
+
+Шуба из фикстуры, вторая строка. </description>
+        <name>Шуба Ле-Ман со съёмным поясом</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6041/3222149017/0508FX_2831.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5977/3222148953/23229JK_%D0%A8%D1%83%D0%B1%D0%B0_%D0%9B%D0%B5-%D0%9C%D0%B0%D0%BD_%D1%81%D0%BE_%D1%81%D1%8A%D0%B5%CC%88%D0%BC%D0%BD%D1%8B%D0%BC_%D0%BF%D0%BE%D1%8F%D1%81%D0%BE%D0%BC_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6081/3222149057/0508FX_2801.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6033/3222149009/0508FX_2838.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6049/3222149025/0508FX_2822.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6065/3222149041/0508FX_2811.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6025/3222149001/0508FX_2844.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6073/3222149049/0508FX_2808.webp</picture>
+        <price>28990.0</price>
+        <url>https://ad.admitad.example/g/fx0040/?erid=FxErid040&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fshuba-le-man-so-semnym-poyasom%3Fvariant_id%3D768822137</url>
+      </offer>
+      <offer id="1190650241" available="true">
+        <categoryId>feed64bf2b</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Пальто Реймс утеплённое: описание модели для фикстуры.
+
+Пальто из фикстуры, вторая строка. </description>
+        <name>Пальто Реймс утеплённое</name>
+        <param name="size">M</param>
+        <param name="color">Молочный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5409/2518988065/0711_FX_20449.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7185/2568215569/325JK_%D0%9F%D0%B0%D0%BB%D1%8C%D1%82%D0%BE_%D0%A0%D0%B5%D0%B9%D0%BC%D1%81_%D1%83%D1%82%D0%B5%D0%BF%D0%BB%D0%B5%D0%BD%D0%BD%D0%BE%D0%B5_%D0%BC%D0%BE%D0%BB%D0%BE%D1%87%D0%BD%D1%8B%D0%B9.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5505/2518988161/0711_FX_20377.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5481/2518988137/0711_FX_20392.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5457/2518988113/0711_FX_20395.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5449/2518988105/0711_FX_20406.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5441/2518988097/0711_FX_20418.jpg</picture>
+        <price>22990.0</price>
+        <url>https://ad.admitad.example/g/fx0041/?erid=FxErid041&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fpalto-reyms-uteplennoe%3Fvariant_id%3D1190650241</url>
+      </offer>
+      <offer id="1190650113" available="true">
+        <categoryId>feed64bf2b</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Пальто Реймс утеплённое: описание модели для фикстуры.
+
+Пальто из фикстуры, вторая строка. </description>
+        <name>Пальто Реймс утеплённое</name>
+        <param name="size">L</param>
+        <param name="color">Молочный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5409/2518988065/0711_FX_20449.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7185/2568215569/325JK_%D0%9F%D0%B0%D0%BB%D1%8C%D1%82%D0%BE_%D0%A0%D0%B5%D0%B9%D0%BC%D1%81_%D1%83%D1%82%D0%B5%D0%BF%D0%BB%D0%B5%D0%BD%D0%BD%D0%BE%D0%B5_%D0%BC%D0%BE%D0%BB%D0%BE%D1%87%D0%BD%D1%8B%D0%B9.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5505/2518988161/0711_FX_20377.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5481/2518988137/0711_FX_20392.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5457/2518988113/0711_FX_20395.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5449/2518988105/0711_FX_20406.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5441/2518988097/0711_FX_20418.jpg</picture>
+        <price>22990.0</price>
+        <url>https://ad.admitad.example/g/fx0042/?erid=FxErid042&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fpalto-reyms-uteplennoe%3Fvariant_id%3D1190650113</url>
+      </offer>
+      <offer id="444367126" available="true">
+        <categoryId>47a995197c</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Манишка Хельсинки с капюшоном: описание модели для фикстуры.
+
+Манишка из фикстуры, вторая строка. </description>
+        <name>Манишка Хельсинки с капюшоном</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3313/2369047793/909FX_5340.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6894/992451310/-SinMaQv3Rrr1G5T9tAFuck075QQfiTNWQ2zLTOGkV36GyEPFvFELdcPVZnerug2k6rAU8T0QxpjzeH4a9b0Rw__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3129/2369047609/909FX_5356.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3177/2369047657/909FX_5349.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3233/2369047713/909FX_5346.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3281/2369047761/909FX_5343.jpg</picture>
+        <price>8990.0</price>
+        <url>https://ad.admitad.example/g/fx0043/?erid=FxErid043&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fmanishka-helsinki-s-kapyushonom-2%3Fvariant_id%3D444367126</url>
+      </offer>
+      <offer id="767702467" available="true">
+        <categoryId>e866e1d4c9</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Носки в рубчик: описание модели для фикстуры.
+
+Носки из фикстуры, вторая строка. </description>
+        <name>Носки в рубчик</name>
+        <param name="size">39-41</param>
+        <param name="gender">female</param>
+        <param name="color">Песочный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/8097/3225788321/SC005_%D0%9D%D0%BE%D1%81%D0%BA%D0%B8_%D0%B2_%D1%80%D1%83%D0%B1%D1%87%D0%B8%D0%BA_%D0%9F%D0%B5%D1%81%D0%BE%D1%87%D0%BD%D1%8B%D0%B8%CC%86.jpg</picture>
+        <price>690.0</price>
+        <url>https://ad.admitad.example/g/fx0044/?erid=FxErid044&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fnoski-v-rubchik-7e845d%3Fvariant_id%3D767702467</url>
+      </offer>
+      <offer id="679299640" available="true">
+        <categoryId>e866e1d4c9</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Перчатки Нью-Йорк полупрозрачные: описание модели для фикстуры.
+
+Перчатки из фикстуры, вторая строка. </description>
+        <name>Перчатки Нью-Йорк полупрозрачные</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/114/2149556338/kO3719h9ICZWqKNRRMoPBkDmS6GfRaCAe6oKsmJIxJLeu0xqyyVOe5vHK8qjTLs8hdXpzvNiWNqzyLxyW6UuTg__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/641/1984971393/111311AC_%D0%9F%D0%B5%D1%80%D1%87%D0%B0%D1%82%D0%BA%D0%B8_%D0%9D%D1%8C%D1%8E-%D0%99%D0%BE%D1%80%D0%BA_%D0%BF%D0%BE%D0%BB%D1%83%D0%BF%D1%80%D0%BE%D0%B7%D1%80%D0%B0%D1%87%D0%BD%D1%8B%D0%B5_%D1%81%D0%B5%D1%80%D1%8B%D0%B9.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5417/3137008937/2606FX_30890.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/115/2149556339/kO3719h9ICZWqKNRRMoPBtscYfZM39zGklcRfSXIXAhCI-CXyNNnf6wVLz5MLVkQJr-0ssmHcgh5z7wclqTLZA__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/111/2149556335/kO3719h9ICZWqKNRRMoPBivd3KCgQZWDaO-4gDoeUDaOxDL-6VzCqj3bvFR45bE4NF57qK0PirFJG64DHpNLVg__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/113/2149556337/kO3719h9ICZWqKNRRMoPBvLmqLyJ8__dD_wrGqqFTSZaSeNzQg1n2sstDq1EAaSfXROVH9B4LtHH2o2ugNc_XQ__.jpg</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0045/?erid=FxErid045&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fperchatki-nyu-york-poluprozrachnye%3Fvariant_id%3D679299640</url>
+      </offer>
+      <offer id="2052332737" available="true">
+        <categoryId>8ab9611f8a</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Шапка Анже с козырьком: описание модели для фикстуры.
+
+Шапка из фикстуры, вторая строка. </description>
+        <name>Шапка Анже с козырьком</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Белый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3745/2741120673/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11534.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4505/2751639961/14062AC_%D1%88%D0%B0%D0%BF%D0%BA%D0%B0_%D0%90%D0%BD%D0%B6%D0%B5_%D0%91%D0%B5%D0%BB%D1%8B%D0%B8%CC%86.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3769/2741120697/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11515.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3793/2741120721/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11500.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3753/2741120681/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11531.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3777/2741120705/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11513.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3761/2741120689/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11522.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3785/2741120713/%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3-%D0%B1%D0%B5%D0%B7-%D0%BD%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F11510.webp</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0046/?erid=FxErid046&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fshapka-anzhe-s-kozyrkom-3%3Fvariant_id%3D2052332737</url>
+      </offer>
+      <offer id="2010951969" available="true">
+        <categoryId>4123df5ec6</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Сумка FIXTURE travel с карманами: описание модели для фикстуры.
+
+Сумка из фикстуры, вторая строка. </description>
+        <name>Сумка FIXTURE travel с карманами</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Черный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5649/3314497041/1609_19439.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1593/2690385465/105512BG_%D0%A1%D1%83%D0%BC%D0%BA%D0%B0_FX31_travel_%D1%81_%D0%BA%D0%B0%D1%80%D0%BC%D0%B0%D0%BD%D0%B0%D0%BC%D0%B8___%D1%87%D0%B5%D1%80%D0%BD%D1%8B%D0%B9__1.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7321/2678627481/2101_FX_1523_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5681/3314497073/1609_19428.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7329/2678627489/2101_FX_1503_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5617/3314497009/1609_19450.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7345/2678627505/2101_FX_1491_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5641/3314497033/1609_19446.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7337/2678627497/2101_FX_1501_%D0%BA%D0%BE%D0%BF%D0%B8%D1%8F.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1625/2690385497/105512BG_%D0%A1%D1%83%D0%BC%D0%BA%D0%B0_FX31_travel_%D1%81_%D0%BA%D0%B0%D1%80%D0%BC%D0%B0%D0%BD%D0%B0%D0%BC%D0%B8___%D1%87%D0%B5%D1%80%D0%BD%D1%8B%D0%B9__5_%D0%B2%D0%BD%D1%83%D1%82%D1%80%D1%8F%D0%BD%D0%BA%D0%B0.webp</picture>
+        <price>9990.0</price>
+        <url>https://ad.admitad.example/g/fx0047/?erid=FxErid047&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fsumka-fixture-travel-s-karmanami%3Fvariant_id%3D2010951969</url>
+      </offer>
+      <offer id="725789177" available="true">
+        <categoryId>9d027b8275</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Ремень с овальной пряжкой: описание модели для фикстуры.
+
+Ремень из фикстуры, вторая строка. </description>
+        <name>Ремень с овальной пряжкой</name>
+        <param name="size">80</param>
+        <param name="gender">female</param>
+        <param name="color">Коричневый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5945/2167166777/kO3719h9ICZWqKNRRMoPBkKeMH4_4sbqVdeAvcP7N4k96CCGIrjkkDd2a8HQLRXDjfrqWETj94_Eck1txhKtqw__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3201/1985416321/_2402BL_%D0%A0%D0%B5%D0%BC%D0%B5%D0%BD%D1%8C_%D1%81_%D0%BE%D0%B2%D0%B0%D0%BB%D1%8C%D0%BD%D0%BE%D0%B9_%D0%BF%D1%80%D1%8F%D0%B6%D0%BA%D0%BE%D0%B9_%D0%BA%D0%BE%D1%80%D0%B8%D1%87%D0%BD%D0%B5%D0%B2%D1%8B%D0%B9_1.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5953/2167166785/kO3719h9ICZWqKNRRMoPBh1jhCX8r5hw_bNBO9ESJYHJzDeBYKitN6xgHc3KX8CzNqanX7wztfkHRcYkdqPlfA__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5961/2167166793/kO3719h9ICZWqKNRRMoPBrXsbmos99REv7KUWEB1CvzkJc-Rk6w-VW_2Fkx9IvaqhwR48YS8qvA48koNiX-lnQ__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5985/2167166817/kO3719h9ICZWqKNRRMoPBgnA3FHICa_wMRunuLKsXlpGEiqccJxGyscZDGGYlQLyaJHLEUcNvsEdZUTd-CSB9w__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3073/1985416193/_2402BL_%D0%A0%D0%B5%D0%BC%D0%B5%D0%BD%D1%8C_%D1%81_%D0%BE%D0%B2%D0%B0%D0%BB%D1%8C%D0%BD%D0%BE%D0%B9_%D0%BF%D1%80%D1%8F%D0%B6%D0%BA%D0%BE%D0%B9_%D0%BA%D0%BE%D1%80%D0%B8%D1%87%D0%BD%D0%B5%D0%B2%D1%8B%D0%B9_2.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5993/2167166825/kO3719h9ICZWqKNRRMoPBhZsf6LfwQK24repfOQdV7xlsxcpmWU4l-P-CJGJ5TUvpHBGdkgxjO_MqrlVHjU6Sw__.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/6009/2167166841/kO3719h9ICZWqKNRRMoPBiypuaAkF97dxoH6dxGmm1YJxXL5Dj4h2BeXHP_zLjM8uzLz9vywivFha5mhGxpZUQ__.jpg</picture>
+        <price>5990.0</price>
+        <url>https://ad.admitad.example/g/fx0048/?erid=FxErid048&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fremen-s-ovalnoy-pryazhkoy-2%3Fvariant_id%3D725789177</url>
+      </offer>
+      <offer id="801905907" available="true">
+        <categoryId>9d027b8275</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Термос FIXTURE: описание модели для фикстуры.
+
+Термос из фикстуры, вторая строка. </description>
+        <name>Термос FIXTURE</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Серебристый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4907/975442731/-SinMaQv3Rrr1G5T9tAFuTTisMZbfkK9IEeAW03LjMK_d64SjtLEUwy-Cse2gnp_SroyDCHhmx68N319tlV2-w__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4908/975442732/-SinMaQv3Rrr1G5T9tAFuV_Q0sPS1Herfp7tXL9EZTIzgNum1ufC8jW29_IT373sTLnuKOgv6SQ0fMfiprf7QQ__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4896/975442720/-SinMaQv3Rrr1G5T9tAFuRrLMJOBhKD5YGMVwBDg6FwJ5HUtkvHhYOJhE6pkcMuI3bEvtwmBj2sTq8yTnJM8gQ__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/4909/975442733/-SinMaQv3Rrr1G5T9tAFubij8rOkCBTAPVCFrDlxRDR23t7ZBf1H_5nZ1Lznn0gtPF7Zo0_rxY0R6xAEkEkZ4Q__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5472/975353184/-SinMaQv3Rrr1G5T9tAFuasy9Fp6zEwP-OpSBZ0MR2HpKXpWtduXGRCX9b07RdE2Ei0cr36E0G5tWV5IE4bgiA__.jpeg</picture>
+        <price>4990.0</price>
+        <url>https://ad.admitad.example/g/fx0049/?erid=FxErid049&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Ftermos-fixture%3Fvariant_id%3D801905907</url>
+      </offer>
+      <offer id="787280899" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Платье Майки из мохера: описание модели для фикстуры.
+
+Платье из фикстуры, вторая строка. </description>
+        <name>Платье Майки из мохера</name>
+        <param name="size">XS</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2489/3298191801/0909FX_18132.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3105/3298192417/23805KNT_%D0%9F%D0%BB%D0%B0%D1%82%D1%8C%D0%B5_%D0%9C%D0%B0%D0%B8%CC%86%D0%BA%D0%B8_%D0%B8%D0%B7_%D0%BC%D0%BE%D1%85%D0%B5%D1%80%D0%B0_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2473/3298191785/0909FX_18144.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2537/3298191849/0909FX_18093.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2497/3298191809/0909FX_18128.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2505/3298191817/0909FX_18111.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2481/3298191793/0909FX_18140.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2529/3298191841/0909FX_18095.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2513/3298191825/0909FX_18105.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2521/3298191833/0909FX_18100.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0050/?erid=FxErid050&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fplatie-mayki-iz-mohera%3Fvariant_id%3D787280899</url>
+      </offer>
+      <offer id="787280901" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Платье Майки из мохера: описание модели для фикстуры.
+
+Платье из фикстуры, вторая строка. </description>
+        <name>Платье Майки из мохера</name>
+        <param name="size">M</param>
+        <param name="gender">female</param>
+        <param name="color">Серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2489/3298191801/0909FX_18132.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3105/3298192417/23805KNT_%D0%9F%D0%BB%D0%B0%D1%82%D1%8C%D0%B5_%D0%9C%D0%B0%D0%B8%CC%86%D0%BA%D0%B8_%D0%B8%D0%B7_%D0%BC%D0%BE%D1%85%D0%B5%D1%80%D0%B0_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2473/3298191785/0909FX_18144.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2537/3298191849/0909FX_18093.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2497/3298191809/0909FX_18128.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2505/3298191817/0909FX_18111.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2481/3298191793/0909FX_18140.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2529/3298191841/0909FX_18095.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2513/3298191825/0909FX_18105.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/2521/3298191833/0909FX_18100.webp</picture>
+        <price>20990.0</price>
+        <url>https://ad.admitad.example/g/fx0051/?erid=FxErid051&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fplatie-mayki-iz-mohera%3Fvariant_id%3D787280901</url>
+      </offer>
+      <offer id="787272572" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Джемпер Луиз с кашемиром: описание модели для фикстуры.
+
+Джемпер из фикстуры, вторая строка. </description>
+        <name>Джемпер Луиз с кашемиром</name>
+        <param name="size">L</param>
+        <param name="gender">female</param>
+        <param name="color">Красный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3929/3305639769/1509_FX_18909.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3721/3305639561/21805KNT_%D0%94%D0%B6%D0%B5%D0%BC%D0%BF%D0%B5%D1%80_%D0%9B%D1%83%D0%B8%D0%B7_%D1%81_%D0%BA%D0%B0%D1%88%D0%B5%D0%BC%D0%B8%D1%80%D0%BE%D0%BC_%D0%BA%D1%80%D0%B0%D1%81%D0%BD%D1%8B%D0%B8%CC%86__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3905/3305639745/1509_FX_18923.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3953/3305639793/1509_FX_18864.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3937/3305639777/1509_FX_18882.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3945/3305639785/1509_FX_18867.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3913/3305639753/1509_FX_18919.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3921/3305639761/1509_FX_18912.webp</picture>
+        <price>15990.0</price>
+        <url>https://ad.admitad.example/g/fx0052/?erid=FxErid052&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fdzhemper-luiz-s-kashemirom-2%3Fvariant_id%3D787272572</url>
+      </offer>
+      <offer id="739897237" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Манишка Хельсинки с капюшоном: описание модели для фикстуры.
+
+Манишка из фикстуры, вторая строка. </description>
+        <name>Манишка Хельсинки с капюшоном</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Светло-серый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7433/3305446665/1509_FX_18577.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7161/3305446393/4727AC_%D0%9C%D0%B0%D0%BD%D0%B8%D1%88%D0%BA%D0%B0_%D0%A5%D0%B5%D0%BB%D1%8C%D1%81%D0%B8%D0%BD%D0%BA%D0%B8_%D1%81_%D0%BA%D0%B0%D0%BF%D1%8E%D1%88%D0%BE%D0%BD%D0%BE%D0%BC_%D0%A1%D0%B2%D0%B5%D1%82%D0%BB%D0%BE-%D1%81%D0%B5%D1%80%D1%8B%D0%B8%CC%86.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7441/3305446673/1509_FX_18563.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7417/3305446649/1509_FX_18582.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7473/3305446705/1509_FX_18538.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7481/3305446713/1509_FX_18535.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7489/3305446721/1509_FX_18529.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7465/3305446697/1509_FX_18544.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7449/3305446681/1509_FX_18555.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7457/3305446689/1509_FX_18550.webp</picture>
+        <price>8990.0</price>
+        <url>https://ad.admitad.example/g/fx0053/?erid=FxErid053&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fmanishka-helsinki-s-kapyushonom-3%3Fvariant_id%3D739897237</url>
+      </offer>
+      <offer id="2328930337" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Лонгслив Base оверсайз с кнопками: описание модели для фикстуры.
+
+Лонгслив из фикстуры, вторая строка. </description>
+        <name>Лонгслив Base оверсайз с кнопками</name>
+        <param name="size">M</param>
+        <param name="gender">male</param>
+        <param name="color">Серый меланж</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5545/3318314409/2409FX_23779.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3297/3296398561/M5168BBL_%D0%9B%D0%BE%D0%BD%D0%B3%D1%81%D0%BB%D0%B8%D0%B2_Base_%D0%BE%D0%B2%D0%B5%D1%80%D1%81%D0%B0%D0%B8%CC%86%D0%B7_%D1%81_%D0%BA%D0%BD%D0%BE%D0%BF%D0%BA%D0%B0%D0%BC%D0%B8_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86_%D0%BC%D0%B5%D0%BB%D0%B0%D0%BD%D0%B6__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5529/3318314393/2409FX_23791.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5537/3318314401/2409FX_23785.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5577/3318314441/2409FX_23751.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5553/3318314417/2409FX_23767.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5585/3318314449/2409FX_23744.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5561/3318314425/2409FX_23764.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5569/3318314433/2409FX_23762.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5601/3318314465/2409FX_23733.webp</picture>
+        <price>6990.0</price>
+        <url>https://ad.admitad.example/g/fx0054/?erid=FxErid054&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Flongsliv-base-oversayz-s-knopkami%3Fvariant_id%3D2328930337</url>
+      </offer>
+      <offer id="2328930321" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Лонгслив Base оверсайз с кнопками: описание модели для фикстуры.
+
+Лонгслив из фикстуры, вторая строка. </description>
+        <name>Лонгслив Base оверсайз с кнопками</name>
+        <param name="size">XL</param>
+        <param name="gender">male</param>
+        <param name="color">Серый меланж</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5545/3318314409/2409FX_23779.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3297/3296398561/M5168BBL_%D0%9B%D0%BE%D0%BD%D0%B3%D1%81%D0%BB%D0%B8%D0%B2_Base_%D0%BE%D0%B2%D0%B5%D1%80%D1%81%D0%B0%D0%B8%CC%86%D0%B7_%D1%81_%D0%BA%D0%BD%D0%BE%D0%BF%D0%BA%D0%B0%D0%BC%D0%B8_%D0%A1%D0%B5%D1%80%D1%8B%D0%B8%CC%86_%D0%BC%D0%B5%D0%BB%D0%B0%D0%BD%D0%B6__1_.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5529/3318314393/2409FX_23791.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5537/3318314401/2409FX_23785.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5577/3318314441/2409FX_23751.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5553/3318314417/2409FX_23767.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5585/3318314449/2409FX_23744.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5561/3318314425/2409FX_23764.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5569/3318314433/2409FX_23762.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5601/3318314465/2409FX_23733.webp</picture>
+        <price>6990.0</price>
+        <url>https://ad.admitad.example/g/fx0055/?erid=FxErid055&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Flongsliv-base-oversayz-s-knopkami%3Fvariant_id%3D2328930321</url>
+      </offer>
+      <offer id="2088807561" available="true">
+        <categoryId>bbd0ea62bb</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Сет Киран из трех изделий: описание модели для фикстуры.
+
+Сет из фикстуры, вторая строка. </description>
+        <name>Сет Киран из трех изделий</name>
+        <param name="size">M</param>
+        <param name="gender">male</param>
+        <param name="color">Белый</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5585/3314415057/1609_19273.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/825/3178046265/M10463BBL_%D0%A1%D0%B5%D1%82_%D0%9A%D0%B8%D1%80%D0%B0%D0%BD_%D0%B8%D0%B7_%D1%82%D1%80%D0%B5%D1%85_%D0%B8%D0%B7%D0%B4%D0%B5%D0%BB%D0%B8%D0%B8%CC%86_%D0%91%D0%B5%D0%BB%D1%8B%D0%B8%CC%86-.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5577/3314415049/1609_19276.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5601/3314415073/1609_19258.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5609/3314415081/1609_19255.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5633/3314415105/1609_19248.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5593/3314415065/1609_19264.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7137/3178101729/M10463BBL_%D0%A1%D0%B5%D1%82_%D0%9A%D0%B8%D1%80%D0%B0%D0%BD_%D0%B8%D0%B7_%D1%82%D1%80%D0%B5%D1%85_%D0%B8%D0%B7%D0%B4%D0%B5%D0%BB%D0%B8%D0%B8%CC%86_%D0%91%D0%B5%D0%BB%D1%8B%D0%B8%CC%86_%D0%9C%D0%B0%D0%B8%CC%86%D0%BA%D0%B0.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5537/3314415009/1609_19297.webp</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/5529/3314415001/1609_19300.webp</picture>
+        <price>11990.0</price>
+        <url>https://ad.admitad.example/g/fx0056/?erid=FxErid056&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fset-kiran-iz-treh-izdeliy-2%3Fvariant_id%3D2088807561</url>
+      </offer>
+      <offer id="478998502" available="true">
+        <categoryId>0b3314e1e4</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Сертификат: описание модели для фикстуры.
+
+Сертификат из фикстуры, вторая строка. </description>
+        <name>Сертификат</name>
+        <param name="size">7000</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/7175/497916935/7000.jpg</picture>
+        <price>7000.0</price>
+        <url>https://ad.admitad.example/g/fx0057/?erid=FxErid057&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fsertifikat-825e40%3Fvariant_id%3D478998502</url>
+      </offer>
+      <offer id="775758258" available="true">
+        <categoryId>8ab9611f8a</categoryId>
+        <currencyId>RUB</currencyId>
+        <description>Шарф из шерсти: описание модели для фикстуры.
+
+Шарф из фикстуры, вторая строка. </description>
+        <name>Шарф из шерсти</name>
+        <param name="size">ONE SIZE</param>
+        <param name="gender">female</param>
+        <param name="color">Кофейный</param>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3337/2376363273/1509FX_8277.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/1671/964437639/-zcZNuH43O7wBatYh8fNKuD6UJwNFh-NWKD1UXNxNbmOFRAvFgnXsDZ26cg7LbKUOaMhJwwZ9TwDtKsmag_1GQ__.jpeg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3545/2412203481/3009FX_1144.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3353/2376363289/1509FX_8273.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3577/2412203513/3009FX_1131.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3321/2376363257/1509FX_8282.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3529/2412203465/3009FX_1148.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3297/2376363233/1509FX_8286.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3553/2412203489/3009FX_1135.jpg</picture>
+        <picture>https://cdn.fixture-wear.example/images/products/1/3585/2412203521/3009FX_1128.jpg</picture>
+        <price>8990.0</price>
+        <url>https://ad.admitad.example/g/fx0058/?erid=FxErid058&amp;f_id=1&amp;ulp=https%3A%2F%2Fwww.fixture-wear.example%2Fproduct%2Fsharf-iz-shersti-9e163b%3Fvariant_id%3D775758258</url>
+      </offer>
+    </offers>
+  </shop>
+</yml_catalog>

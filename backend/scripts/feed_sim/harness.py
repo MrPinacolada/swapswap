@@ -143,6 +143,8 @@ class PersonaRun:
     understanding: list[dict[str, Any]] = field(default_factory=list)
     sessions_len: list[int] = field(default_factory=list)
     filters: dict[str, Any] = field(default_factory=dict)
+    onboarding: dict[str, Any] = field(default_factory=dict)
+    understanding0: dict[str, Any] | None = None
 
 
 def effective_filters(p: Persona, offered: frozenset[str]) -> dict[str, Any]:
@@ -424,6 +426,42 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
             )
         print(f"[seed {args.seed}] неперсональные ленты: {len(ghosts)}", file=sys.stderr)  # noqa: T201
 
+        # Старт по образам (владелец 28.09): до первой карточки ленты человек оценивает образы,
+        # ответы ложатся в журнал решений; сразу после — замер понимания «день 0».
+        if args.onboarding != "none":
+            from . import onboarding as ob
+
+            pools = {}
+            for pos in ("main", "kids"):
+                look_rng = random.Random(f"looks:{args.seed}:{pos}")  # noqa: S311 — симуляция
+                pools[pos] = ob.build_pool(views[pos], pos == "kids", look_rng)
+            for run in runs:
+                p = run.persona
+                util_full = calibrate(p, p.taste_at(1), views[p.position])
+                answers, summary = ob.answer(p, util_full, pools[p.position], args.onboarding, rng)
+                async with SessionFactory() as session:
+                    await ob.apply(session, redis, run.user_id, answers)
+                run.onboarding = summary
+            async with SessionFactory() as session:
+                for run in runs:
+                    run.understanding0 = await metrics.understanding(
+                        session,
+                        redis,
+                        user_id=run.user_id,
+                        lane=TasteLane.for_position(run.persona.position),
+                        position=run.persona.position,
+                        filters=run.filters,
+                        util=run.utils[1],
+                        pool=[
+                            it.id
+                            for it in metrics.filtered_pool(
+                                views[run.persona.position], run.filters
+                            )
+                        ],
+                        day=0,
+                    )
+            print(f"[seed {args.seed}] старт по образам: {args.onboarding}", file=sys.stderr)  # noqa: T201
+
         days = max(p.sessions for p in personas)
         for day in range(1, days + 1):
             t1 = time.perf_counter()
@@ -490,6 +528,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
         "preset": args.preset,
         "catalog": {pos: len(v) for pos, v in views.items()},
         "overrides": args.set or [],
+        "onboarding": args.onboarding,
         "settings": applied,
         "ghosts": ghosts,
         "personas": [
@@ -518,6 +557,9 @@ def main() -> None:
     ap.add_argument("--preset", choices=("prod", "dev"), default="prod")
     ap.add_argument("--personas")
     ap.add_argument("--set", action="append", help="настройка=значение поверх прод-настроек")
+    ap.add_argument(
+        "--onboarding", choices=("none", "slider", "slider-random", "pairs"), default="none"
+    )
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     result = asyncio.run(main_async(args))

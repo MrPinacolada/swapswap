@@ -350,6 +350,9 @@ class StoreConnector:
     # «Корсеты | Топы» это 192 топа и 7 корсетов, и вычёркивать по слову «корсеты» в имени узла
     # значит потерять топы. Сами корсеты снимет стоп-слово в названии.
     allowed_node_names: ClassVar[frozenset[str]] = frozenset()
+    # Стоп-слова D-0.35, которые магазину разрешены в НАЗВАНИИ: у Gate31 «корсет» — жилет из
+    # костюмной ткани, «боди» — топ (владелец 28.09). Правило для прочих магазинов не меняется.
+    allowed_title_tokens: ClassVar[frozenset[str]] = frozenset()
     size_map: ClassVar[dict[str, ItemSize]] = {}  # одежда: XS…3XL, 40…56 → APPAREL_*
     shoe_size_map: ClassVar[dict[str, ItemSize]] = {}  # обувь: 36…46 → SHOE_*
     kids_height_map: ClassVar[dict[str, ItemSize]] = {}  # детское: рост → KIDS_H_*
@@ -373,9 +376,9 @@ class StoreConnector:
         self._token_index = build_token_index(
             ATOMIC_LABEL_LEXICON, SHOP_TITLE_LEXICON, self.extra_lexicon
         )
-        self._excluded_title = EXCLUDED_TITLE_TOKENS | {
-            normalize_text(t) for t in self.extra_excluded_title_tokens
-        }
+        self._excluded_title = (
+            EXCLUDED_TITLE_TOKENS | {normalize_text(t) for t in self.extra_excluded_title_tokens}
+        ) - {normalize_text(t) for t in self.allowed_title_tokens}
         self._excluded_node = EXCLUDED_NODE_TOKENS | {
             normalize_text(t) for t in self.extra_excluded_node_tokens
         }

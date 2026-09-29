@@ -383,10 +383,12 @@ def three_numbers(run: dict[str, Any]) -> dict[str, float | None]:
     real = [p for p in run["personas"] if p["archetype"] not in NOISE and p["sessions"]]
     last = [p["understanding"][-1].get("belief_top10_u") for p in real]
     first = [p["understanding"][0].get("belief_top10_u") for p in real]
+    start = [(p.get("understanding0") or {}).get("belief_top10_u") for p in real]
     return {
         "serves": tens(_mean(p["sessions"][-1]["shown_u"] for p in real)),
         "knows": tens(_mean(last)),
         "learns": tens(_mean(first)),
+        "start": tens(_mean(start)),
         "oracle10": tens(_mean(p["understanding"][-1].get("oracle_top10_u") for p in real)),
         "newbie": tens(_mean(p["sessions"][-1]["base_u"] for p in real)),
         "random": tens(_mean(p["sessions"][-1]["random_u"] for p in real)),
@@ -395,20 +397,24 @@ def three_numbers(run: dict[str, Any]) -> dict[str, float | None]:
 
 def compare_runs(dirs: Sequence[Path]) -> str:
     """Таблица «вариант × три числа» (среднее по сидам и размах)."""
-    lines = [f"{'вариант':34s} {'отдаёт':>13s} {'понимает':>13s} {'учится':>13s} {'новичок':>8s}"]
+    lines = [
+        f"{'вариант':34s} {'отдаёт':>13s} {'понимает':>13s} {'учится':>13s} "
+        f"{'после старта':>13s} {'новичок':>8s}"
+    ]
     for d in dirs:
         runs = load_runs(d)
         if not runs:
             continue
         per_seed = [three_numbers(r) for r in runs]
         cells = []
-        for k in ("serves", "knows", "learns"):
+        for k in ("serves", "knows", "learns", "start"):
             v = [x[k] for x in per_seed if x[k] is not None]
             cells.append(f"{_num(_mean(v), 2)} ({_num(min(v), 1)}–{_num(max(v), 1)})" if v else "—")
         newbie = _mean(x["newbie"] for x in per_seed)
         tag = d.name.split("-", 2)[-1]
         lines.append(
-            f"{tag:34s} {cells[0]:>13s} {cells[1]:>13s} {cells[2]:>13s} {_num(newbie, 2):>8s}"
+            f"{tag:34s} {cells[0]:>13s} {cells[1]:>13s} {cells[2]:>13s} {cells[3]:>13s} "
+            f"{_num(newbie, 2):>8s}"
         )
     return "\n".join(lines)
 

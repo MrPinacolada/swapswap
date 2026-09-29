@@ -22,6 +22,12 @@ from app.models.enums import ItemSize
 from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector, clean_title
 from app.shop.connectors.admitad_ekonika import full_size_picture as ekonika_full_size
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
+from app.shop.connectors.admitad_gate31 import (
+    AdmitadGate31Connector,
+    jeans_size,
+    product_slug,
+    with_ru_params,
+)
 from app.shop.connectors.admitad_love_republic import (
     MAX_DESCRIPTION,
     AdmitadLoveRepublicConnector,
@@ -62,6 +68,10 @@ CULTT_XML = (FIXTURES / "admitad_thecultt.xml").read_bytes()
 # ЭКОНИКА (Admitad 8725), живой фид 26.09: 47 офферов по всем листам; бренд и магазин вымышленные
 # (FIXTURE, *.example), описания нейтральные, параметры, цены, размеры и форма ссылок кадров живые.
 EKONIKA_XML = (FIXTURES / "admitad_ekonika.xml").read_bytes()
+# Gate31 (Admitad 22489), живой фид 28.09: 59 офферов-размеров на 39 страниц товара по всем
+# узлам; бренд, магазин, ссылки и описания вымышленные, параметры, цены, размеры и пути кадров
+# живые.
+GATE31_XML = (FIXTURES / "admitad_gate31.xml").read_bytes()
 # 6476 = магазин без единого `param` (SELA): заголовок из `<name>`, узел — подпуть без корня и
 # пола с разрешением по префиксам, детская ветка переводом.
 SELA_XML = (FIXTURES / "admitad_sela.xml").read_bytes()
@@ -1997,6 +2007,240 @@ def test_sela_description_strips_temperature_footnote() -> None:
     assert connector.description_of(_sela("2", "Куртка", ("Женщины",), description="  ")) is None
 
 
+# ── Gate31 (Admitad 22489): оффер = размер, параметры по-английски, категория из названия ─────
+
+
+@pytest.fixture
+async def gate31_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(GATE31_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("22489")]
+    finally:
+        await adapter.aclose()
+
+
+def test_gate31_fixture_end_to_end(gate31_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_gate31"]
+    assert isinstance(connector, AdmitadGate31Connector)
+    assert connector.placement == "main", "детского у магазина нет"
+    products, report = build_products(connector, gate31_offers)
+
+    # Оффер = размер, `group_id` нет; карточка = страница товара (slug из `ulp`). Мужское
+    # (`param[gender] = male`, только в «Новинках») отброшено до карточек.
+    assert all(o.group_key is None for o in gate31_offers)
+    assert report.offers_total == 59
+    assert report.offers_dropped_branch == 3
+    assert report.cards_total == 37
+    assert all(p.attrs.branch == "women" for p in products)
+    by_id = {p.external_key: p for p in products}
+    assert len(by_id) == 37
+
+    # Аксессуары не берём (владелец 28.09): узлы целиком и манишки из узлов одежды;
+    # сертификаты — не вещь, носки снимает D-0.35. В очередь модератора ничего.
+    assert report.excluded_reasons == {
+        "ignored_node:ЖЕНСКОЕ / АКСЕССУАРЫ": 1,
+        "ignored_node:ЖЕНСКОЕ / АКСЕССУАРЫ / ШАПКИ И ШАРФЫ": 2,
+        "ignored_node:ЖЕНСКОЕ / АКСЕССУАРЫ / СУМКИ И ПОРТМОНЕ": 1,
+        "ignored_node:ЖЕНСКОЕ / АКСЕССУАРЫ / ДРУГОЕ": 2,
+        "ignored_node:КОЛЛЕКЦИИ / СЕРТИФИКАТ": 1,
+        "excluded_word:носки": 1,
+        "excluded_word:манишка": 3,
+    }
+    assert (report.cards_mapped, report.cards_unmapped, report.cards_excluded) == (26, 0, 11)
+    # Узел «не импортируем» сильнее слова: перчатки, шапка, сумка, ремень не проходят.
+    for key in (
+        "perchatki-nyu-york-poluprozrachnye",
+        "shapka-anzhe-s-kozyrkom-3",
+        "sumka-fixture-travel-s-karmanami",
+        "remen-s-ovalnoy-pryazhkoy-2",
+    ):
+        assert by_id[key].category_key is None and by_id[key].exclusion_reason, key
+
+    # Слово названия перебивает узел, узел остаётся атомиком для карты CRM (AUTO, не очередь).
+    def cat(key: str) -> tuple[str | None, str | None]:
+        return by_id[key].category_key, by_id[key].node_category_key
+
+    assert cat("trench-vermont-s-vorotnikom-stoykoy") == ("OUTERWEAR_RAINCOATS",) * 2
+    assert cat("parka-parma-so-semnym-kapyushonom-2") == (
+        "OUTERWEAR_PUFFERS",
+        "OUTERWEAR_RAINCOATS",
+    )
+    assert cat("dzhinsy-emma-s-vysokoy-posadkoy") == ("BOTTOMS_JEANS", "BOTTOMS_PANTS")
+    assert cat("top-asimmetrichnyy-base-slim") == ("TOPS_TOPS", "TOPS_TSHIRTS")
+    assert cat("zhaket-kardigan-edinburg-2") == ("OUTERWEAR_BLAZERS", "OUTERWEAR_COATS")
+    # Корсеты и боди магазина — топы, стоп-слова D-0.35 для них сняты (владелец 28.09).
+    assert cat("korset-stella-so-skoshennym-kraem-borta-2") == ("TOPS_TOPS", "OUTERWEAR_BLAZERS")
+    assert cat("korset-melinda-s-asimmetrichnoy-zastezhkoy-2") == ("TOPS_TOPS", "TOPS_TSHIRTS")
+    assert cat("bodi-kira-so-sborkoy-speredi-3") == ("TOPS_TOPS", "TOPS_TSHIRTS")
+    assert cat("palto-reyms-uteplennoe") == ("OUTERWEAR_COATS",) * 2, "без `gender` — женское"
+    # «Новинки коллекции» типа не дают: атомик только из названия.
+    assert cat("platie-mayki-iz-mohera") == ("DRESSES_DRESSES", None)
+    assert cat("dzhemper-luiz-s-kashemirom-2") == ("TOPS_SWEATERS", None)
+
+    # Одинаковые название и цвет на двух страницах — два переиздания, две карточки.
+    sapporo = [p for p in products if p.title == "Куртка Саппоро со сборкой"]
+    assert {p.external_key for p in sapporo} == {
+        "kurtka-sapporo-so-sborkoy",
+        "kurtka-sapporo-so-sborkoy-2",
+    }
+
+    # Размеры: офферы страницы → SKU, буквы по таблице магазина, ONE SIZE — метка.
+    def sku(key: str) -> list[tuple[str, str, ItemSize | None]]:
+        return [(k.external_id, k.size_label, k.size) for k in by_id[key].skus]
+
+    assert sku("bryuki-ivi-s-zavyazkami-fe9440") == [
+        ("787338763", "S", ItemSize.APPAREL_44),
+        ("787338764", "M", ItemSize.APPAREL_46),
+        ("787338762", "XS", ItemSize.APPAREL_42),
+        ("787338761", "XXS", ItemSize.APPAREL_40),
+    ]
+    assert sku("trench-vermont-s-vorotnikom-stoykoy")[1] == ("830365387", "XL", ItemSize.APPAREL_50)
+    # Джинсы W25…W29 — нашей шкалой (владелец 28.09: «W27L30» не показываем): два W на шаг,
+    # сошедшиеся склеены, по шкале. Остались W28 (44) и W25 (42) — первые в фиде.
+    assert sku("dzhinsy-emma-s-vysokoy-posadkoy") == [
+        ("710892025", "42", ItemSize.APPAREL_42),
+        ("710892035", "44", ItemSize.APPAREL_44),
+        ("2306112681", "46", ItemSize.APPAREL_46),
+    ]
+    assert not any(k.size_label.startswith("W") for p in products for k in p.skus)
+    assert sku("rubashka-rey-e8ee9e") == [("765873361", "ONE SIZE", None)]
+    assert by_id["rubashka-rey-e8ee9e"].has_sizes is True
+
+    # Карточка: цвет из `param[color]`, описание магазина, ссылки и erid оффера-представителя.
+    card = by_id["trench-vermont-s-vorotnikom-stoykoy"]
+    assert (card.price, card.old_price) == (28_990, None)
+    assert (card.attrs.color, card.attrs.colors) == ("Черный", ["Черный"])
+    assert by_id["hudi-lima-ukorochennoe"].attrs.color == "Серый меланж"
+    assert card.vendor is None and card.attrs.materials == []
+    assert card.description == (
+        "Тренч Вермонт с воротником-стойкой: описание модели для фикстуры.\n"
+        "Тренч из фикстуры, вторая строка."
+    )
+    assert card.erid == "FxErid000"
+    assert card.destination_url == (
+        "https://www.fixture-wear.example/product/trench-vermont-s-vorotnikom-stoykoy"
+        "?variant_id=830365381"
+    )
+    # Кадры: 10 в фиде → потолок 8, адреса как есть (кириллица в имени файла закодирована).
+    assert len(card.pictures) == 8
+    assert card.pictures[:2] == [
+        "https://cdn.fixture-wear.example/images/products/1/897/3195290497/2207_FX_8102.webp",
+        "https://cdn.fixture-wear.example/images/products/1/601/3195290201/51656JK_"
+        "%D0%A2%D1%80%D0%B5%D0%BD%D1%87_%D0%92%D0%B5%D1%80%D0%BC%D0%BE%D0%BD%D1%82_%D1%81_"
+        "%D0%B2%D0%BE%D1%80%D0%BE%D1%82%D0%BD%D0%B8%D0%BA%D0%BE%D0%BC-%D1%81%D1%82%D0%BE"
+        "%D0%B8%CC%86%D0%BA%D0%BE%D0%B8%CC%86_%D0%A7%D0%B5%D1%80%D0%BD%D1%8B%D0%B8%CC%86.webp",
+    ]
+    # Русские синонимы параметров живут только внутри нормализации: сырой оффер не тронут.
+    assert all("Цвет" not in o.params and "size" in o.params for o in gate31_offers)
+
+    products2, _ = build_products(connector, gate31_offers)
+    assert [p.content_hash for p in products] == [p.content_hash for p in products2]
+
+
+def test_gate31_slug_params_branch_category() -> None:
+    """Ключ из страницы товара, синонимы параметров, мужское по `gender`, порядок категории."""
+    assert product_slug("https://www.x.example/product/bryuki-ivi?variant_id=1") == "bryuki-ivi"
+    assert product_slug("https://www.x.example/collection/new/product/Top-A/") == "top-a"
+    assert product_slug("https://www.x.example/page/about") is None
+    assert product_slug("https://www.x.example/product") is None
+    assert product_slug(None) is None
+
+    assert [jeans_size(f"W{w}L32") for w in (24, 25, 26, 27, 28, 29, 30, 31, 32)] == [
+        ItemSize.APPAREL_40,
+        ItemSize.APPAREL_42,
+        ItemSize.APPAREL_42,
+        ItemSize.APPAREL_44,
+        ItemSize.APPAREL_44,
+        ItemSize.APPAREL_46,
+        ItemSize.APPAREL_46,
+        ItemSize.APPAREL_48,
+        ItemSize.APPAREL_48,
+    ]
+    assert jeans_size(" w27 ") == ItemSize.APPAREL_44, "без длины и в любом регистре"
+    assert jeans_size("W20L30") is None, "ниже шкалы"
+    assert (jeans_size("M"), jeans_size("ONE SIZE"), jeans_size("42-45")) == (None, None, None)
+
+    connector = CONNECTORS["admitad_gate31"]
+
+    def offer(
+        title: str,
+        path: tuple[str, ...] = ("ЖЕНСКОЕ", "ПЛАТЬЯ"),
+        params: dict[str, list[str]] | None = None,
+        dest: str | None = "https://www.x.example/product/model-1?variant_id=7",
+    ) -> RawOffer:
+        return RawOffer(
+            id="7",
+            group_key=None,
+            title=title,
+            price=9990,
+            old_price=None,
+            pictures=[],
+            url="https://ad.example/x",
+            destination_url=dest,
+            category_id="1",
+            category_path=path,
+            params={"size": ["S"], "color": ["Черный"], "gender": ["female"]}
+            if params is None
+            else params,
+        )
+
+    raw = offer("Платье Ника")
+    ru = with_ru_params(raw)
+    assert (ru.param("Размер"), ru.param("Цвет"), ru.param("Пол")) == ("S", "Черный", "female")
+    assert ru.param("size") == "S", "исходные имена остаются"
+    own = offer("Платье", params={"color": ["Черный"], "Цвет": ["Белый"]})
+    assert with_ru_params(own).param("Цвет") == "Белый", "русское имя магазина не перетирается"
+    bare = offer("Платье", params={})
+    assert with_ru_params(bare) is bare
+
+    assert connector.product_key(raw) == "model-1"
+    assert connector.product_key(offer("Платье", dest=None)) == "7", "без страницы — id оффера"
+
+    assert connector.branch_of(raw) == "women"
+    assert connector.branch_of(offer("Лонгслив", params={"gender": ["male"]})) is None
+    assert connector.branch_of(offer("Лонгслив", params={"gender": [" Male "]})) is None
+    assert connector.branch_of(offer("Сертификат", ("КОЛЛЕКЦИИ", "СЕРТИФИКАТ"), {})) == "women"
+    assert connector.branch_of(offer("Платье", ("МУЖСКОЕ", "ПЛАТЬЯ"))) is None
+
+    # Исключение D-0.35 только для этого магазина: у прочих корсет и боди по-прежнему снимаются.
+    assert connector.is_excluded(offer("Корсет Стелла")) is None
+    assert connector.is_excluded(offer("Боди Кира")) is None
+    assert connector.is_excluded(offer("Манишка Гилберт")) == "excluded_word:манишка"
+    assert connector.is_excluded(offer("Носки в рубчик")) == "excluded_word:носки"
+    finn = CONNECTORS["admitad_finn_flare"]
+    assert finn.is_excluded(offer("Корсет Стелла")) == "excluded_word:корсет"
+    assert finn.is_excluded(offer("Боди Кира")) == "excluded_word:боди"
+
+    def resolve(title: str, path: tuple[str, ...]) -> tuple[str | None, str | None, bool]:
+        r = connector.resolve_category(offer(title, path))
+        return r.category_key, r.node_category_key, r.ignored
+
+    # Слово по всему лексикону, даже вне группы узла; без слова — атомик узла.
+    assert resolve("Корсет Стелла", ("ЖЕНСКОЕ", "ЖАКЕТЫ И ЖИЛЕТЫ")) == (
+        "TOPS_TOPS",
+        "OUTERWEAR_BLAZERS",
+        False,
+    )
+    assert resolve("Стеганая Нарва", ("ЖЕНСКОЕ", "ВЕРХНЯЯ ОДЕЖДА", "КУРТКИ")) == (
+        "OUTERWEAR_JACKETS",
+        "OUTERWEAR_JACKETS",
+        False,
+    )
+    # Узел «не импортируем» сильнее слова.
+    assert resolve("Сумка Рига миди", ("ЖЕНСКОЕ", "АКСЕССУАРЫ", "СУМКИ И ПОРТМОНЕ")) == (
+        None,
+        None,
+        True,
+    )
+    # Узла нет в словаре («Новинки»): слово — атомик без узла, без слова — очередь модератора.
+    assert resolve("Юбка Палермо", ("КОЛЛЕКЦИИ", "НОВИНКИ КОЛЛЕКЦИИ")) == (
+        "BOTTOMS_SKIRTS",
+        None,
+        False,
+    )
+    assert resolve("Сет Киран", ("КОЛЛЕКЦИИ", "НОВИНКИ КОЛЛЕКЦИИ")) == (None, None, False)
+
+
 # ── общее ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -2008,6 +2252,7 @@ ALL_CONNECTORS = [
     "admitad_thecultt",
     "admitad_sela",
     "admitad_ekonika",
+    "admitad_gate31",
     "gdeslon_zarina",
 ]
 

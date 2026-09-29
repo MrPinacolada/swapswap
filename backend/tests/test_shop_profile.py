@@ -71,6 +71,10 @@ SM = async_sessionmaker[AsyncSession]
         ("355 MC rose water", "PINK"),
         ("346 peach whip", "ORANGE"),
         ("713 grain", "BEIGE"),
+        ("Кофейный", "BROWN"),  # Gate31, 28.09
+        ("Персиковый", "ORANGE"),
+        ("Пепельный", "GREY"),
+        ("Гранатовый", "RED"),
         ("фуксия", None),
         ("108 mirrow", None),
         ("", None),

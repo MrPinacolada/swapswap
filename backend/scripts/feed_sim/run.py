@@ -171,6 +171,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             cmd += ["--personas", args.personas]
         for pair in args.set or []:
             cmd += ["--set", pair]
+        cmd += ["--onboarding", args.onboarding]
         print(f"сид {seed}: {db}", file=sys.stderr)  # noqa: T201
         try:
             subprocess.run(cmd, cwd=BACKEND, check=True)  # noqa: S603 — фиксированная команда
@@ -227,6 +228,12 @@ def main() -> None:
     )
     r.add_argument("--tag", help="метка папки прогона (например, d163)")
     r.add_argument("--template", default=TEMPLATE, help="шаблон каталога (swap_sim_sonnet …)")
+    r.add_argument(
+        "--onboarding",
+        choices=("none", "slider", "slider-random", "pairs"),
+        default="none",
+        help="старт по образам до первой сессии",
+    )
     r.add_argument(
         "--slot",
         type=int,

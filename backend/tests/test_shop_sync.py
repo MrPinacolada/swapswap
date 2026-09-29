@@ -995,6 +995,69 @@ async def test_real_connector_products_apply_to_db(sm: SM) -> None:
     assert all(r.out_url.startswith("http") for r in rows.values())
 
 
+async def test_gate31_fixture_applies_with_nodes_auto_and_novelties_pending(sm: SM) -> None:
+    """Gate31 (28.09): атомик из названия, узел — запасной. Узлы одежды ложатся в карту CRM
+    AUTO (очередь модератора пуста), «Новинки коллекции» типа не дают и остаются PENDING, а
+    карточки из них активны по слову названия. Джинсы `W27L30` ложатся нашей шкалой, и фильтр
+    «Мой размер» их видит."""
+    from app.services.category_service import seed_categories
+    from app.services.shop_sync_service import apply_products, upsert_store
+    from app.shop.dto import StoreInfo as RealStoreInfo
+    from app.shop.registry import CONNECTORS
+    from app.shop.sync import build_products
+    from tests.test_shop_connectors import GATE31_XML, _feed_adapter
+
+    async with sm() as s, s.begin():
+        await seed_categories(s)
+    connector = CONNECTORS["admitad_gate31"]
+    adapter = _feed_adapter(GATE31_XML)
+    try:
+        raw = [o async for o in adapter.fetch_catalog("22489")]
+    finally:
+        await adapter.aclose()
+    products, _ = build_products(connector, raw)
+    info = RealStoreInfo(
+        external_id="22489",
+        name="Магазин Г",
+        legal_name=None,
+        inn=None,
+        site_url=None,
+        logo_url=None,
+        ad_mark_text=None,
+        erid_default=None,
+    )
+    async with sm() as session, session.begin():
+        store = await upsert_store(session, connector, info, settings=get_settings())
+        stats = await apply_products(session, store, products, _at(0))
+    assert (stats.active, stats.unmapped) == (26, 0)
+
+    rows = await _products(sm)
+    assert len(rows) == 26, "исключённые карточки не заводятся"
+    assert all(r.status is ShopProductStatus.ACTIVE for r in rows.values())
+    novelty = rows["platie-mayki-iz-mohera"]
+    assert (novelty.category_key, novelty.category_from_title) == ("DRESSES_DRESSES", True)
+    parka = rows["parka-parma-so-semnym-kapyushonom-2"]
+    assert (parka.category_key, parka.category_from_title) == ("OUTERWEAR_PUFFERS", False)
+    assert rows["bryuki-ivi-s-zavyazkami-fe9440"].sizes_in_stock == [
+        "APPAREL_40",
+        "APPAREL_42",
+        "APPAREL_44",
+        "APPAREL_46",
+    ]
+    assert rows["dzhinsy-emma-s-vysokoy-posadkoy"].sizes_in_stock == [
+        "APPAREL_42",
+        "APPAREL_44",
+        "APPAREL_46",
+    ]
+
+    async with sm() as s:
+        nodes = {m.external_path: m for m in (await s.execute(select(ShopCategoryMap))).scalars()}
+    pending = {path for path, m in nodes.items() if m.status is ShopCategoryMapStatus.PENDING}
+    assert pending == {"КОЛЛЕКЦИИ / НОВИНКИ КОЛЛЕКЦИИ"}
+    assert nodes["ЖЕНСКОЕ / ЖАКЕТЫ И ЖИЛЕТЫ"].status is ShopCategoryMapStatus.AUTO
+    assert nodes["ЖЕНСКОЕ / ЖАКЕТЫ И ЖИЛЕТЫ"].category_key == "OUTERWEAR_BLAZERS"
+
+
 # ── M-1 (security 21.09): SSRF-гард отвергает сокращённые и внутренние хосты ─────────────────
 def test_url_allowed_rejects_shorthand_and_internal_hosts() -> None:
     from app.services.shop_media import url_allowed
