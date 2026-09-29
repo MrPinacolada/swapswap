@@ -52,7 +52,7 @@ class ShopStore(Base, IdCreatedMixin):
 
     __tablename__ = "shop_stores"
 
-    # Ключ коннектора в реестре (`admitad_finn_flare`, `gdeslon_zarina`). Совпадает с элементом
+    # Ключ коннектора в реестре (`admitad_finn_flare`, `admitad_gate31`). Совпадает с элементом
     # `SHOP_DISABLED_CONNECTORS` (D-0.34) — сравнение по lower/strip делает `Settings`.
     connector_key: Mapped[str] = mapped_column(String(60), nullable=False)
     network: Mapped[ShopNetwork] = mapped_column(

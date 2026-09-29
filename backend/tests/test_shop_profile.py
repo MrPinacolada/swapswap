@@ -75,6 +75,10 @@ SM = async_sessionmaker[AsyncSession]
         ("Персиковый", "ORANGE"),
         ("Пепельный", "GREY"),
         ("Гранатовый", "RED"),
+        ("мультиколор", "MULTI"),  # befree, 29.09
+        ("темный тинт", "DENIM"),
+        ("дымчатый индиго", "BLUE"),
+        ("ванильный", "BEIGE"),
         ("фуксия", None),
         ("108 mirrow", None),
         ("", None),

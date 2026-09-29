@@ -1,6 +1,6 @@
 """Общее для адаптеров сетей: контракт `NetworkAdapter`, HTTP с ретраями, потоковый YML.
 
-Секреты сетей (client_secret Admitad, `_gs_at` GdeSlon) НИКОГДА не должны попадать в логи и
+Секреты сетей (client_secret Admitad, ключи в query) НИКОГДА не должны попадать в логи и
 тексты исключений. httpx кладёт полный URL (с query!) в сообщение `HTTPStatusError`, поэтому
 все ошибки транспорта здесь заворачиваются в `NetworkError` с URL без query и БЕЗ цепочки
 `from exc` — иначе трейсбек напечатает исходное сообщение вместе с токеном.
@@ -36,7 +36,8 @@ MAX_FEED_BYTES = 256 * 1024 * 1024
 
 SleepFn = Callable[[float], Awaitable[None]]
 
-# Ключи сетей, которые живут В QUERY (GdeSlon `_gs_at` / `api_token`). httpx на INFO печатает
+# Ключи сетей, которые живут В QUERY (так было у GdeSlon, выпилен 29.09; маскировку держим для
+# любой следующей сети с ключом в адресе: `_gs_at` / `api_token`). httpx на INFO печатает
 # полный URL запроса; центральный `_RedactSecrets` (logging_setup) маскирует только значения из
 # `Settings`, а этот слой получает секреты в конструктор и от имени поля в конфиге не зависит —
 # поэтому маскируем по имени параметра, вторым рубежом.
@@ -78,8 +79,8 @@ class NetworkError(Exception):
 
 
 def redact_url(url: str | httpx.URL) -> str:
-    """URL без query и fragment: ровно там у GdeSlon лежит `_gs_at`, у Admitad ничего секретного,
-    но правило одно на всех, чтобы не думать каждый раз."""
+    """URL без query и fragment: там живут ключи сетей с токеном в адресе. У Admitad ничего
+    секретного, но правило одно на всех, чтобы не думать каждый раз."""
     parts = urlsplit(str(url))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
@@ -289,7 +290,7 @@ class HttpSession:
 class YmlStream:
     """Потоковый разбор YML (`yml_catalog/shop/{categories, offers}`) через `XMLPullParser`:
     файл в 3 МБ не собирается в дерево целиком, каждый `<offer>` отдаётся по завершении и
-    очищается. Дерево `categories` и `info` (GdeSlon `documents_number`) копятся по ходу: в YML они
+    очищается. Дерево `categories` и `info` копятся по ходу: в YML они
     идут ДО офферов, к первому `<offer>` путь узла уже собирается.
 
     Источник — партнёрские сети по договору, не пользовательский ввод; expat ≥ 2.4 держит защиту

@@ -303,9 +303,7 @@ def test_shop_secrets_are_masked_by_field_name(monkeypatch: pytest.MonkeyPatch) 
     """Секреты сетей попадают под маскировку логов по ИМЕНИ поля; client_id — публичный id,
     его маскировать не нужно (иначе `***` заслонит половину URL Admitad в логах)."""
     monkeypatch.setattr(get_settings(), "admitad_client_secret", "adm-secret-0123456789abcdef")
-    monkeypatch.setattr(get_settings(), "gdeslon_api_token", "gs-token-0123456789abcdef")
     monkeypatch.setattr(get_settings(), "admitad_client_id", "adm-client-id-0123456789")
     secrets = _known_secrets()
     assert "adm-secret-0123456789abcdef" in secrets
-    assert "gs-token-0123456789abcdef" in secrets
     assert "adm-client-id-0123456789" not in secrets

@@ -2227,8 +2227,8 @@ async def list_saved(
 
 def build_out_url(network: ShopNetwork, template: str, subid: str) -> str:
     """Подставить subid в партнёрскую ссылку. Плейсхолдер `{subid}` (его ставит коннектор) —
-    для любой сети; без плейсхолдера Admitad получает `&subid=` в query, GdeSlon — ссылку как
-    есть (TODO: имя параметра уточняется у сети, до ответа не добавляем — 08-ui-final §1.3)."""
+    для любой сети; без плейсхолдера Admitad получает `&subid=` в query, другая сеть — ссылку
+    как есть (имя параметра у каждой сети своё — 08-ui-final §1.3)."""
     if "{subid}" in template:
         return template.replace("{subid}", subid)
     if network is ShopNetwork.ADMITAD:

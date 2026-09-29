@@ -330,8 +330,8 @@ def build_token_index(*lexicons: Mapping[str, tuple[str, ...]]) -> dict[str, str
 class StoreConnector:
     """Один магазин в одной сети. Подкласс задаёт константы; логика общая.
 
-    `category_map`: ключ — узел фида (лист дерева по имени у Admitad, `gs_category_id` у
-    GdeSlon), значение — наш атомик (уточняется словом в названии внутри его группы), или
+    `category_map`: ключ — узел фида (по умолчанию лист дерева по имени, `node_key`), значение —
+    наш атомик (уточняется словом в названии внутри его группы), или
     ключ ГРУППЫ (атомик целиком из названия; не нашли — `unmapped` с подсказкой группы), или
     `None` (узел осознанно не импортируем). Узла в словаре нет — `unmapped`.
     """
@@ -358,6 +358,10 @@ class StoreConnector:
     kids_height_map: ClassVar[dict[str, ItemSize]] = {}  # детское: рост → KIDS_H_*
     kids_shoe_map: ClassVar[dict[str, ItemSize]] = {}  # детская обувь → KIDS_S_*
     extra_lexicon: ClassVar[dict[str, tuple[str, ...]]] = {}
+    # Слово названия сильнее узла (Zarina, Gate31, befree): узлы магазина широкие или вовсе не про
+    # тип вещи, а названия чистые — тип первым словом. Узел «не импортируем» всё равно сильнее
+    # слова. Без флага — базовый порядок: атомик узла, слово уточняет только внутри его группы.
+    title_first: ClassVar[bool] = False
     extra_excluded_title_tokens: ClassVar[frozenset[str]] = frozenset()
     extra_excluded_node_tokens: ClassVar[frozenset[str]] = frozenset()
 
@@ -453,9 +457,26 @@ class StoreConnector:
     def resolve_category(self, raw: RawOffer) -> CategoryResolution:
         """Категория карточки со следом происхождения (см. `CategoryResolution`)."""
         node = self.node_key(raw)
-        if node is None or node not in self._category_map:
-            return CategoryResolution(None, None, None, False)
-        return self.resolution_for(self._category_map[node], self.match_title(raw))
+        known = node is not None and node in self._category_map
+        target = self._category_map[node] if known and node is not None else None
+        title = self.match_title(raw)
+        if not self.title_first:
+            if not known:
+                return CategoryResolution(None, None, None, False)
+            return self.resolution_for(target, title)
+        # `title_first`: узел «не импортируем» → слово по всему лексикону → атомик узла (или
+        # подсказка группы) → очередь модератора, если узла в словаре нет. `node_category_key` —
+        # только атомик самого узла: по нему карта CRM заводит AUTO-строку, и решение модератора
+        # по узлу не переклеивает карточки, чей атомик пришёл из слова (QA 21.09, дефект 2).
+        if known and target is None:
+            return CategoryResolution(None, None, None, True)
+        atomic = self.atomic_from_title(title)
+        if atomic is None:
+            if target is None:
+                return CategoryResolution(None, None, None, False)
+            return self.resolution_for(target, title)
+        node_atomic = target if target in ATOMIC_TO_GROUP else None
+        return CategoryResolution(atomic, ATOMIC_TO_GROUP[atomic], node_atomic, False)
 
     def resolution_for(self, target: str | None, title: str) -> CategoryResolution:
         """Значение словаря (атомик, ключ группы или `None`) + название → итог по карточке.

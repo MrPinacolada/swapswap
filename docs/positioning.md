@@ -116,6 +116,6 @@ Shop-призмы», роадмап Shop, п. 17). Наружу это слов�
 | `.claude/skills/ads-ru/` и `.claude/agents/ads-*.md` | цель «приведённый отдающий», эталонные тексты «Отдай / Забери», стоп-лист покупательских слов | указатель в `SKILL.md`, `brand-voice.md` и во всех 12 агентах; справочники не переписаны |
 | `marketing/brand.py` (MARQUEE), `marketing/vk_cover.py`, `marketing/README.md` | «Даром · Своп · … · Без денег», «Отдай, что не носишь» | не переписано |
 | `marketing/store_screens.py` | «Даром, рядом с домом» (вдобавок запрещённое «рядом») | не переписано |
-| `docs/appstore-listing.md`, `docs/operations/google-play-release.md` | «Свайпай и забирай одежду даром», «Вещи в твоём районе», ключи «обмен одеждой» | не переписано, гейт `content-marketer` |
+| `docs/appstore-listing.md`, `docs/operations/google-play-release.md` | «Свайпай и забирай одежду даром», «Вещи в твоём районе», ключи «обмен одеждой» | ✅ переписано 2026-09-29 (гейт `content-marketer`): `marketing/stores/2026-09-29-shop/final.md`; в сторы вносит владелец |
 | `backend/app/legal/tos.md` | «специализируется на безвозмездной передаче одежды»; раздела «Партнёрские предложения магазинов» (требование `03-legal-gate.md`) нет | за владельцем |
 | `mobile/src/screens/onboarding/OnboardingScreen.tsx` | «Отдай, что не носишь», «Обмен одеждой за баллы» | живёт только при выключенном Shop-флаге |

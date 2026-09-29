@@ -48,7 +48,7 @@ SM = async_sessionmaker[AsyncSession]
 
 # Ключи из реестра: у первого в тестах есть строка магазина, у второго — нет.
 KEY_A = "admitad_finn_flare"
-KEY_B = "gdeslon_zarina"
+KEY_B = "admitad_ostin"
 NODE_PENDING = "node-pending"
 NODE_AUTO = "node-auto"
 NODE_IGNORED = "node-ignored"

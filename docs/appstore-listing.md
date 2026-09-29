@@ -13,41 +13,13 @@
 5. `03-profile.png` — профиль (баллы «не деньги» — полезно и для ревью)
 6. `00-onboarding.png` — онбординг «Отдай, чтобы брать» (опц.)
 
-## Тексты (драфты)
+## Тексты
 
-**Subtitle (≤30):** `Свайпай и забирай одежду даром`
-
-**Promotional Text (88/170, owner-финал 2026-07-24 — без каких-либо отсылок к соседям):**
-`Тиндер для одежды: отдай скучную кофту, забери платье - даром. Твой шкаф скажет спасибо.`
-
-**Description (982 симв., финал — content-marketer + humanizer-ru, 2026-07-24):**
-
-```
-Шкаф ломится, а надеть нечего? Знакомо. Отдай, что не носишь. Забери, что понравится.
-
-SWAP - Тиндер для одежды. Свайпай карточки вещей из своего района: зацепило - жми
-«Хочу забрать». Хозяйка сама решает, кому доверить вещь. Выбрала тебя - открывается
-чат. Договорились, встретились, забрала. Никаких курьеров и доставки: из рук в руки.
-
-Деньги тут не ходят. Ходят баллы. Цену считает приложение - по категории и состоянию,
-торговаться не о чем. Баллы приходят, когда твою вещь забирают, и тратятся, когда
-забираешь ты. На старте дарим приветственный бонус. Баллы - это показатель активности,
-а не деньги: их нельзя купить или передать.
-
-Каждую вещь проверяем до публикации. Рваное, грязное, бельё и носки не пройдут -
-гигиена. Состояние честное: застиранная футболка «почти новой» не прикинется.
-
-И да, примерка: примеряй вещи и целые образы на своё фото - нейросеть покажет,
-как сядет. Ещё до встречи.
-
-Сейчас работаем в Казани, по районам. Твой шкаф скажет спасибо.
-```
-
-**Keywords (≤100, без пробелов после запятых):**
-`одежда даром,отдам даром,обмен одеждой,своп,вещи бесплатно,секонд хенд,гардероб,расхламление`
-
-**What's New (1.0):**
-`Первый релиз SWAP: свайп-лента вещей рядом, обмен даром при встрече, баллы за отданное, гардероб и примерка образов.`
+**Актуальные тексты (Shop-first, 2026-09-29): `marketing/stores/2026-09-29-shop/final.md`** — название,
+подзаголовок, рекламный текст, описание, ключевые слова, «Что нового» для 0.1.4. Прежние тексты
+(«Свайпай и забирай одежду даром», «из своего района», «по районам», ключ «обмен одеждой») сняты:
+позиционирование сменилось (`docs/positioning.md`), а часть формулировок запрещена брендом.
+Описание и ключевые слова в App Store меняются только вместе с версией — вписывать при отправке 0.1.4.
 
 **Support URL:** `https://swapswap.ru` · **Marketing URL:** `https://swapswap.ru`
 **Privacy Policy URL:** `https://swapswap.ru/legal/privacy`
@@ -63,9 +35,11 @@ SWAP - Тиндер для одежды. Свайпай карточки вещ�
 - **Notes (EN, драфт):**
 
 ```
-SWAP is a Russia-only app where people give away clothes to each other for free
-(gifting between individuals). Nothing is sold: there are no payments, no ads,
-and no in-app purchases.
+SWAP is a Russia-only clothing app with three feeds. SWAP Shop and SWAP Kids show
+clothes from third-party online stores via affiliate links: tapping «В магазин»
+opens the store's own website in the browser; nothing is sold or paid inside the
+app. SWAP Даром is gifting between individuals (clothes given away for free).
+There are no in-app purchases on iOS.
 
 Sign-in is phone + one-time code delivered via voice call to Russian numbers.
 Please use the demo account provided in the App Review contact notes below
@@ -82,14 +56,18 @@ Profile → Settings. The app UI is in Russian; distribution is Russia-only.
 
 ## App Privacy (nutrition labels — шпаргалка ответов)
 
-- **Data Used to Track You: НЕТ** (трекинга и рекламы нет — ATT не нужен).
+- **Data Used to Track You: НЕТ.** С 0.1.4 в сборке AppMetrica (D-165), но без AdSupport/IDFA и без
+  запроса ATT; атрибуция iOS только через SKAdNetwork.
 - **Data Linked to You** (collected, linked to identity):
   - Contact Info → Phone Number (аккаунт/вход)
   - Name (профиль)
   - User Content → Photos or Videos (фото вещей/аватар/примерка), Other UGC (сообщения чата)
-  - Location → Coarse + Precise (лента по району; precise — только если ставит пин; отдельное согласие)
+  - Location → Coarse + Precise (лента по городу; precise — только если ставит пин; отдельное согласие)
   - Identifiers → User ID
   - Usage Data → Product Interaction (first-party аналитика)
+- **Data Not Linked to You** (AppMetrica, с 0.1.4): Identifiers → Device ID; Usage Data → Product
+  Interaction; Location → Coarse Location (по IP). Цель — Analytics (+ Developer's Advertising or
+  Marketing для Device ID: измерение своей рекламы).
 - Purpose везде: App Functionality (+ Analytics для Usage Data). Third-party advertising: НЕТ.
 
 ## Анкета возрастного рейтинга (2026, шкала 4+/9+/13+/16+/18+)

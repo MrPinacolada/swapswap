@@ -342,14 +342,14 @@ async def test_pick_attr_candidates_order_and_exclusions(
 ) -> None:
     _attrs_on(
         monkeypatch,
-        shop_disabled_connectors="gdeslon_zarina",
+        shop_disabled_connectors="admitad_sportmaster",
         shop_attrs_disabled_stores="admitad_off",
     )
     s = get_settings()
     ff = await _store(sm, "admitad_finn_flare")
     sela = await _store(sm, "admitad_sela")
     ostin = await _store(sm, "admitad_ostin")
-    zarina = await _store(sm, "gdeslon_zarina")  # выключен окружением, строка enabled
+    sport = await _store(sm, "admitad_sportmaster")  # выключен окружением, строка enabled
     off = await _store(sm, "admitad_off")  # атрибуты выключены по магазину
     purged = await _store(sm, "admitad_purged", ai_processing_disabled=True)
     hidden = await _store(sm, "admitad_hidden", enabled=False)
@@ -361,7 +361,7 @@ async def test_pick_attr_candidates_order_and_exclusions(
         "ostin": await _prod(sm, ostin, "o1", [A], first_seen_at=now),
         "sold": await _prod(sm, sela, "s3", [A], status=ShopProductStatus.SOLD_OUT),
     }
-    for store in (zarina, off, purged, hidden):
+    for store in (sport, off, purged, hidden):
         await _prod(sm, store, f"x{store}", [A])
 
     async with sm() as session:

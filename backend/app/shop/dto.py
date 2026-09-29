@@ -9,7 +9,7 @@ from typing import Literal
 
 from app.models.enums import ItemSize
 
-NetworkKey = Literal["admitad", "gdeslon"]
+NetworkKey = Literal["admitad"]
 Placement = Literal["main", "kids", "both"]
 Branch = Literal["women", "kids"]
 # Пол детской вещи по сегменту фида (план ленты 25.09, Ф3): «Девочки» / «Мальчики» / обе.
@@ -20,10 +20,10 @@ Audience = Literal["GIRL", "BOY", "UNISEX"]
 class RawOffer:
     """Один `<offer>` сети как есть, до всякой бизнес-логики.
 
-    `group_key` — ключ модели в терминах сети (Admitad: `group_id`; GdeSlon: артикул), сам по
-    себе ещё не карточка: карточку (модель × цвет) собирает `StoreConnector.product_key`.
-    `category_path` — имена узлов от корня к листу, если сеть отдаёт дерево (Admitad); у GdeSlon
-    пусто, там только сетевой `category_id` (`gs_category_id`).
+    `group_key` — ключ модели в терминах сети (Admitad: `group_id`), сам по себе ещё не карточка:
+    карточку (модель × цвет) собирает `StoreConnector.product_key`.
+    `category_path` — имена узлов от корня к листу (дерево `categories` фида); без дерева пусто,
+    остаётся только `category_id`.
     `params` — `<param name=…>` фида, значения списком (Материал бывает несколько раз на SKU).
     `attrs` — прочие поля сети, нужные нормализации (rgb цвета, vendorCode, original_picture)."""
 

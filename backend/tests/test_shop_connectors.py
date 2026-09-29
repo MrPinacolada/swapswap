@@ -19,6 +19,8 @@ import httpx
 import pytest
 
 from app.models.enums import ItemSize
+from app.shop.connectors.admitad_befree import AdmitadBefreeConnector
+from app.shop.connectors.admitad_befree import full_size_picture as befree_full_size
 from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector, clean_title
 from app.shop.connectors.admitad_ekonika import full_size_picture as ekonika_full_size
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
@@ -38,7 +40,6 @@ from app.shop.connectors.admitad_sela import AdmitadSelaConnector, strip_footnot
 from app.shop.connectors.admitad_sportmaster import AdmitadSportmasterConnector
 from app.shop.connectors.admitad_thecultt import AdmitadTheCulttConnector, size_label
 from app.shop.connectors.base import EXCLUDED_ATOMICS, StoreConnector
-from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.dto import NormalizedProduct, RawOffer
 from app.shop.networks.admitad import AdmitadAdapter, parse_legal_info
 from app.shop.networks.base import (
@@ -49,7 +50,6 @@ from app.shop.networks.base import (
     parse_money,
     redact_url,
 )
-from app.shop.networks.gdeslon import GdeSlonAdapter, parse_advertiser, parse_erid
 from app.shop.registry import CONNECTORS, enabled_connectors, parse_disabled
 from app.shop.sync import build_products
 
@@ -72,14 +72,17 @@ EKONIKA_XML = (FIXTURES / "admitad_ekonika.xml").read_bytes()
 # узлам; бренд, магазин, ссылки и описания вымышленные, параметры, цены, размеры и пути кадров
 # живые.
 GATE31_XML = (FIXTURES / "admitad_gate31.xml").read_bytes()
+# befree (Admitad 28532), живой фид 29.09: 38 офферов по узлам и случаям; бренд, магазин,
+# ссылки и описания вымышленные, параметры, цены, дерево и пути кадров живые.
+BEFREE_XML = (FIXTURES / "admitad_befree.xml").read_bytes()
 # 6476 = магазин без единого `param` (SELA): заголовок из `<name>`, узел — подпуть без корня и
 # пола с разрешением по префиксам, детская ветка переводом.
 SELA_XML = (FIXTURES / "admitad_sela.xml").read_bytes()
-GDESLON_PAGE = (FIXTURES / "gdeslon_apparel_page1.xml").read_bytes()
-GDESLON_SHOPS = (FIXTURES / "gdeslon_shops.xml").read_bytes()
 
 CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret"  # noqa: S105 — фейк
+# Ключ сети в query (так было у GdeSlon, выпилен 29.09): маскировка `networks/base` держится для
+# любой следующей такой сети.
 GS_TOKEN = "test-gs-token"  # noqa: S105 — фейк
 WEBSITE_ID = "777"
 
@@ -613,259 +616,6 @@ def test_finn_flare_size_table() -> None:
     shoe = connector.normalize([_ff("sh1", "g20", "Кеды из замши", "1024", size="39")])
     assert shoe.category_key == "FOOTWEAR_SNEAKERS"
     assert shoe.skus[0].size is ItemSize.SHOE_39
-
-
-# ── GdeSlon ──────────────────────────────────────────────────────────────────────────────────
-
-
-def _yml_page(offers: list[ET.Element], total: int) -> bytes:
-    root = ET.Element("yml_catalog", {"date": "2026-09-20 12:38:13"})
-    info = ET.SubElement(root, "info")
-    ET.SubElement(info, "documents_number").text = str(total)
-    container = ET.SubElement(root, "offers")
-    container.extend(offers)
-    return bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
-
-
-def _gdeslon_transport(
-    requests: list[httpx.Request], *, page_size: int | None = None
-) -> httpx.MockTransport:
-    all_offers = list(ET.fromstring(GDESLON_PAGE).iter("offer"))  # noqa: S314 — фикстура
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        assert (
-            request.url.params.get("_gs_at") == GS_TOKEN
-            or request.url.params.get("api_token") == GS_TOKEN
-        ), "ключ сети в query"
-        if request.url.path == "/api/users/shops.xml":
-            return httpx.Response(200, content=GDESLON_SHOPS)
-        if request.url.path == "/api/search.xml":
-            assert request.url.params["m"] == "110385"
-            page = int(request.url.params["p"])
-            if page_size is None:
-                body = GDESLON_PAGE if page == 1 else _yml_page([], len(all_offers))
-            else:
-                chunk = all_offers[(page - 1) * page_size : page * page_size]
-                body = _yml_page(chunk, len(all_offers))
-            return httpx.Response(200, content=body)
-        return httpx.Response(404)
-
-    return httpx.MockTransport(handler)
-
-
-def _gdeslon_adapter(
-    requests: list[httpx.Request], *, page_size: int = 100, sleeps: list[float] | None = None
-) -> GdeSlonAdapter:
-    async def sleep(s: float) -> None:
-        if sleeps is not None:
-            sleeps.append(s)
-
-    client = httpx.AsyncClient(
-        transport=_gdeslon_transport(requests, page_size=None if page_size == 100 else page_size)
-    )
-    return GdeSlonAdapter(GS_TOKEN, client=client, page_size=page_size, sleep=sleep)
-
-
-@pytest.fixture
-async def zarina_offers() -> list[RawOffer]:
-    adapter = _gdeslon_adapter([])
-    try:
-        return [o async for o in adapter.fetch_catalog("110385")]
-    finally:
-        await adapter.aclose()
-
-
-async def test_gdeslon_search_pages_until_documents_number() -> None:
-    requests: list[httpx.Request] = []
-    sleeps: list[float] = []
-    adapter = _gdeslon_adapter(requests, sleeps=sleeps)
-    try:
-        offers = [o async for o in adapter.fetch_catalog("110385")]
-    finally:
-        await adapter.aclose()
-    assert len(offers) == 38
-    assert [r.url.params["p"] for r in requests] == ["1"], "38 ≤ documents_number: вторая не нужна"
-    assert sleeps == []
-
-    first = offers[0]
-    assert first.id == "11568664644605706000"
-    assert first.attrs["article"] == "FX2603122808-38"
-    assert first.category_id == "1116"
-    assert first.category_path == ()
-    assert first.params == {}
-    assert first.erid == "2SDnjXXXXXX"
-    assert "goto=" in first.url
-    assert first.destination_url == "https://fixture.example/catalog/product/FX2603122808-38"
-    assert first.pictures == ["https://cdn.example/commodities/x/big.jpg"]
-    assert first.attrs["original_picture"] == "https://cdn.example/orig/x.webp"
-    assert first.stock is None and first.available is True
-    assert (first.price, first.old_price) == (1799, 1799)
-
-    # постранично: 20 + 18, пауза между страницами одна, третьей страницы нет
-    requests.clear()
-    sleeps.clear()
-    adapter = _gdeslon_adapter(requests, page_size=20, sleeps=sleeps)
-    try:
-        paged = [o async for o in adapter.fetch_catalog("110385")]
-    finally:
-        await adapter.aclose()
-    assert len(paged) == 38
-    assert [r.url.params["p"] for r in requests] == ["1", "2"]
-    assert sleeps == [0.3]
-
-    # 19 + 19 = ровно documents_number: останавливаемся по счётчику, не ходим за пустой третьей
-    requests.clear()
-    adapter = _gdeslon_adapter(requests, page_size=19)
-    try:
-        assert len([o async for o in adapter.fetch_catalog("110385")]) == 38
-    finally:
-        await adapter.aclose()
-    assert [r.url.params["p"] for r in requests] == ["1", "2"]
-
-
-async def test_gdeslon_token_never_reaches_httpx_log(caplog: pytest.LogCaptureFixture) -> None:
-    requests: list[httpx.Request] = []
-    adapter = _gdeslon_adapter(requests)
-    with caplog.at_level("INFO", logger="httpx"):
-        try:
-            await adapter.fetch_store("110385")
-            _ = [o async for o in adapter.fetch_catalog("110385")]
-        finally:
-            await adapter.aclose()
-    httpx_lines = [r.getMessage() for r in caplog.records if r.name == "httpx"]
-    assert httpx_lines, "httpx пишет строку на запрос — на ней и проверяем маску"
-    assert all(GS_TOKEN not in line for line in httpx_lines), httpx_lines
-    assert any("_gs_at=***" in line for line in httpx_lines)
-    assert any("api_token=***" in line for line in httpx_lines)
-
-
-async def test_gdeslon_fetch_store_from_shops_xml() -> None:
-    requests: list[httpx.Request] = []
-    adapter = _gdeslon_adapter(requests)
-    try:
-        store = await adapter.fetch_store("110385")
-        with pytest.raises(NetworkError):
-            await adapter.fetch_store("999999")
-    finally:
-        await adapter.aclose()
-    assert store.external_id == "110385"
-    assert store.name == "fixture.example"
-    assert store.site_url == "https://fixture.example/"
-    assert store.logo_url == "https://cdn.example/logos/big.png"
-    assert store.kind == "Физическое лицо"
-    assert store.ad_mark_text
-    assert store.ad_mark_text.startswith("Реклама. Рекламодатель АО «ФИКСТУРА»")
-    assert store.erid_default == "2SDnjXXXXXX"
-    assert (store.legal_name, store.inn) == ("АО «ФИКСТУРА»", "0000000000")
-    assert [(t.id, t.title, t.rate) for t in store.tariffs][:2] == [
-        ("1898", "Оплаченный заказ", "8.0"),
-        ("1899", "Оплаченный заказ с применением промокода", "2.0"),
-    ]
-    from app.models.enums import ShopNetwork
-    from app.services.shop_service import build_out_url
-
-    assert build_out_url(ShopNetwork.GDESLON, "https://af.example/cm/k/?mid=1&goto=x", "sess") == (
-        "https://af.example/cm/k/?mid=1&goto=x"
-    ), "имя SubID-параметра у сети не выяснено: ссылка как есть"
-    assert parse_erid("… https://fixture.example/ erid 2SDnjAbC") == "2SDnjAbC"
-    assert parse_advertiser("Реклама. Рекламодатель ООО «Ромашка» ИНН 7700000000, x") == (
-        "ООО «Ромашка»",
-        "7700000000",
-    )
-
-
-def test_zarina_fixture_end_to_end(zarina_offers: list[RawOffer]) -> None:
-    connector = CONNECTORS["gdeslon_zarina"]
-    assert isinstance(connector, GdeSlonZarinaConnector)
-    products, report = build_products(connector, zarina_offers)
-
-    assert report.offers_total == 38
-    assert report.offers_duplicate == 5, "дубли на границах страниц считаются один раз"
-    assert report.offers_dropped_branch == 0
-    assert report.cards_total == 25
-
-    # бельё исключено по словам
-    excluded = {p.external_key: p.exclusion_reason for p in products if p.exclusion_reason}
-    assert excluded == {
-        "FX2605122606": "excluded_word:бюстгальтер",
-        "FX2605121908": "excluded_word:трусы",
-        "BRAZ5L26": "excluded_word:трусы",
-        "FX2605121902": "excluded_word:трусы",
-        "MICRO5L26": "excluded_word:бюстгальтер",
-    }
-    assert report.cards_excluded == 5
-
-    # варианты одного артикула → одна карточка, без размеров
-    pants = next(p for p in products if p.external_key == "FX2603122808")
-    assert pants.has_sizes is False
-    assert pants.skus == []
-    assert pants.title == "Домашние брюки из ажурного хлопка"
-    assert pants.price == 1299, "минимум по вариантам"
-    assert pants.old_price == 1799
-    assert pants.category_key == "BOTTOMS_PANTS"
-    assert pants.erid == "2SDnjXXXXXX"
-    assert "goto=" in pants.out_url
-    assert pants.destination_url == "https://fixture.example/catalog/product/FX2603122808-20"
-    assert "af.example" not in pants.destination_url
-    assert len(pants.pictures) == 1
-    assert pants.attrs.branch == "women"
-    assert pants.attrs.color is None
-    assert pants.external_category_id == "1116"
-    assert len([p for p in products if p.external_key == "TOP0326"]) == 1
-
-    # атомик из слова названия, а не из gs_category_id
-    by_title = {p.title: p.category_key for p in products}
-    assert by_title["Джинсы широкие с высокой посадкой"] == "BOTTOMS_JEANS"
-    assert by_title["Юбка миди из искусственной замши"] == "BOTTOMS_SKIRTS"
-    assert by_title["Куртка оверсайз из пальтовой ткани"] == "OUTERWEAR_JACKETS"
-    assert by_title["Толстовка с вышивкой на груди"] == "TOPS_HOODIES"
-    assert by_title["Жилет утепленный"] == "OUTERWEAR_VESTS"
-    assert by_title["Джинсовая рубашка"] == "TOPS_SHIRTS"
-    assert by_title["Базовая майка из хлопка"] == "TOPS_TSHIRTS"
-    assert by_title["Джоггеры с контрастными деталями"] == "BOTTOMS_PANTS"
-    assert report.cards_mapped == 20
-    assert report.cards_unmapped == 0
-
-
-def test_zarina_mens_dropped_and_unmapped_gets_group_hint() -> None:
-    connector = CONNECTORS["gdeslon_zarina"]
-
-    def gs(offer_id: str, article: str, title: str, gs_category: str) -> RawOffer:
-        return RawOffer(
-            id=offer_id,
-            group_key=article,
-            title=title,
-            price=999,
-            old_price=None,
-            pictures=["https://cdn.example/x.jpg"],
-            url="https://af.example/cm/k/?mid=110385&goto=x&erid=E",
-            destination_url="https://fixture.example/p",
-            category_id=gs_category,
-            category_path=(),
-            attrs={"article": article, "tagging_ads": "Реклама erid E"},
-            erid="E",
-        )
-
-    offers = [
-        gs("1", "M1-1", "Футболка мужская базовая", "1924"),
-        gs("2", "K1-1", "Комплект из двух предметов", "1924"),
-        gs("3", "K1-2", "Комплект из двух предметов", "1924"),
-        gs("4", "X1-1", "Нечто без имени", "4242"),
-    ]
-    products, report = build_products(connector, offers)
-    assert report.offers_dropped_branch == 1
-    assert {p.external_key for p in products} == {"K1", "X1"}
-    kit = next(p for p in products if p.external_key == "K1")
-    assert (kit.category_key, kit.group_key, kit.exclusion_reason) == (None, "TOPS", None)
-    other = next(p for p in products if p.external_key == "X1")
-    assert (other.category_key, other.group_key) == (None, None)
-    assert report.cards_unmapped == 2
-    assert report.unmapped_nodes["1924"].group_key == "TOPS"
-    assert report.unmapped_nodes["4242"].group_key is None
-    nodes = report.as_dict()["unmapped_nodes"]
-    assert isinstance(nodes, list)
-    assert nodes[0]["examples"] == ["Комплект из двух предметов"]
 
 
 # ── Ostin (Admitad): детская ветка и склейка цветов ──────────────────────────────────────────
@@ -2241,6 +1991,147 @@ def test_gate31_slug_params_branch_category() -> None:
     assert resolve("Сет Киран", ("КОЛЛЕКЦИИ", "НОВИНКИ КОЛЛЕКЦИИ")) == (None, None, False)
 
 
+# ── befree (Admitad 28532): плоское дерево, пол в параметре, размер в фиде не набор ───────────
+
+
+@pytest.fixture
+async def befree_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(BEFREE_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("28532")]
+    finally:
+        await adapter.aclose()
+
+
+def test_befree_fixture_end_to_end(befree_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_befree"]
+    assert isinstance(connector, AdmitadBefreeConnector)
+    assert connector.placement == "main"
+    products, report = build_products(connector, befree_offers)
+
+    # Мужское (`param[Пол]` и узел «… мужские») отброшено; карточка = оффер (артикул / цвет).
+    assert (report.offers_total, report.offers_dropped_branch, report.cards_total) == (38, 2, 36)
+    assert {p.external_key for p in products} == {
+        o.id for o in befree_offers if o.param("Пол") == "female"
+    }
+    assert all(p.attrs.branch == "women" for p in products)
+    by_id = {p.external_key: p for p in products}
+
+    # Бельё, купальники, носки, колготки, украшения, для волос, для дома, домашнее и спорт — мимо;
+    # перчатки, ремни, шопперы, поясные сумки, рюкзаки — тоже (владелец 29.09); галстук в «Шарфах»
+    # — словом. В очередь модератора ничего.
+    assert report.excluded_reasons == {
+        "excluded_node:Бюстгальтеры": 1,
+        "excluded_node:Трусы": 1,
+        "excluded_word:галстук": 1,
+        "excluded_word:корсет": 1,
+        "excluded_word:лиф": 1,
+        "excluded_word:носки": 1,
+        "ignored_node:Аксессуары для волос": 1,
+        "ignored_node:Колготки": 1,
+        "ignored_node:Украшения": 1,
+        "ignored_node:Товары для дома": 1,
+        "ignored_node:Домашние шорты": 1,
+        "ignored_node:Спортивные брюки": 1,
+        "ignored_node:Перчатки": 1,
+        "ignored_node:Ремни": 2,
+    }
+    assert (report.cards_mapped, report.cards_unmapped, report.cards_excluded) == (21, 0, 15)
+
+    # Слово названия перебивает узел, в том числе вне его группы (`title_first`); узел остаётся
+    # атомиком для карты CRM.
+    def cat(key: str) -> tuple[str | None, str | None]:
+        return by_id[key].category_key, by_id[key].node_category_key
+
+    assert cat("Mom15/103") == ("BOTTOMS_JEANS",) * 2
+    assert cat("BF2622121011/66") == ("TOPS_TOPS", "TOPS_TSHIRTS")  # «Топ» в «Майках»
+    assert cat("BF2631526056/23") == ("OUTERWEAR_VESTS", "TOPS_SWEATERS")  # жилет в «Джемперах»
+    assert cat("BF2631414046/50") == ("DRESSES_DRESSES", "TOPS_SHIRTS")  # платье в «Блузках»
+    assert cat("BF2641601097/37") == ("OUTERWEAR_PUFFERS", "OUTERWEAR_JACKETS")
+    assert cat("BF2626683019/9") == ("FOOTWEAR_SHOES", "FOOTWEAR_SANDALS")  # «Туфли-мюли»
+    # Узел «не импортируем» сильнее слова: парео в «Ремнях» не становится пляжной вещью.
+    assert by_id["BF2625346047/99"].exclusion_reason == "ignored_node:Ремни"
+    # Слова магазина: джортсы, кепи, чепчик.
+    assert cat("BF2532211004/1")[0] == "BOTTOMS_SHORTS"
+    assert cat("BF2635340025/62")[0] == "ACC_HATS"
+    assert cat("BF2645340032/60")[0] == "ACC_HATS"
+    # «Кросс-боди» — сумки: стоп-слово «боди» в имени узла для него снято.
+    assert cat("BF2645457020/13") == ("BAGS_BAGS",) * 2
+
+    # Размеров нет: в фиде один случайный размер на цвет, а на сайте их больше.
+    assert all(p.skus == [] and p.has_sizes is False for p in products)
+
+    card = by_id["Mom15/103"]
+    assert card.title == "Джинсы мом с высокой посадкой"
+    assert (card.price, card.old_price) == (999, 3299)
+    assert card.attrs.color == "голубой" and card.vendor == "FIXTURE"
+    assert card.description == (
+        "- Джинсы мом с высокой посадкой: описание модели для фикстуры\n"
+        "- Вторая строка описания, без бренда"
+    )
+    assert card.erid == "FyErid000"
+    assert card.destination_url == "https://fixture-young.example/zhenskaya/product/Mom15/103"
+    # Кадры 1024 вместо превью 400, порядок фида, в том числе `_100` последним.
+    assert len(card.pictures) == 8
+    assert all("/rest/V1/images/1024/" in u for p in products for u in p.pictures)
+    assert card.pictures[0] == (
+        "https://img.fixture-young.example/rest/V1/images/1024/product/images/Mom15/Mom15_103_1.jpg"
+    )
+    assert card.pictures[-1].endswith("/Mom15_103_100.jpg")
+    # Строчный `<model>` — берём `<name>` с заглавной.
+    assert by_id["BF2611120010MEL/33"].title == "Футболка базовая плотная"
+    assert by_id["BF2641120029/1"].pictures and len(by_id["BF2641120029/1"].pictures) == 1
+
+    products2, _ = build_products(connector, befree_offers)
+    assert [p.content_hash for p in products] == [p.content_hash for p in products2]
+
+
+def test_befree_branch_title_and_pictures() -> None:
+    connector = CONNECTORS["admitad_befree"]
+
+    def offer(node: str, title: str, gender: str = "female", name: str | None = None) -> RawOffer:
+        return RawOffer(
+            id="A1/1",
+            group_key="1",
+            title=title,
+            price=999,
+            old_price=None,
+            pictures=[],
+            url="https://ad.example/g/x",
+            destination_url=None,
+            category_id="1",
+            category_path=(node,),
+            params={"Пол": [gender]},
+            attrs={"name": name} if name else {},
+        )
+
+    assert connector.branch_of(offer("Футболки", "Футболка")) == "women"
+    assert connector.branch_of(offer("Футболки", "Футболка", gender="male")) is None
+    assert connector.branch_of(offer("Кроссовки мужские", "Кеды")) is None, "узел «мужские»"
+    no_tree = offer("Футболки", "Футболка")
+    no_tree.category_path = ()
+    assert connector.branch_of(no_tree) is None
+
+    assert connector.display_title(offer("Футболки", "футболка базовая")) == "Футболка базовая"
+    assert connector.display_title(offer("Футболки", "футболка", name="Футболка из хлопка")) == (
+        "Футболка из хлопка"
+    )
+    assert connector.product_key(offer("Футболки", "Футболка")) == "A1/1"
+
+    assert befree_full_size(
+        "https://cdn.x.example/rest/V1/images/400/product/images/A/A_1.jpg"
+    ) == ("https://cdn.x.example/rest/V1/images/1024/product/images/A/A_1.jpg")
+    assert befree_full_size("https://cdn.x.example/rest/V1/images/32/p/A_2.jpg") == (
+        "https://cdn.x.example/rest/V1/images/1024/p/A_2.jpg"
+    ), "любая ширина"
+    assert befree_full_size("https://cdn.x.example/p/A_3.jpg") == "https://cdn.x.example/p/A_3.jpg"
+
+    # Узел «не импортируем» сильнее слова: сумка-брелок в «Товарах для дома» не становится сумкой
+    # и не попадает в очередь модератора.
+    home = connector.normalize([offer("Товары для дома", "Сумка-брелок")])
+    assert home.exclusion_reason == "ignored_node:Товары для дома"
+
+
 # ── общее ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -2253,17 +2144,19 @@ ALL_CONNECTORS = [
     "admitad_sela",
     "admitad_ekonika",
     "admitad_gate31",
-    "gdeslon_zarina",
+    "admitad_befree",
 ]
 
 
 def test_registry_disabled_connectors() -> None:
     assert list(CONNECTORS) == ALL_CONNECTORS
     assert all(isinstance(c, StoreConnector) for c in CONNECTORS.values())
-    assert parse_disabled(" Gdeslon_Zarina ,, ") == {"gdeslon_zarina"}
+    assert parse_disabled(" Admitad_Sportmaster ,, ") == {"admitad_sportmaster"}
     assert parse_disabled(None) == frozenset()
-    enabled = enabled_connectors(SimpleNamespace(shop_disabled_connectors="gdeslon_zarina,ostin"))
-    assert [c.key for c in enabled] == [k for k in ALL_CONNECTORS if k != "gdeslon_zarina"]
+    enabled = enabled_connectors(
+        SimpleNamespace(shop_disabled_connectors="admitad_sportmaster,ostin")
+    )
+    assert [c.key for c in enabled] == [k for k in ALL_CONNECTORS if k != "admitad_sportmaster"]
     assert [c.key for c in enabled_connectors(object())] == ALL_CONNECTORS
     assert [
         c.key for c in enabled_connectors(SimpleNamespace(shop_disabled_connectors=None))
@@ -2312,28 +2205,28 @@ def test_jewelry_glasses_and_tights_are_out_of_every_shop_feed() -> None:
     )
     assert tights.exclusion_reason == "excluded_category:UNDER_TIGHTS"
 
-    # слово названия (Zarina: узел даёт в лучшем случае группу, атомик — из названия)
-    zarina = CONNECTORS["gdeslon_zarina"]
+    # слово названия (Gate31, «Новинки коллекции»: у узла типа нет, атомик — из названия)
+    gate = CONNECTORS["admitad_gate31"]
 
-    def gs(offer_id: str, title: str) -> RawOffer:
+    def novelty(offer_id: str, title: str) -> RawOffer:
         return RawOffer(
             id=offer_id,
-            group_key="FX1",
+            group_key=None,
             title=title,
             price=999,
             old_price=None,
             pictures=["https://cdn.example/x.jpg"],
-            url="https://af.example/cm/k/?mid=110385&goto=x&erid=E",
-            destination_url="https://fixture.example/p",
-            category_id="1924",
-            category_path=(),
-            attrs={"article": f"FX1-{offer_id}"},
+            url="https://ad.example/g/x/?erid=E",
+            destination_url=f"https://fixture.example/product/{offer_id}",
+            category_id="novelties",
+            category_path=("КОЛЛЕКЦИИ", "НОВИНКИ КОЛЛЕКЦИИ"),
+            params={"gender": ["female"]},
         )
 
-    assert zarina.normalize([gs("z1", "Серьги с подвесками")]).exclusion_reason == (
+    assert gate.normalize([novelty("z1", "Серьги с подвесками")]).exclusion_reason == (
         "excluded_category:ACC_JEWELRY"
     )
-    assert zarina.normalize([gs("z2", "Солнцезащитные очки")]).exclusion_reason == (
+    assert gate.normalize([novelty("z2", "Солнцезащитные очки")]).exclusion_reason == (
         "excluded_category:ACC_GLASSES"
     )
     # а ремни, сумки, перчатки, шапки и шарфы остаются: это аксессуары одежды
@@ -2344,7 +2237,7 @@ def test_jewelry_glasses_and_tights_are_out_of_every_shop_feed() -> None:
         ("Шапка бини", "ACC_HATS"),
         ("Шарф из шерсти", "ACC_SCARVES"),
     ):
-        keep = zarina.normalize([gs("z3", title)])
+        keep = gate.normalize([novelty("z3", title)])
         assert (keep.exclusion_reason, keep.category_key) == (None, atomic), title
 
 
@@ -2361,18 +2254,6 @@ def test_exclusion_tokens_are_exact_not_prefix() -> None:
 async def test_malformed_xml_becomes_network_error_without_secret() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="<html>Service temporarily unavailable</html><<<")
-
-    adapter = GdeSlonAdapter(
-        GS_TOKEN, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), sleep=_no_sleep
-    )
-    try:
-        with pytest.raises(NetworkError) as exc:
-            _ = [o async for o in adapter.fetch_catalog("110385")]
-        assert GS_TOKEN not in str(exc.value)
-        with pytest.raises(NetworkError):
-            await adapter.fetch_store("110385")
-    finally:
-        await adapter.aclose()
 
     admitad = AdmitadAdapter(
         CLIENT_ID,
@@ -2405,14 +2286,6 @@ def test_adapter_for_builds_admitad_from_settings() -> None:
     assert isinstance(a, AdmitadAdapter)
 
 
-def test_adapter_for_builds_gdeslon_from_settings() -> None:
-    from app.shop.networks.gdeslon import GdeSlonAdapter
-    from app.shop.registry import CONNECTORS, adapter_for
-
-    a = adapter_for(CONNECTORS["gdeslon_zarina"], _S(gdeslon_api_token="t"))
-    assert isinstance(a, GdeSlonAdapter)
-
-
 def test_adapter_for_refuses_without_credentials() -> None:
     import pytest
 
@@ -2421,7 +2294,7 @@ def test_adapter_for_refuses_without_credentials() -> None:
     with pytest.raises(NetworkNotConfigured):
         adapter_for(CONNECTORS["admitad_finn_flare"], _S(admitad_client_id="id"))
     with pytest.raises(NetworkNotConfigured):
-        adapter_for(CONNECTORS["gdeslon_zarina"], _S())
+        adapter_for(CONNECTORS["admitad_gate31"], _S())
 
 
 # ── L-2 (security 21.09): потолки на размер фида и число фото ────────────────────────────────
@@ -2512,18 +2385,18 @@ def test_merged_card_records_colour_boundary_for_frame_order() -> None:
 
 
 def test_node_category_key_marks_where_the_atomic_came_from(
-    admitad_offers: list[RawOffer], zarina_offers: list[RawOffer]
+    admitad_offers: list[RawOffer], gate31_offers: list[RawOffer]
 ) -> None:
-    """У Finn Flare атомик даёт узел дерева (`node_category_key` заполнен), у Zarina —
+    """У Finn Flare атомик даёт узел дерева (`node_category_key` заполнен), у «Новинок» Gate31 —
     слово названия (`node_category_key` пуст, и слой данных не клеит узел к атомику)."""
     ff, _r = build_products(CONNECTORS["admitad_finn_flare"], admitad_offers)
     mapped = [p for p in ff if p.category_key]
     assert mapped and all(p.node_category_key for p in mapped)
 
-    zar, _r2 = build_products(CONNECTORS["gdeslon_zarina"], zarina_offers)
-    by_title = {p.title: p for p in zar if p.category_key}
-    jeans = by_title["Джинсы широкие с высокой посадкой"]
-    assert jeans.category_key == "BOTTOMS_JEANS" and jeans.node_category_key is None
+    gate, _r2 = build_products(CONNECTORS["admitad_gate31"], gate31_offers)
+    by_key = {p.external_key: p for p in gate if p.category_key}
+    dress = by_key["platie-mayki-iz-mohera"]
+    assert dress.category_key == "DRESSES_DRESSES" and dress.node_category_key is None
 
 
 def _sport_skus(

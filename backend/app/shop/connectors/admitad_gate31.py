@@ -35,9 +35,8 @@ from typing import ClassVar
 from urllib.parse import urlsplit
 
 from app.models.enums import ItemSize, SizeScale
-from app.services.category_service import ATOMIC_TO_GROUP
 from app.shop.connectors.admitad_love_republic import clean_description
-from app.shop.connectors.base import CategoryResolution, StoreConnector, normalize_text
+from app.shop.connectors.base import StoreConnector, normalize_text
 from app.shop.dto import (
     Branch,
     NetworkKey,
@@ -77,6 +76,7 @@ class AdmitadGate31Connector(StoreConnector):
     has_sizes: ClassVar[bool] = True
 
     size_map: ClassVar[dict[str, ItemSize]] = _APPAREL
+    title_first: ClassVar[bool] = True  # §4 шапки
 
     branch_roots: ClassVar[dict[str, Branch]] = {"женское": "women", "коллекции": "women"}
 
@@ -118,24 +118,6 @@ class AdmitadGate31Connector(StoreConnector):
         if normalize_text(raw.param("gender") or "") in _MALE:
             return None
         return super().branch_of(raw)
-
-    # ── категория: слово названия, потом узел ────────────────────────────────────────────────
-    def resolve_category(self, raw: RawOffer) -> CategoryResolution:
-        """Узел «не импортируем» сильнее слова; дальше слово названия по всему лексикону, без
-        слова — атомик узла (или очередь модератора, если узла в словаре нет)."""
-        node = self.node_key(raw)
-        known = node is not None and node in self._category_map
-        target = self._category_map[node] if known and node is not None else None
-        if known and target is None:
-            return CategoryResolution(None, None, None, True)
-        title = self.match_title(raw)
-        atomic = self.atomic_from_title(title)
-        if atomic is None:
-            if target is None:
-                return CategoryResolution(None, None, None, False)
-            return self.resolution_for(target, title)
-        node_atomic = target if target in ATOMIC_TO_GROUP else None
-        return CategoryResolution(atomic, ATOMIC_TO_GROUP[atomic], node_atomic, False)
 
     # ── ключ карточки: страница товара ───────────────────────────────────────────────────────
     def product_key(self, raw: RawOffer) -> str:

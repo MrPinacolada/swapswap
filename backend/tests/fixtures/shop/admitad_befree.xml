@@ -1,0 +1,868 @@
+<?xml version="1.0" encoding="utf-8"?>
+<yml_catalog date="29 Sep 2026 03:00:00">
+  <shop>
+    <name>FIXTURE</name>
+    <company>Fixture Young</company>
+    <url>https://fixture-young.example/</url>
+    <categories>
+      <category id="82">Джемперы</category>
+      <category id="58">Шапки</category>
+      <category id="11">Лифы купальные</category>
+      <category id="113">Джинсы</category>
+      <category id="45">Ремни</category>
+      <category id="9">Аксессуары для волос</category>
+      <category id="85">Кардиганы</category>
+      <category id="20">Перчатки</category>
+      <category id="13">Товары для дома</category>
+      <category id="7">Бюстгальтеры</category>
+      <category id="46">Спортивные брюки</category>
+      <category id="81">Колготки</category>
+      <category id="114">Футболки</category>
+      <category id="115">Платья</category>
+      <category id="561">Кроссовки мужские</category>
+      <category id="6">Трусы</category>
+      <category id="55">Сумки</category>
+      <category id="116">Джинсы</category>
+      <category id="119">Куртки</category>
+      <category id="71">Блузки</category>
+      <category id="90">Топы</category>
+      <category id="57">Шарфы и платки</category>
+      <category id="77">Носки</category>
+      <category id="421">Кросс-боди</category>
+      <category id="23">Ботинки и сапоги</category>
+      <category id="15">Украшения</category>
+      <category id="91">Майки</category>
+      <category id="103">Шорты</category>
+      <category id="36">Домашние шорты</category>
+      <category id="128">Пальто</category>
+      <category id="551">Мюли и босоножки</category>
+    </categories>
+    <offers>
+      <offer id="Mom15/103" group_id="19164" available="true">
+        <categoryId>113</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Джинсы мом с высокой посадкой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Джинсы мом с высокой посадкой</model>
+        <name>Джинсы мом с высокой посадкой</name>
+        <oldprice>3299</oldprice>
+        <param name="Артикул">Mom15</param>
+        <param name="Цвет">голубой</param>
+        <param name="Код цвета">103</param>
+        <param name="Размер">2XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15/Mom15_103_100.jpg</picture>
+        <price>999</price>
+        <url>https://ad.admitad.example/g/fy000/?erid=FyErid000&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FMom15%2F103</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="Mom15col119/119" group_id="19167" available="true">
+        <categoryId>113</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Джинсы мом с тинтованным окрашиванием: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Джинсы мом с тинтованным окрашиванием</model>
+        <name>Джинсы мом с тинтованным окрашиванием</name>
+        <oldprice>3299</oldprice>
+        <param name="Артикул">Mom15col119</param>
+        <param name="Цвет">темный тинт</param>
+        <param name="Код цвета">119</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/Mom15col119/Mom15col119_119_100.jpg</picture>
+        <price>899</price>
+        <url>https://ad.admitad.example/g/fy001/?erid=FyErid001&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FMom15col119%2F119</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="ManBarrel1/50" group_id="29700" available="true">
+        <categoryId>116</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Джинсы-баллоны со средней посадкой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Джинсы-баллоны со средней посадкой</model>
+        <name>Джинсы-баллоны со средней посадкой</name>
+        <param name="Артикул">ManBarrel1</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">34</param>
+        <param name="Пол">male</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/ManBarrel1/ManBarrel1_50_7.jpg</picture>
+        <price>3799</price>
+        <url>https://ad.admitad.example/g/fy002/?erid=FyErid002&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fmuzhskaya%2Fproduct%2FManBarrel1%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2611120007/1" group_id="25614" available="true">
+        <categoryId>114</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Футболка вискозная облегающая: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Футболка вискозная облегающая</model>
+        <name>Футболка вискозная облегающая</name>
+        <oldprice>999</oldprice>
+        <param name="Артикул">BF2611120007</param>
+        <param name="Цвет">белый</param>
+        <param name="Код цвета">1</param>
+        <param name="Размер">XL</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120007/BF2611120007_1_100.jpg</picture>
+        <price>699</price>
+        <url>https://ad.admitad.example/g/fy003/?erid=FyErid003&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2611120007%2F1</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2622121011/66" group_id="28004" available="true">
+        <categoryId>91</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Топ-халтер облегающий на завязках: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Топ-халтер облегающий на завязках</model>
+        <name>Топ-халтер облегающий на завязках</name>
+        <oldprice>999</oldprice>
+        <param name="Артикул">BF2622121011</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Код цвета">66</param>
+        <param name="Размер">L/XL</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2622121011/BF2622121011_66_100.jpg</picture>
+        <price>599</price>
+        <url>https://ad.admitad.example/g/fy004/?erid=FyErid004&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2622121011%2F66</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2631526056/23" group_id="29049" available="true">
+        <categoryId>82</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Жилет вязаный с капюшоном с добавлением шерсти и шелка: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Жилет вязаный с капюшоном с добавлением шерсти и шелка</model>
+        <name>Жилет вязаный с капюшоном с добавлением шерсти и шелка</name>
+        <oldprice>2599</oldprice>
+        <param name="Артикул">BF2631526056</param>
+        <param name="Цвет">оранжевый</param>
+        <param name="Код цвета">23</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526056/BF2631526056_23_100.jpg</picture>
+        <price>1599</price>
+        <url>https://ad.admitad.example/g/fy005/?erid=FyErid005&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2631526056%2F23</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2631526022/60" group_id="29046" available="true">
+        <categoryId>82</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Футболка-поло вязаная на пуговицах с подплечниками: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Футболка-поло вязаная на пуговицах с подплечниками</model>
+        <name>Футболка-поло вязаная на пуговицах с подплечниками</name>
+        <oldprice>2599</oldprice>
+        <param name="Артикул">BF2631526022</param>
+        <param name="Цвет">молочный</param>
+        <param name="Код цвета">60</param>
+        <param name="Размер">S</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631526022/BF2631526022_60_100.jpg</picture>
+        <price>1599</price>
+        <url>https://ad.admitad.example/g/fy006/?erid=FyErid006&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2631526022%2F60</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2631414046/50" group_id="29486" available="true">
+        <categoryId>71</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Платье-комбинация мини атласное асимметричное с кружевом: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Платье-комбинация мини атласное асимметричное с кружевом</model>
+        <name>Платье-комбинация мини атласное асимметричное с кружевом</name>
+        <oldprice>2999</oldprice>
+        <param name="Артикул">BF2631414046</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">S</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631414046/BF2631414046_50_100.jpg</picture>
+        <price>1999</price>
+        <url>https://ad.admitad.example/g/fy007/?erid=FyErid007&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2631414046%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2641527031/38" group_id="31091" available="true">
+        <categoryId>85</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Худи на молнии вязаная с капюшоном и шерстью: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Худи на молнии вязаная с капюшоном и шерстью</model>
+        <name>Худи на молнии вязаная с капюшоном и шерстью</name>
+        <param name="Артикул">BF2641527031</param>
+        <param name="Цвет">серый</param>
+        <param name="Код цвета">38</param>
+        <param name="Размер">M/L</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641527031/BF2641527031_38_100.jpg</picture>
+        <price>4599</price>
+        <url>https://ad.admitad.example/g/fy008/?erid=FyErid008&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2641527031%2F38</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2621414027/50" group_id="28339" available="true">
+        <categoryId>115</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Сарафан миди хлопковый с открытыми плечами и вышивкой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Сарафан миди хлопковый с открытыми плечами и вышивкой</model>
+        <name>Сарафан миди хлопковый с открытыми плечами и вышивкой</name>
+        <oldprice>3999</oldprice>
+        <param name="Артикул">BF2621414027</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">S</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2621414027/BF2621414027_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2621414027/BF2621414027_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2621414027/BF2621414027_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2621414027/BF2621414027_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2621414027/BF2621414027_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2621414027/BF2621414027_50_100.jpg</picture>
+        <price>1599</price>
+        <url>https://ad.admitad.example/g/fy009/?erid=FyErid009&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2621414027%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2641601097/37" group_id="31916" available="true">
+        <categoryId>119</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Пуховик оверсайз двубортный с капюшоном: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Пуховик оверсайз двубортный с капюшоном</model>
+        <name>Пуховик оверсайз двубортный с капюшоном</name>
+        <param name="Артикул">BF2641601097</param>
+        <param name="Цвет">серый</param>
+        <param name="Код цвета">37</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641601097/BF2641601097_37_100.jpg</picture>
+        <price>14999</price>
+        <url>https://ad.admitad.example/g/fy010/?erid=FyErid010&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2641601097%2F37</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2631602007/50" group_id="31003" available="true">
+        <categoryId>128</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Полупальто драповое с отложным воротником и ремешком: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Полупальто драповое с отложным воротником и ремешком</model>
+        <name>Полупальто драповое с отложным воротником и ремешком</name>
+        <param name="Артикул">BF2631602007</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">M</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631602007/BF2631602007_50_100.jpg</picture>
+        <price>6999</price>
+        <url>https://ad.admitad.example/g/fy011/?erid=FyErid011&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2631602007%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2532211004/1" group_id="21516" available="true">
+        <categoryId>103</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Джортсы широкие с низкой посадкой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Джортсы широкие с низкой посадкой</model>
+        <name>Джортсы широкие с низкой посадкой</name>
+        <oldprice>2999</oldprice>
+        <param name="Артикул">BF2532211004</param>
+        <param name="Цвет">белый</param>
+        <param name="Код цвета">1</param>
+        <param name="Размер">S</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2532211004/BF2532211004_1_100.jpg</picture>
+        <price>1599</price>
+        <url>https://ad.admitad.example/g/fy012/?erid=FyErid012&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2532211004%2F1</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2626683019/9" group_id="26748" available="true">
+        <categoryId>551</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Туфли-мюли атласные с бантом: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Туфли-мюли атласные с бантом</model>
+        <name>Туфли-мюли атласные с бантом</name>
+        <oldprice>3799</oldprice>
+        <param name="Артикул">BF2626683019</param>
+        <param name="Цвет">желтый</param>
+        <param name="Код цвета">9</param>
+        <param name="Размер">38</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2626683019/BF2626683019_9_11.jpg</picture>
+        <price>2599</price>
+        <url>https://ad.admitad.example/g/fy013/?erid=FyErid013&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2626683019%2F9</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2636686002/71" group_id="31176" available="true">
+        <categoryId>23</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Ботильоны на каблуке с широким голенищем: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Ботильоны на каблуке с широким голенищем</model>
+        <name>Ботильоны на каблуке с широким голенищем</name>
+        <param name="Артикул">BF2636686002</param>
+        <param name="Цвет">бордовый</param>
+        <param name="Код цвета">71</param>
+        <param name="Размер">38</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_11.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_12.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2636686002/BF2636686002_71_6.jpg</picture>
+        <price>4599</price>
+        <url>https://ad.admitad.example/g/fy014/?erid=FyErid014&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2636686002%2F71</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2645457020/13" group_id="31187" available="true">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Сумка через плечо с подвеской-сумочкой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Сумка через плечо с подвеской-сумочкой</model>
+        <name>Сумка через плечо с подвеской-сумочкой</name>
+        <param name="Артикул">BF2645457020</param>
+        <param name="Цвет">зеленый</param>
+        <param name="Код цвета">13</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457020/BF2645457020_13_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457020/BF2645457020_13_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457020/BF2645457020_13_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457020/BF2645457020_13_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457020/BF2645457020_13_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457020/BF2645457020_13_6.jpg</picture>
+        <price>2599</price>
+        <url>https://ad.admitad.example/g/fy015/?erid=FyErid015&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2645457020%2F13</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2645457005/67" group_id="32306" available="true">
+        <categoryId>55</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Клатч на плечо меховой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Клатч на плечо меховой</model>
+        <name>Клатч на плечо меховой</name>
+        <param name="Артикул">BF2645457005</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Код цвета">67</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_11.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_12.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645457005/BF2645457005_67_13.jpg</picture>
+        <price>4999</price>
+        <url>https://ad.admitad.example/g/fy016/?erid=FyErid016&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2645457005%2F67</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635340025/62" group_id="29931" available="true">
+        <categoryId>58</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Кепи из искусственной замши: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Кепи из искусственной замши</model>
+        <name>Кепи из искусственной замши</name>
+        <param name="Артикул">BF2635340025</param>
+        <param name="Цвет">бежевый</param>
+        <param name="Код цвета">62</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635340025/BF2635340025_62_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635340025/BF2635340025_62_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635340025/BF2635340025_62_3.jpg</picture>
+        <price>1299</price>
+        <url>https://ad.admitad.example/g/fy017/?erid=FyErid017&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635340025%2F62</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2645340032/60" group_id="32854" available="true">
+        <categoryId>58</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Чепчик ажурный на завязках: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Чепчик ажурный на завязках</model>
+        <name>Чепчик ажурный на завязках</name>
+        <param name="Артикул">BF2645340032</param>
+        <param name="Цвет">молочный</param>
+        <param name="Код цвета">60</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645340032/BF2645340032_60_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2645340032/BF2645340032_60_2.jpg</picture>
+        <price>2299</price>
+        <url>https://ad.admitad.example/g/fy018/?erid=FyErid018&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2645340032%2F60</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635341015/45" group_id="29516" available="true">
+        <categoryId>57</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Галстук в полоску: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Галстук в полоску</model>
+        <name>Галстук в полоску</name>
+        <param name="Артикул">BF2635341015</param>
+        <param name="Цвет">синий</param>
+        <param name="Код цвета">45</param>
+        <param name="Размер">140 см</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635341015/BF2635341015_45_11.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635341015/BF2635341015_45_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635341015/BF2635341015_45_2.jpg</picture>
+        <price>899</price>
+        <url>https://ad.admitad.example/g/fy019/?erid=FyErid019&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635341015%2F45</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635341020/35" group_id="31088" available="true">
+        <categoryId>57</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Шарф-палантин с леопардовым принтом и бахромой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Шарф-палантин с леопардовым принтом и бахромой</model>
+        <name>Шарф-палантин с леопардовым принтом и бахромой</name>
+        <param name="Артикул">BF2635341020</param>
+        <param name="Цвет">серый</param>
+        <param name="Код цвета">35</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635341020/BF2635341020_35_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635341020/BF2635341020_35_2.jpg</picture>
+        <price>1299</price>
+        <url>https://ad.admitad.example/g/fy020/?erid=FyErid020&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635341020%2F35</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2625346047/99" group_id="27956" available="true">
+        <categoryId>45</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Парео с волнистыми краями: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Парео с волнистыми краями</model>
+        <name>Парео с волнистыми краями</name>
+        <oldprice>1299</oldprice>
+        <param name="Артикул">BF2625346047</param>
+        <param name="Цвет">мультиколор</param>
+        <param name="Код цвета">99</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2625346047/BF2625346047_99_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2625346047/BF2625346047_99_2.jpg</picture>
+        <price>599</price>
+        <url>https://ad.admitad.example/g/fy021/?erid=FyErid021&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2625346047%2F99</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635346032/20" group_id="29887" available="true">
+        <categoryId>45</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Ремень из искусственной замши: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Ремень из искусственной замши</model>
+        <name>Ремень из искусственной замши</name>
+        <param name="Артикул">BF2635346032</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Код цвета">20</param>
+        <param name="Размер">M</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635346032/BF2635346032_20_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635346032/BF2635346032_20_2.jpg</picture>
+        <price>599</price>
+        <url>https://ad.admitad.example/g/fy022/?erid=FyErid022&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635346032%2F20</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635343003/70" group_id="29880" available="true">
+        <categoryId>20</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Митенки вязаные с шерстью: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Митенки вязаные с шерстью</model>
+        <name>Митенки вязаные с шерстью</name>
+        <param name="Артикул">BF2635343003</param>
+        <param name="Цвет">красный</param>
+        <param name="Код цвета">70</param>
+        <param name="Размер">18</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635343003/BF2635343003_70_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635343003/BF2635343003_70_2.jpg</picture>
+        <price>999</price>
+        <url>https://ad.admitad.example/g/fy023/?erid=FyErid023&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635343003%2F70</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2631418058/50" group_id="29987" available="true">
+        <categoryId>90</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Корсет облегающий костюмный на молнии: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Корсет облегающий костюмный на молнии</model>
+        <name>Корсет облегающий костюмный на молнии</name>
+        <oldprice>3599</oldprice>
+        <param name="Артикул">BF2631418058</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631418058/BF2631418058_50_100.jpg</picture>
+        <price>1999</price>
+        <url>https://ad.admitad.example/g/fy024/?erid=FyErid024&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2631418058%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2624730008/50" group_id="27568" available="true">
+        <categoryId>11</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Лиф-бра купальный на тонких бретелях: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Лиф-бра купальный на тонких бретелях</model>
+        <name>Лиф-бра купальный на тонких бретелях</name>
+        <oldprice>1599</oldprice>
+        <param name="Артикул">BF2624730008</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">M</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624730008/BF2624730008_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624730008/BF2624730008_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624730008/BF2624730008_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624730008/BF2624730008_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624730008/BF2624730008_50_100.jpg</picture>
+        <price>799</price>
+        <url>https://ad.admitad.example/g/fy025/?erid=FyErid025&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2624730008%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2624831140/90" group_id="28856" available="true">
+        <categoryId>6</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Трусы-танга сетчатые с кружевом в горошек: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Трусы-танга сетчатые с кружевом в горошек</model>
+        <name>Трусы-танга сетчатые с кружевом в горошек</name>
+        <param name="Артикул">BF2624831140</param>
+        <param name="Цвет">розовый</param>
+        <param name="Код цвета">90</param>
+        <param name="Размер">S</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624831140/BF2624831140_90_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624831140/BF2624831140_90_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624831140/BF2624831140_90_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624831140/BF2624831140_90_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624831140/BF2624831140_90_100.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624831140/BF2624831140_90_101.jpg</picture>
+        <price>799</price>
+        <url>https://ad.admitad.example/g/fy026/?erid=FyErid026&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2624831140%2F90</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2624830041/2" group_id="28853" available="true">
+        <categoryId>7</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Бюстгальтер-бра сетчатый с кружевом в горошек: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Бюстгальтер-бра сетчатый с кружевом в горошек</model>
+        <name>Бюстгальтер-бра сетчатый с кружевом в горошек</name>
+        <param name="Артикул">BF2624830041</param>
+        <param name="Цвет">ванильный</param>
+        <param name="Код цвета">2</param>
+        <param name="Размер">75B</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624830041/BF2624830041_2_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624830041/BF2624830041_2_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624830041/BF2624830041_2_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624830041/BF2624830041_2_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624830041/BF2624830041_2_100.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2624830041/BF2624830041_2_101.jpg</picture>
+        <price>1599</price>
+        <url>https://ad.admitad.example/g/fy027/?erid=FyErid027&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2624830041%2F2</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2544934042/2" group_id="25053" available="true">
+        <categoryId>77</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Носки высокие с новогодней вышивкой: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Носки высокие с новогодней вышивкой</model>
+        <name>Носки высокие с новогодней вышивкой</name>
+        <oldprice>399</oldprice>
+        <param name="Артикул">BF2544934042</param>
+        <param name="Цвет">ванильный</param>
+        <param name="Код цвета">2</param>
+        <param name="Размер">36-38</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2544934042/BF2544934042_2_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2544934042/BF2544934042_2_2.jpg</picture>
+        <price>299</price>
+        <url>https://ad.admitad.example/g/fy028/?erid=FyErid028&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2544934042%2F2</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2634933012/50" group_id="31355" available="true">
+        <categoryId>81</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Капри сетчатые: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Капри сетчатые</model>
+        <name>Капри сетчатые</name>
+        <param name="Артикул">BF2634933012</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">S</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2634933012/BF2634933012_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2634933012/BF2634933012_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2634933012/BF2634933012_50_3.jpg</picture>
+        <price>999</price>
+        <url>https://ad.admitad.example/g/fy029/?erid=FyErid029&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2634933012%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2545551043/7" group_id="24906" available="true">
+        <categoryId>15</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Серьги-кольца со стразами: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Серьги-кольца со стразами</model>
+        <name>Серьги-кольца со стразами</name>
+        <oldprice>699</oldprice>
+        <param name="Артикул">BF2545551043</param>
+        <param name="Цвет">серый</param>
+        <param name="Код цвета">7</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2545551043/BF2545551043_7_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2545551043/BF2545551043_7_2.jpg</picture>
+        <price>499</price>
+        <url>https://ad.admitad.example/g/fy030/?erid=FyErid030&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2545551043%2F7</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635361002/1" group_id="29175" available="true">
+        <categoryId>9</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Заколка-краб в виде цветка металлическая: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Заколка-краб в виде цветка металлическая</model>
+        <name>Заколка-краб в виде цветка металлическая</name>
+        <param name="Артикул">BF2635361002</param>
+        <param name="Цвет">белый</param>
+        <param name="Код цвета">1</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635361002/BF2635361002_1_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635361002/BF2635361002_1_2.jpg</picture>
+        <price>299</price>
+        <url>https://ad.admitad.example/g/fy031/?erid=FyErid031&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635361002%2F1</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2635172047/99" group_id="31012" available="true">
+        <categoryId>13</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Брелок-обвес с пушистиком: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Брелок-обвес с пушистиком</model>
+        <name>Брелок-обвес с пушистиком</name>
+        <param name="Артикул">BF2635172047</param>
+        <param name="Цвет">мультиколор</param>
+        <param name="Код цвета">99</param>
+        <param name="Размер">Единый размер</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635172047/BF2635172047_99_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2635172047/BF2635172047_99_2.jpg</picture>
+        <price>399</price>
+        <url>https://ad.admitad.example/g/fy032/?erid=FyErid032&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2635172047%2F99</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2631811021/99" group_id="29588" available="true">
+        <categoryId>36</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Шорты домашние атласные на завязках: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Шорты домашние атласные на завязках</model>
+        <name>Шорты домашние атласные на завязках</name>
+        <param name="Артикул">BF2631811021</param>
+        <param name="Цвет">мультиколор</param>
+        <param name="Код цвета">99</param>
+        <param name="Размер">M</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2631811021/BF2631811021_99_100.jpg</picture>
+        <price>1599</price>
+        <url>https://ad.admitad.example/g/fy033/?erid=FyErid033&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2631811021%2F99</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2641708004/50" group_id="32340" available="true">
+        <categoryId>46</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Леггинсы спортивные с начесом: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Леггинсы спортивные с начесом</model>
+        <name>Леггинсы спортивные с начесом</name>
+        <param name="Артикул">BF2641708004</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_7.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641708004/BF2641708004_50_100.jpg</picture>
+        <price>1999</price>
+        <url>https://ad.admitad.example/g/fy034/?erid=FyErid034&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2641708004%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2633680003/50" group_id="30556" available="true">
+        <categoryId>561</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Кеды из натуральной замши с контрастными вставками: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Кеды из натуральной замши с контрастными вставками</model>
+        <name>Кеды из натуральной замши с контрастными вставками</name>
+        <param name="Артикул">BF2633680003</param>
+        <param name="Цвет">черный</param>
+        <param name="Код цвета">50</param>
+        <param name="Размер">42</param>
+        <param name="Пол">male</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_11.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_12.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2633680003/BF2633680003_50_6.jpg</picture>
+        <price>5599</price>
+        <url>https://ad.admitad.example/g/fy035/?erid=FyErid035&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fmuzhskaya%2Fproduct%2FBF2633680003%2F50</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2641120029/1" group_id="32683" available="true">
+        <categoryId>114</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Футболка-туника с асимметричным низом: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>Футболка-туника с асимметричным низом</model>
+        <name>Футболка-туника с асимметричным низом</name>
+        <param name="Артикул">BF2641120029</param>
+        <param name="Цвет">белый</param>
+        <param name="Код цвета">1</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2641120029/BF2641120029_1_100.jpg</picture>
+        <price>1299</price>
+        <url>https://ad.admitad.example/g/fy036/?erid=FyErid036&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2641120029%2F1</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+      <offer id="BF2611120010MEL/33" group_id="25662" available="true">
+        <categoryId>114</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>- Футболка базовая плотная: описание модели для фикстуры
+- Вторая строка описания, без бренда</description>
+        <model>футболка базовая плотная</model>
+        <name>Футболка базовая плотная</name>
+        <oldprice>999</oldprice>
+        <param name="Артикул">BF2611120010MEL</param>
+        <param name="Цвет">серый</param>
+        <param name="Код цвета">33</param>
+        <param name="Размер">XS</param>
+        <param name="Пол">female</param>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_1.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_2.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_3.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_4.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_5.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_6.jpg</picture>
+        <picture>https://img.fixture-young.example/rest/V1/images/400/product/images/BF2611120010MEL/BF2611120010MEL_33_100.jpg</picture>
+        <price>699</price>
+        <url>https://ad.admitad.example/g/fy037/?erid=FyErid037&amp;ulp=https%3A%2F%2Ffixture-young.example%2Fzhenskaya%2Fproduct%2FBF2611120010MEL%2F33</url>
+        <vendor>FIXTURE</vendor>
+      </offer>
+    </offers>
+  </shop>
+</yml_catalog>

@@ -819,6 +819,8 @@ class ShopNetwork(enum.StrEnum):
     `app/shop/networks/<network>.py`; авторизация и формат фида у каждой свои."""
 
     ADMITAD = "ADMITAD"
+    # Сеть выпилена 29.09 (Zarina на проде так и не включилась). Значение остаётся: из enum
+    # Postgres его не удалить, а строка магазина от старой попытки снятия без него не загрузится.
     GDESLON = "GDESLON"
 
 

@@ -332,7 +332,7 @@ def _elapsed_ms(started: float) -> int:
 
 def _safe_error(exc: BaseException) -> str:
     """Текст ошибки для `last_sync_stats.error` (его показывает CRM). Сообщение httpx может нести
-    URL запроса, а у GdeSlon токен лежит прямо в query — вырезаем известные секреты тем же
+    URL запроса, а у сетей с ключом в query он лежит прямо там — вырезаем известные секреты тем же
     списком, что и маскировка логов. Лог сам по себе защищён фильтром, jsonb в базе — нет."""
     text = str(exc)
     for secret in _known_secrets():

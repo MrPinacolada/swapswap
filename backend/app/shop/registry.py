@@ -1,6 +1,6 @@
 """Реестр коннекторов и выключатель по env (D-0.34).
 
-`shop_disabled_connectors` — строка через запятую (`SHOP_DISABLED_CONNECTORS=gdeslon_zarina`).
+`shop_disabled_connectors` — строка через запятую (`SHOP_DISABLED_CONNECTORS=admitad_sportmaster`).
 Парсится здесь, а не в `config.py`: конфиг правится параллельной линией, и зависимость от чужого
 хелпера дала бы конфликт. Настройки берём duck-typing'ом (`getattr`), чтобы модуль импортировался
 и до того, как поле появится в `Settings`.
@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from app.shop.connectors.admitad_befree import AdmitadBefreeConnector
 from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
 from app.shop.connectors.admitad_gate31 import AdmitadGate31Connector
@@ -17,10 +18,8 @@ from app.shop.connectors.admitad_sela import AdmitadSelaConnector
 from app.shop.connectors.admitad_sportmaster import AdmitadSportmasterConnector
 from app.shop.connectors.admitad_thecultt import AdmitadTheCulttConnector
 from app.shop.connectors.base import StoreConnector
-from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.networks.admitad import AdmitadAdapter
 from app.shop.networks.base import NetworkAdapter
-from app.shop.networks.gdeslon import GdeSlonAdapter
 
 CONNECTORS: dict[str, StoreConnector] = {
     c.key: c
@@ -33,7 +32,7 @@ CONNECTORS: dict[str, StoreConnector] = {
         AdmitadSelaConnector(),
         AdmitadEkonikaConnector(),
         AdmitadGate31Connector(),
-        GdeSlonZarinaConnector(),
+        AdmitadBefreeConnector(),
     )
 }
 
@@ -57,8 +56,9 @@ class NetworkNotConfigured(RuntimeError):
 
 
 def adapter_for(connector: StoreConnector, settings: object) -> NetworkAdapter:
-    """Адаптер сети под коннектор из кредов `Settings` (`admitad_client_id/secret/website_id`,
-    `gdeslon_api_token`). Один адаптер на вызов: воркер сам закрывает его после снятия."""
+    """Адаптер сети под коннектор из кредов `Settings` (`admitad_client_id/secret/website_id`).
+    Один адаптер на вызов: воркер сам закрывает его после снятия. Сеть одна — Admitad (GdeSlon и
+    Zarina выпилены 29.09: магазин на проде так и не включился)."""
     if connector.network == "admitad":
         client_id = str(getattr(settings, "admitad_client_id", "") or "")
         secret = str(getattr(settings, "admitad_client_secret", "") or "")
@@ -66,9 +66,4 @@ def adapter_for(connector: StoreConnector, settings: object) -> NetworkAdapter:
         if not (client_id and secret and website_id):
             raise NetworkNotConfigured("admitad: нет client_id/client_secret/website_id")
         return AdmitadAdapter(client_id, secret, str(website_id))
-    if connector.network == "gdeslon":
-        token = str(getattr(settings, "gdeslon_api_token", "") or "")
-        if not token:
-            raise NetworkNotConfigured("gdeslon: нет api_token")
-        return GdeSlonAdapter(token)
     raise NetworkNotConfigured(f"неизвестная сеть {connector.network!r}")

@@ -934,9 +934,9 @@ async def test_upsert_store_accepts_real_connector_literals(sm: SM) -> None:
     from app.shop.dto import StoreInfo as RealStoreInfo
     from app.shop.registry import CONNECTORS
 
-    connector = CONNECTORS["gdeslon_zarina"]
+    connector = CONNECTORS["admitad_gate31"]
     info = RealStoreInfo(
-        external_id="110385",
+        external_id="22489",
         name="Магазин Ф",
         legal_name=None,
         inn=None,
@@ -947,12 +947,12 @@ async def test_upsert_store_accepts_real_connector_literals(sm: SM) -> None:
     )
     async with sm() as session, session.begin():
         store = await upsert_store(session, connector, info, settings=get_settings())
-        assert store.network is ShopNetwork.GDESLON
+        assert store.network is ShopNetwork.ADMITAD
         assert store.placement is ShopPlacement.MAIN
     # Повторный upsert по той же строке идёт через UPDATE-ветку и тоже не должен упасть.
     async with sm() as session, session.begin():
         again = await upsert_store(session, connector, info, settings=get_settings())
-        assert again.id == store.id and again.network is ShopNetwork.GDESLON
+        assert again.id == store.id and again.network is ShopNetwork.ADMITAD
 
 
 # ── Интеграция: фикстура → реальный коннектор → apply_products (закрывает слепую зону фейка) ──

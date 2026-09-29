@@ -15,11 +15,11 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from test_shop_connectors import (
+    BEFREE_XML,
     BOUTIQUE_XML,
     MALL_XML,
     _admitad_adapter,
     _feed_adapter,
-    _gdeslon_adapter,
 )
 
 from app.core.config import get_settings
@@ -66,7 +66,7 @@ async def _seed(sm: SM) -> None:
         ("admitad_finn_flare", lambda: _admitad_adapter([]), ShopNetwork.ADMITAD, "MAIN"),
         ("admitad_ostin", lambda: _feed_adapter(MALL_XML), ShopNetwork.ADMITAD, "BOTH"),
         ("admitad_love_republic", lambda: _feed_adapter(BOUTIQUE_XML), ShopNetwork.ADMITAD, "MAIN"),
-        ("gdeslon_zarina", lambda: _gdeslon_adapter([]), ShopNetwork.GDESLON, "MAIN"),
+        ("admitad_befree", lambda: _feed_adapter(BEFREE_XML), ShopNetwork.ADMITAD, "MAIN"),
     ],
 )
 async def test_real_connector_sync_writes_products(
@@ -256,7 +256,7 @@ async def test_no_network_credentials_is_recorded_not_raised(
     ещё нет, и её заводит сам `_record_error` — иначе CRM показывает «никогда не снимался» без
     причины, и модератору нечего чинить."""
     s = get_settings()
-    for name in ("admitad_client_id", "admitad_client_secret", "gdeslon_api_token"):
+    for name in ("admitad_client_id", "admitad_client_secret"):
         monkeypatch.setattr(s, name, "")
     monkeypatch.setattr(s, "admitad_website_id", 0)
     real_pkg = ShopPackage(
@@ -265,7 +265,7 @@ async def test_no_network_credentials_is_recorded_not_raised(
         build_products=sync.build_products,
         adapter_for=registry.adapter_for,
     )
-    for key in ("admitad_finn_flare", "gdeslon_zarina"):
+    for key in ("admitad_finn_flare", "admitad_gate31"):
         stats = await sync_store(sm, real_pkg, registry.CONNECTORS[key], s, now=T0)
         assert stats.error is not None and stats.error.startswith("NetworkNotConfigured:"), stats
         assert "нет" in stats.error
@@ -308,7 +308,6 @@ def _package_with_attrs_workaround(adapter: Any) -> ShopPackage:
     ("connector_key", "make_adapter"),
     [
         ("admitad_finn_flare", lambda: _admitad_adapter([])),
-        ("gdeslon_zarina", lambda: _gdeslon_adapter([])),
     ],
 )
 async def test_diag_downstream_of_attrs(
@@ -363,89 +362,3 @@ async def test_diag_downstream_of_attrs(
             [x.label for x in f.sizes],
             f.only,
         )
-
-
-# ── Стык коннектор (узел = подсказка группы) ↔ воркер (узел = атомик) ─────────────────────────
-
-
-def _gs_offer(oid: str, article: str, title: str, node: str = "1924") -> Any:
-    from app.shop.dto import RawOffer
-
-    return RawOffer(
-        id=oid,
-        group_key=article,
-        title=title,
-        price=2990,
-        old_price=None,
-        pictures=[f"https://cdn.example/{oid}.jpg"],
-        url=f"https://gs.example/{oid}",
-        destination_url=None,
-        category_id=node,
-        category_path=(),
-        attrs={"article": article},
-    )
-
-
-async def test_titleless_product_in_multi_atomic_node_must_stay_unmapped(sm: SM) -> None:
-    """19-feed-mapping §3.4/§3.5 и докстринг `gdeslon_zarina.py`: у Zarina узел сети даёт в лучшем
-    случае группу, атомик — только из слова названия; без слова карточка должна уйти в очередь
-    (`unmapped`). Воркер же заводит на узел AUTO-строку с атомиком ПЕРВОЙ карточки и раздаёт его
-    всем «безымянным» соседям по узлу."""
-    from app.models.enums import ShopCategoryMapStatus
-    from app.models.shop import ShopCategoryMap
-    from app.services import shop_sync_service as svc
-    from app.shop.dto import StoreInfo as RealStoreInfo
-
-    await _seed(sm)
-    connector = registry.CONNECTORS["gdeslon_zarina"]
-    offers = [
-        _gs_offer("1", "SK1", "Юбка миди из вискозы"),
-        _gs_offer("2", "JK1", "Куртка утеплённая"),
-        _gs_offer("3", "XX1", "Изделие модельное"),  # ни одного слова лексикона
-    ]
-    products, _report = sync.build_products(connector, offers)
-    by_key = {p.external_key: p for p in products}
-    assert by_key["SK1"].category_key == "BOTTOMS_SKIRTS"
-    assert by_key["JK1"].category_key == "OUTERWEAR_JACKETS"
-    assert by_key["XX1"].category_key is None and by_key["XX1"].group_key == "TOPS"
-    for p in products:  # обход дефекта attrs, см. выше
-        p.attrs = p.attrs.as_dict()  # type: ignore[assignment]
-
-    info = RealStoreInfo(
-        external_id="110385",
-        name="Z",
-        legal_name=None,
-        inn=None,
-        site_url=None,
-        logo_url=None,
-        ad_mark_text=None,
-        erid_default=None,
-    )
-    async with sm() as s, s.begin():
-        store = await svc.upsert_store(s, connector, info, settings=get_settings())
-        stats = await svc.apply_products(s, store, products, T0)
-    async with sm() as s:
-        rows = {
-            p.external_key: p
-            for p in await s.scalars(select(ShopProduct).where(ShopProduct.store_id == store.id))
-        }
-        node = await s.scalar(
-            select(ShopCategoryMap).where(ShopCategoryMap.external_category_id == "1924")
-        )
-    assert node is not None
-    print(
-        "DIAG node 1924 ->",
-        node.status,
-        node.category_key,
-        "| XX1 ->",
-        rows["XX1"].status,
-        rows["XX1"].category_key,
-        "| stats",
-        stats.unmapped,
-        stats.active,
-    )
-    # Ожидание спека: безымянная карточка — UNMAPPED, у узла нет «одного атомика на всех».
-    assert rows["XX1"].status is ShopProductStatus.UNMAPPED, (
-        f"«{rows['XX1'].title}» стала {rows['XX1'].category_key} по соседу в узле"
-    )
-    assert node.status is not ShopCategoryMapStatus.AUTO or node.category_key is None

@@ -1465,7 +1465,7 @@ class Settings(BaseSettings):
     # Мастер-флаг магазинных лент. Выключен → `/shop/*` отвечает 404, крон снятия фидов спит,
     # мобилка (свой флаг `SHOP_FEED`) экранов не показывает. Включается окружением в Coolify.
     shop_feed_enabled: bool = False
-    # D-0.34: ключи коннекторов через запятую (`gdeslon_zarina,admitad_finn_flare`). Выключенный
+    # D-0.34: ключи коннекторов через запятую (`admitad_sportmaster,admitad_ostin`). Выключенный
     # коннектор не снимает каталог, его товары уходят в HIDDEN и гаснут в сохранённых. Читать
     # через `shop_disabled_connector_keys` — там trim + lower, чтобы пробел или регистр в Coolify
     # не оставили коннектор тихо включённым.
@@ -1486,9 +1486,6 @@ class Settings(BaseSettings):
     admitad_client_secret: str = ""  # SECRET
     # id площадки (website) в кабинете Admitad — подставляется в диплинк `/deeplink/{website_id}/…`.
     admitad_website_id: int = 0
-    # GdeSlon: статичный токен `_gs_at` в query (`app/shop/networks/gdeslon.py`). Дев-значение —
-    # в `.env.gdeslon`.
-    gdeslon_api_token: str = ""  # SECRET
     # ── Порядок кадров карточки товара (D-0.46, `services/shop_frames.py`) ────────────────
     # Первым кадром у магазина часто идёт тот, где вещь внизу фото, и в карточке с кропом по
     # верху видно только торс модели (владелец 22.09). Кропить по данным нейронки владелец
