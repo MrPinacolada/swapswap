@@ -255,6 +255,8 @@ _LIVE_CLIENT_TAP_TARGETS = (
     "wardrobe_item_open",
     "wardrobe_sort_open",
     "wardrobe_sort_give",
+    # D-170: сегменты гардероба «Образы · Вещи».
+    "wardrobe_segment",
 )
 
 

@@ -181,7 +181,9 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         #
         # Все четыре ключа проходят денилист (проверено тестом, а не глазами; ловушка — подстрока
         # `name`, которая уронила бы `group_name` / `item_name`).
-        "client:wardrobe_home",  # props: {state, items_bucket, own_bucket, variant}
+        # props: state, items_bucket, own_bucket, shop_bucket, variant;
+        # с D-170 (variant `b`) ещё segment и looks_bucket.
+        "client:wardrobe_home",
         # D-142: воронка разбора одним типом события — образец `client:claim_stub`, вся воронка
         # читается одним GROUP BY по `props.event`. Серверного enum'а под props нет (валидируются
         # только `screen` и `tap.target`), поэтому словарь значений фиксируется здесь, иначе
@@ -452,6 +454,12 @@ CLIENT_TAP_TARGETS = frozenset(
         # решением и публикацией стоит целая форма черновика, и разница между двумя числами и есть
         # то, сколько людей на ней отваливается.
         "wardrobe_sort_give",
+        # ── D-170: гардероб «Образы · Вещи» ────────────────────────────────────────────────────
+        # Переключение сегмента (`props`: from, to, looks — число своих образов). Главный замер
+        # решения: как часто человек уходит с сегмента, открытого по умолчанию. Остальные входы
+        # нового экрана шлют уже известные таргеты с полем `source` (`daily_compose` / header,
+        # `daily_own_open` / looks_grid, `look_build_from_item` / looks_empty).
+        "wardrobe_segment",
     }
 )
 # Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.

@@ -1,4 +1,5 @@
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -12,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, { FadeIn, FadeOut, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
@@ -66,7 +68,11 @@ import { WardrobeTile } from '../../components/wardrobe/WardrobeTile';
 import { Img, prefetchImages } from '../../components/ui/Img';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
+import { Segmented } from '../../components/ui/Segmented';
 import { Skeleton } from '../../components/ui/Skeleton';
+import { LookCard } from '../../components/wardrobe/LookCard';
+import { gridTileWidth } from '../../lib/narrowLayout';
+import { defaultWardrobeSegment, type WardrobeSegment } from '../../lib/wardrobeLooks';
 import batchLoaderAnim from '../../assets/lottie/wardrobe-loading.json';
 import { haptics } from '../../lib/haptics';
 import {
@@ -93,7 +99,6 @@ import {
   wardrobeHomeState,
   wardrobeOwnedTotal,
   wardrobeSizeBucket,
-  wardrobeSubtitle,
   type WardrobeFilter,
 } from '../../lib/wardrobeHome';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
@@ -113,6 +118,23 @@ const BATCH_ANIM = batchLoaderAnim as unknown as AnimationObject;
 /** Сколько миниатюр избранного показываем в seed-полосе. Больше — горизонтальный скролл ради
  *  скролла: полоса тут не каталог, а материал для первого шкафа. */
 const SEED_FAV_LIMIT = 12;
+
+// ---- D-170: сегменты «Образы · Вещи» ----
+/** Последний выбор сегмента живёт между запусками: человек, ушедший на «Вещи», не должен каждый
+ *  раз получать «Образы» обратно (гейт ux 30.09). Модульная копия — чтобы ремаунт экрана не ждал
+ *  диска. */
+const SEGMENT_KEY = 'wardrobe.segment.v1';
+let rememberedSegment: WardrobeSegment | null = null;
+let rememberedRead = false;
+/** Сколько ждать слейт, прежде чем решить сегмент без него. Нужен он только человеку без своих
+ *  образов и без прошлого выбора: откроются ли «Образы», решает образ дня. Первый запрос дня
+ *  собирает слейт на сервере вместе с погодой и может задуматься — держать шкаф скелетоном
+ *  дольше полутора секунд ради этого нельзя. */
+const SLATE_WAIT_MS = 1500;
+/** Зазор колонок сетки образов — тот же, что был у лукбука. */
+const LOOK_COLUMN_GAP = 14;
+/** Сколько вещей показываем в полосе «собери вокруг своей вещи». */
+const BUILD_ITEMS_LIMIT = 12;
 
 /** Шимер-заглушка партии (owner 2026-08-15): без фото — мерцающая карточка + строка названия,
  *  лежит ПОД котом-прелоадером от тапа «Добавить все» до конца вырезки фона всей партии. */
@@ -161,6 +183,40 @@ export function WardrobeScreen() {
   // обязательно: при инициализации пустым массивом первая же неудачная загрузка показывала
   // человеку с полным лукбуком «Собери первый образ» (impeccable 2026-08-17).
   const [looks, setLooks] = useState<Look[] | null>(null);
+  // Образы не загрузились: без признака сегмент ждал бы их вечно (см. `segmentReady`).
+  const [looksFailed, setLooksFailed] = useState(false);
+  // ---- D-170: сегмент ----
+  // `picked` — выбор человека на этом показе экрана; `remembered` — с прошлых запусков.
+  const [picked, setPicked] = useState<WardrobeSegment | null>(null);
+  const [remembered, setRemembered] = useState<WardrobeSegment | null>(rememberedSegment);
+  const [prefRead, setPrefRead] = useState(rememberedRead);
+  const [slateWaitOver, setSlateWaitOver] = useState(false);
+  // Текущий сегмент для колбэков добавления (они стабильны и сегмент из рендера не видят).
+  const segmentRef = useRef<WardrobeSegment | null>(null);
+  const { width: winW, fontScale } = useWindowDimensions();
+  const lookTileW = gridTileWidth(winW, space.gutter, LOOK_COLUMN_GAP, 2);
+  useEffect(() => {
+    if (prefRead) return;
+    let alive = true;
+    AsyncStorage.getItem(SEGMENT_KEY)
+      .then((v) => {
+        if (v !== 'looks' && v !== 'items') return;
+        rememberedSegment = v;
+        if (alive) setRemembered(v);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        rememberedRead = true;
+        if (alive) setPrefRead(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [prefRead]);
+  useEffect(() => {
+    const t = setTimeout(() => setSlateWaitOver(true), SLATE_WAIT_MS);
+    return () => clearTimeout(t);
+  }, []);
   // D-94: полки юзера — бирки фильтра + резолв имён; создаются из «+» в баре и из пикеров.
   const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
@@ -274,8 +330,11 @@ export function WardrobeScreen() {
     // Ошибку глотаем тихо (данные не критичны для экрана), но НЕ выдаём молчание за ответ:
     // `looks` остаётся null, и строка не утверждает «пусто», пока не узнала.
     getLooks()
-      .then((ls) => setLooks(ls.filter((l) => l.items.length > 0 || (l.title ?? '') !== '')))
-      .catch(() => undefined);
+      .then((ls) => {
+        setLooks(ls.filter((l) => l.items.length > 0 || (l.title ?? '') !== ''));
+        setLooksFailed(false);
+      })
+      .catch(() => setLooksFailed(true));
     // Слейт считается на сервере раз в день, поэтому повторный вызов дёшев и возвращает те же
     // образы — экран можно перезагружать без страха, что комплект «перекрутится» под рукой.
     getDailySlate()
@@ -312,6 +371,9 @@ export function WardrobeScreen() {
     loadSeq.current += 1;
     deletedIds.current.delete(wi.id); // re-adding a previously-deleted id → allow it back
     setItems((prev) => [wi, ...(prev ?? []).filter((i) => i.id !== wi.id)]);
+    // D-170: диск добавляет вещь с любого сегмента, а видна она только в «Вещах». Показываем её
+    // там, иначе добавление выглядело бы пропавшим. В память не пишем: это не выбор человека.
+    if (segmentRef.current === 'looks') setPicked('items');
   }, []);
   // Батч §3.1, третья итерация (owner 2026-08-14). Слоты СТАБИЛЬНЫ на всю партию: ключ ячейки не
   // меняется от «заглушка» до «вещь с вырезанным фоном», поэтому грид не перестраивается между
@@ -332,6 +394,8 @@ export function WardrobeScreen() {
     stubUriByKey.current = new Map(ss.map((s) => [s.key, s.uri]));
     setBatchBgIds(null); // хвост прошлой партии не должен стабить её вещи в новой
     setSlots(ss.map((s) => ({ ...s, item: null })));
+    // D-170: партию видно только в «Вещах» (см. `onAdded`).
+    if (segmentRef.current === 'looks') setPicked('items');
   }, []);
   const onBatchProgress = useCallback((key: string, wi: WardrobeItem) => {
     loadSeq.current += 1;
@@ -428,7 +492,30 @@ export function WardrobeScreen() {
     addRef.current?.open();
   }, [addSeq]);
   const openImport = useCallback(() => importRef.current?.open(), []);
-  const openLooks = useCallback(() => nav.navigate('Looks'), [nav]);
+  // D-170: лукбук больше не отдельный экран — его сетка живёт в сегменте «Образы». Все три входа в
+  // конструктор шлют уже известные бэку таргеты с полем `source`: новый таргет без правки
+  // allowlist'а дропается молча (`api/analytics.py`).
+  const openCompose = useCallback(() => {
+    haptics.tick();
+    track('client:tap', { target: 'daily_compose', source: 'header' });
+    nav.navigate('LookComposer', {});
+  }, [nav]);
+  const openOwnLook = useCallback(
+    (lookId: number) => {
+      haptics.tick();
+      track('client:tap', { target: 'daily_own_open', source: 'looks_grid' });
+      nav.navigate('LookComposer', { lookId });
+    },
+    [nav],
+  );
+  const buildFromItem = useCallback(
+    (wi: WardrobeItem) => {
+      haptics.tick();
+      track('client:tap', { target: 'look_build_from_item', source: 'looks_empty' });
+      nav.navigate('LookComposer', { prefillItemId: wi.id });
+    },
+    [nav],
+  );
 
   /** §3.3: выбор готовой фигуры. Слейт перечитываем СРАЗУ: сервер на первом же запросе после
    * выбора создаёт образы и ставит отрисовку — без рефетча человек остался бы смотреть на пикер,
@@ -745,10 +832,39 @@ export function WardrobeScreen() {
   // ---- «Сегодня» и строка нехватки ----
   const dailyLooks = slate?.looks ?? [];
   const hasDaily = dailyLooks.length > 0;
-  // Полоса показывается ТОЛЬКО когда ей есть что показать: образ дня либо свои образы (D-121).
-  // Все ветки пустоты с главного сняты — на них уходил самый дорогой вертикальный кусок экрана
-  // ради текста, который у большинства говорил про погоду при двух вещах в шкафу.
-  const showToday = !seed && (hasDaily || lookCount > 0);
+
+  // ---- D-170: какой сегмент на экране ----
+  // Решение принимается, когда известно всё, от чего оно зависит, и до этого экран держит
+  // скелетон: иначе «Вещи» мигнули бы и сменились «Образами», когда доедет слейт.
+  const looksSettled = looks != null || looksFailed;
+  const slateSettled = slate != null || slateFailure != null;
+  // Слейт нужен только человеку без прошлого выбора и без своих образов: откроются ли «Образы»,
+  // решает образ дня. Остальным его не ждём вовсе.
+  const needSlate = !seed && remembered == null && lookCount === 0;
+  const segmentReady =
+    items != null && prefRead && looksSettled && (!needSlate || slateSettled || slateWaitOver);
+  // Шкаф из 0–2 вещей открывается на «Вещах» даже с запомненными «Образами»: там стартовый блок.
+  const segment: WardrobeSegment =
+    picked ?? (seed ? 'items' : (remembered ?? defaultWardrobeSegment({ seed, lookCount, hasDaily })));
+  useEffect(() => {
+    segmentRef.current = segment;
+  }, [segment]);
+  const pickSegment = useCallback(
+    (next: WardrobeSegment) => {
+      if (next === segment) return;
+      haptics.tick();
+      // Главный замер решения: как часто человек уходит с сегмента, открытого по умолчанию.
+      track('client:tap', { target: 'wardrobe_segment', from: segment, to: next, looks: lookCount });
+      setPicked(next);
+      rememberedSegment = next;
+      setRemembered(next);
+      AsyncStorage.setItem(SEGMENT_KEY, next).catch(() => undefined);
+    },
+    [segment, lookCount],
+  );
+  // Полоса «На сегодня» живёт в сегменте «Образы» (D-170). В шкафу из 0–2 вещей её нет: образа
+  // дня там не бывает, а сегмент показывает, из чего образы соберутся.
+  const showToday = segment === 'looks' && !seed;
   // Единственное исключение из этого правила — нехватка КАТЕГОРИИ у человека, у которого шкаф
   // уже собирается: она называет конкретное действие и по замеру D-125 это самый конверсионный
   // призыв фичи (8%). Остальные причины пустоты действия не называют и остаются в ленте.
@@ -814,7 +930,7 @@ export function WardrobeScreen() {
       homeSent.current = false;
       return;
     }
-    if (items == null || homeSent.current) return;
+    if (!segmentReady || homeSent.current) return;
     homeSent.current = true;
     track('client:wardrobe_home', {
       // D-0.47: оба размерных ряда считаются БЕЗ товаров магазина. По `items_bucket` читается
@@ -827,9 +943,13 @@ export function WardrobeScreen() {
       // Товары отдельным рядом, а не выкинуты: шкаф из одних товаров это осмысленное состояние
       // («примеряю, пока не купила»), и в данных оно обязано быть отличимо от пустого.
       shop_bucket: wardrobeSizeBucket(shopTotal),
-      variant: 'a',
+      // D-170: вариант `b` — сегменты «Образы · Вещи». С какого сегмента открылся экран и сколько
+      // у человека своих образов: без этого нельзя проверить, угадан ли первый экран.
+      variant: 'b',
+      segment,
+      looks_bucket: wardrobeSizeBucket(lookCount),
     });
-  }, [focused, items, ownReady, ownedTotal, shopTotal]);
+  }, [focused, segmentReady, ownReady, ownedTotal, shopTotal, segment, lookCount]);
 
   // Android back: сначала снимаем то, что человек сам включил на экране (поиск, бирку), и только
   // потом отдаём жест системе. Иначе back из отфильтрованного вида выкидывал бы из таба, хотя
@@ -955,30 +1075,41 @@ export function WardrobeScreen() {
     [data, batchActive, batchBgIds, introDone, slotKeys, localUris, openDetail, reorderable],
   );
 
-  // Только вещи. Число образов и вход в лукбук живут в полосе «Твои образы» («Все образы · N»),
-  // и дублировать их подписью и ссылкой в шапке значило бы поставить два одинаковых входа в
-  // сантиметре друг от друга (owner 2026-09-08: «как будто дублирование хедеров»).
-  //
-  // D-0.47: товары магазина идут отдельной долькой (разбор — в `wardrobeSubtitle`, под тестом).
-  const subtitle = wardrobeSubtitle(total, shopTotal);
+  // Вещи, вокруг которых можно собрать первый образ (сегмент «Образы» без своих образов).
+  const buildItems = useMemo(
+    () =>
+      ready.filter((i) => !i.given_away && i.bg_status !== 'PENDING').slice(0, BUILD_ITEMS_LIMIT),
+    [ready],
+  );
+  // Узкое окно или крупный системный шрифт: «Гардероб» и «Собрать образ» в одну строку не встают,
+  // и кнопка остаётся одной иконкой (подпись уходит диктору).
+  const composeCompact = winW < 360 || fontScale > 1.2;
 
   return (
     <Screen
       title="Гардероб"
-      // Единственный вход в лукбук — в строке заголовка. Ни подписи «13 вещей · 5 образов», ни
-      // шапки у полосы образов больше нет: две строки текста подряд читались как два хедера, а
-      // число вещей дублировалось с «Вещи · N» над сеткой (owner 2026-09-08).
+      // D-170 (владелец 30.09): «Собрать образ» — в шапке справа, на обоих сегментах. Не карточкой
+      // в сетке («не очень») и не диском: диск на этом табе по-прежнему добавляет вещь. Ссылки
+      // «Все образы · N» больше нет — образы теперь сегмент этого же экрана.
       headerRight={
-        looksKnown && lookCount > 0 ? (
+        segmentReady && !seed ? (
           <Pressable
-            onPress={openLooks}
-            hitSlop={10}
-            style={({ pressed }) => [styles.quietLink, pressed ? styles.pressed : null]}
+            onPress={openCompose}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.composeBtn,
+              composeCompact ? styles.composeBtnCompact : null,
+              pressed ? styles.pressed : null,
+            ]}
             accessibilityRole="button"
-            accessibilityLabel={`Все образы, ${lookCount}`}
+            accessibilityLabel="Собрать образ"
           >
-            <Text style={styles.quietLinkText}>Все образы · {lookCount}</Text>
-            <Ionicons name="chevron-forward" size={15} color={color.muted} />
+            <MaterialCommunityIcons name="view-dashboard-outline" size={18} color={color.ink} />
+            {composeCompact ? null : (
+              <Text style={styles.composeBtnText} maxFontSizeMultiplier={1.2}>
+                Собрать образ
+              </Text>
+            )}
           </Pressable>
         ) : null
       }
@@ -998,7 +1129,7 @@ export function WardrobeScreen() {
               />
             </View>
           </View>
-        ) : items == null ? (
+        ) : !segmentReady ? (
           <View style={styles.gridPad}>
             <View style={styles.skelRow}>
               <Skeleton height={210} rounded={20} style={styles.skel} />
@@ -1011,6 +1142,18 @@ export function WardrobeScreen() {
           </View>
         ) : (
           <>
+            {/* D-170: сегменты. Стоят над прокруткой, а не в ней: переключаться между образами и
+                вещами надо и из середины длинной сетки. */}
+            <View style={styles.segWrap}>
+              <Segmented
+                options={[
+                  { key: 'looks', label: 'Образы', count: lookCount },
+                  { key: 'items', label: 'Вещи', count: total },
+                ]}
+                value={segment}
+                onChange={pickSegment}
+              />
+            </View>
             {/* Обычный ScrollView + собственный анимированный грид (WardrobeAnimatedGrid: FlatList
                 не умеет layout-анимации в колонках).
                 ⚠️ ВИРТУАЛИЗАЦИИ ЗДЕСЬ НЕТ, и это первый долг экрана при росте шкафа. Сегодня она
@@ -1029,22 +1172,115 @@ export function WardrobeScreen() {
               // на 16 мс здесь не нужен — событие раз в 200 мс дешевле и решает ту же задачу.
               scrollEventThrottle={200}
               onScroll={({ nativeEvent: e }) => {
+                if (segment !== 'items') return;
                 const left =
                   e.contentSize.height - e.contentOffset.y - e.layoutMeasurement.height;
                 if (left < e.layoutMeasurement.height) loadMore();
               }}
             >
+              {segment === 'looks' ? (
+                <View style={styles.looksPane}>
+                  {seed ? (
+                    // Шкаф из 0–2 вещей: образа дня нет, своих образов не из чего собрать.
+                    // Экран говорит, откуда образы возьмутся, и ведёт туда же, куда диск.
+                    <View style={styles.looksSeed}>
+                      <Text style={styles.looksSeedTitle}>Образы соберутся из твоих вещей</Text>
+                      <Text style={styles.looksSeedBody}>
+                        Добавь в шкаф верх, низ и обувь, и здесь появятся образы на каждый день
+                      </Text>
+                      <View style={styles.looksSeedAction}>
+                        <Button label="Добавить вещь" onPress={() => addRef.current?.open()} />
+                      </View>
+                    </View>
+                  ) : (
+                    <>
+                      <TodayStrip
+                        layout="card"
+                        title={null}
+                        slate={slate}
+                        slateFailure={slateFailure}
+                        onRetrySlate={retrySlate}
+                        looks={looks}
+                        onOpenOwnLook={openOwnLook}
+                        lookCount={lookCount}
+                        looksKnown={looksKnown}
+                        onOpenLook={onOpenDailyLook}
+                        onCompose={openCompose}
+                        onAdd={(bucket?: WardrobePickerBucket) => addRef.current?.open(bucket)}
+                        onRendered={refreshSlate}
+                        model={model}
+                        onPickModel={openModelPicker}
+                      />
+                      {looks != null && looks.length > 0 ? (
+                        <View style={styles.lookGrid}>
+                          {looks.map((lk, i) => (
+                            <LookCard
+                              key={lk.id}
+                              look={lk}
+                              width={lookTileW}
+                              tilt={i % 2 ? 1 : -1}
+                              onPress={() => openOwnLook(lk.id)}
+                            />
+                          ))}
+                        </View>
+                      ) : looks != null && buildItems.length > 0 ? (
+                        // Своих образов нет: не пустой лист, а материал для первого (гейты 30.09).
+                        <View style={styles.buildWrap}>
+                          <View style={styles.buildHead}>
+                            <Text style={styles.buildTitle}>Собери вокруг своей вещи</Text>
+                            <Text style={styles.buildBody}>
+                              Нажми на вещь, и она ляжет в новый образ
+                            </Text>
+                          </View>
+                          <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={styles.buildRow}
+                            style={styles.buildBleed}
+                          >
+                            {buildItems.map((wi) => (
+                              <Pressable
+                                key={wi.id}
+                                onPress={() => buildFromItem(wi)}
+                                style={({ pressed }) => [
+                                  styles.buildTile,
+                                  pressed ? styles.pressed : null,
+                                ]}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Собрать образ с вещью: ${wi.title ?? 'вещь из шкафа'}`}
+                              >
+                                <Img
+                                  uri={wi.photo}
+                                  style={styles.buildPhoto}
+                                  contentFit="contain"
+                                  recyclingKey={`build-${wi.id}`}
+                                />
+                              </Pressable>
+                            ))}
+                          </ScrollView>
+                        </View>
+                      ) : looks == null && looksFailed ? (
+                        <View style={styles.looksFailed}>
+                          <Text style={styles.looksFailedText}>Образы не загрузились.</Text>
+                          <Pressable
+                            onPress={() => {
+                              setLooksFailed(false);
+                              load();
+                            }}
+                            hitSlop={10}
+                            accessibilityRole="button"
+                            accessibilityLabel="Загрузить образы ещё раз"
+                          >
+                            <Text style={styles.deficitBtnText}>Повторить</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
+                    </>
+                  )}
+                </View>
+              ) : (
+              <>
               <View style={styles.masthead}>
-                {/* Счётчик вещей — отдельной строкой ТОЛЬКО когда полосы образов нет: при ней он
-                    уезжает в её шапку (owner 2026-09-08: две строки подряд читались как два
-                    хедера). */}
-                {subtitle != null && !showToday ? (
-                  <View style={styles.metaRow}>
-                    <Text style={styles.metaText} numberOfLines={1}>
-                      {subtitle}
-                    </Text>
-                  </View>
-                ) : null}
 
                 {/* Материал. Две плитки-источника открывают свой путь ОДНИМ тапом: человек уже
                     ответил на вопрос «откуда фото», и переспрашивать его внутри шторки — лишний
@@ -1135,26 +1371,6 @@ export function WardrobeScreen() {
                       </View>
                     ) : null}
                   </View>
-                ) : null}
-
-                {showToday ? (
-                  <TodayStrip
-                    title={null}
-                    slate={slate}
-                    slateFailure={slateFailure}
-                    onRetrySlate={retrySlate}
-                    looks={looks}
-                    onOpenOwnLook={(lookId: number) => nav.navigate('LookComposer', { lookId })}
-                    lookCount={lookCount}
-                    looksKnown={looksKnown}
-                    onOpenLooks={openLooks}
-                    onOpenLook={onOpenDailyLook}
-                    onCompose={() => nav.navigate('LookComposer', {})}
-                    onAdd={(bucket?: WardrobePickerBucket) => addRef.current?.open(bucket)}
-                    onRendered={refreshSlate}
-                    model={model}
-                    onPickModel={openModelPicker}
-                  />
                 ) : null}
 
                 {showChips ? (
@@ -1296,6 +1512,8 @@ export function WardrobeScreen() {
                   </Text>
                 </View>
               ) : null}
+              </>
+              )}
             </ScrollView>
 
             {/* Кот-прелоадер (owner-supplied Lottie) ПОВЕРХ зоны грида — шимер-стабы видны под
@@ -1393,16 +1611,60 @@ const styles = StyleSheet.create({
   // ---- masthead (шапка списка — уезжает со скроллом) ----
   // paddingTop — воздух между строкой заголовка и первой карточкой образа: без него ряд
   // прижимался к заголовку (owner 2026-09-08: «сильно прижато вверх»).
-  masthead: { gap: 14, paddingBottom: 2, paddingTop: 12 },
+  // D-170: воздух под заголовком дают сегменты, поэтому у машхеда отступ сверху маленький.
+  masthead: { gap: 14, paddingBottom: 2, paddingTop: 4 },
   chipsBleed: { marginHorizontal: -space.gutter },
-  metaRow: {
+  // ---- D-170: шапка, сегменты, сегмент «Образы» ----
+  segWrap: { paddingHorizontal: space.gutter, paddingBottom: 10 },
+  composeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.md,
-    minHeight: 24,
+    gap: 6,
+    minHeight: 38,
+    paddingLeft: 11,
+    paddingRight: 14,
+    borderRadius: radius.pill,
+    backgroundColor: color.surfaceSunk,
   },
-  metaText: { flexShrink: 1, fontFamily: font.medium, fontSize: 15, color: color.muted },
+  composeBtnCompact: { width: 38, paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
+  composeBtnText: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
+  looksPane: { gap: 16, paddingTop: 4 },
+  lookGrid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: LOOK_COLUMN_GAP, rowGap: 16 },
+  looksSeed: { paddingTop: 72, paddingHorizontal: space.md, alignItems: 'center', gap: 10 },
+  looksSeedTitle: {
+    fontFamily: font.display,
+    fontSize: 20,
+    lineHeight: 26,
+    letterSpacing: -0.5,
+    color: color.ink,
+    textAlign: 'center',
+  },
+  looksSeedBody: {
+    fontFamily: font.regular,
+    fontSize: 15,
+    lineHeight: 22,
+    color: color.muted,
+    textAlign: 'center',
+  },
+  looksSeedAction: { alignSelf: 'stretch', marginTop: 12 },
+  buildWrap: { gap: 12 },
+  buildHead: { gap: 3 },
+  buildTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: color.ink },
+  buildBody: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  // Полоса несёт свой гуттер, как бирки: первая плитка ровно по полю экрана, хвост уходит за край.
+  buildBleed: { marginHorizontal: -space.gutter },
+  buildRow: { gap: 10, paddingHorizontal: space.gutter },
+  buildTile: {
+    width: 84,
+    height: 104,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  buildPhoto: { width: 70, height: 88 },
+  looksFailed: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  looksFailedText: { flex: 1, fontFamily: font.regular, fontSize: 14, color: color.muted },
   quietLink: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 2 },
   quietLinkText: { fontFamily: font.semibold, fontSize: 14, color: color.muted },
   pressed: { opacity: 0.55 },

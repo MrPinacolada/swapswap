@@ -8,6 +8,9 @@ export interface SegmentOption<T extends string> {
   /** Count pill next to the label (>0 → shown). Used for «N хотят забрать» on «Сделки» — the
    * push-less reminder the ux-gate asked for (D-39). */
   badge?: number;
+  /** Сколько всего в разделе — тихим числом рядом с названием, а не пилюлей: бейдж значит «новое,
+   * посмотри», а это просто размер (гардероб «Образы 6 · Вещи 23», D-170). */
+  count?: number;
 }
 
 /** Two-or-more-option segmented control in a sunk track. The active pill lifts to `surface`. */
@@ -25,6 +28,7 @@ export function Segmented<T extends string>({
       {options.map((opt) => {
         const active = opt.key === value;
         const badge = opt.badge && opt.badge > 0 ? opt.badge : null;
+        const count = opt.count != null && opt.count > 0 ? opt.count : null;
         return (
           <Pressable
             key={opt.key}
@@ -32,10 +36,17 @@ export function Segmented<T extends string>({
             style={[styles.seg, active ? styles.segActive : null]}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
-            accessibilityLabel={badge ? `${opt.label}, ${badge} новых` : opt.label}
+            accessibilityLabel={
+              badge
+                ? `${opt.label}, ${badge} новых`
+                : count
+                  ? `${opt.label}, ${count}`
+                  : opt.label
+            }
           >
             <Text numberOfLines={1} style={[styles.label, active ? styles.labelActive : null]}>
               {opt.label}
+              {count ? <Text style={styles.count}>{`  ${count}`}</Text> : null}
             </Text>
             {badge ? (
               <View style={styles.badge}>
@@ -72,6 +83,7 @@ const styles = StyleSheet.create({
   segActive: { backgroundColor: color.surface },
   label: { fontFamily: font.medium, fontSize: 14, color: color.muted },
   labelActive: { fontFamily: font.semibold, color: color.ink },
+  count: { fontFamily: font.medium, color: color.muted, fontVariant: ['tabular-nums'] },
   badge: {
     minWidth: 18,
     height: 18,

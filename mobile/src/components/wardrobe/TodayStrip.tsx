@@ -153,7 +153,15 @@ export interface TodayStripProps {
   looks: Look[] | null;
   lookCount: number;
   looksKnown: boolean;
-  onOpenLooks: () => void;
+  /** Проход в лукбук из шапки полосы. В виде `card` шапки нет, и проход не нужен. */
+  onOpenLooks?: () => void;
+  /**
+   * `reel` — прежняя лента: образ дня и свои образы в ряд, под ней строка «Собрать образ».
+   * `card` — сегмент «Образы» (D-170): одна широкая карточка «На сегодня» над сеткой своих образов.
+   * Свои образы здесь не рисуются (они сеткой ниже), строки «Собрать образ» нет (кнопка в шапке
+   * экрана). Состояния, отказы, приглашения и замер — те же, что у ленты: ветвится только разметка.
+   */
+  layout?: 'reel' | 'card';
   /** Тап по своему образу — в конструктор, ровно как из лукбука: там он и переименовывается, и
    *  удаляется. Второй путь удаления из ленты не заводим — это те самые два похожих глагола
    *  рядом, от которых уже уходили. */
@@ -185,7 +193,9 @@ export const TodayStrip = memo(function TodayStrip({
   onOpenOwnLook,
   onCompose,
   onAdd,
+  layout = 'reel',
 }: TodayStripProps) {
+  const card = layout === 'card';
   const weather = slate?.weather ?? null;
   // Та же строка, что в шапке ленты. Собирается ЗДЕСЬ и уезжает в открытый образ целиком: словарь
   // состояний погоды по-русски живёт в `lib/weather`, и второй его экземпляр на сервере разъехался
@@ -230,7 +240,9 @@ export const TodayStrip = memo(function TodayStrip({
     pending: daily?.tryon_pending,
     quotaReached: slate?.tryon_quota_reached,
   });
-  const hasCards = daily != null || own.length > 0;
+  // В виде `card` своих образов в полосе нет — они сеткой под ней, и «есть что показать» значит
+  // только образ дня.
+  const hasCards = daily != null || (!card && own.length > 0);
 
   // Причина пустоты считается ОДИН раз и одинаково для обеих веток разметки — и для строки под
   // лентой со своими образами, и для случая, когда лента пуста целиком. Раньше её решали дважды и
@@ -294,7 +306,7 @@ export const TodayStrip = memo(function TodayStrip({
         <Pressable
           onPress={() => {
             haptics.tick();
-            onOpenLooks();
+            onOpenLooks?.();
           }}
           hitSlop={8}
           style={({ pressed }) => [styles.allLooks, pressed ? styles.pressed : null]}
@@ -322,7 +334,9 @@ export const TodayStrip = memo(function TodayStrip({
           Смотрим на ЛЮБОЙ отказ, включая 404: там строки под лентой не будет вовсе (сказать
           нечего), и без этого условия её место занял бы вечный скелетон — тот самый дефект,
           только в третий раз. */}
-      {slate == null && slateFailure == null && !hasCards ? (
+      {slate == null && slateFailure == null && !hasCards && card ? (
+        <Skeleton height={DAILY_CARD_H} rounded={radius.lg} />
+      ) : slate == null && slateFailure == null && !hasCards ? (
         <View style={styles.reelPad}>
           {/* Один скелетон, а не три: образ дня теперь один (SLATE_SIZE=1, owner 2026-08-26).
               Три обещали бы витрину, которой на месте не окажется. */}
@@ -336,13 +350,19 @@ export const TodayStrip = memo(function TodayStrip({
               одним только слейтом, и в день, когда системе нечего предложить, вместе с её
               карточкой пропали бы и все собственные образы человека — экран сказал бы «добавь
               вещей» тому, у кого их полный шкаф. Теперь приглашение — строка ПОД лентой. */}
-          <Reel
-            daily={daily}
-            own={own}
-            onOpenLook={onOpenLook}
-            onOpenOwnLook={onOpenOwnLook}
-            weatherText={weatherText}
-          />
+          {card ? (
+            daily != null ? (
+              <DailyCard daily={daily} onOpenLook={onOpenLook} weatherText={weatherText} />
+            ) : null
+          ) : (
+            <Reel
+              daily={daily}
+              own={own}
+              onOpenLook={onOpenLook}
+              onOpenOwnLook={onOpenOwnLook}
+              weatherText={weatherText}
+            />
+          )}
           {/* Приглашение выбрать фигуру — ПОД лентой, а не вместо неё.
               Раньше оно ленту заменяло, и рассуждение было верным: «модель не выбрана — рендерить
               не на ком». Владелец это правило снял 2026-08-26: образ дня теперь рисуется всем, у
@@ -370,20 +390,23 @@ export const TodayStrip = memo(function TodayStrip({
               край — сначала при трёх мелких образах, потом при двух крупных, — а это единственный
               вход в ручную сборку, и прятать его за горизонтальным скроллом нельзя. Строка ещё и
               честнее по смыслу: в ленте лежат образы, а это действие. */}
-          <Pressable
-            onPress={() => {
-              haptics.tick();
-              track('client:tap', { target: 'daily_compose' });
-              onCompose();
-            }}
-            style={({ pressed }) => [styles.composeRow, pressed ? styles.pressed : null]}
-            accessibilityRole="button"
-            accessibilityLabel="Собрать образ"
-          >
-            <Ionicons name="add" size={17} color={color.primaryDeep} />
-            {/* Без «самой»: owner 2026-09-08. */}
-            <Text style={styles.composeRowText}>Собрать образ</Text>
-          </Pressable>
+          {/* В виде `card` строки нет: «Собрать образ» стоит кнопкой в шапке экрана (D-170). */}
+          {card ? null : (
+            <Pressable
+              onPress={() => {
+                haptics.tick();
+                track('client:tap', { target: 'daily_compose' });
+                onCompose();
+              }}
+              style={({ pressed }) => [styles.composeRow, pressed ? styles.pressed : null]}
+              accessibilityRole="button"
+              accessibilityLabel="Собрать образ"
+            >
+              <Ionicons name="add" size={17} color={color.primaryDeep} />
+              {/* Без «самой»: owner 2026-09-08. */}
+              <Text style={styles.composeRowText}>Собрать образ</Text>
+            </Pressable>
+          )}
           {/* Свои образы есть, а сегодняшнего предложения нет. Текст тот же, что и когда лента
               пуста целиком: причина одна и та же, меняется только место — строкой под лентой, а
               не вместо неё. Кнопку «Собрать» здесь глушит `dailyEmptyShowsAction`: строка ручной
@@ -408,11 +431,101 @@ export const TodayStrip = memo(function TodayStrip({
           onAdd={onAdd}
           onCompose={onCompose}
           onRetry={onRetrySlate}
+          // В виде `card` «Собрать образ» уже стоит в шапке экрана: второй такой же глагол рядом
+          // не нужен (та же логика, что со строкой под лентой).
+          hasComposeRow={card}
         />
       ) : null}
     </View>
   );
 });
+
+/** Высота карточки «На сегодня»: сцена 86×108 плюс поля. Её же держит скелетон загрузки. */
+const DAILY_STAGE_W = 86;
+const DAILY_STAGE_H = Math.round(DAILY_STAGE_W * (284 / 226));
+const DAILY_CARD_H = DAILY_STAGE_H + 20;
+
+/** Тап по образу дня — одинаково из ленты и из карточки: кадр есть — во весь экран, нет —
+ *  в конструктор (решает экран через `onOpenLook`). */
+function openDaily(
+  daily: DailyLook,
+  weatherText: string | null,
+  onOpenLook: (id: number, url: string | null, hint?: LookHint) => void,
+) {
+  haptics.tick();
+  track('client:tap', { target: 'daily_look_open' });
+  onOpenLook(daily.id, daily.tryon_result_url ?? null, {
+    badge: daily.weather_badge ?? null,
+    weather: weatherText,
+    daily: true,
+    // B-77 этап 2: честная подпись образа, собранного мимо погоды.
+    offWeather: daily.off_weather === true,
+    comfortBand: daily.comfort_band ?? null,
+  });
+}
+
+/**
+ * «На сегодня» в сегменте «Образы» (D-170, владелец 30.09 выбрал полосу над сеткой, вариант ux).
+ *
+ * Широкая карточка, а не первая плитка сетки: образ дня — предложение системы, свои образы —
+ * собранное руками, и в одной сетке они читались бы одним сортом. Слева тот же кадр, что был в
+ * ленте (примерка на фигуре, раскладка, если кадра сегодня не будет, скелет, пока он едет),
+ * справа погода и честное «собран из твоих вещей» — без обещаний вроде «идеально сегодня».
+ */
+function DailyCard({
+  daily,
+  weatherText,
+  onOpenLook,
+}: {
+  daily: DailyLook;
+  weatherText: string | null;
+  onOpenLook: (id: number, url: string | null, hint?: LookHint) => void;
+}) {
+  const weather = weatherText ? `${weatherText.replace(' · ', ', ')}. ` : '';
+  return (
+    <Animated.View entering={FadeIn.duration(dur.d1).reduceMotion(ReduceMotion.System)}>
+      <Pressable
+        onPress={() => openDaily(daily, weatherText, onOpenLook)}
+        style={({ pressed }) => [styles.dailyCard, pressed ? styles.cardPressed : null]}
+        accessibilityRole="button"
+        accessibilityLabel={`Образ на сегодня. ${weather}Собран из твоих вещей`}
+      >
+        <View style={styles.dailyStage}>
+          {daily.tryon_result_url ? (
+            <>
+              {/* Подложка тем же кадром, как в ленте (см. `Reel`): поля по бокам `contain`-кадра
+                  закрывает его собственный фон. */}
+              <Img uri={daily.tryon_result_url} style={styles.renderBack} contentFit="fill" />
+              <Img uri={daily.tryon_result_url} style={styles.render} contentFit="contain" />
+              <View style={styles.madeBadge} pointerEvents="none">
+                <Ionicons name="body-outline" size={11} color={color.onAccent} />
+              </View>
+            </>
+          ) : daily.tryon_pending === false ? (
+            <LookStage items={daily.items} compact width={DAILY_STAGE_W} mannequin={daily.mannequin} />
+          ) : (
+            <>
+              <Skeleton width={DAILY_STAGE_W} height={DAILY_STAGE_H} rounded={radius.md} />
+              <ActivityIndicator
+                size="small"
+                color={color.primary}
+                style={styles.waitingSpin}
+                accessibilityLabel="Образ готовится"
+              />
+            </>
+          )}
+        </View>
+        <View style={styles.dailyText}>
+          <Text style={styles.dailyTitle}>На сегодня</Text>
+          <Text style={styles.dailySub} numberOfLines={3}>
+            {weather}Собран из твоих вещей
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={color.muted} />
+      </Pressable>
+    </Animated.View>
+  );
+}
 
 function Reel({
   daily,
@@ -443,18 +556,7 @@ function Reel({
       {daily != null ? (
         <Animated.View key={`daily-${daily.id}`} entering={enter(0)}>
           <Pressable
-            onPress={() => {
-              haptics.tick();
-              track('client:tap', { target: 'daily_look_open' });
-              onOpenLook(daily.id, daily.tryon_result_url ?? null, {
-                badge: daily.weather_badge ?? null,
-                weather: weatherText,
-                daily: true,
-                // B-77 этап 2: честная подпись образа, собранного мимо погоды.
-                offWeather: daily.off_weather === true,
-                comfortBand: daily.comfort_band ?? null,
-              });
-            }}
+            onPress={() => openDaily(daily, weatherText, onOpenLook)}
             style={({ pressed }) => [styles.card, pressed ? styles.cardPressed : null]}
             accessibilityRole="button"
             accessibilityLabel={`Образ на сегодня, ${daily.items.length} вещи`}
@@ -765,6 +867,32 @@ const styles = StyleSheet.create({
     borderColor: color.primarySoft,
   },
   composeRowText: { ...type.label, color: color.primaryDeep },
+
+  // ---- «На сегодня» карточкой (D-170) ----
+  dailyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 10,
+    borderRadius: radius.lg,
+    backgroundColor: color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+  },
+  dailyStage: {
+    width: DAILY_STAGE_W,
+    height: DAILY_STAGE_H,
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+  },
+  dailyText: { flex: 1, gap: 4 },
+  dailyTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: color.ink },
+  dailySub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
 
   note: {
     backgroundColor: color.surface,
