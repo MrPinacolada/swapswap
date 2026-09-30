@@ -77,6 +77,11 @@ const ARC = 7;
 const CARRY_MS = 700;
 /** Подъём ярлыка Shop над базовой линией — тот же, что у `LayerWordmark` на 21 pt. */
 const TAG = layerWordmarkMetrics(LAYER_WORDMARK_SIZE).tag;
+/** Запас коробки имени сверх замера. Коробка вровень с замером на Android выходила на долю
+ * пикселя уже текста (замер округлён по сетке пикселей и ещё гасит шум в `put`), и текст с
+ * `numberOfLines={1}` резался многоточием: «Даро…», «Sh…» (владелец 30.09, живой Android).
+ * Коробка невидима, позы от неё не зависят: запас только не даёт тексту упереться в край. */
+const BOX_SLACK = 3;
 
 /** Поза строки: где стоит каждое имя, какого оно размера и насколько оно «активное». */
 interface Pose {
@@ -335,7 +340,8 @@ export function FeedSwitcher({ position, onPick, onActivePress, onHintAnchor, on
   }, [targetKey]);
 
   const put = useCallback((key: string, value: number) => {
-    const v = Math.round(value * 2) / 2;
+    // Вверх, а не к ближайшему: из замера строится коробка текста, уже него она быть не должна.
+    const v = Math.ceil(value * 2) / 2;
     const prev = memory.raw[key];
     if (prev != null && Math.abs(prev - v) < 0.75) return;
     memory.raw[key] = v;
@@ -523,7 +529,7 @@ function SwitchWord({ p, active, metrics, from, to, t, arc, onPress }: WordProps
       color: interpolateColor(mix(f.kids, g.kids, k), [0, 1], [color.muted, color.ink]),
     };
   });
-  const width = Math.max(metrics.widths.active[p], metrics.plain[p]);
+  const width = Math.max(metrics.widths.active[p], metrics.plain[p]) + BOX_SLACK;
   return (
     <Animated.View
       style={[
