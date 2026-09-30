@@ -1,10 +1,36 @@
 # SMSProfi Callpassword — второй SMS-провайдер (flash call), спека интеграции
 
-> **Статус: спека, код не начат.** Роль канала решена владельцем 2026-08-28 (§0). Протокол
-> снят с живой OpenAPI-спеки провайдера 2026-08-28
-> (`lcab.smsprofi.ru/cabinet/json-doc/…/specification.json`, копия — в session-скретчпаде).
-> Контекст: D-11 (SMS на HOLD; прод-шлюз сейчас — SigmaSMS otpcall/flashcall+SMS-каскад,
-> `sms_provider: dev | sigma`). Этот документ добавляет ТРЕТЬЕ значение — `smsprofi`.
+> **Сверено с кодом 2026-09-29.** Не построено: в коде нет ни `SmsProfiCallProvider`, ни
+> `SmsSendResult`, ни маршрутизации «новый/старичок»; решения §0 в `docs/DECISIONS.md` под
+> своим ID не записаны. Прод-шлюз — SigmaSMS (D-11). Протокол снят с живой OpenAPI-спеки
+> провайдера 2026-08-28 (`lcab.smsprofi.ru/cabinet/json-doc/…/specification.json`, копия была
+> в session-скретчпаде). Этот документ добавляет ТРЕТЬЕ значение `sms_provider` — `smsprofi`.
+
+## Что в коде сейчас иначе, чем здесь
+
+- `sms_provider` принимает только `dev | sigma`, прод-гард отбивает остальное
+  (`backend/app/core/config.py`, `_forbid_insecure_prod`: «SMS_PROVIDER must be 'dev' or 'sigma'»);
+  `SmsProvider.send` по-прежнему возвращает `None`. Первичный канал Sigma — `otpcall` (робот
+  диктует код), `flashcall` включается `SIGMA_PRIMARY_CHANNEL`.
+- **Номера строк устарели:** `SmsService.request_code` теперь ~`sms_service.py:245-331`,
+  `_build_sms_provider` — `auth.py:40-44`, `_sms_service` — `auth.py:50-55`, прод-гарды SMS —
+  ~`config.py:1848-1857`.
+- **Появилась ветка отказа, которой нет в таблице §3:** `SmsUnroutablePhone` (400
+  `phone_unroutable`) — не-РФ-мобильный номер отсекается ДО сетевого вызова, код убивается,
+  кулдаун и суточный кап намеренно НЕ откатываются (аудит прод-логов 2026-09-01). Новому
+  провайдеру нужно то же поведение.
+- **Поле `channel` в ответе `/auth/request-code` уже есть** (`schemas/auth.py:RequestCodeOut`),
+  но значения другие: `voice | flashcall | dev`, а не `sms | flash_call | dev`. `CodeScreen`
+  уже меняет копию по `voice` / `flashcall` и по состоянию `sms_failed` (амендмент D-73). §4 п. 4
+  надо строить от этих значений.
+- **Демо-логин** (`DEMO_LOGIN_PHONE` / `DEMO_LOGIN_CODE`, Guideline 2.1): фиксированный код,
+  провайдер не вызывается — маршрутизация не должна его задеть.
+- **Telegram-фолбэк D-73 читает код из Valkey.** При таймауте SMSProfi спека убивает код — значит
+  и Telegram-выход для такого запроса недоступен (`no_active_code_session`).
+- `backend/scripts/check_prod_config.py` существует; SMS-переменные в нём сейчас — только запрет
+  `SMS_DEV_MODE`.
+- Параллельно 2026-09-24 пробовался флешкол Stream Telecom (`scripts/stream_flash_probe.sh`,
+  код = хвост номера); в коде и в DECISIONS его тоже нет.
 
 ---
 

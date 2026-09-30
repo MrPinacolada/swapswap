@@ -1,15 +1,34 @@
 # SWAP — Персональная колода ленты: спека read-path-пивота
 
+> **Сверено с кодом 2026-09-29.** Построено целиком и расширено: колода реализована 2026-08-28 (`services/feed_deck.py`), затем доработана аудитом 25.09 (L10, H6) и волнами C и E плана ленты (D-154, D-159). Флаги `FEED_DECK_ENABLED` и `FEED_DECK_SHADOW` в коде по умолчанию `false`; на проде оба `true` по данным владельца от 23.09 ([21-feed-personalisation.md §0](../research/shop-transition-2026-09-18/21-feed-personalisation.md)). Формула §3 и неизменяемость снапшота §8 заменены живым профилем и пересортировкой хвоста — см. раздел расхождений сразу после шапки.
+>
 > Целевая архитектура выдачи ленты свайпов после правила владельца «не скрывать — сортировать»
 > ([feed-signals.md](feed-signals.md) §12.6): «наверху колоды для конкретного юзера то, что ему
-> подберут алгоритмы, и дальше по нисходящей». Статус: **approve архитект-гейта 2026-08-28**
-> (skill `senior-architect` + прогон стоимости, как того требовал §12.6). **Реализовано
-> 2026-08-28** (волны 1-2 + адверсариальное ревью, 18 находок починено); оба флага
-> (`feed_deck_enabled`, `feed_deck_shadow`) выключены — прод не тронут до shadow-фазы.
+> подберут алгоритмы, и дальше по нисходящей». Approve архитект-гейта 2026-08-28
+> (skill `senior-architect` + прогон стоимости, как того требовал §12.6); реализация 2026-08-28
+> (волны 1-2 + адверсариальное ревью, 18 находок починено).
 >
-> Разделение доков: [feed-algorithm.md](feed-algorithm.md) описывает живой прод (жёсткий фильтр →
-> материализованный `feed_score` → keyset → within-page Слой 4) и остаётся правдой до флипа флага;
-> эта спека — то, во что read-path превращается. Сигналы и их сбор — [feed-signals.md](feed-signals.md).
+> Разделение доков: [feed-algorithm.md](feed-algorithm.md) — intrinsic `feed_score`, санитария и
+> legacy-ветка (keyset → within-page Слой 4), которая при включённой колоде остаётся откатом и
+> фолбэком без Valkey; эта спека — read-path колоды. Сигналы и их сбор — [feed-signals.md](feed-signals.md),
+> выкат волн плана 25.09 — [feed-v2-rollout.md](../operations/feed-v2-rollout.md).
+
+---
+
+## Что в коде сейчас иначе, чем здесь (сверка 2026-09-29)
+
+1. **Колода по линии** (D-154): ключи `feed:deck:{uid}:{darom|kids}` и рядом `feed:deck:explore|built_at|born|shown|scope|merge|tmp:{uid}:{lane}`, плюс `feed:served:{uid}:{lane}` (H6). Детский режим (`groups=['KIDS']`) — своя колода и свой профиль KIDS_DAROM; `swipe_deck_marks` ищет вещь в обеих линиях.
+2. **Формула §3 не построена в этом виде.** Отдельных `w_attr`, `w_sess`, `w_anti` нет. v1 — `deck_score_v1` = intrinsic + 12·аффинность группы: у всех при `FEED_PROFILE_V2 ≠ on` и у холдаута. v2 — intrinsic + 40·tanh(x/40) из живого профиля `feed_profile.score_many` (D-154): группа → атомик → атрибуты, внимание, Thompson по атомику. Персональный бюджет v2 — до ±40, а не ≤ 28. Сессионный буст снят с кода (D-156).
+3. **Сборка v2 с квотами** (`feed_deck.arrange`): в любых 10 подряд не больше 3 одного атомика и 4 одного цвета (цвет — только при `FEED_ATTR_FEATURES`); новичок (< 10 решений в линии) — первая страница из ≥ 8 разных атомиков, дальше MMR-штраф 20; при пуле больше кэпа — срез до 100 вещей атомиков, которые профиль ставит в плюс (`FEED_DECK_PROFILE_SLICE`).
+4. **Снапшот больше не неизменяем** (§8 «ресорт внутри сессии не нужен»): при `FEED_RERANK_ON_PAGE` непоказанный хвост пересортировывается на каждом курсоре под локом (ждём до 100 мс, `FEED_DECK_LOCK_WAIT_MS`), запись одним Lua-CAS по `built_at` и длине (D-154). Курсор решения (`FEED_DECISION_CURSOR`, D-159): клиент каждые два свайпа шлёт `keep`, сервер заменяет буфер за ними, заголовки `X-Feed-Decision` / `X-Feed-Replace`. Это аддитивное расширение контракта: id-курсор §6 не менялся, старые клиенты `keep` не шлют. «Похожие» (`FEED_SIMILAR`) вставляют 1–2 вещи того же атомика после лайка или заявки. Все три — дефолт выкл.
+5. **Страница 10** (`FEED_LIVE_PAGE_SIZE`, D-154): сервер режет `limit` клиента. Шаг ε-пинов по-прежнему 7, ограничение «не шире страницы» из правки L10 теперь — не шире 10.
+6. **Ступень 5 лесенки §6 построена:** чтение и запись shown-сета legacy-ветки обёрнуты best-effort (`api/items.py`), `serve_page` при недоступном Valkey возвращает `None`, и роутер уходит на keyset. Сбой живого профиля отдаёт страницу по v1 без пересортировки.
+7. **Бейк-ин §9 фаза 3 не сделан:** shown-сет, FAIR-COUNT, `mix_explore` и `personalize` живут в legacy-ветке `api/items.py`. `FEED_DECK_SHADOW` при включённой колоде ничего не делает (shadow-ветка условна `not deck_mode`).
+8. **Метки §12:** `deck_position` и `explore` пишутся только при `FEED_DECK_ENABLED` (`feed_signal_service.record_swipe`). Для offline-replay п. 3 добавлен серверный лог выдачи (`services/feed_log.py`, D-153): `page_seq`, `explore_propensity`, `variant`, `policy_version`, `cold_start_variant`.
+9. **Монитор пузыря:** WARNING в логе при Herfindahl топ-20 > 0.60 и только для колоды ≥ 20 карт (правка 2026-09-17); строка `feed-deck build:` пишется на каждую сборку. Алерта как отдельной системы нет.
+10. **Потолок чтения** `GET /items/feed`: 120 в минуту и 5000 в сутки на человека (`FEED_READ_RATE_*`, D-156).
+11. **Новые параметры, которых нет в §8:** `feed_deck_explore_skip_top` 20, `feed_deck_served_keep` 20, `feed_deck_served_ttl_sec` 86 400; волна C — `FEED_RERANK_WINDOW` 40, `FEED_QUOTA_BLOCK/ATOM/COLOR` 10/3/4, `FEED_COLD_DISTINCT_ATOMS` 8, `FEED_COLD_MMR_PENALTY` 20, `FEED_DECK_PROFILE_SLICE` 100, `FEED_DECK_LOCK_WAIT_MS` 100; волна E — `FEED_DECISION_CURSOR`, `FEED_SIMILAR`, `FEED_SIMILAR_N` 2 (`core/config.py`).
+12. Ссылки вида `api/items.py:513` в §1 и §6 устарели: файл с тех пор переписан, искать по именам (`feed`, `serve_page`, `build_snapshot`).
 
 ---
 

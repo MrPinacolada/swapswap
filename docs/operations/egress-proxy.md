@@ -1,5 +1,11 @@
 # Egress-прокси на KZ-VDS — исходящие вызовы к зарубежью (D-05/D-37)
 
+> **Сверено с кодом 2026-09-29.** Актуально с поправками: allowlist сверен с
+> `config/egress-proxy/squid.conf`, маршруты клиентов — с `backend/app/core/egress.py`. Через
+> туннель, кроме модерации и примерки, идут автодетект, кадры Shop, пэкшот и Telegram; пуши и
+> погода по умолчанию идут напрямую. Env на проде задаётся в Coolify, а не в `backend/.env`.
+> Живое состояние бокса и WireGuard отсюда не проверить.
+>
 > Проблема: с РФ-хостинга (Timeweb) `api.anthropic.com` и `api.fashn.ai` напрямую не всегда
 > доступны (гранична фильтрация). Нужно, чтобы **backend/worker ходили за модерацией и try-on
 > через казахский VDS**, а результат возвращался тем же путём.
@@ -12,6 +18,18 @@
 > api.anthropic.com:443`, бокс открывает сырой TCP-туннель к реальному провайдеру. **TLS сквозной**
 > (backend↔провайдер) — бокс НЕ расшифровывает, значит **не видит ни API-ключ, ни фото**. Тот же
 > httpx-клиент туннелирует и динамический output-URL fashn (картинку примерки).
+
+## Кто ходит через туннель (`backend/app/core/egress.py`)
+
+| Клиент | Кто им пользуется | Когда идёт через прокси |
+| --- | --- | --- |
+| `foreign_client` | Anthropic: модерация и текстовый скрин, автодетект фото (`vision_detect`), кадры Shop (`shop_frames`), канарейка `/health/deep`; fashn: примерка, образ, пэкшот | всегда, если задан `EGRESS_PROXY_URL` |
+| `telegram_client` | бот: касса, фолбэк кода входа (`tg_code_service`), проба `tg_bot` | при `TELEGRAM_VIA_PROXY=true` (дефолт) |
+| `push_client` | FCM и APNs (D-129), пуш-пробы `/health/deep` | только при `PUSH_VIA_PROXY=true` (дефолт `false`) |
+
+Погода идёт напрямую, пока не выставлен `WEATHER_VIA_PROXY` (дефолт `false`). Вызовы есть в обоих
+процессах: модерация, кадры Shop, пэкшот и цепочка образа живут в воркере, автодетект и примерка —
+в API.
 
 ## Почему CONNECT-proxy, а не «endpoint на прокси»
 
@@ -33,6 +51,9 @@ koych `config/foreign-edge` — это **входящий** L4-passthrough (ин
   `ProxyError`, и в логах видно только имя исключения. Ровно так 27.08 умерла погода, которую по
   ошибке пустили через туннель (она из РФ открывается напрямую — `WEATHER_VIA_PROXY=0`, это дефолт).
   **Заводишь нового зарубежного провайдера — сначала строка здесь, потом код.**
+  Хостов пушей (`fcm.googleapis.com`, `oauth2.googleapis.com`, `api.push.apple.com`) в
+  allowlist нет: перед `PUSH_VIA_PROXY=true` их надо внести. Нет там и Gemini
+  (`generativelanguage.googleapis.com`), хотя провайдер `NEURO_PROVIDER=gemini` в коде остался.
 - **Leg backend↔KZ:** подними **WireGuard** между backend и VDS и слушай squid ТОЛЬКО на WG-интерфейсе
   (`http_port 10.8.0.1:3128`) — тогда бокс невидим публичному интернету, а сам leg шифрован. Без WG —
   публичный порт + `ufw allow from <BACKEND_IP>` (слабее: метаданные CONNECT видны on-path).
@@ -130,7 +151,9 @@ curl -x http://10.8.0.1:3128 https://api.anthropic.com/v1/messages -sv -o /dev/n
 curl -x http://10.8.0.1:3128 https://example.com/ -s -o /dev/null -w "%{http_code}\n"
 ```
 
-### 5. Backend (`backend/.env`) — куда вписать IP
+### 5. Env backend и worker — куда вписать IP
+
+На проде — в UI Coolify, отдельно ресурсу backend и ресурсу worker; локально — `backend/.env`.
 
 ```bash
 EGRESS_PROXY_URL=http://10.8.0.1:3128        # ← WG-адрес VDS (НЕ публичный IP!)
@@ -141,15 +164,16 @@ TRYON_PROVIDER=fashn
 TRYON_ENDPOINT=https://api.fashn.ai
 ```
 
-Перезапустить backend **и worker** (модерация живёт в ARQ-воркере, try-on — в API).
+Перезапустить backend **и worker** (зарубежные вызовы есть в обоих процессах, см. таблицу выше).
 
 > **Backend в Docker:** WireGuard стоит на ХОСТЕ; контейнеру нужен доступ к `10.8.0.1` — проще всего
-> `network_mode: host` для backend/worker (или добавить маршрут). В текущем дев-режиме (uvicorn/arq
-> на хосте) вопрос не стоит.
+> `network_mode: host` для backend/worker (или добавить маршрут). На проде backend и worker —
+> контейнеры Coolify; как именно они достают `10.8.0.1`, в репозитории не записано. Что туннель
+> работает, видно по строке `health ai: egress=ok(…)` в логах бэка.
 
 ## Эксплуатация
 
 - **Добавить провайдера/CDN-хост:** правка `acl providers dstdomain …` в `squid.conf` + `squid -k reconfigure`.
 - **Падение VDS:** модерация → manual-queue (D-29), try-on → retry; ядро не затронуто. Мониторь `item:moderated`-лаг.
-- **Ротация:** ключи Anthropic/fashn живут ТОЛЬКО в `backend/.env` (бокс их не видит) → ротация без касания VDS.
+- **Ротация:** ключи Anthropic/fashn живут ТОЛЬКО в env backend и worker (на проде — Coolify; бокс их не видит) → ротация без касания VDS.
 - **Логи VDS:** только `хост+байты` (payload в CONNECT не виден); чистить по вкусу.

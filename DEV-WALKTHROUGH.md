@@ -1,6 +1,100 @@
 # Дев-стенд: ручной проход по образу дня
 
-> Временный файл, в коммит не идёт. Юзер 28, парковка вещей — 76.
+> **Сверено с кодом 2026-09-29.** Исторический документ: снимок дев-стенда на 2026-08-26 под ручной
+> проход «образа дня» (D-120…D-123). Писался как временный, но лежит в репозитории. Pid'ы, id вещей,
+> ревизия миграций и состояние дев-базы в нём больше не верны. Как стенд устроен сейчас и какие
+> команды маршрута умерли, сказано в разделе «Что сейчас иначе» ниже; текст снимка не переписан.
+> Юзер 28, парковка вещей 76.
+
+## Что сейчас иначе
+
+### Стенд на 2026-09-29
+
+- **Postgres:** brew `postgresql@16`, 127.0.0.1:5432, роль `bob` без пароля. Дев-база `swap`,
+  тестовая `swap_test` (дефолт `TEST_DATABASE_URL` в `backend/tests/conftest.py`). Роли `swap` нет,
+  поэтому дефолт `DATABASE_URL` из `backend/.env.example` и `config.py` (`swap:change-me@…`) не
+  подключится: всегда оверрайд `postgresql+asyncpg://bob@localhost:5432/swap`. Контейнер
+  `swap-dev-postgres-1` лежит в Exited и не нужен. Дев-база отстаёт от head миграций (29.09:
+  `e3a7c5d19b42` против `b6e2d8f41a07`), перед показом:
+  `cd backend && DATABASE_URL=postgresql+asyncpg://bob@localhost:5432/swap .venv/bin/alembic upgrade head`.
+- **Valkey:** brew `redis` на 127.0.0.1:6379, общий с другими проектами (в db0 лежат `bull:*`);
+  контейнер `swap-dev-valkey-1` в Exited. Бэк и воркер живут в db0. Отдельной базы под тесты в коде
+  нет: `conftest.py` берёт `REDIS_URL` из настроек и перед каждым тестом чистит `rl:*`, `look:*`,
+  `feed:*`, `tryon:*` и ещё два десятка префиксов. По факту тесты на стенде гоняют в db 15 (там
+  лежат их `rt:spent:*`), но это держится только на `REDIS_URL=redis://localhost:6379/15` в
+  окружении прогона. Ни `conftest.py`, ни `scripts/preflight.sh` его не ставят, и без переменной
+  прогон чистит ключи стенда в db0. `backend/scripts/feed_sim` по умолчанию пишет в db 12.
+- **MinIO:** `swap-dev-minio-1`, хост-порт **9100** (внутри 9000), консоль 9001. После перезапуска
+  Docker: `docker start swap-dev-minio-1`. Дефолты `config.py` смотрят на 9000, поэтому бэку и
+  воркеру нужны `S3_ENDPOINT=http://localhost:9100` и `S3_PUBLIC_URL_BASE=http://localhost:9100/swap-dev`
+  (публичные префиксы `items/`, `events/`, `models/`, `guide/`, `shop/` отдаются прямой ссылкой от
+  второго). Бакет один, `swap-dev`, под оба слота. `docker compose -f docker-compose.dev.yml up -d`
+  целиком по-прежнему не поднимать: постгрес и валки из compose встанут на занятые порты.
+- **Запуск** (оба процесса из `backend/`, иначе `backend/.env` не прочитан; в `backend/.env` сейчас
+  `NEURO_PROVIDER=anthropic`, `VISION_DETECT_PROVIDER=anthropic`, `TRYON_PROVIDER=stub`,
+  `WEATHER_PROVIDER=openweather`):
+
+  ```bash
+  cd /Users/bob/work/swapswap/backend
+  export DATABASE_URL=postgresql+asyncpg://bob@localhost:5432/swap STORAGE_BACKEND=s3 \
+    S3_ENDPOINT=http://localhost:9100 S3_PUBLIC_URL_BASE=http://localhost:9100/swap-dev \
+    WARDROBE_ENABLED=1 SHOP_FEED_ENABLED=1
+  # терминал 1: бэкенд
+  .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
+  # терминал 2, с тем же export: воркер. С D-142 это app.workers.run (две очереди ARQ)
+  set -a; . ./.env.admitad; set +a   # только если нужно снимать фиды Shop
+  .venv/bin/python -m app.workers.run
+  ```
+
+  Проверка по-прежнему по стартовой строке `swap.startup: providers: neuro=… vision_detect=… tryon=…
+  sms=… storage=… | billing=… tg_bot=…` (`backend/app/core/logging_setup.py`).
+- **Сиды:** `cd backend && DATABASE_URL=… .venv/bin/python -m app.dev_seed` (`app/dev_seed.py`):
+  `+79990000777` (сейчас id 28, «Аня», модератор) и `+79990000888` (id 29, «Лена»), лента из 100
+  вещей на Unsplash-ссылках, живая сделка. Гардероб не сидится: на 29.09 в дев-базе ноль
+  `wardrobe_items` у всех.
+- **Shop:** мобильный флаг `SHOP_FEED` поднят 2026-09-28 (`mobile/src/lib/shopFeed.ts`), Лента
+  открывается на SWAP Shop. Без `SHOP_FEED_ENABLED` на бэке `/shop/*` отвечает 404, и клиент живёт
+  лентой Даром. Каталог в дев-базе есть (7 магазинов Admitad, ~22 тыс. товаров). Снятие фидов:
+  ночной крон `shop_sync_all` в воркере (`SHOP_SYNC_HOUR_UTC`) или вручную из CRM
+  (`POST /admin/shop/stores/{connector_key}/sync`). Ключи Admitad лежат в `backend/.env.admitad`;
+  pydantic читает только `.env`, поэтому в окружение воркера их надо подгрузить руками. Zarina
+  (GdeSlon) выключена через `SHOP_DISABLED_CONNECTORS`.
+- **Мобилка:** `cd mobile && npx expo start --dev-client --port 8081 -c`. Симулятор прежний, iPhone
+  16e `82850EA8-9242-4BEF-9F78-6B5DF9E8E5A9`, с 29.09 на нём дев-сборка с AppMetrica (D-165).
+  `EXPO_PUBLIC_DEV_TOKEN` в `mobile/.env`: `sub=28`, действует до 2026-10-21.
+- **CRM:** `cd frontend-admin && npm install && npm run dev` → `http://localhost:5174` (`VITE_API_BASE`
+  по умолчанию `http://localhost:8000`, `frontend-admin/.env.example`). Бэку нужны `ADMIN_PASSWORD` и
+  `ADMIN_USER_ID=28`; юзер 28 уже `is_moderator`.
+- **Лендинг:** `cd frontend-landing && pnpm install && pnpm dev`.
+- **Тесты:** только затронутые файлы,
+  `cd backend && REDIS_URL=redis://localhost:6379/15 .venv/bin/pytest tests/test_<...>.py -q`. Два
+  прогона на `swap_test` одновременно не запускать: `TRUNCATE` на каждый тест, и они чистят данные
+  друг другу. Перед стартом `pgrep -f pytest`. Полный прогон делает владелец через
+  `./scripts/preflight.sh`.
+
+### Маршрут и команды ниже
+
+1. **Шкаф пуст, id 131–133 не существуют.** Подготовка шагов 4, 6 и 14, команды 9, 10 и 11
+   перевешивают вещи, которых нет. Вещи надо заводить заново через приложение, а каждое добавление
+   стоит живого вызова детекта (`VISION_DETECT_PROVIDER=anthropic`).
+2. **Фигура юзера 28 — своё фото** (`tryon-model/…`), а не пресет `models/l.jpg`. Образов у него ноль,
+   `daily_look_revealed_on` = 2026-09-26.
+3. **Шаг 1 не сработает из позиции Shop.** Проверка полноэкранного образа дня живёт в
+   `FreeFeedScreen` (`mobile/src/screens/feed/FeedScreen.tsx`), а с 28.09 Лента по умолчанию
+   рисует `ShopFeedScreen`. Экран всплывает только в позиции SWAP Даром.
+4. **Шаг 4, бар:** пять слотов (Лента · Избранное · [Отдать] · Гардероб · Профиль) только в Даром.
+   В позициях Shop и Kids слота «Отдать» нет (`barLayout` в `mobile/src/lib/shopFeed.ts`, D-149).
+5. **Шаг 15, текст:** вместо «Все сочетания из этих вещей мы уже показывали на днях…» теперь
+   «Новых сочетаний на сегодня не подберём — завтра попробуем снова»
+   (`mobile/src/components/wardrobe/dailyEmpty.ts`, B-81).
+6. **Команда 12 и строка «ARQ worker»:** `arq app.workers.worker.WorkerSettings` поднимает только
+   основную очередь. Вырезка фона и пэкшот уехали в медиа-очередь (D-142), их исполняет
+   `python -m app.workers.run`.
+7. **MinIO на :9000** (строка «MinIO», пункт 7 «Что в деве иначе») — теперь :9100, см. выше.
+8. **Docker-валки** уже не «поднят и пуст», а лежит в Exited; вывод тот же: смотреть через
+   `redis-cli -h 127.0.0.1 -p 6379`.
+9. **Пункт 10 «Найденное, но не починенное»** закрыт: докстринг `mobile/src/store/dailyReveal.ts`
+   теперь говорит о трёх условиях показа.
 
 ## Сервисы
 

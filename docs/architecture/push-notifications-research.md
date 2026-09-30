@@ -1,8 +1,10 @@
 # SWAP — Пуш-уведомления: категории, каталог, условия включения
 
+> **Сверено с кодом 2026-09-29.** Построено частично: релиз 1 по D-129 (2026-08-31) — FCM + APNs, четыре Android-канала, 22 типа пушей из волн 1–2, тихие часы, праймер и плашка над лентой; нет категории «Подборки» и всей волны 3, экрана настроек уведомлений, отдельных согласий на пуши и рекламу (слиты с трансграничным, D-131), заморозки окна ответа. Текст ниже — исторический ресёрч, по нему решали D-129; расхождения с кодом — в следующем разделе.
+>
 > Ресёрч под задачу владельца 2026-08-31: «мы опубликовались в Google Play и можем катить новые
 > сборки — определить категории пушей и вывести список пушей, которые можно добавить».
-> Статус: **research, решения о выкате НЕТ.** Восемь линий сбора (бэк / мобилка / доки / Telegram /
+> Восемь линий сбора (бэк / мобилка / доки / Telegram /
 > техстек / правила магазинов / право РФ / продуктовая практика) + юридическая и UX-критика.
 >
 > **Скоуп каналов — только FCM (Android/Google Play) и APNs (iOS).** RuStore исключён владельцем
@@ -13,6 +15,68 @@
 >
 > Связанное: [D-10 / D-10a / D-30 / D-109](../DECISIONS.md) · [releasing.md](../operations/releasing.md) ·
 > [telegram-bot.md](telegram-bot.md) · [payments.md](payments.md) · [look-of-the-day.md](look-of-the-day.md)
+
+## Что в коде сейчас иначе, чем здесь
+
+1. **§0–§1: цепь доставки собрана.** Токен берётся `getDevicePushTokenAsync`, Android шлёт
+   платформу `fcm` (`mobile/src/lib/registerForPush.ts`); провайдер выбирается по платформе
+   токена — FCM HTTP v1 или APNs по `.p8` (`backend/app/services/push.py::make_push_provider`);
+   `POST_NOTIFICATIONS` стоит в `android.permissions` (`mobile/app.json`). Рубильник
+   `PUSH_PROVIDER=live`, дефолт `noop` (`backend/app/core/config.py`). Сервер доставлял: 95
+   `push_send:sent` и 0 `provider_error` за 03–17.09, потери были на клиенте — 37 % `no_token` (D-148).
+2. **§4.1–4.2 транспорт.** Не `google-auth` + `aioapns`, а `pyjwt[crypto]` + `httpx[http2]` через
+   `egress.push_client()` (лицензионный вердикт, шапка `services/push.py`). FCM — data-сообщение
+   с `title/message/channelId/tag`, TTL 1 час (`push_ttl_sec`). `google-services.json` в git не
+   лежит (`.gitignore`); облачной сборке он приходит EAS-секретом `GOOGLE_SERVICES_JSON`
+   (`mobile/app.json`, `extra._otaNotes.pushPlugin`).
+3. **§5.4, §2.2 согласия.** Отдельного `push_transborder` нет: D-131 слил его с
+   `User.trans_border_consent`, который читается в момент отправки (`services/push_service.py`).
+   Колонка `push_transborder_consent` мёртвая, ручки `/users/me/push-consent` удалены
+   (`api/users.py`). `marketing_push` не построен; ручки отзыва трансграничного согласия нет.
+   Выключение уведомлений в ОС снимает только токен (`mobile/src/lib/pushTokenSync.ts`).
+   Уведомление в РКН не подано, риск принят владельцем (D-129 п. 2).
+4. **§2 категории.** Каналов четыре: `deal`, `chat`, `items`, `billing`
+   (`mobile/src/lib/pushChannels.ts`; серверная карта `services/push.py::_CHANNEL_BY_PREFIX`,
+   `event:*` едут в `items`, `look:*` в `billing`). Канала `discovery` («Подборки») нет намеренно.
+   Экрана «Уведомления», серверных тумблеров и строки состояния ОС-разрешения нет; их роль
+   частично берёт плашка над лентой (`mobile/src/components/push/PushBanner.tsx`).
+5. **§3 каталог.** Подключены 22 типа из `backend/app/services/push_copy.py`: A (кроме открытия
+   спора — `deal:disputed` идёт с `push_to=[]`, `api/deals.py`), B, C, D и `event:updated` /
+   `event:cancelled`; сверх каталога — `item:moderated:needs_review`. `item:watched` уходит только
+   владелицам с ≤3 активными вещами (`api/favorites.py`). Не построено: `event:published` пушем
+   (только WS, `api/events.py`) и вся волна 3.
+6. **§5.8, §6.7–6.8 тексты.** `PUSH_COPY_MODE=alert` — дефолт (D-129 п. 4): в конверт кладётся
+   константа из `push_copy.py`, зеркало `mobile/src/lib/pushCopy.ts` заперто тестом. Таблица §6.8
+   устарела, действующие тексты — в этих двух файлах. `item:moderated:active` пишет «Её уже листают
+   в твоём районе», а с 2026-09-02 владелец запретил и «рядом», и «в твоём районе»
+   (`docs/research/ads-ru-2026-09-07/repo-brand.md`): §6.7 п. 2 и этот текст расходятся с правилом.
+7. **§6.1 капы.** Есть только кап чата: не чаще 1 пуша в минуту на (сделку, адресата)
+   (`push_chat_min_interval_sec`) плюс проверка непрочитанного перед отправкой (`api/deals.py`).
+   Недельных капов и глобального «1 в 10 минут» нет. Напоминания: пушем ступени 4 и 71 ч
+   получателю после «Я отдала», 60 ч по AGREED и дальше **раз в сутки бессрочно** (D-141, амендмент
+   2026-09-09; `backend/app/workers/deal_timeout.py`) — вместо «≤2 напоминаний на сделку».
+8. **§6.2 тихие часы.** Окно 22:00–09:00 по `Europe/Moscow` есть (`push_service.is_quiet`), но пуш
+   в окне **отбрасывается**, а не откладывается и не склеивается в утренний; напоминаниям гард
+   укорачивается до утра (`quiet_seconds_left`). Заморозки 6-часового окна ответа нет, D-129 п. 3
+   открыт. В выгрузке событий на 2026-09-17 (окно 31.08–16.09) 17 `push_send:sent` пришлись на
+   22:00–09:00 МСК при нуле `push_send:quiet_hours` — в тот период тихие часы не работали ни в API,
+   ни в воркере.
+9. **§6.3–6.5.** Форграунд подавляется (`mobile/src/lib/pushRuntime.ts`). Ключ схлопывания —
+   `event_type:entity_id` (`services/push.py::collapse_id`), а не сделка целиком: разные события
+   одной сделки в шторке друг друга не заменяют. Бейджа на иконке нет (`setBadgeCountAsync` не
+   вызывается). Праймер — ключ `push_primer_v2`, триггеры `first_item` / `first_request` /
+   `second_chance` / `banner` (`mobile/src/store/push.ts`), как предлагал §6.5.
+10. **§1.4, §7 п. 5 токены.** `UNIQUE(token)` вместо `UNIQUE(user_id, platform)`, до 10 токенов на
+    человека (`models/device_token.py`, `push_max_tokens_per_user`); `DELETE /push/register` есть;
+    мёртвые токены чистятся по `UNREGISTERED`/`SENDER_ID_MISMATCH` и 410/`BadDeviceToken` APNs.
+    Фанаут по-прежнему внутри HTTP-запроса, но с бюджетом 12 с, параллельностью 8 и потолком
+    1000 адресатов (`services/push_service.py`).
+11. **§4.3 Time Sensitive.** Снят при сборке 0.1.1: capability включается только руками в портале
+    (`mobile/app.json`, `extra._otaNotes.pushTimeSensitive`), в 0.1.2 не вернули (D-148).
+    `interruption-level` всегда `active`.
+12. **§4.4–4.5 версии.** Бамп давно пройден: в `mobile/app.json` версия 0.1.4, живых линий
+    несколько (0.1.0–0.1.4); порядок публикации OTA — `docs/operations/releasing.md`.
+13. **§9.** Достижимость FCM/APNs с прод-хоста измерена 2026-08-31 (§4.6), первый пункт §9 снят.
 
 ---
 

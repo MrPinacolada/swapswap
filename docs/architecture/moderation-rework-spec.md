@@ -1,9 +1,28 @@
 # Спек: нейромодерация — «сопоставлять, а не угадывать» (проработка 2026-07-14)
 
+> **Сверено с кодом 2026-09-29.** Построено частично: Фаза 1 (PR-1…PR-4) в коде (D-53); из PR-5 записи в DECISIONS есть, fallback-теги видны в CRM на странице разбора вердиктов (D-85), privacy-notice — открытый owner-action; Фаза 2 (opus-эскалация) не построена. Часть решений Фазы 1 позже переписана (D-70, D-83, D-104, D-105). Документ исторический, текст ниже не правился; текущее устройство — [moderation.md](moderation.md).
+>
 > Выход мультиагентной проработки (14 агентов: разведка → HARD RULE #1 гейты → 3 дизайна → синтез → 4 red-team → финал).
 > Гейты: product-manager = APPROVE · license-engineer = REVISE (условия вшиты в спек: транс-бордер не расширять, модели только через env, cost-guard пересчитан, shadow-eval обязателен).
 > Red-team вердикты: галлюцинации OK · injection — 2 critical (закрыты в §11) · cost-ops OK · UX OK. Все 14 критичных замечаний отвечены в §11.
-> Статус: К РЕАЛИЗАЦИИ по PR-плану §12. Правки владельца — прямо в этот файл.
+
+## Что в коде сейчас иначе, чем здесь
+
+- **PHOTO_UNCLEAR (§4.7) — хард-бар D-70 вместо гейта серьёзности.** Реджект на каждой попытке, без условия «состояние не оценить» и без «один раз за жизнь вещи по attempts»: `item_not_visible` ИЛИ `presentation_quality ≤ MODERATION_MIN_PRESENTATION_QUALITY` (0.35) ИЛИ (≥2 issues и pq ≤ 0.3). Функция `_photo_unreadable` в `backend/app/services/moderation_service.py`; стоит после атомарной оси и до оценки состояния.
+- **Порядок осей длиннее.** Между мульти-осью и group-мисматчем встали `MENSWEAR` (D-104, `target_gender=MEN` ≥ 0.85, KIDS исключён) и `DAMAGED` (D-105, `tear_kind=damage` ≥ 0.85, при нечитаемом кадре уступает PHOTO_UNCLEAR), у обеих анти-петля `menswear_repeat` / `damaged_repeat`. Новые члены `RejectionReason`, поля схемы `target_gender`/`gender_confidence`/`tear_kind`/`tear_confidence` — `backend/app/services/moderation.py`.
+- **KIDS-гард (§4.1–4.2) проще, чем в сниппете:** чип гасится, если KIDS есть в паре «заявлено / подсказано». На group-оси KIDS↔взрослая группа даёт реджект без чипа с `mismatch_kind=wrong_layer` (D-83).
+- **Детская ветка промпта (D-83).** Атомики `KIDS_TOYS` / `KIDS_TOYS_SETS` / `KIDS_BOOKS` модерируются отдельным промптом и схемой (`KIDS_BRANCH`, ось `is_valid_item`, свои дефект-теги и список запрещённого); в meta пишется `branch`. Под флагом `MODERATION_KIDS_GENDER` (дефолт `false`) детская одежда получает ось `kids_gender`.
+- **Лексикон и пары (§4.6) расширены:** `OUTERWEAR_BLAZERS` («жакет», «пиджак», «блейзер») и его 4 пары против курток/пальто (D-0.17), `KIDS_TOYS` / `KIDS_BOOKS` против всех шестибалльных детских атомиков (D-83). Итого 30 пар вместо 12; осознанно непокрытое — константа `UNCOVERED_CHEAP_ATOMICS` в `backend/app/services/category_service.py`. Из каталога ушли `UNDER_UNDERWEAR`, `UNDER_SOCKS`, `SWIM_SWIMSUITS` (D-56, D-71).
+- **Промпт (§2) с тех пор дополнен:** запрет белья, носков и купальников в шаге 5 (D-56, D-71), решение «порвано / фасон» в шаге 4 (D-105), шаг 8 «пол вещи» (D-104), блок визуальных атрибутов §12.2 в конце. Номера строк `M:` и `MS:` по всему документу больше не соответствуют коду.
+- **Текстовый скрин B-40** проверяет ещё заметку о состоянии (с 2026-08-03) и получает имя атомарной категории вне ограждения (обращение #150, амендмент D-05 в D-53); по тексту бельё — только однозначные слова. Регресс-набор `backend/scripts/text_screen_eval.py`.
+- **`zero_match_category_id` (§4.1)** не чистится при смене категории на пересдаче: ключ живёт в meta, а анти-петля просто сравнивает его со свежей категорией (`_apply_verdict`, комментарий у stale-ключей).
+- **Появилось после спека:** проход только по тексту без vision при правке живой вещи (D-114, `_apply_text_only_approval`); сверка `moderation_epoch` в `_apply_verdict`; `NEEDS_REVIEW` с `fallback=after_takedown` после ручного снятия (D-103); учёт токенов `usage` (D-136); пуш о вердикте (D-129); пересчёт `item_features` из meta.
+- **Фаза 2 (§6) не построена:** в `backend/app/core/config.py` нет `neuro_escalation_model_id` / `neuro_escalation_timeout_sec`, счётчика `escalation_calls` нет.
+- **Цены.** Интро-прайс Sonnet 5 истёк 2026-08-31, как и ожидалось. Комментарий cost-guard в `config.py` у `item_max_resubmits` считает по $3/$15, а ставки отчёта о деньгах там же (`cost_neuro_in_usd_mtok` / `_out_`, D-136) записаны как $2/$10 за 1M «публичный прайс на 2026-09-07». Какая цифра верна, в коде не видно.
+- **Мобилка:** карточка ветвится по `photo_unclear`, `category_mismatch` и `mismatch_kind` (`MyItemCard.tsx`, пикер пре-скоупится по `suggested_category_key` в `MyItemsScreen.tsx`), но union `rejected_reason_code` в `mobile/src/types/item.ts` не знает `menswear` и `damaged`.
+- **§8 телеметрия:** fallback-теги и `mismatch_kind` видны в CRM на странице разбора вердиктов (`frontend-admin/src/pages/NeuroAuditPage.vue`, D-85); отдельного дашборда §8 в коде не нашлось.
+
+> Правки владельца — прямо в этот файл.
 
 Код сверен (все номера строк, цены категорий, `_clean_flags`/`DEFECT_FLAGS`, `matched` на MS:385, эскейп `m==1` только в `_resolve_multiple_items`, а не в `_category_mismatch` — критика подтверждена). Цены и токенайзер сверены по актуальному каталогу: sonnet-5 $3/$15 (интро $2/$10 до 2026-08-31), opus-4-8 $5/$25, haiku-4-5 $1/$5; **sonnet-5 и opus-4-8 используют ОДИН токенайзер** — «+30% у opus» из вердикта license был ошибкой, условие ре-тюнинга Фазы 2 упрощается.
 

@@ -1,6 +1,44 @@
 # D-73 (draft) — Telegram-фолбэк доставки кода входа
 
-> Статус: гейты пройдены (PM/BA/legal 2026-07-27), ждём креды бота. Причина: Sigma voice «Неудачно» на части номеров (MTS) → юзеры не могут войти. Мобильная часть — JS-only → OTA, НЕ трогает ресабмит build 21.
+> **Сверено с кодом 2026-09-29.** Построено целиком (D-73 + амендмент 2026-08-18), с изменениями
+> ниже. Код: `backend/app/services/tg_code_service.py`, `backend/app/api/tg.py`,
+> `mobile/src/lib/tgCodeFallback.ts`, `mobile/src/screens/auth/CodeScreen.tsx`. Kill-switch
+> `TELEGRAM_CODE_FALLBACK_ENABLED` (дефолт `false`; прод-значение в репозитории не записано).
+> Исходная причина: Sigma voice «Неудачно» на части номеров (MTS) → юзеры не могут войти.
+
+## Что в коде сейчас иначе, чем здесь
+
+- **Кап на номер 20 в сутки, не 5** (`_TICKET_DAILY_CAP`, инцидент 2026-08-24, docs/BUGFIXES.md).
+  Пауза и кап отдают разные ошибки: `tg_cooldown` (429, `retry_after`) и `tg_daily_cap` (429,
+  «на сегодня попытки закончились»); мобилка гасит кнопку с обратным отсчётом 30 с.
+- **Своё окно по IP** `auth_tgticket_ip_per_window` = 60/час (`config.py`), а не общее с
+  `/auth/request-code` (15/час).
+- **Вебхук общий с ботом-кассой** (D-55 PR-B2): `api/tg.py` пускает апдейт по двум секретам
+  (иначе 404, а не 200), отдаёт его сначала `tg_bot_service` (`link_*`, команды, callback), и
+  только потом, при включённом флаге, `tg_code_service`. `/start` без `otp_` получает подсказку
+  «Это бот SWAP…».
+- **Подделанный контакт жжёт тикет** (`tg:otp:*` и `tg:otpchat:*` удаляются), событие
+  `tg_contact_spoofed`.
+- **Связка телефон↔chat_id попадает в Postgres.** После доставки кода бот кладёт
+  `tg:otplink:{phone}` = chat_id (TTL кода), и `/auth/verify` превращает его в строку
+  `telegram_links` (`tg_bot_service.link_after_login`, owner 2026-07-30 в комментариях кода).
+  Это расходится с legal-условием «только Valkey, не Postgres» ниже; в DECISIONS не записано.
+  Бот при этом молчит до согласия Цели 9 в профиле.
+- **Аналитика:** `tg_ticket_issued`, `tg_bot_opened`, `tg_code_delivered`, `tg_phone_mismatch`,
+  `tg_ticket_expired`, `tg_code_expired`, `tg_contact_spoofed`. Мобильных
+  `tg_fallback_offered/opened` нет.
+- **Кнопка появляется двумя путями** (амендмент D-73 от 2026-08-18): на экране кода через ~30 с
+  при каналах `voice`/`flashcall`; при `sms_send_failed` (502) экран кода открывается в состоянии
+  `sms_failed` и показывает кнопку сразу. `phone_unroutable` (400) ведёт только к тексту про номер.
+- ⚠️ **Возможная дыра, по чтению кода (тестом не проверял).** После фикса H-1 (security review
+  2026-08-19) `SmsService.request_code` при отказе шлюза (`SmsSendFailed(maybe_delivered=False)`)
+  удаляет код из Valkey, а `issue_ticket` требует живой код → `400 no_active_code_session`. Значит
+  в состоянии `sms_failed` Telegram-выход работает только при сетевом таймауте до шлюза
+  (`maybe_delivered=True`, код остаётся), но не при явном отказе Sigma (не-200, как в разборе
+  2026-08-17). Амендмент D-73 писался за день до H-1.
+- **Цель 8** в `backend/app/legal/privacy.md` §3.8 и `pd-consent.md` есть. Бот — `@swap_app_bot` (D-73).
+- **Ops:** тот же `setWebhook` обслуживает и кассу бота, поэтому `allowed_updates` обязан включать
+  `callback_query` (проверка `tg_bot` в `/health/deep`, `services/ops_service.py`).
 
 ## Флоу
 1. CodeScreen: через ~30с появляется кнопка «Не дошёл звонок? Получить код в Telegram» (+ подсказка «Откроется Telegram → поделись номером → получишь код»).

@@ -1,5 +1,12 @@
 # SWAP — Sprint Roadmap
 
+> **Сверено 2026-09-29.** Это журнал спринтов 1–13. Шапка ниже (headline scope, owner-overrides,
+> launch-prereq) — история июня: стартовый бонус теперь 20 (`signup_bonus_points`), SMS работает
+> через SigmaSMS (D-11 решён), пуши построены (D-129), решения дошли до D-167, а решения Shop ведутся
+> как D-0.x в [роадмапе эпика](docs/research/shop-transition-2026-09-18/00-roadmap.md). После Sprint 11
+> работа идёт эпиками: их журнал — [docs/DECISIONS.md](docs/DECISIONS.md), здесь только эпики-спринты
+> 12–13 и формальные закрытия. Текущее устройство продукта — [SWAP_project_spec.md](SWAP_project_spec.md).
+
 > Источник: voltagent-biz approval gate (product-manager · business-analyst · legal-advisor · ux-researcher · license-engineer) → synthesis. Вердикт: **APPROVED TO BUILD with mandatory scope discipline** (все 5 линз — `approve_with_changes`, ни одна не заблокировала концепт).
 > Решения, на которые ссылаются спринты, — в [docs/DECISIONS.md](docs/DECISIONS.md) (D-01…D-16). Процесс закрытия спринта — HARD RULE в [CLAUDE.md](CLAUDE.md): **оба** sign-off'а (`tester` + `security-reviewer`) обязательны.
 
@@ -27,8 +34,15 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | 6  | Deal-timeout (72ч×2) + cancellation + hygiene (pivot) | 🟢 closed | ✅     | ✅       |
 | 7  | Real neuro-moderation + legal docs (без push)         | 🟢 closed | ✅     | ✅       |
 | 8  | Analytics + seed + EAS/OTA + **push (в самый конец)** | 🟢 closed | ✅     | ✅       |
+| 9  | Delight + публичный профиль (post-MVP)                | ✅ сделано, без формального гейта | — | — |
+| 10 | Офлайн-анонсы + Admin CRM (post-MVP)                  | ✅ сделано, без формального гейта | — | — |
+| 11 | Алгоритм ленты свайпов                                | 🟢 closed | ✅     | ✅       |
+| 12 | Гардероб                                              | 🟡 открыт | —      | —        |
+| 13 | Shop-first через Admitad                              | 🟡 открыт: выкачен 28.09, закрывающего гейта нет | — | — |
 
-Легенда: 🟡 в работе · ⚪ planned · 🟢 closed (оба sign-off'а получены).
+Легенда: 🟡 в работе · ⚪ planned · 🟢 closed (оба sign-off'а получены). Пуши, заявленные в Sprint 8,
+по факту построены позже (D-129, 2026-08-31). Еженедельные прогоны tester + security-reviewer (HARD
+RULE #5) — не закрытия спринтов: отчёты в `docs/security-review-*.md` и `docs/qa-review-*.md`.
 
 ---
 
@@ -393,6 +407,12 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 > Эти пункты НЕ требуются для MVP-альфы, но зафиксированы, чтобы не потерять. Триггер — рост ленты/коннектов.
 
+> Статусы на 2026-09-29: OSS-нотисы — частично (`mobile/THIRD_PARTY_NOTICES.md`, `mobile/licenses/`,
+> экрана «Лицензии» нет). OTA публикуется регулярно с зарубежного CDN Expo; подписи нет — она
+> требует EAS Enterprise ([releasing.md](docs/operations/releasing.md)). `registerForPush` —
+> заменён пушами D-129. Лента с 08-2026 — колода `feed_deck` по городу, а не keyset по району.
+> Вход через VK ID / Яндекс ID в коде так и не появился; решение о его судьбе после 07-17 не записано.
+
 - **OSS-нотисы (third-party licenses)** — license-гейт 2026-07-17 (по поводу `blurhash`, MIT): в проекте нет NOTICE/экрана лицензий, а зависимостей MIT/BSD уже десятки. Перед публикацией в сторах собрать: backend — список из pyproject (pip-licenses), mobile — `npx react-native-oss-licenses` / expo-ready аналог + экран «Лицензии» в профиле. Час работы, не блокер альфы.
 - **Снапшот ленты (stale-while-revalidate)** — предложение из D-64-perf-разбора 2026-07-17: мгновенный показ последней первой страницы из AsyncStorage на холодном старте, свежие данные подменяют только до первого свайпа; протухший свайп глотается как 404-кейс. Требует короткий PM/UX-гейт (поведенческое изменение). ~полдня.
 - **OTA: RF-хостинг + code signing — ОБЯЗАТЕЛЬНО до первого реального OTA-пуша.** Сейчас `updates.url` = CDN Expo (зарубеж, противоречит D-16/D-30 — план был self-hosted expo-open-ota на RF) и подпись обновлений не включена (TODO в app.json `_otaNotes`) — без неё скомпрометированный OTA-хост может катить произвольный JS. Пока OTA не публикуем — риск спит; активация канала = сначала этот пункт (полдня-день).
@@ -427,6 +447,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **D-49 — Анонсы офлайн-свопов (B-63, ✅):** owner-пивот от user-generated эвентов (тот UGC-разбор → BUILD-SLICE) к **admin-only анонсам** — снял ОРИ/149-ФЗ + UGC-модерацию + female-safety-риск. Гейт PM (BUILD-NOW) + ux (APPROVE-WITH-CHANGES) + BA (FR, 12 тестов). Бэк `Event`+`EventSeen` (миграция `b8d3f0a91c47`, lifecycle DRAFT→PUBLISHED→ENDED(ARQ)/CANCELLED, city-таргет + per-user server-`seen`, admin CRUD/publish/cancel, best-effort WS `event:*`). Мобилка: **отдельный** `EventAnnouncementHost` (НЕ signature-moment — `haptics.arrive()`, фото-first, показ 1 раз/эвент по server-`seen`) + `EventBanner` (лента, свой слот) + `EventDetailScreen` (маршрут-диплинк Яндекс + «в календарь»). Побочно починены 2 бага: city-picker не ставил `city` (city-таргет не доходил бы до гео-денай); миграция enum double-create. 16 тестов (311), **вживую на iOS-симе**.
 - **D-50 — Admin CRM `frontend-admin` (B-64, 🚧 бэк готов + каркас):** внутренняя Vue-3 CRM (модерация вещей/сделок + публикация эвентов). Вход по **shared-password** (owner-choice, не phone+SMS): `POST /admin/login` (constant-time `hmac`, per-IP rate-limit, 12h-JWT для `ADMIN_USER_ID`) — трейд-офф: нет пер-модераторного аудита. Единственный gap на бэке: `POST /admin/login` + `GET /admin/deals` (список споров) + `/deals/{id}` (детали+чат для resolve на evidence); остальное реюз `/admin/events*`+`/admin/moderation/*`+`/geo/cities`. **8 тестов (319 всего)**, ruff/mypy зелёные. Фронт: каркас (Vite/TS/tokens) + data-слой готовы; **страницы Login/Events(+Form)/Moderation/Deals(+Detail) + router/App.vue — доделать** (продолжение). Форма эвента — ручной lat/lon (owner-choice).
 - **Гейт-режим:** owner-directed momentum («приступай без вопросов — данные есть»); self-applied `senior-security` на `/admin/login` (secret env-only, constant-time, rate-limit, prod-guard length). Полный мультиагент-гейт по shared-password отдельно не прогонялся — сейфгарды заложены в код.
+- **Итог на 2026-09-29:** CRM достроена и выросла до 29 страниц (магазины, промокоды, аналитика, «Деньги», учётки); есть `frontend-admin/Dockerfile` и CI-джоба `admin`. Shared-password дополнен учётками, инвайтами и passkey (D-87, D-139). Ниже — исходный хвост.
 - **Остаётся (продолжение):** доделать страницы `frontend-admin` + router/App.vue + `vue-tsc`/`vite build` зелёные; опц. `frontend-admin/Dockerfile`(nginx) + CI-джоба `admin` (lint+build) + compose-сервис (за VPN/basic-auth); нативный «в календарь» (`expo-calendar`) вместо Google-template; встроенная Яндекс-карта на деталях (сейчас диплинк). PM-метрика D-49: `liquidity_72h` в когорте `event_seen` vs контроль.
 
 ---
@@ -440,7 +461,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **§4 FAIR-гейт:** worn за тумблером `include_worn` + авто-подмешивание на тонком инвентаре. Мобилка: тумблер «Показывать и вещи с историей» в `FeedFilterSheet`.
 - **§5 анти-хлам/анти-гейминг:** авто-hide crowd-rejected `ACTIVE→NEEDS_REVIEW` (impr≥20 ∧ WLB≥0.60 ∧ уник-left≥8) + self-favorite блок (422) + young-account дампер favorite ×0.5 (fake-farm, логика AND: молодой И без сделок).
 - **§8 healing-job:** ночной пересчёт счётчиков из source-таблиц (дрейф ≤24ч).
-- **§6 санитария:** жалоба → авто-ре-модерация без «смотрителя» (demote-only, ≥2 разных жалобщика, раз/окно); **off-ramp (D-51, гейт BA+legal)** — воркер `offer_handoff` (ACTIVE ≥7д без отклика, кап 2), `POST /items/{id}/handoff` (keep/charity/remove, race-guard, durable-идемпотентность), `CHARITY_PENDING` изолирован от `HANDED_OVER`/`REJECTED`. Мобилка: 3-опционный промпт в `MyItemCard`.
+- **§6 санитария:** жалоба → авто-ре-модерация без «смотрителя» (demote-only, ≥2 разных жалобщика, раз/окно); **off-ramp (D-51, гейт BA+legal; снят вместе с кодом 2026-08-03)** — воркер `offer_handoff` (ACTIVE ≥7д без отклика, кап 2), `POST /items/{id}/handoff` (keep/charity/remove, race-guard, durable-идемпотентность), `CHARITY_PENDING` изолирован от `HANDED_OVER`/`REJECTED`. Мобилка: 3-опционный промпт в `MyItemCard`.
 - **§7 cold-start:** ε-greedy разведка (page-1, cursor-safe) + newcomer «кто-то присматривается» WS на первый favorite (once-guard). Мобилка: toast.
 - **Слой 4 — персонализация:** per-viewer аффинность по группам (favorites+requests), Valkey-кэш, **within-page re-rank** с сохранением хвоста-курсора (фильтр-пузырь ≤1 страницы).
 - **Зелёное:** backend **367 passed**, ruff + mypy чисто · mobile `tsc` чисто · миграции применены на дев · воркер 9 функций · живой фид 200. Миграции: `c9f4a1e2b7d0`, `d1a4e7c93f52`, `e2c7b419a6f3`.
@@ -459,6 +480,12 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **⏸ Заморожено замером на проде 2026-08-19 (D-108):** журнал носки (§3.2), мост «не носишь → отдать» (§3.4), образ дня (§3.3). Причина не в сроках: шкаф завели 6 человек из 74, медиана 2 вещи, пользовательских полок ноль — все три механики работают ПОВЕРХ шкафа, которого ещё нет. Условие разморозки — повторный замер (окно 2026-09-02…09-16) показал наполненность. Заморожено по данным, не отменено.
 - **Остаётся из §3.1** (единственное подтверждённое схождение категории — дешёвое заведение вещей): приём картинок через share-sheet (нативка: Android — intent-filter, iOS — отдельный таргет, то есть новая сборка и ревью). Вставка из буфера **вычеркнута** — скриншот в буфер не попадает, а «копировать картинку» аудитория не делает. Засеянный каталог (§3.6) не строим: нечем наполнить.
 - **Остаётся из §4.7:** производительность списка (`getItemLayout`, `windowSize`, `removeClippedSubviews`, статичный вариант плитки) — во всём `mobile/src` нет ни одного из них. Обязательно ДО поднятия лимита в 50 вещей: иначе тормоза достанутся ровно тем, кто наполнил шкаф первым.
+- **Что изменилось после заморозки (сверено с кодом 2026-09-29):**
+  - Потолок 50 вещей снят (D-142, 2026-09-08): вместо него суточные квоты (30 своих кадров, 20 из ленты, 20 товаров магазина) и пагинация списка. Потолок 20 сохранённых образов остался (`wardrobe_max_looks`). Оптимизаций списка из §4.7 в сетке гардероба так и нет — есть только в `FavoritesTray.tsx`.
+  - Вырезка фона — не `rembg`: сначала платный пэкшот fashn (D-135), затем self-host ONNX `u2netp` напрямую, в отдельной медиа-очереди.
+  - Главный экран гардероба — «Витрина» (D-137); мост «не носишь → отдать» построен через разбор шкафа (D-137, D-142); образ дня построен как пассивная поверхность с погодой (D-116, D-125, D-134). Журнала носки нет.
+  - Появились товары магазина в шкафу (Shop, D-0.47) и платная примерка образа (кошелёк LOOK, D-55).
+  - Подробно — [wardrobe-core.md](docs/architecture/wardrobe-core.md), [look-of-the-day.md](docs/architecture/look-of-the-day.md).
 
 ## Sprint 13 — Shop-first через Admitad (эпик, 2026-09-18)
 
@@ -466,11 +493,20 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 > уход к магазину по диплинку), кнопка «Отдать» только в Даром (D-149). Живой документ:
 > [docs/research/shop-transition-2026-09-18/00-roadmap.md](docs/research/shop-transition-2026-09-18/00-roadmap.md).
 
-- **Фаза 1 (гейты и бриф) — 🔁 запущена 2026-09-18:** ux-researcher, product-manager, legal-advisor,
-  business-analyst параллельно → `07-brief.md` с развилками для владельца; impeccable `shape` на
-  выбранном. Код до брифа не пишется.
-- Фазы 2–6: концепты навигации и Shop → бэк (Admitad-клиент, Store/Product, импорт фида, CRM) →
-  мобилка (бар, три ленты, карточка, товар, магазин, фильтры, сохранённые, первая сессия) →
-  переворот дефолта → лендинг «Тиндер для твоего гардероба».
-- Закрытие спринта: tester + security-reviewer (HARD RULE #1), preflight за владельцем.
+- **Фазы 1–2 (гейты, бриф, концепты) — закрыты:** `07-brief.md`, `08-ui-final.md`.
+- **Бэк** (Admitad-клиент, магазины и товары, снятие фида, CRM, лента, переход в магазин) — в `main`
+  с 2026-09-24 (роадмап §7). **Мобилка** (бар, три ленты, карточка, товар, магазин, фильтры,
+  сохранённые, первая сессия) — в `main`, `SHOP_FEED_RELEASE = true` (`mobile/src/lib/shopFeed.ts`).
+  **Лендинг** Shop-first — на проде с 2026-09-28, старая главная переехала на `/darom`.
+- **Магазины:** 9 коннекторов Admitad (`backend/app/shop/registry.py`); Gate31 и befree добавлены
+  2026-09-29; GdeSlon и Zarina удалены (D-167). Описание по коду — [docs/architecture/shop.md](docs/architecture/shop.md).
+- **Лента:** волны плана A, C, D, E слиты (D-156, D-158, D-159); волна B и аудит по прод-данным впереди.
+- **Гейты 2026-09-24:** security — approve по линиям A и B
+  ([A](docs/security-review-2026-09-24-shop-feed-A.md), [B](docs/security-review-2026-09-24-shop-feed-B.md));
+  QA — BLOCK с тремя мелкими условиями ([отчёт](docs/qa-review-2026-09-24-shop-feed.md)), роадмап
+  пишет, что MEDIUM закрыты.
+- **Открыто:** витрина `shop_out` в CRM, уборка сирот в S3, аудит ленты по прод-данным, запись
+  ЭКОНИКИ, Gate31 и befree в журнал роадмапа (за владельцем).
+- Закрытие спринта: tester + security-reviewer (HARD RULE #1) по итоговому состоянию — не проводилось;
+  preflight за владельцем.
 

@@ -1,9 +1,45 @@
 # Sprint 2 — UX Spec: Give-an-item · MyItems · Feed scaffold
 
+> **Сверено с кодом 2026-09-29.** Исторический документ: UX-спека Sprint 2 (июнь 2026). Экраны с тех
+> пор переделаны (пивот D-18, атомарные категории, свайп-колода, гео по городу, Shop-first с
+> 28.09 — [docs/positioning.md](../positioning.md)); источник правды — код, расхождения ниже.
+>
 > **Gate:** `voltagent-biz:ux-researcher` (HARD RULE #1). Verdict: **APPROVED TO BUILD**.
 > Covers `UploadItemScreen`, `MyItemsScreen`, `FeedScreen` (card render only) + states.
 > Out of scope: swipe gestures (Sprint 3), deal/chat (Sprint 5).
 > The `impeccable` plugin MUST run before finalizing feed-card visuals, the points-reveal block, and the pending-state animation. Tester uses §7 acceptance criteria verbatim.
+
+## Что в приложении сейчас иначе
+
+- **Вход.** Вкладки «Загрузить» нет: центральная кнопка «Отдать» в баре (маршрут `Give` в
+  `mobile/src/navigation/TabNavigatorClassic.tsx` → `mobile/src/screens/upload/UploadItemScreen.tsx`).
+  С выкатом Shop она есть только в позиции SWAP Даром (`barLayout` в `mobile/src/lib/shopFeed.ts`,
+  D-149); Даром теперь вторая линия продукта.
+- **Форма.** Категорию (атомарный список, `mobile/src/components/category/CategoryPicker.tsx`, D-44),
+  размер (D-52) и состояние человек выбирает сам, нейромодерация проверяет. Строки «Категорию и
+  баллы определит приложение по фото» нет. Цену отдающая может снизить числом, пока вещь ACTIVE без
+  заявок (D-150, `mobile/src/components/items/LowerPriceSheet.tsx`).
+- **Состояний четыре:** NEW «новое», LIKE_NEW «почти новое», GOOD «хорошее», FAIR «с историей»
+  (`conditionLabel` в `mobile/src/lib/itemText.ts`); «поношенное» не используется. Тексты раскрытия
+  баллов — `pointsRevealCopy` / `revealLead` там же.
+- **Статусы** (`statusChip` в `mobile/src/lib/itemText.ts`): PENDING «Проверяем», NEEDS_REVIEW «На
+  проверке», PENDING_ACCEPTANCE «Хотят забрать», RESERVED «Зарезервирована», CHARITY_PENDING «В
+  благотворительность». Чипов «Кто-то выбрана» и «Заблокирована» нет.
+- **Отказ модерации.** Кодов семь (добавлены `ambiguous_multiple`, `category_mismatch`, `menswear`,
+  `damaged`), тексты переписаны: `REASON_TEXT` в `backend/app/services/moderation.py`. Пересдач до
+  трёх (`item_max_resubmits`), а не две. Модерация живая (LLM-vision за `ModerationProvider`), а не
+  стаб; уведомление о прохождении — пуш/WS «Вещь уже в ленте» (`mobile/src/lib/pushCopy.ts`).
+- **«Мои вещи»** — не вкладка, а экран стека из профиля (`mobile/src/screens/items/MyItemsScreen.tsx`,
+  вход в `mobile/src/screens/profile/ProfileScreen.tsx`).
+- **Лента** — не вертикальный список, а свайп-колода (`mobile/src/components/feed/SwipeDeck.tsx`,
+  `SwipeCard.tsx`, `CardChrome.tsx`). Заголовок не «Рядом», а имя ленты «SWAP Даром»
+  (`mobile/src/components/feed/LayerWordmark.tsx`). По умолчанию вкладка «Лента» открывает SWAP Shop
+  (`mobile/src/screens/shop/ShopFeedScreen.tsx`), Даром — `FreeFeedScreen` в
+  `mobile/src/screens/feed/FeedScreen.tsx`.
+- **Гео по городу (D-17), а не по району.** Пустые и гео-состояния: «Не вижу твой город» / «Выбрать
+  город» / «В твоём городе пока тихо» (`FeedScreen.tsx`), выбор города — `GeoPicker.tsx`. Пилюли
+  «свой / соседний район» на карточке ленты нет; `distance_bucket` остался в API и на карточках
+  избранного (`distanceLabel` в `lib/itemText.ts`).
 
 ## 1. Give-an-item journey (states + framing)
 

@@ -1,11 +1,10 @@
 # SWAP — Architecture Spec
 
-> Platform: мобильное приложение для **отдачи ненужных вещей даром** через **свайп-ленту** (механика Tinder) + **экономику баллов**, которая заставляет участников не только брать, но и отдавать.
-> Состав продукта: мобильное приложение (Android → iOS) + рекламный лендинг (раздача APK).
-> Гео MVP: Москва, Санкт-Петербург, Казань (гиперлокально, поэтапно по районам). Аудитория: преимущественно женская, расхламление гардероба и быта.
-> Главная метрика MVP: **% вещей, нашедших нового хозяина за 72 часа** (ликвидность).
-> **Позиционирование с 2026-09-28: Shop-first.** Наружу SWAP подаётся как приложение для выбора одежды свайпом (SWAP Shop → Kids → Даром); отдача даром и баллы идут вторым планом. Тексты, реклама, сторы, цель кампаний: [docs/positioning.md](docs/positioning.md), при расхождении он главнее первой строки этой шапки. Архитектура и экономика баллов ниже не меняются.
-> ТЗ-источник: [SWAP_project_spec.md](SWAP_project_spec.md) · Прогресс: [SPRINTS.md](SPRINTS.md) · Решения: [docs/DECISIONS.md](docs/DECISIONS.md) · Техдолг: [docs/TECHDEBT.md](docs/TECHDEBT.md) · Build map: [docs/architecture/](docs/architecture/) · Дизайн-система: [DESIGN.md](DESIGN.md)
+> Platform: мобильное приложение для **выбора одежды свайпом** (механика Tinder). Три ленты: **SWAP Shop** (одежда магазинов-партнёров через Admitad; покупка на сайте магазина, заказа внутри нет), **SWAP Kids** (детское из магазинов) и **SWAP Даром** (вещи, которые люди отдают бесплатно, за **баллы активности**: чтобы забирать, надо отдавать). Вокруг лент — гардероб, образы и платная примерка по фото.
+> **Подача наружу с 2026-09-28 — Shop-first.** Тексты, реклама, сторы, цель кампаний: [docs/positioning.md](docs/positioning.md); при расхождении он главнее этой шапки.
+> Состав продукта: мобильное приложение (Google Play, App Store; APK — только запасной путь, если на лендинге задан `VITE_APK_URL`) + лендинг + внутренняя CRM. Гео: 31 город (`services/geo.py`), лента Даром по городу, ликвидность Даром живёт в Казани. Аудитория: женщины 18+; только женское и детское, мужского нет.
+> Метрики: у Shop — доля уходов в магазин от просмотров товара; у Даром — **% вещей, нашедших нового хозяина за 72 часа** (ликвидность). Цифры — [docs/traction.md](docs/traction.md).
+> Описание по коду: [SWAP_project_spec.md](SWAP_project_spec.md) · Прогресс: [SPRINTS.md](SPRINTS.md) · Решения: [docs/DECISIONS.md](docs/DECISIONS.md) + D-0.x Shop в [роадмапе эпика](docs/research/shop-transition-2026-09-18/00-roadmap.md) · Техдолг: [docs/TECHDEBT.md](docs/TECHDEBT.md) · Build map: [docs/architecture/](docs/architecture/README.md) · Дизайн-система: [DESIGN.md](DESIGN.md)
 
 ---
 
@@ -147,220 +146,134 @@ mypy, ни CI — потому что искать их было некому.
 
 ## Технологический стек
 
-| Слой | Технология | Почему |
-|------|-----------|--------|
-| Backend | Python 3.12 + FastAPI (async) | Быстрый async, отличный DX, нативный для CV/ML-интеграций |
-| ORM / БД | SQLAlchemy 2.0 (async) + asyncpg + PostgreSQL 16 | Type-safe, async, зрелая экосистема |
-| Миграции | Alembic | Версионирование схемы, единый источник правды |
-| Mobile | React Native + Expo (SDK latest) | Один кодбейс Android→iOS, OTA-обновления вне сторов |
-| Сборка APK | EAS Build | APK для раздачи с лендинга без сторов на этапе гипотезы |
-| OTA | Expo Updates | Обновление JS-логики вне Google Play (важно для РФ) |
-| Лендинг | Vue 3 SPA + Vite | Лёгкий маркетинговый сайт, раздача APK |
-| Хранилище фото | **Timeweb Cloud Storage** (S3-совместимое, РФ-резидент); minio в dev (D-06) | РФ-резидент, ко-локация с compute |
-| Гео | Гео-трекер устройства (обязателен) → лента/раздача по району (D-03) | Без геолокации лента по району не строится |
-| Фоновые задачи | ARQ + Valkey | Нейромодерация, пуши, истечение заявок/холдов |
-| Realtime | WebSocket (FastAPI) | Новые заявки, выбор получателя, чат сделки |
-| Кэш / брокер | **Valkey 8 (BSD-3)** — НЕ Redis 8+ (SSPL) (D-16) | Брокер задач + rate-limit свайпов + ephemeral typing |
-| Нейромодуль | Внешний CV/LLM за `ModerationProvider`-интерфейсом; **зарубежные LLM разрешены на старте, legal — за владельцем** (D-05); EXIF-strip до вызова | Проверка категории и состояния вещи по фото (§6 ТЗ) |
-| Auth | JWT, вход по телефону + SMS-код. **SMS на HOLD (D-11): dev — код над инпутом (`DevSmsProvider`)**; реальный RF-шлюз позже | Без паролей; стартовый бонус баллов при первой верификации |
-| Пуши | **Отложены в самый конец (Sprint 8, D-10)**; до того realtime через WS. Потом: RuStore primary + FCM data-only | Заявки/выбор/чат; в альфе хватает in-app WS |
-| Валидация | Pydantic v2 (backend) / zod (mobile + landing) | Backend — источник правды контракта |
-| Деплой | Docker Compose на Timeweb Cloud (РФ); compute + storage у одного провайдера | 152-ФЗ, no trans-border |
+> Сверено с кодом 2026-09-29. Подробно — [SWAP_project_spec.md §2](SWAP_project_spec.md).
 
-**No monorepo shared package.** `backend/`, `mobile/`, `frontend-landing/`, `frontend-admin/` — независимые проекты, каждый со своим менеджером зависимостей и Dockerfile (где применимо). Общение только по HTTP + WebSocket, без compile-time шаринга типов. Контракт API дублируется вручную (Pydantic на бэке = источник правды, TS-типы на мобиле/лендинге/админке зеркалят его). **`frontend-admin/`** — внутренняя Vue-3 CRM (D-49/D-50): публикация офлайн-эвентов + модерация вещей/сделок; вход по shared-password (`ADMIN_PASSWORD`), все `/admin/*` за `ModeratorUser`.
+| Слой | Технология |
+|------|-----------|
+| Backend | Python 3.12 + FastAPI (async), зависимости через `uv` |
+| ORM / БД | SQLAlchemy 2.0 (async) + asyncpg + PostgreSQL 16 |
+| Миграции | Alembic; на проде применяются при старте backend (`backend/docker/start-api.sh`) |
+| Mobile | React Native 0.85 + Expo SDK 56, dev-client (Expo Go не подходит: нативные MapKit и AppMetrica) |
+| Сборки | EAS Build локально (`eas build --local`): AAB в Google Play, iOS в App Store / TestFlight, APK (профиль `preview`) — запасной путь: кнопка на лендинге появляется при заданном `VITE_APK_URL` (в репозитории лежит 0.1.0 от 29.07) |
+| OTA | EAS Update (CDN Expo), `runtimeVersion = appVersion`, без подписи; процедура — [docs/operations/releasing.md](docs/operations/releasing.md) |
+| Лендинг | Vue 3 SPA + Vite: главная Shop-first, `/darom`, оплата примерок, реферальная страница |
+| Админка | Vue 3 SPA + Vite: внутренняя CRM (D-49/D-50, учётки D-139) |
+| Хранилище фото | Timeweb Cloud Storage (S3, РФ-резидент), minio в dev (D-06); раздача через прокси `uploads.` |
+| Гео | Геолокация устройства → ближайший из 31 города; без разрешения — ручной выбор города. Точка передачи Даром обфусцируется (D-43), карты — Yandex MapKit |
+| Фоновые задачи | ARQ + Valkey, две очереди (основная и `arq:queue:media`), запуск `python -m app.workers.run`: модерация, таймауты сделок, анонсы, скор и вкус ленты, ретеншн, вырезка фона, примерка образов, снятие фидов магазинов и кадры, сверка платежей, офлайн-конверсии Метрики |
+| Realtime | WebSocket (FastAPI), между процессами — Valkey pub/sub: сделки, чат, модерация, анонсы, касса, примерка образа |
+| Кэш / брокер | **Valkey 8 (BSD-3)** — НЕ Redis 8+ (SSPL) (D-16): брокер задач, рейт-лимиты, колода ленты, буферы сигналов |
+| Нейромодуль | `ModerationProvider` (`NEURO_PROVIDER`: `stub` \| `gemini` \| `anthropic`, дефолт в коде `stub`); текст-скрин Haiku; автоопределение вещи в гардеробе и порядок кадров Shop — Claude. Зарубежные LLM разрешены (D-05), EXIF-strip до вызова, исходящие через KZ-прокси (`core/egress.py`) |
+| Примерка и фон | fashn.ai (примерка, пэкшот D-135); вырезка фона self-host ONNX `u2netp` |
+| Магазины | Admitad (API + YML-фиды), 9 коннекторов в `backend/app/shop/` |
+| Платежи | ЮKassa: пакеты примерок (D-55), `BILLING_ENABLED` выключен по умолчанию; на iOS кассы нет |
+| Auth | Телефон + 4-значный код: SigmaSMS (код голосом, SMS запасным каналом), код в Telegram (D-73), демо-логин для ревью сторов; JWT access + refresh. CRM — пароль, учётки, инвайты и passkey (D-87, D-139) |
+| Пуши | FCM HTTP v1 + APNs напрямую (D-129), `PUSH_PROVIDER=noop\|live`; согласие на пуши слито с трансграничным (D-131); RuStore Push нет |
+| Бот | Telegram Bot API: касса, нуджи, код входа, служебные уведомления (D-65, D-73, D-78, D-88) |
+| Аналитика | своя (`analytics_events`, D-34/D-60, отчёты в CRM) + AppMetrica в приложении (D-165) + Метрика и VK-пиксель на лендинге |
+| Погода | OpenWeather (образ дня, D-116) |
+| Мониторинг | UptimeRobot → `/health/deep`, Loki + Promtail (D-74) |
+| Валидация | Pydantic v2 на бэке — источник правды; клиенты валидируют формы вручную (zod не используется) |
+| Деплой | Coolify на Timeweb (РФ), каждый сервис отдельным ресурсом из своего Dockerfile; compose — эталон, до прода не доезжает |
 
-**Дистрибуция:** APK с лендинга на этапе проверки гипотезы. После валидации — RuStore / Google Play / App Store.
+**No monorepo shared package.** `backend/`, `mobile/`, `frontend-landing/`, `frontend-admin/` — независимые проекты, каждый со своим менеджером зависимостей (uv, npm, pnpm, npm) и Dockerfile (где применимо). Общение только по HTTP + WebSocket, без compile-time шаринга типов. Контракт API дублируется вручную (Pydantic на бэке = источник правды, TS-типы на мобиле/лендинге/админке зеркалят его). **`frontend-admin/`** — внутренняя Vue-3 CRM: модерация вещей и сделок, магазины и карта категорий Shop, промокоды, анонсы, пользователи и жалобы, аналитика, «Деньги»; вход по учёткам операторов (D-139), все `/admin/*` за `ModeratorUser`, часть — только супер-админу.
+
+**Дистрибуция:** Google Play (`ru.swap.app`, живой с 08-2026, OTA-канал `play`), App Store и TestFlight. APK для Android без Google-сервисов — только если на лендинге задан `VITE_APK_URL` (`frontend-landing/src/lib/apk.ts`); по записи 31.08 в `config.py` APK с лендинга убран. Карточки RuStore нет.
 
 ---
 
 ## Требования РФ (проверять актуальность перед стартом — gate: `legal-advisor`)
 
-1. **152-ФЗ:** ПД граждан РФ хранятся на серверах в РФ. Всё облако — российское, no trans-border.
-2. **Обновления вне сторов:** OTA для JS (Expo Updates) + in-app баннер «доступна новая версия APK» для нативных обновлений.
-3. **Keystore для подписи APK** генерируется и сохраняется заранее (через EAS credentials) — без него невозможно обновлять приложение и выйти в Play Store позже. **Хранить как секрет, не в git.**
-4. **Пуши:** отложены в самый конец (Sprint 8, D-10) — до этого уведомления ядра идут через in-app WebSocket. Когда дойдём: RuStore Push SDK (primary, RF-резидент) + FCM data-only fallback (payload без ПД). APNs для iOS в будущем.
-5. **Модель дарения** (ст. 572 ГК РФ): передача вещи даром между физлицами. Баллы — внутренняя метрика геймификации, **не средство платежа и не денежный эквивалент** (формулировка для ToS — gate: `legal-advisor`).
+1. **152-ФЗ:** ПД граждан РФ хранятся в РФ (Postgres и S3 в Timeweb). Трансграничная передача есть и оформлена согласиями пользователя: Anthropic (модерация, автоопределение, кадры Shop), fashn.ai (фото тела для примерки), FCM и APNs, EAS, Telegram; опционально Gemini и OpenWeather (`core/egress.py`, D-05, D-131). Любой новый зарубежный сервис — gate `license-engineer` + `legal-advisor`.
+2. **Обновления вне сторов:** OTA для JS (EAS Update) + плашка «Вышла новая версия» с переходом в стор для нативных изменений (`api/app_version.py`, `APP_UPDATE_*`).
+3. **Ключ подписи Android** — `mobile/credentials.json` (в gitignore), сборка локальная; тот же ключ у Google Play. **Хранить как секрет, не в git.** Потеря = невозможность обновлять приложение.
+4. **Пуши:** FCM и APNs напрямую (D-129), RuStore исключён. Тексты — константы (`services/push_copy.py`), тихие часы 22:00–09:00 МСК.
+5. **Модель дарения** (ст. 572 ГК РФ): передача вещи Даром между физлицами. Баллы — внутренняя метрика геймификации, **не средство платежа и не денежный эквивалент** (D-14; формулировка для ToS — gate: `legal-advisor`).
+6. **Shop и касса:** партнёрская ссылка — реклама (ФЗ-38): erid в ссылке и маркировка на карточке (`docs/research/shop-transition-2026-09-18/03-legal-gate.md`); лента — рекомендательная система по ст. 10.2-2 149-ФЗ (`backend/app/legal/recsys.md`); примерки продаются по оферте (`backend/app/legal/oferta.md`).
 
 ---
 
 ## Структура директорий
 
-```
+```text
 swapswap/
-├── docker-compose.yml                   # prod: postgres, valkey, backend, worker, landing
-├── docker-compose.dev.yml               # dev infra: postgres, valkey, minio (S3-эмуляция)
-├── .env.example                         # общие инфра-переменные (DB, Valkey, S3 creds)
-├── .github/
-│   └── workflows/
-│       └── ci.yml                       # matrix: backend (ruff+mypy+pytest) | mobile (lint+tsc) | landing (lint+build)
-│
-├── backend/                             # ============== FastAPI ==============
-│   ├── pyproject.toml                   # deps (uv/poetry), scripts (dev, lint, test, migrate)
-│   ├── alembic.ini
-│   ├── alembic/
-│   │   └── versions/                    # миграции
-│   ├── Dockerfile                       # multi-stage: deps → runtime (python:3.12-slim)
-│   ├── .dockerignore
-│   ├── .env.example                     # DATABASE_URL, REDIS_URL, JWT_SECRET, SMS_*, S3_*, NEURO_*
+├── backend/                     # FastAPI (Python 3.12, uv)
+│   ├── Dockerfile · Dockerfile.worker · docker/start-api.sh   # прод: миграции + сид + uvicorn; воркер
+│   ├── alembic/versions/        # миграции
 │   ├── app/
-│   │   ├── main.py                      # FastAPI app, CORS, middleware, routers, WS mount, lifespan
-│   │   ├── core/
-│   │   │   ├── config.py                # pydantic-settings, все env-переменные
-│   │   │   ├── security.py              # JWT sign/verify, current-user dependency
-│   │   │   ├── db.py                     # async engine, session factory, get_session dep
-│   │   │   ├── redis.py                  # valkey pool (rate-limit, broker, ephemeral; redis-py client)
-│   │   │   └── ratelimit.py              # swipe rate-limit (антибот, §5.3.4)
-│   │   ├── models/                      # SQLAlchemy 2.0 declarative
-│   │   │   ├── base.py                   # Base, mixins (id, created_at)
-│   │   │   ├── user.py                   # User
-│   │   │   ├── category.py               # Category (base_price_points)
-│   │   │   ├── item.py                   # Item (статусная машина)
-│   │   │   ├── interest.py               # Interest (заявка «хочу»)
-│   │   │   ├── deal.py                   # Deal (сделка)
-│   │   │   ├── points_transaction.py     # PointsTransaction (журнал — единственный источник баланса)
-│   │   │   └── chat_message.py           # ChatMessage
-│   │   ├── schemas/                     # Pydantic v2 (request/response, источник правды контракта)
-│   │   │   ├── auth.py
-│   │   │   ├── item.py
-│   │   │   ├── interest.py
-│   │   │   ├── deal.py
-│   │   │   ├── points.py
-│   │   │   └── user.py
-│   │   ├── api/                         # роутеры (тонкие, логика — в services)
-│   │   │   ├── deps.py                   # общие dependency (current_user, pagination)
-│   │   │   ├── auth.py                   # POST /auth/request-code, /auth/verify
-│   │   │   ├── categories.py             # GET /categories
-│   │   │   ├── items.py                  # POST /items, GET /items/feed, /items/{id}, /items/{id}/interests
-│   │   │   ├── swipes.py                 # POST /swipes/right (hold+rate-limit), /swipes/left
-│   │   │   ├── interests.py              # POST /interests/{id}/choose
-│   │   │   ├── deals.py                  # GET /deals, POST /deals/{id}/confirm
-│   │   │   ├── points.py                 # GET /points/balance, /points/transactions
-│   │   │   ├── users.py                  # GET /users/me
-│   │   │   └── ws.py                     # WS /ws (заявки, выбор, чат)
-│   │   ├── services/                    # бизнес-логика
-│   │   │   ├── points_service.py         # баланс = Σ транзакций; hold/release/credit (атомарно, advisory-lock; D-07: DEBIT не в success-path)
-│   │   │   ├── feed_service.py           # лента: гео-фильтр + баллы + исключение свайпнутых
-│   │   │   ├── interest_service.py       # заявки, гонка, защита от дабл-свайпа
-│   │   │   ├── deal_service.py           # выбор получателя → сделка → подтверждение передачи
-│   │   │   ├── moderation_service.py     # постановка задачи нейромодерации, обработка результата
-│   │   │   ├── rating_service.py         # рейтинг надёжности (штрафы за no-show)
-│   │   │   └── sms_service.py            # отправка/проверка SMS-кода
-│   │   ├── workers/                     # ARQ tasks
-│   │   │   ├── worker.py                 # ARQ WorkerSettings
-│   │   │   ├── moderation.py             # async нейромодерация: pending → active/rejected
-│   │   │   ├── push.py                   # FCM пуши
-│   │   │   └── expiry.py                 # истечение заявок/холдов, авто-release
-│   │   └── ws/
-│   │       └── manager.py                # ConnectionManager: rooms user:{id}, deal:{id}
-│   └── tests/
-│       ├── conftest.py
-│       ├── test_points_service.py        # КРИТИЧНО: инварианты баланса, hold/release/debit/credit
-│       ├── test_swipes.py                # rate-limit, недостаток баллов
-│       └── test_deal_flow.py             # выбор → передача → начисление/списание/рейтинг
-│
-├── mobile/                              # ============== React Native + Expo ==============
-│   ├── package.json
-│   ├── app.json                         # Expo config (name, slug, android.package, updates)
-│   ├── eas.json                         # EAS Build профили (preview APK / production)
-│   ├── tsconfig.json
-│   ├── App.tsx
-│   ├── src/
-│   │   ├── navigation/                  # React Navigation (стек + табы)
-│   │   │   ├── RootNavigator.tsx
-│   │   │   └── TabNavigator.tsx          # Лента · Загрузить · Мои вещи · Заявки · Профиль
-│   │   ├── screens/
-│   │   │   ├── onboarding/OnboardingScreen.tsx
-│   │   │   ├── auth/PhoneScreen.tsx        # вход по телефону
-│   │   │   ├── auth/CodeScreen.tsx         # SMS-код + стартовый бонус
-│   │   │   ├── feed/FeedScreen.tsx         # свайп-лента (главный экран)
-│   │   │   ├── upload/UploadItemScreen.tsx # фото → нейромодерация → категория/цена → публикация
-│   │   │   ├── items/MyItemsScreen.tsx
-│   │   │   ├── items/ChooseReceiverScreen.tsx  # список заинтересованных (рейтинг/расстояние)
-│   │   │   ├── interests/MyInterestsScreen.tsx
-│   │   │   ├── deal/DealChatScreen.tsx     # сделка + чат + «отдал/забрал»
-│   │   │   └── profile/ProfileScreen.tsx   # рейтинг, баланс, история транзакций
-│   │   ├── components/
-│   │   │   ├── feed/SwipeCard.tsx          # карточка вещи (drag, like/skip, haptics)
-│   │   │   ├── feed/SwipeDeck.tsx          # стопка карточек
-│   │   │   ├── points/PointsBadge.tsx      # индикатор баланса
-│   │   │   ├── items/InterestRow.tsx       # мини-профиль заинтересованного
-│   │   │   └── ui/                         # базовые UI-примитивы (через impeccable)
-│   │   ├── api/
-│   │   │   ├── client.ts                   # fetch-обёртка: baseURL, JWT, обработка ошибок
-│   │   │   ├── auth.ts
-│   │   │   ├── items.ts
-│   │   │   ├── swipes.ts
-│   │   │   ├── deals.ts
-│   │   │   └── points.ts
-│   │   ├── store/                          # zustand (auth, points, feed)
-│   │   ├── ws/socket.ts                    # WebSocket клиент, авто-reconnect
-│   │   ├── types/                          # TS-типы, зеркалят Pydantic-схемы бэка
-│   │   └── lib/                            # форматтеры, гео, permissions
-│   └── assets/                             # иконки, splash
-│
-├── frontend-landing/                    # ============== Vue 3 SPA (Vite) ==============
-    ├── package.json
-    ├── vite.config.ts
-    ├── tsconfig.json
-    ├── Dockerfile                        # multi-stage: build → nginx/static
-    ├── index.html
-    └── src/
-        ├── main.ts
-        ├── App.vue
-        ├── pages/
-        │   ├── HomePage.vue               # лендинг: оффер + кнопка «Скачать APK»
-        │   ├── DownloadPage.vue           # раздача APK + инструкция установки + баннер версии
-        │   ├── FaqPage.vue
-        │   └── PrivacyPage.vue            # политика ПД (152-ФЗ)
-        ├── components/
-        └── assets/
-│
-└── frontend-admin/                    # ===== Vue 3 SPA (Vite) — внутренняя CRM (D-49/D-50) =====
-    ├── package.json · vite.config.ts (:5174) · tsconfig.json · index.html
-    └── src/
-        ├── main.ts · App.vue · router.ts     # shared-password гейт (JWT в localStorage)
-        ├── api/                               # client (bearer) + events / moderation / deals / auth
-        ├── stores/                            # auth (login/logout) + toast (reactive)
-        ├── styles/                            # tokens.css / base.css (зеркало лендинга)
-        └── pages/                             # Login · Events(+Form) · Moderation · Deals(+Detail)
+│   │   ├── main.py              # приложение, роутеры, WS, lifespan
+│   │   ├── core/                # config (все env), security (JWT), db, redis, ratelimit, egress (KZ-прокси), errors
+│   │   ├── models/              # SQLAlchemy 2.0; enums.py — все перечисления
+│   │   ├── schemas/             # Pydantic v2 — источник правды контракта
+│   │   ├── api/                 # 35 модулей роутеров, тонкие; admin*.py — CRM
+│   │   ├── services/            # бизнес-логика: points, deal, pricing, rating, moderation, feed_*, shop_*, wardrobe, look*, tryon, billing, push*, promo*, referral…
+│   │   ├── shop/                # SWAP Shop: registry.py, connectors/ (9 магазинов), networks/ (Admitad), sync.py
+│   │   ├── workers/             # ARQ: run.py (две очереди), worker.py (задачи и кроны)
+│   │   ├── ws/manager.py        # комнаты user:{id}, fanout через Valkey pub/sub
+│   │   ├── legal/               # tos, privacy, pd-consent, community-rules, oferta, recsys
+│   │   ├── ml/                  # веса u2netp для self-host вырезки фона
+│   │   └── seed.py · dev_seed.py
+│   ├── scripts/                 # отчёты и разовые скрипты: funnel_dump, traction_dump, feed_sim…
+│   └── tests/                   # pytest; test_points_service.py — инварианты баланса (merge-blocker)
+├── mobile/                      # React Native + Expo (npm)
+│   ├── app.json · eas.json      # версия, runtimeVersion, профили сборок
+│   └── src/
+│       ├── navigation/          # RootNavigator, TabNavigator (Classic / Floating за флагом)
+│       ├── screens/             # shop, feed, favorites, upload, items, deal, wardrobe, profile, auth, onboarding, consent, events, feedback, legal
+│       ├── components/          # карточки лент, колода, шторки, ui-примитивы (через impeccable)
+│       └── api/ · store/ (zustand) · ws/ · lib/ · types/ · theme.ts
+├── frontend-landing/            # Vue 3 + Vite (pnpm): Home, Darom, GetApp, OpenApp, Legal, DeleteAccount, Pricing, Pay, PaySuccess, PickupLanding, ReferralInvite; новая главная — src/components/home/
+├── frontend-admin/              # Vue 3 + Vite (npm, :5174): 29 страниц CRM
+├── scripts/                     # preflight.sh, check_prices.py
+├── ops/                         # loki.yml, promtail.yml (эталон; на проде — копии в Coolify)
+├── config/                      # geodns, egress-proxy, traefik (инфра вне приложения)
+├── docker-compose.yml           # эталон прод-состава; путь деплоя — Coolify
+├── docker-compose.dev.yml       # dev-инфра: postgres, valkey, minio
+├── .github/workflows/ci.yml     # джобы backend | mobile | landing | admin
+├── docs/                        # positioning, DECISIONS, TECHDEBT, traction, architecture/, operations/, research/
+└── marketing/                   # генераторы креативов, рекламные пакеты
 ```
 
 ---
 
 ## Модель данных (SQLAlchemy / PostgreSQL)
 
-> Полная схема — `backend/app/models/`. Источник правды контракта — Pydantic-схемы в `backend/app/schemas/`.
+> Полная схема — `backend/app/models/` и [SWAP_project_spec.md §13](SWAP_project_spec.md). Источник правды контракта — Pydantic-схемы в `backend/app/schemas/`.
 
-### Перечисления (enums)
+### Перечисления (ключевые; полный список — `models/enums.py`)
 
-- `ItemType`: `GIVEAWAY` (активен в MVP) · `BARTER`, `SALE` (зарезервированы, §10 ТЗ — Этап 3)
-- `ItemStatus`: `PENDING` (на нейромодерации) → `ACTIVE` → `PENDING_ACCEPTANCE` (кто-то попросил, отдающий решает) → `RESERVED` → `HANDED_OVER` / `REJECTED` / `NEEDS_REVIEW` / `WITHDRAWN` / `CHARITY_PENDING`. Полный перечень с историей — `models/enums.py`.
-- `ItemCondition`: `NEW`, `GOOD`, `FAIR` (определяется нейромодулем)
-- ~~`InterestStatus`~~ — **удалён вместе с моделью `Interest` (пивот D-18).** Роль заявки играет `Deal`; см. `DealStatus` ниже.
-- `DealStatus`: `REQUESTED` (заявка ждёт ответа отдающего) → `AGREED` (принята, здесь ставится `HOLD`) → `GIVER_CONFIRMED` → `HANDED_OVER` / `CANCELLED` / `DISPUTED`
-- `PointsTxType`: `SIGNUP_BONUS`, `HOLD`, `RELEASE`, `CREDIT` (+ `DEBIT` зарезервирован под админ/штрафы — **не в success-path MVP**, D-07). Знаки: SIGNUP_BONUS/RELEASE/CREDIT > 0, HOLD < 0.
+- `ItemType`: `GIVEAWAY` (единственный используемый) · `BARTER`, `SALE` — зарезервированы.
+- `ItemStatus`: `PENDING` (на нейромодерации) → `ACTIVE` → `PENDING_ACCEPTANCE` (кто-то попросил, отдающий решает) → `RESERVED` → `HANDED_OVER`; плюс `REJECTED` / `NEEDS_REVIEW` / `WITHDRAWN`. `CHARITY_PENDING` остался только у старых записей: off-ramp снят (D-51).
+- `ItemCondition`: `NEW`, `LIKE_NEW`, `GOOD`, `FAIR`. Заявляет пользователь, нейромодуль сверяет и может понизить (B-05).
+- ~~`InterestStatus`~~ — **удалён вместе с моделью `Interest` (пивот D-18).** Роль заявки играет `Deal`.
+- `DealStatus`: `REQUESTED` (заявка ждёт ответа отдающего) → `AGREED` (принята, здесь ставится `HOLD`) → `GIVER_CONFIRMED` → `COMPLETED`; `CANCELLED`, `DISPUTED`. **`HANDED_OVER` — статус вещи, не сделки.** Рядом: `DealCancelReason`, `DealSettledBy`, `PostDisputeOutcome`.
+- `PointsTxType`: `SIGNUP_BONUS`, `HOLD`, `RELEASE`, `CREDIT`, `DEBIT` (штраф при пост-споре с подтверждённым мошенничеством, D-59), `REFERRAL_REWARD` / `REFERRAL_CLAWBACK` (D-132), `PROMO` (D-151, D-166). Знаки: SIGNUP_BONUS / RELEASE / CREDIT / REFERRAL_REWARD / PROMO > 0, HOLD < 0.
 - `EventStatus` (D-49): `DRAFT` (в CRM, невидим) → `PUBLISHED` (виден юзерам своего города до `ends_at`) → `ENDED` (авто-переход воркером) / `CANCELLED` (админ). Terminal без обратных переходов.
+- Деньги — отдельный журнал: `TryonCreditType`, `CreditWallet` (`TRYON`, `LOOK`), `PaymentStatus`.
+- Shop: `ShopProductStatus` (`ACTIVE` / `UNMAPPED` / `HIDDEN` / `SOLD_OUT`), `ShopPlacement` (`MAIN` / `KIDS` / `BOTH`), `ShopCategoryMapStatus` (`AUTO` / `PENDING` / `MANUAL` / `IGNORED`).
+- Гардероб: `WardrobeSourceType` (`OWN` / `FEED_ITEM` / `SHOP_PRODUCT`), `LookSlot`.
 
-### Модели
+### Модели (ключевые)
 
-- `User` — `id`, `phone` (уникальный, верификация по SMS), `name`, `avatar_url`, `rating` (надёжность, влияет на выбор получателя), `city`, `district`, `lat`/`lon`, `created_at`. **Баланс баллов — НЕ поле**, вычисляется из `PointsTransaction`.
-- `Category` — `id`, `name`, `base_price_points` (×3-шкала, D-02). Финальная цена = `round(base × condition_factor)`, не от пользователя.
-- `Item` — `id`, `owner_id` → User, `type` (ItemType), `category_id` → Category, `condition` (от нейромодуля), `price_points` (= `round(base_price_points × condition_factor)`, снимок на момент публикации после модерации, D-02), `photos` (ссылки S3, массив), `title`, `description`, `status` (ItemStatus), `district`/`lat`/`lon`, `moderation_meta` (JSON: ответ нейромодуля), `created_at`.
-- ~~`Interest`~~ — **модели нет.** Пивот D-18 заменил её парой «`Favorite` (свайп вправо, без денег) + `Deal(REQUESTED)` («Хочу забрать»)». Партиал-уникальность живой сделки на вещь — `uq_deal_live_item`.
-- `Deal` — `id`, `item_id`, `giver_id`, `receiver_id`, `status` (DealStatus), `accepted_at`, `created_at`. Это и есть «заявка»: создаётся на «Хочу забрать» в статусе `REQUESTED`. Подтверждение передачи триггерит `CREDIT` отдающему (HOLD получателя = его дебет) + апдейт рейтингов (D-07). Unique: `[item_id]` (одна сделка на вещь).
-- `PointsTransaction` — `id`, `user_id` → User, `type` (PointsTxType), `amount` (+/–, integer), `related_item_id?`, `related_interest_id?`, `created_at`. **Append-only журнал, единственный источник баланса.**
-- `ChatMessage` — `id`, `deal_id` → Deal, `sender_id` → User, `text`, `created_at`.
-- `Event` (D-49, **admin-only** анонс офлайн-свопа) — `id`, `title`, `description?`, `city` (таргет по городу), `address` + `lat`/`lon` (**точные — публичная площадка, БЕЗ D-43-обфускации**, в отличие от Item), `starts_at`/`ends_at`, `cover_image?` (S3), `status` (EventStatus), `published_at?`/`cancelled_at?`, `created_by` → User (модератор, CRM-аудит), `updated_at`. Создаёт только модератор (CRM); юзер видит как анонс, не создаёт.
-- `EventSeen` (D-49) — `(user_id, event_id)` PK, `seen_at`. **Server-side per-user seen-state** — источник правды overlay-vs-плашка (первый показ полноэкранный `EventAnnouncementHost`, потом плашка на ленте). Переживает переустановку/смену устройства (лучше AsyncStorage).
+- `User` — `phone` (уникальный), `name`, `bio`, `rating` + `rating_penalty`, `city` / `district` / `lat` / `lon`, `is_moderator`, `is_seed` (посев D-86), `banned_until`, согласия (ПД, гео, трансграничное, Telegram), `acq_*` (источник), `feed_position` (`main` / `kids` / `free`), `last_platform` / `last_app_version` / `last_app_seen_on` (D-161), `token_version`, `deleted_at` (мягкое удаление D-33). **Баланс баллов — НЕ поле**, вычисляется из `PointsTransaction`.
+- `Category` — `key`, `name`, `group_key` (10 групп, атомарные подкатегории D-44), `size_scale` (D-52), `base_price_points` (×3-шкала, D-02).
+- `Item` — `owner_id`, `category_id`, `condition` + `declared_condition`, `system_price_points` / `owner_price_points` / `price_points` (D-150), `size`, `photos`, `title`, `description`, `status`, `district` / `lat` / `lon` (обфусцированная точка D-43), `moderation_meta`, счётчики и `feed_score` ленты, `activated_at` / `terminal_at` (часы ликвидности 72 ч).
+- `Favorite` — свайп вправо, закладка без денег. ~~`Interest`~~ — **модели нет** (D-18).
+- `Deal` — `item_id`, `giver_id`, `receiver_id`, `status`, `accepted_at` / `giver_confirmed_at` / `receiver_confirmed_at` / `settled_at` / `settled_by`, `cancel_reason`, поля пост-спора (D-59). Это и есть «заявка»: создаётся на «Хочу забрать» в `REQUESTED`. Уникальность живой сделки на вещь — частичный индекс `uq_deal_live_item` (`status <> 'CANCELLED'`).
+- `PointsTransaction` — `user_id`, `type`, `amount` (+/–, integer), `related_item_id` / `related_deal_id` / `related_referral_id`, `idempotency_key` (unique). `related_interest_id` — мёртвая колонка от доD-18. **Append-only журнал, единственный источник баланса.**
+- `ChatMessage` — `deal_id`, `sender_id`, `text`, фото (`image_key`, D-80).
+- `Event` (D-49, **admin-only** анонс офлайн-свопа) — `title`, `description?`, `city` (таргет), `address` + `lat` / `lon` (**точные — публичная площадка, БЕЗ D-43-обфускации**), `starts_at` / `ends_at`, `cover_image?`, `status`, `created_by` → модератор. `EventSeen` — `(user_id, event_id)`, server-side seen-state: первый показ полноэкранный, потом плашка на ленте.
+- Shop — `ShopStore`, `ShopProduct`, `ShopSku`, `ShopCategoryMap`, `ShopFavorite`, `ShopSwipeLeft`, `ShopOutClick` (без человека, только `subid`), `ShopOutIntent` (человек без товара, сутки), `ShopInteraction` ([docs/architecture/shop.md](docs/architecture/shop.md)).
+- Гардероб — `WardrobeItem`, `Look`, `LookItem`, `WardrobeCustomCategory`. Деньги — `Payment`, `TryonCredit`. Лента — `ItemInteraction`, `ItemFeatures`, `UserCategoryTaste` / `UserStoreTaste` / `UserFeatureTaste`. Прочее — `DeviceToken`, `TelegramLink`, `PromoCode`, `PromoCampaign`, `Referral`, `AnalyticsEvent`, `UserBlock`, `UserReport`, `Feedback`, `PickupRequest`, учётки и аудит CRM.
 
 ---
 
-## Экономика баллов (ядро продукта — §4 ТЗ)
+## Экономика баллов (ядро линии Даром)
 
-> Любое изменение этих правил — gate `product-manager` + `business-analyst` (HARD RULE #1).
+> Любое изменение этих правил — gate `product-manager` + `business-analyst` (HARD RULE #1). Подробно — [SWAP_project_spec.md §5–§6](SWAP_project_spec.md).
 
 1. **Баланс никогда не хранится «голым числом».** `balance(user) = Σ PointsTransaction.amount`. Журнал append-only, рассинхрон исключён.
-2. **Цена вещи — из категории × состояние, не от пользователя.** `Item.price_points = round(Category.base_price_points × condition_factor)` (D-02: ×3-шкала + множители состояния NEW 1.6 / GOOD 1.15 / FAIR 0.8). Категория и состояние подтверждаются нейромодулем → точность состояния высоко-ставочна (двигает цену). **Отдающий может только СНИЗИТЬ её числом** (D-150): от 1 до шкалы, пока вещь `ACTIVE` без заявок; шкала — `system_price_points`, выбор — `owner_price_points`, итог в `price_points` через `pricing.apply_prices` (единственное место после модерации).
+2. **Цена вещи — из категории × состояние.** `Item.price_points = round(Category.base_price_points × condition_factor)` (D-02: ×3-шкала + множители NEW 1.6 / LIKE_NEW 1.35 / GOOD 1.15 / FAIR 0.8, `services/pricing.py`). Категория и состояние подтверждаются нейромодулем → точность состояния высоко-ставочна (двигает цену). **Отдающий может только СНИЗИТЬ её числом** (D-150): от 1 до шкалы, пока вещь `ACTIVE` без заявок; шкала — `system_price_points`, выбор — `owner_price_points`, итог в `price_points` через `pricing.apply_prices` (единственное место после модерации).
 3. **Поток баллов на заявке (D-18 — ЧИТАТЬ ВНИМАТЕЛЬНО, схема менялась):**
    > ⚠️ Модели `Interest` в коде НЕТ, и свайп вправо холда НЕ ставит. Прежняя редакция этого
    > пункта («свайп вправо → `Interest(ACTIVE)` + `HOLD`») пережила пивот D-18 и 2026-08-21
@@ -375,90 +288,110 @@ swapswap/
      (владелец 2026-09-03: «замок — это баллы»); гард считается под advisory-локом получателя.
    - Отдающий принял → `HOLD` (−price_points), `Deal → AGREED`, `Item → RESERVED`. **Вот
      единственное место, где баллы замораживаются.**
-   - Отдающий отклонил / истёк таймаут → `Item → ACTIVE`, вещь возвращается в ленту.
-   - Отмена после AGREED → `RELEASE` (холд возвращается).
-   - Подтверждение передачи → `HOLD` получателя **остаётся** его постоянным дебетом (без отдельной DEBIT-строки), отдающему пишется `CREDIT` (+price_points), `Item → HANDED_OVER`, рейтинги обновляются (D-07).
+   - Отдающий отклонил / истекло окно ответа / получатель отозвал заявку → `Item → ACTIVE`, вещь
+     возвращается в ленту.
+   - Отмена после AGREED → `RELEASE` (холд возвращается). Принятая сделка по времени не
+     закрывается (D-141): напоминания, а не таймаут.
+   - Подтверждение передачи («Я отдала» → «Я забрала» или автозачёт через 72 ч) → `HOLD`
+     получателя **остаётся** его постоянным дебетом (без отдельной DEBIT-строки), отдающему
+     пишется `CREDIT` (+price_points), `Deal → COMPLETED`, `Item → HANDED_OVER`, рейтинги
+     обновляются (D-07).
    - Следствие, важное для правок: **у вещи в статусе `ACTIVE` чужих замороженных баллов быть
      не может** — именно поэтому её разрешено редактировать (D-107).
 4. **Начисление за отдачу — только после подтверждённой передачи** (`CREDIT`), НЕ за факт загрузки (иначе зальют фейки ради баллов).
 5. **Стартовый бонус** (`SIGNUP_BONUS`) при первой верификации — **20 баллов** (D-01, амендмент 2, owner-directed 2026-07-30: 9 → 30 → 20; источник правды — `signup_bonus_points` в `core/config.py`, env-overridable `SIGNUP_BONUS_POINTS`), ровно один раз на номер за всю жизнь.
-6. **Атомарность.** Любая мутация баланса (hold/release/credit) — в одной serializable БД-транзакции с `pg_advisory_xact_lock(user_id)` + пересчётом баланса в локе + `idempotency_key ON CONFLICT DO NOTHING` + сменой статуса связанной сущности. Никаких частичных применений (D-07).
-7. **Сгорание/возврат** при отмене сделки и истечении заявки — обрабатывает `workers/expiry.py` (правила в `docs/DECISIONS.md`).
-8. **Промокоды** (`PROMO` > 0, D-151): одноразовый код из CRM (только супер-админ) → `POST /promo/redeem` → одна строка `PROMO` на код (`promo:{id}`). В БД только HMAC кода; все отказы — единый 400 `promo_invalid`; модераторы не гасят; лимиты — 20 за код, 100 на человека пожизненно, 100 эмиссии за московские сутки (под глобальным advisory-локом). За `PROMO_ENABLED` (off по умолчанию), `services/promo_service.py`.
+6. **Атомарность.** Любая мутация баланса — в одной БД-транзакции (READ COMMITTED; SERIALIZABLE сознательно не используется) с `pg_advisory_xact_lock(user_id)` + пересчётом баланса в локе + `idempotency_key ON CONFLICT DO NOTHING` + сменой статуса связанной сущности. Никаких частичных применений (D-07, `services/points_service.py`).
+7. **Таймеры сделки** — `workers/deal_timeout.py` (крон каждые 5 минут): окно ответа на заявку, автозачёт через 72 ч после «Я отдала», напоминания по принятой сделке (D-141). Значения — `config.py`, правила — `docs/DECISIONS.md`.
+8. **Промокоды** (`PROMO` > 0):
+   - одноразовые (D-151): код из CRM (только супер-админ) → `POST /promo/redeem` → одна строка `PROMO` на код (`promo:{id}`). В БД только HMAC кода; все отказы — единый 400 `promo_invalid`; модераторы не гасят; лимиты — 20 за код, 100 на человека пожизненно, 100 эмиссии за московские сутки (под глобальным advisory-локом);
+   - коды для листовок (D-166): один код на многих, каждому один раз; отдельные таблицы, свой суточный бюджет всех кампаний и потолок на код в сутки; при конкуренции за код — 503 `promo_busy` (`services/promo_campaign_service.py`, CRM «Промокоды для листовок»).
+   Всё за `PROMO_ENABLED` (off по умолчанию), `services/promo_service.py`.
+9. **Рефералка** (D-132): `REFERRAL_REWARD` приглашающему; награда `REFERRAL_REWARD_POINTS` по умолчанию 0, пустой `REFERRAL_PHONE_HMAC_KEY` выключает приём заявок (`services/referral_service.py`).
+10. **Деньги — не баллы.** Касса продаёт только кредиты примерки (журнал `tryon_credits`, кошельки `TRYON` и `LOOK`, D-55); баллы за деньги не продаются и в деньги не выводятся (D-14).
 
 ---
 
 ## Realtime / WebSocket архитектура
 
-1. Один WS-эндпоинт `/ws`, JWT в handshake → валидация → подключение в персональную комнату `user:{id}`.
-2. Сервер → клиент: `deal:requested` (отдающему «тебя просят отдать вещь»), `deal:accepted` / `deal:cancelled`, `deal:message` (сообщение чата), `item:moderated` (результат нейромодерации), `item:withdrawn`, `feedback:replied` (D-128: команда ответила на обращение). Событий `interest:*` не существует — они из доD-18-й схемы.
-3. Чат сделки: комната `deal:{dealId}`, оба участника. Сообщения **persist в БД до broadcast**.
-4. Typing-индикатор — ephemeral (Valkey), не persist, авто-истечение 3s на клиенте.
-5. Транспорт — WebSocket; для мобилы фолбэк на polling статусов через REST при разрыве.
+1. Один WS-эндпоинт `/ws`, JWT в handshake → валидация → подключение в персональную комнату `user:{id}`. Между процессами (API и воркер) события идут через Valkey pub/sub (`ws/manager.py`).
+2. Сервер → клиент:
+   - сделки: `deal:requested`, `deal:accepted`, `deal:declined`, `deal:cancelled`, `deal:giver_confirmed`, `deal:completed` (с `role` / `credit` для получателя события), `deal:disputed`, `deal:resolved`, `deal:post_disputed`, `deal:post_dispute_resolved`, `deal:reminder`, `deal:request_expiring`, `deal:message`;
+   - вещи: `item:moderated`, `item:withdrawn`, `item:available`, `item:watched` (первый лайк → тост «Кто-то присматривается»);
+   - прочее: `event:published` / `updated` / `cancelled` / `ended`, `billing:credited` / `refunded`, `look:tryon_step` / `partial` / `done` / `failed`, `feedback:replied` (D-128).
+   Событий `interest:*` не существует — они из доD-18-й схемы.
+3. Чат сделки: сообщения **persist в БД до отправки** и уходят в личные комнаты обоих участников; отдельной комнаты `deal:{id}` нет. Фото в чате — D-80.
+4. Индикатора набора нет.
+5. Когда приложение закрыто, ключевые события дублируются пушами (FCM / APNs, D-129).
 
 ---
 
-## Нейромодерация (§6 ТЗ)
+## Нейромодерация (линия Даром)
 
-1. Загрузка фото → `Item(PENDING)` → ARQ-задача `workers/moderation.py`, через `ModerationProvider`-интерфейс.
-2. Провайдер: подтверждает **категорию** (для цены/фильтра), оценивает **состояние** (`NEW`/`GOOD`/`FAIR` — двигает цену, D-02), отсеивает запрещёнку/не-вещи. MVP — `StubModerationProvider` (auto-approve + эвристики) для тестируемости петли.
-3. Результат → `Item(ACTIVE)` (в ленте) или `Item(REJECTED)` (с причиной). WS `item:moderated` владельцу. Low-confidence по состоянию → ручная очередь (важно, т.к. состояние = цена).
-4. **D-05:** зарубежные LLM/vision разрешены на старте (legal — за владельцем); RF-резидент-харденинг (Yandex Vision / self-hosted) — цель, не блокер. EXIF/GPS снимается до вызова в любом случае.
-
----
-
-## Защита от бесконтрольных свайпов вправо (§5.3 ТЗ, 4 слоя)
-
-1. **Баллы как тормоз** — нет баллов, нет лайка (проверка в `swipes.py` до создания заявки).
-2. **Холд на активных заявках** — каждая заявка морозит баллы, бесконечно лайкать нельзя.
-3. **Рейтинг надёжности** — лайкнул, выбрали, не пришёл → штраф (`rating_service.py`), рейтинг виден отдающему при выборе.
-4. **Rate limit на бэке** — ограничение свайпов вправо в единицу времени (`core/ratelimit.py`, Valkey sliding-window, антибот, D-04).
+1. Загрузка фото → `Item(PENDING)` → ARQ-задача `workers/moderation.py` → `ModerationProvider`. Сначала текст-скрин Haiku (название, описание, заметка о состоянии), затем vision-лестница по фото.
+2. Лестница осей: запрещёнка и не-предмет → требование человека → нет вещи заявленной группы (M0) → несколько вещей → мужское (D-104) → порванное (D-105) → мисматч группы → атомик → нечитаемое фото (хард-бар D-70) → оценка **состояния** (двигает цену, D-02). Бельё, носки, купальники запрещены (D-56, D-71). Для игрушек и книг — детская ветка (D-83).
+3. Результат → `ACTIVE` (в ленте), `REJECTED` (с кодом причины, есть пересдачи) или `NEEDS_REVIEW` (ручная очередь CRM: флаг модели, негодные фото, исчерпанная лестница). Неуверенное состояние оценивается консервативно и к человеку не уходит (D-44). Владельцу — WS `item:moderated` и пуш.
+4. Жалобы (от 3 разных людей) → повторная модерация. Вердикты разбираются в CRM (D-85), живые вещи снимаются и возвращаются модератором (D-103).
+5. **D-05:** зарубежные LLM разрешены (legal — за владельцем); EXIF/GPS снимается до вызова. За рубеж уходят фото и тексты вещи. Подробно — [docs/architecture/moderation.md](docs/architecture/moderation.md).
 
 ---
 
-## Логистика передачи (§7 ТЗ)
+## Тормоза и злоупотребления (линия Даром)
 
-- **MVP — только самовывоз** / из рук в руки в пределах района. Согласование — через чат сделки.
-- Доставка «силами пользователей» — отдельный пилот ПОСЛЕ проверки ликвидности, в ядро MVP не входит.
-- Постаматы/курьер — Этап 2 монетизации.
+Свайп вправо бесплатен: это закладка (`Favorite`), без холда и без проверки баланса (D-18). Тормоза стоят на заявке «Хочу забрать»:
+
+1. **Баллы** — гард D-97: `balance − Σ живых REQUESTED ≥ price`, под advisory-локом получателя (`services/deal_service.py`).
+2. **Холд** — ставится, когда отдающий принимает заявку.
+3. **Рейтинг надёжности** (`services/rating_service.py`) виден отдающему при приёме заявки: доля завершённых сделок среди принятых минус штрафы, в пределах 1..5, у новичков (меньше 3 сделок) база 4.0, из которой штрафы тоже вычитаются. Штрафы и квоты — `config.py` (отмена после принятия, «вещь хуже, чем на фото» D-54, фрод с баном; отмена отдающей не штрафуется, D-81).
+4. **Рейт-лимит заявок** (D-04, `core/ratelimit.py`, Valkey): в час, за 5 минут и с IP. У `/swipes/*` только анти-DoS, и только при `FEED_SIGNALS_ENABLED`.
 
 ---
 
-## Docker Layout
+## Логистика
 
-| Сервис      | Build context        | Базовый образ / Dockerfile          | Порт                  |
-| ----------- | -------------------- | ----------------------------------- | --------------------- |
-| `backend`   | `./backend`          | `backend/Dockerfile` (python:3.12)  | 8000 (expose)         |
-| `worker`    | `./backend`          | тот же образ, команда ARQ           | n/a                   |
-| `landing`   | `./frontend-landing` | `frontend-landing/Dockerfile`+nginx | 80 (expose)           |
-| `admin`     | `./frontend-admin`   | `frontend-admin/Dockerfile`+nginx (D-50, опц.) | 80 (internal, за VPN/basic-auth) |
-| `postgres`  | —                    | `postgres:16-alpine`                | 5432 (internal)       |
-| `valkey`    | —                    | `valkey/valkey:8-alpine` (BSD-3)    | 6379 (internal)       |
-| `minio`     | —                    | `minio/minio`                       | 9000 (internal, dev)  |
+- **Даром — только самовывоз** / из рук в руки в пределах города. Согласование — через чат сделки; точка передачи на Яндекс-карте с обфускацией (D-43), её можно поправить после публикации (D-91).
+- **Вывоз «Заберём и выложим сами»** — форма на лендинге и заявки в CRM (D-78, `api/pickup.py`).
+- **Shop** — логистики у нас нет: покупку и доставку делает магазин.
+- Доставка силами пользователей, постаматы, курьер — не построены.
 
-`mobile/` не в compose — собирается через EAS Build, раздаётся APK с лендинга. `docker-compose.dev.yml` поднимает только инфру (postgres, valkey, minio); backend/worker разработчик гоняет на хосте с hot-reload (`uvicorn --reload`, `arq ... --watch`).
+---
+
+## Деплой и сервисы
+
+Прод — **Coolify на Timeweb**, каждый сервис отдельным ресурсом. `docker-compose.yml` в корне — эталон состава, путь деплоя не он: метки traefik, env и монтирования настраиваются в UI Coolify. Env у backend и worker задаётся отдельно — расхождение флагов между ними уже случалось, проверять строкой `swap.startup` в логах обоих.
+
+| Сервис | Сборка | Запуск |
+| --- | --- | --- |
+| `backend` | `backend/Dockerfile` | `docker/start-api.sh`: `alembic upgrade head` → сид → uvicorn :8000 |
+| `worker` | `backend/Dockerfile.worker` | `python -m app.workers.run` (две очереди ARQ) |
+| `landing` | `frontend-landing/Dockerfile` + nginx | `VITE_*` — Build Variables |
+| `admin` | `frontend-admin/Dockerfile` + nginx | защищает вход CRM; basic-auth в `nginx.conf` нет |
+| `postgres` | ресурс Coolify, Postgres 16 | бэкапы в отдельный S3-бакет ([backups.md](docs/operations/backups.md)) |
+| `valkey` | `valkey/valkey:8` | брокер, лимиты, колода |
+| `logs` | Loki + Promtail | хранение 30 дней ([monitoring.md](docs/operations/monitoring.md)) |
+
+TLS держит Traefik Coolify; `uploads.` — прокси к S3; свой GeoDNS и foreign-edge для пользователей под VPN (D-64, `config/geodns/`); исходящие к зарубежным API — KZ squid поверх WireGuard ([egress-proxy.md](docs/operations/egress-proxy.md)). `mobile/` в Coolify не входит: EAS Build локально → сторы, OTA — EAS Update. Dev: `docker-compose.dev.yml` поднимает только инфру (postgres, valkey, minio); backend и worker разработчик гоняет на хосте (`uvicorn --reload`, `python -m app.workers.run`).
 
 ---
 
 ## Notes for Claude Code
 
 1. **No shared package, no shared types.** `backend/`, `mobile/`, `frontend-landing/`, `frontend-admin/` независимы. Pydantic-схемы на бэке — источник правды контракта; TS-типы на мобиле/лендинге/админке зеркалят их вручную; при смене контракта правим обе стороны в одном PR.
-2. **Backend-валидация авторитетна.** Pydantic v2 в `backend/app/schemas/` — источник правды. zod на клиенте — только для UX-валидации форм до отправки.
+2. **Backend-валидация авторитетна.** Pydantic v2 в `backend/app/schemas/` — источник правды. Клиенты валидируют формы только для UX (zod в проекте нет).
 3. **NestJS-наследия нет** — это FastAPI. Контроллеры (роутеры) тонкие, вся бизнес-логика в `services/`.
 4. **Баланс баллов НИКОГДА не хранится полем.** Всегда `Σ PointsTransaction`. Любая мутация — append-only транзакция внутри БД-транзакции вместе со сменой статуса сущности. Это инвариант №1, покрывается тестами `test_points_service.py`.
-5. **Все баллы и цены — целые числа** (integer), без float.
-6. **Цена вещи — `round(Category.base_price_points × condition_factor)`** (D-02), не от пользователя. Снимок в `Item.price_points` на момент публикации (после модерации). Состояние двигает цену → точность нейро-состояния критична.
-7. **Гео-трекер обязателен (D-03).** Приложение требует геолокацию устройства; лента и раздача — по `district` (текущий + 1 соседний). `lat`/`lon` + `district` в одном формате. Нет permission → fallback на ручной выбор города/района. Геолокация — ПД: отдельная цель в согласии.
+5. **Все баллы и цены — целые числа** (integer), без float. Цены примерок — целые рубли (`billing_products` в `config.py` = оферта, сверяет `scripts/check_prices.py`).
+6. **Цена вещи — `round(Category.base_price_points × condition_factor)`** (D-02); отдающий может только снизить её (D-150). Снимок в `Item.price_points` после модерации. Состояние двигает цену → точность нейро-состояния критична.
+7. **Геолокация (D-03).** Точка устройства привязывается к ближайшему из 31 города (`services/geo.py`); лента Даром строится по городу (районные кольца заготовлены, но не работают). Нет разрешения → ручной выбор города. Точка передачи обфусцируется (D-43). Геолокация — ПД: отдельная цель в согласии.
 8. **Время — UTC** в БД везде, конверсия на отображении.
 9. **Используй БД-транзакции** (async SQLAlchemy) для всего, что трогает несколько таблиц (особенно потоки баллов и переходы статусов).
-10. **Идемпотентность.** `POST /deals/{id}/confirm`, обработка результата нейромодерации и webhook'ов SMS — идемпотентны (повтор не должен дважды начислить/списать).
-11. **Rate limit свайпов вправо** — обязателен (`core/ratelimit.py`, Valkey sliding-window). Параметры — D-04.
-12. **Формат ошибок** — единый: `{ "error": str, "message": str, "status_code": int }`. На клиенте `ApiError` зеркалит форму.
-13. **Пагинация** — offset для каталогов/истории (`?page=1&limit=20`), cursor для ленты свайпов и чата (`?cursor=...&limit=...`).
-14. **Фото** — resize (1200px) + EXIF/GPS-strip на бэке перед заливкой в **Timeweb Cloud Storage** (S3-совместимое, D-06; minio в dev). Max 5 фото / 8 МБ каждое.
-15. **Auth** — вход по телефону + SMS-код, JWT (access + refresh). **SMS на HOLD (D-11): `DevSmsProvider` показывает код над инпутом в dev-режиме** (`SMS_DEV_MODE`, в prod выключен — иначе обход аутентификации); весь SLA-флоу за `SmsProvider`-интерфейсом готов к реальному шлюзу. Стартовый бонус — **один раз** на первой верификации номера.
-16. **152-ФЗ** — ПД в РФ-облаке (Timeweb), no trans-border — кроме **сознательного исключения D-05** (зарубежный LLM-модератор на старте, legal — за владельцем). Любой новый SaaS/OSS — gate `license-engineer` (как уведомление).
-17. **Expo OTA + APK-баннер** — JS-обновления через Expo Updates; нативные — баннер «новая версия APK» в приложении (см. §3 ТЗ).
-18. **Keystore APK** — генерируется через EAS, хранится как секрет, НЕ в git. Потеря = невозможность обновлять приложение.
-19. **CI — каждая сторона независимо** (`backend`/`mobile`/`landing` — отдельные джобы в `.github/workflows/ci.yml`, свои install/lint/test).
-20. **Открытые параметры ТЗ — зафиксированы в `docs/DECISIONS.md` (D-01…D-16):** категория→баллы ×3 + состояние (D-02), бонус 9 (D-01), гео district-binary + гео-трекер (D-03), rate-limit (D-04), нейропровайдер (D-05), Timeweb S3 (D-06), знаки журнала (D-07), expiry (D-08), отмена (D-09), рейтинг (D-13). **Остаётся open:** SMS-шлюз (D-11, HOLD по стоимости), push (D-10, в самый конец), legal по зарубежному LLM (D-05, за владельцем), тексты юр-доков. В коде ссылаться на ID решения (`# D-07`), не хардкодить молча.
+10. **Идемпотентность.** Подтверждения сделки (`POST /deals/{id}/giver-confirm`, `/receiver-confirm`), обработка результата нейромодерации, вебхуки ЮKassa (`/billing/webhook/{secret}`) и Telegram (`/tg/webhook/{secret}`), погашение промокодов — идемпотентны; каждая строка журнала баллов несёт `idempotency_key`.
+11. **Рейт-лимиты** — `core/ratelimit.py` (Valkey): заявки (D-04), загрузка, жалобы, лента, промокоды, вывоз, рефералка. Свайпы — только анти-DoS при `FEED_SIGNALS_ENABLED`.
+12. **Формат ошибок** — единый: `{ "error": str, "message": str, "status_code": int }` плюс необязательный `details` (`core/errors.py`). На клиенте `ApiError` зеркалит форму.
+13. **Пагинация** — offset для каталогов и истории (`?page=1&limit=20`), cursor для чата и ленты; колода Даром отдаёт страницы снапшота ([feed-deck-spec.md](docs/architecture/feed-deck-spec.md)).
+14. **Фото** — resize (1200px, в чате 1600px) + EXIF/GPS-strip на бэке перед заливкой в **Timeweb Cloud Storage** (S3-совместимое, D-06; minio в dev). Max 5 фото / 8 МБ каждое (`max_photos`, `max_photo_bytes`).
+15. **Auth** — телефон + 4-значный код, JWT (access + refresh с ротацией). `SMS_PROVIDER` = `dev` | `sigma`; прод — Sigma (код голосом, SMS запасным каналом; D-11 решён). `SMS_DEV_MODE` показывает код над инпутом только в dev, прод-гард это запрещает (иначе обход аутентификации). Запасной канал — код в Telegram (D-73). Стартовый бонус — **один раз** на первой верификации номера.
+16. **152-ФЗ** — ПД в РФ-облаке (Timeweb). Трансграничная передача (Anthropic, fashn.ai, FCM/APNs, EAS, Telegram) идёт только по согласию пользователя (D-05, D-131). Любой новый SaaS/OSS — gate `license-engineer` (как уведомление).
+17. **OTA + плашка обновления.** JS — через EAS Update; нативные изменения — новая сборка, плашка «Вышла новая версия» ведёт в стор. Перед любым OTA — [releasing.md](docs/operations/releasing.md) и preflight (HARD RULE #4).
+18. **Ключ подписи Android** — `mobile/credentials.json`, секрет, НЕ в git. Потеря = невозможность обновлять приложение.
+19. **CI — каждая сторона независимо** (`.github/workflows/ci.yml`): `backend` (ruff + mypy + pytest), `mobile` (lint + tsc + jest + проверка, что в iOS-бандле нет кассы), `landing`, `admin`.
+20. **Решения** — `docs/DECISIONS.md` (D-01…D-167) и D-0.x Shop в роадмапе эпика. Закрыты, в частности: SMS-шлюз (D-11 → Sigma), пуши (D-129), бонус 20 (D-01, амендмент 2). Открытое — `docs/TECHDEBT.md` и §7 роадмапа Shop. В коде ссылаться на ID решения (`# D-07`), не хардкодить молча.

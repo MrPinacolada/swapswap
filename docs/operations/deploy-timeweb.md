@@ -1,8 +1,58 @@
 # Деплой бэка на Timeweb + Object Storage (D-06)
 
+> **Сверено с кодом 2026-09-29.** Заменено: прод развёрнут Coolify по-ресурсно из Dockerfile,
+> `docker-compose.yml` и корневой `.env` до сервера не доезжают. Шаги §2–§5 ниже описывают
+> compose-вариант и годятся только как эталон состава и локальный стенд. Актуальны §1 (два
+> бакета) и смысл env-блока §3, но не его полнота. Как устроено сейчас — «Что сейчас иначе».
+>
 > Компоновка: `docker-compose.yml` (корень) поднимает **postgres + valkey + migrate + backend(API) +
 > worker(ARQ) + landing + admin**. Фото — **Timeweb Object Storage**, ДВА бакета (public для карточек,
 > private для аватаров/try-on/чата). TLS терминирует edge-прокси (Caddy) перед бэком.
+
+## Что сейчас иначе (сверка 2026-09-29)
+
+1. **Путь деплоя — Coolify, каждый сервис отдельным ресурсом** (как минимум с 2026-07-15, инцидент
+   OPS-MIGRATE в `docs/BUGFIXES.md`):
+   - backend — `backend/Dockerfile`, CMD `start-api.sh`: `alembic upgrade head` → `python -m
+     app.seed` → uvicorn с `--proxy-headers` (`backend/docker/start-api.sh`). Сервис `migrate`
+     из compose на проде не существует; при откате образа, когда база впереди кода, старт не
+     падает (D-142, там же);
+   - worker — `backend/Dockerfile.worker`, CMD `python -m app.workers.run` (две очереди ARQ в
+     одном процессе, D-142), а не `arq …`; команда живёт в Dockerfile, поле «Custom Start
+     Command» в Coolify пустое;
+   - landing и admin — свои `Dockerfile`, `VITE_*` заданы как Build Variables Coolify;
+   - Postgres — отдельный ресурс Coolify со своими бэкапами ([backups.md](backups.md)), Valkey —
+     отдельный контейнер со своим UUID (`ops/promtail.yml`);
+   - логи — ресурс `logs` с Loki и Promtail ([monitoring.md](monitoring.md)); GeoDNS — отдельный
+     compose-ресурс из `config/geodns/` ([foreign-edge.md](foreign-edge.md)).
+2. **Env живут в UI Coolify, у backend и worker раздельно**, а не в `backend/.env` на сервере.
+   Порядок выката и разъезд конфигов — [releasing.md](releasing.md), «Порядок выката» и
+   «Переменные окружения не приезжают из репозитория».
+3. **Список §3 неполон.** Источник правды — прод-гард `_forbid_insecure_prod` в
+   `backend/app/core/config.py`. Сверх перечисленного он требует или предупреждает про
+   `SMS_PROVIDER` / `SIGMA_API_TOKEN`, `NEURO_NO_TRAIN` и `TRYON_NO_TRAIN`, разные
+   `S3_PUBLIC_BUCKET` и `S3_PRIVATE_BUCKET`, `TG_WEBHOOK_*` при заданном `TG_BOT_TOKEN`,
+   `BILLING_*` и `YOOKASSA_*` при `BILLING_ENABLED`, `PUSH_*` при `PUSH_PROVIDER=live`,
+   `WEBAUTHN_*` при `WEBAUTHN_REQUIRED`.
+4. **`ENVIRONMENT`.** `is_prod` принимает `prod` и `production` (`core/config.py`), но чек `worker`
+   в `/health/deep` краснеет только при `ENVIRONMENT=production` ровно
+   (`backend/app/services/ops_service.py`, `_worker_ok`). С `prod`, как в §3, мёртвый воркер
+   монитор не разбудит. Что стоит на проде, из репозитория не видно.
+5. **TLS и домены.** TLS терминирует Traefik Coolify на ориджине, Caddy (§5) на проде нет. Домены:
+   `swapswap.ru`, `api.`, `uploads.`, `admin.`; DNS обслуживает свой CoreDNS с гео-разводкой, для
+   VPN-пользователей трафик идёт через KZ-релей ([foreign-edge.md](foreign-edge.md)).
+6. **Админка есть в открытом DNS** (запись `admin` в обеих зонах `config/geodns/zones/`). Вход:
+   общий пароль плюс passkey (D-87), именные учётки по инвайту (D-139). Правило §5 «не
+   публиковать в открытый DNS» не выполняется; стоит ли перед ней basic-auth в Coolify, из
+   репозитория не видно.
+7. **Фото отдаются через `uploads.swapswap.ru`** с 2026-07-17 ([foreign-edge.md](foreign-edge.md),
+   фаза 2): `S3_PUBLIC_URL_BASE=https://uploads.swapswap.ru/<public-bucket>` и
+   `S3_PRESIGNED_HOST_OVERRIDE=uploads.swapswap.ru`. Прямой `*.s3.twcstorage.ru` из §1 и §6 —
+   исходная схема.
+8. **Через KZ-туннель, кроме AI, ходит Telegram** (`TELEGRAM_VIA_PROXY`, дефолт `true`), пуши —
+   напрямую (`PUSH_VIA_PROXY`, дефолт `false`); подробности — [egress-proxy.md](egress-proxy.md).
+9. **Обновление прода** — пересборка ресурсов в Coolify в порядке из releasing.md (env → preflight
+   → backend → worker тем же коммитом → OTA), а не `git pull && docker compose up -d --build`.
 
 ## 1. Object Storage — два бакета
 

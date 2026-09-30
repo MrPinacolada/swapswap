@@ -1,9 +1,54 @@
 # Telegram-бот — D-65, фаза 1: уведомления
 
-> Статус на 2026-07-17: **спека готова, код НЕ начат** (owner hold: «просто запиши доку»).
-> Гейты пройдены: PM APPROVE + legal OK-с-условиями + BA APPROVE_WITH_SPEC.
-> Фаза 2 (платежи через лендинг+бот) — отдельно, см. [payments.md](payments.md); сроки — решение
-> владельца (PM рекомендует после 2000+ юзеров и стабильной ликвидности).
+> **Сверено с кодом 2026-09-29.** Построено частично: привязка, согласие, отвязка и модель
+> (FR-1/2/3/6/7) сделаны в рамках кассы D-55 PR-B2 — бот сейчас касса + нуджи о нуле баланса +
+> код входа (D-73) + служебные сообщения оператору (D-78/D-88). Уведомления о сделках и
+> модерации (каталог ниже, FR-4/5, тихие часы, батчи) НЕ построены; эти события уходят пушами
+> FCM/APNs (D-129) и по WS. Фаза 2 (платежи) построена раньше фазы 1 — см. [payments.md](payments.md).
+> Гейты спеки: PM APPROVE + legal OK-с-условиями + BA APPROVE_WITH_SPEC (2026-07-17).
+
+## Что в коде сейчас иначе, чем здесь
+
+- **Каталог уведомлений не реализован.** Нет `enqueue_telegram_notify` / ARQ-таски
+  `send_telegram_notification`, нет точек эмита FR-5, тихих часов, батчей `tg:batch:*`,
+  `ConnectionManager.is_online`, флагов `tg_send_timeout_sec` / `tg_notify_moderated_active`.
+  Бот пишет сам только о кассе: нуль баланса и зачисление (`backend/app/services/tg_bot_service.py`,
+  `notify_no_credits` / `notify_credited`). Судьба фазы 1 после появления пушей D-129 в журнале
+  решений не записана.
+- **Точки привязки другие** (PM-онбординг не делали): карточка в ленте после каждого 10-го свайпа
+  (`mobile/src/components/telegram/TgNudgeCard.tsx`), шторка на 1-м/11-м/21-м… входе в профиль
+  (`mobile/src/lib/tgNudge.ts`), строка в профиле. Копия — про пополнение и закончившиеся
+  примерки + «+2 примерки», не про сделки.
+- **FR-1:** токен `link_<token_urlsafe(24)>` (payload с неймспейсом, а не голый токен), GETDEL в
+  Valkey + отдельная транзакция на upsert, без SELECT FOR UPDATE; повторный `/start` тем же
+  токеном даёт «Ссылка устарела», а не «Уже подключено». За привязку начисляется `BOT_BONUS`
+  (+2, `tryon_bot_bonus_credits`) с анти-фармом `tg_bonus_chats`.
+- **Привязка без deep-link.** Вход по коду из Telegram (D-73) сам создаёт `TelegramLink`
+  (`tg:otplink:{phone}` → `/auth/verify` → `tg_bot_service.link_after_login`). Согласия Цели 9 при
+  этом нет, поэтому бот молчит, пока юзер не включит уведомления в профиле; согласие
+  проверяется на каждой отправке (`_chat_or_absence`).
+- **FR-3:** `my_chat_member` (kicked) не обрабатывается; заглушки «Я не веду переписку» нет;
+  `/start` без payload отвечает текстом OTP-сервиса (при выключенном D-73 бот молчит). Вебхук общий с D-73:
+  `backend/app/api/tg.py` отдаёт апдейт сначала `tg_bot_service`, потом `tg_code_service`
+  (последний — только при `TELEGRAM_CODE_FALLBACK_ENABLED`).
+- **FR-4:** отправка синхронная, через `core/egress.telegram_client` (KZ-туннель по умолчанию,
+  `TELEGRAM_VIA_PROXY`); 403 → `BLOCKED` ставится только в путях кассы; 429 `retry_after` и
+  backoff не реализованы.
+- **FR-7:** удаление аккаунта мягкое (D-33), CASCADE не срабатывает, а `delete_account` строку
+  `telegram_links` и флаг `telegram_consent` не трогает — привязка переживает удаление.
+- **FR-8:** есть `tg_linked`, `tg_link_expired`, `tg_unlinked {reason: user|stop}`, `bot_linked`,
+  `bot_bonus_granted`, `bot_nudge:{outcome}`; нет `tg_link_token_issued`, `tg_notif_*`,
+  `tg_deeplink_open`. Тесты — `backend/tests/test_tg_bot.py`.
+- **Гэп мобилки жив:** `DealChat` по-прежнему принимает `{ deal: Deal }`
+  (`mobile/src/navigation/types.ts`); пуши о сделках поэтому ведут в список сделок
+  (`mobile/src/lib/pushRouting.ts`).
+- **Нумерация целей в юр-доках другая:** Цель 8 занята кодом входа через Telegram (D-73),
+  уведомления/касса бота — **Цель 9**, расчёты — Цель 10 (`backend/app/legal/privacy.md`
+  §3.8–3.10). Пункт ToS «привязка ≠ вход» есть (`backend/app/legal/tos.md`). Тексты ниже — черновик
+  legal-гейта, в продукте стоят другие формулировки (`mobile/src/lib/telegram.ts`).
+- **Конфиг:** бот включён только при всех четырёх `TG_BOT_TOKEN`, `TG_BOT_USERNAME`,
+  `TG_WEBHOOK_PATH_SECRET`, `TG_WEBHOOK_HEADER_SECRET`; прод-гард требует оба секрета ≥ 16
+  символов. `setWebhook` регистрируется руками, `/health/deep` проверяет его `getWebhookInfo`.
 
 ## Зачем
 

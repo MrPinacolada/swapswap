@@ -1,14 +1,13 @@
 # Платёжный контур SWAP — монетизация примерок (D-55)
 
-> Статус: **built 2026-07-29** (амендмент в DECISIONS.md → D-55) — PR-B1/B2/L1/M1 реализованы;
-> касса за kill-switch `BILLING_ENABLED=false` до пре-лонч чек-листа owner'а (§13/§11).
-> Отличия от спеки: прайс **49/249/599/890 ₽** (owner 2026-07-29, COGS 12 ₽ tryon-max balanced);
-> бот на альфе — только платёжный контур (события №4–6 → D-65 фаза 1, следующий заход); нуджи
-> бота — owner-размещение (карточка каждый 5-й свайп + шторка на вход в профиль) вместо §8;
-> **+ второй НЕЗАВИСИМЫЙ кошелёк LOOK** (owner: «луки — другая схема»): пакеты примерок ОБРАЗА
-> **99/399/990 ₽** (1/5/15), колонка `wallet` в tryon_credits, лук-флоу: промо → бесплатный
-> счётчик (1 лук) → SPEND из LOOK → 402 `look_no_credits`; конвертации между кошельками нет.
-> Связанные решения: D-37 (try-on cost-guard), D-46 (consent), D-53 (модерация), D-54 (condition confirm).
+> **Сверено с кодом 2026-09-29.** Построено целиком (D-55 + аудит D-76): ЮKassa-касса на три
+> канала, два независимых кошелька (TRYON, LOOK), возвраты и крон-сверка, бот-касса, лендинг
+> `/pay` + `/pricing`, iOS-стаб. Из спеки НЕ построено: события бота №4–6 (сделки уведомляются
+> пушами, D-129), нудж «после первой примерки» и «день 3», purge результатов примерки через
+> 30 дней (заменён хранением `tryon_results`, D-76 п. 2.4). Касса за `BILLING_ENABLED`
+> (дефолт `false` в `backend/app/core/config.py`; прод-значение в репозитории не записано).
+> Связанные решения: D-37 (try-on cost-guard), D-46 (consent), D-57 (lifetime-грант), D-66
+> (примерка образа), D-75 (оферта v1.1), D-76 (аудит кассы), D-129 (пуши), D-160 (CRM «Платные функции»).
 
 ---
 
@@ -25,65 +24,84 @@
 
 ## 2. Экономика и прайс
 
-Себестоимость примерки: ~6 ₽/успешный вызов fashn.ai (~$0.075, D-37). Комиссия ЮKassa для ИП:
+Себестоимость примерки: ~12 ₽ за вызов fashn (модель `tryon-max`, режим `balanced`/1k = 2 кредита;
+`tryon_model_id` / `tryon_generation_mode` в `config.py`, амендмент COGS в D-55). Примерка образа —
+цепочка до `wardrobe_tryon_chain_max_garments` = 4 вызовов, до ~48 ₽. Комиссия ЮKassa для ИП:
 карты ~3.5 %, СБП ~0.7 %. **НПД 4 %** с поступлений от физлиц (см. §11 legal; амендмент 2026-07-30 — раньше здесь была УСН 6 %).
 
-| Продукт (`product_key`) | Цена | ₽/шт | Чистыми (карта) | COGS | Прибыль |
-| --- | --- | --- | --- | --- | --- |
-| `tryon_1`  | 29 ₽  | 29,0 | ~26 ₽  | 6 ₽   | ~20 ₽ (69 %) |
-| `tryon_10` | 179 ₽ | 17,9 | ~162 ₽ | 60 ₽  | ~102 ₽ (57 %) |
-| `tryon_30` | 449 ₽ | 15,0 | ~406 ₽ | 180 ₽ | ~226 ₽ (50 %) |
-| `tryon_50` | 690 ₽ | 13,8 | ~624 ₽ | 300 ₽ | ~324 ₽ (47 %) |
+Каталог — `billing_products` в `backend/app/core/config.py` (единственный источник; совпадение с
+офертой §2.2 и отсутствие хардкода на лендинге проверяет `scripts/check_prices.py`). Префикс ключа
+задаёт кошелёк, балансы кошельков независимы, конвертации нет.
 
-Пол маржи ~10 ₽/примерка выдержан во всех пакетах. Разовая 29 ₽ — ценовой якорь.
+| Продукт (`product_key`) | Кошелёк | Единиц | Цена | ₽/шт |
+| --- | --- | --- | --- | --- |
+| `tryon_1`  | TRYON | 1  | 49 ₽  | 49,0 |
+| `tryon_10` | TRYON | 10 | 249 ₽ | 24,9 |
+| `tryon_30` | TRYON | 30 | 599 ₽ | 20,0 |
+| `tryon_50` | TRYON | 50 | 890 ₽ | 17,8 |
+| `look_1`   | LOOK  | 1  | 99 ₽  | 99,0 |
+| `look_5`   | LOOK  | 5  | 399 ₽ | 79,8 |
+| `look_15`  | LOOK  | 15 | 990 ₽ | 66,0 |
 
-**Бесплатные примерки** (размеры — по вердикту PM-гейта, §12):
-- welcome-грант **10 примерок на альфе** (один раз на юзера, начисляется при первом обращении к
-  балансу; существующим альфа-юзерам — бэкфилл миграцией). На бете сужается до 5, на GA до 3 —
-  значение в config, не хардкод;
-- **+5 за подключение TG-бота** на альфе (позже +3; один раз на юзера И один раз на tg-аккаунт —
-  анти-фарм);
+Исходный прайс спеки (29/179/449/690 ₽ от COGS 6 ₽) заменён 2026-07-29 после перехода на
+`tryon-max`; расчёт маржи — в D-55 (амендмент реализации).
+
+**Бесплатные примерки** (дефолты в `config.py`, env-переопределяемы; гранты идемпотентны, смена
+значения касается только новых аккаунтов):
+- welcome-грант **3 примерки** (`tryon_welcome_credits`, было 10 до 2026-07-30), один раз на юзера,
+  начисляется при первом обращении к балансу (`billing_service._ensure_welcome`, ключ
+  `welcome:{uid}`); литерал 10 в бэкфилл-миграции `b3d5f7a9c1e2` — исторический;
+- **+2 за подключение TG-бота** (`tryon_bot_bonus_credits`, было 5), один раз на юзера И один раз
+  на tg-аккаунт (таблица `tg_bonus_chats`) — анти-фарм;
+- кошелёк LOOK welcome-гранта в журнале не имеет: бесплатный 1 образ — счётчик
+  `users.wardrobe_tryon_used` (`wardrobe_tryon_free_looks`, D-66), затем SPEND из LOOK, пустой
+  кошелёк → 402 `look_no_credits`;
 - **явное решение (BA gap 13, фиксируется в D-55): бесплатный режим «5 примерок/день» УХОДИТ.**
-  Его заменяют lifetime-гранты + покупки; дневной cap (`tryon_max_per_user_per_day`)
-  **остаётся** только как анти-абьюз потолок ПОВЕРХ кредитов, поднимается до 30/день
-  (платящий не должен в него упираться).
+  Его заменяют lifetime-гранты + покупки; дневной cap (`tryon_daily_cap` = 30, Valkey day-bucket)
+  **остаётся** только как анти-абьюз потолок ПОВЕРХ кредитов (платящий не должен в него
+  упираться). У примерки образа свой потолок `look_tryon_daily_cap` = 20.
 
 ## 3. Модель данных (backend)
 
 По образу `PointsTransaction` — append-only журнал, баланс = Σ:
 
 ```
-TryonCredit                      # журнал примерок, единственный источник баланса
+TryonCredit (tryon_credits)      # журнал примерок, единственный источник баланса
   id, user_id → User
+  wallet: TRYON | LOOK           # миграция d6f8b0c2e4a5; балансы считаются по кошельку
   type: WELCOME_GRANT | PURCHASE | BOT_BONUS | SPEND | SPEND_REVERT
         | REFUND_CLAWBACK | ADMIN_ADJUST
   amount: int (+/-)              # GRANT/PURCHASE/BONUS/SPEND_REVERT > 0;
-                                 # SPEND = -1; REFUND_CLAWBACK < 0 (денежный возврат)
-  related_payment_id? → Payment  # у PURCHASE/REFUND_CLAWBACK; unique-guard идемпотентности
-  idempotency_key? (unique)      # у SPEND/SPEND_REVERT — ключ запроса примерки
+                                 # SPEND = -1; REFUND_CLAWBACK < 0; ADMIN_ADJUST — любой знак
+  related_payment_id? → Payment  # у PURCHASE/REFUND_CLAWBACK
+  idempotency_key (unique, NOT NULL)  # welcome:{uid} | purchase:{payment_id} | botbonus:{uid}
+                                 # | spend:{uuid}(:revert) | refund:{refund_id}
   created_at
 
-Payment
+Payment (payments)
   id (uuid, = Idempotence-Key ЮKassa)
   user_id → User
-  product_key: str               # tryon_1|tryon_10|tryon_30|tryon_50 (каталог в config)
+  product_key: str               # tryon_* | look_* (каталог в config)
   amount_rub: int                # снимок цены на момент создания
   credits: int                   # снимок размера пакета
-  status: PENDING → SUCCEEDED | CANCELED
+  status: PENDING → SUCCEEDED | CANCELED; SUCCEEDED → REFUNDED (только полный возврат)
   yookassa_id (unique, nullable до создания на стороне ЮKassa)
+  confirmation_url               # отдаётся повторно при анти-дабл-сабмите
   channel: app | landing | bot   # аналитика воронки
+  refunded_kop, refunded_credits # накопительно по частичным возвратам (D-76)
   created_at, updated_at
 
-# Линковка бота — НЕ колонка на User (устаревший набросок): D-65 фаза 1 вводит отдельную
-# таблицу TelegramLink(user_id PK → chat_id UNIQUE, state ACTIVE|DISABLED|BLOCKED, linked_at,
-# disabled_at) — см. BA-спеку D-65 FR-2. Фаза 2 (этот док) читает chat_id оттуда.
+TelegramLink (telegram_links)    # user_id PK → chat_id UNIQUE, state ACTIVE|DISABLED|BLOCKED
+TgBonusChat (tg_bonus_chats)     # chat_id, уже получивший BOT_BONUS (анти-фарм)
 ```
+
+Источники: `backend/app/models/{tryon_credit,payment,telegram_link}.py`, энумы — `models/enums.py`.
 
 Каталог продуктов — константы в `config.py` (не таблица; цена снапшотится в Payment).
 
 **Инварианты (зеркало points_service; BA-гейт gap 5 закрыт по построению):**
-- Мутации баланса — advisory-lock на user_id (отдельное пространство ключей от баллов),
-  пересчёт в локе, overdraft-reject, `idempotency_key ON CONFLICT DO NOTHING`.
+- Мутации баланса — advisory-lock на user_id (отдельное пространство ключей от баллов, один лок
+  на оба кошелька), пересчёт в локе, overdraft-reject, `idempotency_key ON CONFLICT DO NOTHING`.
 - Списание — **HOLD/RELEASE-форма без лишней строки**: `SPEND −1` пишется в БЫСТРОЙ транзакции
   ДО вызова fashn (лок держится миллисекунды, НЕ через 60-секундный HTTP-вызов провайдера);
   провайдер упал/timeout → `SPEND_REVERT +1` в отдельной быстрой транзакции тем же
@@ -93,16 +111,24 @@ Payment
   user+product (моложе 15 мин) возвращает его же `confirmation_url` вместо создания нового;
   клиент — disable-on-click.
 - Webhook `payment.succeeded` идемпотентен: переход PENDING→SUCCEEDED + PURCHASE-строка в одной
-  транзакции; повторный webhook — no-op (payment уже SUCCEEDED).
+  транзакции; повторный webhook — no-op (payment уже SUCCEEDED). Тот же путь зачисления
+  (`billing_service._settle_payment`) гоняет крон `reconcile_payments` каждые 5 минут
+  (`workers/billing_reconcile.py`, D-76 п. 2.2): потерянный вебхук больше не теряет покупку.
+  Неокончательные ветки вебхука отвечают 503 (`WebhookRetry`), чтобы ЮKassa ретраила.
 - Достоверность webhook'а (BA gap 1): по `yookassa_id` **перечитываем платёж из API ЮKassa** и
   верим только ответу API (не телу webhook'а) — spoof-POST без реального платежа ничего не зачислит.
-- **Возвраты** (BA gap 4 + legal, ЗоЗПП императивен): пропорциональный возврат за неиспользованный
-  остаток пакета по требованию, срок ответа 10 дней (ст. 31 ЗоЗПП). Сумма =
-  `floor(price/credits) × refunded`, где `refunded = min(баланс юзера, кредиты этого пакета)`.
-  На альфе — ручной флоу: owner делает refund в кабинете ЮKassa, в журнал пишется
-  `REFUND_CLAWBACK −refunded` (кнопка в CRM — later). Порядок — в оферту.
-- Спенд — за каждый успешный вызов провайдера; серверного кэша пар (фото×вещь) нет, повтор той же
-  пары мобилка закрывает локально сохранённым результатом (бесплатно).
+  Сумма и валюта сверяются со снапшотом Payment.
+- **Возвраты** (D-76, оферта v1.1 D-75): деньги возвращает оператор в кабинете ЮKassa на любую
+  сумму; событие `refund.succeeded` (и крон-сверка возвратов) автоматически пишет
+  `REFUND_CLAWBACK` с ключом `refund:{refund_id}`. Снимается доля возвращённой суммы нарастающим
+  итогом, но не больше неиспользованного остатка ЭТОГО платежа и не больше баланса: баланс в минус
+  не уходит. Остаток пакета считает `allocate_lots` (бесплатные тратятся первыми, покупки FIFO).
+  Формула `floor(price/credits) × refunded` из первой редакции спеки не применяется.
+- Ручная коррекция: `POST /admin/billing/adjust` (`ADMIN_ADJUST`, идемпотентна по номеру
+  обращения, D-76 п. 2.7).
+- Результат одиночной примерки хранится на сервере (`tryon_results` + `GET /tryon/results`,
+  D-76 п. 2.4) и удаляется вместе с учётной записью; списание — за каждый успешный вызов
+  провайдера, провал на любом шаге после SPEND компенсируется `SPEND_REVERT`.
 
 ## 4. Флоу оплаты (одна интеграция — все каналы)
 
@@ -113,77 +139,104 @@ webhook → зачисление. Telegram Payments API на альфе НЕ и�
 
 ```
 Каналы → POST /billing/payments {product_key, channel} → confirmation_url
-  app (direct APK / RuStore):  Linking.openURL(confirmation_url)  # внешний браузер, без webview
-  landing /pay:                window.location = confirmation_url
-  бот:                         inline-кнопка «Оплатить N ₽» url=confirmation_url
+  app (Android, любая сборка):  Linking.openURL(confirmation_url)  # внешний браузер, без webview
+  landing /pay:                 window.location = confirmation_url
+  бот:                          callback buy:<key> → url-кнопка «Оплатить N ₽»
 
-ЮKassa → POST /billing/webhook (без auth, верификация перечитыванием из API)
-  → Payment SUCCEEDED + TryonCredit PURCHASE (+N)
-  → если tg_chat_id есть: бот шлёт «Зачислено N примерок ✅»
-  → WS `billing:credited` в приложение (баланс обновился без рефреша)
+ЮKassa → POST /billing/webhook/{path_secret} (без auth, верификация перечитыванием из API)
+  → Payment SUCCEEDED + TryonCredit PURCHASE (+N)   (или крон reconcile_payments, если вебхук не дошёл)
+  → WS `billing:credited {credits, balance, wallet}` в приложение
+  → бот «Оплата прошла ✅» + кнопка «Открыть SWAP» (APP_OPEN_URL → лендинг /open),
+    а если бот выключен/не привязан/нет согласия — пуш `billing:credited` (D-129)
+refund.succeeded → REFUND_CLAWBACK → WS `billing:refunded` (бот молчит)
 ```
 
-Эндпоинты:
-- `GET  /billing/config` → `{enabled, products: [{key, credits, price_rub}], balance}` —
-  серверный kill-switch + прайс (клиент цены не хардкодит);
-- `POST /billing/payments` (auth) → `{confirmation_url, payment_id}`;
-- `POST /billing/webhook` (public, secret-path + верификация через API);
-- `GET  /billing/balance` (auth) → `{balance}` (и в `TryOnOut.remaining` → баланс).
+Эндпоинты (`backend/app/api/billing.py`):
+- `GET  /billing/products` (публичный, без auth) → `{enabled, products, free_tryon_credits,
+  free_look_credits}` — витрина `/pricing` на лендинге;
+- `GET  /billing/config` (auth) → `{enabled, products: [{key, credits, price_rub, wallet}],
+  balance, look_balance}`; `enabled` = `BILLING_ENABLED` И заданы `YOOKASSA_SHOP_ID` +
+  `YOOKASSA_SECRET_KEY`;
+- `POST /billing/payments` (ActiveUser, 10/час на юзера) → `{payment_id, confirmation_url}`;
+  выключенная касса → 503;
+- `POST /billing/webhook/{path_secret}` (public; неверный секрет → 404; `BILLING_WEBHOOK_PATH_SECRET`);
+- `GET  /billing/balance` (auth) → `{balance, look_balance}`;
+- `POST /billing/nudge {wallet}` (auth, всегда 204) — см. §10.
 
-`/tryon` меняется: consent-гейт → **баланс-гейт** (`tryon_no_credits`, 402) → дневной анти-абьюз
-cap → spend-then-refund вокруг вызова провайдера.
+`/tryon`: consent-гейт → fit-гейт D-57 → **баланс-гейт** (402 `tryon_no_credits`) → дневной
+анти-абьюз cap → spend-then-revert вокруг всего пост-спенд-пути (`backend/app/api/tryon.py`).
+Примерка образа — 402 `look_no_credits` из кошелька LOOK (`api/wardrobe.py`).
 
-## 5. Telegram-бот (план)
+## 5. Telegram-бот
 
-**Без новой зависимости**: webhook-режим на своём же FastAPI (`POST /tg/webhook`,
-заголовок `X-Telegram-Bot-Api-Secret-Token`), отправка — httpx на `api.telegram.org`
-(доступен с РФ-VPS напрямую; fallback — EGRESS_PROXY_URL как для Anthropic). aiogram не нужен
-для 6 типов сообщений; если бот разрастётся — миграция на aiogram 3 (MIT) безболезненна.
+Код: `backend/app/api/tg.py` (вебхук-диспетчер), `backend/app/services/tg_bot_service.py`
+(линковка + касса), `backend/app/services/tg_code_service.py` (код входа, D-73).
+
+**Без новой зависимости**: webhook-режим на своём же FastAPI (`POST /tg/webhook/{path_secret}` +
+заголовок `X-Telegram-Bot-Api-Secret-Token`; любой несовпавший секрет → 404), отправка — httpx на
+`api.telegram.org` через `core/egress.telegram_client`: по умолчанию KZ-туннелем
+(`EGRESS_PROXY_URL`, флаг `TELEGRAM_VIA_PROXY=true`), потому что с РФ-хоста Bot API отвечает через
+раз. Один вебхук на бота: сначала `tg_bot_service` (`/start link_*`, `/balance`, `/buy`, `/stop`,
+callback `buy:*`), остальное — OTP-флоу D-73 (`/start otp_*`, контакт), только при
+`TELEGRAM_CODE_FALLBACK_ENABLED`.
 
 **Линковка аккаунта:**
 ```
-Приложение: «Подключить Telegram» → GET /users/me/tg-link
-  → backend кладёт в Valkey tg:link:{token} = user_id (TTL 10 мин, token = secrets 32b)
-  → возвращает https://t.me/<BOT_USERNAME>?start=<token> → Linking.openURL
-Бот получает /start <token> → резолв → user.tg_chat_id = chat_id
-  → BOT_BONUS (если юзер ещё не получал И chat_id не был привязан ни к кому)
-  → приветствие: «Подключено! +5 примерок 🎁»
-Отвязка: /stop в боте или юзер заблокировал бота (ловим 403 при отправке → tg_chat_id = null).
-Релинк (BA gap 8): chat_id уже привязан к ДРУГОМУ юзеру → отвязываем старого (уведомив его в
-приложении), привязываем нового; повторный бонус НЕ выдаётся ни тому ни другому.
-Удаление аккаунта (BA gap 15): tg_chat_id обнуляется вместе с остальными ПД (паттерн D-32/D-33).
+Приложение: «Подключить Telegram» → согласие (Цель 9) POST /users/me/telegram-consent
+  → POST /users/me/telegram-link-token (403 telegram_consent_required без согласия;
+    cooldown 30 с + 10/сутки; 503 tg_bot_disabled, если бот не настроен)
+  → Valkey tg:link:{token} = user_id (TTL 600 с, token_urlsafe(24))
+  → https://t.me/<TG_BOT_USERNAME>?start=link_<token> → Linking.openURL
+Бот получает /start link_<token> → GETDEL токена → upsert TelegramLink(ACTIVE)
+  → BOT_BONUS +2, если chat_id новый в tg_bonus_chats И юзер бонуса ещё не получал
+Вход через бота (D-73) привязывает чат сам (tg:otplink → /auth/verify → link_after_login),
+  без бонуса и без согласия; бот молчит, пока юзер не включит уведомления в профиле
+  (тогда бонус догоняет grant_bonus_on_consent).
+Отвязка: DELETE /users/me/telegram-link или /stop → DISABLED; 403 при отправке → BLOCKED.
+Статус для профиля: GET /users/me/telegram-link.
+Релинк (BA gap 8): chat_id у ДРУГОГО юзера → у старого chat_id=NULL + DISABLED (без уведомления
+  в приложении), привязываем нового; повторный бонус не выдаётся.
+Удаление аккаунта (BA gap 15): НЕ реализовано — account_service.delete_account строку
+  telegram_links и флаг telegram_consent не трогает, а CASCADE не срабатывает, потому что
+  users удаляется мягко (D-33).
 ```
 
 **Границы доверия** (BA gap 12 растворяется по построению): бот — НЕ отдельный сервис, а роут
 внутри того же FastAPI-бэкенда. Внутреннего API «бот → бэкенд» не существует; единственный вход —
-`POST /tg/webhook`, аутентифицированный `X-Telegram-Bot-Api-Secret-Token`. Отдельный деплой,
-CI-lane и сервисный токен не нужны.
+вебхук. Отдельный деплой, CI-lane и сервисный токен не нужны.
 
-**Функции бота (альфа):** `/start` (линковка), `/balance` (баланс + кнопки пакетов),
-`/buy` (пакеты → оплата), `/stop` (отвязка). Всё остальное — проактивные события (§6).
+**Функции бота:** `/start link_*` (линковка), `/balance` и `/buy` (оба: баланс двух кошельков +
+кнопки пакетов, если касса включена), `/stop` (отвязка). Проактивные события — §6. Служебные
+сообщения оператору (заявки на вывоз D-78, активность посевных D-88) идут этим же ботом в чаты
+модераторов (`ops_notify_targets`) или в `TG_OPS_CHAT_ID`.
 
-Env: `TG_BOT_TOKEN` (secret), `TG_BOT_USERNAME`, `TG_WEBHOOK_SECRET`; `setWebhook` — на старте
-приложения (lifespan, только если token задан). Kill-switch: пустой token = бот выключен.
+Env: `TG_BOT_TOKEN` (secret), `TG_BOT_USERNAME`, `TG_WEBHOOK_PATH_SECRET`,
+`TG_WEBHOOK_HEADER_SECRET` (оба ≥ 16 символов в проде при заданном токене). Бот включён, только
+когда заданы все четыре (`tg_bot_service.bot_enabled`). `setWebhook` в коде НЕ вызывается —
+регистрируется руками один раз (`docs/operations/monitoring.md`); `/health/deep` проверяет его
+через `getWebhookInfo`, включая наличие `callback_query` в `allowed_updates`.
 
 ## 6. События, когда бот пишет сам
 
 ПД-минимизация: в сообщениях нет фото, адресов, номеров — только заголовки вещей и действия
 (Telegram — зарубежный сервис, §11 п.4).
 
-| # | Триггер | Сообщение | Кнопки |
-| --- | --- | --- | --- |
-| 1 | Открыл примерку, баланс 0 (`tryon_no_credits` и tg привязан) | «Примерки закончились. Пакеты: 10 — 179 ₽…» | «Оплатить» → confirmation_url |
-| 2 | `payment.succeeded` | «Зачислено N примерок ✅» | — |
-| 3 | Линковка | «Подключено! +5 примерок 🎁» | — |
-| 4 | `interest:new` (заявка на твою вещь) | «Твою вещь "{title}" хотят N человек» | «Открыть» → deeplink |
-| 5 | `interest:chosen` (тебя выбрали) | «Тебя выбрали! "{title}" — договорись о встрече» | «Открыть» → deeplink |
-| 6 | Сообщение в чате сделки, получатель офлайн (нет WS) | «Новое сообщение по "{title}"» (без текста) | «Открыть» |
+| # | Триггер | Сообщение | Кнопки | В коде |
+| --- | --- | --- | --- | --- |
+| 1 | Нулевой баланс: 402 `tryon_no_credits` / `look_no_credits` или `POST /billing/nudge` (iOS) | «Примерки закончились 🙃 …» | пакеты этого кошелька (callback `buy:*`) | есть, `notify_no_credits` |
+| 2 | Покупка зачислена (вебхук или крон) | «Оплата прошла ✅ Зачислено: N …» | «Открыть SWAP» | есть, `notify_credited`; без бота — пуш |
+| 3 | Линковка | «Готово, бот подключён 🎉 Дарим 2 примерки …» | «Открыть SWAP» | есть, `_handle_link` |
+| 4 | Заявка на твою вещь | — | — | не построено |
+| 5 | Тебя выбрали | — | — | не построено |
+| 6 | Сообщение в чате, получатель офлайн | — | — | не построено |
 
-№4-6 — это alpha-замена пушей (D-10 отложен до Sprint 8): бот закрывает дыру «уведомлений нет».
-№1 — единственное «продающее» сообщение; шлётся ТОЛЬКО в ответ на действие юзера (открыл
-примерку) — транзакционное, не рассылка (ФЗ-38, §11 п.4). Рассылок по расписанию НЕТ.
-Rate-limit исходящих: ≤1 сообщение типа №1 в сутки на юзера; №4 — коалесцируем (не чаще 1/час
-на вещь).
+№4–6 задумывались как замена пушей до D-10; пуши FCM/APNs теперь есть (D-129), и события сделок
+уходят ими и по WS, бот о сделках не пишет. №1 — единственное «продающее» сообщение; шлётся
+ТОЛЬКО в ответ на действие юзера — транзакционное, не рассылка (ФЗ-38, §11 п.4). Рассылок по
+расписанию НЕТ. Требования к №1: бот включён, активная привязка, `telegram_consent`, касса
+включена; не чаще 1 в сутки НА КОШЕЛЁК (ключ `tg:nudge:{wallet}:{uid}`), то есть до двух в сутки.
+Исход каждой попытки пишется анонимным событием `bot_nudge:{outcome}` (sent, not_linked,
+consent_off, cassa_off, daily_cap, bot_disabled, send_error).
 
 ## 7. Касса на лендинге (swapswap.ru/pay) + витрина цен (/pricing)
 
@@ -197,62 +250,76 @@ Rate-limit исходящих: ≤1 сообщение типа №1 в сутк
 весь лендинг; зеркало §2 privacy.md — дублирование по страницам уже приводило к плейсхолдерам
 «ИП [ФИО]» на `/pay` при заполненном `/pricing`).
 
-Лендинг — одностраничный Vue без роутера → добавляем `vue-router` (паттерн уже есть в
-frontend-admin) с маршрутами: `/` (текущий), `/pay`, `/pay/success`, `/oferta`.
+Маршруты в `frontend-landing/src/router.ts`: `/pricing`, `/pay`, `/pay/success`, `/open`
+(редирект в приложение для кнопки бота); `/oferta` → редирект на `/legal/oferta`
+(текст — `backend/app/legal/oferta.md`, v1.1 по D-75). Вызовы API — `frontend-landing/src/lib/billing.ts`.
 
 Флоу `/pay`:
-1. Телефон → SMS-код (реюз `POST /auth/request-code` + `/auth/verify`; CORS уже должен включать
-   `https://swapswap.ru`). Внимание: SMS-лимит 3/день общий с приложением.
-2. Баланс + 4 пакета (из `GET /billing/config`) → выбор → `POST /billing/payments
-   {channel: "landing"}` → redirect на `confirmation_url` (`return_url=…/pay/success`).
-3. `/pay/success`: поллинг `GET /billing/balance` до зачисления → «Готово, вернись в приложение».
+1. Телефон → SMS-код (реюз `POST /auth/request-code` + `/auth/verify`). Внимание: SMS-лимит
+   3/день общий с приложением.
+2. Балансы обоих кошельков + 7 пакетов (из `GET /billing/config`) → выбор → `POST /billing/payments
+   {channel: "landing"}` → redirect на `confirmation_url` (`return_url` = `BILLING_RETURN_URL`,
+   дефолт `https://swapswap.ru/pay/success`).
+3. `/pay/success`: поллинг `GET /billing/balance` до прироста любого кошелька → «Готово, вернись
+   в приложение».
 
-На странице оплаты (требование ЮKassa + оферта): реквизиты ИП, ссылка на `/oferta`, описание
-услуги, цены. `/oferta` — публичная оферта на цифровую услугу (текст — owner/legal, §11).
+На странице оплаты (требование ЮKassa + оферта): реквизиты ИП, ссылка на оферту, описание
+услуги, цены.
 
 ## 8. Мягкое подталкивание к боту из приложения
 
 Принцип: нуджи — про **уведомления + бонус**, никогда про оплату (одинаковый код для всех сборок,
 iOS-safe by design).
 
-1. **Постоянная точка**: строка в профиле «Уведомления в Telegram» (+бейдж «+5 примерок», если
-   не подключён) → `Linking.openURL(t.me/...?start=token)`.
-2. **После первой успешной примерки** (пик восторга): sheet «Понравилось? Подключи Telegram —
-   +5 примерок и узнаешь первой о новых вещах» → кнопка + «позже». Показ 1 раз.
-3. **Zero-экран** (баланс 0, бот НЕ подключён): «Бесплатные примерки закончились.
-   +5 — за подключение Telegram-уведомлений» → кнопка. Это разрешённая механика (решение
-   owner'а); упоминания оплаты/цен здесь нет ни на одной платформе — legal-консервативно для
-   будущего App Store ревью.
-4. **День 3 без бота** (локальный триггер при открытии приложения): мягкий баннер на ленте,
-   закрывается навсегда.
+Что построено (owner-размещение D-55 PR-M1, агрессивнее исходного плана; частоту смягчил
+владелец 2026-09-02). Общий флоу — `mobile/src/lib/telegram.ts` (`connectTelegram`: диалог
+согласия → consent → link-токен → Telegram; `enableTelegramNotifications`, если чат уже привязан
+входом через бота):
 
-Если бот уже подключён, zero-экран на **Android-direct/RuStore** показывает пакеты + «Оплатить»
-(внешний браузер); на **iOS** — только «Примерки закончились» (бот сам напишет — событие №1,
-Apple его не видит).
+1. **Строка в профиле** (`ProfileScreen`) — подключить / включить уведомления / отключить.
+2. **Шторка на входе в профиль** (`TgConnectSheet`), пока бот не подключён: на 1-м, 11-м, 21-м…
+   заходе (`mobile/src/lib/tgNudge.ts`, `TG_SHEET_EVERY = 10`, счётчик на установку).
+3. **Карточка в ленте** (`components/telegram/TgNudgeCard.tsx`) после каждого 10-го свайпа, пока
+   бот не подключён или не включены уведомления (`SwipeDeck.tsx`).
+
+Не построено: шторка «после первой успешной примерки», баннер «день 3», кнопка бота на
+zero-экране. Бонус в копии везде «+2 примерки».
+
+⚠️ Копия нуджей и диалога согласия одинакова на всех платформах и говорит «напишем, когда
+зачислится пополнение или закончатся примерки» — то есть упоминает оплату и на iOS, вопреки
+принципу выше (Apple 3.1.1). Решение — за владельцем.
+
+Zero-экран (`components/feed/TryOnSheet.tsx`, `components/wardrobe/LookTryOnSheet.tsx`): на
+Android при включённой кассе — пакеты своего кошелька + «Оплатить» (внешний браузер); иначе и на
+iOS — «Примерки закончились» + «Новые примерки появятся позже». На iOS экран дополнительно зовёт
+`POST /billing/nudge`, чтобы бот написал сам (событие №1, Apple его не видит).
 
 ## 9. Гейтинг по билдам
 
-| Сборка | `EXPO_PUBLIC_DISTRIBUTION` | Пакеты/цены в UI | Кнопка оплаты | Нудж бота |
-| --- | --- | --- | --- | --- |
-| direct APK (текущая, с лендинга) | `direct` | ✅ | ✅ внешний браузер | ✅ |
-| RuStore | `rustore` | ✅ (альтернативные платежи разрешены) | ✅ | ✅ |
-| Google Play | `googleplay` | 🟡 проверить policy на дату релиза | 🟡 | ✅ |
-| iOS (App Store, будущее) | `ios` | ❌ | ❌ | ✅ (только уведомления+бонус) |
+Разделение идёт только по ПЛАТФОРМЕ: флаг `EXPO_PUBLIC_DISTRIBUTION` из плана не заведён (в
+`mobile/` не встречается), RuStore исключён из скоупа (D-129).
+
+| Сборка | Пакеты/цены в UI | Кнопка оплаты | Нудж бота |
+| --- | --- | --- | --- |
+| Android (Google Play и APK — один и тот же JS) | ✅ при `enabled` | ✅ внешний браузер | ✅ |
+| iOS (App Store / TestFlight) | ❌ | ❌ | ✅ + `POST /billing/nudge` |
 
 Механика — **build-time, не runtime-флаг** (анти-cloaking):
 - `mobile/src/lib/payments/index.ts` (полная) + `index.ios.ts` (стаб: `paymentsAvailable = false`,
-  ни цен, ни URL) — Metro platform resolution физически исключает код из iOS-бандла;
+  ни цен, ни URL; читает только `/billing/balance` и зовёт `/billing/nudge`) — Metro platform
+  resolution физически исключает код кассы из iOS-бандла;
 - цены/продукты клиент всегда берёт с сервера (`/billing/config`) — в бандле их нет вообще;
-- поверх — серверный kill-switch `/billing/config.enabled` (выключить оплату всем мгновенно);
-- `EXPO_PUBLIC_DISTRIBUTION` в `eas.json` профилях (сейчас добавляем только `direct`).
+- поверх — серверный kill-switch `/billing/config.enabled` (выключить оплату всем мгновенно).
 
-Сейчас дистрибуция — direct APK, сторов нет → правила Apple/Google не действуют вообще; гейтинг
-закладываем архитектурно, чтобы сторовые сборки были «чистыми» без переделки.
+Приложение живо в Google Play с 08-2026, а Android-сборка несёт кассу с внешней оплатой; сверка с
+платёжной политикой Play открыта (раньше стояла «🟡 проверить на дату релиза») — за владельцем.
 
 ## 10. Безопасность / инварианты
 
-- Секреты (`YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY`, `TG_BOT_TOKEN`, `TG_WEBHOOK_SECRET`) —
-  env-only, прод-гварды в `config.py` по образцу try-on.
+- Секреты (`YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY`, `BILLING_WEBHOOK_PATH_SECRET`,
+  `TG_BOT_TOKEN`, `TG_WEBHOOK_PATH_SECRET`, `TG_WEBHOOK_HEADER_SECRET`) — env-only, прод-гварды в
+  `config.py` (`_forbid_insecure_prod`); токен бота маскируется в логах (D-76 п. 2.8).
+- `YOOKASSA_SEND_RECEIPT=false` по умолчанию: при НПД объект `receipt` в платёж не передаётся.
 - Webhook ЮKassa: доверяем только перечитанному из API платежу; сумма/продукт сверяются со
   снапшотом Payment (подмена суммы на стороне не пройдёт).
 - Webhook Telegram: секрет-заголовок; неизвестные типы update — игнор.
@@ -260,9 +327,9 @@ Apple его не видит).
 - Баланс примерок никогда не приходит с клиента; списание только на бэке.
 - Rating/points-контур не трогаем: деньги ↔ баллы изолированы полностью.
 - Все суммы — integer ₽ (в ЮKassa сериализуем "N.00").
-- **Purge результатов try-on** (BA gap 6): у `tryon/`-префикса в S3 нет retention-правила —
-  добавляем в expiry-воркер удаление result-фото старше 30 дней (расширение D-15). Мобилка
-  кэширует результат локально — серверная копия нужна только на первую доставку.
+- **Результаты try-on** (BA gap 6): удаление «старше 30 дней» не построено и больше не план —
+  результат хранится (`tryon_results`, D-76 п. 2.4) и удаляется вместе с учётной записью; ретеншн
+  (`workers/retention.py`) сносит только осиротевшие объекты `tryon/`, `tryon-src/`, `tryon-model/`.
 - **CI-чек iOS-бандла** (BA FR-F1, амендмент 2026-07-30): job в ci.yml держит два инварианта.
   (1) Обращения к `/billing` и `confirmation_url` живут только внутри `mobile/src/lib/payments/`.
   (2) В `index.ios.ts` не должно быть `confirmation_url`, `/billing/payments`, `/billing/config` —
@@ -279,6 +346,12 @@ Apple его не видит).
   **Экран при этом молчит про бота и оплату** — упоминание было бы call to action по 3.1.1(a).
 
 ## 11. Legal (вердикт гейта: APPROVE с пре-лонч чек-листом)
+
+> Разделы 11–13 — исторический вердикт гейтов и план работ от 2026-07-15. Что поменялось с тех
+> пор: режим НПД вместо УСН (п. 1 и 5 ниже, D-55 амендмент 2026-07-30); оферта v1.1 —
+> `backend/app/legal/oferta.md` (D-75), адрес для претензий — только e-mail (риск принят, вернуться
+> перед включением кассы); Telegram в Политике — Цель 9 (бот), расчёты — Цель 10
+> (`backend/app/legal/privacy.md` §3.9–3.10).
 
 1. **⚠️ УСТАРЕЛО (амендмент 2026-07-30, режим НПД): облачная касса НЕ нужна** — плательщик НПД от ККТ освобождён (54-ФЗ ст. 2 п. 2.2), чек формируется в «Мой налог». Ниже — исходный текст под УСН, оставлен для истории.
 1. **54-ФЗ — чеки обязательны** («расчёты в сети Интернет», исключений для ИП нет). Минимальный
@@ -309,7 +382,8 @@ Apple его не видит).
    (оплата прошла, статус, «закончились примерки» + нейтральный CTA без промо-лексики) — без
    согласия; любые «акции/скидки/успей» — только после отдельного opt-in (default OFF) —
    рекомендован toggle в боте сразу.
-5. **УСН 6 % — с валовой суммы** (комиссия ЮKassa не вычитается; учёт по реестру ЮKassa, доход
+5. **⚠️ УСТАРЕЛО (режим НПД, 4 % с поступлений от физлиц, лимит 2,4 млн ₽/год — D-55 амендмент
+   2026-07-30).** Исходный текст: **УСН 6 % — с валовой суммы** (комиссия ЮKassa не вычитается; учёт по реестру ЮKassa, доход
    признаётся на дату поступления денег агенту, не на счёт ИП). НДС при обороте >60 млн ₽/год —
    не про альфу.
 6. **Apple 3.1.1 подтверждён**: build-time исключение (не runtime-скрытие); iOS-экран лимита —
@@ -351,12 +425,22 @@ Apple его не видит).
 
 Через существующий `services/analytics.py` (`analytics.emit`):
 `tryon_purchase_initiated {channel, product_key}` · `tryon_purchase_completed {channel,
-product_key}` · `tryon_no_credits {tg_linked}` · `tryon_spend {balance_after}` ·
-`bot_linked {bonus_granted}` · `bot_nudge_shown/clicked {surface}`.
+product_key}` · `tryon_purchase_refunded {product_key, credits}` · `tryon_no_credits {tg_linked}` ·
+`look_tryon_no_credits {tg_linked}` · `tryon_spend {balance_after}` · `bot_linked {bonus_granted}` ·
+`bot_bonus_granted {source}` · `bot_nudge:{outcome} {wallet}` (серверный исход нуджа, §6).
+Событий `bot_nudge_shown/clicked` нет; клиентская сторона кассы — `client:paywall
+{event: shown|pack_selected|closed, wallet, trigger}` (D-160).
 КПЭ альфы: adoption (% юзеров с ≥1 примеркой), конверсия zero→purchase, channel mix (app/landing/
-bot), package mix, повторные покупки.
+bot), package mix, повторные покупки. Сводка — CRM «Платные функции» (`/analytics/paid`,
+`GET /admin/analytics/paid`, `services/paid_analytics.py`, D-160).
 
 ## 13. PR-план
+
+> Выполнен 2026-07-29 (D-55, амендмент реализации) с отличиями: вместо `user.tg_chat_id` —
+> таблицы `telegram_links` / `tg_bonus_chats`; вместо `GET /users/me/tg-link` —
+> `POST /users/me/telegram-link-token`; события №4–6, `setWebhook` в lifespan, нуджи «после
+> примерки» и «день 3», `EXPO_PUBLIC_DISTRIBUTION` не сделаны. Пре-лонч чек-лист ниже частично
+> снят НПД: «Чеки» и облачная касса не нужны.
 
 | PR | Состав | Зависимости |
 | --- | --- | --- |

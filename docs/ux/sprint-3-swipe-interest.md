@@ -1,11 +1,45 @@
 # Sprint 3 — UX Spec: Swipe · Balance Header · Interest Notification
 
+> **Сверено с кодом 2026-09-29.** Исторический документ: схема «свайп вправо = Interest + HOLD»
+> снесена пивотом D-18 в Sprint 4. Потоки баллов — [CLAUDE.md](../../CLAUDE.md) §Экономика п.3 и
+> `backend/app/services/deal_service.py`; расхождения с приложением ниже.
+>
 > **Gate:** `voltagent-biz:ux-researcher` (HARD RULE #1). Verdict: **APPROVED TO BUILD**.
 > Covers `FeedScreen` swipe interaction (right «беру» / left «мимо»), balance header (available / held split + tooltip), insufficient-balance bottom sheet, giver-side `interest:created` WS notification + MyItems badge, and carried-over Sprint 2 UX debts: skeleton loading, geo-denied banner + district picker, client-side file-validation copy.
 > Out of scope: giver chooses receiver (Sprint 4), deal chat (Sprint 5).
 > `impeccable` plugin MUST run before finalising the balance header visual, the insufficient-balance bottom sheet, and any new overlay layer on `SwipeDeck`. Tester uses §10 acceptance criteria verbatim.
 >
 > **OWNER AMENDMENT (2026-06-26):** the balance is **NOT shown on the Feed** — it reads as visual noise on the swipe surface. The available/held balance lives **only in Profile (ЛК)** (available as the hero number + a «N заморожено в активных заявках» line when held > 0). **§2 «Balance header» and its `B-NN` criteria are superseded** (no header on the Feed; the `BalanceHeader` component is removed). The swipe loop still reads the balance silently to gate «беру» and feed the insufficient-balance sheet, so §1.3 and the `S-` criteria are unchanged.
+
+## Что в приложении сейчас иначе
+
+- **Свайп вправо = `Favorite`**, без заявки и без холда (D-18, `POST /swipes/right` в
+  `backend/app/api/swipes.py`). Модели `Interest` нет. Заявка — «Хочу забрать» (`Deal(REQUESTED)`)
+  из избранного или корешком прямо из ленты (D-133, `mobile/src/components/feed/ClaimStub.tsx`).
+  Холд ставится только когда отдающая приняла заявку.
+- **Шторки «Нужно N баллов» (§3) нет.** Нехватку ловит гард D-97 на «Хочу забрать»: 422
+  `insufficient_points` с `need/free/committed`, клиент — `mobile/src/lib/claimStub.ts`. `BalanceRead`
+  теперь `{balance, available, held, committed}`, где `balance` = `available`
+  (`backend/app/schemas/points.py`). Баланс и резерв показаны в профиле, блок «Баллы активности»
+  (`mobile/src/screens/profile/ProfileScreen.tsx`).
+- **`interest:created` не существует.** Отдающей приходит `deal:requested`
+  (`mobile/src/ws/useRealtime.ts`) и карточка принятия (`mobile/src/components/deals/AcceptCard.tsx`).
+  Бейджа и строки «N человек хотят» на «Мои вещи» нет, «Мои вещи» — не вкладка
+  (`mobile/src/screens/items/MyItemsScreen.tsx`, вход из профиля). `ChooseReceiverScreen` снесён.
+- **Свайп влево** пишет `SwipeLeft`; вернуть вещь можно с полки «Мимо» в избранном (D-147,
+  `mobile/src/components/favorites/MissedShelf.tsx`, `POST /swipes/missed/{id}/reclaim`).
+- **Ошибки свайпа.** Тоста «Что-то пошло не так. Вещь вернётся в ленту.» нет: решение уходит в
+  очередь ретраев (`mobile/src/lib/retryQueue.ts`, T-20). На 429 — «Слишком быстро. Секунду и
+  продолжай.», без сети — «Нет связи. Отправим, как только она появится.»
+  (`mobile/src/screens/feed/FeedScreen.tsx`); блокировки ✓ на 30 с нет.
+- **Гео по городу (D-17).** Предзапрос — «Вещи рядом с тобой», «Разрешить геолокацию» / «Выбрать район
+  вручную» (`mobile/src/components/feed/GeoPrePrompt.tsx`); вместо баннера пустое состояние «Не вижу
+  твой город» с «Выбрать город»; пикер — города из топ-30 РФ (`mobile/src/components/feed/GeoPicker.tsx`),
+  не районы трёх городов.
+- **Загрузка фото:** HEIC конвертируется в JPEG (`mobile/src/lib/pickItemPhotos.ts`), тяжелее 8 МБ —
+  тост «Каждое фото — до 8 МБ, крупные пропущены.» (`UploadItemScreen.tsx`).
+- **Лента** с 28.09 по умолчанию открывает SWAP Shop (`mobile/src/screens/shop/ShopFeedScreen.tsx`,
+  свои свайпы `/shop/products/*`); описанное здесь относится к ленте SWAP Даром.
 
 ## 1. Right-swipe «беру» — the main journey
 
