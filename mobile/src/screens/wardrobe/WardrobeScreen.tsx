@@ -72,7 +72,12 @@ import { Segmented } from '../../components/ui/Segmented';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { LookCard } from '../../components/wardrobe/LookCard';
 import { gridTileWidth } from '../../lib/narrowLayout';
-import { defaultWardrobeSegment, type WardrobeSegment } from '../../lib/wardrobeLooks';
+import {
+  defaultWardrobeSegment,
+  LOOK_MIN_ITEMS,
+  looksUnlock,
+  type WardrobeSegment,
+} from '../../lib/wardrobeLooks';
 import batchLoaderAnim from '../../assets/lottie/wardrobe-loading.json';
 import { haptics } from '../../lib/haptics';
 import {
@@ -862,9 +867,13 @@ export function WardrobeScreen() {
     },
     [segment, lookCount],
   );
-  // Полоса «На сегодня» живёт в сегменте «Образы» (D-170). В шкафу из 0–2 вещей её нет: образа
-  // дня там не бывает, а сегмент показывает, из чего образы соберутся.
-  const showToday = segment === 'looks' && !seed;
+  // Пустые «Образы» в шкафу, где собирать не из чего: вместо пустоты — сколько вещей добавить.
+  // Считается по `total` — все вещи, свои, из Shop и из ленты, — тем же числом, что и порог кнопки
+  // «Собрать образ» (`canCompose`): подсказка и кнопка не могут разойтись.
+  const unlock = lookCount === 0 ? looksUnlock(total) : null;
+  // Полоса «На сегодня» живёт в сегменте «Образы» (D-170) — и в маленьком шкафу тоже: там она
+  // прямо называет, каких вещей не хватает для образа дня. Нет её, только пока вещей меньше двух.
+  const showToday = segment === 'looks' && unlock == null;
   // Единственное исключение из этого правила — нехватка КАТЕГОРИИ у человека, у которого шкаф
   // уже собирается: она называет конкретное действие и по замеру D-125 это самый конверсионный
   // призыв фичи (8%). Остальные причины пустоты действия не называют и остаются в ленте.
@@ -1084,6 +1093,10 @@ export function WardrobeScreen() {
   // Узкое окно или крупный системный шрифт: «Гардероб» и «Собрать образ» в одну строку не встают,
   // и кнопка остаётся одной иконкой (подпись уходит диктору).
   const composeCompact = winW < 360 || fontScale > 1.2;
+  // «Собрать образ» — как только в шкафу есть две вещи ЛЮБОГО происхождения (свои, из Shop, из
+  // ленты): платье и туфли — уже образ. Первая версия прятала кнопку по порогу стартового блока
+  // (`seed`, ≤ 2 СВОИХ вещей), и у человека с двумя вещами её не было вовсе (владелец 30.09).
+  const canCompose = total >= LOOK_MIN_ITEMS;
 
   return (
     <Screen
@@ -1092,7 +1105,7 @@ export function WardrobeScreen() {
       // в сетке («не очень») и не диском: диск на этом табе по-прежнему добавляет вещь. Ссылки
       // «Все образы · N» больше нет — образы теперь сегмент этого же экрана.
       headerRight={
-        segmentReady && !seed ? (
+        segmentReady && canCompose ? (
           <Pressable
             onPress={openCompose}
             hitSlop={8}
@@ -1180,14 +1193,25 @@ export function WardrobeScreen() {
             >
               {segment === 'looks' ? (
                 <View style={styles.looksPane}>
-                  {seed ? (
-                    // Шкаф из 0–2 вещей: образа дня нет, своих образов не из чего собрать.
-                    // Экран говорит, откуда образы возьмутся, и ведёт туда же, куда диск.
+                  {unlock != null ? (
+                    // Собирать не из чего: меньше двух вещей и своих образов нет. Пустое место под
+                    // сегментом читалось как недогруженный экран (владелец 30.09: «кажется, что
+                    // приложение лагает»), поэтому здесь шаги и число недостающих вещей.
                     <View style={styles.looksSeed}>
-                      <Text style={styles.looksSeedTitle}>Образы соберутся из твоих вещей</Text>
-                      <Text style={styles.looksSeedBody}>
-                        Добавь в шкаф верх, низ и обувь, и здесь появятся образы на каждый день
-                      </Text>
+                      <View
+                        style={styles.unlockSteps}
+                        accessible
+                        accessibilityLabel={`Вещей в шкафу: ${unlock.have} из ${LOOK_MIN_ITEMS}`}
+                      >
+                        {Array.from({ length: LOOK_MIN_ITEMS }, (_, i) => (
+                          <View
+                            key={i}
+                            style={[styles.unlockStep, i < unlock.have ? styles.unlockStepDone : null]}
+                          />
+                        ))}
+                      </View>
+                      <Text style={styles.looksSeedTitle}>{unlock.title}</Text>
+                      <Text style={styles.looksSeedBody}>{unlock.body}</Text>
                       <View style={styles.looksSeedAction}>
                         <Button label="Добавить вещь" onPress={() => addRef.current?.open()} />
                       </View>
@@ -1647,6 +1671,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   looksSeedAction: { alignSelf: 'stretch', marginTop: 12 },
+  // Шаги до первого образа: сколько вещей уже есть из нужных двух.
+  unlockSteps: { flexDirection: 'row', gap: 6, marginBottom: 6 },
+  unlockStep: { width: 28, height: 6, borderRadius: radius.pill, backgroundColor: color.surfaceSunk },
+  unlockStepDone: { backgroundColor: color.primaryDeep },
   buildWrap: { gap: 12 },
   buildHead: { gap: 3 },
   buildTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: color.ink },

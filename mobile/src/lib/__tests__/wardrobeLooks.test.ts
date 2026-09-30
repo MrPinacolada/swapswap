@@ -3,6 +3,8 @@
  */
 import {
   defaultWardrobeSegment,
+  LOOK_MIN_ITEMS,
+  looksUnlock,
   lookCaption,
   lookHasShop,
   lookItemNoun,
@@ -27,6 +29,31 @@ describe('сегмент по умолчанию', () => {
 
   it('пустым листом «Образы» не открываются', () => {
     expect(defaultWardrobeSegment({ seed: false, lookCount: 0, hasDaily: false })).toBe('items');
+  });
+});
+
+describe('пустые «Образы»: сколько вещей не хватает', () => {
+  it('образ собирается из двух вещей', () => {
+    expect(LOOK_MIN_ITEMS).toBe(2);
+  });
+
+  it('называет, сколько вещей добавить, и считает шаги', () => {
+    expect(looksUnlock(0)).toMatchObject({ have: 0, need: 2 });
+    expect(looksUnlock(0)?.title).toBe('Добавь две вещи, и можно собирать образы');
+    expect(looksUnlock(1)).toMatchObject({ have: 1, need: 1 });
+    expect(looksUnlock(1)?.title).toBe('Ещё одна вещь, и можно собирать образы');
+  });
+
+  it('вещей хватает — подсказки нет', () => {
+    expect(looksUnlock(2)).toBeNull();
+    expect(looksUnlock(40)).toBeNull();
+  });
+
+  it('без длинного тире и запрещённых слов', () => {
+    for (const n of [0, 1]) {
+      const u = looksUnlock(n);
+      expect(`${u?.title} ${u?.body}`).not.toMatch(/—|сосед|рядом|в твоём районе|матч/);
+    }
   });
 });
 
