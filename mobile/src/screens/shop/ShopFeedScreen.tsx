@@ -13,8 +13,13 @@ import { favoriteProduct, getShopFeed, getShopFilters, skipProduct } from '../..
 import { LOAD_MORE_SWIPE_WAIT_MS, swipeQueue } from '../../api/swipeQueue';
 import { EventBanner } from '../../components/events/EventBanner';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
+import { FeedStage } from '../../components/feed/FeedStage';
+import {
+  FeedSwitcher,
+  feedSwitchCarry,
+  feedSwitchSettled,
+} from '../../components/feed/FeedSwitcher';
 import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
-import { LayerWordmark } from '../../components/feed/LayerWordmark';
 import { KidsBackdrop } from '../../components/kids/KidsIdentity';
 import { PushBanner } from '../../components/push/PushBanner';
 import { HintTooltip } from '../../components/shop/HintTooltip';
@@ -46,6 +51,7 @@ import {
   SHOP_FILTERS_EMPTY,
   shopFiltersActive,
   shopFiltersEqual,
+  switcherHint,
 } from '../../lib/shopScreen';
 import type { ShopFilterState } from '../../lib/shopScreen';
 import { track } from '../../lib/telemetry';
@@ -68,6 +74,8 @@ installShopProbe(() => getShopFilters('main'));
 const HINT_AUTO_HIDE_MS = 8000;
 /** Высота шапки `Screen` (paddingTop 16 + строка 26 + paddingBottom 16): указка встаёт под ней. */
 const HEADER_H = 58;
+/** Половина носика `HintTooltip` (квадрат 12, повёрнутый на 45°). */
+const HINT_ARROW_HALF = 6;
 
 /**
  * D-0.47: проставить в колоде метку «уже в гардеробе» ровно у одной карточки.
@@ -95,6 +103,15 @@ export function ShopFeedScreen() {
   const feedPosition = useFeedMode((s) => s.feedPosition);
   const setFeedPosition = useFeedMode((s) => s.setFeedPosition);
   const kids = feedPosition === 'kids';
+  // Пришли с Даром (другой экран): паттерн Kids проявляется, а не включается рывком (D-169).
+  const [backdropFrom] = useState(() => {
+    const c = feedSwitchCarry();
+    // Доигранный заранее своп уже погасил паттерн на прошлом экране.
+    return c == null ? undefined : c.played ? 0 : c.from === 'kids' ? 1 : 0;
+  });
+  // Переход на ленту другого экрана начат: лента уезжает, паттерн гаснет (D-169).
+  const [leaving, setLeaving] = useState(false);
+  const onLeave = useCallback(() => setLeaving(true), []);
   const position: ShopPosition = kids ? 'kids' : 'main';
   const tabBarInset = useTabBarInset();
   const navigation = useNavigation<BottomTabNavigationProp<TabParamList>>();
@@ -145,6 +162,9 @@ export function ShopFeedScreen() {
       price_max: filters.priceMax,
       stores: filters.stores,
     })
+      // Сразу после смены ленты колода ждёт конца свопа в шапке: её монтаж держит UI-поток, и
+      // своп посреди пути перескакивал кусок (D-169). Пока ждём, въезжает скелетон.
+      .then((page) => feedSwitchSettled().then(() => page))
       .then((page) => {
         if (seq !== loadSeq.current) return;
         reportShopResponse(null);
@@ -285,24 +305,50 @@ export function ShopFeedScreen() {
     viewedOnce.current = true;
   }, [position]);
 
-  // ── Разовая указка на переключатель (кадр 8) ─────────────────────────────────────────────────
+  // ── Разовая указка на переключатель (кадр 8, D-169) ──────────────────────────────────────────
+  // Прежняя всплывала через 600 мс после загрузки колоды, когда взгляд уже на фото, ложилась на
+  // плашку пушей, носиком смотрела в «SWAP» и гасила флаг в момент показа: пропустила — не
+  // увидишь никогда (гейты 30.09). Теперь: после третьего свайпа, не поверх плашки пушей, носиком
+  // на имя другой ленты, а «видела» — только когда закрыла или указка отстояла своё.
   const city = useProfile((s) => s.city);
   const profileLoaded = useProfile((s) => s.loaded);
   const hintSeen = useProfile((s) => s.hintShopSwitcherSeen);
   const markHintSeen = useProfile((s) => s.markHintSeen);
   const [hintUp, setHintUp] = useState(false);
+  const swipeCount = useRef(0);
+  const [swipedThree, setSwipedThree] = useState(false);
+  const [pushUp, setPushUp] = useState(false);
+  const [hintAnchor, setHintAnchor] = useState<{ x: number; mode: 'names' | 'fallback' } | null>(
+    null,
+  );
   useEffect(() => {
-    if (!profileLoaded || hintSeen || products == null || !feedFocused) return;
-    // Показываем поверх живой колоды, а не скелетона; флаг гасим в момент показа.
-    const show = setTimeout(() => setHintUp(true), 600);
+    if (!profileLoaded || hintSeen || !swipedThree || pushUp || hintAnchor == null) return;
+    if (!feedFocused || hintUp) return;
+    const show = setTimeout(() => setHintUp(true), 400);
     return () => clearTimeout(show);
-  }, [profileLoaded, hintSeen, products, feedFocused]);
+  }, [profileLoaded, hintSeen, swipedThree, pushUp, hintAnchor, feedFocused, hintUp]);
+  const hintDone = useCallback(() => {
+    setHintUp(false);
+    markHintSeen('shop_switcher');
+  }, [markHintSeen]);
   useEffect(() => {
     if (!hintUp) return;
-    markHintSeen('shop_switcher');
-    const hide = setTimeout(() => setHintUp(false), HINT_AUTO_HIDE_MS);
+    const hide = setTimeout(hintDone, HINT_AUTO_HIDE_MS);
     return () => clearTimeout(hide);
-  }, [hintUp, markHintSeen]);
+  }, [hintUp, hintDone]);
+  // Нашла переключатель сама, пока указка висела, — указка своё сделала.
+  const pickFeed = useCallback(
+    (next: FeedPosition) => {
+      if (hintUp) hintDone();
+      switchPosition(next);
+    },
+    [hintUp, hintDone, switchPosition],
+  );
+  const openLayers = useCallback(() => {
+    if (hintUp) hintDone();
+    track('client:tap', { target: 'kids_layer_open' });
+    layerRef.current?.present();
+  }, [hintUp, hintDone]);
 
   // ── Возврат с сайта магазина ────────────────────────────────────────────────────────────────
   // Плашки «осталось в сохранённых» (кадр 9) больше нет: владелец 28.09 убрал её после выката.
@@ -357,6 +403,8 @@ export function ShopFeedScreen() {
   const onSwipe = useCallback(
     (product: ShopProductCard, dir: ShopSwipeDirection, collected: ShopCardSignals | null) => {
       swiped.current.add(product.id);
+      swipeCount.current += 1;
+      if (swipeCount.current === 3) setSwipedThree(true); // указка на переключатель (D-169)
       // S-LOG: довесок решения. interaction_id один на решение — повтор из очереди сервер дедупит.
       const signals = shopDecisionSignals({
         interactionId: newInteractionId(),
@@ -458,21 +506,24 @@ export function ShopFeedScreen() {
     <Screen
       title={undefined}
       bottomInset={tabBarInset}
-      background={<KidsBackdrop active={kids} />}
-      titleAccessory={<LayerWordmark position={feedPosition} />}
-      onTitlePress={() => {
-        setHintUp(false);
-        track('client:tap', { target: 'kids_layer_open' });
-        layerRef.current?.present();
-      }}
-      titlePressHint="Открывает выбор ленты"
+      background={<KidsBackdrop active={kids && !leaving} from={backdropFrom} />}
+      // D-169: имена трёх лент в строке заголовка; шторка — по тапу на активное имя.
+      titleAccessory={
+        <FeedSwitcher
+          position={feedPosition}
+          onPick={pickFeed}
+          onActivePress={openLayers}
+          onHintAnchor={setHintAnchor}
+          onLeave={onLeave}
+        />
+      }
       headerRight={
         <Pressable
           onPress={() => {
             track('client:tap', { target: 'filter_open' });
             filterRef.current?.open();
           }}
-          hitSlop={10}
+          hitSlop={{ top: 10, bottom: 10, left: 12, right: 16 }}
           style={styles.trigger}
           accessibilityRole="button"
           accessibilityLabel="Фильтры"
@@ -482,64 +533,69 @@ export function ShopFeedScreen() {
         </Pressable>
       }
     >
-      {hintUp ? (
+      {hintUp && hintAnchor != null ? (
         <HintTooltip
-          text={SHOP_COPY.switcherHint}
+          text={switcherHint(feedPosition, hintAnchor.mode)}
           placement="below"
-          arrowLeft={38}
-          onDismiss={() => setHintUp(false)}
+          // Носик на имя другой ленты (в запасной шапке — на имя с кареткой). Плашка стоит на
+          // поле экрана, переключатель тоже, поэтому x переключателя и есть x внутри плашки.
+          arrowLeft={Math.max(14, Math.round(hintAnchor.x) - HINT_ARROW_HALF)}
+          onDismiss={hintDone}
           // Абсолют считается от края экрана, поля `Screen` не в счёт: safe-area + шапка.
           style={[styles.hint, { top: insets.top + HEADER_H - 6 }]}
         />
       ) : null}
 
       <UpdateBanner />
-      <PushBanner />
+      <PushBanner onVisibleChange={setPushUp} />
       <EventBanner />
 
-      {state === 'failed' ? (
-        <EmptyState
-          title={SHOP_COPY.loadFailedTitle}
-          body={SHOP_COPY.loadFailedBody}
-          cta={SHOP_COPY.retry}
-          onCta={() => {
-            setLoadFailed(false);
-            load();
-          }}
-        />
-      ) : state === 'loading' ? (
-        <FeedSkeleton />
-      ) : state === 'no_feed' ? (
-        <ShopEmptyState
-          ghosts
-          title={SHOP_COPY.noFeedTitle}
-          body={kids ? SHOP_COPY.noFeedBodyKids : SHOP_COPY.noFeedBody}
-          cta={SHOP_COPY.openFree}
-          onCta={openFree}
-        />
-      ) : state === 'deck_end' ? (
-        deckEnd
-      ) : state === 'filtered_empty' ? (
-        <ShopEmptyState
-          ghosts
-          title={SHOP_COPY.filteredEmptyTitle}
-          body={filteredEmptyBody(filters, catalog)}
-          cta={SHOP_COPY.resetFilters}
-          onCta={clearFilters}
-        />
-      ) : (
-        <ShopSwipeDeck
-          products={products ?? []}
-          onSwipe={onSwipe}
-          onPress={onPress}
-          onStorePress={onStorePress}
-          onNeedMore={loadMore}
-          tail={tail}
-          onRetry={retryMore}
-          paused={paused}
-          endOverlay={deckEnd}
-        />
-      )}
+      {/* Смена ленты — въезд справа, смена состояния внутри ленты — кроссфейд (D-169). */}
+      <FeedStage feedKey={feedPosition} stateKey={state} leaving={leaving}>
+        {state === 'failed' ? (
+          <EmptyState
+            title={SHOP_COPY.loadFailedTitle}
+            body={SHOP_COPY.loadFailedBody}
+            cta={SHOP_COPY.retry}
+            onCta={() => {
+              setLoadFailed(false);
+              load();
+            }}
+          />
+        ) : state === 'loading' ? (
+          <FeedSkeleton />
+        ) : state === 'no_feed' ? (
+          <ShopEmptyState
+            ghosts
+            title={SHOP_COPY.noFeedTitle}
+            body={kids ? SHOP_COPY.noFeedBodyKids : SHOP_COPY.noFeedBody}
+            cta={SHOP_COPY.openFree}
+            onCta={openFree}
+          />
+        ) : state === 'deck_end' ? (
+          deckEnd
+        ) : state === 'filtered_empty' ? (
+          <ShopEmptyState
+            ghosts
+            title={SHOP_COPY.filteredEmptyTitle}
+            body={filteredEmptyBody(filters, catalog)}
+            cta={SHOP_COPY.resetFilters}
+            onCta={clearFilters}
+          />
+        ) : (
+          <ShopSwipeDeck
+            products={products ?? []}
+            onSwipe={onSwipe}
+            onPress={onPress}
+            onStorePress={onStorePress}
+            onNeedMore={loadMore}
+            tail={tail}
+            onRetry={retryMore}
+            paused={paused}
+            endOverlay={deckEnd}
+          />
+        )}
+      </FeedStage>
 
       <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
       <ShopFilterSheet
@@ -557,11 +613,14 @@ export function ShopFeedScreen() {
 }
 
 const styles = StyleSheet.create({
-  trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  // Коробка фильтра узкая и прижата к полю, как «‹»/«✕» в `Screen`: 40 pt по центру отнимали у
+  // имён лент 16 pt, и на 360 pt (частый Android) строка свопа не влезала (D-169). Цель касания
+  // добирает hitSlop.
+  trigger: { width: 28, height: 40, alignItems: 'flex-end', justifyContent: 'center' },
   triggerDot: {
     position: 'absolute',
     top: 7,
-    right: 7,
+    right: -2,
     width: 9,
     height: 9,
     borderRadius: 5,

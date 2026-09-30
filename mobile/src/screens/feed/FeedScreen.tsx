@@ -18,8 +18,13 @@ import { ClaimStub } from '../../components/feed/ClaimStub';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
+import { FeedStage } from '../../components/feed/FeedStage';
+import {
+  FeedSwitcher,
+  feedSwitchCarry,
+  feedSwitchSettled,
+} from '../../components/feed/FeedSwitcher';
 import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
-import { LayerWordmark } from '../../components/feed/LayerWordmark';
 import { EventBanner } from '../../components/events/EventBanner';
 import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import { GeoPicker } from '../../components/feed/GeoPicker';
@@ -257,6 +262,19 @@ function FreeFeedScreen() {
     (next: boolean) => switchPosition(next ? 'kids' : 'free'),
     [switchPosition],
   );
+  const openLayers = useCallback(() => {
+    track('client:tap', { target: 'kids_layer_open' });
+    layerRef.current?.present();
+  }, []);
+  // Пришли из Kids (другой экран): паттерн гаснет, а не пропадает рывком (D-169).
+  const [backdropFrom] = useState(() => {
+    const c = feedSwitchCarry();
+    // Доигранный заранее своп уже погасил паттерн на прошлом экране.
+    return c == null ? undefined : c.played ? 0 : c.from === 'kids' ? 1 : 0;
+  });
+  // Переход на ленту другого экрана начат: лента уезжает, паттерн гаснет (D-169).
+  const [leaving, setLeaving] = useState(false);
+  const onLeave = useCallback(() => setLeaving(true), []);
   // TODO(shop-feed, спек §1.5 / §2.3): данные для `main` (колода `/shop/feed`) в этой фазе не
   // подключены — под именем SWAP Shop пока едет та же лента, что в Даром. Флаг выключен.
   const header = feedHeader(feedPosition, shopLive);
@@ -329,6 +347,9 @@ function FreeFeedScreen() {
       includeWorn: filterIncludeWorn,
       sizes: filterSizes,
     })
+      // Сразу после смены ленты колода ждёт конца свопа в шапке: её монтаж держит UI-поток, и
+      // своп посреди пути перескакивал кусок (D-169). Пока ждём, въезжает скелетон.
+      .then((page) => feedSwitchSettled().then(() => page))
       .then((page) => {
         if (seq !== loadSeq.current) return; // a newer load superseded this one
         decisionOn.current = page.decision;
@@ -1055,6 +1076,17 @@ function FreeFeedScreen() {
 
   // #23: from the end-of-deck «ты всё пересмотрела» → jump to the «Отдать» tab (demand→supply).
   const onGive = useCallback(() => navigation.navigate('Give'), [navigation]);
+  // Грубое состояние ленты для сцены: его смена — кроссфейд (скелетон → колода и т. п.).
+  const stageKey =
+    items === null && loadFailed
+      ? 'failed'
+      : items === null
+        ? 'loading'
+        : profileLoaded && district === null
+          ? 'geo'
+          : items.length === 0
+            ? 'empty'
+            : 'deck';
 
   return (
     <Screen
@@ -1063,30 +1095,34 @@ function FreeFeedScreen() {
       // всё равно уезжало в многоточие. Куда ты попала, при этом видно: таб внизу подписан
       // «Лента», так что слово из шапки не теряется. С `SHOP_FEED` так у всех трёх позиций:
       // имя ленты (`LayerWordmark`, D-0.27) и есть заголовок. Развилка в `lib/shopFeed.feedHeader`.
+      // С живым Shop это «своп в шапке» (D-169): имена трёх лент в строке, шторка — по тапу на
+      // активное имя. Без Shop лент две, и остаётся прежний заголовок с кареткой.
       title={header.title}
       bottomInset={tabBarInset}
       // Идентичность Kids (фон, вордмарк) с живым Shop переехала на магазинную SWAP Kids (D-0.11):
       // у чипа «Детское» в Даром фона нет.
-      background={<KidsBackdrop active={kids && !shopLive} />}
+      background={<KidsBackdrop active={kids && !shopLive && !leaving} from={backdropFrom} />}
       titleAccessory={
         header.accessory === 'layer' ? (
-          <LayerWordmark position={feedPosition} />
+          <FeedSwitcher
+            position={feedPosition}
+            onPick={switchPosition}
+            onActivePress={openLayers}
+            onLeave={onLeave}
+          />
         ) : header.accessory === 'kids' ? (
           <KidsWordmark />
         ) : null
       }
-      onTitlePress={() => {
-        track('client:tap', { target: 'kids_layer_open' });
-        layerRef.current?.present();
-      }}
-      titlePressHint="Открывает выбор ленты"
+      onTitlePress={header.accessory === 'layer' ? undefined : openLayers}
+      titlePressHint={header.accessory === 'layer' ? undefined : 'Открывает выбор ленты'}
       headerRight={
         <Pressable
           onPress={() => {
             track('client:tap', { target: 'filter_open' });
             filterRef.current?.open();
           }}
-          hitSlop={10}
+          hitSlop={{ top: 10, bottom: 10, left: 12, right: 16 }}
           style={styles.trigger}
           accessibilityRole="button"
           accessibilityLabel="Фильтры"
@@ -1113,93 +1149,96 @@ function FreeFeedScreen() {
           self-syncs /events/active + enqueues the first-time overlay on Feed mount / foreground. */}
       <EventBanner />
 
-      {items === null && loadFailed ? (
-        <EmptyState
-          title="Не получилось загрузить ленту"
-          body="Проверь связь и попробуй ещё раз."
-          cta="Повторить"
-          onCta={() => {
-            setLoadFailed(false); // сброс тут, а не в load(): load зовётся из эффекта
-            load();
-          }}
-        />
-      ) : items === null ? (
-        <FeedSkeleton />
-      ) : profileLoaded && district === null ? (
-        <EmptyState
-          title="Не вижу твой город"
-          body="Включи геолокацию или выбери город вручную — покажем вещи рядом."
-          cta="Выбрать город"
-          onCta={() => geoRef.current?.present()}
-        />
-      ) : items.length === 0 ? (
-        otherFiltered ? (
+      {/* Смена ленты — въезд справа, смена состояния внутри ленты — кроссфейд (D-169). */}
+      <FeedStage feedKey={feedPosition} stateKey={stageKey} leaving={leaving}>
+        {items === null && loadFailed ? (
           <EmptyState
-            title="Пока пусто с такими фильтрами"
-            body="В твоём районе сейчас нет подходящих вещей. Сбрось фильтры или загляни позже — вещи добавляются каждый день."
-            cta="Сбросить фильтры"
-            onCta={clearFilter}
+            title="Не получилось загрузить ленту"
+            body="Проверь связь и попробуй ещё раз."
+            cta="Повторить"
+            onCta={() => {
+              setLoadFailed(false); // сброс тут, а не в load(): load зовётся из эффекта
+              load();
+            }}
           />
-        ) : shopLive && kidsChip ? (
-          // H7: чип «Детское» без вещей — выход прямо отсюда, а не через шторку.
+        ) : items === null ? (
+          <FeedSkeleton />
+        ) : profileLoaded && district === null ? (
           <EmptyState
-            title="Детских вещей пока нет"
-            body="Новые появляются каждый день. Загляни позже или вернись ко всей ленте."
-            cta="Показать всю ленту"
-            onCta={() => applyFilter(false, [], filterCondition, filterIncludeWorn, [])}
-          />
-        ) : kids ? (
-          // ux-gate: mode-aware пустое состояние с ЯВНЫМ выходом из режима
-          <EmptyState
-            title="Детских вещей рядом пока нет"
-            body="Загляни позже — или вернись в общую ленту."
-            cta="Выйти из SWAP Kids"
-            onCta={() => switchKids(false)}
-          />
-        ) : (
-          <EmptyState
-            title="В твоём городе пока тихо"
-            body="Можешь первой добавить вещь — или выбрать другой город."
-            cta="Сменить город"
+            title="Не вижу твой город"
+            body="Включи геолокацию или выбери город вручную — покажем вещи рядом."
+            cta="Выбрать город"
             onCta={() => geoRef.current?.present()}
           />
-        )
-      ) : (
-        <SwipeDeck
-          items={items}
-          onSwipe={onSwipe}
-          onNeedMore={requestMore}
-          tail={tail}
-          onRetry={requestMore}
-          onGive={onGive}
-          onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}
-          signalsPaused={signalsPaused}
-          claimStub={
-            <ClaimStub
-              state={claim}
-              paused={signalsPaused}
-              onClaim={onClaim}
-              onKeep={onClaimKeep}
-              onClose={onClaimClose}
-              onCancel={onClaimCancel}
-              onRetry={onClaim}
-              onGive={onClaimGive}
-              onProfile={onClaimProfile}
-              onExpire={onClaimExpire}
-              onHidden={onClaimHidden}
+        ) : items.length === 0 ? (
+          otherFiltered ? (
+            <EmptyState
+              title="Пока пусто с такими фильтрами"
+              body="В твоём районе сейчас нет подходящих вещей. Сбрось фильтры или загляни позже — вещи добавляются каждый день."
+              cta="Сбросить фильтры"
+              onCta={clearFilter}
             />
-          }
-          onTgNudgeChange={setTgNudgeUp}
-          onTryOn={(item) => tryOnRef.current?.open(item)}
-          onOwnerPress={(item) => {
-            // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).
-            if (item.owner_id != null) {
-              track('client:tap', { target: 'profile_open' });
-              rootNav.navigate('PublicProfile', { userId: item.owner_id });
+          ) : shopLive && kidsChip ? (
+            // H7: чип «Детское» без вещей — выход прямо отсюда, а не через шторку.
+            <EmptyState
+              title="Детских вещей пока нет"
+              body="Новые появляются каждый день. Загляни позже или вернись ко всей ленте."
+              cta="Показать всю ленту"
+              onCta={() => applyFilter(false, [], filterCondition, filterIncludeWorn, [])}
+            />
+          ) : kids ? (
+            // ux-gate: mode-aware пустое состояние с ЯВНЫМ выходом из режима
+            <EmptyState
+              title="Детских вещей рядом пока нет"
+              body="Загляни позже — или вернись в общую ленту."
+              cta="Выйти из SWAP Kids"
+              onCta={() => switchKids(false)}
+            />
+          ) : (
+            <EmptyState
+              title="В твоём городе пока тихо"
+              body="Можешь первой добавить вещь — или выбрать другой город."
+              cta="Сменить город"
+              onCta={() => geoRef.current?.present()}
+            />
+          )
+        ) : (
+          <SwipeDeck
+            items={items}
+            onSwipe={onSwipe}
+            onNeedMore={requestMore}
+            tail={tail}
+            onRetry={requestMore}
+            onGive={onGive}
+            onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}
+            signalsPaused={signalsPaused}
+            claimStub={
+              <ClaimStub
+                state={claim}
+                paused={signalsPaused}
+                onClaim={onClaim}
+                onKeep={onClaimKeep}
+                onClose={onClaimClose}
+                onCancel={onClaimCancel}
+                onRetry={onClaim}
+                onGive={onClaimGive}
+                onProfile={onClaimProfile}
+                onExpire={onClaimExpire}
+                onHidden={onClaimHidden}
+              />
             }
-          }}
-        />
-      )}
+            onTgNudgeChange={setTgNudgeUp}
+            onTryOn={(item) => tryOnRef.current?.open(item)}
+            onOwnerPress={(item) => {
+              // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).
+              if (item.owner_id != null) {
+                track('client:tap', { target: 'profile_open' });
+                rootNav.navigate('PublicProfile', { userId: item.owner_id });
+              }
+            }}
+          />
+        )}
+      </FeedStage>
       {discHintUp ? (
         // Носиком в диск «Отдать», который выглядывает из бара под лентой (кадр 19 обхода).
         <HintTooltip
@@ -1248,11 +1287,14 @@ function FreeFeedScreen() {
 }
 
 const styles = StyleSheet.create({
-  trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  // Коробка фильтра узкая и прижата к полю, как «‹»/«✕» в `Screen`: 40 pt по центру отнимали у
+  // имён лент 16 pt, и на 360 pt (частый Android) строка свопа не влезала (D-169). Цель касания
+  // добирает hitSlop.
+  trigger: { width: 28, height: 40, alignItems: 'flex-end', justifyContent: 'center' },
   triggerDot: {
     position: 'absolute',
     top: 7,
-    right: 7,
+    right: -2,
     width: 9,
     height: 9,
     borderRadius: 5,

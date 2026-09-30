@@ -25,7 +25,9 @@ import { dur, easeOut, font } from '../../theme';
 // (палитра сэмплирована с ассета PIL'ом). Пер-буквенная раскраска — owner-тюнинг: горчичный
 // только на S и i, в WAP не использовать (сливается). Тона — палитра фона, но углублённые
 // (owner: пастель для текста «блеклая»): тот же хью, больше насыщенности, меньше светлоты.
-const KIDS_LETTERS: [string, string | null][] = [
+// Экспорт — для переключателя лент (`feed/FeedSwitcher`, D-169): там «SWAP» и «Kids» стоят
+// отдельными элементами, а буквы обязаны остаться теми же.
+export const KIDS_LETTERS: [string, string | null][] = [
   ['S', '#C7901B'], // горчичный
   ['W', '#F4707E'], // лосось
   ['A', '#3FAEB0'], // мята
@@ -83,10 +85,14 @@ interface BackdropProps {
    * одежда»): там паттерн на полную съедает контраст подписей (`color.muted` — 4.6:1 на bg,
    * запаса почти нет). */
   strength?: number;
+  /** С какой непрозрачности начать при монтировании. Лента монтируется заново при переходе между
+   * экранами (Shop или Kids ↔ Даром, D-169): без этого паттерн включался и выключался рывком, а
+   * так он перетекает из того, что было на прошлом экране. */
+  from?: number;
 }
 
-export function KidsBackdrop({ active, strength = 1 }: BackdropProps) {
-  const opacity = useSharedValue(active ? strength : 0);
+export function KidsBackdrop({ active, strength = 1, from }: BackdropProps) {
+  const opacity = useSharedValue(from ?? (active ? strength : 0));
   useEffect(() => {
     opacity.value = withTiming(active ? strength : 0, {
       duration: dur.d3,

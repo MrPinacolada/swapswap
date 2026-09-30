@@ -46,7 +46,8 @@ describe('чип «Детское» в Даром', () => {
     expect(FEED).toMatch(/shopLive && kidsChip \? \(/);
     expect(FEED).toMatch(/title="Детских вещей пока нет"/);
     expect(FEED).toMatch(/cta="Показать всю ленту"/);
-    expect(FEED).toMatch(/<KidsBackdrop active=\{kids && !shopLive\} \/>/);
+    // D-169: фон ещё гаснет на время ухода на другой экран и может начать с прошлой непрозрачности.
+    expect(FEED).toMatch(/<KidsBackdrop active=\{kids && !shopLive && !leaving\} from=\{backdropFrom\} \/>/);
   });
 
   it('новые строки без «сосед», «рядом», «в твоём районе», «матч» и длинного тире', () => {

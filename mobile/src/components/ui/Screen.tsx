@@ -194,8 +194,10 @@ const styles = StyleSheet.create({
   // flexShrink — чтобы длинный заголовок ужимался внутри строки, а не выталкивал шеврон.
   titleTap: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   titleTapPressed: { opacity: 0.55 },
-  // Слова заголовка: по базовой линии друг с другом; сам блок центрируется в строке.
-  titleWords: { flexDirection: 'row', alignItems: 'baseline', gap: 10, flexShrink: 1 },
+  // Слова заголовка: по базовой линии друг с другом; сам блок центрируется в строке. `flexGrow`
+  // отдаёт аксессуару всю строку кластера: переключателю лент (D-169) нужно знать, сколько у него
+  // места. Слова прижаты влево, поэтому на экранах с обычным заголовком ничего не сдвигается.
+  titleWords: { flexDirection: 'row', alignItems: 'baseline', gap: 10, flexShrink: 1, flexGrow: 1 },
   // Гэп кластера (8) для каретки великоват — она должна читаться частью заголовка.
   caret: { marginLeft: -2 },
   titleFill: { flex: 1 },

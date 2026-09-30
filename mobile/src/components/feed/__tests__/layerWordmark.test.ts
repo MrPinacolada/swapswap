@@ -146,7 +146,12 @@ describe('шапка ленты (FeedScreen)', () => {
     // REL: второй аргумент — живой Shop; при выключенном клиентском флаге он false, как раньше.
     expect(FEED).toMatch(/const header = feedHeader\(feedPosition, shopLive\)/);
     expect(FEED).toMatch(/title=\{header\.title\}/);
-    expect(FEED).toMatch(/header\.accessory === 'layer' \? \(\s*<LayerWordmark position=\{feedPosition\} \/>/);
+    // D-169: с живым Shop имя ленты стоит в переключателе «своп в шапке», каретки и
+    // нажимаемого кластера у Screen нет; без Shop — прежний заголовок с кареткой.
+    expect(FEED).toMatch(
+      /header\.accessory === 'layer' \? \(\s*<FeedSwitcher\s+position=\{feedPosition\}\s+onPick=\{switchPosition\}\s+onActivePress=\{openLayers\}\s+onLeave=\{onLeave\}\s*\/>/,
+    );
+    expect(FEED).toMatch(/onTitlePress=\{header\.accessory === 'layer' \? undefined : openLayers\}/);
     expect(FEED).toMatch(/header\.accessory === 'kids' \? \(\s*<KidsWordmark \/>/);
     // Старой захардкоженной развилки больше нет — иначе две правды о заголовке.
     expect(FEED).not.toMatch(/title=\{kids \? undefined : 'Лента'\}/);

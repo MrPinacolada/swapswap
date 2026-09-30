@@ -7,7 +7,34 @@
  * длинного тире нет. «Try on» не переводится.
  */
 import { cityIn } from './cityCase';
+import { otherPositions, SWITCHER_WORD } from './feedSwitcher';
+import { LAYER_LABEL } from './layerWordmark';
+import type { FeedPosition } from './shopFeed';
 import type { ShopFilters, ShopProductAttrs, ShopProductDetail } from '../types/shopApi';
+
+// ── Разовая указка на переключатель лент (D-169) ──────────────────────────────────────────────
+
+const SWITCHER_DESC: Record<FeedPosition, string> = {
+  main: 'одежда из магазинов',
+  kids: 'детское из магазинов',
+  free: 'вещи, которые люди отдают бесплатно',
+};
+
+/**
+ * Текст указки. Старая («Здесь три ленты…») не говорила, куда нажать; ux-гейт 30.09 требовал
+ * глагол. `names` — имена видны в шапке, указка смотрит на первое неактивное; `fallback` —
+ * запасная шапка (узкий экран, крупный шрифт), указка смотрит на имя с кареткой.
+ */
+export function switcherHint(active: FeedPosition, mode: 'names' | 'fallback'): string {
+  const [a, b] = otherPositions(active);
+  if (mode === 'fallback') {
+    return `Нажми на ${LAYER_LABEL[active]}: там ещё ${LAYER_LABEL[a]} и ${LAYER_LABEL[b]}`;
+  }
+  return (
+    `Нажми на ${SWITCHER_WORD[a]} или ${SWITCHER_WORD[b]}, чтобы сменить ленту. ` +
+    `${SWITCHER_WORD[a]}: ${SWITCHER_DESC[a]}. ${SWITCHER_WORD[b]}: ${SWITCHER_DESC[b]}`
+  );
+}
 
 // ── Тексты ────────────────────────────────────────────────────────────────────────────────────
 
@@ -28,8 +55,8 @@ export const SHOP_COPY = {
   loadFailedTitle: 'Не получилось загрузить ленту',
   loadFailedBody: 'Проверь связь и попробуй ещё раз.',
   retry: 'Повторить',
-  /** Кадр 8: разовая указка на переключатель лент. */
-  switcherHint: 'Здесь три ленты: магазины, детское и SWAP Даром, где отдают и забирают вещи',
+  // Разовая указка на переключатель лент (кадр 8) теперь собирается `switcherHint()` ниже: текст
+  // зависит от ленты и от вида шапки (D-169).
   /** Тултип диска при первом входе в Даром. */
   freeDiscHint: 'Здесь можно бесплатно отдать вещь',
   /** Кадр 12: экран товара. Размеры — выбор, не ссылки (владелец 22.09: стрелка в чипе

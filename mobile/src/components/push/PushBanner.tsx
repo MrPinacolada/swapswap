@@ -32,7 +32,13 @@ import { color, font, radius, space } from '../../theme';
  *    от системы», и вторую плашку глаз пропускает как дубль. Отличают колокольчик и нейтральный
  *    кант, а геометрия остаётся общей: это одна семья системных сообщений, а не два языка.
  */
-export function PushBanner(): React.JSX.Element | null {
+export function PushBanner({
+  onVisibleChange,
+}: {
+  /** Плашка появилась или ушла. Лента Shop держит разовую подсказку переключателя, пока плашка
+   * видна: обе живут в одной полосе под шапкой, и подсказка ложилась прямо на неё (D-169). */
+  onVisibleChange?: (visible: boolean) => void;
+} = {}): React.JSX.Element | null {
   const signedIn = useAuth((s) => s.signedIn);
   // Открытая шторка праймера — заодно и сигнал «перечитай разрешение, когда закроется».
   const pending = usePushPrimer((s) => s.pending);
@@ -77,6 +83,11 @@ export function PushBanner(): React.JSX.Element | null {
     // догонит в момент публикации (`first_item`), там роль известна точно.
     void demandPushPrimer('taker');
   }, [action]);
+
+  const visible = action != null;
+  useEffect(() => {
+    onVisibleChange?.(visible);
+  }, [visible, onVisibleChange]);
 
   if (!action) return null;
   const copy = pushBannerCopy(action);
