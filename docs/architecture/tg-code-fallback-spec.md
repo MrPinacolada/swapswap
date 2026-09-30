@@ -30,12 +30,14 @@
 - **Кнопка появляется двумя путями** (амендмент D-73 от 2026-08-18): на экране кода через ~30 с
   при каналах `voice`/`flashcall`; при `sms_send_failed` (502) экран кода открывается в состоянии
   `sms_failed` и показывает кнопку сразу. `phone_unroutable` (400) ведёт только к тексту про номер.
-- ⚠️ **Возможная дыра, по чтению кода (тестом не проверял).** После фикса H-1 (security review
-  2026-08-19) `SmsService.request_code` при отказе шлюза (`SmsSendFailed(maybe_delivered=False)`)
-  удаляет код из Valkey, а `issue_ticket` требует живой код → `400 no_active_code_session`. Значит
-  в состоянии `sms_failed` Telegram-выход работает только при сетевом таймауте до шлюза
-  (`maybe_delivered=True`, код остаётся), но не при явном отказе Sigma (не-200, как в разборе
-  2026-08-17). Амендмент D-73 писался за день до H-1.
+- **Сессия после явного отказа шлюза (исправлено 2026-09-30).** После фикса H-1 (security review
+  2026-08-19) `request_code` при `SmsSendFailed(maybe_delivered=False)` удаляет код, и тикет,
+  требовавший живой код, отвечал `400 no_active_code_session` — Telegram-выход не работал ровно при
+  явном отказе Sigma. Теперь на этом пути ставится метка `sms:pending:{phone}` (TTL кода): тикет
+  выдаётся по коду или метке, а новый код по метке выпускает бот только после сверки контакта
+  (`sms_service.code_for_verified_telegram`; метка сгорает GETDEL, под локаутом код не выпускается).
+  `verify_code` метку не читает, окно перебора H-1 не открывается. Тесты — `test_sms_service.py`,
+  `test_tg_code_fallback.py`.
 - **Цель 8** в `backend/app/legal/privacy.md` §3.8 и `pd-consent.md` есть. Бот — `@swap_app_bot` (D-73).
 - **Ops:** тот же `setWebhook` обслуживает и кассу бота, поэтому `allowed_updates` обязан включать
   `callback_query` (проверка `tg_bot` в `/health/deep`, `services/ops_service.py`).

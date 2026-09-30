@@ -572,3 +572,84 @@ async def test_nudge_403_flips_link_to_blocked_but_5xx_does_not(
 
     ev = await _nudge_events(sm)
     assert ev.get("send_error") == 2
+
+
+# --- удаление аккаунта (защитная мера D-55) --------------------------------------------------
+
+
+def _cmd(chat_id: int, upd: int, text: str) -> dict[str, Any]:
+    return {
+        "update_id": upd,
+        "message": {"chat": {"id": chat_id}, "from": {"id": 900}, "text": text},
+    }
+
+
+async def test_account_deletion_releases_telegram_link(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Сверка спеки 2026-09-30: `delete_account` привязку не трогал — CASCADE при мягком
+    удалении не срабатывает, chat_id жил бессрочно, а бот отвечал удалённому на /balance.
+    Теперь chat_id гасится, привязка DISABLED, согласие на канал снято, и тот же чат можно
+    привязать к новому аккаунту."""
+    uid = await _user(sm, "+79995552101")
+    await _hook(api, _start_link(await _link_token(api, uid), chat_id=4401, upd=4400))
+
+    assert (await api.delete("/users/me", headers=_auth(uid))).status_code == 204
+
+    async with sm() as s:
+        link = await s.get(TelegramLink, uid)
+        user = await s.get(User, uid)
+    assert link is not None and link.chat_id is None
+    assert link.state == TelegramLinkState.DISABLED and link.disabled_at is not None
+    assert user is not None and user.telegram_consent is False
+
+    await _hook(api, _cmd(4401, 4402, "/balance"))
+    assert "не привязан" in tg_sent[-1][1]["text"]
+
+    fresh = await _user(sm, "+79995552102")
+    await _hook(api, _start_link(await _link_token(api, fresh), chat_id=4401, upd=4403))
+    async with sm() as s:
+        relinked = await s.get(TelegramLink, fresh)
+    assert relinked is not None and relinked.chat_id == 4401
+
+
+async def test_bot_ignores_live_link_of_an_already_deleted_account(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Бэклог: аккаунты, удалённые до правки, держат ACTIVE-привязку (миграция её погасит, но
+    бот не должен от этого зависеть). Ни команды, ни проактивные сообщения до них не доходят."""
+    from datetime import UTC, datetime
+
+    uid = await _user(sm, "+79995552103")
+    await _hook(api, _start_link(await _link_token(api, uid), chat_id=4411, upd=4410))
+    async with sm() as s, s.begin():
+        (await s.get(User, uid)).deleted_at = datetime.now(UTC)  # type: ignore[union-attr]
+
+    await _hook(api, _cmd(4411, 4412, "/balance"))
+    assert "не привязан" in tg_sent[-1][1]["text"]
+    assert await tg_bot_service._active_chat_id(sm, uid) is None
+
+
+async def test_link_token_issued_before_deletion_does_not_relink(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Токен привязки живёт 10 минут: выданный до удаления аккаунта, он не должен снова записать
+    chat_id на удалённый аккаунт (security review 2026-09-30, хвост фикса привязки)."""
+    uid = await _user(sm, "+79995552104")
+    token = await _link_token(api, uid)
+    assert (await api.delete("/users/me", headers=_auth(uid))).status_code == 204
+
+    await _hook(api, _start_link(token, chat_id=4421, upd=4420))
+    assert "устарела" in tg_sent[-1][1]["text"]
+    async with sm() as s:
+        link = await s.get(TelegramLink, uid)
+    assert link is None or link.chat_id is None

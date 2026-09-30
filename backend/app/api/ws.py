@@ -10,10 +10,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import jwt
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from redis.asyncio import Redis
 
+from app.api.deps import check_seed_token_state, get_redis
 from app.core.db import SessionFactory
-from app.core.security import decode_token
+from app.core.errors import AppError
+from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User, is_admin_phone
 from app.ws.manager import manager
 
@@ -21,7 +24,11 @@ router = APIRouter()
 
 
 @router.websocket("/ws")
-async def ws_endpoint(websocket: WebSocket, token: str | None = Query(default=None)) -> None:
+async def ws_endpoint(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    redis: Redis = Depends(get_redis),
+) -> None:
     # QS-M9 (B-65): prefer the token from the Sec-WebSocket-Protocol subprotocol — unlike a ?token=
     # query, it isn't captured by proxy / uvicorn access logs. The client offers ['bearer', <jwt>];
     # we extract the jwt and echo 'bearer' to complete the handshake. Query stays a compat fallback.
@@ -36,7 +43,8 @@ async def ws_endpoint(websocket: WebSocket, token: str | None = Query(default=No
         await websocket.close(code=4001)
         return
     try:
-        user_id = decode_token(token, "access")
+        payload = decode_access_payload(token)
+        user_id, tv = decode_access_claims(token)
     except jwt.InvalidTokenError:
         await websocket.close(code=4001)
         return
@@ -50,6 +58,10 @@ async def ws_endpoint(websocket: WebSocket, token: str | None = Query(default=No
     if (
         user is None
         or user.deleted_at is not None
+        # QS-L1 — зеркало `deps.get_current_user`: токен, отозванный бампом `token_version`
+        # (выход со всех устройств, отключение учётки), REST отбивает сразу, а сокет раньше
+        # открывал до конца TTL — до 30 минут событий сделок и чата (сверка спеки 2026-09-30).
+        or (tv is not None and tv != user.token_version)
         or (user.banned_until is not None and user.banned_until > now)
         # D-139, security M-3: оператор CRM (`admin:{login}`) — не пользователь; его токен вне
         # `/admin/*` не работает и здесь (зеркало гарда в `deps.get_current_user`).
@@ -57,6 +69,13 @@ async def ws_endpoint(websocket: WebSocket, token: str | None = Query(default=No
     ):
         await websocket.close(code=4001)
         return
+    # D-86: посевной токен из CRM — те же правила жизни, что в REST (вытеснен, пауза, не посев).
+    if payload.get("seed") is not None:
+        try:
+            await check_seed_token_state(redis, user, payload)
+        except AppError:
+            await websocket.close(code=4001)
+            return
 
     await manager.connect(user_id, websocket, subprotocol=subprotocol)
     try:

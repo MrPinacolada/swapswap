@@ -278,3 +278,95 @@ async def test_unroutable_phone_does_not_burden_the_corrected_number() -> None:
     ok = SmsService(redis, DevSmsProvider(), get_settings())
     code, _ = await ok.request_code(other)
     await ok.verify_code(other, code)  # не бросает
+
+
+async def test_gateway_refusal_leaves_pending_marker_but_nothing_to_verify() -> None:
+    """D-73 после H-1: явный отказ шлюза оставляет СЕССИЮ (метку), но не код.
+
+    Метка нужна Telegram-фолбэку — без неё тикет отвечал `no_active_code_session` ровно в том
+    случае, ради которого фолбэк строился. Проверить по метке при этом нечего: `/auth/verify`
+    видит «код истёк», окно перебора H-1 закрыто по-прежнему.
+    """
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FailingProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+    assert await redis.get(f"sms:code:{PHONE}") is None
+    assert await redis.exists(f"sms:pending:{PHONE}")
+    with pytest.raises(SmsCodeExpired):
+        await svc.verify_code(PHONE, "0000")
+
+
+async def test_network_failure_and_success_leave_no_pending_marker() -> None:
+    """Метка — только для явного отказа: при сетевом сбое жив сам код, при успехе тоже."""
+    from app.services.sms_service import SmsSendFailed
+
+    flaky = FakeRedis(decode_responses=True)
+    with pytest.raises(SmsSendFailed):
+        await SmsService(flaky, _FlakyNetworkProvider(), get_settings()).request_code(PHONE)
+    assert not await flaky.exists(f"sms:pending:{PHONE}")
+
+    ok = FakeRedis(decode_responses=True)
+    await SmsService(ok, DevSmsProvider(), get_settings()).request_code(PHONE)
+    assert not await ok.exists(f"sms:pending:{PHONE}")
+
+
+async def test_telegram_mints_one_verifiable_code_after_refusal() -> None:
+    """Бот (после сверки контакта) выпускает код по метке — ровно один: метка сгорает, а
+    после успешного входа не остаётся ни кода, ни метки."""
+    from app.services.sms_service import SmsSendFailed, code_for_verified_telegram
+
+    redis = FakeRedis(decode_responses=True)
+    s = get_settings()
+    svc = SmsService(redis, _FailingProvider(), s)
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+
+    code = await code_for_verified_telegram(redis, s, PHONE)
+    assert code is not None and code.isdigit() and len(code) == s.sms_code_length
+    assert not await redis.exists(f"sms:pending:{PHONE}")  # одна метка — один выпуск
+    assert await code_for_verified_telegram(redis, s, PHONE) == code  # живой код не перевыпускаем
+
+    await svc.verify_code(PHONE, code)
+    assert await code_for_verified_telegram(redis, s, PHONE) is None
+
+
+async def test_telegram_mints_nothing_without_a_session_or_under_lockout() -> None:
+    from app.services.sms_service import code_for_verified_telegram
+
+    s = get_settings()
+    bare = FakeRedis(decode_responses=True)
+    assert await code_for_verified_telegram(bare, s, PHONE) is None  # никто код не просил
+
+    locked = FakeRedis(decode_responses=True)
+    await locked.set(f"sms:pending:{PHONE}", "1", ex=600)
+    await locked.set(f"sms:lock:{PHONE}", "1", ex=600)  # перебор уже случился
+    assert await code_for_verified_telegram(locked, s, PHONE) is None
+    assert await locked.get(f"sms:code:{PHONE}") is None
+
+
+async def test_no_live_code_while_the_gateway_call_is_in_flight() -> None:
+    """Security review 2026-09-30 (остаток H-1): код писался ДО вызова шлюза вместе со сбросом
+    попыток и жил, пока запрос в полёте; при явном отказе кулдаун и кап откатывались — цикл
+    «запрос + догадки» держало только пер-IP окно. Теперь в этом окне проверять нечего, а
+    попытки прошлого кода не обнуляются отказом."""
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    seen: dict[str, object] = {}
+
+    class _ProbeThenRefuse:
+        async def send(self, phone: str, code: str) -> None:
+            seen["code"] = await redis.get(f"sms:code:{phone}")
+            raise SmsSendFailed(maybe_delivered=False)
+
+    await redis.set(f"sms:att:{PHONE}", 3, ex=600)
+    svc = SmsService(redis, _ProbeThenRefuse(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+    assert seen["code"] is None
+    with pytest.raises(SmsCodeExpired):
+        await svc.verify_code(PHONE, "0000")
+    assert int(await redis.get(f"sms:att:{PHONE}") or 0) == 3

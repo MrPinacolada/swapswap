@@ -2,7 +2,8 @@
 
 Sigma voice «Неудачно» у части операторов → юзер не получает код. Фолбэк: одноразовый
 тикет → deep-link t.me/<bot>?start=otp_<ticket> → бот просит поделиться контактом
-(request_contact) → сверка номера → отправка ТЕКУЩЕГО кода текстом. Сверка обязательна:
+(request_contact) → сверка номера → отправка ТЕКУЩЕГО кода текстом (или нового, если шлюз явно
+отказал и живого кода нет — `sms_service.code_for_verified_telegram`). Сверка обязательна:
 без неё бот — оракул перехвата OTP по чужому номеру. Анти-спуфинг: contact.user_id ==
 from.id (форвард чужой контакт-карточки тоже приходит contact-сообщением).
 
@@ -24,7 +25,7 @@ from redis.asyncio import Redis
 from app.core.config import Settings
 from app.core.egress import telegram_client
 from app.core.errors import AppError
-from app.services.sms_service import SmsService, normalize_phone
+from app.services.sms_service import SmsService, code_for_verified_telegram, normalize_phone
 
 _log = logging.getLogger(__name__)
 
@@ -34,8 +35,10 @@ _TICKET_COOLDOWN_SEC = 30
 # SMS упёрся в этот кап за пару минут и полтора часа не мог войти НИКАК — телеграм был его
 # единственным каналом. Кап тут — не защита от перебора (её держит 30-секундная пауза выше) и не
 # защита номера от спама (тикет бесполезен без того, кто поделится совпадающим контактом). Он
-# страховка от бессмысленной нагрузки, и на этой роли двадцать не хуже пяти. Сам вход в эту ручку
-# уже ограничен тем, что нужна живая code-сессия, а её выдача капается отдельно в SmsService.
+# страховка от бессмысленной нагрузки, и на этой роли двадцать не хуже пяти. Вход в эту ручку
+# требует сессии: живого кода (его выдача капается в SmsService) или метки `sms:pending` после
+# явного отказа шлюза — метка не капается, но без совпадающего контакта ничего не даёт. Коды,
+# которые бот выпускает по метке, в суточный кап SMS не входят: их держит этот кап тикетов.
 _TICKET_DAILY_CAP = 20
 _DAY_SEC = 86400
 
@@ -89,9 +92,13 @@ def _guard(s: Settings) -> None:
 
 async def issue_ticket(redis: Redis, s: Settings, phone: str) -> tuple[str, int]:
     """FR-2..4: тикет только при живой code-сессии; cooldown + суточный кап; в ответе — только
-    deep-link (ни кода, ни сырого тикета сверх ссылки)."""
+    deep-link (ни кода, ни сырого тикета сверх ссылки).
+
+    Сессия — это живой код ИЛИ метка `sms:pending`: шлюз явно отказал, код убит (H-1), а человек
+    остался без канала. Именно этот случай фолбэк и должен закрывать; раньше он получал
+    `no_active_code_session`, а экран `sms_failed` показывал кнопку, которая не работала."""
     _guard(s)
-    if not await redis.exists(SmsService._k("code", phone)):
+    if not await redis.exists(SmsService._k("code", phone), SmsService._k("pending", phone)):
         raise NoActiveCodeSession()
     cd_key = f"tg:otpcd:{phone}"
     if not await redis.set(cd_key, "1", ex=_TICKET_COOLDOWN_SEC, nx=True):
@@ -214,8 +221,9 @@ async def handle_update(redis: Redis, s: Settings, update: dict[str, Any]) -> st
                 reply_markup=_KB_REMOVE,
             )
             return "tg_phone_mismatch"
-        # Живое чтение ТЕКУЩЕГО кода: attempts/lockout не трогаем, код не перевыпускаем.
-        code = await redis.get(SmsService._k("code", phone_t))
+        # Живой код отдаём как есть (attempts/lockout не трогаем, не перевыпускаем). Кода нет, но
+        # шлюз до этого явно отказал — выпускаем новый: номер только что подтвердил Telegram.
+        code = await code_for_verified_telegram(redis, s, phone_t)
         if code is None:
             await _send(
                 s, chat_id, "Код истёк. Запроси новый в приложении SWAP.", reply_markup=_KB_REMOVE

@@ -196,9 +196,9 @@ callback `buy:*`), остальное — OTP-флоу D-73 (`/start otp_*`, к�
 Статус для профиля: GET /users/me/telegram-link.
 Релинк (BA gap 8): chat_id у ДРУГОГО юзера → у старого chat_id=NULL + DISABLED (без уведомления
   в приложении), привязываем нового; повторный бонус не выдаётся.
-Удаление аккаунта (BA gap 15): НЕ реализовано — account_service.delete_account строку
-  telegram_links и флаг telegram_consent не трогает, а CASCADE не срабатывает, потому что
-  users удаляется мягко (D-33).
+Удаление аккаунта (BA gap 15): с 2026-09-30 account_service.delete_account гасит привязку —
+  chat_id=NULL + DISABLED, telegram_consent=false (строка остаётся для аудита); бэклог добран
+  миграцией c7d4a9e1f2b3, а бот удалённым не отвечает и не пишет (_user_by_chat, _chat_or_absence).
 ```
 
 **Границы доверия** (BA gap 12 растворяется по построению): бот — НЕ отдельный сервис, а роут

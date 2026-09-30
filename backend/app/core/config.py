@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     # QS-M4 (B-65) смягчён owner-решением 2026-07-16: 4 цифры — 6 слишком длинно для диктовки
     # OTPcall. Компенсирующие контроли остаются: 5 verify-попыток → 30-мин lockout, 3 кода/сутки
     # на номер, TTL 10 мин → перебор ≤ 15 попыток/сутки ≈ 0.15%/сутки на номер. Prod-guard ≥4.
+    # Сверх этого — коды, которые Telegram-бот выпускает после явного отказа шлюза (D-73,
+    # `sms_service.code_for_verified_telegram`): только владельцу номера в Telegram и не больше
+    # капа тикетов (`tg_code_service._TICKET_DAILY_CAP`), в `sms_max_requests_per_day` не входят.
     sms_code_length: int = 4
     sms_code_ttl_sec: int = 600
     sms_max_requests_per_day: int = 3

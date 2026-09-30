@@ -79,3 +79,17 @@ async def test_fanout_delivers_cross_instance() -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await task
         await redis.aclose()
+
+
+class _DeadPublisher:
+    async def publish(self, channel: str, data: str) -> int:
+        raise ConnectionError("valkey is down")
+
+
+async def test_publish_failure_does_not_break_the_caller() -> None:
+    """Сверка спеки 2026-09-30: публикацию звали ПОСЛЕ коммита (заявка, приём, сообщение чата),
+    и недоступный Valkey превращал успешное действие в 500 — клиент повторял запрос, сообщение
+    уходило дважды. Сокет — best effort, как и локальная доставка."""
+    mgr = ConnectionManager()
+    mgr.set_publisher(_DeadPublisher())  # type: ignore[arg-type]
+    await mgr.send_to_user(7, {"type": "deal:message", "text": "секрет"})  # не бросает

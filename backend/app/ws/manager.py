@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from typing import Any
 
 from redis.asyncio import Redis
 from starlette.websockets import WebSocket
 
 _FANOUT_CHANNEL = "ws:fanout"
+_log = logging.getLogger("swap.ws")
 
 
 class ConnectionManager:
@@ -53,7 +55,22 @@ class ConnectionManager:
         through Valkey (so it reaches the socket wherever it lives, incl. from the worker);
         otherwise it is delivered to this process's sockets directly (tests / single-process)."""
         if self._publisher is not None:
-            await self._publisher.publish(_FANOUT_CHANNEL, json.dumps({"u": user_id, "m": message}))
+            # Best effort, как и локальная доставка ниже. Вызывающие шлют событие ПОСЛЕ коммита
+            # (заявка, приём, сообщение чата уже записаны), и Valkey, недоступный в эту секунду,
+            # превращал бы успешное действие в 500 — клиент повторял бы запрос, а сообщение чата
+            # уходило бы дважды (сверка спеки 2026-09-30). Сокет — не единственный канал: клиент
+            # перечитывает состояние на фокусе и при реконнекте, ключевые события дублирует пуш.
+            try:
+                await self._publisher.publish(
+                    _FANOUT_CHANNEL, json.dumps({"u": user_id, "m": message})
+                )
+            except Exception as exc:  # noqa: BLE001 — любой сбой шины не должен ронять запрос
+                # Только тип события и тип ошибки: в `message` бывает текст чата.
+                _log.warning(
+                    "ws fanout publish failed type=%s: %s",
+                    message.get("type"),
+                    type(exc).__name__,
+                )
         else:
             await self._deliver_local(user_id, message)
 

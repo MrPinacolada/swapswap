@@ -92,6 +92,24 @@ def _seed_path_allowed(method: str, path: str) -> bool:
     return not (method == "DELETE" and path == "/users/me")
 
 
+async def check_seed_token_state(redis: Redis, user: User, payload: dict[str, object]) -> None:
+    """Жив ли посевной токен: аккаунт всё ещё посевной, не на паузе, и это ПОСЛЕДНЯЯ выдача.
+
+    Отдельно от `_enforce_seed_token`, потому что нужна и WebSocket-рукопожатию, где нет
+    `Request` и пути ручки: без неё вытесненный или приостановленный посевной токен держал бы
+    сокет открытым до конца своего TTL (сверка спеки 2026-09-30).
+    """
+    jti = payload.get("jti")
+    # Аккаунт мог перестать быть посевным (или им и не был, если токен подделан по форме).
+    if not user.is_seed:
+        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
+    if user.seed_disabled_at is not None:
+        raise AppError("seed_paused", "Посевной аккаунт на паузе.", 403)
+    if not isinstance(jti, str) or await redis.get(seed_token_key(user.id)) != jti:
+        # Токен вытеснен более поздней выдачей — либо это старая вкладка CRM, либо утёкшая копия.
+        raise AppError("unauthorized", "Доступ к аккаунту перевыдан. Обнови страницу.", 401)
+
+
 async def _enforce_seed_token(
     request: Request, redis: Redis, user: User, payload: dict[str, object]
 ) -> None:
@@ -102,16 +120,7 @@ async def _enforce_seed_token(
     проверку» тут невозможно по построению.
     """
     moderator_id = payload.get("seed")
-    jti = payload.get("jti")
-
-    # Аккаунт мог перестать быть посевным (или им и не был, если токен подделан по форме).
-    if not user.is_seed:
-        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
-    if user.seed_disabled_at is not None:
-        raise AppError("seed_paused", "Посевной аккаунт на паузе.", 403)
-    if not isinstance(jti, str) or await redis.get(seed_token_key(user.id)) != jti:
-        # Токен вытеснен более поздней выдачей — либо это старая вкладка CRM, либо утёкшая копия.
-        raise AppError("unauthorized", "Доступ к аккаунту перевыдан. Обнови страницу.", 401)
+    await check_seed_token_state(redis, user, payload)
     if not _seed_path_allowed(request.method, request.url.path):
         raise AppError("forbidden", "Это действие недоступно из админки.", 403)
 

@@ -233,3 +233,51 @@ async def test_stale_ticket_message(
 ) -> None:
     await _hook(api, _start("deadbeef"))
     assert "устарела" in sent[-1][1]
+
+
+async def _seed_refused_session(phone: str = PHONE) -> None:
+    """Состояние после явного отказа шлюза: кода нет (H-1), есть метка сессии."""
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    await r.delete(f"sms:code:{phone}")
+    await r.set(f"sms:pending:{phone}", "1", ex=600)
+    await r.aclose()
+
+
+async def _stored_code(phone: str = PHONE) -> str | None:
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    code = await r.get(f"sms:code:{phone}")
+    await r.aclose()
+    return code
+
+
+@pytest.mark.asyncio
+async def test_gateway_refused_session_gets_code_in_telegram(
+    api: httpx.AsyncClient, tg_on: None, sent: list[tuple[int, str, Any]]
+) -> None:
+    """Сверка спеки 2026-09-30: при явном отказе Sigma код убивается (H-1), а тикет требовал
+    живого кода — кнопка «Код в Telegram» на экране `sms_failed` отвечала
+    `no_active_code_session` ровно тогда, когда была нужна. Теперь тикет выдаётся по метке, а
+    код выпускает бот после сверки контакта — и этим кодом можно войти."""
+    await _seed_refused_session()
+    ticket = await _ticket(api)
+    await _hook(api, _start(ticket))
+    await _hook(api, _contact())
+    minted = await _stored_code()
+    assert minted is not None
+    assert minted in sent[-1][1]
+    r = await api.post("/auth/verify", json={"phone": PHONE, "code": minted})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+async def test_refused_session_mints_nothing_for_a_foreign_number(
+    api: httpx.AsyncClient, tg_on: None, sent: list[tuple[int, str, Any]]
+) -> None:
+    """Без подтверждённого Telegram номера метка не превращается в код: иначе фолбэк стал бы
+    способом завести угадываемый код на чужой номер."""
+    await _seed_refused_session()
+    ticket = await _ticket(api)
+    await _hook(api, _start(ticket))
+    await _hook(api, _contact(phone="79990000042"))
+    assert "не совпадает" in sent[-1][1]
+    assert await _stored_code() is None

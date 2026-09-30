@@ -21,12 +21,14 @@ from app.models.enums import (
     LIVE_DEAL_STATUSES,
     DealStatus,
     ItemStatus,
+    TelegramLinkState,
     WardrobeSourceType,
 )
 from app.models.item import Item
 from app.models.look import Look
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
+from app.models.telegram_link import TelegramLink
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
@@ -162,6 +164,23 @@ async def delete_account(
         await session.execute(retire_items_stmt(Item.owner_id == user_id))
         await session.execute(unpin_geo_stmt(Item.owner_id == user_id))
         await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
+        # Telegram-привязка (защитная мера D-55: «chat_id обнуляется при удалении аккаунта»).
+        # До правки её не трогал никто: CASCADE по `telegram_links.user_id` при мягком удалении не
+        # срабатывает, и бот продолжал отвечать удалённому аккаунту на /balance и /buy, а
+        # chat_id — идентификатор человека в Telegram — жил бессрочно. Строку не удаляем, как и
+        # при обычной отвязке (аудит), но chat_id гасим: он освобождает unique-слот, и тот же
+        # человек сможет привязать чат к новому аккаунту. Согласие на канал — вместе со снимком
+        # остальных согласий выше: после реактивации оно даётся заново.
+        await session.execute(
+            update(TelegramLink)
+            .where(TelegramLink.user_id == user_id)
+            .values(
+                chat_id=None,
+                state=TelegramLinkState.DISABLED,
+                disabled_at=func.coalesce(TelegramLink.disabled_at, func.now()),
+            )
+        )
+        user.telegram_consent = False
         # D-0.49 фаза B (юрист §5 п.2): намерения «ушла в магазин» и оба агрегата вкуса (по
         # категории, по магазину) — СРАЗУ, в этой же транзакции, не дожидаясь grace ретеншна.
         # CASCADE на их `user_id` не сработает: удаление мягкое, строка `users` остаётся — та же

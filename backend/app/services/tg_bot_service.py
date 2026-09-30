@@ -266,7 +266,9 @@ async def _chat_or_absence(
         if link is None or link.state != TelegramLinkState.ACTIVE or not link.chat_id:
             return None, "not_linked"
         user = await session.get(User, user_id)
-        if user is None or not user.telegram_consent:
+        if user is None or user.deleted_at is not None:
+            return None, "not_linked"  # удалённому не пишем никогда (см. `_user_by_chat`)
+        if not user.telegram_consent:
             return None, "consent_off"
         return link.chat_id, None
 
@@ -332,9 +334,16 @@ async def link_after_login(
 
 
 async def _user_by_chat(session: AsyncSession, chat_id: int) -> TelegramLink | None:
+    """Живая привязка чата — только к НЕудалённому аккаунту. `delete_account` гасит привязку
+    сам, но фильтр здесь держит и строки, удалённые до этой правки: иначе /balance и /buy
+    отвечали бы от имени ушедшего человека."""
     link: TelegramLink | None = await session.scalar(
-        select(TelegramLink).where(
-            TelegramLink.chat_id == chat_id, TelegramLink.state == TelegramLinkState.ACTIVE
+        select(TelegramLink)
+        .join(User, User.id == TelegramLink.user_id)
+        .where(
+            TelegramLink.chat_id == chat_id,
+            TelegramLink.state == TelegramLinkState.ACTIVE,
+            User.deleted_at.is_(None),
         )
     )
     return link
@@ -548,47 +557,60 @@ async def _handle_link(
         return "tg_link_expired"
     user_id = int(raw)
     async with sm() as session, session.begin():
-        # Релинк (BA gap 8): chat_id активен у ДРУГОГО юзера → отвязываем старого (без бонусов).
-        other = await session.scalar(
-            select(TelegramLink).where(
-                TelegramLink.chat_id == chat_id, TelegramLink.user_id != user_id
-            )
-        )
-        if other is not None:
-            other.chat_id = None
-            other.state = TelegramLinkState.DISABLED
-            other.disabled_at = datetime.now(UTC)
-        await session.flush()
-        await session.execute(
-            pg_insert(TelegramLink)
-            .values(
-                user_id=user_id,
-                chat_id=chat_id,
-                state=TelegramLinkState.ACTIVE,
-                linked_at=datetime.now(UTC),
-            )
-            .on_conflict_do_update(
-                index_elements=["user_id"],
-                set_={
-                    "chat_id": chat_id,
-                    "state": TelegramLinkState.ACTIVE,
-                    "linked_at": datetime.now(UTC),
-                    "disabled_at": None,
-                },
-            )
-        )
-        # Анти-фарм бонуса: chat_id помечается ИСПОЛЬЗОВАННЫМ при первой линковке; бонус —
-        # только если И чат новый, И у юзера бонуса ещё не было (перелинковка не фармится).
-        chat_fresh = await session.scalar(
-            pg_insert(TgBonusChat)
-            .values(chat_id=chat_id)
-            .on_conflict_do_nothing(index_elements=["chat_id"])
-            .returning(TgBonusChat.chat_id)
-        )
+        # Токен живёт 10 минут и мог быть выдан ДО удаления аккаунта: без этой проверки он снова
+        # записал бы chat_id на удалённый аккаунт (и начислил бонус), обходя гашение привязки в
+        # `delete_account`. FOR UPDATE — тот же лок строки, что берёт удаление: одно из двух
+        # идёт строго после другого.
+        owner = await session.get(User, user_id, with_for_update=True)
+        stale = owner is None or owner.deleted_at is not None
         granted = False
-        if chat_fresh is not None:
-            granted = await billing_service.grant_bot_bonus(session, s, user_id)
-        analytics.emit(session, "bot_linked", props={"bonus_granted": granted})
+        if not stale:
+            # Релинк (BA gap 8): chat_id активен у ДРУГОГО юзера → отвязываем старого (без
+            # бонусов).
+            other = await session.scalar(
+                select(TelegramLink).where(
+                    TelegramLink.chat_id == chat_id, TelegramLink.user_id != user_id
+                )
+            )
+            if other is not None:
+                other.chat_id = None
+                other.state = TelegramLinkState.DISABLED
+                other.disabled_at = datetime.now(UTC)
+            await session.flush()
+            await session.execute(
+                pg_insert(TelegramLink)
+                .values(
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    state=TelegramLinkState.ACTIVE,
+                    linked_at=datetime.now(UTC),
+                )
+                .on_conflict_do_update(
+                    index_elements=["user_id"],
+                    set_={
+                        "chat_id": chat_id,
+                        "state": TelegramLinkState.ACTIVE,
+                        "linked_at": datetime.now(UTC),
+                        "disabled_at": None,
+                    },
+                )
+            )
+            # Анти-фарм бонуса: chat_id помечается ИСПОЛЬЗОВАННЫМ при первой линковке; бонус —
+            # только если И чат новый, И у юзера бонуса ещё не было (перелинковка не фармится).
+            chat_fresh = await session.scalar(
+                pg_insert(TgBonusChat)
+                .values(chat_id=chat_id)
+                .on_conflict_do_nothing(index_elements=["chat_id"])
+                .returning(TgBonusChat.chat_id)
+            )
+            if chat_fresh is not None:
+                granted = await billing_service.grant_bot_bonus(session, s, user_id)
+            analytics.emit(session, "bot_linked", props={"bonus_granted": granted})
+    if stale:
+        await _send(
+            s, chat_id, "Ссылка устарела. Открой Профиль → Telegram в приложении SWAP ещё раз."
+        )
+        return "tg_link_expired"
     if granted:
         await _send(
             s,

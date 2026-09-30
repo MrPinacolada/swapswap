@@ -51,7 +51,7 @@ from app.api import users as users_api
 from app.api import vision as vision_api
 from app.api import wardrobe as wardrobe_api
 from app.api import ws as ws_api
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db import engine
 from app.core.errors import register_error_handlers
 from app.core.logging_setup import setup_logging
@@ -225,7 +225,28 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         await engine.dispose()
 
 
-app = FastAPI(title="SWAP API", version="0.1.0", lifespan=lifespan)
+def docs_routes(s: Settings) -> dict[str, str | None]:
+    """Маршруты автодокументации FastAPI: в проде их нет.
+
+    По умолчанию FastAPI вешает `/docs`, `/redoc` и `/openapi.json` на каждый запуск, и в проде
+    полная схема API — ручки с полями, кодами ошибок и admin-путями — была открыта любому
+    без авторизации (сверка спеки 2026-09-30). Секретов в ней нет, но это готовая карта для
+    перебора. Сравнению схем офлайн это не мешает: `app.openapi()` строит схему и без маршрута.
+    """
+    if s.is_prod:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
+
+
+_docs = docs_routes(settings)
+app = FastAPI(
+    title="SWAP API",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=_docs["docs_url"],
+    redoc_url=_docs["redoc_url"],
+    openapi_url=_docs["openapi_url"],
+)
 
 # QS-L2 (B-65): Host-header allowlist. ["*"] (dev default) is a no-op; prod sets real hosts.
 if settings.trusted_hosts != ["*"]:

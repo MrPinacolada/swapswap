@@ -34,8 +34,9 @@
 - **FR-4:** отправка синхронная, через `core/egress.telegram_client` (KZ-туннель по умолчанию,
   `TELEGRAM_VIA_PROXY`); 403 → `BLOCKED` ставится только в путях кассы; 429 `retry_after` и
   backoff не реализованы.
-- **FR-7:** удаление аккаунта мягкое (D-33), CASCADE не срабатывает, а `delete_account` строку
-  `telegram_links` и флаг `telegram_consent` не трогает — привязка переживает удаление.
+- **FR-7:** удаление аккаунта мягкое (D-33), CASCADE не срабатывает, поэтому с 2026-09-30
+  `delete_account` гасит привязку сам (`chat_id` → NULL, `DISABLED`, `telegram_consent = false`),
+  бэклог добран миграцией `c7d4a9e1f2b3`, а бот удалённым аккаунтам не отвечает.
 - **FR-8:** есть `tg_linked`, `tg_link_expired`, `tg_unlinked {reason: user|stop}`, `bot_linked`,
   `bot_bonus_granted`, `bot_nudge:{outcome}`; нет `tg_link_token_issued`, `tg_notif_*`,
   `tg_deeplink_open`. Тесты — `backend/tests/test_tg_bot.py`.
