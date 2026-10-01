@@ -18,6 +18,7 @@ import Animated, {
 import type { EntryExitAnimationFunction } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
+import { LAYOUT_BOUNDS } from '../../lib/lookLayout';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { LookItem, LookLayout, LookSlot, WardrobeItem } from '../../types/wardrobe';
 import { Img } from '../ui/Img';
@@ -90,6 +91,29 @@ const LAYOUT_CLAMP = 0.3;
 const SCALE_MIN = 0.5;
 const SCALE_MAX = 2;
 
+/** Зона касания вещи в конструкторе не меньше этого: щипок двумя пальцами по 46-pt вещи в углу
+ *  (аксессуарный слот — туда же падает вещь без распознанной группы) почти не начинается. Прод
+ *  01.10: «комплект не ресайзился пальцами, добавил верх — он ресайзится». */
+const MIN_TOUCH = 104;
+
+/** Прозрачная кайма вокруг мелкой вещи до `MIN_TOUCH`. */
+function touchPadFor(size: number): number {
+  return Math.max(0, Math.round((MIN_TOUCH - size) / 2));
+}
+
+/** Позиция коробки, выросшей на `pad` со всех сторон: картинка остаётся ровно там, где была. */
+function padPos(pos: ViewStyle, pad: number): ViewStyle {
+  if (pad === 0) return pos;
+  const out: ViewStyle = { ...pos };
+  for (const k of ['top', 'left', 'right', 'bottom'] as const) {
+    const v = pos[k];
+    if (typeof v === 'number') out[k] = v - pad;
+  }
+  if (typeof pos.marginLeft === 'number') out.marginLeft = pos.marginLeft - pad;
+  if (typeof pos.marginTop === 'number') out.marginTop = pos.marginTop - pad;
+  return out;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   'worklet';
   return v < lo ? lo : v > hi ? hi : v;
@@ -124,6 +148,8 @@ interface MovableProps {
   baseDeg: number;
   /** Абсолютная позиция внутри полнокадровой обёртки. */
   posStyle: ViewStyle;
+  /** Сторона картинки вещи: мелкой в конструкторе нужна зона касания шире (`MIN_TOUCH`). */
+  size: number;
   editable: boolean;
   onCommit?: (id: number, layout: LookLayout) => void;
   onRaise?: (id: number) => void;
@@ -148,6 +174,7 @@ function Movable({
   limit,
   baseDeg,
   posStyle,
+  size,
   editable,
   onCommit,
   onRaise,
@@ -251,10 +278,13 @@ function Movable({
       <Animated.View style={[posStyle, style]}>{children}</Animated.View>
     );
 
+  // Кайма растёт на одинаковую величину со всех сторон, поэтому центр, а с ним масштаб и поворот,
+  // остаются на месте; вещи над ней (верх, платье — у них слой выше) касание забирают первыми.
+  const pad = touchPadFor(size);
   return (
     <GestureDetector gesture={Gesture.Simultaneous(Gesture.Exclusive(pan, tap), pinch, rotate)}>
       <Animated.View
-        style={[posStyle, style]}
+        style={[padPos(posStyle, pad), pad > 0 ? { padding: pad } : null, style]}
         accessibilityRole="adjustable"
         accessibilityLabel="Вещь на сцене"
         accessibilityHint="Тап выносит вперёд. Двигай пальцем. Двумя пальцами размер и поворот"
@@ -264,7 +294,9 @@ function Movable({
         ]}
         onAccessibilityAction={(e) => bump(e.nativeEvent.actionName === 'increment' ? 0.1 : -0.1)}
       >
-        {children}
+        {/* Внутренняя коробка ровно по вещи: метки «Отдана» и «+N» стоят от её краёв, а не от
+            края каймы. */}
+        {pad > 0 ? <View>{children}</View> : children}
       </Animated.View>
     </GestureDetector>
   );
@@ -425,6 +457,7 @@ function Garment({
         limit={limit}
         baseDeg={baseDeg}
         posStyle={posStyle}
+        size={size}
         editable={editable}
         onCommit={onCommit}
         onRaise={onRaise}
@@ -641,11 +674,16 @@ export function LookStage({
     // чем оставить ровно внутри, а половина всегда остаётся видимой и достижимой пальцем.
     const rx = Math.max(0, box.w / 2 - size / 4);
     const ry = Math.max(0, box.h / 2 - size / 4);
+    // И не дальше серверной границы (±1 доля, `lib/lookLayout`). Кадр в конструкторе шире базы
+    // сцены, и мелочь из угла тащилась на 1,3 доли: сервер отвечал 422 на весь набор, и образ
+    // переставал сохраняться (прод 01.10).
+    const s = LAYOUT_BOUNDS.shift;
+    const bound = (v: number) => Math.max(-s, Math.min(s, v));
     return {
-      minX: (-rx - cx) / unitW,
-      maxX: (rx - cx) / unitW,
-      minY: (-ry - cy) / unitH,
-      maxY: (ry - cy) / unitH,
+      minX: bound((-rx - cx) / unitW),
+      maxX: bound((rx - cx) / unitW),
+      minY: bound((-ry - cy) / unitH),
+      maxY: bound((ry - cy) / unitH),
     };
   };
 

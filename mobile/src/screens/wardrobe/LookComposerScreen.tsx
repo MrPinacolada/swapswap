@@ -36,6 +36,7 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../../lib/haptics';
+import { layoutPayload } from '../../lib/lookLayout';
 import { track } from '../../lib/telemetry';
 import {
   BUCKET_LABEL,
@@ -518,6 +519,13 @@ export function LookComposerScreen() {
     layoutsRef.current = layouts;
   }, [layouts]);
 
+  // Вещи, которые сейчас на сцене. Раскладка убранной вещи на сервер не едет: прод 01.10 — её
+  // слишком большой сдвиг оставался в наборе и ронял 422 каждое следующее сохранение.
+  const liveIdsRef = useRef<ReadonlySet<number>>(new Set());
+  useEffect(() => {
+    liveIdsRef.current = new Set(desired.keys());
+  }, [desired]);
+
   const flushLayout = useCallback(() => {
     const id = lookIdRef.current;
     // Черновик: вещей на сервере ещё нет, писать раскладку некуда. Она доедет сразу после
@@ -525,13 +533,9 @@ export function LookComposerScreen() {
     // `lookIdRef` пока указывает на строку подбора, и раскладка уехала бы в карточку ленты, хотя
     // человек возит вещи в своём образе.
     if (id == null || forkedRef.current) return;
-    void setLookLayout(
-      id,
-      [...layoutsRef.current.entries()].map(([wardrobe_item_id, layout]) => ({
-        wardrobe_item_id,
-        layout,
-      })),
-    ).catch(() => showToast('Раскладку не удалось сохранить'));
+    void setLookLayout(id, layoutPayload(layoutsRef.current, liveIdsRef.current)).catch(() =>
+      showToast('Раскладку не удалось сохранить'),
+    );
   }, [showToast]);
 
   // Ref на актуальную функцию — нужен размонтированию: таймер там надо не просто погасить, а
@@ -659,13 +663,9 @@ export function LookComposerScreen() {
         if (!mannequinRef.current)
           void setLookMannequin(id, false).catch(() => undefined);
         if (layoutsRef.current.size > 0)
-          void setLookLayout(
-            id,
-            [...layoutsRef.current.entries()].map(([wardrobe_item_id, layout]) => ({
-              wardrobe_item_id,
-              layout,
-            })),
-          ).catch(() => undefined);
+          void setLookLayout(id, layoutPayload(layoutsRef.current, new Set(slots.keys()))).catch(
+            () => undefined,
+          );
         // Carryover-вещь, удалённую этим сейвом (проиграла конфликт), больше не держим локально —
         // иначе снятие победителя «воскресит» её в составе (верификация D-96).
         setCarryover((prev) => prev.filter((it) => slots.has(it.id)));
