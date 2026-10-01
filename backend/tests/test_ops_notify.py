@@ -94,7 +94,7 @@ def test_message_carries_no_pd(event: OpsEvent, payload: dict[str, object]) -> N
 
 def test_request_message_names_the_deadline() -> None:
     """Без дедлайна уведомление не меняет поведение: непонятно, открывать ноутбук сейчас или
-    можно утром. А окно на ответ — 6 часов, после чего сделка сгорает сама."""
+    можно утром. А окно на ответ — 12 часов (D-174), после чего сделка сгорает сама."""
     text = ops_notify.build_text(
         OpsEvent.SEED_DEAL_REQUESTED,
         {"item_title": "Пальто", "item_id": 1, "seed_name": "Марина", "deadline_msk": "14:30"},

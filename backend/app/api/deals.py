@@ -11,7 +11,7 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, File, Form, Response, UploadFile
+from fastapi import APIRouter, File, Form, Query, Response, UploadFile
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -28,6 +28,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, enforce
 from app.models.chat_message import ChatMessage
+from app.models.deal import Deal
 from app.models.enums import DealSettledBy, DealStatus
 from app.models.user import User
 from app.schemas.deal import (
@@ -400,7 +401,11 @@ async def cancel(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRe
 
 
 def build_chat_message_read(
-    msg: ChatMessage, *, storage: StorageProvider, photo_visible: bool
+    msg: ChatMessage,
+    *,
+    storage: StorageProvider,
+    photo_visible: bool,
+    read_by_partner: bool = False,
 ) -> ChatMessageRead:
     """ORM-строка → контракт, с разрешением состояния фото (D-80).
 
@@ -432,6 +437,7 @@ def build_chat_message_read(
         image_w=msg.image_w,
         image_h=msg.image_h,
         image_blurhash=msg.image_blurhash,
+        read_by_partner=read_by_partner,
     )
 
 
@@ -455,8 +461,17 @@ async def chat_history(
     blocked = await chat_service.blocked_message_ids(
         session, [m.id for m in msgs if m.image_key is not None]
     )
+    # D-174: галки. Сделка уже в identity map — `list_messages` проверял по ней участие.
+    deal = await session.get(Deal, deal_id)
+    partner_mark = deal_service.partner_read_up_to(deal, user_id=user.id) if deal else 0
     return [
-        build_chat_message_read(m, storage=storage, photo_visible=m.id not in blocked) for m in msgs
+        build_chat_message_read(
+            m,
+            storage=storage,
+            photo_visible=m.id not in blocked,
+            read_by_partner=m.sender_id == user.id and m.id <= partner_mark,
+        )
+        for m in msgs
     ]
 
 
@@ -499,15 +514,31 @@ async def _notify_ops_seed_side(
 
 
 @router.post("/{deal_id}/chat/read", status_code=204, response_class=Response)
-async def mark_chat_read(deal_id: int, user: CurrentUser, session: SessionDep) -> Response:
+async def mark_chat_read(
+    deal_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    up_to: Annotated[int | None, Query(ge=1)] = None,
+) -> Response:
     """D-110: «я прочитал этот чат» — сдвигает мой водяной знак до последнего сообщения.
 
     Идемпотентно (Notes #10): повторный вызов не откатывает знак назад (`GREATEST` в сервисе), так
     что счётчик не уходит в минус и не залипает. Без статус-гейта — читать чат можно в любом
     статусе сделки, ровно как `GET /chat`; без rate-limit — стоимость O(1), это не отправка фото.
+
+    D-174: `up_to` — последнее сообщение, которое клиент отрисовал (см. сервис). Если знак
+    сдвинулся, второй стороне уходит `deal:read` — ТОЛЬКО по WS, без пуша: галка меняется тихо
+    (UX-гейт), уведомление «она прочитала» и было бы тем давлением, которого боялся D-110.
     """
-    await deal_service.mark_chat_read(session, user_id=user.id, deal_id=deal_id)
+    moved = await deal_service.mark_chat_read(
+        session, user_id=user.id, deal_id=deal_id, up_to=up_to
+    )
     await session.commit()
+    if moved is not None and moved.partner_visible:
+        await manager.send_to_user(
+            moved.partner_id,
+            {"type": "deal:read", "deal_id": deal_id, "read_up_to": moved.read_up_to},
+        )
     return Response(status_code=204)
 
 

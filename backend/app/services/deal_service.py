@@ -853,30 +853,70 @@ async def unread_by_deal(
     return {deal_id: (int(unread or 0), last_at) for deal_id, unread, last_at in rows}
 
 
-async def mark_chat_read(session: AsyncSession, *, user_id: int, deal_id: int) -> None:
+@dataclass(frozen=True)
+class ChatReadMoved:
+    """Знак прочтения сдвинулся (D-174): кому сказать и до какого сообщения."""
+
+    partner_id: int
+    read_up_to: int
+    # Галки видны только там, где виден сам партнёр (`_PARTNER_VISIBLE_STATUSES`): в отменённой
+    # сделке отметку не показываем — legal-гейт, тот же принцип, что у профиля (D-40).
+    partner_visible: bool
+
+
+async def mark_chat_read(
+    session: AsyncSession, *, user_id: int, deal_id: int, up_to: int | None = None
+) -> ChatReadMoved | None:
     """Сдвинуть мой водяной знак до последнего сообщения сделки. Идемпотентно (Notes #10).
 
-    `GREATEST` — вместо лока: повторный или гоняющийся вызов не может откатить знак назад, а
-    значит счётчик не уходит в минус и не залипает. Денежной мутации тут нет, конверт уровня
-    леджера не нужен.
+    Возвращает, куда сдвинулся знак, или None, если сдвигать было некуда — тогда и событие
+    `deal:read` слать незачем.
 
-    Гонка «сообщение партнёра прилетело между чтением истории и этим вызовом» самозаживающая:
-    либо оно попадёт в MAX(id) (тогда станет прочитанным без реального прочтения — но экран чата
-    открыт, и WS отрисует его живьём, человек ничего не теряет), либо не попадёт (останется
-    непрочитанным). Оба исхода безопасны.
+    `up_to` (D-174) — id последнего сообщения, которое клиент реально ОТРИСОВАЛ. Пока знак служил
+    только счётчику непрочитанного, гонка «сообщение прилетело между загрузкой истории и этим
+    вызовом» была безвредной: оно становилось прочитанным, а WS всё равно рисовал его живьём.
+    С галками это видимое собеседнику утверждение «прочитала», и оно обязано быть правдой (гейт
+    BA). Поэтому знак встаёт на последнее сообщение НЕ НОВЕЕ `up_to`. Без `up_to` (старые
+    клиенты до OTA) — прежнее поведение, до последнего сообщения сделки.
+
+    `GREATEST` + `col < newest` — вместо лока: повторный или гоняющийся вызов не может откатить
+    знак назад, а значит счётчик не уходит в минус и не залипает, и сдвиг виден ровно одному из
+    гоняющихся вызовов. Денежной мутации тут нет, конверт уровня леджера не нужен.
     """
     deal = await session.get(Deal, deal_id)
     if deal is None or user_id not in (deal.giver_id, deal.receiver_id):
         raise AppError("deal_not_found", "Сделка не найдена.", 404)
-    newest = (
-        select(func.coalesce(func.max(ChatMessage.id), 0))
-        .where(ChatMessage.deal_id == deal_id)
-        .scalar_subquery()
+    newest_q = select(func.coalesce(func.max(ChatMessage.id), 0)).where(
+        ChatMessage.deal_id == deal_id
     )
-    col = Deal.giver_read_up_to if user_id == deal.giver_id else Deal.receiver_read_up_to
-    await session.execute(
-        update(Deal).where(Deal.id == deal_id).values({col: func.greatest(col, newest)})
+    if up_to is not None:
+        newest_q = newest_q.where(ChatMessage.id <= up_to)
+    newest = newest_q.scalar_subquery()
+    is_giver = user_id == deal.giver_id
+    col = Deal.giver_read_up_to if is_giver else Deal.receiver_read_up_to
+    moved = await session.scalar(
+        update(Deal)
+        .where(Deal.id == deal_id, col < newest)
+        .values({col: func.greatest(col, newest)})
+        .returning(col)
     )
+    if moved is None:
+        return None
+    return ChatReadMoved(
+        partner_id=deal.receiver_id if is_giver else deal.giver_id,
+        read_up_to=int(moved),
+        partner_visible=deal.status in _PARTNER_VISIBLE_STATUSES,
+    )
+
+
+def partner_read_up_to(deal: Deal, *, user_id: int) -> int:
+    """D-174: до какого сообщения чат прочитал ВТОРОЙ участник — для галок у моих сообщений.
+
+    0 там, где партнёр не виден (`_PARTNER_VISIBLE_STATUSES`): в отменённой сделке галок нет.
+    Знак — только наблюдательный: ни таймеры, ни рейтинг его не читают (models/deal.py)."""
+    if deal.status not in _PARTNER_VISIBLE_STATUSES:
+        return 0
+    return deal.receiver_read_up_to if user_id == deal.giver_id else deal.giver_read_up_to
 
 
 @dataclass(frozen=True)

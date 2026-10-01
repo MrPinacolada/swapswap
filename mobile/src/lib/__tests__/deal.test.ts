@@ -7,10 +7,13 @@
  * литеральная: производная от самой функции проверяла бы её саму собой.
  */
 import { color } from '../../theme';
-import type { DealStatus } from '../../types/deal';
+import type { ChatMessage, DealStatus } from '../../types/deal';
 import type { DealRole } from '../deal';
 import {
+  chatReceipt,
   closedChatLine,
+  mergeFreshPage,
+  newestPartnerMessageId,
   dealStatusLabel,
   GIVER_AGREED_NUDGE_HOURS,
   giverAgreedNudge,
@@ -167,5 +170,97 @@ describe('closedChatLine: исход закрытой сделки называ�
 
   it('заявка ещё ждёт ответа: исхода нет, строки нет', () => {
     expect(closedChatLine({ ...base, status: 'REQUESTED', role: 'receiver' })).toBeNull();
+  });
+});
+
+// ── D-174: галки прочтения ─────────────────────────────────────────────────────────────────────
+
+const ME = 7;
+const HER = 9;
+
+function msg(id: number, sender: number | null, extra: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    id,
+    sender_id: sender,
+    text: 'т',
+    created_at: '2026-10-01T10:00:00Z',
+    image_status: 'none',
+    image_url: null,
+    image_w: null,
+    image_h: null,
+    image_blurhash: null,
+    ...extra,
+  };
+}
+
+describe('chatReceipt', () => {
+  const ctx = { userId: ME, status: 'AGREED' as DealStatus, partnerReadUpTo: 0 };
+
+  it('своё отправленное — одна галка, прочитанное по флагу истории — две', () => {
+    expect(chatReceipt(msg(5, ME), ctx)).toBe('sent');
+    expect(chatReceipt(msg(5, ME, { read_by_partner: true }), ctx)).toBe('read');
+  });
+
+  it('знак из WS делает двойными все мои сообщения до него, и только их', () => {
+    const live = { ...ctx, partnerReadUpTo: 5 };
+    expect(chatReceipt(msg(5, ME), live)).toBe('read');
+    expect(chatReceipt(msg(6, ME), live)).toBe('sent');
+  });
+
+  it('флаг из истории не снимается, даже если WS-знака ещё нет', () => {
+    expect(chatReceipt(msg(5, ME, { read_by_partner: true }), { ...ctx, partnerReadUpTo: 0 })).toBe(
+      'read',
+    );
+  });
+
+  it('чужое, системное и неотправленное фото — без галки', () => {
+    expect(chatReceipt(msg(5, HER), ctx)).toBeNull();
+    expect(chatReceipt(msg(5, null), ctx)).toBeNull();
+    expect(chatReceipt(msg(-1, ME, { pending: { uri: 'file://x', failed: false } }), ctx)).toBeNull();
+  });
+
+  it('после отмены галок нет совсем (legal-гейт), в завершённой — остаются', () => {
+    const read = msg(5, ME, { read_by_partner: true });
+    expect(chatReceipt(read, { ...ctx, status: 'CANCELLED' })).toBeNull();
+    expect(chatReceipt(msg(6, ME), { ...ctx, status: 'CANCELLED' })).toBeNull();
+    expect(chatReceipt(read, { ...ctx, status: 'COMPLETED' })).toBe('read');
+  });
+
+  it('без профиля (userId ещё не загружен) галку не угадываем', () => {
+    expect(chatReceipt(msg(5, ME), { ...ctx, userId: null })).toBeNull();
+  });
+});
+
+describe('newestPartnerMessageId', () => {
+  it('берёт новейшее сообщение СОБЕСЕДНИКА, не своё и не системное', () => {
+    const list = [msg(12, ME), msg(11, null), msg(10, HER), msg(8, HER), msg(-3, ME)];
+    expect(newestPartnerMessageId(list, ME)).toBe(10);
+  });
+
+  it('нечего отмечать — null (без вызова сервера)', () => {
+    expect(newestPartnerMessageId([msg(3, ME), msg(2, null)], ME)).toBeNull();
+    expect(newestPartnerMessageId(null, ME)).toBeNull();
+    expect(newestPartnerMessageId([msg(3, HER)], null)).toBeNull();
+  });
+});
+
+describe('mergeFreshPage', () => {
+  it('новое — сверху, галки — из свежей страницы, показанные строки не подменяются', () => {
+    const photo = msg(4, ME, { image_status: 'ready', image_url: 'https://old' });
+    const cur = [msg(5, HER), photo];
+    const page = [
+      msg(6, HER),
+      msg(5, HER),
+      { ...photo, image_url: 'https://new', read_by_partner: true },
+    ];
+    const merged = mergeFreshPage(cur, page);
+    expect(merged.map((m) => m.id)).toEqual([6, 5, 4]);
+    expect(merged[2]?.read_by_partner).toBe(true);
+    expect(merged[2]?.image_url).toBe('https://old'); // кадр не перекачивается
+  });
+
+  it('ничего нового — тот же массив (без лишнего рендера), галку не снимает', () => {
+    const cur = [msg(5, ME, { read_by_partner: true })];
+    expect(mergeFreshPage(cur, [msg(5, ME, { read_by_partner: false })])).toBe(cur);
   });
 });

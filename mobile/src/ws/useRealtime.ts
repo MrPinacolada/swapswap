@@ -30,6 +30,7 @@ export function useRealtime(): void {
   const pushMessage = useChatBridge((s) => s.pushMessage);
   const pushStatus = useChatBridge((s) => s.pushStatus);
   const pushReminder = useChatBridge((s) => s.pushReminder);
+  const pushRead = useChatBridge((s) => s.pushRead);
   const showToast = useToast((s) => s.show);
   const refreshPoints = usePoints((s) => s.refresh);
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -169,6 +170,15 @@ export function useRealtime(): void {
           // T+4/24/48/71ч nudge to confirm receipt (D-26)
           pushReminder(dealId, String(msg.text ?? ''));
           break;
+        case 'deal:read': {
+          // D-174: собеседник прочитал — только тихая смена галки на открытом экране чата. Ни
+          // тоста, ни вибрации: «она прочитала» как уведомление и есть то давление, от которого
+          // предостерегал D-110 (UX-гейт). Закрытый экран событие роняет: история при открытии
+          // приходит с флагами.
+          const upTo = Number(msg.read_up_to);
+          if (Number.isFinite(upTo) && upTo > 0) pushRead(dealId, upTo);
+          break;
+        }
         case 'deal:message': {
           pushMessage(dealId, msg.message as ChatMessage);
           // D-110: до этой правки входящее сообщение не давало НИКАКОГО сигнала — бридж держит
@@ -253,6 +263,7 @@ export function useRealtime(): void {
     pushMessage,
     pushStatus,
     pushReminder,
+    pushRead,
     showToast,
     refreshPoints,
     navigation,

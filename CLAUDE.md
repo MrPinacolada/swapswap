@@ -315,7 +315,7 @@ swapswap/
 
 1. Один WS-эндпоинт `/ws`, JWT в handshake → валидация → подключение в персональную комнату `user:{id}`. Между процессами (API и воркер) события идут через Valkey pub/sub (`ws/manager.py`).
 2. Сервер → клиент:
-   - сделки: `deal:requested`, `deal:accepted`, `deal:declined`, `deal:cancelled`, `deal:giver_confirmed`, `deal:completed` (с `role` / `credit` для получателя события), `deal:disputed`, `deal:resolved`, `deal:post_disputed`, `deal:post_dispute_resolved`, `deal:reminder`, `deal:request_expiring`, `deal:message`;
+   - сделки: `deal:requested`, `deal:accepted`, `deal:declined`, `deal:cancelled`, `deal:giver_confirmed`, `deal:completed` (с `role` / `credit` для получателя события), `deal:disputed`, `deal:resolved`, `deal:post_disputed`, `deal:post_dispute_resolved`, `deal:reminder`, `deal:request_expiring`, `deal:message`, `deal:read` (галки прочтения, D-174: только второй стороне, без пуша);
    - вещи: `item:moderated`, `item:withdrawn`, `item:available`, `item:watched` (первый лайк → тост «Кто-то присматривается»);
    - прочее: `event:published` / `updated` / `cancelled` / `ended`, `billing:credited` / `refunded`, `look:tryon_step` / `partial` / `done` / `failed`, `feedback:replied` (D-128).
    Событий `interest:*` не существует — они из доD-18-й схемы.

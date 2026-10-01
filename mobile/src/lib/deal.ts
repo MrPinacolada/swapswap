@@ -1,5 +1,5 @@
 import { color } from '../theme';
-import type { Deal, DealStatus } from '../types/deal';
+import type { ChatMessage, Deal, DealStatus } from '../types/deal';
 import { pluralRu } from './format';
 
 export type DealRole = 'giver' | 'receiver';
@@ -118,6 +118,66 @@ export function dealExposesPartner(status: DealStatus): boolean {
   );
 }
 
+// ── D-174: галки прочтения ─────────────────────────────────────────────────────────────────────
+
+/** Одна галка — сообщение на сервере; две — собеседник открыл чат после него. */
+export type ChatReceipt = 'sent' | 'read';
+
+/**
+ * Галка у пузыря или null, если её не рисуем вовсе: чужое и системное сообщение, ещё не
+ * отправленное фото, и сделка, где не виден сам партнёр (после отмены — legal-гейт; тот же
+ * принцип, что у профиля, D-40). Сервер в таких статусах флаг и сам не ставит, но одинарная
+ * галка рисуется без него — её гасим здесь.
+ *
+ * «Прочитано» = флаг из истории ИЛИ знак из WS `deal:read`. Галку никогда не снимаем: ответ на
+ * повтор фото приходит с `read_by_partner: false`, а знак собеседника назад не ходит.
+ */
+export function chatReceipt(
+  msg: ChatMessage,
+  ctx: { userId: number | null; status: DealStatus; partnerReadUpTo: number },
+): ChatReceipt | null {
+  if (msg.pending != null || msg.id <= 0) return null;
+  if (ctx.userId == null || msg.sender_id !== ctx.userId) return null;
+  if (!dealExposesPartner(ctx.status)) return null;
+  return msg.read_by_partner || msg.id <= ctx.partnerReadUpTo ? 'read' : 'sent';
+}
+
+/**
+ * Новейшее ОТРИСОВАННОЕ сообщение собеседника — до него и ставим свой знак (`up_to`). Блокер
+ * BA: «прочитано» обязано быть правдой, поэтому знак не может уехать дальше того, что человек
+ * видел. Свои и системные не нужны: счётчик непрочитанного их и так не считает.
+ */
+export function newestPartnerMessageId(
+  messages: ChatMessage[] | null,
+  userId: number | null,
+): number | null {
+  if (!messages || userId == null) return null;
+  let newest: number | null = null;
+  for (const m of messages) {
+    const fromPartner = m.id > 0 && m.sender_id != null && m.sender_id !== userId;
+    if (fromPartner && (newest == null || m.id > newest)) newest = m.id;
+  }
+  return newest;
+}
+
+/**
+ * Догон открытого чата после возврата в приложение: из свежей первой страницы берём новые
+ * сообщения и поставленные галки, остальное не трогаем. Строку целиком не подменяем: у фото там
+ * новая presigned-ссылка, и кадр перекачался бы через blurhash-мигание. Галку не снимаем.
+ */
+export function mergeFreshPage(cur: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const known = new Set(cur.map((m) => m.id));
+  const readNow = new Set(page.filter((m) => m.read_by_partner).map((m) => m.id));
+  const added = page.filter((m) => !known.has(m.id));
+  let changed = added.length > 0;
+  const updated = cur.map((m) => {
+    if (m.read_by_partner || !readNow.has(m.id)) return m;
+    changed = true;
+    return { ...m, read_by_partner: true };
+  });
+  return changed ? [...added, ...updated] : cur;
+}
+
 /** Can THIS user cancel now (T4a/T4b)? Any side in AGREED; receiver-only in GIVER_CONFIRMED
  * (the giver can't cancel after «Я отдала» — sequencing). */
 export function canCancel(deal: Deal, role: DealRole): boolean {
@@ -160,7 +220,9 @@ export function cancelCopy(deal: Deal, role: DealRole): { title: string; body: s
 
 // Accept window for a «Хочу забрать» request — mirrors backend `deal_request_timeout_hours` (D-39).
 // Past it, the expiry worker cancels the request and returns the item to the feed (T1c).
-export const DEAL_REQUEST_TIMEOUT_HOURS = 6;
+// D-174 (owner 2026-10-01): 6 → 12 ч. Это только подпись: сервер авторитетен, и до OTA старый
+// бандл покажет «время истекло» между 6-м и 12-м часом при живой заявке, — поэтому бэк едет первым.
+export const DEAL_REQUEST_TIMEOUT_HOURS = 12;
 
 /** Short urgency label for the accept window, off the deal's `created_at`:
  * «осталось ~4 ч» · «меньше часа» · «время истекло». Drives the badge-less, push-less reminder

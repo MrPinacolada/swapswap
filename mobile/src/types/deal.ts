@@ -63,6 +63,9 @@ export interface ChatMessage {
   image_w: number | null;
   image_h: number | null;
   image_blurhash: string | null;
+  /** D-174: моё сообщение собеседник уже прочитал (только из истории; живой сдвиг — WS
+   *  `deal:read`). Optional: оптимистичный пузырь его не несёт, старый бэк не шлёт. */
+  read_by_partner?: boolean;
   /** Только локально: оптимистичный пузырь до ответа сервера. На сервере такого поля нет. */
   pending?: { uri: string; failed: boolean };
 }

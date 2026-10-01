@@ -1,11 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -54,11 +55,14 @@ import {
 } from '../../lib/chatPhotoState';
 import {
   cancelCopy,
+  chatReceipt,
   closedChatLine,
   dealExposesPartner,
   dealRole,
   dealStatusLabel,
   isChatWritable,
+  mergeFreshPage,
+  newestPartnerMessageId,
   statusChip,
 } from '../../lib/deal';
 import { trustLine } from '../../lib/format';
@@ -134,6 +138,13 @@ export function DealChatScreen() {
     requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }));
   }, []);
   const [reminderText, setReminderText] = useState<string | null>(null);
+  // D-174: знак собеседника из WS `deal:read`. Флаги истории приезжают в самих сообщениях, а
+  // этот знак добавляет живые сдвиги поверх них; назад он не ходит (берём максимум).
+  const [partnerReadUpTo, setPartnerReadUpTo] = useState(0);
+  const isFocused = useIsFocused();
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  /** До какого сообщения мой знак уже отправлен — чтобы не слать одно и то же на каждый рендер. */
+  const markedUpTo = useRef(0);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -179,7 +190,7 @@ export function DealChatScreen() {
   const partnerVisible = dealExposesPartner(deal.status);
 
   // D-110: пока этот экран в фокусе — сделка считается читаемой прямо сейчас. Флаг гасит тост и
-  // счётчик по её сообщениям (useRealtime), а отметка прочтения уезжает на сервер.
+  // счётчик по её сообщениям (useRealtime). Отметка прочтения на сервер — эффектом ниже.
   //
   // Скролла до конца не требуем: список инвертированный, новейшее сообщение и так первое видимое
   // при открытии. «Прочитано = открыл» — то же поведение, что во всех мессенджерах, которыми
@@ -189,10 +200,45 @@ export function DealChatScreen() {
     useCallback(() => {
       useChatBridge.getState().setActiveDeal(deal.id);
       useDeals.getState().clearUnread(deal.id); // гасим сразу, не дожидаясь следующего GET /deals
-      void markChatRead(deal.id).catch(() => undefined); // best-effort: сбой не ломает чтение чата
       return () => useChatBridge.getState().setActiveDeal(null);
     }, [deal.id]),
   );
+
+  // D-174: собеседник видит галки, поэтому знак ставим по ОТРИСОВАННОМУ сообщению собеседника
+  // (`up_to`) и только пока экран на виду: в фокусе навигации и приложение не свёрнуто. Раньше
+  // отметка уходила на фокусе вслепую, до загрузки истории, — для счётчика это было безвредно, а
+  // галкой стало бы «прочитала» про сообщение, которого на экране не было (блокер BA).
+  // Входящее при открытом чате двигает знак здесь же: без этого отправитель видел бы одну
+  // галку, пока его читают живьём.
+  const newestPartnerId = useMemo(
+    () => newestPartnerMessageId(messages, userId),
+    [messages, userId],
+  );
+  useEffect(() => {
+    if (!isFocused || !appActive || newestPartnerId == null) return;
+    if (newestPartnerId <= markedUpTo.current) return;
+    const upTo = newestPartnerId;
+    markChatRead(deal.id, upTo)
+      .then(() => {
+        markedUpTo.current = Math.max(markedUpTo.current, upTo);
+      })
+      .catch(() => undefined); // best-effort: сбой не ломает чтение чата, повторим на следующем
+  }, [deal.id, isFocused, appActive, newestPartnerId]);
+
+  // Возврат из фона с открытым чатом: сокет за это время мог рваться, и ни новые сообщения, ни
+  // `deal:read` не дошли (гейт BA). Догоняем первой страницей — только новое и поставленные
+  // галки (`mergeFreshPage`), уже показанные строки и фото не трогаем.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      const active = next === 'active';
+      setAppActive(active);
+      if (!active) return;
+      getChat(deal.id)
+        .then((page) => setMessages((cur) => (cur == null ? cur : mergeFreshPage(cur, page))))
+        .catch(() => undefined);
+    });
+    return () => sub.remove();
+  }, [deal.id]);
 
   // Первая страница чата. Отдельным эффектом от профиля партнёра ниже, а не одним на двоих:
   // условие показа профиля зависит от статуса, а перечитывать из-за смены статуса ещё и переписку
@@ -256,6 +302,10 @@ export function DealChatScreen() {
       const r = state.reminder;
       if (r && r !== prev.reminder && r.dealId === deal.id) {
         setReminderText(r.text);
+      }
+      const rd = state.read;
+      if (rd && rd !== prev.read && rd.dealId === deal.id) {
+        setPartnerReadUpTo((cur) => Math.max(cur, rd.upTo));
       }
     });
   }, [deal.id, refreshPoints]);
@@ -538,6 +588,7 @@ export function DealChatScreen() {
             data={messages}
             inverted
             keyExtractor={(m) => String(m.id)}
+            extraData={partnerReadUpTo}
             renderItem={({ item }) => {
               const mine = item.pending != null || (item.sender_id != null && item.sender_id === userId);
               return (
@@ -568,6 +619,7 @@ export function DealChatScreen() {
                     photoActionsRef.current?.present();
                   }}
                   onRetry={(m) => uploadPhoto(m.id)}
+                  receipt={chatReceipt(item, { userId, status: deal.status, partnerReadUpTo })}
                 />
               );
             }}

@@ -553,7 +553,7 @@ async def request_item(
         sm, user_ids=[view.giver_id], event_type="deal:requested", entity_id=view.deal_id
     )
     # D-88: у посевного аккаунта (D-86) нет ни устройства, ни сокета — заявка видна, только пока
-    # открыта вкладка CRM, а окно на ответ 6 часов. Сообщение обезличенное: наше название вещи,
+    # открыта вкладка CRM, а окно на ответ 12 часов. Сообщение обезличенное: наше название вещи,
     # наше имя профиля и дедлайн; «кто хочет забрать» смотрится в CRM, внутри РФ-контура.
     await _notify_ops_on_seed_request(sm, redis, view, user_id=user.id)
     return DealRead(

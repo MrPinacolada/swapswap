@@ -396,7 +396,10 @@ class Settings(BaseSettings):
     fraud_ban_days: int = 30
 
     # Deal timeouts + cancel penalties (D-20/D-22/D-26; Settings-tunable, no migration).
-    deal_request_timeout_hours: int = 6  # T1c accept window (owner-locked 6ч)
+    # T1c accept window. D-174 (owner 2026-10-01): 6 → 12 ч по отзыву — отдающая не успевала
+    # ответить, и заявка сгорала. Клиент зеркалит: DEAL_REQUEST_TIMEOUT_HOURS
+    # в mobile/src/lib/deal.ts.
+    deal_request_timeout_hours: int = 12
     deal_giver_confirmed_timeout_hours: int = 72  # T6 auto-settle in the giver's favour
     # D-59: окно пост-спора ПОСЛЕ авто-закрытия T6 (только settled_by=AUTO). Открытый параметр —
     # тюнить по метрике «% открытых/удовлетворённых» (PM: >30% удовлетворённых = красный флаг).
@@ -1424,7 +1427,7 @@ class Settings(BaseSettings):
     push_timeout_sec: float = 5.0  # пуш идёт ВНУТРИ запроса — таймаут короткий
     push_retry_max: int = 1  # ретраев СВЕРХ первой попытки; потолок, а не «пока не выйдет»
     push_retry_backoff_sec: float = 0.5
-    push_ttl_sec: int = 3600  # протухший пуш о заявке хуже молчания (окно ответа 6 часов)
+    push_ttl_sec: int = 3600  # протухший пуш о заявке хуже молчания (окно ответа 12 часов)
     # Тихие часы (D-129 п.3): в окно [start, end) по МЕСТНОМУ времени получателя пуш НЕ
     # доставляется (отбрасывается, не откладывается — см. push_service.notify). Все три города
     # UTC+3, но час считается через zoneinfo явно, а не фиксированным офсетом.

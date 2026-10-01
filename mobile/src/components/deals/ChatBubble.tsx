@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 
 import { Img } from '../ui/Img';
+import type { ChatReceipt } from '../../lib/deal';
 import { color, font, radius } from '../../theme';
 import type { ChatMessage } from '../../types/deal';
 
@@ -45,7 +46,32 @@ interface Props {
   onOpen: (msg: ChatMessage) => void;
   onLongPress: (msg: ChatMessage) => void;
   onRetry: (msg: ChatMessage) => void;
+  /** D-174: галка у своего сообщения; null — не рисуем (см. `chatReceipt`). */
+  receipt?: ChatReceipt | null;
 }
+
+/** Галки прочтения (D-174, «как в Telegram»). Ionicons-глифы квадратные: одна и две галки
+ *  занимают один и тот же бокс, поэтому время не сдвигается, когда галка становится двойной.
+ *  Различие несёт ФОРМА, цвет только подкрепляет: muted и accentDeep почти равны по яркости
+ *  (impeccable/ux-гейт), а поверх кадра обе белые. */
+function ReceiptMark({ receipt, onPhoto }: { receipt: ChatReceipt; onPhoto?: boolean }) {
+  const tint = onPhoto ? color.white : receipt === 'read' ? color.accentDeep : color.muted;
+  return (
+    <Ionicons
+      name={receipt === 'read' ? 'checkmark-done' : 'checkmark'}
+      size={RECEIPT_SIZE}
+      color={tint}
+    />
+  );
+}
+
+function metaLabel(iso: string, receipt: ChatReceipt | null | undefined): string | undefined {
+  if (!receipt) return undefined;
+  return `${receipt === 'read' ? 'Прочитано' : 'Отправлено'}, ${time(iso)}`;
+}
+
+/** 14 при времени 11pt: меньше — галка слипается в пятно, больше — спорит с текстом. */
+const RECEIPT_SIZE = 14;
 
 /** One chat row. System messages (sender_id null) render as a centered muted chip, never a
  * user bubble (D-25). Own messages sit right (rose tint); the counterparty sits left.
@@ -66,6 +92,7 @@ export function ChatBubble({
   onOpen,
   onLongPress,
   onRetry,
+  receipt,
 }: Props) {
   const { width: winWidth } = useWindowDimensions();
   if (msg.sender_id == null) {
@@ -103,6 +130,7 @@ export function ChatBubble({
             onOpen={onOpen}
             onLongPress={onLongPress}
             onRetry={onRetry}
+            receipt={receipt}
           />
         ) : null}
 
@@ -113,9 +141,14 @@ export function ChatBubble({
         {/* У кадра без подписи время садится ПОВЕРХ нижнего края на мягкой подложке: отдельная
             строка под фото добавила бы пустую полосу и сломала плотность ленты. */}
         {hasPhoto && !msg.text ? null : (
-          <Text style={[styles.time, hasPhoto ? styles.timePhoto : null]}>
-            {time(msg.created_at)}
-          </Text>
+          <View
+            style={[styles.meta, hasPhoto ? styles.metaPhoto : null]}
+            accessible={receipt != null}
+            accessibilityLabel={metaLabel(msg.created_at, receipt)}
+          >
+            <Text style={styles.time}>{time(msg.created_at)}</Text>
+            {receipt ? <ReceiptMark receipt={receipt} /> : null}
+          </View>
         )}
       </View>
     </View>
@@ -135,6 +168,7 @@ function PhotoBody({
   onOpen,
   onLongPress,
   onRetry,
+  receipt,
 }: Props & { width: number; height: number; hasCaption: boolean }) {
   // Скругления кадру задаём ЯВНО, а не надеемся на overflow родителя: на iOS вложенный
   // overflow не докатывает радиус пузыря до дочерней плитки, и у сообщения с подписью углы
@@ -244,8 +278,13 @@ function PhotoBody({
       />
       {/* Время на самом кадре — только когда подписи нет (иначе оно уже стоит под текстом). */}
       {msg.text ? null : (
-        <View style={styles.stamp}>
+        <View
+          style={styles.stamp}
+          accessible={receipt != null}
+          accessibilityLabel={metaLabel(msg.created_at, receipt)}
+        >
           <Text style={styles.stampText}>{time(msg.created_at)}</Text>
+          {receipt ? <ReceiptMark receipt={receipt} onPhoto /> : null}
         </View>
       )}
     </Pressable>
@@ -284,16 +323,18 @@ const styles = StyleSheet.create({
   },
   text: { fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.ink },
   caption: { paddingHorizontal: 13, paddingTop: 9 },
-  time: {
-    fontFamily: font.regular,
-    fontSize: 11,
-    color: color.muted,
+  // Время и галка — одна строка справа снизу (D-174). Отступы прежние, их держала строка времени.
+  meta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     alignSelf: 'flex-end',
     marginTop: 2,
     paddingRight: 5,
   },
   // У фото-пузыря своих полей нет, поэтому время отбивается само — иначе липнет к углу кадра.
-  timePhoto: { paddingRight: 13, paddingBottom: 9, marginTop: 1 },
+  metaPhoto: { paddingRight: 13, paddingBottom: 9, marginTop: 1 },
+  time: { fontFamily: font.regular, fontSize: 11, color: color.muted },
   tile: { overflow: 'hidden', backgroundColor: color.surfaceSunk },
   fill: { width: '100%', height: '100%' },
   // Подложка поверх кадра — для «отправляю», «не отправилось» и свёрнутого состояния. Тёмная,
@@ -340,6 +381,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 6,
     bottom: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     borderRadius: radius.pill,
     paddingHorizontal: 8,
     paddingVertical: 3,

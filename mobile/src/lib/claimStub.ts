@@ -92,7 +92,7 @@ export interface ClaimIdle {
 export interface ClaimLive {
   phase: Exclude<ClaimPhase, 'idle'>;
   item: ClaimItem;
-  /** 4.2: первая заявка в жизни — строка про хозяйку и 6 часов, таймер 8 с. */
+  /** 4.2: первая заявка в жизни — строка про хозяйку и 12 часов (D-174), таймер 8 с. */
   first: boolean;
   /** Свободный остаток по стору (`available − committed`); null = стор ещё не знает. */
   free: number | null;
@@ -587,7 +587,7 @@ export const CLAIM_COPY = {
   /** Всегда целиком: «Оставить» без продолжения не отвечает, где вещь окажется (owner
    * 2026-09-03). Не влезает рядом с кнопкой — переезжает под неё (`claimActionsFit`). */
   secondary: 'Оставить в избранном',
-  first_line: 'Хозяйка увидит твой профиль. На ответ у неё 6 часов.',
+  first_line: 'Хозяйка увидит твой профиль. На ответ у неё 12 часов.',
   insufficient_link: 'Отдать вещь →',
   sending_a11y: 'Отправляем заявку',
   sent_title: 'Заявка отправлена',

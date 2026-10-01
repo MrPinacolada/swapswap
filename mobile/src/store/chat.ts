@@ -10,6 +10,8 @@ interface ChatBridge {
   message: { dealId: number; msg: ChatMessage; seq: number } | null;
   status: { dealId: number; status: DealStatus; seq: number } | null;
   reminder: { dealId: number; text: string; seq: number } | null;
+  /** D-174: собеседник прочитал чат до сообщения `upTo` (WS `deal:read`) — галки становятся двойными. */
+  read: { dealId: number; upTo: number; seq: number } | null;
   /** D-110: сделка, чат которой сейчас на экране и в фокусе. Нужна, чтобы НЕ показывать тост и
    * НЕ зажигать счётчик по сообщению, которое человек прямо сейчас видит живьём. Ставится
    * `useFocusEffect` в DealChatScreen, снимается при уходе. */
@@ -18,6 +20,7 @@ interface ChatBridge {
   pushMessage: (dealId: number, msg: ChatMessage) => void;
   pushStatus: (dealId: number, status: DealStatus) => void;
   pushReminder: (dealId: number, text: string) => void;
+  pushRead: (dealId: number, upTo: number) => void;
 }
 
 let seq = 0;
@@ -26,6 +29,7 @@ export const useChatBridge = create<ChatBridge>((set) => ({
   message: null,
   status: null,
   reminder: null,
+  read: null,
   activeDealId: null,
   setActiveDeal: (dealId) => set({ activeDealId: dealId }),
   pushMessage: (dealId, msg) => {
@@ -39,5 +43,9 @@ export const useChatBridge = create<ChatBridge>((set) => ({
   pushReminder: (dealId, text) => {
     seq += 1;
     set({ reminder: { dealId, text, seq } });
+  },
+  pushRead: (dealId, upTo) => {
+    seq += 1;
+    set({ read: { dealId, upTo, seq } });
   },
 }));

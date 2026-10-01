@@ -34,7 +34,13 @@ async def _user(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
         return u.id
 
 
-async def _deal(sm: async_sessionmaker[AsyncSession], *, giver: int, receiver: int) -> int:
+async def _deal(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    giver: int,
+    receiver: int,
+    status: DealStatus = DealStatus.AGREED,
+) -> int:
     async with sm() as s, s.begin():
         c = Category(key="DRESSES", name="Платья", base_price_points=9)
         s.add(c)
@@ -48,9 +54,7 @@ async def _deal(sm: async_sessionmaker[AsyncSession], *, giver: int, receiver: i
         )
         s.add(item)
         await s.flush()
-        deal = Deal(
-            item_id=item.id, giver_id=giver, receiver_id=receiver, status=DealStatus.AGREED
-        )
+        deal = Deal(item_id=item.id, giver_id=giver, receiver_id=receiver, status=status)
         s.add(deal)
         await s.flush()
         return deal.id
@@ -58,9 +62,12 @@ async def _deal(sm: async_sessionmaker[AsyncSession], *, giver: int, receiver: i
 
 async def _say(
     sm: async_sessionmaker[AsyncSession], deal_id: int, sender_id: int | None, text: str
-) -> None:
+) -> int:
     async with sm() as s, s.begin():
-        s.add(ChatMessage(deal_id=deal_id, sender_id=sender_id, text=text))
+        msg = ChatMessage(deal_id=deal_id, sender_id=sender_id, text=text)
+        s.add(msg)
+        await s.flush()
+        return msg.id
 
 
 async def _deals(api: httpx.AsyncClient, uid: int) -> list[dict]:
@@ -164,8 +171,116 @@ async def test_unread_absent_on_action_responses(
     did = await _deal(sm, giver=giver, receiver=receiver)
     await _say(sm, did, giver, "привет")
 
-    sent = await api.post(
-        f"/deals/{did}/chat", headers=_auth(receiver), json={"text": "и тебе"}
-    )
+    sent = await api.post(f"/deals/{did}/chat", headers=_auth(receiver), json={"text": "и тебе"})
     assert sent.status_code == 201
     assert "unread_count" not in sent.json()  # ChatMessageRead, а не DealRead — счётчика там нет
+    # D-174: только что родившееся сообщение прочитанным быть не может.
+    assert sent.json()["read_by_partner"] is False
+
+
+# ── D-174: галки прочтения ─────────────────────────────────────────────────────────────────────
+
+
+async def _chat_flags(api: httpx.AsyncClient, did: int, uid: int) -> dict[int, bool]:
+    r = await api.get(f"/deals/{did}/chat", headers=_auth(uid))
+    assert r.status_code == 200
+    return {m["id"]: m["read_by_partner"] for m in r.json()}
+
+
+def _ws_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, dict[str, object]]]:
+    from app.ws.manager import manager
+
+    sent: list[tuple[int, dict[str, object]]] = []
+
+    async def _record(user_id: int, payload: dict[str, object]) -> None:
+        sent.append((user_id, payload))
+
+    monkeypatch.setattr(manager, "send_to_user", _record)
+    return sent
+
+
+async def test_history_marks_only_my_messages_the_partner_read(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Флаг стоит у МОИХ сообщений до знака партнёра. Чужие и системные — никогда: галка
+    рисуется только в своём пузыре, и флаг у чужого сообщения означал бы, что клиент гадает."""
+    giver = await _user(sm, "+79995551012")
+    receiver = await _user(sm, "+79995551013")
+    did = await _deal(sm, giver=giver, receiver=receiver)
+    system = await _say(sm, did, None, "Договоритесь о встрече")
+    first = await _say(sm, did, giver, "раз")
+    second = await _say(sm, did, giver, "два")
+    await api.post(f"/deals/{did}/chat/read", headers=_auth(receiver))
+    third = await _say(sm, did, giver, "три")
+    answer = await _say(sm, did, receiver, "ответ")
+
+    giver_view = await _chat_flags(api, did, giver)
+    assert giver_view == {system: False, first: True, second: True, third: False, answer: False}
+    # У получателя своё «ответ» отдающая ещё не открывала; чужие флагов не несут.
+    assert not any((await _chat_flags(api, did, receiver)).values())
+
+
+async def test_up_to_caps_the_mark_at_what_was_rendered(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Блокер BA: знак встаёт по ОТРИСОВАННОМУ сообщению. Пришедшее после отрисовки не получает
+    галку и остаётся в счётчике непрочитанного. `up_to` больше последнего id — не беда: знак
+    встаёт на настоящее последнее сообщение, а не на выдуманный id."""
+    giver = await _user(sm, "+79995551014")
+    receiver = await _user(sm, "+79995551015")
+    did = await _deal(sm, giver=giver, receiver=receiver)
+    seen = await _say(sm, did, giver, "увидела")
+    late = await _say(sm, did, giver, "прилетело позже")
+
+    r = await api.post(f"/deals/{did}/chat/read?up_to={seen}", headers=_auth(receiver))
+    assert r.status_code == 204
+    assert await _chat_flags(api, did, giver) == {seen: True, late: False}
+    assert (await _deals(api, receiver))[0]["unread_count"] == 1
+
+    await api.post(f"/deals/{did}/chat/read?up_to={late + 1000}", headers=_auth(receiver))
+    assert await _chat_flags(api, did, giver) == {seen: True, late: True}
+    async with sm() as s:
+        assert (await s.get(Deal, did)).receiver_read_up_to == late  # type: ignore[union-attr]
+
+
+async def test_read_event_goes_to_partner_only_and_only_on_move(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`deal:read` — второй стороне и только при реальном сдвиге. Повтор, откат `up_to` назад и
+    пустой чат молчат: иначе каждое открытие экрана дёргало бы клиент собеседника впустую."""
+    sent = _ws_recorder(monkeypatch)
+    giver = await _user(sm, "+79995551016")
+    receiver = await _user(sm, "+79995551017")
+    did = await _deal(sm, giver=giver, receiver=receiver)
+
+    await api.post(f"/deals/{did}/chat/read", headers=_auth(receiver))  # пустой чат
+    assert sent == []
+
+    first = await _say(sm, did, giver, "раз")
+    second = await _say(sm, did, giver, "два")
+    await api.post(f"/deals/{did}/chat/read?up_to={second}", headers=_auth(receiver))
+    assert sent == [(giver, {"type": "deal:read", "deal_id": did, "read_up_to": second})]
+
+    sent.clear()
+    await api.post(f"/deals/{did}/chat/read?up_to={second}", headers=_auth(receiver))
+    await api.post(f"/deals/{did}/chat/read?up_to={first}", headers=_auth(receiver))
+    await api.post(f"/deals/{did}/chat/read", headers=_auth(receiver))
+    assert sent == []
+
+
+async def test_cancelled_deal_shows_no_receipts(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Legal-гейт: после отмены отметку о прочтении не показываем — как и профиль (D-40). Сам
+    знак при этом двигается: счётчик непрочитанного живёт в любом статусе."""
+    sent = _ws_recorder(monkeypatch)
+    giver = await _user(sm, "+79995551018")
+    receiver = await _user(sm, "+79995551019")
+    did = await _deal(sm, giver=giver, receiver=receiver, status=DealStatus.CANCELLED)
+    msg = await _say(sm, did, giver, "жаль")
+
+    assert (await api.post(f"/deals/{did}/chat/read", headers=_auth(receiver))).status_code == 204
+    assert sent == []
+    assert await _chat_flags(api, did, giver) == {msg: False}
+    async with sm() as s:
+        assert (await s.get(Deal, did)).receiver_read_up_to == msg  # type: ignore[union-attr]

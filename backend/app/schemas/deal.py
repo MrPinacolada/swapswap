@@ -143,6 +143,11 @@ class ChatMessageRead(BaseModel):
     image_w: int | None = None
     image_h: int | None = None
     image_blurhash: str | None = None
+    # D-174: галки. True только у МОИХ сообщений, которые второй участник уже прочитал (его знак
+    # D-110 ≥ id). Заполняет одна история чата; в ответах отправки и в WS `deal:message` — False
+    # (сообщение только что родилось), живой сдвиг приходит событием `deal:read`. Клиент рисует
+    # галки по «флаг ИЛИ id ≤ read_up_to из WS» и никогда не снимает уже поставленную.
+    read_by_partner: bool = False
 
 
 class ReceiverConfirmIn(BaseModel):

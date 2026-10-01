@@ -84,7 +84,11 @@ export function getDealPartner(dealId: number): Promise<CounterpartyProfile> {
 
 /** D-110: «я прочитал этот чат» — сдвигает мой водяной знак до последнего сообщения.
  * Идемпотентна: повторный вызов не откатывает знак назад, поэтому её безопасно звать на каждое
- * входящее сообщение, пока экран чата в фокусе. */
-export function markChatRead(dealId: number): Promise<void> {
-  return api<void>(`/deals/${dealId}/chat/read`, { method: 'POST' });
+ * входящее сообщение, пока экран чата в фокусе.
+ *
+ * D-174: `upTo` — последнее ОТРИСОВАННОЕ сообщение. Собеседник теперь видит галки, и знак не
+ * имеет права уехать дальше того, что человек видел на экране. */
+export function markChatRead(dealId: number, upTo?: number): Promise<void> {
+  const q = upTo != null ? `?up_to=${upTo}` : '';
+  return api<void>(`/deals/${dealId}/chat/read${q}`, { method: 'POST' });
 }

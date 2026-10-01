@@ -1388,7 +1388,7 @@ Single-slot: частичный уникальный индекс `uq_deal_live_
 ### 6.3. Корешок: заявка прямо из ленты (D-133)
 
 - После подтверждения сервером свайпа вправо внутри рамки карточки появляется **корешок** — талон с фото сохранённой вещи, ценой против свободного остатка (`available − committed`) и кнопкой «Хочу забрать». Тап шлёт тот же `POST /items/{id}/request?source=feed_prompt`; экономика не меняется (`mobile/src/components/feed/ClaimStub.tsx`, редьюсер `mobile/src/lib/claimStub.ts`, `mobile/src/screens/feed/FeedScreen.tsx`).
-- Таймеры `CLAIM_MS` (`lib/claimStub.ts`): предложение 6 с, первая заявка в жизни 8 с (строка «Хозяйка увидит твой профиль. На ответ у неё 6 часов.»; признак — серверный `request_hint_seen` из `/users/me`), «Заявка отправлена · Отменить» 3 с, «отменена» 2,5 с, «уже забрали / хозяйка ушла / хозяйка уже приняла» 3 с, ошибка 8 с, со скринридером 15 с; «сначала имя» и запрос в полёте — без таймера. Ack сервера позже 4 с после свайпа — корешок не показывается.
+- Таймеры `CLAIM_MS` (`lib/claimStub.ts`): предложение 6 с, первая заявка в жизни 8 с (строка «Хозяйка увидит твой профиль. На ответ у неё 12 часов.»; признак — серверный `request_hint_seen` из `/users/me`), «Заявка отправлена · Отменить» 3 с, «отменена» 2,5 с, «уже забрали / хозяйка ушла / хозяйка уже приняла» 3 с, ошибка 8 с, со скринридером 15 с; «сначала имя» и запрос в полёте — без таймера. Ack сервера позже 4 с после свайпа — корешок не показывается.
 - Крестик во всех состояниях: в предложении = «Оставить в избранном», после отправки только прячет. После **трёх явных отказов** за сессию (крестик, «Оставить», полный таймаут) корешок не показывается до холодного старта (`CLAIM_SUPPRESS_AFTER = 3`); свайп дальше, подмена следующим правым свайпом, навигация и сброс колоды отказом не считаются; успешная заявка из корешка сбрасывает счётчик.
 - «Отменить» после отправки = `POST /deals/{id}/withdraw` (§6.4), затем клиент повторно ставит избранное (`swipeRight` без сигналов): `request` удалил `Favorite`, `withdraw` его не восстанавливает.
 - Ошибки рисуются из структурных `details`: `already_requested.mine`, `insufficient_points.{need, free, committed}`.
@@ -1412,7 +1412,7 @@ Single-slot: частичный уникальный индекс `uq_deal_live_
 
 **T1c «Отклонить»** — `POST /deals/{id}/decline`: только из `REQUESTED` (иначе 409); `Deal → CANCELLED` (`GIVER_DECLINE`), `Item: PENDING_ACCEPTANCE → ACTIVE`; холда не было → ни RELEASE, ни штрафа. WS `deal:declined` получателю с названием вещи, пуш ему же, `item:available` избранщикам.
 
-**Окно ответа** — `deal_request_timeout_hours = 6` от `Deal.created_at`: истёкшую заявку закрывает воркер (§6.8) с `REQUEST_TIMEOUT`, без журнала и штрафа. За час до сгорания отдающей уходит пуш `deal:request_expiring`. Мобилка дублирует 6 ч константой `DEAL_REQUEST_TIMEOUT_HOURS` для отсчёта (`mobile/src/lib/deal.ts`).
+**Окно ответа** — `deal_request_timeout_hours = 12` (D-174, было 6) от `Deal.created_at`: истёкшую заявку закрывает воркер (§6.8) с `REQUEST_TIMEOUT`, без журнала и штрафа. За час до сгорания отдающей уходит пуш `deal:request_expiring`. Мобилка дублирует 12 ч константой `DEAL_REQUEST_TIMEOUT_HOURS` для отсчёта (`mobile/src/lib/deal.ts`).
 
 ### 6.6. Двухфазное подтверждение передачи (T2 → T3) и состояние вещи (D-54)
 
@@ -1436,7 +1436,7 @@ Single-slot: частичный уникальный индекс `uq_deal_live_
 
 | Шаг | Условие | Параметр | Действие |
 |---|---|---|---|
-| T1c авто-отклонение | `REQUESTED`, `created_at` старше окна | `deal_request_timeout_hours = 6` | `→ CANCELLED` (`REQUEST_TIMEOUT`), `Item → ACTIVE`; без журнала и штрафа; WS и пуш `deal:cancelled` обеим, `item:available` избранщикам |
+| T1c авто-отклонение | `REQUESTED`, `created_at` старше окна | `deal_request_timeout_hours = 12` | `→ CANCELLED` (`REQUEST_TIMEOUT`), `Item → ACTIVE`; без журнала и штрафа; WS и пуш `deal:cancelled` обеим, `item:available` избранщикам |
 | Предупреждение о сгорании | `REQUESTED`, до окна < 1 ч, вещь в обороте | тот же + `lead_hours = 1` | пуш `deal:request_expiring` **только отдающей**, один раз на заявку (Valkey NX `reminder:request_expiry:{deal}`, 7 сут.); в тихие часы теряется |
 | ~~T5 авто-отмена `AGREED`~~ | **снято, D-141 (2026-09-08)** | `deal_agreed_timeout_hours` и `agreed_timeout_penalty` удалены | `AGREED` живёт, пока одна из сторон не нажмёт «Отменить» или отдающая не нажмёт «Я отдала»; воркер `AGREED` не трогает |
 | T6 авто-зачёт | `GIVER_CONFIRMED`, не в споре, `giver_confirmed_at` старше окна, вещь не выведена из оборота (`WITHDRAWN`/`REJECTED`) | `deal_giver_confirmed_timeout_hours = 72` | `→ COMPLETED` в пользу отдающей: `CREDIT`, `Item → HANDED_OVER`, `settled_by = AUTO`, системное сообщение «Вещь засчитана как полученная…»; получатель без штрафа; WS `deal:completed` (с `role`/`credit`) и пуш обеим |
@@ -1487,7 +1487,8 @@ Single-slot: частичный уникальный индекс `uq_deal_live_
 ### 6.12. Чат сделки и фото в чате (D-80)
 
 - Чат открывается принятием (`AGREED`); писать можно в `AGREED / GIVER_CONFIRMED / DISPUTED`, читать — в любом статусе, только участникам (`backend/app/services/chat_service.py::_WRITABLE`). Текст ≤ `CHAT_TEXT_MAX = 2000` (`backend/app/schemas/deal.py`). История — `GET /deals/{id}/chat?cursor&limit` (курсор, новые сверху, `limit` по умолчанию 30). Сообщение сохраняется в БД до рассылки, WS `deal:message` обоим; пуш — только не-отправителю, не чаще раза в `push_chat_min_interval_sec = 60` на пару (сделка, адресат), дедуп по id сообщения и пропуск, если адресат уже прочитал.
-- Непрочитанное (D-110): `POST /deals/{id}/chat/read` двигает водяной знак `giver_read_up_to` / `receiver_read_up_to` через `GREATEST`; `GET /deals` отдаёт `unread_count` и `last_message_at`. Эти поля контрагенту не показываются и не влияют на таймеры и рейтинг (`backend/app/models/deal.py`).
+- Непрочитанное (D-110): `POST /deals/{id}/chat/read[?up_to=<id>]` двигает водяной знак `giver_read_up_to` / `receiver_read_up_to` через `GREATEST`, не дальше `up_to` — последнего отрисованного клиентом сообщения (D-174); `GET /deals` отдаёт `unread_count` и `last_message_at`. Знак не влияет на таймеры и рейтинг (`backend/app/models/deal.py`).
+- Галки прочтения (D-174): `GET /deals/{id}/chat` ставит `read_by_partner = true` у моих сообщений с id ≤ знака второй стороны; при сдвиге знака второй стороне уходит WS `deal:read {deal_id, read_up_to}`, без пуша. Только булево «прочитано», без времени и «в сети»; в `CANCELLED` (и `REQUESTED`) галок нет — те же статусы, что у профиля партнёра (`_PARTNER_VISIBLE_STATUSES`). Клиент: одна галка `checkmark` (`muted`), две `checkmark-done` (`accentDeep`), на фото без подписи — белым (`components/deals/ChatBubble.tsx`, `lib/deal.ts::chatReceipt`).
 - **Фото** — `POST /deals/{id}/chat/photo` (multipart: `photo`, `client_message_id` 8…64 символа `[A-Za-z0-9_-]`, `caption?`). Выключатель `chat_photos_enabled = False` (выключает только отправку; 422 `feature_disabled`). Обработка на бэке: декодер, EXIF/GPS-strip, ресайз до `chat_photo_max_dimension = 1600`, blurhash; ≤ `chat_photo_max_bytes = 8 МБ`. Лимиты: `chat_photo_user_per_hour = 20`, `chat_photo_deal_per_day = 40`, `chat_photo_burst_per_min = 5`; идемпотентность по `client_message_id` на `chat_photo_dedup_ttl_sec = 86 400` (повтор → 200 с той же строкой, в процессе → 409 `upload_in_progress`). Автопроверки содержимого нет (owner, D-80); защита постфактум — жалоба, скрытие кадра до вердикта (`image_status = hidden`, ссылка не отдаётся), блокировка, бан.
 - Ретеншн: чат удаляется через `chat_purge_days = 90` после терминала сделки, фото чата — через `chat_photo_purge_days = 30`, абсолютный потолок `chat_hard_max_days = 365` (`config.py`). Системные сообщения (`sender_id = NULL`) пишутся без имён людей.
 
@@ -1514,7 +1515,7 @@ Single-slot: частичный уникальный индекс `uq_deal_live_
 ```
 REQUESTED ──accept (T1b)──► AGREED ──«Я отдала» (T2)──► GIVER_CONFIRMED ──«Я забрала» (T3) / авто 72 ч (T6)──► COMPLETED
    │                           │                               │                                          │
-   │ decline / 6 ч / отзыв /   │ «Отменить» любая (T4a)        │ «Отменить» получатель (T4b)               └─ пост-спор D-59 (статус не меняется)
+   │ decline / 12 ч / отзыв /  │ «Отменить» любая (T4a)        │ «Отменить» получатель (T4b)               └─ пост-спор D-59 (статус не меняется)
    │ нехватка на accept        ▼                               ▼
    └───────────────────────► CANCELLED ◄──────────────────────┘
                                 ▲
@@ -2731,6 +2732,7 @@ DRAFT ──delete──▶ (строка удалена)
 | `deal:post_dispute_resolved` | обоим | `POST /admin/deals/{id}/post-dispute/resolve` | `deal_id`, `item_id`, `outcome` (`REJECTED`/`FRAUD_CONFIRMED`) | обоим | `refreshPoints`, `bumpList`, тост по `msg.role`; поля `role` в кадре нет, поэтому клиент всегда уходит в ветку «Модератор рассмотрел спор по сделке.» |
 | `deal:reminder` | получателю (лестница после «Я отдала») / обоим (AGREED) | крон `run_deal_timeouts` | `deal_id`, `timepoint`, `text` (название вещи — на ступенях 24/71 ч после «Я отдала», на AGREED-24 и в суточной фазе; ступени 4/48 и AGREED-60 без него) | частично, §12.3 | `pushReminder` в чат-мост |
 | `deal:message` | обоим участникам | `POST /deals/{id}/chat`, `POST /deals/{id}/chat/photo` | `deal_id`, `message` (`ChatMessageRead`) | не-отправителю, §12.3 | `pushMessage`; если открыт не этот чат — счётчик непрочитанного, тост «Новое сообщение в сделке» без текста, `haptics.arrive` |
+| `deal:read` | второй стороне сделки | `POST /deals/{id}/chat/read`, только при сдвиге знака и только в статусах с видимым партнёром | `deal_id`, `read_up_to` | нет | `pushRead`; открытый чат делает галки двойными, без тоста и вибрации (D-174) |
 
 `deal:request_expiring` существует только как пуш, WS-кадра нет.
 
@@ -2805,7 +2807,7 @@ DRAFT ──delete──▶ (строка удалена)
 | `deal:completed` | Вещь дошла | отдающей на «Я забрала»; обоим — T6 и решение спора в пользу отдающей |
 | `deal:cancelled` | Сделка отменилась | см. `deal:cancelled` в §12.2 |
 | `deal:reminder` | Так вы встретились? | получателю на ступенях `4` и `71` ч после «Я отдала» (`_PUSH_REMINDER_TIMEPOINTS`; ступени 24/48 — только WS); обоим на ступени `60` ч после принятия и далее раз в сутки бессрочно (`_PUSH_AGREED_TIMEPOINTS`, суточная фаза D-142 с `day ≥ 3`, `dedup = agreed:day{N}`) |
-| `deal:request_expiring` | Человек ждёт ответа | отдающей, когда до сгорания заявки (`deal_request_timeout_hours = 6`) меньше 1 ч; только пуш |
+| `deal:request_expiring` | Человек ждёт ответа | отдающей, когда до сгорания заявки (`deal_request_timeout_hours = 12`) меньше 1 ч; только пуш |
 | `deal:resolved` | Спор рассмотрели | обоим, решение спора не в пользу отдающей |
 | `deal:post_dispute_resolved` | Спор закрыт | обоим, вердикт по пост-спору |
 | `deal:message` | Тебе написали | не-отправителю, `dedup = id сообщения`, `rate_limit`; не шлётся, если у получателя в этой сделке нет непрочитанных (водяной знак D-110) |
@@ -2887,7 +2889,7 @@ DRAFT ──delete──▶ (строка удалена)
 ### 12.6. Явное закрытие частых галлюцинаций
 
 - **Комнаты `deal:{id}` нет.** Чат сделки и все `deal:*` уходят в личные комнаты `user:{id}` обоих участников; между процессами — через Valkey pub/sub `ws:fanout`.
-- **Индикатора набора, статусов «прочитано» по WS и входящих команд по сокету нет.** Прочтение чата — REST `POST /deals/{id}/chat/read` (D-110).
+- **Индикатора набора и входящих команд по сокету нет.** Прочтение чата — REST `POST /deals/{id}/chat/read` (D-110); сервер → клиент о прочтении сообщает `deal:read` (D-174).
 - **Пуши не ставятся в очередь ARQ.** Они отправляются синхронно в том процессе, где произошло событие: в HTTP-запросе API или внутри задачи/крона воркера.
 - **RuStore Push нет** (D-129 п. 1): транспорты только FCM HTTP v1 и APNs; значение `rustore` в регистрации принимается, но никуда не доставляется. Expo Push Service не используется.
 - **Тихие часы выбрасывают пуш, а не откладывают** (кроме переноса гарда напоминаний до утра).
@@ -3141,7 +3143,7 @@ D-63. Очередь CRM `/admin/user-reports`; модератор решает 
 | `cancel_reason` | Enum `DealCancelReason` (`deal_cancel_reason`) | NULL | Почему CANCELLED (13.15). Пишется во всех ветках отмены; на строках до появления поля — NULL |
 | `rating_exempt` | Boolean | NOT NULL, server_default false | Замороженное на момент отмены решение «эта отмена не идёт в знаменатель рейтинга отменившего» (квота честных отмен). Считается один раз, не пересчитывается |
 | `giver_read_up_to` | BigInteger | NOT NULL, server_default 0 | До какого `chat_messages.id` чат прочитан отдающей (D-110). Не FK: `purge_chats` удаляет сообщения физически |
-| `receiver_read_up_to` | BigInteger | NOT NULL, server_default 0 | То же для получателя. Оба поля **только наблюдательные**: их нельзя читать в `deal_timeout.py` и `rating_service.py` и нельзя отдавать контрагенту |
+| `receiver_read_up_to` | BigInteger | NOT NULL, server_default 0 | То же для получателя. Оба поля **только наблюдательные**: их нельзя читать в `deal_timeout.py` и `rating_service.py`; контрагенту отдаются только как булево «прочитано» (D-174) |
 | `settled_by` | Enum `DealSettledBy` (`deal_settled_by`) | NULL | Кем доведена до COMPLETED (D-59): `RECEIVER` / `AUTO` / `ADMIN`. NULL — закрыта до фичи |
 | `settled_at` | DateTime(tz) | NULL | Честный момент сеттлмента (D-59) |
 | `post_dispute_opened_at` | DateTime(tz) | NULL | Пост-спор (D-59): только при `settled_by = AUTO`, окно `settings.post_dispute_window_hours`. Открытие не трогает статус, вещь и баллы — только флаг и очередь модератору |
@@ -6819,7 +6821,7 @@ ORDER BY cohort_day DESC, liquidity_pct DESC NULLS LAST;
 | Крон | Расписание | Что делает |
 | --- | --- | --- |
 | `worker_heartbeat` | каждую минуту | отпечаток живого воркера для `/health/deep` (и состояние кассы у воркера) |
-| `run_deal_timeouts` | каждые 5 минут (:00, :05, …) | T1c — истечение окна ответа на заявку (`deal_request_timeout_hours = 6`); T6 — автозачёт через `deal_giver_confirmed_timeout_hours = 72` после «Я отдала»; пуш `deal:request_expiring` отдающей; лестница напоминаний получателю `deal_reminder_hours = [4, 24, 48, 71]`; напоминания обеим сторонам по AGREED `deal_agreed_reminder_hours = [24, 60]`. Авто-отмены AGREED нет (D-141) |
+| `run_deal_timeouts` | каждые 5 минут (:00, :05, …) | T1c — истечение окна ответа на заявку (`deal_request_timeout_hours = 12`); T6 — автозачёт через `deal_giver_confirmed_timeout_hours = 72` после «Я отдала»; пуш `deal:request_expiring` отдающей; лестница напоминаний получателю `deal_reminder_hours = [4, 24, 48, 71]`; напоминания обеим сторонам по AGREED `deal_agreed_reminder_hours = [24, 60]`. Авто-отмены AGREED нет (D-141) |
 | `run_event_sweep` | каждые 5 минут | PUBLISHED → ENDED у анонсов после `ends_at` (D-49) |
 | `recompute_feed_scores` | каждые 5 минут | слив буфера показов из Valkey и пересчёт `feed_score` ACTIVE-вещей Даром |
 | `flush_signal_aggregates` | каждые 5 минут со сдвигом на 1 мин (:01, :06, …) | слив Valkey-буферов dwell / zoom в `items` |
@@ -7006,7 +7008,7 @@ ORDER BY cohort_day DESC, liquidity_pct DESC NULLS LAST;
 | Промокоды | `promo_attempts_user_per_hour` / `_per_day` / `promo_attempts_subnet_per_hour` | 5 / 20 / 20 | D-151 |
 | Промокоды | `promo_fail_block_threshold` / `promo_fail_block_hours` | 10 неудач → блок на 24 ч | D-151 |
 | Промокоды | `promo_campaign_min_account_age_hours` / `promo_campaign_daily_emission_max_points` | 0 ч / 500 | D-166 |
-| Сделки | `deal_request_timeout_hours` | 6 | D-20 |
+| Сделки | `deal_request_timeout_hours` | 12 | D-20, D-174 |
 | Сделки | `deal_giver_confirmed_timeout_hours` | 72 | D-20 |
 | Сделки | `post_dispute_window_hours` | 72 (в коде назван открытым параметром) | D-59 |
 | Сделки | `deal_reminder_hours` / `deal_agreed_reminder_hours` | [4, 24, 48, 71] / [24, 60] | D-26, D-141 |
