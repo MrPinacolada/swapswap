@@ -152,6 +152,10 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # dismissed. Значения — свободные строки, серверного enum'а нет (как у push_primer).
         # ПД не несёт: ни id вещи, ни текста, ни чисел баланса.
         "client:claim_stub",  # props: {event, first, shown_ms, reason?}
+        # D-172: плашка над лентой въехала (после ~10 с листания, owner 2026-10-01). ЗНАМЕНАТЕЛЬ
+        # к тапам `push_banner` / `update_banner`: без него доля тапов не считается. `banner` ∈
+        # push | update, `action` ∈ primer | settings (только у push). ПД не несёт.
+        "client:banner_shown",  # props: {banner, action?}
         # ⚠️ Сверка 2026-09-07 (P6, code-fixes.md §6.2) - ШЕСТОЙ зафиксированный разъезд после
         # пяти прежних. `client:ota_reload_failed` мобилка шлёт из
         # `components/update/OtaReloadHost.tsx`, а список о нём не знал, то есть сервер молча
@@ -437,6 +441,9 @@ CLIENT_TAP_TARGETS = frozenset(
         #
         # Первую сверять с этим набором, вторую - с CLIENT_EVENT_ALLOWLIST.
         "push_banner",
+        # D-172: тап «Обновить» на плашке новой версии. До 01.10 плашка тапов не слала вовсе, и
+        # проверить гипотезу владельца («висит всегда — не тыкают») было не на чем.
+        "update_banner",
         # ── D-137: «Витрина» + сессия разбора (§7 FR-6) ────────────────────────────────────────
         # Вписаны ПЕРВЫМ коммитом, до того как мобилка начнёт их слать: незнакомый таргет
         # дропается молча (`api/analytics.py`), и именно так уже терялись `wardrobe_add_open`,

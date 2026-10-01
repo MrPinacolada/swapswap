@@ -84,6 +84,8 @@ import { feedHeader, SHOP_FEED } from '../../lib/shopFeed';
 import type { FeedPosition } from '../../lib/shopFeed';
 import { SHOP_COPY } from '../../lib/shopScreen';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
+import { TG_NUDGES } from '../../lib/tgNudge';
+import { bannerFeedFocus, bannerSwipe } from '../../store/bannerReveal';
 import { retryKindOf } from '../../lib/retryQueue';
 import { countSwipe, track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
@@ -166,7 +168,8 @@ function FreeFeedScreen() {
     if (tgLinked === true) void enableTelegramNotifications(showToast);
     else void connectTelegram('feed_card', showToast);
   }, [tgLinked, showToast]);
-  const tgNudgeNeeded = tgLinked === false || (tgLinked === true && !tgNotify);
+  // На Android бота не зовём вовсе: касса там в приложении (TG_NUDGES, owner 2026-10-01).
+  const tgNudgeNeeded = TG_NUDGES && (tgLinked === false || (tgLinked === true && !tgNotify));
   // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
   // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
@@ -985,6 +988,12 @@ function FreeFeedScreen() {
     tryOnUp ||
     filterUp ||
     geoUp;
+  // D-172: часы въезда плашек над лентой идут там же, где dwell: лента видна и ничто её не
+  // закрывает. Часы общие с лентой Shop (`store/bannerReveal.ts`).
+  useEffect(() => {
+    bannerFeedFocus('darom', !signalsPaused);
+    return () => bannerFeedFocus('darom', false);
+  }, [signalsPaused]);
 
   // L26: переопрос конца колоды — таймером, пока лента на экране и приложение активно, и сразу
   // при возвращении на неё (фокус таба, выход из фона).
@@ -999,6 +1008,7 @@ function FreeFeedScreen() {
     (item: FeedItem, dir: 'take' | 'skip', collected: CardSignals | null) => {
       // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
       countSwipe(dir); // D-60: счётчик эпизода, уедет одним client:session_end при уходе в фон
+      bannerSwipe(); // D-172: первый свайп заводит отсчёт до въезда плашек
       // §4.1: довесок сигналов — шлём всегда (при выключенном серверном сборе он молча
       // игнорируется). Клэмпы дублируют серверные границы: заведомо невалидное (скачок часов)
       // не должно кормить анти-фрод-эвристики §4.5 нашими же артефактами.

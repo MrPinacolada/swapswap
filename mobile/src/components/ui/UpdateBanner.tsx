@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-
 import { checkAppUpdate, openStore } from '../../lib/appUpdate';
-import { color, font, radius, space } from '../../theme';
+import { track } from '../../lib/telemetry';
+import { setBannerEligible, useBannerShown } from '../../store/bannerReveal';
+import { color } from '../../theme';
+import { BannerSlot } from './BannerSlot';
+import { FeedBanner } from './FeedBanner';
 
 /**
  * «Вышла новая версия» — обе платформы, кнопка ведёт в магазин (owner 2026-07-30 → 2026-08-31).
@@ -21,6 +23,9 @@ import { color, font, radius, space } from '../../theme';
  * iOS теперь тоже показывает её: магазин про обновление знает, но человек об этом узнаёт, только
  * когда сам откроет App Store, а автообновление часто выключено или ограничено Wi-Fi.
  *
+ * С 2026-10-01 (D-172) плашка въезжает после ~10 с листания, а не висит с первого кадра, и
+ * нажимается целиком, как плашка уведомлений: одна семья, одно поведение.
+ *
  * Текст («Данные и баллы сохранятся») остаётся верным и для магазина: обновление поверх
  * установки ничего не стирает.
  */
@@ -37,59 +42,33 @@ export function UpdateBanner(): React.JSX.Element | null {
     };
   }, []);
 
-  if (!url) return null;
+  // D-172: въезд после ~10 с листания, в покое колоды (`store/bannerReveal.ts`).
+  useEffect(() => {
+    setBannerEligible('update', url != null);
+  }, [url]);
+  const shown = useBannerShown('update') && url != null;
 
   return (
-    <View style={styles.wrap} accessibilityRole="alert">
-      <View style={styles.icon}>
-        <Ionicons name="arrow-down-circle-outline" size={18} color={color.giveDeep} />
-      </View>
-      <View style={styles.body}>
-        <Text style={styles.title}>Вышла новая версия</Text>
-        {/* Одна строка (owner 2026-08-31): длинный текст рвался на три и налезал на кнопку.
-            Оставлено то единственное, что снимает страх ставить APK поверх — про сохранность. */}
-        <Text style={styles.text} numberOfLines={1}>
-          Данные и баллы сохранятся
-        </Text>
-      </View>
-      <Pressable
-        onPress={() => void openStore(url)}
-        style={({ pressed }) => [styles.cta, pressed && styles.ctaPressed]}
-        accessibilityRole="button"
-        accessibilityLabel="Обновить приложение"
-      >
-        <Text style={styles.ctaText}>Обновить</Text>
-      </Pressable>
-    </View>
+    <BannerSlot shown={shown}>
+      {url ? (
+        <FeedBanner
+          tone="give"
+          icon={<Ionicons name="arrow-down-circle-outline" size={18} color={color.giveDeep} />}
+          title="Вышла новая версия"
+          // Одна мысль (owner 2026-08-31): длинный текст рвался на три строки и налезал на
+          // кнопку. Оставлено то единственное, что снимает страх ставить поверх — про сохранность.
+          body="Данные и баллы сохранятся"
+          cta="Обновить"
+          onPress={() => {
+            // D-172: до 01.10 тапы этой плашки не считались вовсе — проверить гипотезу владельца
+            // («висит всегда, не тыкают») было не на чем.
+            track('client:tap', { target: 'update_banner' });
+            void openStore(url);
+          }}
+          accessibilityLabel="Вышла новая версия. Данные и баллы сохранятся"
+          accessibilityHint="Откроет магазин приложений"
+        />
+      ) : null}
+    </BannerSlot>
   );
 }
-
-const styles = StyleSheet.create({
-  wrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    marginHorizontal: space.gutter,
-    marginBottom: space.sm,
-    paddingVertical: 10,
-    paddingLeft: 12,
-    paddingRight: 12,
-    borderRadius: radius.md,
-    backgroundColor: color.surface,
-    // Зелёный кант — семантика «обновление/вторая жизнь», а не тревога (красный тут врал бы).
-    borderWidth: 1.5,
-    borderColor: color.giveTint,
-  },
-  icon: { width: 26, alignItems: 'center' },
-  body: { flex: 1, minWidth: 0 },
-  title: { fontFamily: font.semibold, fontSize: 14, lineHeight: 18, color: color.ink },
-  text: { fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: color.muted },
-  cta: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radius.btn,
-    backgroundColor: color.btnBg,
-  },
-  ctaPressed: { backgroundColor: color.btnBgHover },
-  ctaText: { fontFamily: font.semibold, fontSize: 13, color: color.white },
-});

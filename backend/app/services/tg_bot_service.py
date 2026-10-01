@@ -597,14 +597,17 @@ async def _handle_link(
             )
             # Анти-фарм бонуса: chat_id помечается ИСПОЛЬЗОВАННЫМ при первой линковке; бонус —
             # только если И чат новый, И у юзера бонуса ещё не было (перелинковка не фармится).
-            chat_fresh = await session.scalar(
-                pg_insert(TgBonusChat)
-                .values(chat_id=chat_id)
-                .on_conflict_do_nothing(index_elements=["chat_id"])
-                .returning(TgBonusChat.chat_id)
-            )
-            if chat_fresh is not None:
-                granted = await billing_service.grant_bot_bonus(session, s, user_id)
+            # D-171: на Android бонуса нет вовсе, и чат тогда НЕ жжём — подключит потом с iOS,
+            # бонус там положен.
+            if owner is not None and bot_bonus_allowed(owner.last_platform):
+                chat_fresh = await session.scalar(
+                    pg_insert(TgBonusChat)
+                    .values(chat_id=chat_id)
+                    .on_conflict_do_nothing(index_elements=["chat_id"])
+                    .returning(TgBonusChat.chat_id)
+                )
+                if chat_fresh is not None:
+                    granted = await billing_service.grant_bot_bonus(session, s, user_id)
             analytics.emit(session, "bot_linked", props={"bonus_granted": granted})
     if stale:
         await _send(
@@ -631,18 +634,41 @@ async def _handle_link(
     return "tg_linked"
 
 
+def bot_bonus_allowed(platform: str | None) -> bool:
+    """D-171 (owner 2026-10-01): бонус за бота — только не на Android.
+
+    На Android касса есть в самом приложении, и бот там ничего не добавляет: приложение больше не
+    зовёт его подключать и не обещает «+2 примерки», так что и начислять их там незачем. На iOS
+    кассы в приложении нет (Apple 3.1.1), бот единственный канал пополнения, бонус остаётся.
+
+    Неизвестная платформа (NULL: человек ни разу не прислал пакет аналитики) бонус НЕ отнимает —
+    iOS-интерфейс его обещает, а Android без единого пакета аналитики на деле не встречается.
+    """
+    return platform != "android"
+
+
 async def grant_bonus_on_consent(
-    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    user_id: int,
+    platform: str | None = None,
 ) -> bool:
     """Бонус за подключение бота, когда привязка появилась САМА (после входа через бота), а
     согласие пришло позже — иначе такой юзер не получил бы +N никогда: `_handle_link` для него
     не выполнялся. Анти-фарм тот же: chat_id жжётся в TgBonusChat, второй раз не сработает.
+
+    `platform` — с чего пришло это согласие. Оно точнее `users.last_platform`: тот обновляется
+    пакетом аналитики и может отстать на устройство. Нет её — берём колонку (D-171).
     True = бонус реально начислен."""
     if not bot_enabled(s):
         return False
     async with sm() as session, session.begin():
         link = await session.get(TelegramLink, user_id)
         if link is None or link.state != TelegramLinkState.ACTIVE or not link.chat_id:
+            return False
+        if platform not in ("android", "ios"):
+            platform = await session.scalar(select(User.last_platform).where(User.id == user_id))
+        if not bot_bonus_allowed(platform):
             return False
         chat_fresh = await session.scalar(
             pg_insert(TgBonusChat)

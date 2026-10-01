@@ -20,7 +20,7 @@ import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
 import type { EditFieldHandle } from '../../components/profile/EditFieldSheet';
 import { ReferralCard } from '../../components/profile/ReferralCard';
 import { TgConnectSheet } from '../../components/telegram/TgConnectSheet';
-import { countProfileVisitAndDecide, resetProfileVisits } from '../../lib/tgNudge';
+import { countProfileVisitAndDecide, resetProfileVisits, TG_NUDGES } from '../../lib/tgNudge';
 import { Button } from '../../components/ui/Button';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { ItemsIcon } from '../../components/ui/icons';
@@ -196,6 +196,8 @@ export function ProfileScreen() {
           void resetProfileVisits();
           return;
         }
+        // Android: шторки нет вовсе, касса в приложении (TG_NUDGES, owner 2026-10-01).
+        if (!TG_NUDGES) return;
         const show = await countProfileVisitAndDecide();
         if (alive && show) tgSheetRef.current?.present();
       });
@@ -706,7 +708,8 @@ export function ProfileScreen() {
           </View>
 
           {/* D-55 PR-M1: Telegram-бот — точка подключения И отвязки (FR-7: отвязка в профиле
-              обязательна). Бейдж «+5» манит, пока не подключён. */}
+              обязательна). Бейдж с бонусом манит, пока не подключён, но только там, где мы вообще
+              зовём в бота: на Android касса в приложении, и строка там просто настройка. */}
           <View style={styles.dividerSet} />
           <Pressable
             style={({ pressed }) => [styles.setRow, pressed && styles.rowPressed]}
@@ -721,11 +724,11 @@ export function ProfileScreen() {
             <View style={styles.setTrailing}>
               {tgLinked === true && tgNotify ? (
                 <Text style={styles.setValue}>Подключено</Text>
-              ) : (
+              ) : TG_NUDGES ? (
                 <View style={styles.tgBadge}>
                   <Text style={styles.tgBadgeText}>+2 примерки</Text>
                 </View>
-              )}
+              ) : null}
               <Ionicons name="chevron-forward" size={18} color={color.muted} />
             </View>
           </Pressable>

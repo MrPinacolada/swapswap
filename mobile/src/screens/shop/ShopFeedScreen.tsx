@@ -55,6 +55,7 @@ import {
 } from '../../lib/shopScreen';
 import type { ShopFilterState } from '../../lib/shopScreen';
 import { track } from '../../lib/telemetry';
+import { bannerFeedFocus, bannerSwipe } from '../../store/bannerReveal';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
@@ -404,6 +405,7 @@ export function ShopFeedScreen() {
     (product: ShopProductCard, dir: ShopSwipeDirection, collected: ShopCardSignals | null) => {
       swiped.current.add(product.id);
       swipeCount.current += 1;
+      bannerSwipe(); // D-172: первый свайп заводит отсчёт до въезда плашек
       if (swipeCount.current === 3) setSwipedThree(true); // указка на переключатель (D-169)
       // S-LOG: довесок решения. interaction_id один на решение — повтор из очереди сервер дедупит.
       const signals = shopDecisionSignals({
@@ -477,6 +479,11 @@ export function ShopFeedScreen() {
     return () => sub.remove();
   }, []);
   const paused = !appActive || !feedFocused || filterUp;
+  // D-172: часы въезда плашек над лентой — общие с лентой Даром (`store/bannerReveal.ts`).
+  useEffect(() => {
+    bannerFeedFocus('shop', !paused);
+    return () => bannerFeedFocus('shop', false);
+  }, [paused]);
 
   const openFree = useCallback(() => switchPosition('free'), [switchPosition]);
   const openSaved = useCallback(() => navigation.navigate('Favorites'), [navigation]);

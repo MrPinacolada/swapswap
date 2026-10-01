@@ -10,6 +10,7 @@ import { color } from '../../theme';
 import type { DealStatus } from '../../types/deal';
 import type { DealRole } from '../deal';
 import {
+  closedChatLine,
   dealStatusLabel,
   GIVER_AGREED_NUDGE_HOURS,
   giverAgreedNudge,
@@ -112,5 +113,59 @@ describe('giverAgreedNudge', () => {
   it('без даты или с мусором — напоминания нет', () => {
     expect(giverAgreedNudge(null, t0)).toBeNull();
     expect(giverAgreedNudge('не дата', t0)).toBeNull();
+  });
+});
+
+describe('closedChatLine: исход закрытой сделки называется один раз (owner 2026-10-01)', () => {
+  const base = { partnerName: 'Лена Петрова', settledBy: null, lastIsSystem: false } as const;
+
+  it('отмена с системным сообщением: футер исход не пересказывает', () => {
+    expect(
+      closedChatLine({ ...base, status: 'CANCELLED', role: 'receiver', lastIsSystem: true }),
+    ).toEqual({ text: 'Чат сохранён как история.', tone: 'muted' });
+  });
+
+  it('отмена без системного сообщения (отказ на заявку): футер называет исход сам', () => {
+    expect(closedChatLine({ ...base, status: 'CANCELLED', role: 'receiver' })?.text).toBe(
+      'Сделка отменена. Чат сохранён.',
+    );
+  });
+
+  it('отдающей тёплая строка с именем при любом завершении', () => {
+    for (const settledBy of ['RECEIVER', 'AUTO', 'ADMIN'] as const) {
+      expect(
+        closedChatLine({ ...base, status: 'COMPLETED', role: 'giver', settledBy, lastIsSystem: true }),
+      ).toEqual({ text: 'Лена забрала вещь. Спасибо, что отдала!', tone: 'give' });
+    }
+  });
+
+  it('получательнице тёплая строка только после её «Я забрала»', () => {
+    expect(
+      closedChatLine({ ...base, status: 'COMPLETED', role: 'receiver', settledBy: 'RECEIVER' }),
+    ).toEqual({ text: 'Лена отдала тебе вещь. Спасибо!', tone: 'take' });
+    // Автозачёт: над ссылкой «Вещь не получена?» «Спасибо!» спорило бы с ней.
+    expect(
+      closedChatLine({
+        ...base,
+        status: 'COMPLETED',
+        role: 'receiver',
+        settledBy: 'AUTO',
+        lastIsSystem: true,
+      }),
+    ).toEqual({ text: 'Чат сохранён как история.', tone: 'muted' });
+    // Решение модератора без системного сообщения.
+    expect(
+      closedChatLine({ ...base, status: 'COMPLETED', role: 'receiver', settledBy: 'ADMIN' })?.text,
+    ).toBe('Сделка завершена. Чат сохранён.');
+  });
+
+  it('без имени — нейтральные формы', () => {
+    expect(
+      closedChatLine({ ...base, partnerName: null, status: 'COMPLETED', role: 'giver' })?.text,
+    ).toBe('Вещь передана. Спасибо, что отдала!');
+  });
+
+  it('заявка ещё ждёт ответа: исхода нет, строки нет', () => {
+    expect(closedChatLine({ ...base, status: 'REQUESTED', role: 'receiver' })).toBeNull();
   });
 });

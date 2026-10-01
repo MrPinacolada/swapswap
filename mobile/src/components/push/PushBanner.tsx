@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking } from 'react-native';
 
 import { decidePushBanner, pushBannerCopy } from '../../lib/pushBanner';
 import { pushNativeAvailable } from '../../lib/pushNative';
@@ -8,8 +8,11 @@ import { demandPushPrimer } from '../../lib/pushPrimer';
 import { getPushPermission, type PushPermission } from '../../lib/registerForPush';
 import { track } from '../../lib/telemetry';
 import { useAuth } from '../../store/auth';
+import { setBannerEligible, useBannerShown } from '../../store/bannerReveal';
 import { usePushPrimer } from '../../store/push';
-import { color, font, radius, space } from '../../theme';
+import { color } from '../../theme';
+import { BannerSlot } from '../ui/BannerSlot';
+import { FeedBanner } from '../ui/FeedBanner';
 
 /**
  * «Уведомления не работают» — плашка над лентой (D-129, owner 31.08.2026).
@@ -27,7 +30,10 @@ import { color, font, radius, space } from '../../theme';
  * 2. **Плашка пассивна.** Она ничего не открывает сама. Шторка выходит только по тапу — иначе
  *    честный постоянный сигнал превращается в назойливость, а выключателя, которым от неё можно
  *    было бы избавиться, по решению владельца нет.
- * 3. **Кант НЕ зелёный.** Зелёный в системе — строго «отдаю»/обновление (`UpdateBanner`
+ * 3. **Въезд, а не первый кадр (D-172, owner 2026-10-01).** Плашка ждёт ~10 с листания и
+ *    въезжает в покое колоды (`store/bannerReveal.ts`, `ui/BannerSlot`): висевшую с первого кадра
+ *    люди переставали замечать. `onVisibleChange` отдаёт именно въезд, а не право на показ.
+ * 4. **Кант НЕ зелёный.** Зелёный в системе — строго «отдаю»/обновление (`UpdateBanner`
  *    сознательно взял `giveTint`). Два зелёных канта в одном слоте слипаются в один блок «что-то
  *    от системы», и вторую плашку глаз пропускает как дубль. Отличают колокольчик и нейтральный
  *    кант, а геометрия остаётся общей: это одна семья системных сообщений, а не два языка.
@@ -84,79 +90,40 @@ export function PushBanner({
     void demandPushPrimer('taker');
   }, [action]);
 
-  const visible = action != null;
+  // D-172: плашке есть что сказать — сообщаем стору; на экране она появится, когда стор решит
+  // (после ~10 с листания и только в покое колоды).
   useEffect(() => {
-    onVisibleChange?.(visible);
-  }, [visible, onVisibleChange]);
+    setBannerEligible('push', action != null, action);
+  }, [action]);
+  const shown = useBannerShown('push') && action != null;
+  useEffect(() => {
+    onVisibleChange?.(shown);
+  }, [shown, onVisibleChange]);
 
-  if (!action) return null;
-  const copy = pushBannerCopy(action);
-
+  const copy = action ? pushBannerCopy(action) : null;
   return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.wrap, pressed && styles.wrapPressed]}
-      accessibilityRole="button"
-      accessibilityLabel={`${copy.title}. ${copy.body}`}
-      accessibilityHint={
-        action === 'settings'
-          ? 'Откроет настройки уведомлений в системе'
-          : 'Откроет включение уведомлений'
-      }
-    >
-      <View style={styles.icon}>
-        <Ionicons
-          name={action === 'settings' ? 'notifications-off-outline' : 'notifications-outline'}
-          size={18}
-          color={color.ink}
+    <BannerSlot shown={shown}>
+      {action && copy ? (
+        <FeedBanner
+          tone="neutral"
+          icon={
+            <Ionicons
+              name={action === 'settings' ? 'notifications-off-outline' : 'notifications-outline'}
+              size={18}
+              color={color.ink}
+            />
+          }
+          title={copy.title}
+          cta={copy.cta}
+          onPress={onPress}
+          accessibilityLabel={`${copy.title}. ${copy.body}`}
+          accessibilityHint={
+            action === 'settings'
+              ? 'Откроет настройки уведомлений в системе'
+              : 'Откроет включение уведомлений'
+          }
         />
-      </View>
-      <View style={styles.body}>
-        <Text style={styles.title}>{copy.title}</Text>
-        {/* Две строки, хотя обе фразы рассчитаны на одну: страховка на узкий экран и на крупный
-            системный шрифт. Обрезанное многоточием следствие («…придут поз…») читается хуже, чем
-            перенос. */}
-        <Text style={styles.text} numberOfLines={2}>
-          {copy.body}
-        </Text>
-      </View>
-      {/* Кнопка НАРИСОВАНА, но не нажимается отдельно: тапается вся плашка. Так тап-таргет — вся
-          строка (48pt+), а не пилюля в 30pt, и человек не промахивается мимо единственного выхода
-          из состояния. Отдельный Pressable внутри дал бы два разных исхода у одного жеста. */}
-      <View style={styles.cta} pointerEvents="none">
-        <Text style={styles.ctaText}>{copy.cta}</Text>
-      </View>
-    </Pressable>
+      ) : null}
+    </BannerSlot>
   );
 }
-
-// Геометрия — ровно `UpdateBanner`: один слот, одна семья системных сообщений над лентой.
-// Расходятся только кант и иконка (см. п.3 в шапке).
-const styles = StyleSheet.create({
-  wrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    marginHorizontal: space.gutter,
-    marginBottom: space.sm,
-    paddingVertical: 10,
-    paddingLeft: 12,
-    paddingRight: 12,
-    borderRadius: radius.md,
-    backgroundColor: color.surface,
-    borderWidth: 1.5,
-    borderColor: color.surfaceSunk,
-  },
-  wrapPressed: { backgroundColor: color.surfaceSunk },
-  icon: { width: 26, alignItems: 'center' },
-  body: { flex: 1, minWidth: 0 },
-  title: { fontFamily: font.semibold, fontSize: 14, lineHeight: 18, color: color.ink },
-  text: { fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: color.muted },
-  cta: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radius.btn,
-    backgroundColor: color.btnBg,
-  },
-  ctaText: { fontFamily: font.semibold, fontSize: 13, color: color.white },
-});

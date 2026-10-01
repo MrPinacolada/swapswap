@@ -42,6 +42,23 @@ export { HANDLE_H } from './CardChrome';
 
 /** Слайд между экранами карточки. */
 const INFO_SLIDE_MS = 320;
+/**
+ * Привязка кадра к верху после ресайза карточки (2026-10-01, плашка над лентой).
+ *
+ * `expo-image` на iOS держит `contentPosition: 'top'` сдвигом слоя картинки и компенсирует этот
+ * сдвиг на маске скругления. А React Native на КАЖДОМ обновлении раскладки пересоздаёт маску у
+ * картинки с нулевым смещением (`RCTViewComponentView.invalidateLayer`), уже после того как
+ * `expo-image` перечитал кадр под новый размер. Итог: картинка сдвинута, маска нет, и сверху
+ * карточки полоса фона — «фотка ресайзнулась криво» (owner, симулятор 01.10, когда плашка
+ * раздвинула слот и колода стала ниже). Касается любого ресайза уже показанной карточки.
+ *
+ * Лечение: когда размер карточки устоялся, один раз отдать картинке РАВНОЗНАЧНУЮ позицию
+ * `{ top: 0 }` вместо `'top'` (та разворачивается в `{ top: 0, left: '50%' }`, а без `left` обе
+ * платформы и так центрируют по горизонтали). Смена пропа без смены раскладки заставляет
+ * `expo-image` пересчитать сдвиг, и маску после этого никто не сбрасывает.
+ */
+const TOP_POSITION_ALIAS = { top: 0 } as const;
+const RESIZE_SETTLE_MS = 120;
 /** Поле второго экрана карточки; фрейм пилюли «‹ Фото» считается от него. */
 const INFO_PAD = 18;
 
@@ -132,6 +149,19 @@ export function SwipeCard(props: Props) {
     props.kind === 'product'
       ? cardPhotoFit('product', productPicture(props.product, idx))
       : cardPhotoFit('item');
+  // Ресайз карточки → после успокоения одна смена позиции на равнозначную (см. TOP_POSITION_ALIAS).
+  const [resizeEpoch, setResizeEpoch] = useState(0);
+  const lastSize = useRef<{ w: number; h: number } | null>(null);
+  const resizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (resizeTimer.current) clearTimeout(resizeTimer.current);
+    },
+    [],
+  );
+  const basePosition = fit === 'contain' ? 'center' : cardPhotoPosition();
+  const photoPosition =
+    basePosition === 'top' && resizeEpoch % 2 === 1 ? TOP_POSITION_ALIAS : basePosition;
 
   // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
   const hint = useSharedValue(0);
@@ -213,7 +243,7 @@ export function SwipeCard(props: Props) {
         priority={active ? 'high' : 'normal'}
         // D-0.20: под флагом кроп сверху (`top`): студийные пэкшоты держат голову у верхнего
         // края, для вещей Даром это тоже безопасно. Без флага `undefined` — центр, как сегодня.
-        contentPosition={fit === 'contain' ? 'center' : cardPhotoPosition()}
+        contentPosition={photoPosition}
       />
     </PinchZoom>
   ) : (
@@ -232,7 +262,17 @@ export function SwipeCard(props: Props) {
     <View
       style={styles.card}
       onLayout={(e) => {
-        cardW.value = e.nativeEvent.layout.width;
+        const { width: w, height: h } = e.nativeEvent.layout;
+        cardW.value = w;
+        const prev = lastSize.current;
+        lastSize.current = { w, h };
+        if (prev && (Math.abs(prev.w - w) >= 0.5 || Math.abs(prev.h - h) >= 0.5)) {
+          if (resizeTimer.current) clearTimeout(resizeTimer.current);
+          resizeTimer.current = setTimeout(() => {
+            resizeTimer.current = null;
+            setResizeEpoch((n) => n + 1);
+          }, RESIZE_SETTLE_MS);
+        }
       }}
     >
       <Animated.View style={[StyleSheet.absoluteFill, photoPageStyle]}>

@@ -214,7 +214,7 @@ async def test_paid_report_people_windows_packs(
     assert list(wallets) == ["tryon", "look"]
 
     tryon = wallets["tryon"]
-    assert tryon["free_rule"] == "3 на старте + 2 за бота"
+    assert tryon["free_rule"] == "3 на старте + 2 за бота (кроме Android)"
     people = {p["platform"]: p for p in tryon["people"]}
     assert list(people) == ["all", "android", "ios", "unknown"]
     assert people["all"] == {

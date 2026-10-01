@@ -93,3 +93,23 @@ describe('счётчик заходов', () => {
     expect(store.get(KEY)).toBe('1');
   });
 });
+
+describe('где вообще зовём в бота (owner 2026-10-01)', () => {
+  const load = (os: 'ios' | 'android'): boolean => {
+    let value = false;
+    jest.isolateModules(() => {
+      jest.doMock('react-native', () => ({ Platform: { OS: os } }));
+      value = (require('../tgNudge') as typeof import('../tgNudge')).TG_NUDGES;
+    });
+    jest.dontMock('react-native');
+    return value;
+  };
+
+  it('iOS: зовём, кассы в приложении нет и бот единственный канал пополнения', () => {
+    expect(load('ios')).toBe(true);
+  });
+
+  it('Android: молчим, касса в самом приложении', () => {
+    expect(load('android')).toBe(false);
+  });
+});

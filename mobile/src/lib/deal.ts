@@ -42,6 +42,64 @@ export function isChatWritable(status: DealStatus): boolean {
   return status === 'AGREED' || status === 'GIVER_CONFIRMED' || status === 'DISPUTED';
 }
 
+/** #38/#39: только имя второй стороны — теплее в строке и короче. */
+export const partnerFirstName = (name?: string | null): string | null =>
+  name?.trim().split(/\s+/)[0] || null;
+
+/** Цвет строки исхода: роль — той же парой, что `roleChip`/`statusChip` (зелёный «отдаю», роза
+ *  «беру»); `muted` — нейтральная служебная строка. */
+export type ClosedLineTone = 'give' | 'take' | 'muted';
+
+/**
+ * Одна строка исхода внизу закрытого чата (owner 2026-10-01: «три раза написано, что сделка
+ * отменена или закрыта, надо чтобы было только один раз»).
+ *
+ * Было три упоминания подряд: системное сообщение чата («Сделка отменена.»), полоса DealActionBar
+ * с тем же текстом и футер «Сделка закрыта. Чат сохранён.». Писать в закрытый чат нельзя, так что
+ * системное сообщение всегда последнее в ленте и стоит прямо над полосами. Теперь исход называет
+ * ОДНО место:
+ * · последнее сообщение системное (отмена любой стороной, снятие модератором, автозачёт T6) —
+ *   оно и есть исход, с причиной; футер говорит только «Чат сохранён как история»;
+ * · обычное завершение («Я забрала») системного сообщения не пишет — футер несёт тёплую строку,
+ *   которая раньше жила в полосе (#38);
+ * · исход без системного сообщения (отказ на заявку, решение модератора по спору) — футер
+ *   называет его сам.
+ *
+ * Получательнице тёплую строку даём только после её собственного «Я забрала» (`RECEIVER`). При
+ * автозачёте под ней стоит «Вещь не получена?», при решении модератора — итог спора; «Спасибо!»
+ * над ними спорило бы со ссылкой и с вердиктом (ux-гейт 2026-10-01).
+ */
+export function closedChatLine(args: {
+  status: DealStatus;
+  role: DealRole | null;
+  partnerName?: string | null;
+  settledBy: Deal['settled_by'];
+  /** Последнее сообщение ленты чата — системное (`sender_id` null). */
+  lastIsSystem: boolean;
+}): { text: string; tone: ClosedLineTone } | null {
+  const { status, role, settledBy, lastIsSystem } = args;
+  // Заявка ещё ждёт ответа: чат закрыт, но исхода нет, и «отменена» было бы неправдой. Статус
+  // называет полоса DealActionBar («Ждём подтверждения»).
+  if (status !== 'COMPLETED' && status !== 'CANCELLED') return null;
+  const who = partnerFirstName(args.partnerName);
+  if (status === 'COMPLETED') {
+    if (role === 'giver') {
+      return {
+        text: who ? `${who} забрала вещь. Спасибо, что отдала!` : 'Вещь передана. Спасибо, что отдала!',
+        tone: 'give',
+      };
+    }
+    if (role === 'receiver' && settledBy === 'RECEIVER') {
+      return { text: who ? `${who} отдала тебе вещь. Спасибо!` : 'Вещь у тебя. Спасибо!', tone: 'take' };
+    }
+  }
+  if (lastIsSystem) return { text: 'Чат сохранён как история.', tone: 'muted' };
+  return {
+    text: status === 'COMPLETED' ? 'Сделка завершена. Чат сохранён.' : 'Сделка отменена. Чат сохранён.',
+    tone: 'muted',
+  };
+}
+
 /** Отдаёт ли сервер профиль второй стороны в этом статусе (D-40).
  *
  * Зеркало `deal_service._PARTNER_VISIBLE_STATUSES`: `GET /deals/{id}/partner` отвечает 404 в

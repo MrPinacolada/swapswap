@@ -49,6 +49,7 @@ import { Skeleton } from '../ui/Skeleton';
 import { FEED_CARD_POLAROID } from '../../lib/feedCard';
 import { noteSwipe, noteTouched, shouldDemo } from '../../lib/swipeDemo';
 import { pointsLabel } from '../../lib/format';
+import { bannerTouch } from '../../store/bannerReveal';
 import { SwipeCard } from './SwipeCard';
 
 const PREFETCH_CARDS = 3; // warm the first photo of this many upcoming cards
@@ -78,18 +79,18 @@ interface Props {
   onTryOn?: (item: FeedItem) => void;
   /** Play-P0: тап по чипу владелицы (первый в нижнем ряду чипов) → её публичный профиль. */
   onOwnerPress?: (item: FeedItem) => void;
-  /** D-55 PR-M1 (owner): карточка «подключи Telegram» после каждого 5-го свайпа, пока бот не
-   * подключён. undefined = нудж выключен (бот подключён / статус ещё неизвестен / iOS-политика
-   * не при чём — копия без оплаты). */
+  /** D-55 PR-M1 (owner): карточка «подключи Telegram» в колоде после каждого 10-го свайпа, пока
+   * бот не подключён. undefined = нудж выключен (бот подключён, статус ещё неизвестен, Android —
+   * D-171). */
   onTgConnect?: () => void;
   /** §4.2: внешние паузы dwell-часов — фон приложения, лента не в фокусе, полноэкранный
    * оверлей. Паузу от собственного tg-нуджа дека добавляет сама. */
   signalsPaused?: boolean;
-  /** Корешок «Хочу забрать» (components/feed/ClaimStub): рендерится в cardArea ПОСЛЕ активной
-   * карточки (как TgNudgeCard) и над endOverlay, когда колода кончилась. Стейт — у FeedScreen;
+  /** Корешок «Хочу забрать» (components/feed/ClaimStub): рендерится в cardArea ПОСЛЕ верхней
+   * карточки и над endOverlay, когда колода кончилась. Стейт — у FeedScreen;
    * элемент передаётся всегда (внутри он сам решает, рисовать ли), чтобы уход доиграл. */
   claimStub?: ReactNode;
-  /** Нудж бота лёг поверх колоды / ушёл — FeedScreen не показывает корешок, пока нудж наверху. */
+  /** Нудж бота стал верхней карточкой / ушёл — FeedScreen не показывает корешок, пока нудж наверху. */
   onTgNudgeChange?: (up: boolean) => void;
 }
 
@@ -103,6 +104,26 @@ const FLING_MS = 230;
  * прогресс по-прежнему упирается в 1 — «вдох» задней карточки не меняется.
  */
 const HANDOFF = 1.25;
+/** id нуджа бота в `promoted`: у вещей id положительные, -1 — «никого не передают». */
+const PROMO_ID = -2;
+
+/**
+ * Поза задней карточки (#2): чуть ниже и меньше, «вдох» вверх, пока верхнюю тянут. Общая у вещи и
+ * нуджа бота: стопка одна, и карточка другого типа обязана лежать в ней так же.
+ *
+ * Поза задаётся ПРЯМО прогрессом, без пружины (owner 26.09, три видео по кадрам): пружина,
+ * перезапускаемая на каждом кадре, не успевала за выбросом, и её недоделанный хвост при передаче
+ * досчитывался скачком — «рывок» верхнего угла. Сдвиг и масштаб идут в одном темпе на всём пути до
+ * HANDOFF: если сдвиг кончался на пороге, а масштаб доползал на выбросе, подъём шёл «быстро →
+ * почти стоит → доползает» (замер записи симулятора 26.09: 131→126 за 50 мс, 126→123 за 300 мс).
+ */
+function backPose(p: number) {
+  'worklet';
+  return [
+    { translateY: interpolate(p, [0, 1, HANDOFF], [8, 2, 0], Extrapolation.CLAMP) },
+    { scale: interpolate(p, [0, 1, HANDOFF], [0.96, 0.99, 1], Extrapolation.CLAMP) },
+  ];
+}
 /** Выброс с места отпускания: сразу в движении, замедление к позе верхней одним участком (по
  *  умолчанию у withTiming inOut — старт с нуля скорости, после отпускания пальца это заминка). */
 const FLING_EASING = Easing.out(Easing.quad);
@@ -379,6 +400,8 @@ const Card = forwardRef<
       // Первое касание гасит демо свайпа до перезапуска и снимает его бегущую анимацию — иначе
       // карточка, пойманная на полпути, доигрывала бы демо поверх пальца.
       runOnJS(noteTouched)();
+      // D-172: плашки над лентой не въезжают под пальцем — колода сдвинулась бы посреди жеста.
+      runOnJS(bannerTouch)(true);
       cancelAnimation(tx);
       tx.value = withSpring(0, SPRING);
     })
@@ -428,6 +451,9 @@ const Card = forwardRef<
         tx.value = withSpring(0, SPRING);
         ty.value = withSpring(0, SPRING);
       }
+    })
+    .onFinalize(() => {
+      runOnJS(bannerTouch)(false);
     });
 
   // Tap-nav: left half → previous photo, right half → next (no wrap). D-46: the top-right corner
@@ -471,27 +497,15 @@ const Card = forwardRef<
 
   const cardStyle = useAnimatedStyle(() => {
     // Back card (#2): rests slightly lower & smaller, then breathes UP as the top card is dragged
-    // toward commit — the physical «манок» that pulls you into the next decision.
-    //
-    // Поза задней карточки задаётся ПРЯМО прогрессом, без пружины (owner 26.09, три видео по
-    // кадрам): пружина, перезапускаемая на каждом кадре, не успевала за выбросом, и её недоделанный
-    // хвост при передаче досчитывался скачком — «рывок» верхнего угла. Плавность даёт сам
-    // `dragProgress`: за пальцем во время перетаскивания, пружиной при отмене, по времени при
-    // выбросе — до HANDOFF, где задняя стоит ровно в позе верхней (масштаб 1, сдвиг 0), и смена
-    // ветки стиля ничего не двигает.
+    // toward commit — the physical «манок» that pulls you into the next decision. Плавность даёт
+    // сам `dragProgress`: за пальцем во время перетаскивания, пружиной при отмене, по времени при
+    // выбросе — до HANDOFF, где задняя стоит ровно в позе верхней, и смена ветки стиля ничего не
+    // двигает. Почему без пружины — у `backPose`.
     if (!active) {
       // Передаваемая наверх карточка стоит в позе верхней, пока смена не дошла до экрана:
       // `dragProgress` к этому моменту уже обнулён для НОВОЙ задней (см. onSwiped).
       const p = promoted.value === itemId ? HANDOFF : dragProgress.value;
-      return {
-        transform: [
-          // Сдвиг и масштаб идут в одном темпе на всём пути до HANDOFF: если сдвиг кончался на
-          // пороге, а масштаб доползал на выбросе, подъём шёл «быстро → почти стоит → доползает»
-          // (замер записи симулятора 26.09: 131→126 за 50 мс, 126→123 за 300 мс).
-          { translateY: interpolate(p, [0, 1, HANDOFF], [8, 2, 0], Extrapolation.CLAMP) },
-          { scale: interpolate(p, [0, 1, HANDOFF], [0.96, 0.99, 1], Extrapolation.CLAMP) },
-        ],
-      };
+      return { transform: backPose(p) };
     }
     return {
       transform: [
@@ -575,6 +589,178 @@ const Card = forwardRef<
   );
 });
 
+/**
+ * Нудж «подключи Telegram» как ЗАПИСЬ колоды (owner 2026-10-01: «нужно сделать карточку
+ * напоминалку про бота именно карточкой», TECHDEBT T-11).
+ *
+ * Раньше нудж ложился поверх колоды оверлеем со своим паном: появлялся рывком, сзади не лежал,
+ * карточку позади не двигал — «как будто не лежит в колоде и ломает общую анимацию». Теперь он
+ * живёт в стопке по законам вещи: пока наверху десятая вещь, он уже лежит за ней и дышит от
+ * `dragProgress`; свайп вещи поднимает его той же передачей (`promoted`/HANDOFF); наверху его
+ * таскают тем же паном с теми же константами, и за ним дышит следующая вещь.
+ *
+ * ОТЛИЧИЯ ОТ ВЕЩИ — только смысловые:
+ * · любое направление значит «позже», и при драге в обе стороны проступает один нейтральный штамп
+ *   «ПОЗЖЕ» (стиль «МИМО»). Без него правый жест, который на вещи значит «хочу», читался бы как
+ *   «подключить»; а подключение — согласие на трансграничку (D-73) и даётся только тапом по кнопке;
+ * · после «Подключить» карточка уходит БЕЗ штампа: «позже» на улетающей карточке спорило бы с
+ *   только что сделанным тапом;
+ * · ни `/swipes`, ни dwell, ни курсора пагинации, ни демо-жеста: это не вещь;
+ * · хаптика только `tick` (детент и выброс): `commit` — вес «беру».
+ */
+const PromoCard = forwardRef<
+  CardHandle,
+  {
+    active: boolean;
+    onSwiped: (d: Direction) => void;
+    dragProgress: SharedValue<number>;
+    promoted: SharedValue<number>;
+    onConnect: () => void;
+  }
+>(function PromoCard({ active, onSwiped, dragProgress, promoted, onConnect }, ref) {
+  const { width } = useWindowDimensions();
+  const offX = width * 1.4;
+  const threshold = width * 0.25;
+  const tx = useSharedValue(0);
+  const ty = useSharedValue(0);
+  const crossed = useSharedValue(false);
+  const stamp = useSharedValue(1);
+  const detent = useCallback(() => haptics.tick(), []);
+
+  const fling = useCallback(
+    (dir: Direction) => {
+      dragProgress.value = withTiming(HANDOFF, {
+        duration: FLING_MS,
+        easing: FLING_EASING,
+        reduceMotion: ReduceMotion.System,
+      });
+      tx.value = withTiming(
+        dir === 'take' ? offX : -offX,
+        { duration: FLING_MS, reduceMotion: ReduceMotion.System },
+        (finished) => {
+          if (finished) runOnJS(onSwiped)(dir);
+        },
+      );
+    },
+    [tx, offX, onSwiped, dragProgress],
+  );
+  useImperativeHandle(ref, () => ({ fling }), [fling]);
+
+  const connect = useCallback(() => {
+    stamp.value = 0;
+    fling('skip');
+    onConnect();
+  }, [stamp, fling, onConnect]);
+
+  const pan = Gesture.Pan()
+    .enabled(active)
+    .maxPointers(1)
+    .onBegin(() => {
+      crossed.value = false;
+      stamp.value = 1;
+      runOnJS(bannerTouch)(true);
+    })
+    .onUpdate((e) => {
+      tx.value = e.translationX;
+      ty.value = e.translationY;
+      dragProgress.value = Math.min(Math.abs(e.translationX) / threshold, 1);
+      const past = Math.abs(e.translationX) > threshold;
+      if (past && !crossed.value) {
+        crossed.value = true;
+        runOnJS(detent)();
+      } else if (!past && crossed.value && Math.abs(e.translationX) < threshold * 0.72) {
+        crossed.value = false;
+      }
+    })
+    .onEnd((e) => {
+      const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
+      if (past) {
+        const dir: Direction = e.translationX > 0 ? 'take' : 'skip';
+        dragProgress.value = withTiming(HANDOFF, {
+          duration: FLING_MS,
+          easing: FLING_EASING,
+          reduceMotion: ReduceMotion.System,
+        });
+        tx.value = withTiming(
+          dir === 'take' ? offX : -offX,
+          { duration: FLING_MS, reduceMotion: ReduceMotion.System },
+          (finished) => {
+            if (finished) runOnJS(onSwiped)(dir);
+          },
+        );
+      } else {
+        crossed.value = false;
+        dragProgress.value = withSpring(0, SPRING);
+        tx.value = withSpring(0, SPRING);
+        ty.value = withSpring(0, SPRING);
+      }
+    })
+    .onFinalize(() => {
+      runOnJS(bannerTouch)(false);
+    });
+
+  const cardStyle = useAnimatedStyle(() => {
+    if (!active) {
+      const p = promoted.value === PROMO_ID ? HANDOFF : dragProgress.value;
+      return { transform: backPose(p) };
+    }
+    return {
+      transform: [
+        { translateX: tx.value },
+        { translateY: ty.value },
+        { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
+        { scale: 1 },
+      ],
+    };
+  }, [active, width]);
+  // Штамп проступает с той стороны, откуда тянут, как у вещи: вправо — слева, влево — справа.
+  const laterFromRight = useAnimatedStyle(() => ({
+    opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') * stamp.value : 0,
+  }));
+  const laterFromLeft = useAnimatedStyle(() => ({
+    opacity: active ? interpolate(tx.value, [-threshold, 0], [1, 0], 'clamp') * stamp.value : 0,
+  }));
+  const laterBadge = (
+    <View style={[styles.badge, styles.skip]}>
+      <Text style={[styles.badgeText, styles.skipText]}>ПОЗЖЕ</Text>
+    </View>
+  );
+
+  return (
+    <GestureDetector gesture={pan}>
+      <Animated.View
+        style={[styles.cardSlot, cardStyle]}
+        // Сзади кнопка «Подключить» не нажимается и не читается скринридером: карточку не видно.
+        pointerEvents={active ? 'auto' : 'none'}
+        accessibilityElementsHidden={!active}
+        importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+        accessible={active}
+        accessibilityLabel={active ? 'Telegram: дарим две примерки за подключение' : undefined}
+        accessibilityActions={
+          active
+            ? [
+                { name: 'connect', label: 'Подключить' },
+                { name: 'later', label: 'Позже' },
+              ]
+            : undefined
+        }
+        onAccessibilityAction={(e) => {
+          if (e.nativeEvent.actionName === 'connect') connect();
+          else if (e.nativeEvent.actionName === 'later') fling('skip');
+        }}
+      >
+        <TgNudgeCard onConnect={connect} />
+        <Animated.View style={[styles.overlay, styles.overlayLeft, laterFromRight]} pointerEvents="none">
+          {laterBadge}
+        </Animated.View>
+        <Animated.View style={[styles.overlay, styles.overlayRight, laterFromLeft]} pointerEvents="none">
+          {laterBadge}
+        </Animated.View>
+      </Animated.View>
+    </GestureDetector>
+  );
+});
+
 /** Tinder-style deck: active card on top, next card statically behind (same component, id-keyed). */
 export function SwipeDeck({
   items,
@@ -596,11 +782,17 @@ export function SwipeDeck({
   // Карточка, которую передают наверх (см. `Card.promoted`), — до конца смены в позе верхней.
   const promoted = useSharedValue(-1);
   const activeRef = useRef<CardHandle>(null);
-  // D-55 PR-M1: счёт свайпов сессии деки; каждый 5-й поднимает карточку-нудж бота поверх деки.
+  // D-55 PR-M1: счёт свайпов сессии деки; после каждого 10-го наверх поднимается нудж бота.
   const swipeCount = useRef(0);
-  const [tgNudgeUp, setTgNudgeUp] = useState(false);
+  // Нудж — запись колоды (T-11): он стоит ПЕРЕД вещью `items[promoAt]`. Курсор ленты он не
+  // двигает: пока он наверху, `current` — вещь, лежащая за ним.
+  const [promoAt, setPromoAt] = useState<number | null>(null);
   const current = items[cursor];
   const next = items[cursor + 1];
+  const promoOn = onTgConnect != null && promoAt != null;
+  // Нудж никогда не последний в колоде: за ним обязана лежать вещь (ux-гейт 2026-10-01).
+  const promoTop = promoOn && promoAt === cursor && current != null;
+  const promoBehind = promoOn && promoAt === cursor + 1 && current != null && next != null;
   // M-04: «мимо» (62) и «беру» (68) с зазором 96 занимают 226 dp. В леттербокс-окне (~194 dp)
   // обе кнопки наполовину уезжали за края экрана — не косметика, а отказ главного действия
   // ленты. Зазор остаётся прежним на всём, что шире 242 dp, то есть на любом живом телефоне.
@@ -609,12 +801,12 @@ export function SwipeDeck({
 
   // §4.1–4.2: сигналы верхней карточки. Часы стартуют, когда карточка становится топовой, и
   // копят время только без пауз: внешних (проп `signalsPaused` — фон/фокус/полноэкранные хосты)
-  // и собственной — tg-нудж лежит поверх колоды, карточку под ним не видно.
+  // и собственной — tg-нудж наверху колоды, вещь под ним не видно.
   const cardSignals = useRef<CardAttention | null>(null);
   // Корешок «Хочу забрать» часы НЕ останавливает (I1): фото следующей карточки под ним видно, и
   // решение по ней человек принимает, глядя на него. Почему — в `deckDwellPaused`.
-  const dwellPaused = deckDwellPaused({ external: signalsPaused ?? false, tgNudge: tgNudgeUp });
-  useEffect(() => onTgNudgeChange?.(tgNudgeUp), [tgNudgeUp, onTgNudgeChange]);
+  const dwellPaused = deckDwellPaused({ external: signalsPaused ?? false, tgNudge: promoTop });
+  useEffect(() => onTgNudgeChange?.(promoTop), [promoTop, onTgNudgeChange]);
   const currentId = current?.id;
   useEffect(() => {
     if (currentId != null && cardSignals.current?.id !== currentId) {
@@ -686,25 +878,49 @@ export function SwipeDeck({
         onSwipe?.(item, dir, signals); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
       }
       setReturning(null); // a fresh decision cancels any pending undo-entrance
+      // Нудж лежал за этой вещью — теперь он поднимается наверх. Если за ним не оказалось вещи
+      // (страница ещё не пришла), он выпадает: последним в колоде он не бывает.
+      const promoNext = promoOn && promoAt === cursor + 1;
+      const promoUp = promoNext && items[cursor + 1] != null;
       // Передача (owner 26.09, два регресса подряд): следующая карточка закрепляется в позе
       // верхней, и только ПОТОМ прогресс обнуляется — сразу, до рендера. Новая задняя
       // монтируется уже в позе «сзади» (не видна из-под верхней), а передаваемая не откатывается
       // назад на кадры, пока React не сделал её верхней.
-      promoted.value = items[cursor + 1]?.id ?? -1;
+      promoted.value = promoUp ? PROMO_ID : (items[cursor + 1]?.id ?? -1);
       dragProgress.value = 0;
       setCursor((c) => c + 1);
-      // D-55 PR-M1 (owner): после каждого 5-го свайпа — карточка «подключи бота» поверх деки.
+      if (promoNext && !promoUp) setPromoAt(null);
+      // D-55 PR-M1 (owner): нудж бота после каждого 10-го свайпа (с 2026-08-21; было каждые 5).
+      // После 9-го он ложится ЗА десятую вещь, чтобы подняться наверх её же свайпом (T-11).
       if (onTgConnect) {
         swipeCount.current += 1;
-        // Каждый 10-й, не 5-й (owner 2026-08-21). Нудж пока НЕ настоящая карточка колоды —
-        // он лежит в её слоте, но не участвует в стопке и не двигает `dragProgress`, поэтому
-        // сбивает общую анимацию. Пока это так, показывать его реже. Настоящее решение —
-        // отдельная сущность рекламных карточек, живущих в деке (см. docs/TECHDEBT.md).
-        if (swipeCount.current % 10 === 0) setTgNudgeUp(true);
+        if (swipeCount.current % 10 === 9 && items[cursor + 2] != null) setPromoAt(cursor + 2);
+      } else if (promoAt != null) {
+        setPromoAt(null);
       }
     },
-    [items, cursor, onSwipe, onTgConnect, dragProgress, promoted],
+    [items, cursor, onSwipe, onTgConnect, dragProgress, promoted, promoOn, promoAt],
   );
+  // Нудж убран (свайп, кнопка, «Подключить»): наверх поднимается вещь, лежавшая за ним, той же
+  // передачей, что и при свайпе вещи.
+  const onPromoSwiped = useCallback(() => {
+    haptics.tick();
+    promoted.value = items[cursor]?.id ?? -1;
+    dragProgress.value = 0;
+    setPromoAt(null);
+  }, [items, cursor, dragProgress, promoted]);
+  const promoCard = (active: boolean) =>
+    onTgConnect ? (
+      <PromoCard
+        key="tg-promo"
+        ref={active ? activeRef : undefined}
+        active={active}
+        onSwiped={onPromoSwiped}
+        dragProgress={dragProgress}
+        promoted={promoted}
+        onConnect={onTgConnect}
+      />
+    ) : null;
 
   if (!current) {
     return (
@@ -756,9 +972,21 @@ export function SwipeDeck({
     <View style={styles.root}>
       <View style={[styles.deck, FEED_CARD_POLAROID && styles.deckPolaroid]}>
         <View style={styles.cardArea}>
-          {/* `next` is rendered first (behind). When the cursor advances it keeps its id-key and
-              becomes `current` → same instance, no remount, no flicker. */}
-          {next ? (
+          {/* The back card is rendered first. When the cursor advances it keeps its key and becomes
+              the top → same instance, no remount, no flicker. Нудж бота — такая же запись: сзади
+              он лежит вместо следующей вещи, наверху — над текущей (T-11). */}
+          {promoBehind ? (
+            promoCard(false)
+          ) : promoTop ? (
+            <Card
+              key={current.id}
+              item={current}
+              active={false}
+              onSwiped={onSwiped}
+              dragProgress={dragProgress}
+              promoted={promoted}
+            />
+          ) : next ? (
             <Card
               key={next.id}
               item={next}
@@ -768,31 +996,26 @@ export function SwipeDeck({
               promoted={promoted}
             />
           ) : null}
-          <Card
-            key={current.id}
-            ref={activeRef}
-            item={current}
-            active
-            onSwiped={onSwiped}
-            dragProgress={dragProgress}
-            promoted={promoted}
-            returning={returning}
-            onTryOn={onTryOn}
-            onOwnerPress={onOwnerPress}
-            onSignal={onCardSignal}
-          />
-          {/* Корешок — после активной карточки, до контролов (они рисуются поверх, как и над
-              карточкой). Под нуджем бота не показываем: карточку под ним не видно. */}
-          {!tgNudgeUp ? claimStub : null}
-          {tgNudgeUp && onTgConnect ? (
-            <TgNudgeCard
-              onConnect={() => {
-                setTgNudgeUp(false);
-                onTgConnect();
-              }}
-              onLater={() => setTgNudgeUp(false)}
+          {promoTop ? (
+            promoCard(true)
+          ) : (
+            <Card
+              key={current.id}
+              ref={activeRef}
+              item={current}
+              active
+              onSwiped={onSwiped}
+              dragProgress={dragProgress}
+              promoted={promoted}
+              returning={returning}
+              onTryOn={onTryOn}
+              onOwnerPress={onOwnerPress}
+              onSignal={onCardSignal}
             />
-          ) : null}
+          )}
+          {/* Корешок — после верхней карточки, до контролов (они рисуются поверх, как и над
+              карточкой). Под нуджем бота не показываем: вещь под ним не видно. */}
+          {!promoTop ? claimStub : null}
         </View>
       </View>
 
@@ -801,28 +1024,34 @@ export function SwipeDeck({
           undo-возврата карточки (returning/`fling` назад) в Card сохранена — жест может вернуться
           другой поверхностью. */}
       {/* Кнопки НЕ прячутся, когда наверху нудж бота (owner 2026-08-21: «иначе моргающие кнопки
-          ещё хуже») — они просто начинают действовать на ту карточку, которая реально на экране.
-          Лайкнуть вещь под ноджем нельзя: человек её не видит, и «беру» вслепую — это заявка,
-          которой он не делал. Поэтому оба контрола здесь значат ровно то же, что свайп самой
-          карточки в любую сторону: убрать её. */}
+          ещё хуже») — они действуют на ту карточку, которая реально наверху. Нудж сам и есть
+          верхняя карточка: ✕ уводит его влево, ♥ вправо, и на вылете виден штамп «ПОЗЖЕ» — обе
+          значат «позже», подключение только кнопкой на самой карточке (D-73). Скринридеру обе
+          так и называются (impeccable 2026-10-01). */}
       {/* «Полароид» (lib/feedCard.ts): кругов на кромке нет — решение принимается свайпом, а
           под карточкой теперь белая полоса, и кнопкам на ней негде стоять. Undo-жест и
           `fling` в Card сохранены: контролы могут вернуться другой поверхностью. */}
       {FEED_CARD_POLAROID ? null : (
       <View style={[styles.controls, { gap: controlsGap }]}>
         <Pressable
-          onPress={() => (tgNudgeUp ? setTgNudgeUp(false) : activeRef.current?.fling('skip'))}
+          onPress={() => {
+            bannerTouch(false); // D-172: выброс кнопкой — тоже активность, плашка подождёт
+            activeRef.current?.fling('skip');
+          }}
           style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
           accessibilityRole="button"
-          accessibilityLabel="Пропустить"
+          accessibilityLabel={promoTop ? 'Позже' : 'Пропустить'}
         >
           <Ionicons name="close" size={28} color={color.ink} />
         </Pressable>
         <Pressable
-          onPress={() => (tgNudgeUp ? setTgNudgeUp(false) : activeRef.current?.fling('take'))}
+          onPress={() => {
+            bannerTouch(false);
+            activeRef.current?.fling('take');
+          }}
           style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
           accessibilityRole="button"
-          accessibilityLabel="Беру"
+          accessibilityLabel={promoTop ? 'Позже' : 'Беру'}
         >
           {/* Owner-override: white heart (gate suggested bookmark, but heart matches the
               «Избранное» tab — take = в избранное). White, like the original ✓ glyph. */}

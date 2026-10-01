@@ -1,12 +1,9 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { autoSettleHoursLeft, canCancel, type DealRole } from '../../lib/deal';
+import { autoSettleHoursLeft, canCancel, type DealRole, partnerFirstName } from '../../lib/deal';
 import { color, font, radius, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import { Button } from '../ui/Button';
-
-/** #38/#39: first name only — warmer in a lead and keeps the line short. */
-const firstName = (name?: string | null): string | null => name?.trim().split(/\s+/)[0] || null;
 
 interface Props {
   deal: Deal;
@@ -38,25 +35,17 @@ export function DealActionBar({
   onDispute,
 }: Props) {
   const { status } = deal;
-  const who = firstName(partnerName); // the counterparty, always the sentence's subject (#38/#39)
+  const who = partnerFirstName(partnerName); // the counterparty, always the sentence's subject (#38/#39)
 
   if (status === 'DISPUTED') {
-    return <Band tone="muted" text="Спор на рассмотрении. Чат сохранён как история." />;
+    // Чат в споре открыт, футера нет — эта полоса единственное место со статусом. «Чат сохранён
+    // как история» отсюда снято: при открытом поле ввода это неправда (impeccable 2026-10-01).
+    return <Band text="Спор на рассмотрении у модератора." />;
   }
-  if (status === 'COMPLETED') {
-    // #38: the warm named milestone instead of a bare «Передано» — the peak of the whole flow.
-    const done =
-      role === 'giver'
-        ? who
-          ? `${who} забрала вещь. Спасибо, что отдала!`
-          : 'Вещь передана. Спасибо, что отдала!'
-        : who
-          ? `${who} отдала тебе вещь. Спасибо!`
-          : 'Вещь у тебя. Спасибо!';
-    return <Band tone="done" text={done} />;
-  }
-  if (status === 'CANCELLED') {
-    return <Band tone="muted" text="Сделка отменена." />;
+  if (status === 'COMPLETED' || status === 'CANCELLED') {
+    // Исход закрытой сделки называет ОДНО место — футер чата (`closedChatLine`, owner 2026-10-01:
+    // «три раза написано, что сделка отменена»). Тёплая строка #38 переехала туда же.
+    return null;
   }
 
   const showCancel = canCancel(deal, role);
@@ -139,13 +128,13 @@ export function DealActionBar({
     );
   }
 
-  return <Band tone="muted" text="Ждём подтверждения." />;
+  return <Band text="Ждём подтверждения." />;
 }
 
-function Band({ tone, text }: { tone: 'muted' | 'done'; text: string }) {
+function Band({ text }: { text: string }) {
   return (
     <View style={styles.bar}>
-      <Text style={[styles.band, tone === 'done' ? styles.bandDone : styles.bandMuted]}>{text}</Text>
+      <Text style={styles.band}>{text}</Text>
     </View>
   );
 }
@@ -191,9 +180,14 @@ const styles = StyleSheet.create({
   },
   infoText: { fontFamily: font.regular, fontSize: 14, lineHeight: 21, color: color.ink },
   infoMeta: { fontFamily: font.semibold, fontSize: 13, color: color.muted },
-  band: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, textAlign: 'center', paddingVertical: 4 },
-  bandMuted: { color: color.muted },
-  bandDone: { color: color.giveDeep },
+  band: {
+    fontFamily: font.medium,
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+    paddingVertical: 4,
+    color: color.muted,
+  },
   links: { alignItems: 'center', gap: 2 },
   divider: { height: 1, alignSelf: 'stretch', backgroundColor: color.line, marginBottom: 2 },
   linkRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },

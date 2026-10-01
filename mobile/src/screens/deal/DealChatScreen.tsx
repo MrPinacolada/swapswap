@@ -54,6 +54,7 @@ import {
 } from '../../lib/chatPhotoState';
 import {
   cancelCopy,
+  closedChatLine,
   dealExposesPartner,
   dealRole,
   dealStatusLabel,
@@ -163,6 +164,15 @@ export function DealChatScreen() {
 
   const role = dealRole(deal, userId);
   const writable = isChatWritable(deal.status);
+  // Список перевёрнут: [0] — самое новое. Пока лента не пришла, считаем, что исход назовёт
+  // системное сообщение: короткая строка не мигнёт длинной на каждом открытии.
+  const closedLine = closedChatLine({
+    status: deal.status,
+    role,
+    partnerName: partner?.name,
+    settledBy: deal.settled_by,
+    lastIsSystem: messages == null || (messages[0] != null && messages[0].sender_id == null),
+  });
   // D-40: в REQUESTED/CANCELLED ручка партнёра отвечает 404 ПО КОНТРАКТУ. Держим булево, а не
   // сам статус, в зависимостях эффекта ниже: AGREED → GIVER_CONFIRMED → COMPLETED его не меняют,
   // то есть перезапроса на каждом шаге сделки не будет.
@@ -648,11 +658,19 @@ export function DealChatScreen() {
           </View>
         ) : (
           <View style={[styles.closed, { paddingBottom: insets.bottom + 8 }]}>
-            <Text style={styles.closedText}>
-              {deal.status === 'COMPLETED'
-                ? 'Сделка завершена. Чат сохранён.'
-                : 'Сделка закрыта. Чат сохранён.'}
-            </Text>
+            {/* Исход называет ОДНО место (owner 2026-10-01): системное сообщение в чате или эта
+                строка, полоса DealActionBar у закрытых сделок молчит. Правило — `closedChatLine`. */}
+            {closedLine ? (
+              <Text
+                style={[
+                  styles.closedText,
+                  closedLine.tone === 'give' && styles.closedGive,
+                  closedLine.tone === 'take' && styles.closedTake,
+                ]}
+              >
+                {closedLine.text}
+              </Text>
+            ) : null}
             {/* D-59: пост-спор по авто-закрытой сделке. Кнопка живёт СТРОГО по серверному
                 post_dispute_available; копия сдержанная (PM) — без обещаний возврата. */}
             {role === 'receiver' && deal.post_dispute_available ? (
@@ -670,7 +688,7 @@ export function DealChatScreen() {
             {deal.post_dispute_outcome ? (
               <Text style={styles.closedText}>
                 {role === 'receiver' && deal.post_dispute_outcome === 'FRAUD_CONFIRMED'
-                  ? 'Спор решён в твою пользу — баллы возвращены.'
+                  ? 'Спор решён в твою пользу, баллы возвращены.'
                   : role === 'receiver'
                     ? 'Спор рассмотрен: нарушений не найдено.'
                     : 'Спор по сделке рассмотрен модератором.'}
@@ -855,6 +873,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   closedText: { fontFamily: font.medium, fontSize: 13, color: color.muted },
+  // Тёплая строка завершения (#38): цвет роли, той же парой, что чипы роли и статуса.
+  closedGive: { color: color.giveDeep },
+  closedTake: { color: color.accentDeep },
   // D-59: сдержанная ссылка (не кнопка-CTA — PM: без обещаний возврата)
   postDisputeLink: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, marginTop: 4 },
 });

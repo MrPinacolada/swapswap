@@ -26,6 +26,7 @@ import { haptics } from '../../lib/haptics';
 import { deckControlsGap } from '../../lib/narrowLayout';
 import { SHOP_PREFETCH_FRAMES } from '../../lib/shopCard';
 import { formatRub } from '../../lib/shopScreen';
+import { bannerTouch } from '../../store/bannerReveal';
 import { color, font, radius, shadow } from '../../theme';
 import type { ShopProductCard } from '../../types/shop';
 import { prefetchImages } from '../ui/Img';
@@ -185,6 +186,8 @@ const Card = forwardRef<
     .maxPointers(1)
     .onBegin(() => {
       crossed.value = false;
+      // D-172: плашки над лентой не въезжают под пальцем — колода сдвинулась бы посреди жеста.
+      runOnJS(bannerTouch)(true);
     })
     .onUpdate((e) => {
       tx.value = e.translationX;
@@ -216,6 +219,9 @@ const Card = forwardRef<
         tx.value = withSpring(0, SPRING);
         ty.value = withSpring(0, SPRING);
       }
+    })
+    .onFinalize(() => {
+      runOnJS(bannerTouch)(false);
     });
 
   const tap = Gesture.Tap()
@@ -468,7 +474,10 @@ export function ShopSwipeDeck({
       </View>
       <View style={[styles.controls, { gap: controlsGap }]}>
         <Pressable
-          onPress={() => activeRef.current?.fling('skip')}
+          onPress={() => {
+            bannerTouch(false); // D-172: выброс кнопкой — тоже активность, плашка подождёт
+            activeRef.current?.fling('skip');
+          }}
           style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel="Пропустить"
@@ -476,7 +485,10 @@ export function ShopSwipeDeck({
           <Ionicons name="close" size={28} color={color.ink} />
         </Pressable>
         <Pressable
-          onPress={() => activeRef.current?.fling('take')}
+          onPress={() => {
+            bannerTouch(false);
+            activeRef.current?.fling('take');
+          }}
           style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel="Сохранить"

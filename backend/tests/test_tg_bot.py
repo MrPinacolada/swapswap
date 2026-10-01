@@ -28,10 +28,14 @@ def _auth(user_id: int) -> dict[str, str]:
 
 
 async def _user(
-    sm: async_sessionmaker[AsyncSession], phone: str, *, telegram_consent: bool = True
+    sm: async_sessionmaker[AsyncSession],
+    phone: str,
+    *,
+    telegram_consent: bool = True,
+    last_platform: str | None = None,
 ) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, telegram_consent=telegram_consent)
+        u = User(phone=phone, telegram_consent=telegram_consent, last_platform=last_platform)
         s.add(u)
         await s.flush()
         return u.id
@@ -175,6 +179,39 @@ async def test_link_grants_bonus_once_per_user_and_chat(
             select(safunc.count()).where(TryonCredit.type == TryonCreditType.BOT_BONUS)
         )
         assert int(bonus_count or 0) == 1
+
+
+async def test_link_from_android_grants_no_bonus_and_keeps_chat_fresh(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """D-171: на Android касса в приложении, бонуса за бота нет. Чат при этом не жжётся:
+    подключит потом с iOS — бонус там положен."""
+    s = get_settings()
+    uid = await _user(sm, "+79995552041", last_platform="android")
+    token = await _link_token(api, uid)
+    assert (await _hook(api, _start_link(token, chat_id=777, upd=140))).status_code == 200
+    async with sm() as db:
+        link = await db.get(TelegramLink, uid)
+        assert link is not None and link.state == TelegramLinkState.ACTIVE and link.chat_id == 777
+    assert await _balance(sm, uid) == 0  # ни бонуса, ни ленивого welcome — журнал не тронут
+    assert "Дарим" not in tg_sent[-1][1]["text"]
+
+    # Тот же человек пересел на iPhone и перепривязал тот же чат: бонус приходит.
+    async with sm() as db, db.begin():
+        u = await db.get(User, uid)
+        assert u is not None
+        u.last_platform = "ios"
+    import redis as redis_sync
+
+    rc = redis_sync.from_url(s.redis_url)
+    rc.delete(f"tg:linkcd:{uid}")
+    rc.close()
+    token2 = await _link_token(api, uid)
+    await _hook(api, _start_link(token2, chat_id=777, upd=141))
+    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
 
 
 async def test_stale_link_token_message(
@@ -406,6 +443,36 @@ async def test_consent_after_auto_link_grants_bonus_once(
     r = await api.post("/users/me/telegram-consent", json={"platform": "ios"}, headers=_auth(uid))
     assert r.status_code == 200
     assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+
+
+@pytest.mark.asyncio
+async def test_consent_from_android_after_auto_link_grants_no_bonus(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """D-171: явная платформа согласия главнее `last_platform` — колонка могла отстать на
+    устройство (человек только что пересел с iPhone на Android)."""
+    s = get_settings()
+    uid = await _user(sm, "+79995552043", telegram_consent=False, last_platform="ios")
+    r = _redis()
+    await r.set("tg:otplink:+79995552043", "4444", ex=300)
+    assert await tg_bot_service.link_after_login(sm, r, s, uid, "+79995552043") is True
+    await r.aclose()
+
+    r = await api.post(
+        "/users/me/telegram-consent", json={"platform": "android"}, headers=_auth(uid)
+    )
+    assert r.status_code == 200, r.text
+    assert await _balance(sm, uid) == 0
+
+
+def test_bot_bonus_platform_rule() -> None:
+    """D-171: отнимает бонус только известный Android; неизвестная платформа его не отнимает."""
+    assert tg_bot_service.bot_bonus_allowed("android") is False
+    assert tg_bot_service.bot_bonus_allowed("ios") is True
+    assert tg_bot_service.bot_bonus_allowed(None) is True
 
 
 def test_plurals_are_correct() -> None:

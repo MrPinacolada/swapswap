@@ -631,7 +631,7 @@ async def submit_telegram_consent(
     # Привязка могла появиться сама после входа через бота (D-73) — тогда `_handle_link` не
     # выполнялся и бонус не начислялся. Догоняем его здесь, в момент осознанного согласия;
     # анти-фарм по chat_id тот же, повторно не сработает.
-    await tg_bot_service.grant_bonus_on_consent(sm, _settings, user.id)
+    await tg_bot_service.grant_bonus_on_consent(sm, _settings, user.id, body.platform)
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:
