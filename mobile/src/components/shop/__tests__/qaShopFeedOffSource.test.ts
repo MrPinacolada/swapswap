@@ -129,7 +129,8 @@ describe('п.2: без флага UI как сегодня', () => {
     expect(src).toMatch(/props\.kind === 'product' \? \{ kind: 'product', product: props\.product \} : \{ item: props\.item \}/);
     // Вещь (`cover`) по-прежнему кадрируется через `cardPhotoPosition()`; вписанный кадр товара
     // (макет 28.09) — по центру.
-    expect(src).toMatch(/contentPosition=\{fit === 'contain' \? 'center' : cardPhotoPosition\(\)\}/);
+    expect(src).toMatch(/const basePosition = fit === 'contain' \? 'center' : cardPhotoPosition\(\);/);
+    expect(src).toMatch(/contentPosition=\{photoPosition\}/);
   });
 
   it('App.tsx: оба мостика зовутся без условий, а выходят по флагу сами', () => {

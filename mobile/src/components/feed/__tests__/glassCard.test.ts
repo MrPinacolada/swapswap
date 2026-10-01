@@ -71,7 +71,11 @@ describe('без флага карточка не меняется ни на п�
   it('кроп фото — через cardPhotoPosition(): без флага центр, как сегодня', () => {
     // Макет 28.09: вписанный целиком кадр товара стоит по центру, остальные — через
     // `cardPhotoPosition()`, как раньше.
-    expect(CARD).toMatch(/contentPosition=\{fit === 'contain' \? 'center' : cardPhotoPosition\(\)\}/);
+    expect(CARD).toMatch(/const basePosition = fit === 'contain' \? 'center' : cardPhotoPosition\(\);/);
+    // После ресайза карточки — равнозначный `{ top: 0 }` вместо 'top' (маска expo-image, D-172 п.6);
+    // без флага позиция `undefined`, и подмена не срабатывает.
+    expect(CARD).toMatch(/basePosition === 'top' && resizeEpoch % 2 === 1 \? TOP_POSITION_ALIAS : basePosition/);
+    expect(CARD).toMatch(/contentPosition=\{photoPosition\}/);
     expect(CARD).not.toMatch(/contentPosition="top"/);
   });
 

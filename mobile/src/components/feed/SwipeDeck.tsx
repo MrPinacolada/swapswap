@@ -400,10 +400,10 @@ const Card = forwardRef<
       // Первое касание гасит демо свайпа до перезапуска и снимает его бегущую анимацию — иначе
       // карточка, пойманная на полпути, доигрывала бы демо поверх пальца.
       runOnJS(noteTouched)();
-      // D-172: плашки над лентой не въезжают под пальцем — колода сдвинулась бы посреди жеста.
-      runOnJS(bannerTouch)(true);
       cancelAnimation(tx);
       tx.value = withSpring(0, SPRING);
+      // D-172: плашки над лентой не въезжают под пальцем — колода сдвинулась бы посреди жеста.
+      runOnJS(bannerTouch)(true);
     })
     .onUpdate((e) => {
       tx.value = e.translationX;

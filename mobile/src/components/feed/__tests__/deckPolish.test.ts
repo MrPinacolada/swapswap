@@ -52,14 +52,17 @@ describe('передача карточки после свайпа', () => {
 
   it('выброс ведёт прогресс за порог до HANDOFF — и кнопкой, и жестом', () => {
     expect(DECK).toMatch(/^const HANDOFF = 1\.\d+;$/m);
-    expect(DECK.match(/dragProgress\.value = withTiming\(HANDOFF,/g)).toHaveLength(2);
+    // Кнопка и жест у вещи и столько же у нуджа бота: с 2026-10-01 он запись колоды (T-11) и
+    // уходит той же передачей.
+    expect(DECK.match(/dragProgress\.value = withTiming\(HANDOFF,/g)).toHaveLength(4);
     expect(DECK).not.toMatch(/dragProgress\.value = withTiming\(1,/);
   });
 
   it('передача: следующая закреплена в позе верхней, прогресс обнуляется сразу', () => {
     const swiped = DECK.slice(DECK.indexOf('const onSwiped = useCallback('));
     const body = swiped.slice(0, swiped.indexOf('setCursor('));
-    const pin = body.indexOf('promoted.value = items[cursor + 1]?.id ?? -1;');
+    // Наверх может подниматься и нудж бота, лежавший за вещью (`PROMO_ID`, T-11).
+    const pin = body.indexOf('promoted.value = promoUp ? PROMO_ID : (items[cursor + 1]?.id ?? -1);');
     const reset = body.indexOf('dragProgress.value = 0;');
     expect(pin).toBeGreaterThan(-1);
     expect(reset).toBeGreaterThan(pin); // сначала закрепить, потом обнулить
@@ -69,17 +72,24 @@ describe('передача карточки после свайпа', () => {
   });
 
   it('поза задней карточки — прямо от прогресса, без пружин; верхняя в масштабе 1', () => {
-    const style = DECK.slice(
-      DECK.indexOf('const cardStyle = useAnimatedStyle('),
-      DECK.indexOf('}, [active, width]);'),
-    );
-    expect(style).not.toMatch(/withSpring|withTiming/);
-    expect(style).toMatch(/\{ scale: 1 \}/);
+    // Два стиля карточки — у вещи и у нуджа бота (T-11); оба на общей `backPose`.
+    const styles = DECK.split('const cardStyle = useAnimatedStyle(')
+      .slice(1)
+      .map((b) => b.slice(0, b.indexOf('}, [active, width')));
+    expect(styles).toHaveLength(2);
+    for (const style of styles) {
+      expect(style).not.toMatch(/withSpring|withTiming/);
+      expect(style).toMatch(/\{ scale: 1 \}/);
+      expect(style).toMatch(/transform: backPose\(p\)/);
+    }
+    const poseStart = DECK.indexOf('function backPose(');
+    const pose = DECK.slice(poseStart, DECK.indexOf('\n}\n', poseStart));
+    expect(pose).not.toMatch(/withSpring|withTiming/);
   });
 
   it('задняя карточка на HANDOFF в позе верхней: масштаб 1, сдвиг 0', () => {
     expect(DECK).toMatch(/\[0, 1, HANDOFF\], \[0\.96, 0\.99, 1\]/);
     expect(DECK).toMatch(/\[0, 1, HANDOFF\], \[8, 2, 0\]/);
-    expect(DECK.match(/easing: FLING_EASING,/g)).toHaveLength(2);
+    expect(DECK.match(/easing: FLING_EASING,/g)).toHaveLength(4); // вещь и нудж, кнопка и жест
   });
 });
