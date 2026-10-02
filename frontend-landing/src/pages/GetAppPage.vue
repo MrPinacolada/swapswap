@@ -11,17 +11,19 @@ import { sendAcquisition } from '../lib/acquisition'
  * QR, попадает сюда УЖЕ С ТЕЛЕФОНА — и здесь по userAgent решается, куда его вести:
  *   iOS     → App Store (авто-редирект + ручная кнопка на случай, если браузер съел переход);
  *   Android → Google Play, тем же приёмом (с 2026-08-31, когда стор доехал до прода);
- *   телефон без живого стора своей ОС → #download на главной. ⚠️ #download — это CtaSection
- *             (финальный экран с кнопками), НЕ секция установки (у той id="install"): ux-гейт
+ *   телефон без живого стора своей ОС → #download на главной. ⚠️ #download — это финальный
+ *             экран с кнопками (HomeCta), НЕ секция установки (у той id="install"): ux-гейт
  *             2026-08-12 специально фиксирует, потому что интуиция ведёт в обратную сторону;
- *   десктоп → человек открыл /get не с телефона; объясняем и ведём к способам установки.
+ *   десктоп → туда же, на #download: там кнопки сторов и QR (owner 2026-10-02). Раньше здесь был
+ *             промежуточный экран «Эта ссылка для телефона» с кнопкой на тот же #download, то
+ *             есть лишний клик для человека, который набрал адрес с листовки на компе.
  *
  * Симметрия iOS/Android появилась не сразу: всю альфу у Android не было стора, и ветка просто
  * роняла телефон на #download. Это пережило публикацию в Play и читалось как «QR не работает»
  * (репорт владельца с Android, 2026-08-31) — телефон приезжал на лендинг вместо магазина.
  */
 const router = useRouter()
-const state = ref<'detecting' | 'ios' | 'android' | 'desktop'>('detecting')
+const state = ref<'detecting' | 'ios' | 'android'>('detecting')
 
 // Play-ссылка с меткой источника установки (P1, code-fixes.md §1.2). Одно значение на обе точки
 // ухода - авто-редирект и ручную кнопку: разъехаться им нельзя, это один и тот же переход.
@@ -48,13 +50,10 @@ onMounted(() => {
     window.setTimeout(() => window.location.replace(playHref), 400)
     return
   }
-  if (p !== 'desktop') {
-    // Телефон, у которого стор своей ОС ещё не прописан (на лендинге там честное «Скоро в …»).
-    // Остаёмся в SPA: цели скачивания срабатывают на самих кнопках, приземление голом не считаем.
-    void router.replace({ path: '/', hash: '#download' })
-    return
-  }
-  state.value = 'desktop'
+  // Десктоп и телефон, у которого стор своей ОС ещё не прописан (на лендинге там честное «Скоро
+  // в …»): финальный экран главной с кнопками сторов и QR. Остаёмся в SPA: цели скачивания
+  // срабатывают на самих кнопках, приземление голом не считаем.
+  void router.replace({ path: '/', hash: '#download' })
 })
 </script>
 
@@ -71,14 +70,6 @@ onMounted(() => {
            тогда эта строка единственное, что уводит его на рабочий путь. -->
       <router-link class="get__alt" to="/#download">Нет Google Play? Скачать APK напрямую</router-link>
     </template>
-    <template v-else-if="state === 'desktop'">
-      <h1 class="get__title">Эта ссылка — для телефона</h1>
-      <p class="get__hint">
-        Отсканируй QR камерой телефона — он сам поймёт, Android у тебя или iPhone.
-        Или выбери способ установки вручную.
-      </p>
-      <router-link class="btn btn--primary" to="/#download">Способы установки</router-link>
-    </template>
   </main>
 </template>
 
@@ -93,7 +84,6 @@ onMounted(() => {
   text-align: center;
 }
 .get__title { font-size: var(--step-2); }
-.get__hint { font-size: var(--step--1); color: var(--muted); max-width: 36ch; }
 .get__alt {
   font-size: var(--step--1);
   font-weight: 600;

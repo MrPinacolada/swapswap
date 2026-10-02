@@ -93,7 +93,8 @@ const router = createRouter({
       meta: { title: 'Открыть приложение' satisfies MetaTitle },
     },
     // Посадочная QR «с компа на телефон»: скан ведёт сюда, страница по userAgent разводит
-    // iOS → App Store, Android → #download. QR на сайте показываются только десктопу.
+    // iOS → App Store, Android → Google Play, десктоп и прочее → #download главной.
+    // QR на сайте показываются только десктопу.
     {
       path: '/get',
       component: () => import('./pages/GetAppPage.vue'),
