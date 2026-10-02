@@ -2,3 +2,4 @@
 .wordstat-cache.json
 __pycache__/
 .ruff_cache/
+swap-event-deck/shots/
