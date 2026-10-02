@@ -10,6 +10,7 @@ import type {
   LiquidityRow,
   MoneyOut,
   PaidAnalytics,
+  PaybackFacts,
 } from '../types'
 
 /** Платные функции (D-160): люди по журналу, касса и оплата по окнам, пакеты, нуджи бота. */
@@ -73,4 +74,9 @@ export function getMoney(
   const q = seed ? '&seed=true' : ''
   const ex = excludePhones.trim() ? `&exclude_phones=${encodeURIComponent(excludePhones.trim())}` : ''
   return api<MoneyOut>(`/admin/analytics/money?page=${page}&limit=${limit}&days=${days}${q}${ex}`)
+}
+
+/** Окупаемость (owner 2026-10-02): факт за окно — стартовые значения калькулятора. */
+export function getPaybackFacts(days = 30): Promise<PaybackFacts> {
+  return api<PaybackFacts>(`/admin/analytics/payback?days=${days}`)
 }

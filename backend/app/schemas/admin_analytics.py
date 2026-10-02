@@ -263,6 +263,51 @@ class PaidAnalyticsOut(BaseModel):
     bot_nudges: list[BotFunnelWindow]  # 7, 30, всё
 
 
+class PaybackPack(BaseModel):
+    key: str
+    credits: int
+    price_rub: int
+
+
+class PaybackFactsOut(BaseModel):
+    """Вкладка «Окупаемость» (owner 2026-10-02): ФАКТ за 30 дней, от которого калькулятор
+    отталкивается. Сам сценарий считается в CRM — допущения (доля покупающих, комиссия магазина)
+    вводит владелец, сервер их не знает и не хранит.
+
+    Посевные и учётки CRM исключены везде, где речь о людях."""
+
+    days: int
+    #: Открывали приложение за `days` дней (`users.last_app_seen_on`, D-161). Не «что-то
+    #: создавали»: покупатель Shop листает и уходит в магазин, ничего не выкладывая.
+    mau: int
+    new_users: int
+    #: Уходы в магазин (`shop_out_clicks`): все клики и сколько разных сессий кликали.
+    shop_out_clicks: int
+    shop_click_sessions: int
+    #: Медиана цены живых товаров — стартовое значение «среднего чека» в магазине.
+    shop_price_median_rub: int | None
+    #: Оплаты по линиям: примерки (`tryon_*`) и образы (`look_*`) — разные пакеты и кошельки.
+    tryon_payers: int
+    tryon_payments_rub: int
+    look_payers: int
+    look_payments_rub: int
+    #: Факт переменных затрат за окно: коды входа новых, проходы модерации, примерки, образы.
+    tryons: int
+    #: Отрисованные образы и вызовы fashn на них (шаг на вещь). Время отрисовки у образа не
+    #: хранится — окно по `looks.updated_at`, это приближение.
+    looks_rendered: int
+    look_fashn_calls: int
+    items_uploaded: int
+    variable_spend_rub: float
+    infra_monthly_rub: float
+    ads_spend_rub: int
+    fashn_call_rub: float
+    sms_rub: float
+    neuro_pass_rub_est: float
+    tryon_packs: list[PaybackPack]
+    look_packs: list[PaybackPack]
+
+
 class DailyLookItemRow(BaseModel):
     """Вещь в образе — вместе с баллом, который она имела В МОМЕНТ ПОКАЗА.
 

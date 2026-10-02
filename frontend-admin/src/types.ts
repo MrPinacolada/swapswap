@@ -877,6 +877,39 @@ export interface MoneyUserRow {
   neuro_exact: boolean
 }
 
+/** Вкладка «Окупаемость» (owner 2026-10-02): факт за окно под калькулятор сценария
+ *  (`GET /admin/analytics/payback`, зеркало `PaybackFactsOut`). */
+export interface PaybackPack {
+  key: string
+  credits: number
+  price_rub: number
+}
+
+export interface PaybackFacts {
+  days: number
+  mau: number
+  new_users: number
+  shop_out_clicks: number
+  shop_click_sessions: number
+  shop_price_median_rub: number | null
+  tryon_payers: number
+  tryon_payments_rub: number
+  look_payers: number
+  look_payments_rub: number
+  tryons: number
+  looks_rendered: number
+  look_fashn_calls: number
+  items_uploaded: number
+  variable_spend_rub: number
+  infra_monthly_rub: number
+  ads_spend_rub: number
+  fashn_call_rub: number
+  sms_rub: number
+  neuro_pass_rub_est: number
+  tryon_packs: PaybackPack[]
+  look_packs: PaybackPack[]
+}
+
 export interface MoneyOut {
   rates: MoneyRates
   users_total: number

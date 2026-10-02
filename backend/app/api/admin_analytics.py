@@ -22,17 +22,27 @@ from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, unio
 from app.api.deps import ModeratorUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.models.acquisition_click import AcquisitionClick
+from app.models.acquisition_spend import AcquisitionSpend
 from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
-from app.models.enums import CreditWallet, ItemStatus, TryonCreditType
+from app.models.enums import (
+    CreditWallet,
+    ItemStatus,
+    PaymentStatus,
+    ShopProductStatus,
+    TryonCreditType,
+)
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.payment import Payment
+from app.models.shop import ShopOutClick, ShopProduct
 from app.models.swipe_left import SwipeLeft
 from app.models.tryon_credit import TryonCredit
-from app.models.user import User
+from app.models.tryon_result import TryOnResult
+from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_analytics import (
     AcquisitionRow,
@@ -55,6 +65,8 @@ from app.schemas.admin_analytics import (
     MoneyUserRow,
     PaidAnalyticsOut,
     PaidWallet,
+    PaybackFactsOut,
+    PaybackPack,
     PlatformRow,
     SummaryOut,
     TelegramConnectedOut,
@@ -1064,5 +1076,122 @@ async def money_report(
                 neuro_exact=x.neuro_exact,
             )
             for x in rep.rows[start : start + limit]
+        ],
+    )
+
+
+@router.get("/payback", response_model=PaybackFactsOut)
+async def payback_facts(
+    _mod: ModeratorUser, session: SessionDep, redis: RedisDep, days: int = 30
+) -> PaybackFactsOut:
+    """Вкладка «Окупаемость» (owner 2026-10-02): факт за окно, от которого считается сценарий.
+
+    Сценарий (сколько купят примерок, сколько магазин платит за покупку) считает CRM: это
+    допущения владельца, а не данные. Здесь — только то, что уже случилось, чтобы стартовые
+    значения калькулятора были нашими, а не придуманными.
+    """
+    days = min(max(days, 7), 365)
+    s = get_settings()
+    since = datetime.now(UTC) - timedelta(days=days)
+    since_day = msk_today() - timedelta(days=days)
+    people = and_(
+        User.is_seed.is_(False),
+        User.deleted_at.is_(None),
+        User.phone.not_like(f"{ADMIN_PHONE_PREFIX}%"),
+    )
+
+    async def scalar(q: Any) -> Any:
+        return (await session.execute(q)).scalar()
+
+    mau = await scalar(
+        select(func.count()).select_from(User).where(people, User.last_app_seen_on >= since_day)
+    )
+    new_users = await scalar(
+        select(func.count()).select_from(User).where(people, User.created_at >= since)
+    )
+    clicks, sessions = (
+        await session.execute(
+            select(func.count(), func.count(func.distinct(ShopOutClick.subid))).where(
+                ShopOutClick.created_at >= since
+            )
+        )
+    ).one()
+    median_price = await scalar(
+        select(func.percentile_cont(0.5).within_group(ShopProduct.price)).where(
+            ShopProduct.status == ShopProductStatus.ACTIVE
+        )
+    )
+
+    async def paid(prefix: str) -> tuple[int, int]:
+        payers, kop = (
+            await session.execute(
+                select(
+                    func.count(func.distinct(Payment.user_id)),
+                    func.coalesce(func.sum(Payment.amount_rub * 100 - Payment.refunded_kop), 0),
+                ).where(
+                    Payment.status == PaymentStatus.SUCCEEDED,
+                    Payment.created_at >= since,
+                    Payment.product_key.like(f"{prefix}%"),
+                )
+            )
+        ).one()
+        return int(payers or 0), round(int(kop or 0) / 100)
+
+    tryon_payers, tryon_rub = await paid("tryon_")
+    look_payers, look_rub = await paid("look_")
+    rendered = and_(Look.tryon_result_key.is_not(None), Look.updated_at >= since)
+    looks_rendered = await scalar(select(func.count()).select_from(Look).where(rendered))
+    look_calls = await scalar(
+        select(func.count(LookItem.id)).join(Look, LookItem.look_id == Look.id).where(rendered)
+    )
+    tryons = await scalar(
+        select(func.count()).select_from(TryOnResult).where(TryOnResult.created_at >= since)
+    )
+    items = await scalar(select(func.count()).select_from(Item).where(Item.created_at >= since))
+    ads = await scalar(
+        select(func.coalesce(func.sum(AcquisitionSpend.money_rub), 0)).where(
+            AcquisitionSpend.spent_on >= since_day
+        )
+    )
+    r = money.rates(
+        s,
+        await fx.usd_rub(redis, s),
+        infra_monthly_rub=await money_tables.fixed_costs_monthly_total(session),
+    )
+    variable = (
+        r.sms_rub * int(new_users or 0)
+        + r.neuro_pass_rub_est * int(items or 0)
+        + r.fashn_call_rub * (int(tryons or 0) + int(look_calls or 0))
+    )
+    return PaybackFactsOut(
+        days=days,
+        mau=int(mau or 0),
+        new_users=int(new_users or 0),
+        shop_out_clicks=int(clicks or 0),
+        shop_click_sessions=int(sessions or 0),
+        shop_price_median_rub=round(median_price) if median_price is not None else None,
+        tryon_payers=tryon_payers,
+        tryon_payments_rub=tryon_rub,
+        look_payers=look_payers,
+        look_payments_rub=look_rub,
+        tryons=int(tryons or 0),
+        looks_rendered=int(looks_rendered or 0),
+        look_fashn_calls=int(look_calls or 0),
+        items_uploaded=int(items or 0),
+        variable_spend_rub=round(variable, 2),
+        infra_monthly_rub=r.infra_monthly_rub,
+        ads_spend_rub=int(ads or 0),
+        fashn_call_rub=r.fashn_call_rub,
+        sms_rub=r.sms_rub,
+        neuro_pass_rub_est=r.neuro_pass_rub_est,
+        tryon_packs=[
+            PaybackPack(key=k, credits=p["credits"], price_rub=p["price_rub"])
+            for k, p in s.billing_products.items()
+            if k.startswith("tryon_")
+        ],
+        look_packs=[
+            PaybackPack(key=k, credits=p["credits"], price_rub=p["price_rub"])
+            for k, p in s.billing_products.items()
+            if k.startswith("look_")
         ],
     )
