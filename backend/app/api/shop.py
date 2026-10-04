@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import uuid
 from typing import Annotated, Literal
+from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
+from pydantic import Field
 
 from app.api.deps import (
     ActiveUser,
@@ -42,6 +45,7 @@ from app.schemas.shop import (
     ShopOutIn,
     ShopOutResponse,
     ShopProductDetail,
+    ShopSearchParsed,
     ShopSkipIn,
     ShopStoreRead,
     ShopWardrobeIn,
@@ -49,11 +53,15 @@ from app.schemas.shop import (
 )
 from app.services import (
     analytics,
+    shop_attr_lexicon,
+    shop_color_map,
+    shop_search,
     shop_service,
     shop_signal_service,
     wardrobe_service,
 )
 from app.services.shop_service import FeedFilters
+from app.shop.connectors.base import tokens
 
 Position = Literal["main", "kids"]
 
@@ -83,6 +91,36 @@ async def _limit(redis: RedisDep, user_id: int, action: str) -> None:
         _log.warning("shop action rate-limit skipped: Valkey unavailable")
 
 
+#: Текст запроса едет ЗАГОЛОВКОМ, а не параметром URL (security 04.10, H-1): строку запроса
+#: uvicorn и прокси пишут в access-лог целиком, оттуда она уходит в Loki на 30 дней рядом с
+#: `user=…` соседней строки, а legal 02.10 требует, чтобы текст запроса не хранился построчно.
+#: Заголовки в access-лог не попадают. Значение — percent-encoded UTF-8 (заголовок обязан быть
+#: ASCII); потолок длины по кодированной строке, точный — после декодирования.
+SEARCH_HEADER = "X-Search-Query"
+#: Размеров в шкалах проекта меньше сотни; длиннее список приходит только от злоупотребления.
+_SIZES_MAX = 80
+#: Идентификатор магазина в фильтре: в границах int4 (security 04.10, раунд 2). `2**70` доезжал
+#: до asyncpg и отдавал 500.
+StoreId = Annotated[int, Field(ge=1, le=2_147_483_647)]
+_SEARCH_HEADER_MAX = shop_search.MAX_QUERY_CHARS * 12
+SearchHeader = Annotated[str | None, Header(alias=SEARCH_HEADER, max_length=_SEARCH_HEADER_MAX)]
+
+
+def _search_text(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    text = unquote(raw).strip()
+    if len(text) > shop_search.MAX_QUERY_CHARS:
+        raise AppError("bad_query", "Слишком длинный запрос.", 422)
+    return text or None
+
+
+def _no_store(response: Response) -> None:
+    """Ответ зависит от заголовка `X-Search-Query`, а адрес один на все запросы: посредник, если
+    он когда-нибудь появится, не должен отдать чужой ответ (гейты 04.10, раунд 2)."""
+    response.headers["Cache-Control"] = "no-store"
+
+
 def _subid(token: str | None) -> str:
     """Псевдоним сессии для партнёрской ссылки. Токен есть всегда (маршрут под CurrentUser);
     запасной вариант — случайный хэш, но никогда не `user_id`."""
@@ -91,6 +129,7 @@ def _subid(token: str | None) -> str:
 
 @router.get("/feed", response_model=ShopFeedPage)
 async def feed(
+    response: Response,
     user: CurrentUser,
     session: SessionDep,
     storage: StorageDep,
@@ -102,27 +141,51 @@ async def feed(
     # L-7 (security 21.09): потолок на длину списков — `IN (…)` на тысячи значений это лишняя
     # работа планировщику, а шторка фильтров столько чипов не показывает физически.
     categories: Annotated[list[str] | None, Query(max_length=50)] = None,
-    sizes: Annotated[list[ItemSize] | None, Query()] = None,
+    # Потолок длины (security 04.10, H-2): без него список на тысячи размеров проходил целиком.
+    sizes: Annotated[list[ItemSize] | None, Query(max_length=_SIZES_MAX)] = None,
     # L-1 (security 24.09 B): без верхней границы 2**70 доезжал до asyncpg (500), а шторка ещё и
     # запоминала его в `shop:price_max:{uid}:{position}` — битый потолок ронял профиль ленты.
     price_max: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
-    stores: Annotated[list[int] | None, Query(max_length=50)] = None,
+    stores: Annotated[list[StoreId] | None, Query(max_length=50)] = None,
+    # Поиск (02.10): оси признаков и остаток слов. Оси клиент берёт из `GET /shop/search/parse`
+    # (или из редакторов осей), остаток слов — заголовком `X-Search-Query`: лента его не
+    # перепарсит, снятый чип категории не вернётся через текст.
+    colors: Annotated[list[str] | None, Query(max_length=16)] = None,
+    print_: Annotated[list[str] | None, Query(alias="print", max_length=10)] = None,
+    fit: Annotated[list[str] | None, Query(max_length=8)] = None,
+    silhouette: Annotated[list[str] | None, Query(max_length=10)] = None,
+    length: Annotated[list[str] | None, Query(max_length=8)] = None,
+    # Стадии ослабления (вариант Б) — ТОЛЬКО когда приложение само их просит (гейты 04.10, блокер
+    # B1). Это технический параметр версии приложения, а не согласие человека: сборки до поиска
+    # идут по любому `next_cursor` и поля `boundary` не читают, и без этого параметра их «до
+    # 2 000 ₽» молча продолжалось бы товарами дороже. Новое приложение шлёт `stages=true` всегда.
+    stages: Annotated[bool, Query()] = False,
+    search_query: SearchHeader = None,
 ) -> ShopFeedPage:
     # Security 24.09 (M-3): каждая страница считает оконную функцию по всему каталогу — чтение
     # под тем же лимитером, что запись, своим действием и своим (щедрее) потолком.
     await _limit(redis, user.id, "feed")
+    _no_store(response)
+    filters = _feed_filters(
+        categories=categories,
+        sizes=sizes,
+        price_max=price_max,
+        stores=stores,
+        colors=colors,
+        print_=print_,
+        fit=fit,
+        silhouette=silhouette,
+        length=length,
+        q=_search_text(search_query),
+    )
     page = await shop_service.feed(
         session,
         user_id=user.id,
         position=position,
         cursor=cursor,
         limit=limit,
-        filters=FeedFilters(
-            categories=tuple(categories or ()),
-            sizes=tuple(sizes or ()),
-            price_max=price_max,
-            stores=tuple(stores or ()),
-        ),
+        filters=filters,
+        stages=stages,
         storage=storage,
         session_id=analytics.session_hash(token),
         redis=redis,
@@ -130,16 +193,179 @@ async def feed(
     )
     if not cursor:
         await session.commit()  # `shop_feed_loaded` — первая страница = открытие ленты
+        # Запрос в профиль — ОТДЕЛЬНОЙ транзакцией после коммита событий (security 04.10, M-1,
+        # тот же приём, что у намерения в `/out`): в общей у строки `SEARCH` (с `user_id`) и
+        # событий `shop_search` / `shop_feed_loaded` (с псевдонимом сессии) совпадал `now()`, и
+        # пара человек ↔ сессия восстанавливалась одним джойном по времени.
+        #
+        # Best-effort (гейты 04.10, раунд 2): страница уже собрана и события записаны, сбой
+        # записи вкуса не должен превращать её в 500. Минус один сигнал, а не минус лента.
+        try:
+            await shop_service.record_search(
+                session, user_id=user.id, position=position, filters=filters
+            )
+            await session.commit()
+        except Exception:  # noqa: BLE001 — журнал вкуса не важнее страницы ленты
+            await session.rollback()
+            _log.warning("shop search journal skipped: write failed")
     return page
 
 
 @router.get("/filters", response_model=ShopFilters)
 async def filters(
+    response: Response,
     user: CurrentUser,
     session: SessionDep,
+    redis: RedisDep,
     position: Annotated[Position, Query()] = "main",
+    categories: Annotated[list[str] | None, Query(max_length=50)] = None,
+    sizes: Annotated[list[ItemSize] | None, Query(max_length=_SIZES_MAX)] = None,
+    price_max: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
+    stores: Annotated[list[StoreId] | None, Query(max_length=50)] = None,
+    colors: Annotated[list[str] | None, Query(max_length=16)] = None,
+    print_: Annotated[list[str] | None, Query(alias="print", max_length=10)] = None,
+    fit: Annotated[list[str] | None, Query(max_length=8)] = None,
+    silhouette: Annotated[list[str] | None, Query(max_length=10)] = None,
+    length: Annotated[list[str] | None, Query(max_length=8)] = None,
+    scoped: Annotated[bool, Query()] = False,
+    search_query: SearchHeader = None,
 ) -> ShopFilters:
-    return await shop_service.filters(session, position=position)
+    """Без `scoped` — словарь ленты, как раньше. С `scoped=true` и теми же параметрами, что у
+    ленты, — ещё и «нашлось N», «без одного чипа», фасеты цвета и деталей по текущему выбору."""
+    # Security 02.10 (HIGH-1): фасеты по скоупу это до шести проходов по каталогу — под
+    # лимитером, своим действием (шторка открывается реже, чем листается лента).
+    await _limit(redis, user.id, "filters")
+    _no_store(response)
+    scope = (
+        _feed_filters(
+            categories=categories,
+            sizes=sizes,
+            price_max=price_max,
+            stores=stores,
+            colors=colors,
+            print_=print_,
+            fit=fit,
+            silhouette=silhouette,
+            length=length,
+            q=_search_text(search_query),
+        )
+        if scoped
+        else None
+    )
+    return await shop_service.filters(session, position=position, scope=scope)
+
+
+@router.get("/search/parse", response_model=ShopSearchParsed)
+async def search_parse(
+    response: Response,
+    user: CurrentUser,
+    session: SessionDep,
+    redis: RedisDep,
+    position: Annotated[Position, Query()] = "main",
+    search_query: SearchHeader = None,
+) -> ShopSearchParsed:
+    """Как бэк понял запрос (`shop_search.parse_query`) и сколько товаров под этим разбором.
+    Клиент зовёт по мере набора; текст каталога здесь не читается — только стемы запроса и
+    счёт по индексированным колонкам."""
+    # Своё действие (security 02.10, LOW-3): клиент зовёт по мере набора, и ведро ленты он
+    # выбирать не должен; окна как у чтения ленты (`_shop_action_windows`).
+    await _limit(redis, user.id, "search")
+    _no_store(response)
+    q = _search_text(search_query)
+    if q is None:
+        raise AppError("bad_query", "Пустой запрос.", 422)
+    parsed = await shop_search.parse_query(session, q)
+    filters = FeedFilters(
+        categories=parsed.category_keys,
+        sizes=parsed.sizes,
+        price_max=parsed.price_max,
+        colors=parsed.colors,
+        print=parsed.print,
+        fit=parsed.fit,
+        silhouette=parsed.silhouette,
+        length=parsed.length,
+        q=shop_search.tsquery_text(parsed.rest),
+    )
+    n = (
+        await shop_service.count(session, position=position, filters=filters)
+        if not parsed.empty
+        else 0
+    )
+    return ShopSearchParsed(
+        category_keys=list(parsed.category_keys),
+        colors=list(parsed.colors),
+        print=list(parsed.print),
+        fit=list(parsed.fit),
+        silhouette=list(parsed.silhouette),
+        length=list(parsed.length),
+        price_max=parsed.price_max,
+        sizes=list(parsed.sizes),
+        rest=list(parsed.rest),
+        negated={axis: list(vals) for axis, vals in parsed.negated.items()},
+        result_count=n,
+    )
+
+
+_AXIS_ALLOWED: dict[str, frozenset[str]] = {
+    "colors": frozenset(shop_color_map.FAMILIES),
+    "print": frozenset(shop_attr_lexicon.axis_values(shop_attr_lexicon.AXIS_PRINT)),
+    "fit": frozenset(shop_attr_lexicon.axis_values(shop_attr_lexicon.AXIS_FIT)),
+    "silhouette": frozenset(shop_attr_lexicon.axis_values(shop_attr_lexicon.AXIS_SILHOUETTE)),
+    "length": frozenset(shop_attr_lexicon.axis_values(shop_attr_lexicon.AXIS_LENGTH)),
+}
+
+
+def _axis(name: str, raw: list[str] | None) -> tuple[str, ...]:
+    """Значения оси из запроса: только коды словаря, иначе 422 (битое значение в `IN (…)` это
+    пустая лента без объяснения)."""
+    if not raw:
+        return ()
+    bad = [v for v in raw if v not in _AXIS_ALLOWED[name]]
+    if bad:
+        raise AppError("bad_filter", f"Неизвестное значение фильтра {name}: {bad[0]!r}.", 422)
+    return tuple(dict.fromkeys(raw))
+
+
+#: Ключ категории каталога (`Category.key`, до 40 символов). Произвольная строка уходила бы в
+#: журнал как `category_key` и роняла запись при длине больше колонки (security 04.10, L-1).
+_CATEGORY_KEY_RE = re.compile(r"[A-Z0-9_]{1,40}")
+
+
+def _category_keys(raw: list[str] | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    bad = [v for v in raw if not _CATEGORY_KEY_RE.fullmatch(v)]
+    if bad:
+        raise AppError("bad_filter", "Неизвестная категория в фильтре.", 422)
+    return tuple(dict.fromkeys(raw))
+
+
+def _feed_filters(
+    *,
+    categories: list[str] | None,
+    sizes: list[ItemSize] | None,
+    price_max: int | None,
+    stores: list[int] | None,
+    colors: list[str] | None,
+    print_: list[str] | None,
+    fit: list[str] | None,
+    silhouette: list[str] | None,
+    length: list[str] | None,
+    q: str | None,
+) -> FeedFilters:
+    return FeedFilters(
+        categories=_category_keys(categories),
+        sizes=tuple(dict.fromkeys(sizes or ())),
+        price_max=price_max,
+        stores=tuple(stores or ()),
+        colors=_axis("colors", colors),
+        print=_axis("print", print_),
+        fit=_axis("fit", fit),
+        silhouette=_axis("silhouette", silhouette),
+        length=_axis("length", length),
+        q=shop_search.tsquery_text(tokens(q)) if q else None,
+        q_text=q,
+    )
 
 
 @router.get("/products/{product_id}", response_model=ShopProductDetail)
@@ -173,6 +399,7 @@ async def favorite_add(
             product_id=product_id,
             outcome=ShopInteractionOutcome.HEART,
             body=body,
+            fixed=body.fixed if body is not None else None,
             redis=redis,
         )
     # Сессионного буста (`feed:sess`) у Shop больше нет (Ф2b): следующая страница ленты читает
@@ -197,6 +424,7 @@ async def favorite_remove(
             product_id=product_id,
             outcome=ShopInteractionOutcome.UNHEART,
             body=body,
+            fixed=body.fixed if body is not None else None,
             redis=redis,
         )
     await session.commit()
@@ -252,6 +480,7 @@ async def wardrobe_add(
             product_id=product_id,
             outcome=ShopInteractionOutcome.WARDROBE,
             body=body,
+            fixed=body.fixed if body is not None else None,
             redis=redis,
         )
     await session.commit()
@@ -330,6 +559,7 @@ async def skip(
             product_id=product_id,
             outcome=ShopInteractionOutcome.SKIP,
             body=body,
+            fixed=body.fixed if body is not None else None,
             redis=redis,
             filtered=body.filtered if body is not None else None,
         )

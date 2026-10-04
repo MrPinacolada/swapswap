@@ -208,6 +208,12 @@ def _normalize(raw: str) -> str:
     return " ".join(words)
 
 
+def russian_words() -> dict[str, str]:
+    """Русские слова словаря → семья (для стемов парсера поиска, `shop_search`): латинские
+    вендорные слова человек в запрос не пишет."""
+    return {w: fam for w, fam in _WORDS.items() if re.search(r"[а-я]", w)}
+
+
 def color_family(raw: str | None) -> str | None:
     """Семья цвета по слову из `attrs->>'color'`; `None` — слово неизвестно или пусто."""
     if not raw:

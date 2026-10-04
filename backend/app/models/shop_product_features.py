@@ -72,6 +72,16 @@ class ShopProductFeatures(Base):
     feed_gender: Mapped[str | None] = mapped_column(String(8))
     # Ценовая полоса (`shop_features.price_band`): 0 — до 1 000 ₽ … 5 — от 10 000 ₽.
     price_band: Mapped[int | None] = mapped_column(SmallInteger)
+    # ── текст магазина (поиск в ленте 02.10, `shop_attr_lexicon.text_axes`) ──
+    # Оси по названию и описанию, теми же словарями, что разбирает запрос человека. Это слово
+    # магазина, а не производная нейронки: `purge_store_derived` их не трогает, от `sig`/`version`
+    # кадров они не зависят. Значения — коды осей Sonnet плюс `PRINT` («с принтом» без вида) и
+    # `SOLID` («однотонный»). NULL — текст молчит. Фильтр и скор читают правило ПО ОСИ
+    # (`shop_features.has_print_sql` и др.), не `source` строки.
+    text_print: Mapped[str | None] = mapped_column(String(16))
+    text_fit: Mapped[str | None] = mapped_column(String(16))
+    text_silhouette: Mapped[str | None] = mapped_column(String(16))
+    text_length: Mapped[str | None] = mapped_column(String(16))
     # ── Sonnet (a{pid}) ──
     color_primary: Mapped[str | None] = mapped_column(String(16))
     color_secondary: Mapped[str | None] = mapped_column(String(16))

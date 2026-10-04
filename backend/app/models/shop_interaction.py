@@ -37,7 +37,7 @@
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import (
     BigInteger,
@@ -51,6 +51,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
 )
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -98,6 +99,15 @@ class ShopInteraction(Base, IdCreatedMixin):
     # (`feed_profile.price_band`) и скип под активным фильтром (M14: во вкус с весом ×0,5).
     price_band: Mapped[int | None] = mapped_column(SmallInteger)
     filtered: Mapped[bool | None] = mapped_column(Boolean)
+    # Поиск (02.10, 04-architecture.md §6). У строки `SEARCH` (запрос как решение, `product_id`
+    # NULL): оси запроса `{"print": [...], "fit": [...], "silhouette": [...], "length": [...]}`,
+    # без текста запроса (legal 02.10), без размеров и без числа найденного (security 04.10);
+    # категория, группа, семья цвета и ценовая полоса — в обычных колонках-снимках. У решения
+    # под активным запросом: `scope_fixed` — какие признаки запрос зафиксировал (`atom`,
+    # `color1`, `print`, …): живая свёртка и ночь их такому решению не кредитуют (правило против
+    # петли), их несёт только строка `SEARCH`, один раз.
+    search_axes: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    scope_fixed: Mapped[list[str] | None] = mapped_column(ARRAY(String(16)))
     # Серверный лог выдачи (Ф1, `services/feed_log`) — проставляет сервер из меты отданной страницы:
     # deck_position — сквозной номер карточки среди отданных в сессии, page_seq — номер страницы,
     # explore_propensity, variant, policy_version, client_version, cold_start_variant. Технические

@@ -96,6 +96,30 @@ export interface ShopFilterStore {
   count: number;
 }
 
+/** Семья цвета (`shop_color_map.FAMILIES`) и сколько товаров под неё в скоупе без оси цвета. */
+export interface ShopFilterColor {
+  key: string;
+  count: number;
+}
+
+/** Значение оси деталей (`axis`: print / fit / silhouette / length; у принта ещё `PRINT` =
+ *  «с принтом, любым») и сколько товаров в скоупе без этой оси. */
+export interface ShopFilterDetail {
+  axis: ShopDetailAxis;
+  key: string;
+  count: number;
+}
+
+/** «Сколько станет, если снять этот чип» (кадр «таких пока нет», 04-architecture.md §5). */
+export interface ShopFilterWithout {
+  chip: ShopRelaxChip | 'categories' | 'sizes' | 'stores' | 'q';
+  count: number;
+}
+
+export type ShopDetailAxis = 'print' | 'fit' | 'silhouette' | 'length';
+/** Чипы, которые сервер снимает стадиями (вариант Б): порядок `_RELAX_ORDER` бэка. */
+export type ShopRelaxChip = ShopDetailAxis | 'colors' | 'price';
+
 export interface ShopFilters {
   categories: ShopFilterCategory[];
   sizes: ShopFilterSize[];
@@ -104,12 +128,49 @@ export interface ShopFilters {
   stores: ShopFilterStore[];
   /** Есть ли смысл показывать тумблер: false — ни одного товара под ним. */
   only: { my_size: boolean };
+  /** Сервер умеет поиск и новые оси. Бэк с поиском шлёт `true` всегда; `false` это бэк до
+   *  поиска (поля нет): приложение прячет поле поиска, цвет и детали и работает чипами. */
+  search: boolean;
+  /** Поиск (02.10): только с `scoped=true` — «нашлось N», «без одного чипа», фасеты цвета и
+   *  деталей по текущему выбору. Без скоупа `total` null и списки пусты. */
+  total: number | null;
+  colors: ShopFilterColor[];
+  details: ShopFilterDetail[];
+  without: ShopFilterWithout[];
+}
+
+/** Граница стадии поиска (вариант Б): точный скоуп кончился, следующая страница по `next_cursor`
+ *  идёт без чипов `dropped`; `next_count` — сколько там товаров. */
+export interface ShopFeedBoundary {
+  dropped: ShopRelaxChip[];
+  next_count: number;
 }
 
 export interface ShopFeedPage {
   items: ShopProductCard[];
   /** Непрозрачная строка; null = колода кончилась. */
   next_cursor: string | null;
+  /** Поиск (02.10): сколько нашлось по точному скоупу (только первая страница с фильтром). */
+  total: number | null;
+  /** Стадия ослабления этой страницы (0 — точный скоуп). */
+  stage: number;
+  boundary: ShopFeedBoundary | null;
+}
+
+/** `GET /shop/search/parse?q=…`: как бэк понял запрос. `rest` — слова, которые разбор не
+ *  разложил по осям (едут в ленту параметром `q`); `negated` — оси, снятые словом «без». */
+export interface ShopSearchParsed {
+  category_keys: string[];
+  colors: string[];
+  print: string[];
+  fit: string[];
+  silhouette: string[];
+  length: string[];
+  price_max: number | null;
+  sizes: string[];
+  rest: string[];
+  negated: Record<string, string[]>;
+  result_count: number;
 }
 
 export interface ShopOutResponse {
@@ -154,6 +215,13 @@ export interface ShopFeedQuery {
   sizes?: string[];
   price_max?: number | null;
   stores?: number[];
+  /** Поиск (02.10): семьи цвета, оси деталей и остаток слов запроса. */
+  colors?: string[];
+  print?: string[];
+  fit?: string[];
+  silhouette?: string[];
+  length?: string[];
+  q?: string | null;
 }
 
 /** `FeedPositionRead` / `FeedPositionIn` бэка. */

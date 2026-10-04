@@ -194,12 +194,14 @@ describe('бэк без group_key (OTA раньше деплоя)', () => {
 const SRC = join(__dirname, '..', '..', '..');
 const stripComments = (s: string): string =>
   s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-const SHEET = stripComments(readFileSync(join(SRC, 'components/shop/ShopFilterSheet.tsx'), 'utf8'));
-/** Разметка блока «Что ищем»: от его заголовка до заголовка «Размер». */
-const WHAT_BLOCK = SHEET.slice(
-  SHEET.indexOf('SHOP_COPY.filtersWhat'),
-  SHEET.indexOf('SHOP_COPY.filtersSize'),
-);
+// С 03.10 блок категорий живёт телом `CategoryBody` редактора оси (`ShopAxisEditor`), который
+// раскрывается на экране поиска под чипами: шторок осей больше нет (владелец: «всё в рамках
+// одного экрана»). Строки групп остались как были; своего поля поиска у списка нет, потому что
+// поле в шапке того же экрана уже ищет категорию по слову.
+const SHEET = stripComments(readFileSync(join(SRC, 'components/shop/ShopAxisEditor.tsx'), 'utf8'));
+const PANEL = stripComments(readFileSync(join(SRC, 'components/shop/ShopSearchPanel.tsx'), 'utf8'));
+/** Разметка блока категорий: от тела категорий до тела размеров. */
+const WHAT_BLOCK = SHEET.slice(SHEET.indexOf('function CategoryBody('), SHEET.indexOf('function SizeBody('));
 
 describe('разметка блока «Что ищем»', () => {
   it('чипов в блоке категорий не осталось вовсе', () => {
@@ -210,27 +212,21 @@ describe('разметка блока «Что ищем»', () => {
     expect(WHAT_BLOCK).not.toMatch(/показать все/i);
   });
 
-  it('чипы остаются в остальных секциях (размер, цена, магазины, только)', () => {
-    const rest = SHEET.slice(SHEET.indexOf('SHOP_COPY.filtersSize'));
+  it('чипы остаются в остальных осях (размер, цена, детали, магазины)', () => {
+    const rest = SHEET.slice(SHEET.indexOf('function SizeBody('));
     expect([...rest.matchAll(/<FilterChip/g)].length).toBeGreaterThanOrEqual(4);
   });
 
-  it('поиск переиспользует lib/categorySearch, а не свой матчинг', () => {
-    expect(SHEET).toMatch(/from '\.\.\/\.\.\/lib\/categorySearch'/);
-    expect(SHEET).toMatch(/searchPlaceholder\(kidsCopy\)/);
-    expect(SHEET).toMatch(/searchEmptyHint\(kidsCopy\)/);
-    expect(SHEET).not.toMatch(/\.includes\(query/);
-  });
-
-  it('поле ввода — BottomSheetTextInput, шторка знает про клавиатуру, тапы проходят сквозь неё', () => {
-    expect(SHEET).toMatch(/<BottomSheetTextInput/);
-    expect(SHEET).toMatch(/keyboardBehavior="interactive"/);
-    expect(SHEET).toMatch(/keyboardBlurBehavior="restore"/);
-    expect(SHEET).toMatch(/keyboardShouldPersistTaps="handled"/);
-  });
-
-  it('крестик очищает поиск', () => {
-    expect(WHAT_BLOCK).toMatch(/onPress=\{\(\) => setQuery\(''\)\}/);
+  it('оси правятся на экране поиска: ни шторок, ни второго поля ввода', () => {
+    // Редактор оси и панель не знают про gorhom: чип раскрывает ось под собой, а не уводит в шторку.
+    expect(SHEET).not.toMatch(/BottomSheet/);
+    expect(PANEL).not.toMatch(/BottomSheet/);
+    expect(SHEET).not.toMatch(/TextInput/);
+    // Редактор стоит в панели под рядом чипов, выбор копится черновиком до одной кнопки.
+    expect(PANEL).toMatch(/<RefineChips[\s\S]{0,600}<ShopAxisEditor/);
+    expect(PANEL).toMatch(/<Button label=\{SEARCH_COPY\.show\(total\)\} onPress=\{onApply\}/);
+    // С открытой клавиатурой первый тап по чипу обязан сработать, а не только спрятать клавиатуру.
+    expect(PANEL).toMatch(/keyboardShouldPersistTaps="handled"/);
   });
 
   it('«Все категории» сбрасывает выбор категорий', () => {

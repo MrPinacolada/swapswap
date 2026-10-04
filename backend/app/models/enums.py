@@ -676,6 +676,9 @@ class ShopInteractionOutcome(enum.StrEnum):
     UNHEART = "UNHEART"
     SKIP = "SKIP"
     WARDROBE = "WARDROBE"
+    # Поиск (02.10): сам запрос как решение без товара (`product_id` NULL, оси в `search_axes`);
+    # в долях «положительных решений» не участвует (`feed_signals.compute_profile_pop`).
+    SEARCH = "SEARCH"
 
 
 class TasteSeason(enum.StrEnum):

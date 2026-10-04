@@ -78,6 +78,7 @@ from sqlalchemy import (
     select,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -148,6 +149,8 @@ W_COMPLETED: Final = 6.0
 W_WARDROBE_DAROM: Final = 8.0
 W_CANCEL_RCV: Final = 2.0
 W_HEART: Final = 1.0
+#: Запрос поиска как решение (02.10): вес сердца, исход 1, показа нет (`p = e = w`).
+W_SEARCH: Final = 1.0
 W_WARDROBE_SHOP: Final = 2.0
 
 _HALFLIFE_DAYS: Final = 30.0
@@ -352,6 +355,11 @@ class Ev:
     # Атрибуты вещи/товара пары (Ф4): ("color1", "RED"), ("print", "FLORAL")… — сырьё значений,
     # без атомика; прикрепляет `attach_attrs` после загрузки событий.
     attrs: tuple[tuple[str, str], ...] = ()
+    # Поиск (02.10): у строки SEARCH — оси запроса из `shop_interactions.search_axes` (первое
+    # значение каждой оси); у решения под запросом — признаки, которые запрос зафиксировал
+    # (`scope_fixed`): они такому решению не кредитуются (правило против петли).
+    sattrs: tuple[tuple[str, str], ...] = ()
+    fixed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,6 +537,16 @@ def pair_features(
         for f, v in snap.attrs:
             if f in (F_KID_GENDER, F_KID_SIZE):
                 feats.append((f, v))
+    if snap.src == SRC_SHOP:
+        if snap.kind == "SEARCH" and attrs_learning(s) and snap.cat:
+            # Поиск (02.10): оси запроса — те же атрибуты остатком к атомику, что у товара.
+            for f, v in snap.sattrs:
+                if f in ATTR_FEATURES:
+                    feats.append((f, f"{v}|{snap.cat}"))
+        elif snap.fixed:
+            # Правило против петли: под запросом «джинсы» сердце на джинсах про джинсы не
+            # говорит — эти признаки несёт сама строка SEARCH, один раз.
+            feats = _without_fixed(feats, snap.fixed)
     return lane, tuple(feats)
 
 
@@ -611,6 +629,9 @@ def pair_decision(evs: Sequence[Ev], ctx: RewardCtx) -> Decision | None:
         w, y = _skip_reward(last_journal, lane, ctx)
         return dec(last_journal.ts, w, y, last_journal.seq)
 
+    if evs[-1].kind == "SEARCH":
+        # Запрос — пара сам по себе (`pair = -id`): одно событие, положительное, без показа.
+        return dec(evs[-1].ts, W_SEARCH, 1.0, None)
     heart: Ev | None = None
     wardrobe: Ev | None = None
     skip: Ev | None = None
@@ -759,6 +780,8 @@ def _build_events(
                 ii.info_opened.label("info"),
                 ii.session_seq.label("seq"),
                 _nul(Boolean).label("filtered"),
+                _nul(JSONB).label("sattrs"),
+                _nul(ARRAY(String)).label("fixed"),
             ).where(
                 *uid_where(ii.user_id),
                 *_between(ii.created_at),
@@ -786,6 +809,8 @@ def _build_events(
                 _nul(Boolean).label("info"),
                 _nul(SmallInteger).label("seq"),
                 _nul(Boolean).label("filtered"),
+                _nul(JSONB).label("sattrs"),
+                _nul(ARRAY(String)).label("fixed"),
             ).where(
                 wi.source_type == WardrobeSourceType.FEED_ITEM,
                 wi.item_id.is_not(None),
@@ -835,6 +860,8 @@ def _build_events(
                     _nul(Boolean).label("info"),
                     _nul(SmallInteger).label("seq"),
                     _nul(Boolean).label("filtered"),
+                    _nul(JSONB).label("sattrs"),
+                    _nul(ARRAY(String)).label("fixed"),
                 )
                 .select_from(Deal)
                 .join(Item, Item.id == Deal.item_id)
@@ -869,6 +896,8 @@ def _build_events(
                 si.info_opened.label("info"),
                 si.session_seq.label("seq"),
                 si.filtered.label("filtered"),
+                si.search_axes.label("sattrs"),
+                si.scope_fixed.label("fixed"),
             ).where(
                 *uid_where(si.user_id),
                 *_between(si.created_at),
@@ -946,7 +975,45 @@ def _row_to_ev(r: Any) -> Ev:
         info=r.info,
         seq=r.seq,
         filtered=r.filtered,
+        sattrs=_search_attrs(r.sattrs),
+        fixed=tuple(str(f) for f in (r.fixed or ())),
     )
+
+
+#: Оси запроса, которые профиль учит как атрибуты (остатком к атомику). Посадка и длина в
+#: `ATTR_FEATURES` не входят — их скор не читает, и признак был бы мёртвым.
+_SEARCH_AXES: Final = ("print", "silhouette")
+
+
+def _search_attrs(raw: Any) -> tuple[tuple[str, str], ...]:
+    """`search_axes` строки SEARCH → первое значение каждой учимой оси. «Любой принт» (`PRINT`)
+    значением не является: он говорит «с принтом», но не каким."""
+    if not isinstance(raw, dict):
+        return ()
+    out: list[tuple[str, str]] = []
+    for axis in _SEARCH_AXES:
+        vals = raw.get(axis)
+        if isinstance(vals, list) and vals and isinstance(vals[0], str) and vals[0] != "PRINT":
+            out.append((axis, vals[0]))
+    return tuple(out)
+
+
+#: `ShopDecisionIn.fixed` → признаки профиля, которые решение под запросом не кредитует.
+_FIXED_TO_FEATURES: Final[dict[str, tuple[str, ...]]] = {
+    "atom": (F_ATOM, F_GROUP),
+    "price_band": (F_PRICE,),
+    "store": (F_STORE,),
+    "color1": ("color1",),
+    "print": ("print",),
+    "silhouette": ("silhouette",),
+    "fit": ("fit",),
+    "length": ("length",),
+}
+
+
+def _without_fixed(feats: list[tuple[str, str]], fixed: tuple[str, ...]) -> list[tuple[str, str]]:
+    drop = {f for name in fixed for f in _FIXED_TO_FEATURES.get(name, ())}
+    return [(f, v) for f, v in feats if f not in drop] if drop else feats
 
 
 async def load_events(

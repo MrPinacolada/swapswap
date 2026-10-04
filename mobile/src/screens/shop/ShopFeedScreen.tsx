@@ -3,13 +3,19 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { AppState, BackHandler, Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
-import { favoriteProduct, getShopFeed, getShopFilters, skipProduct } from '../../api/shop';
+import {
+  favoriteProduct,
+  getShopFeed,
+  getShopFilters,
+  parseShopSearch,
+  skipProduct,
+} from '../../api/shop';
 import { LOAD_MORE_SWIPE_WAIT_MS, swipeQueue } from '../../api/swipeQueue';
 import { EventBanner } from '../../components/events/EventBanner';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
@@ -23,9 +29,11 @@ import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
 import { KidsBackdrop } from '../../components/kids/KidsIdentity';
 import { PushBanner } from '../../components/push/PushBanner';
 import { HintTooltip } from '../../components/shop/HintTooltip';
+import { ShopDividerCard } from '../../components/shop/ShopDividerCard';
 import { ShopEmptyState } from '../../components/shop/ShopEmptyState';
-import { ShopFilterSheet } from '../../components/shop/ShopFilterSheet';
-import type { ShopFilterHandle } from '../../components/shop/ShopFilterSheet';
+import { ShopSearchEnd } from '../../components/shop/ShopSearchEnd';
+import { ShopSearchPanel, useShopSearchParse } from '../../components/shop/ShopSearchPanel';
+import type { ShopSearchPanelHandle } from '../../components/shop/ShopSearchPanel';
 import { ShopSwipeDeck } from '../../components/shop/ShopSwipeDeck';
 import type { ShopCardSignals, ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -43,9 +51,7 @@ import { shopDecisionSignals } from '../../lib/shopSignals';
 import {
   catalogProductCount,
   deckEndBody,
-  estimateFilteredCount,
   filterAppliedProps,
-  filteredEmptyBody,
   pickShopFeedState,
   SHOP_COPY,
   SHOP_FILTERS_EMPTY,
@@ -54,6 +60,15 @@ import {
   switcherHint,
 } from '../../lib/shopScreen';
 import type { ShopFilterState } from '../../lib/shopScreen';
+import {
+  dividerCopy,
+  filtersScope,
+  fixedFeatures,
+  parsedToFilters,
+  SEARCH_COPY,
+  searchEndCopy,
+  withoutChip,
+} from '../../lib/shopSearch';
 import { track } from '../../lib/telemetry';
 import { bannerFeedFocus, bannerSwipe } from '../../store/bannerReveal';
 import { useFeedMode } from '../../store/feedMode';
@@ -61,10 +76,17 @@ import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
 import { installShopProbe, reportShopResponse } from '../../store/shopAvailability';
 import type { ShopWardrobeNote } from '../../store/shop';
+import { useShopSearchRecents } from '../../store/shopSearchRecents';
 import { useToast } from '../../store/toast';
 import { color, space } from '../../theme';
 import type { CategoryGroup } from '../../types/category';
-import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/shopApi';
+import type {
+  ShopFilters,
+  ShopFilterWithout,
+  ShopPosition,
+  ShopProductCard,
+  ShopRelaxChip,
+} from '../../types/shopApi';
 
 // REL: пробник «Shop на сервере снова жив?» — дешёвая ручка источников фильтров, без показов и
 // журнала. Ставится при загрузке модуля: он грузится только под `SHOP_FEED` (ленивый require в
@@ -77,6 +99,13 @@ const HINT_AUTO_HIDE_MS = 8000;
 const HEADER_H = 58;
 /** Половина носика `HintTooltip` (квадрат 12, повёрнутый на 45°). */
 const HINT_ARROW_HALF = 6;
+
+/** Граница стадии поиска в колоде (вариант Б): `index` — сколько карточек перед ней. */
+interface StageDivider {
+  index: number;
+  dropped: ShopRelaxChip[];
+  nextCount: number;
+}
 
 /**
  * D-0.47: проставить в колоде метку «уже в гардеробе» ровно у одной карточки.
@@ -119,7 +148,6 @@ export function ShopFeedScreen() {
   const rootNav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const showToast = useToast((s) => s.show);
   const layerRef = useRef<BottomSheetModal>(null);
-  const filterRef = useRef<ShopFilterHandle>(null);
   const feedFocused = useIsFocused();
   const insets = useSafeAreaInsets();
 
@@ -149,6 +177,32 @@ export function ShopFeedScreen() {
   const shownIds = useRef(new Set<number>());
   const duplicateHops = useRef(0);
   const filtered = shopFiltersActive(filters);
+  const feedScope = useMemo(() => filtersScope(filters), [filters]);
+  // Поиск (02.10): границы стадий (вариант Б) встают в колоду разделителями; «остаться» режет
+  // колоду на границе и выключает догрузку. Числа «нашлось N» над колодой нет (владелец 03.10).
+  const [dividers, setDividers] = useState<StageDivider[]>([]);
+  // «Нашлось» по точному скоупу с первой страницы (без учёта скрытого и сохранённого этим
+  // человеком). Над колодой его не показываем; он нужен, чтобы пустая колода при живых товарах
+  // честно говорила «ты уже всё посмотрела», а не «таких нет» (гейты 04.10).
+  const [exactTotal, setExactTotal] = useState<number | null>(null);
+  // Поколение отправки запроса (гейты 04.10): пока едет разбор, человек может сменить ленту или
+  // применить черновик, и опоздавший ответ не должен перетереть более новое решение. На это
+  // время колоду НАКРЫВАЕТ скелетон (`submitting`): свайпать её под старым скоупом незачем. Именно
+  // накрывает, а не сменяет: дека остаётся смонтированной и держит свой курсор. Иначе повторный
+  // тот же запрос (фильтры не изменились, перезагрузки нет) монтировал деку заново с первой
+  // карточки поверх уже пролистанных (гейты 04.10, раунд 2).
+  const submitSeq = useRef(0);
+  const [submitting, setSubmitting] = useState(false);
+  // Сервер умеет поиск (`/shop/filters.search`). Пока словарь не приехал, считаем, что умеет:
+  // иначе лупа мигала бы иконкой фильтров на каждом старте.
+  const searchEnabled = catalog == null ? true : catalog.search;
+  const [stayEnd, setStayEnd] = useState(false);
+  // Снимок колоды для догрузки: индекс разделителя считается от длины списка на момент ответа,
+  // а не из обновителя setState (там побочным эффектам не место).
+  const productsRef = useRef<ShopProductCard[] | null>(null);
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current;
@@ -156,13 +210,7 @@ export function ShopFeedScreen() {
     exhausted.current = false;
     cursor.current = null;
     swiped.current = new Set();
-    getShopFeed({
-      position,
-      categories: filters.categories,
-      sizes: filters.sizes,
-      price_max: filters.priceMax,
-      stores: filters.stores,
-    })
+    getShopFeed({ position, ...feedScope })
       // Сразу после смены ленты колода ждёт конца свопа в шапке: её монтаж держит UI-поток, и
       // своп посреди пути перескакивал кусок (D-169). Пока ждём, въезжает скелетон.
       .then((page) => feedSwitchSettled().then(() => page))
@@ -179,6 +227,15 @@ export function ShopFeedScreen() {
         recordPagePositions(positions.current, page.items);
         exploreFlags.current = new Map(page.explore);
         setLoadFailed(false);
+        // Новая колода: прежние разделители и «остаться» сброшены вместе с ней.
+        setStayEnd(false);
+        setExactTotal(page.total);
+        const b = page.boundary;
+        setDividers(
+          b && page.items.length > 0
+            ? [{ index: page.items.length, dropped: b.dropped, nextCount: b.next_count }]
+            : [],
+        );
         setProducts(page.items);
       })
       .catch((e: unknown) => {
@@ -191,7 +248,7 @@ export function ShopFeedScreen() {
         if (seq !== loadSeq.current) return;
         setProducts((prev) => (prev == null ? (setLoadFailed(true), null) : prev));
       });
-  }, [position, filters]);
+  }, [position, feedScope]);
   useEffect(load, [load]);
 
   // Ссылка на свежий loadMore — для повтора изнутри его же ответа (страница из одних повторов).
@@ -207,30 +264,34 @@ export function ShopFeedScreen() {
     // сервере после них, их учитывает.
     swipeQueue
       .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
-      .then(() =>
-        getShopFeed({
-          position,
-          cursor: pageCursor,
-          categories: filters.categories,
-          sizes: filters.sizes,
-          price_max: filters.priceMax,
-          stores: filters.stores,
-        }),
-      )
+      .then(() => getShopFeed({ position, cursor: pageCursor, ...feedScope }))
       .then((page) => {
         if (seq !== loadSeq.current) return;
         cursor.current = page.next_cursor;
-        exhausted.current = page.next_cursor == null || page.items.length === 0;
+        // Пустая страница с курсором — граница на пустую стадию: бэк пропускает пустые сам,
+        // но страница стадии может опустеть и от скрытого этим человеком. Курсор есть — идём.
+        exhausted.current = page.next_cursor == null;
         recordPagePositions(positions.current, page.items);
         for (const [id, flag] of page.explore) exploreFlags.current.set(id, flag);
         const fresh = page.items.filter((p) => !shownIds.current.has(p.id));
         for (const p of fresh) shownIds.current.add(p.id);
-        if (fresh.length > 0) {
+        const base = productsRef.current ?? [];
+        const seen = new Set(base.map((p) => p.id));
+        const add = fresh.filter((p) => !seen.has(p.id));
+        const nextLen = base.length + add.length;
+        if (page.boundary) {
+          // Граница стадии после карточек этой страницы: разделитель встаёт за последней из них.
+          // И на странице без новых карточек тоже (tester 04.10, M-1): иначе следующая стадия
+          // въезжала без разделителя, а человек видел товары мимо своего запроса без объяснения.
+          const b = page.boundary;
+          setDividers((ds) => [
+            ...ds.filter((d) => d.index !== nextLen),
+            { index: nextLen, dropped: b.dropped, nextCount: b.next_count },
+          ]);
+        }
+        if (add.length > 0) {
           duplicateHops.current = 0;
-          setProducts((cur) => {
-            const seen = new Set((cur ?? []).map((p) => p.id));
-            return [...(cur ?? []), ...fresh.filter((p) => !seen.has(p.id))];
-          });
+          setProducts([...base, ...add]);
         } else if (!exhausted.current) {
           if (duplicateHops.current < MAX_DUPLICATE_HOPS) {
             duplicateHops.current += 1;
@@ -239,7 +300,7 @@ export function ShopFeedScreen() {
             exhausted.current = true;
           }
         }
-        dispatchTail({ type: 'page', fresh: fresh.length, exhausted: exhausted.current });
+        dispatchTail({ type: 'page', fresh: add.length, exhausted: exhausted.current });
       })
       .catch(() => {
         // Потолок ожидания — таймаут `api()` (15 с): дольше скелетон на пустой деке не висит.
@@ -250,7 +311,7 @@ export function ShopFeedScreen() {
         loadingMore.current = false;
         if (hop) loadMoreRef.current?.();
       });
-  }, [position, filters]);
+  }, [position, feedScope]);
   useEffect(() => {
     loadMoreRef.current = loadMore;
   }, [loadMore]);
@@ -291,6 +352,8 @@ export function ShopFeedScreen() {
       if (next === prev.feedPosition) return;
       setProducts(null); // скелетон → load() по смене deps
       setFilters(SHOP_FILTERS_EMPTY); // смена ленты сбрасывает фильтры (спек §2.3)
+      submitSeq.current += 1; // разбор запроса, летящий для прежней ленты, сюда не ляжет
+      setSubmitting(false);
       setFeedPosition(next);
       const kidsNext = next === 'kids';
       if (kidsNext !== prev.kids) track('client:kids_mode_toggled', { on: kidsNext });
@@ -359,7 +422,12 @@ export function ShopFeedScreen() {
     if (outSeq === 0) return;
     const pending = useShop.getState().pendingReturn;
     if (!pending || swiped.current.has(pending.productId)) return;
-    setProducts((cur) => (cur == null ? cur : cur.filter((p) => p.id !== pending.productId)));
+    const list = productsRef.current;
+    const at = list?.findIndex((p) => p.id === pending.productId) ?? -1;
+    if (list == null || at < 0) return;
+    setProducts(list.filter((p) => p.id !== pending.productId));
+    // Разделители за уехавшей карточкой сдвигаются на одну, чтобы стоять у той же границы.
+    setDividers((ds) => ds.map((d) => (d.index > at ? { ...d, index: d.index - 1 } : d)));
   }, [outSeq]);
   // D-0.47: на экране товара его положили в гардероб (или забрали оттуда) — чиним метку на
   // карточке. Колода на фокус не перечитывается сознательно (человек продолжает с того же места),
@@ -414,6 +482,8 @@ export function ShopFeedScreen() {
         position: positions.current.get(product.id),
         sessionSeq: nextFeedSessionSeq(),
         explore: exploreFlags.current.get(product.id),
+        // Поиск (02.10): признаки, которые несёт сам запрос, решение под ним не кредитует.
+        fixed: filtered ? fixedFeatures(filters) : undefined,
       });
       if (dir === 'take') {
         // Бейдж на сердце растёт сразу, сервер потом скажет точное число (D-0.21).
@@ -439,7 +509,7 @@ export function ShopFeedScreen() {
         .run(`shop:${product.id}`, () => skipProduct(product.id, signals, underFilter))
         .catch(onDecisionError);
     },
-    [dispatchUnseen, onDecisionError, filtered],
+    [dispatchUnseen, onDecisionError, filtered, filters],
   );
   const onPress = useCallback(
     (product: ShopProductCard) => {
@@ -455,8 +525,12 @@ export function ShopFeedScreen() {
     [rootNav],
   );
 
-  // ── Фильтры ──────────────────────────────────────────────────────────────────────────────────
-  const [filterUp, setFilterUp] = useState(false);
+  // ── Фильтры и поиск (пересмотр 02.10) ────────────────────────────────────────────────────────
+  // Шторка на пять секций и иконка «фильтры» ушли: лупа в шапке, поле поиска на месте имён
+  // лент, а под ним один экран поиска: чипы осей и их редакторы прямо под чипами, без шторок
+  // (владелец 03.10: «всё должно быть в рамках одного экрана»). Над колодой про активный запрос
+  // говорит только точка на лупе: строка чипов под шапкой отнимала высоту у карточки (владелец
+  // 03.10). Применение одно на всё: `applyFilters` перезагружает колоду под новый скоуп.
   const applyFilters = useCallback(
     (next: ShopFilterState) => {
       if (shopFiltersEqual(next, filters)) return;
@@ -470,7 +544,154 @@ export function ShopFeedScreen() {
     setProducts(null);
     setFilters(SHOP_FILTERS_EMPTY);
   }, []);
-  const countFor = useCallback((draft: ShopFilterState) => estimateFilteredCount(draft, catalog), [catalog]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const parse = useShopSearchParse(searchOpen ? query : '', position);
+  const recents = useShopSearchRecents((s) => s.recents);
+  const pushRecent = useShopSearchRecents((s) => s.push);
+  const removeRecent = useShopSearchRecents((s) => s.remove);
+  // Черновик уточнений: экран поиска правит его чипами и редакторами осей, колода меняется
+  // только по «Показать» или по запросу из поля. «Отмена» черновик бросает.
+  const [draft, setDraft] = useState<ShopFilterState>(SHOP_FILTERS_EMPTY);
+  // Поле открывается пустым: под активным запросом панель показывает его чипы («Сейчас ищем»),
+  // а остаток слов стоит среди них своим чипом и возвращается в поле по тапу.
+  const panelRef = useRef<ShopSearchPanelHandle>(null);
+  // Проявление и уход стартуют сразу из обработчика, на UI-потоке, не дожидаясь рендера экрана.
+  const showSearch = useCallback((on: boolean) => {
+    panelRef.current?.reveal(on);
+    if (!on) Keyboard.dismiss();
+    setSearchOpen(on);
+  }, []);
+  const openSearch = useCallback(() => {
+    if (hintUp) hintDone();
+    track('client:tap', { target: 'search_open' });
+    setQuery('');
+    setDraft(filters);
+    showSearch(true);
+  }, [filters, hintUp, hintDone, showSearch]);
+  const closeSearch = useCallback(() => showSearch(false), [showSearch]);
+  // Текст запроса в путь: разбор уже готов для этого текста или снимается сейчас; отказ разбора
+  // это поиск по словам как есть, а не ошибка. Запрос ложится поверх черновика: размер,
+  // выбранный в этом же заходе, переживает «джинсы» из поля. Пустой ввод ничего не меняет.
+  const submitSearch = useCallback(
+    (raw: string) => {
+      const q = raw.trim();
+      showSearch(false);
+      // Любая синхронная ветка гасит и поколение, и флаг: ответ прежнего разбора, ещё летящий,
+      // выйдет по поколению, не сняв `submitting`, и скелетон остался бы навсегда (раунд 2).
+      if (!q) {
+        // «Найти» с пустым полем: применяем то, что выбрано чипами, а не бросаем черновик молча.
+        submitSeq.current += 1;
+        setSubmitting(false);
+        applyFilters(draft);
+        return;
+      }
+      pushRecent(q);
+      const base = { ...draft, q: '' };
+      const ready = parse.forQuery === q ? parse.value : null;
+      if (ready) {
+        submitSeq.current += 1;
+        setSubmitting(false);
+        applyFilters(parsedToFilters(ready, base));
+        return;
+      }
+      const seq = ++submitSeq.current;
+      setSubmitting(true);
+      void parseShopSearch(q, position)
+        .catch(() => null)
+        .then((parsed) => {
+          if (seq !== submitSeq.current) return;
+          setSubmitting(false);
+          applyFilters(parsed ? parsedToFilters(parsed, base) : { ...base, q });
+        });
+    },
+    [draft, parse, position, pushRecent, applyFilters, showSearch],
+  );
+  // «Показать N товаров»: черновик в колоду, поиск закрыт.
+  const applyDraft = useCallback(() => {
+    submitSeq.current += 1;
+    setSubmitting(false);
+    showSearch(false);
+    applyFilters(draft);
+  }, [applyFilters, draft, showSearch]);
+  // Аппаратная «Назад» на Android закрывает поиск, а не уводит с экрана (гейты 04.10).
+  // Только пока лента в фокусе: таб-бар под оверлеем доступен, и на чужой вкладке первое
+  // «Назад» иначе уходило бы на закрытие невидимой панели (раунд 2).
+  useEffect(() => {
+    if (!searchOpen || !feedFocused) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      showSearch(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [searchOpen, feedFocused, showSearch]);
+  // Чип остатка слов возвращает текст в поле, экран поиска остаётся.
+  const editQuery = useCallback(() => setQuery(draft.q), [draft.q]);
+  const onAxisOpen = useCallback(() => track('client:tap', { target: 'refine_open' }), []);
+  const dropChip = useCallback(
+    (chip: ShopFilterWithout['chip']) => applyFilters(withoutChip(filters, chip)),
+    [applyFilters, filters],
+  );
+  // «Сбросить всё»: под применённым запросом это одно решительное действие (колода без
+  // фильтров, поиск закрыт); если применять ещё нечего, сбрасывается только черновик.
+  const resetSearch = useCallback(() => {
+    if (!shopFiltersActive(filters)) {
+      setDraft(SHOP_FILTERS_EMPTY);
+      return;
+    }
+    submitSeq.current += 1;
+    setSubmitting(false);
+    showSearch(false);
+    clearFilters();
+  }, [filters, clearFilters, showSearch]);
+
+  // Кадр «таких пока нет»: счётчики «без одного чипа» по текущему скоупу, только когда он нужен.
+  // Ответ хранится вместе со своим скоупом: чужой (от прежних фильтров) не показывается.
+  const [scopedBy, setScopedBy] = useState<{ scope: typeof feedScope; value: ShopFilters } | null>(null);
+  const scoped = scopedBy?.scope === feedScope ? scopedBy.value : null;
+  const emptyUnderFilter = products != null && products.length === 0 && filtered;
+  useEffect(() => {
+    if (!emptyUnderFilter) return;
+    let alive = true;
+    getShopFilters(position, feedScope)
+      .then((f) => alive && setScopedBy({ scope: feedScope, value: f }))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [emptyUnderFilter, position, feedScope]);
+
+  // Разделители стадий в колоде (вариант Б): «Дальше» убирает разделитель, под ним уже лежит
+  // следующая стадия; «Остаться» режет колоду на границе, глушит догрузку и ответ в пути.
+  const passDivider = useCallback((index: number) => {
+    track('client:tap', { target: 'search_divider_more' });
+    setDividers((ds) => ds.filter((d) => d.index !== index));
+  }, []);
+  const stayAt = useCallback((index: number) => {
+    track('client:tap', { target: 'search_divider_stay' });
+    loadSeq.current += 1;
+    loadingMore.current = false;
+    exhausted.current = true;
+    cursor.current = null;
+    setDividers([]);
+    setStayEnd(true);
+    setProducts((cur) => (cur == null ? cur : cur.slice(0, index)));
+    dispatchTail({ type: 'page', fresh: 0, exhausted: true });
+  }, []);
+  const deckDividers = useMemo(
+    () =>
+      dividers.map((d) => ({
+        index: d.index,
+        node: (
+          <ShopDividerCard
+            copy={dividerCopy(d.dropped, d.nextCount, filters, catalog)}
+            onMore={() => passDivider(d.index)}
+            onStay={() => stayAt(d.index)}
+          />
+        ),
+      })),
+    [dividers, filters, catalog, passDivider, stayAt],
+  );
 
   // ── Паузы dwell-часов ────────────────────────────────────────────────────────────────────────
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
@@ -478,7 +699,7 @@ export function ShopFeedScreen() {
     const sub = AppState.addEventListener('change', (next) => setAppActive(next === 'active'));
     return () => sub.remove();
   }, []);
-  const paused = !appActive || !feedFocused || filterUp;
+  const paused = !appActive || !feedFocused || searchOpen || submitting;
   // D-172: часы въезда плашек над лентой — общие с лентой Даром (`store/bannerReveal.ts`).
   useEffect(() => {
     bannerFeedFocus('shop', !paused);
@@ -496,7 +717,16 @@ export function ShopFeedScreen() {
     exhausted: false, // конец колоды знает дека: она рисует `endOverlay`, когда карточки кончились
     catalogCount: catalogProductCount(catalog),
   });
-  const deckEnd = (
+  const deckEnd = filtered ? (
+    // Конец колоды под запросом: после «Остаться» это всё точное, иначе кончились и стадии.
+    <ShopEmptyState
+      title={stayEnd ? SEARCH_COPY.stayEndTitle : SEARCH_COPY.filteredEndTitle}
+      body={stayEnd ? SEARCH_COPY.stayEndBody(products?.length ?? 0) : SEARCH_COPY.filteredEndBody}
+      cta={SEARCH_COPY.resetAll}
+      onCta={clearFilters}
+      secondary={{ label: SHOP_COPY.deckEndSaved, onPress: openSaved }}
+    />
+  ) : (
     <ShopEmptyState
       title={SHOP_COPY.deckEndTitle}
       // Спек §2.5: «А пока посмотри, что люди отдают даром в <городе>». Город из профиля —
@@ -514,7 +744,8 @@ export function ShopFeedScreen() {
       title={undefined}
       bottomInset={tabBarInset}
       background={<KidsBackdrop active={kids && !leaving} from={backdropFrom} />}
-      // D-169: имена трёх лент в строке заголовка; шторка — по тапу на активное имя.
+      // D-169: имена трёх лент в строке заголовка; шторка — по тапу на активное имя. Шапка в
+      // поиске не меняется: экран поиска ложится поверх неё оверлеем со своим полем (03.10).
       titleAccessory={
         <FeedSwitcher
           position={feedPosition}
@@ -526,21 +757,34 @@ export function ShopFeedScreen() {
       }
       headerRight={
         <Pressable
-          onPress={() => {
-            track('client:tap', { target: 'filter_open' });
-            filterRef.current?.open();
-          }}
+          onPress={openSearch}
           hitSlop={{ top: 10, bottom: 10, left: 12, right: 16 }}
           style={styles.trigger}
           accessibilityRole="button"
-          accessibilityLabel="Фильтры"
+          accessibilityLabel={
+            !searchEnabled
+              ? SEARCH_COPY.filtersTitle
+              : filtered
+                ? SEARCH_COPY.a11ySearchActive
+                : SEARCH_COPY.a11ySearch
+          }
         >
-          <Ionicons name="options-outline" size={22} color={color.ink} />
-          {filtered ? <View style={styles.triggerDot} /> : null}
+          {/* Лупа обещает поле поиска; без поиска на сервере экран работает чипами, и иконка
+              честно говорит «фильтры». */}
+          <Ionicons name={searchEnabled ? 'search' : 'options-outline'} size={22} color={color.ink} />
+          {/* Метка активного запроса: сердечко размером с прежнюю точку (владелец 03.10).
+              Под ним то же сердечко цвета фона чуть крупнее: кайма, отделяющая метку от лупы. */}
+          {filtered ? (
+            <View style={styles.triggerMark} pointerEvents="none">
+              <Ionicons name="heart" size={15} color={color.bg} style={styles.triggerMarkHalo} />
+              <Ionicons name="heart" size={11} color={color.accent} />
+            </View>
+          ) : null}
         </Pressable>
       }
     >
-      {hintUp && hintAnchor != null ? (
+      {/* Под экраном поиска указке не место: она всплыла бы поверх него (tester 04.10). */}
+      {hintUp && hintAnchor != null && !searchOpen ? (
         <HintTooltip
           text={switcherHint(feedPosition, hintAnchor.mode)}
           placement="below"
@@ -557,64 +801,96 @@ export function ShopFeedScreen() {
       <PushBanner onVisibleChange={setPushUp} />
       <EventBanner />
 
-      {/* Смена ленты — въезд справа, смена состояния внутри ленты — кроссфейд (D-169). */}
-      <FeedStage feedKey={feedPosition} stateKey={state} leaving={leaving}>
-        {state === 'failed' ? (
-          <EmptyState
-            title={SHOP_COPY.loadFailedTitle}
-            body={SHOP_COPY.loadFailedBody}
-            cta={SHOP_COPY.retry}
-            onCta={() => {
-              setLoadFailed(false);
-              load();
-            }}
-          />
-        ) : state === 'loading' ? (
-          <FeedSkeleton />
-        ) : state === 'no_feed' ? (
-          <ShopEmptyState
-            ghosts
-            title={SHOP_COPY.noFeedTitle}
-            body={kids ? SHOP_COPY.noFeedBodyKids : SHOP_COPY.noFeedBody}
-            cta={SHOP_COPY.openFree}
-            onCta={openFree}
-          />
-        ) : state === 'deck_end' ? (
-          deckEnd
-        ) : state === 'filtered_empty' ? (
-          <ShopEmptyState
-            ghosts
-            title={SHOP_COPY.filteredEmptyTitle}
-            body={filteredEmptyBody(filters, catalog)}
-            cta={SHOP_COPY.resetFilters}
-            onCta={clearFilters}
-          />
-        ) : (
-          <ShopSwipeDeck
-            products={products ?? []}
-            onSwipe={onSwipe}
-            onPress={onPress}
-            onStorePress={onStorePress}
-            onNeedMore={loadMore}
-            tail={tail}
-            onRetry={retryMore}
-            paused={paused}
-            endOverlay={deckEnd}
-          />
-        )}
-      </FeedStage>
+      {/* Сцена в своей коробке: пока едет разбор запроса, скелетон НАКРЫВАЕТ её, а дека под
+          ним остаётся смонтированной и держит курсор (гейты 04.10, раунд 2). */}
+      <View style={styles.stage}>
+        {/* Смена ленты — въезд справа, смена состояния внутри ленты — кроссфейд (D-169). */}
+        <FeedStage feedKey={feedPosition} stateKey={state} leaving={leaving}>
+          {state === 'failed' ? (
+            <EmptyState
+              title={SHOP_COPY.loadFailedTitle}
+              body={SHOP_COPY.loadFailedBody}
+              cta={SHOP_COPY.retry}
+              onCta={() => {
+                setLoadFailed(false);
+                load();
+              }}
+            />
+          ) : state === 'loading' ? (
+            <FeedSkeleton />
+          ) : state === 'no_feed' ? (
+            <ShopEmptyState
+              ghosts
+              title={SHOP_COPY.noFeedTitle}
+              body={kids ? SHOP_COPY.noFeedBodyKids : SHOP_COPY.noFeedBody}
+              cta={SHOP_COPY.openFree}
+              onCta={openFree}
+            />
+          ) : state === 'deck_end' ? (
+            deckEnd
+          ) : state === 'filtered_empty' ? (
+            // «Таких пока нет» (02.10): честный ноль с «без него N» по каждому чипу.
+            <ShopSearchEnd
+              copy={searchEndCopy(
+                filters,
+                catalog,
+                scoped?.without ?? [],
+                catalog?.stores.length ?? 0,
+                exactTotal,
+              )}
+              onDrop={dropChip}
+              onReset={clearFilters}
+            />
+          ) : (
+            <ShopSwipeDeck
+              products={products ?? []}
+              onSwipe={onSwipe}
+              onPress={onPress}
+              onStorePress={onStorePress}
+              onNeedMore={loadMore}
+              tail={tail}
+              onRetry={retryMore}
+              paused={paused}
+              endOverlay={deckEnd}
+              dividers={deckDividers}
+            />
+          )}
+        </FeedStage>
+        {submitting ? (
+          <View style={styles.stageCover}>
+            <FeedSkeleton />
+          </View>
+        ) : null}
+      </View>
 
-      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
-      <ShopFilterSheet
-        ref={filterRef}
-        position={feedPosition}
+      {/* Экран поиска: оверлей поверх ленты и её шапки, смонтирован всегда (закрытый прозрачен
+          и не ловит касаний), поэтому открывается и уходит без монтажа. */}
+      <ShopSearchPanel
+        ref={panelRef}
+        open={searchOpen}
+        searchEnabled={searchEnabled}
+        topInset={insets.top}
+        bottomInset={tabBarInset}
+        position={position}
+        query={query}
+        onQuery={setQuery}
+        onCancel={closeSearch}
+        parse={parse}
         catalog={catalog}
         groups={groups}
+        recents={recents}
         applied={filters}
-        countFor={countFor}
-        onApply={applyFilters}
-        onVisibleChange={setFilterUp}
+        draft={draft}
+        onDraft={setDraft}
+        onSubmit={submitSearch}
+        onRemoveRecent={removeRecent}
+        onEditQuery={editQuery}
+        onApply={applyDraft}
+        onReset={resetSearch}
+        onAxisOpen={onAxisOpen}
       />
+
+      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
     </Screen>
   );
 }
@@ -624,20 +900,23 @@ const styles = StyleSheet.create({
   // имён лент 16 pt, и на 360 pt (частый Android) строка свопа не влезала (D-169). Цель касания
   // добирает hitSlop.
   trigger: { width: 28, height: 40, alignItems: 'flex-end', justifyContent: 'center' },
-  triggerDot: {
+  // Коробка 15×15 на месте прежней точки 9 pt: центры совпадают, сердечко 11 pt весит столько же.
+  triggerMark: {
     position: 'absolute',
-    top: 7,
-    right: -2,
-    width: 9,
-    height: 9,
-    borderRadius: 5,
-    backgroundColor: color.accent,
-    borderWidth: 1.5,
-    borderColor: color.bg,
+    top: 4,
+    right: -5,
+    width: 15,
+    height: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
+  triggerMarkHalo: { position: 'absolute' },
   // Под кластером заголовка, носиком в него (кадр 8); `top` считается на месте от safe-area.
   hint: { left: space.gutter },
-  // Полосы активных фильтров тут больше нет (владелец 22.09): что фильтр включён, говорит точка
-  // на иконке в шапке, а снимается он в самой шторке. Полоса дублировала индикатор и съедала
-  // ряд над колодой, то есть платила высотой карточки за то, что и так было видно.
+  stage: { flex: 1 },
+  // Плотный фон: под скелетоном не должна просвечивать колода прежнего запроса.
+  stageCover: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: color.bg },
+  // Полосы над колодой нет и в поиске (владелец 22.09 и снова 03.10): что запрос включён,
+  // говорит точка на лупе, а чипы осей и их редакторы живут на экране поиска (`ShopSearchPanel`).
+  // Строка под шапкой платила высотой карточки за то, что нужно раз в минуту.
 });

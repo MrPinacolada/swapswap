@@ -168,6 +168,11 @@ const catalog: ShopFilters = {
     { id: 2, name: 'Магазин Б', count: 15 },
   ],
   only: { my_size: true },
+  search: true,
+  total: null,
+  colors: [],
+  details: [],
+  without: [],
 };
 
 describe('фильтры (кадр 15)', () => {
@@ -181,7 +186,7 @@ describe('фильтры (кадр 15)', () => {
   it('сводка над колодой', () => {
     expect(
       shopFilterSummary(
-        { categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 5000, stores: [2] },
+        { ...SHOP_FILTERS_EMPTY, categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 5000, stores: [2] },
         catalog,
       ),
     ).toBe('Джинсы · до 5\u00a0000\u00a0₽ · S · Магазин Б');
@@ -189,7 +194,10 @@ describe('фильтры (кадр 15)', () => {
 
   it('причина пустоты словами (кадр 16)', () => {
     expect(
-      filteredEmptyBody({ categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 2000, stores: [] }, catalog),
+      filteredEmptyBody(
+        { ...SHOP_FILTERS_EMPTY, categories: ['JEANS'], sizes: ['APPAREL_S'], priceMax: 2000 },
+        catalog,
+      ),
     ).toBe('Джинсы до 2\u00a0000\u00a0₽ в размере S сейчас нет ни в одном из 2 магазинов.');
     expect(filteredEmptyBody(SHOP_FILTERS_EMPTY, catalog)).toBe(
       'Таких товаров сейчас нет ни в одном из 2 магазинов.',
@@ -210,9 +218,20 @@ describe('фильтры (кадр 15)', () => {
   });
 
   it('телеметрия — числа и булевы, без текстов и null', () => {
-    const props = filterAppliedProps({ categories: ['JEANS'], sizes: [], priceMax: null, stores: [1] });
-    expect(props).toEqual({ categories: 1, sizes: 0, price_max: 0, stores: 1 });
+    const props = filterAppliedProps({
+      ...SHOP_FILTERS_EMPTY,
+      categories: ['JEANS'],
+      stores: [1],
+      colors: ['BLUE'],
+      print: ['PRINT'],
+      q: '  с карманами  ',
+    });
+    // Текст запроса в телеметрию не едет (legal 02.10): только число слов остатка.
+    expect(props).toEqual({ categories: 1, sizes: 0, price_max: 0, stores: 1, colors: 1, details: 1, q: 2 });
     for (const v of Object.values(props)) expect(['number', 'boolean']).toContain(typeof v);
+    expect(shopFiltersActive({ ...SHOP_FILTERS_EMPTY, q: '   ' })).toBe(false);
+    expect(shopFiltersActive({ ...SHOP_FILTERS_EMPTY, colors: ['RED'] })).toBe(true);
+    expect(shopFiltersEqual({ ...SHOP_FILTERS_EMPTY, q: 'a ' }, { ...SHOP_FILTERS_EMPTY, q: ' a' })).toBe(true);
   });
 });
 

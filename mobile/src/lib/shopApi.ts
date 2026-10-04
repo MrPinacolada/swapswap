@@ -10,11 +10,15 @@
  */
 import type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from '../types/shop';
 import type {
+  ShopDetailAxis,
   ShopFeedPage,
   ShopFeedQuery,
   ShopFilters,
+  ShopFilterWithout,
   ShopProductAttrs,
   ShopProductDetail,
+  ShopRelaxChip,
+  ShopSearchParsed,
   ShopSku,
   ShopStoreDetailBrief,
   ShopStoreRead,
@@ -35,6 +39,56 @@ export function buildShopFeedQuery(q: ShopFeedQuery): string {
   for (const s of q.sizes ?? []) p.append('sizes', s);
   if (q.price_max != null) p.set('price_max', String(q.price_max));
   for (const id of q.stores ?? []) p.append('stores', String(id));
+  appendScope(p, q);
+  // Стадии ослабления (вариант Б) сервер включает только по этому параметру (гейты 04.10, блокер
+  // B1). Это технический признак версии приложения, а не согласие человека: сборки до поиска
+  // поле `boundary` не читают, и без параметра колода кончается на точном скоупе. Эта версия
+  // разделитель рисует, поэтому шлёт параметр всегда.
+  p.set('stages', 'true');
+  return p.toString();
+}
+
+/** Оси поиска (02.10): те же параметры у ленты и у `GET /shop/filters?scoped=true`. Текста
+ *  запроса здесь НЕТ: он едет заголовком (`searchHeaders`), не в URL. */
+function appendScope(p: URLSearchParams, q: Pick<ShopFeedQuery, ScopeKey>): void {
+  for (const c of q.colors ?? []) p.append('colors', c);
+  for (const v of q.print ?? []) p.append('print', v);
+  for (const v of q.fit ?? []) p.append('fit', v);
+  for (const v of q.silhouette ?? []) p.append('silhouette', v);
+  for (const v of q.length ?? []) p.append('length', v);
+}
+
+type ScopeKey = 'colors' | 'print' | 'fit' | 'silhouette' | 'length';
+
+/** Заголовок с текстом запроса (`backend/app/api/shop.py: SEARCH_HEADER`). */
+export const SEARCH_HEADER = 'X-Search-Query';
+
+/**
+ * Текст запроса едет ЗАГОЛОВКОМ, а не параметром URL (security 04.10, H-1): строку запроса
+ * сервер и прокси пишут в access-лог целиком, а текст поиска построчно храниться не должен
+ * (legal 02.10). Значение percent-encoded: заголовок обязан быть ASCII. Пустой текст — без
+ * заголовка вовсе.
+ */
+export function searchHeaders(q: string | null | undefined): Record<string, string> {
+  const text = (q ?? '').trim();
+  return text ? { [SEARCH_HEADER]: encodeURIComponent(text) } : {};
+}
+
+/** `GET /shop/filters?position&scoped=true&…`: словарь ленты плюс «нашлось N», «без одного
+ *  чипа» и фасеты по скоупу. Без `scope` — прежний словарь. */
+export function buildShopFiltersQuery(
+  position: ShopFeedQuery['position'],
+  scope?: Omit<ShopFeedQuery, 'position' | 'cursor' | 'limit'> | null,
+): string {
+  const p = new URLSearchParams();
+  p.set('position', position);
+  if (!scope) return p.toString();
+  p.set('scoped', 'true');
+  for (const c of scope.categories ?? []) p.append('categories', c);
+  for (const s of scope.sizes ?? []) p.append('sizes', s);
+  if (scope.price_max != null) p.set('price_max', String(scope.price_max));
+  for (const id of scope.stores ?? []) p.append('stores', String(id));
+  appendScope(p, scope);
   return p.toString();
 }
 
@@ -163,7 +217,62 @@ export function parseFeedExplore(raw: unknown): Map<number, boolean> {
 export function parseFeedPage(raw: unknown): ShopFeedPage {
   const r = obj(raw);
   const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
-  return { items, next_cursor: str(r.next_cursor) };
+  const b = r.boundary != null ? obj(r.boundary) : null;
+  const dropped = b ? strList(b.dropped).filter(isRelaxChip) : [];
+  return {
+    items,
+    next_cursor: str(r.next_cursor),
+    // Старый бэк полей поиска не шлёт: «нашлось» неизвестно, стадия точная, границы нет.
+    total: num(r.total) != null ? int(r.total) : null,
+    stage: int(r.stage),
+    boundary: b && dropped.length > 0 ? { dropped, next_count: int(b.next_count) } : null,
+  };
+}
+
+/** Чипы, которые сервер снимает стадиями, в порядке `_RELAX_ORDER` бэка (сверяется тестом
+ *  `lib/__tests__/shopSearch.test.ts` через `RELAX_ORDER`). */
+export const RELAX_CHIPS: readonly ShopRelaxChip[] = ['print', 'fit', 'silhouette', 'length', 'colors', 'price'];
+function isRelaxChip(v: string): v is ShopRelaxChip {
+  return (RELAX_CHIPS as readonly string[]).includes(v);
+}
+const DETAIL_AXES: readonly ShopDetailAxis[] = ['print', 'fit', 'silhouette', 'length'];
+function isDetailAxis(v: unknown): v is ShopDetailAxis {
+  return typeof v === 'string' && (DETAIL_AXES as readonly string[]).includes(v);
+}
+const WITHOUT_CHIPS: readonly ShopFilterWithout['chip'][] = [
+  ...RELAX_CHIPS,
+  'categories',
+  'sizes',
+  'stores',
+  'q',
+];
+function isWithoutChip(v: unknown): v is ShopFilterWithout['chip'] {
+  return typeof v === 'string' && (WITHOUT_CHIPS as readonly string[]).includes(v);
+}
+
+/** `GET /shop/search/parse`: терпимо, как всё здесь; незнакомые значения осей не отбрасываем —
+ *  лента их проверит сама (422 на чужое значение), а словарь подписей покажет код как есть. */
+export function parseSearchParsed(raw: unknown): ShopSearchParsed {
+  const r = obj(raw);
+  const neg = obj(r.negated);
+  const negated: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(neg)) {
+    const list = strList(v);
+    if (list.length > 0) negated[k] = list;
+  }
+  return {
+    category_keys: strList(r.category_keys),
+    colors: strList(r.colors),
+    print: strList(r.print),
+    fit: strList(r.fit),
+    silhouette: strList(r.silhouette),
+    length: strList(r.length),
+    price_max: num(r.price_max) != null ? int(r.price_max) : null,
+    sizes: strList(r.sizes),
+    rest: strList(r.rest),
+    negated,
+    result_count: int(r.result_count),
+  };
 }
 
 function parseSku(raw: unknown): ShopSku | null {
@@ -257,6 +366,22 @@ export function parseFilters(raw: unknown): ShopFilters {
       .filter((s) => num(s.id) != null)
       .map((s) => ({ id: int(s.id), name: str(s.name) ?? '', count: int(s.count) })),
     only: { my_size: only.my_size === true },
+    // Старый бэк поля не шлёт: поиска нет, клиент работает одними чипами (категория, размер,
+    // цена, магазины).
+    search: r.search === true,
+    total: num(r.total) != null ? int(r.total) : null,
+    colors: (Array.isArray(r.colors) ? r.colors : [])
+      .map((c) => obj(c))
+      .filter((c) => typeof c.key === 'string')
+      .map((c) => ({ key: c.key as string, count: int(c.count) })),
+    details: (Array.isArray(r.details) ? r.details : [])
+      .map((d) => obj(d))
+      .filter((d) => isDetailAxis(d.axis) && typeof d.key === 'string')
+      .map((d) => ({ axis: d.axis as ShopDetailAxis, key: d.key as string, count: int(d.count) })),
+    without: (Array.isArray(r.without) ? r.without : [])
+      .map((w) => obj(w))
+      .filter((w) => isWithoutChip(w.chip))
+      .map((w) => ({ chip: w.chip as ShopFilterWithout['chip'], count: int(w.count) })),
   };
 }
 

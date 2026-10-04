@@ -19,6 +19,9 @@ engine: AsyncEngine = create_async_engine(
     settings.database_url,
     pool_pre_ping=True,
     future=True,
+    # Security 04.10 (H-1): без этого любая ошибка SQL уносит в трейсбек значения параметров —
+    # строку tsquery из слов запроса рядом с `user_id`, телефоны, токены. Сам текст SQL остаётся.
+    hide_parameters=True,
 )
 
 SessionFactory: async_sessionmaker[AsyncSession] = async_sessionmaker(

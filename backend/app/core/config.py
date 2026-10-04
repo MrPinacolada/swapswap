@@ -1559,6 +1559,10 @@ class Settings(BaseSettings):
     shop_color_feed_fallback: bool = True
     shop_color_feed_confidence: float = Field(0.55, ge=0.0, le=1.0)
     shop_color_feed_weight: float = Field(0.6, ge=0.0, le=1.0)
+    # Доверие текстовым осям (принт, посадка, силуэт, длина по названию и описанию магазина,
+    # `shop_attr_lexicon`): выше порога скора `SCORE_MIN_CONFIDENCE` (0,5), чтобы Ф4 читал их
+    # как наблюдения, и ниже ответа Sonnet. Фильтр доверие не смотрит: слово магазина есть слово.
+    shop_text_attr_confidence: float = Field(0.55, ge=0.0, le=1.0)
     # Кэш атрибутов по хэшу картинки: запись, на которую столько дней не ссылается ни одна
     # активная или распроданная позиция, удаляется вместе с уборкой сирот S3 (license 25.09 п. 4).
     shop_attr_cache_ttl_days: int = Field(30, ge=1)

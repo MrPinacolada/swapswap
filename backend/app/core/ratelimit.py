@@ -216,7 +216,10 @@ def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[
     Гейт 25.09: окна фиксированные (`enforce_fixed`). `out` пишет `shop_out_clicks` с `subid`,
     `feed` — событие `shop_feed_loaded` с `session_id`: времена действий под ключом с `user_id`
     связали бы псевдоним с человеком."""
-    if action == "feed":
+    # `search` (разбор запроса по мере набора, 02.10) идёт в окнах чтения ленты: вызовов много,
+    # а стоимость каждого — стемы токенов и один COUNT по индексу. `filters` (фасеты по скоупу)
+    # остаётся в окнах действий: открытие шторки реже листания, а проходов по каталогу больше.
+    if action in ("feed", "search"):
         per_min, per_day = settings.shop_feed_rate_per_min, settings.shop_feed_rate_per_day
     else:
         per_min, per_day = settings.shop_action_rate_per_min, settings.shop_action_rate_per_day

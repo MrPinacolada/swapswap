@@ -18,7 +18,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { parseFavoriteEntries } from '../../lib/favoriteEntries';
-import { parseProductCard, parseProductDetail, parseStoreRead, parseUnseenCount } from '../../lib/shopApi';
+import {
+  parseProductCard,
+  parseProductDetail,
+  parseStoreRead,
+  parseUnseenCount,
+  SEARCH_HEADER,
+} from '../../lib/shopApi';
 
 const MOBILE_SRC = join(__dirname, '..', '..');
 const BACKEND = join(__dirname, '..', '..', '..', '..', 'backend', 'app');
@@ -132,13 +138,25 @@ describeIfBackend('schemas/shop.py ↔ types/shop.ts + types/shopApi.ts', () => 
 
   it('query-параметры /shop/feed: мобилка шлёт только те имена, что принимает роут', () => {
     const route = /async def feed\(([\s\S]*?)\) -> ShopFeedPage:/.exec(readPy('api/shop.py'))?.[1] ?? '';
-    const accepted = [...route.matchAll(/^\s+([a-z_]+): Annotated/gm)].map((m) => m[1]);
-    for (const p of ['position', 'cursor', 'limit', 'categories', 'sizes', 'price_max', 'stores']) {
+    // Имя в query — alias, если он задан (`print_` на бэке принимает `print`: слово зарезервировано).
+    const accepted = [...route.matchAll(/^\s+([a-z_]+): Annotated\[(.*)$/gm)].map(
+      (m) => /alias="([a-z_]+)"/.exec(m[2] ?? '')?.[1] ?? m[1],
+    );
+    for (const p of ['position', 'cursor', 'limit', 'categories', 'sizes', 'price_max', 'stores', 'stages']) {
       expect(accepted).toContain(p);
     }
+    // Текст запроса едет заголовком, не параметром URL (security 04.10, H-1): имя заголовка одно
+    // на обе стороны, и `q` в строке запроса нет ни у бэка, ни у клиента.
+    expect(accepted).not.toContain('q');
+    const header = /^SEARCH_HEADER = "([A-Za-z-]+)"/m.exec(readPy('api/shop.py'))?.[1];
+    expect(header).toBe(SEARCH_HEADER);
+    expect(route).toMatch(/search_query: SearchHeader/);
     const build = readTs('lib/shopApi.ts');
     const sent = [...build.matchAll(/p\.(?:set|append)\('([a-z_]+)'/g)].map((m) => m[1]);
-    for (const p of sent) expect(accepted).toContain(p);
+    // `scoped` — параметр только `/shop/filters` (поиск 02.10), в ленту не шлётся.
+    for (const p of sent.filter((x) => x !== 'scoped')) expect(accepted).toContain(p);
+    const filtersRoute = /async def filters\(([\s\S]*?)\) -> ShopFilters:/.exec(readPy('api/shop.py'))?.[1] ?? '';
+    expect(filtersRoute).toMatch(/^\s+scoped: Annotated/m);
   });
 });
 

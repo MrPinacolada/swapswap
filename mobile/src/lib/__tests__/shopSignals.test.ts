@@ -61,6 +61,24 @@ describe('shopDecisionSignals', () => {
     expect('explore' in s).toBe(false);
   });
 
+  it('поиск (02.10): `fixed` едет только непустым списком, имя как в ShopDecisionIn бэка', () => {
+    const base = {
+      interactionId: 'abcdefgh',
+      collected: null,
+      position: undefined,
+      sessionSeq: 1,
+      explore: undefined,
+    };
+    expect('fixed' in shopDecisionSignals(base)).toBe(false);
+    expect('fixed' in shopDecisionSignals({ ...base, fixed: [] })).toBe(false);
+    expect(shopDecisionSignals({ ...base, fixed: ['atom', 'print'] }).fixed).toEqual(['atom', 'print']);
+    const py = readFileSync(
+      join(__dirname, '..', '..', '..', '..', 'backend', 'app', 'schemas', 'shop.py'),
+      'utf8',
+    );
+    expect(py).toMatch(/^ {4}fixed: /m);
+  });
+
   it('имена совпадают с серверной схемой свайпа (backend/app/schemas/swipe.py)', () => {
     const py = readFileSync(
       join(__dirname, '..', '..', '..', '..', 'backend', 'app', 'schemas', 'swipe.py'),

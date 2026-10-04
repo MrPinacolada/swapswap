@@ -257,7 +257,14 @@ async def test_wardrobe_add_logs_once(
 
 
 def test_out_is_not_an_outcome_of_the_journal() -> None:
-    assert {o.value for o in ShopInteractionOutcome} == {"HEART", "UNHEART", "SKIP", "WARDROBE"}
+    # SEARCH (поиск 02.10) — запрос как решение без товара; OUT здесь по-прежнему нет (M-1/D-60).
+    assert {o.value for o in ShopInteractionOutcome} == {
+        "HEART",
+        "UNHEART",
+        "SKIP",
+        "WARDROBE",
+        "SEARCH",
+    }
 
 
 def _legal_section(slug: str, start: str, end: str) -> str:

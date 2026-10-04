@@ -21,6 +21,7 @@ from sqlalchemy import (
     DDL,
     BigInteger,
     Boolean,
+    Computed,
     DateTime,
     Enum,
     ForeignKey,
@@ -32,7 +33,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -199,6 +200,21 @@ class ShopProduct(Base, IdCreatedMixin):
     # пусто (Finn Flare, Ostin), либо одна рекламная болванка на весь каталог (Zarina) — решает
     # коннектор (`description_of`). Настоящее описание отдаёт только Love Republic.
     description: Mapped[str | None] = mapped_column(String(2000))
+    # Поиск по словам (02.10.2026, `docs/research/shop-search-2026-10-02/04-architecture.md`):
+    # генерируемая колонка, Postgres пересчитывает её сам при записи `title`/`description`, так
+    # что второго писателя и рассинхрона с текстом нет. Название весом A, описание B. `attrs` в
+    # выражение не входит: `attrs->>'name'` пуст у всех магазинов, а цвет и материал уходят в
+    # оси `shop_product_features`. На запросе читается только для остатка слов, которые парсер
+    # (`shop_search`) не разложил по осям; GIN ниже отвечает за `@@`.
+    search_tsv: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "setweight(to_tsvector('russian', coalesce(title, '')), 'A') || "
+            "setweight(to_tsvector('russian', coalesce(description, '')), 'B')",
+            persisted=True,
+        ),
+        nullable=True,
+    )
     # Наш атомик (`categories.key`, D-44). NULL, пока узел фида не смаплен (→ status UNMAPPED).
     # SET NULL, а не CASCADE: снятие категории не должно уносить каталог магазина.
     category_key: Mapped[str | None] = mapped_column(
@@ -299,6 +315,14 @@ class ShopProduct(Base, IdCreatedMixin):
         # Фильтр «Мой размер»: `sizes_in_stock && ARRAY[…]` (D-0.49). GIN — единственный тип
         # индекса, который отвечает на пересечение массивов; B-tree по массиву тут бесполезен.
         Index("ix_shop_products_sizes_in_stock", "sizes_in_stock", postgresql_using="gin"),
+        # Остаток слов запроса: `search_tsv @@ to_tsquery('russian', …)`. `fastupdate = off`: записи
+        # идут пачками ночью, а pending list по умолчанию сканируется на каждом запросе линейно.
+        Index(
+            "ix_shop_products_search_tsv",
+            "search_tsv",
+            postgresql_using="gin",
+            postgresql_with={"fastupdate": "off"},
+        ),
     )
 
 

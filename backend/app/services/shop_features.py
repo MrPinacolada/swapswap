@@ -25,7 +25,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import BigInteger, and_, any_, case, delete, exists, func, literal, select, update
+from sqlalchemy import (
+    BigInteger,
+    and_,
+    any_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -39,6 +51,7 @@ from app.models.shop_product_features import (
     ShopAttrCache,
     ShopProductFeatures,
 )
+from app.services import shop_attr_lexicon as lex
 from app.services import shop_color_map
 from app.services.moderation import _ATTR_ENUMS, _STYLE_TAGS
 
@@ -54,7 +67,7 @@ KIDS_GENDERS: Final = ("GIRL", "BOY", "UNISEX", "UNCLEAR")
 FEED_GENDERS: Final = frozenset({"GIRL", "BOY", "UNISEX"})
 #: Оси Sonnet, которые лежат колонками (девять осей модерации + тепло + пол + уверенности).
 SONNET_SCALARS: Final = tuple(_ATTR_ENUMS)  # color_primary … material_look
-#: Пачка апсерта: 7 параметров на строку, asyncpg держит до 32 767.
+#: Пачка апсерта: 11 параметров на строку (фид + текстовые оси), asyncpg держит до 32 767.
 _UPSERT_CHUNK = 1_000
 
 
@@ -90,10 +103,16 @@ async def refresh_store_feed(session: AsyncSession, store_id: int) -> int:
                 ShopProduct.id,
                 ShopProduct.price,
                 ShopProduct.attrs,
+                ShopProduct.title,
+                ShopProduct.description,
                 ShopProductFeatures.product_id,
                 ShopProductFeatures.feed_color,
                 ShopProductFeatures.feed_gender,
                 ShopProductFeatures.price_band,
+                ShopProductFeatures.text_print,
+                ShopProductFeatures.text_fit,
+                ShopProductFeatures.text_silhouette,
+                ShopProductFeatures.text_length,
             )
             .outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
             .where(
@@ -104,10 +123,13 @@ async def refresh_store_feed(session: AsyncSession, store_id: int) -> int:
     ).all()
     now = datetime.now(UTC)
     pending: list[dict[str, Any]] = []
-    for pid, price, attrs, have, f_color, f_gender, f_band in rows:
+    for pid, price, attrs, title, description, have, f_color, f_gender, f_band, *f_text in rows:
         stub = ShopProduct(price=price, attrs=attrs or {})
         color, gender, band = feed_values(stub)
-        if have is not None and (color, gender, band) == (f_color, f_gender, f_band):
+        # Текстовые оси (поиск 02.10): теми же словарями, что разбирает запрос человека.
+        text = lex.text_axes(title, description)
+        fresh = (color, gender, band, *text.as_tuple())
+        if have is not None and fresh == (f_color, f_gender, f_band, *f_text):
             continue
         pending.append(
             {
@@ -117,6 +139,10 @@ async def refresh_store_feed(session: AsyncSession, store_id: int) -> int:
                 "feed_color": color,
                 "feed_gender": gender,
                 "price_band": band,
+                "text_print": text.print,
+                "text_fit": text.fit,
+                "text_silhouette": text.silhouette,
+                "text_length": text.length,
                 "updated_at": now,
             }
         )
@@ -131,6 +157,10 @@ async def refresh_store_feed(session: AsyncSession, store_id: int) -> int:
                 "feed_color": stmt.excluded.feed_color,
                 "feed_gender": stmt.excluded.feed_gender,
                 "price_band": stmt.excluded.price_band,
+                "text_print": stmt.excluded.text_print,
+                "text_fit": stmt.excluded.text_fit,
+                "text_silhouette": stmt.excluded.text_silhouette,
+                "text_length": stmt.excluded.text_length,
                 "updated_at": stmt.excluded.updated_at,
             },
         )
@@ -239,6 +269,48 @@ def effective_color_sql(settings: Settings | None = None) -> ColumnElement[Any]:
     f = ShopProductFeatures
     feed = f.feed_color if s.shop_color_feed_fallback else literal(None)
     return case((f.source == SOURCE_SONNET, f.color_primary), else_=feed)
+
+
+# ── Правило ПО ОСИ: принт, посадка, силуэт, длина (поиск 02.10, 04-architecture.md §1) ───────
+# Для цвета правило «строка Sonnet вытесняет фид целиком» верно (слово фида грязное). Для
+# остальных осей оно сломало бы саму причину задачи: промпт Sonnet велит «не видно — null», а
+# `SOLID` это полноценный ответ «без принта», и джинсы befree «с принтом на подворотах» при ответе
+# `SOLID` по одному кадру исчезли бы из выдачи. Поэтому фильтр «есть принт» это объединение
+# положительных свидетельств, значение принта — текст, если он назвал вид, иначе Sonnet; посадка,
+# силуэт и длина — объявление магазина первым, Sonnet добирает молчащих. Ответ Sonnet читается
+# только с уверенностью блока ≥ `SCORE_MIN_CONFIDENCE`, как в скоре.
+
+
+def _sonnet_sure() -> ColumnElement[bool]:
+    f = ShopProductFeatures
+    return and_(f.source == SOURCE_SONNET, f.attrs_confidence >= SCORE_MIN_CONFIDENCE)
+
+
+def has_print_sql() -> ColumnElement[bool]:
+    """«Есть принт»: Sonnet назвал вид (не SOLID) ИЛИ текст магазина сказал про принт."""
+    f = ShopProductFeatures
+    return or_(
+        and_(_sonnet_sure(), f.print.is_not(None), f.print != lex.PRINT_SOLID),
+        and_(f.text_print.is_not(None), f.text_print != lex.PRINT_SOLID),
+    )
+
+
+def print_value_sql() -> ColumnElement[Any]:
+    """Вид принта: текст, если назвал вид (не общее «принт»); иначе уверенный Sonnet; иначе NULL."""
+    f = ShopProductFeatures
+    named = and_(f.text_print.is_not(None), f.text_print.not_in((lex.PRINT_ANY, lex.PRINT_SOLID)))
+    return case((named, f.text_print), (_sonnet_sure(), f.print), else_=literal(None))
+
+
+def axis_value_sql(axis: str) -> ColumnElement[Any]:
+    """Посадка / силуэт / длина: слово магазина первым, уверенный Sonnet добирает молчащих."""
+    f = ShopProductFeatures
+    text_col, sonnet_col = {
+        lex.AXIS_FIT: (f.text_fit, f.fit),
+        lex.AXIS_SILHOUETTE: (f.text_silhouette, f.silhouette),
+        lex.AXIS_LENGTH: (f.text_length, f.length),
+    }[axis]
+    return func.coalesce(text_col, case((_sonnet_sure(), sonnet_col), else_=literal(None)))
 
 
 async def load_row(session: AsyncSession, product_id: int) -> ShopProductFeatures | None:

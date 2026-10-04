@@ -8,13 +8,16 @@
  */
 import {
   buildShopFeedQuery,
+  buildShopFiltersQuery,
   parseFeedExplore,
   parseFeedPage,
   parseFilters,
   parseProductDetail,
+  parseSearchParsed,
   parseStoreRead,
   parseUnseenCount,
   parseWardrobeToggle,
+  searchHeaders,
 } from '../lib/shopApi';
 import type {
   ShopFeedPage,
@@ -23,6 +26,7 @@ import type {
   ShopOutResponse,
   ShopPosition,
   ShopProductDetail,
+  ShopSearchParsed,
   ShopStoreRead,
   ShopWardrobeEntry,
   ShopWardrobeResponse,
@@ -39,6 +43,10 @@ import type { SwipeSignals } from './swipes';
  */
 export interface ShopDecisionSignals extends SwipeSignals {
   explore?: boolean | null;
+  /** Поиск (02.10): какие признаки зафиксировал активный запрос в момент решения (`atom`,
+   *  `color1`, `print`, …, `lib/shopSearch.fixedFeatures`). Профиль такому решению эти признаки
+   *  не кредитует: их несёт сам запрос, один раз (правило против петли). */
+  fixed?: string[];
 }
 
 /** Тело POST/DELETE решения: без сигналов тела нет вовсе, как у прежнего клиента. */
@@ -56,7 +64,7 @@ export interface ShopFeedPageRead extends ShopFeedPage {
 /** Колода `GET /shop/feed`: только `active` товары ветки по позиции, без скрытых и сохранённых,
  * cursor-пагинация (`next_cursor: null` = колода кончилась). */
 export function getShopFeed(q: ShopFeedQuery): Promise<ShopFeedPageRead> {
-  return api<unknown>(`/shop/feed?${buildShopFeedQuery(q)}`).then((raw) => ({
+  return api<unknown>(`/shop/feed?${buildShopFeedQuery(q)}`, { headers: searchHeaders(q.q) }).then((raw) => ({
     ...parseFeedPage(raw),
     explore: parseFeedExplore(raw),
   }));
@@ -166,9 +174,25 @@ export function getShopStore(id: number, cursor?: string | null): Promise<ShopSt
   return api<unknown>(`/shop/stores/${id}${qs ? `?${qs}` : ''}`).then(parseStoreRead);
 }
 
-/** Источники чипов шторки фильтров (15) по позиции ленты. */
-export function getShopFilters(position: ShopPosition): Promise<ShopFilters> {
-  return api<unknown>(`/shop/filters?position=${position}`).then(parseFilters);
+/** Источники чипов фильтров по позиции ленты; со `scope` (поиск 02.10) ещё и «нашлось N»,
+ *  «без одного чипа» и фасеты цвета и деталей по текущему выбору. */
+export function getShopFilters(
+  position: ShopPosition,
+  scope?: Omit<ShopFeedQuery, 'position' | 'cursor' | 'limit'> | null,
+): Promise<ShopFilters> {
+  return api<unknown>(`/shop/filters?${buildShopFiltersQuery(position, scope)}`, {
+    headers: searchHeaders(scope?.q),
+  }).then(parseFilters);
+}
+
+/** Разбор запроса словами (`GET /shop/search/parse`): категория, цвет, оси, цена, размер,
+ *  остаток слов и сколько под этим нашлось. Зовётся по мере набора (с дебаунсом на экране). */
+export function parseShopSearch(q: string, position: ShopPosition): Promise<ShopSearchParsed> {
+  const p = new URLSearchParams();
+  p.set('position', position);
+  return api<unknown>(`/shop/search/parse?${p.toString()}`, { headers: searchHeaders(q) }).then(
+    parseSearchParsed,
+  );
 }
 
 /** Счётчик на сердце в баре (D-0.21): сохранённые товары, не просмотренные во вкладке. */

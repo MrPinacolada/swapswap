@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import hashlib
 import json
 import logging
@@ -89,11 +90,14 @@ from sqlalchemy import (
     delete,
     exists,
     extract,
+    false,
     func,
     literal,
     literal_column,
+    not_,
     or_,
     select,
+    true,
     tuple_,
     update,
 )
@@ -131,13 +135,17 @@ from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
+    ShopFeedBoundary,
     ShopFeedCard,
     ShopFeedPage,
     ShopFilterCategory,
+    ShopFilterColor,
+    ShopFilterDetail,
     ShopFilterOnly,
     ShopFilters,
     ShopFilterSize,
     ShopFilterStore,
+    ShopFilterWithout,
     ShopPictureRead,
     ShopProductAttrs,
     ShopProductCard,
@@ -151,10 +159,12 @@ from app.services import (
     analytics,
     feed_log,
     feed_profile,
+    shop_attr_lexicon,
     shop_color_map,
     shop_features,
     shop_frames,
     shop_profile,
+    shop_signal_service,
     wardrobe_service,
 )
 from app.services.category_service import SIZE_SCALE_OPTIONS
@@ -198,10 +208,40 @@ class FeedFilters:
     sizes: tuple[ItemSize, ...] = ()
     price_max: int | None = None
     stores: tuple[int, ...] = ()
+    # Поиск (02.10, 04-architecture.md): оси признаков по правилу «текст магазина + Sonnet»
+    # (`shop_features.has_print_sql` и др.) и остаток слов запроса. Семьи цвета —
+    # `shop_color_map.FAMILIES`; `print` держит коды `moderation._PRINTS` плюс `PRINT` («с
+    # принтом», любой вид); `q` — уже собранная строка tsquery (`shop_search.tsquery_text`).
+    colors: tuple[str, ...] = ()
+    print: tuple[str, ...] = ()
+    fit: tuple[str, ...] = ()
+    silhouette: tuple[str, ...] = ()
+    length: tuple[str, ...] = ()
+    q: str | None = None
+    # Сырой текст запроса (только для журнала и телеметрии, в SQL не идёт).
+    q_text: str | None = None
 
     @property
     def active(self) -> bool:
-        return bool(self.categories or self.sizes or self.price_max is not None or self.stores)
+        return bool(
+            self.categories
+            or self.sizes
+            or self.price_max is not None
+            or self.stores
+            or self.needs_features
+            or self.q
+        )
+
+    @property
+    def needs_features(self) -> bool:
+        """Условия по `shop_product_features`: сборке нужен LEFT JOIN признаков."""
+        return bool(self.colors or self.print or self.fit or self.silhouette or self.length)
+
+    @property
+    def is_search(self) -> bool:
+        """Поисковый скоуп (категория, цвет, оси, слова): пишется в журнал решений строкой SEARCH.
+        Размер, цена и магазин сами по себе — настройка шторки, её помнит профиль (Ф0a)."""
+        return bool(self.categories or self.needs_features or self.q)
 
 
 # ── Курсор ───────────────────────────────────────────────────────────────────────────────────
@@ -255,6 +295,8 @@ _SESSION_RE = re.compile(r"[0-9a-f]{8,32}")
 # Номер страницы в сессии (H1): 50 карточек × 10 000 страниц — больше потолка множества, так что
 # честный клиент в него не упрётся, а число из курсора не уедет в Valkey-скор мусором.
 _MAX_PAGE = 10_000
+# Поиск (02.10): стадий ослабления не больше числа снимаемых чипов (`_RELAX_ORDER`).
+_MAX_STAGE = 6
 
 
 @dataclass(frozen=True)
@@ -275,14 +317,28 @@ class _FeedCursor:
     page: int = 0
     # H1: сессия ушла в keyset-фолбэк и назад не возвращается (в множестве не всё отданное).
     keyset: bool = False
+    # Поиск (02.10, 04-architecture.md §5): стадия ослабления скоупа. 0 — точный скоуп; k —
+    # без первых k чипов плана и БЕЗ k-го (стадии дизъюнктны). Курсор начала стадии идёт без
+    # `t/s/i`: ярусы считаются заново по другому скоупу.
+    stage: int = 0
 
     @classmethod
     def parse(cls, cursor: str) -> _FeedCursor:
         data = _decode_cursor(cursor)
-        last_id = _cursor_id(data)
+        fresh = not any(k in data for k in ("t", "s", "i"))
+        last_id = None if fresh else _cursor_id(data)
         try:
             anchor = datetime.fromisoformat(str(data["a"]))
-            tier, score = int(data["t"]), float(data["s"])
+            tier, score = (None, None) if fresh else (int(data["t"]), float(data["s"]))
+            raw_g = data.get("g", 0)
+            if (
+                isinstance(raw_g, bool)
+                or not isinstance(raw_g, int)
+                or not 0 <= raw_g <= _MAX_STAGE
+            ):
+                raise ValueError("bad stage")
+            if fresh and raw_g == 0:
+                raise ValueError("fresh cursor without stage")
             raw_x = data.get("x", [])
             if not isinstance(raw_x, list) or len(raw_x) > _MAX_EXPLORE_IN_CURSOR:
                 raise ValueError("bad explore list")
@@ -303,8 +359,9 @@ class _FeedCursor:
         if anchor.tzinfo is None:
             raise _bad_cursor()
         # L-1: `nan`/`inf` и числа вне int64 доезжали до asyncpg и давали 500.
-        if not (0 <= tier < _MAX_TIER) or not math.isfinite(score):
-            raise _bad_cursor()
+        if tier is not None and score is not None:
+            if not (0 <= tier < _MAX_TIER) or not math.isfinite(score):
+                raise _bad_cursor()
         if any(not (0 < v < _MAX_ID) for v in exclude):
             raise _bad_cursor()
         return cls(
@@ -317,6 +374,7 @@ class _FeedCursor:
             page=raw_p or 0,
             # Режим множества — только с сессией И номером страницы; без любого из них — keyset.
             keyset=raw_m == "k" or raw_n is None or raw_p is None,
+            stage=raw_g,
         )
 
     def encode(
@@ -334,6 +392,23 @@ class _FeedCursor:
             "s": score,
             "i": last_id,
         }
+        merged = tuple(dict.fromkeys((*self.exclude, *exclude)))[:_MAX_EXPLORE_IN_CURSOR]
+        if merged:
+            payload["x"] = list(merged)
+        if self.session is not None:
+            payload["n"] = self.session
+        if keyset:
+            payload["m"] = "k"
+        elif self.session is not None:
+            payload["p"] = self.page + 1
+        if self.stage:
+            payload["g"] = self.stage
+        return _encode_cursor(payload)
+
+    def encode_stage(self, *, stage: int, exclude: Sequence[int] = (), keyset: bool) -> str:
+        """Курсор начала стадии `stage` (вариант Б): без keyset-границы, та же сессия, та же
+        нумерация страниц."""
+        payload: dict[str, Any] = {"a": self.anchor.isoformat(), "g": stage}
         merged = tuple(dict.fromkeys((*self.exclude, *exclude)))[:_MAX_EXPLORE_IN_CURSOR]
         if merged:
             payload["x"] = list(merged)
@@ -515,7 +590,62 @@ def _filter_where(filters: FeedFilters) -> list[ColumnElement[bool]]:
         where.append(ShopProduct.store_id.in_(filters.stores))
     if filters.sizes:
         where.append(_size_filter(filters.sizes))
+    # Поиск: оси признаков по правилу ПО ОСИ (`shop_features`), остаток слов по GIN `search_tsv`.
+    # Вызывающий обязан приджойнить `ShopProductFeatures` (`join_features`), когда
+    # `filters.needs_features`.
+    if filters.colors:
+        where.append(shop_features.effective_color_sql().in_(filters.colors))
+    if filters.print:
+        if shop_attr_lexicon.PRINT_ANY in filters.print:
+            where.append(shop_features.has_print_sql())
+        else:
+            where.append(shop_features.print_value_sql().in_(filters.print))
+    for axis, values in (
+        (shop_attr_lexicon.AXIS_FIT, filters.fit),
+        (shop_attr_lexicon.AXIS_SILHOUETTE, filters.silhouette),
+        (shop_attr_lexicon.AXIS_LENGTH, filters.length),
+    ):
+        if values:
+            where.append(shop_features.axis_value_sql(axis).in_(values))
+    if filters.q:
+        # Запрос из одних стоп-слов даёт пустой tsquery (`numnode = 0`), и `@@` с ним ложь на
+        # каждой строке; такой остаток ленту не режет (security 02.10, LOW-2).
+        tsq = func.to_tsquery("russian", filters.q)
+        where.append(or_(func.numnode(tsq) == 0, ShopProduct.search_tsv.op("@@")(tsq)))
     return where
+
+
+# ── Стадии ослабления (вариант Б, 04-architecture.md §5) ─────────────────────────────────────
+# Снимаются только мягкие оси: деталь → цвет → цена. Категория, размер и слова, которые человек
+# набрал сам, не снимаются: без них это уже другой запрос.
+_RELAX_ORDER: tuple[str, ...] = ("print", "fit", "silhouette", "length", "colors", "price")
+_CHIP_FIELD: dict[str, str] = {"price": "price_max"}
+
+
+def _relax_plan(filters: FeedFilters) -> list[str]:
+    return [chip for chip in _RELAX_ORDER if _chip_active(filters, chip)]
+
+
+def _only_chip(filters: FeedFilters, chip: str) -> FeedFilters:
+    fld = _CHIP_FIELD.get(chip, chip)
+    only: dict[str, Any] = {fld: getattr(filters, fld)}
+    return dataclasses.replace(FeedFilters(), **only)
+
+
+def _stage_scope(
+    filters: FeedFilters, plan: Sequence[str], stage: int
+) -> tuple[FeedFilters, list[ColumnElement[bool]]]:
+    """Фильтры стадии и её дополнительное условие. Стадия k = скоуп без первых k чипов И НЕ
+    k-й чип (NULL-безопасно через `coalesce(…, false)`): стадии дизъюнктны по построению, и
+    отданное предыдущей стадии исключать не нужно."""
+    eff = filters
+    for chip in plan[:stage]:
+        eff = dataclasses.replace(eff, **dict(_WITHOUT_CHIPS)[chip])
+    where: list[ColumnElement[bool]] = []
+    if stage > 0:
+        conds = _filter_where(_only_chip(filters, plan[stage - 1]))
+        where.append(not_(func.coalesce(and_(true(), *conds), false())))
+    return eff, where
 
 
 def _size_filter(sizes: Sequence[ItemSize]) -> ColumnElement[bool]:
@@ -732,9 +862,11 @@ async def _explore_rows(
             int(sid): int(cnt)
             for sid, cnt in (
                 await session.execute(
-                    select(ShopProduct.store_id, func.count())
-                    .select_from(ShopProduct)
-                    .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+                    join_features(
+                        select(ShopProduct.store_id, func.count())
+                        .select_from(ShopProduct)
+                        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+                    )
                     .where(*where)
                     .group_by(ShopProduct.store_id)
                 )
@@ -751,13 +883,15 @@ async def _explore_rows(
         for sid in picked_stores:
             row = (
                 await session.execute(
-                    select(
-                        ShopProduct.id.label("id"),
-                        ShopProduct.store_id.label("store_id"),
-                        ShopProduct.category_key.label("category_key"),
+                    join_features(
+                        select(
+                            ShopProduct.id.label("id"),
+                            ShopProduct.store_id.label("store_id"),
+                            ShopProduct.category_key.label("category_key"),
+                        )
+                        .select_from(ShopProduct)
+                        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
                     )
-                    .select_from(ShopProduct)
-                    .join(ShopStore, ShopStore.id == ShopProduct.store_id)
                     .where(*where, ShopProduct.store_id == sid)
                     .order_by(func.random())
                     .limit(1)
@@ -812,13 +946,15 @@ async def _smart_explore_rows(
         where.append(ShopProduct.id != all_(literal(sorted(taken_ids), ARRAY(BigInteger))))
     cand = (
         await session.execute(
-            select(
-                ShopProduct.id.label("id"),
-                ShopProduct.store_id.label("store_id"),
-                ShopProduct.category_key.label("category_key"),
+            join_features(
+                select(
+                    ShopProduct.id.label("id"),
+                    ShopProduct.store_id.label("store_id"),
+                    ShopProduct.category_key.label("category_key"),
+                )
+                .select_from(ShopProduct)
+                .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             )
-            .select_from(ShopProduct)
-            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .where(*where)
             .order_by(func.random())
             .limit(s.shop_smart_explore_sample)
@@ -1454,6 +1590,10 @@ async def feed(
     filters: FeedFilters,
     storage: StorageProvider,
     session_id: str | None,
+    # Стадии ослабления (вариант Б) просит само приложение параметром `stages` (гейты 04.10,
+    # блокер B1): сборки до поиска `boundary` не читают, и без параметра колода кончается на
+    # точном скоупе, как раньше.
+    stages: bool = False,
     # Valkey: множество отданного (H1), кэш профиля, память шторки. None (тесты, вызовы без
     # роутера) — keyset-фолбэк с первой страницы.
     redis: Redis | None = None,
@@ -1608,7 +1748,7 @@ async def feed(
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
     )
-    if live_terms is not None and live_terms.needs_features:
+    if (live_terms is not None and live_terms.needs_features) or filters.needs_features:
         base = join_features(base)
     if taste is not None:
         base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
@@ -1617,9 +1757,16 @@ async def feed(
     if shop_profile.needs_category(profile):
         # Группа товара нужна комплементарности (фаза C).
         base = base.outerjoin(Category, Category.key == ShopProduct.category_key)
-    catalog = [*_visible_where(position), *_filter_where(filters)]
+    # Поиск (02.10): стадия ослабления из курсора; чужая стадия — битый курсор. Без параметра
+    # `stages` (приложение до поиска) плана нет вовсе: точный скоуп и конец колоды.
+    plan = _relax_plan(filters) if stages else []
+    if cur.stage > len(plan):
+        raise _bad_cursor()
+    eff_filters, stage_where = _stage_scope(filters, plan, cur.stage)
+    catalog = [*_visible_where(position), *_filter_where(eff_filters), *stage_where]
     # Что человек видеть не должен: ε-подмесу нужен тот же отбор, что ленте.
-    visible = [*catalog, *_user_exclusions(user_id, now)]
+    exclusions = _user_exclusions(user_id, now)
+    visible = [*catalog, *exclusions]
     outer: list[ColumnElement[bool]] = []
     explore_scope: list[ColumnElement[bool]] = list(visible)
     if keyset:
@@ -1711,24 +1858,46 @@ async def feed(
     )
     page_ids = [int(r.id) for r in ordered]
 
+    # Граница стадии (вариант Б): точный скоуп кончился — следующая страница без одного чипа,
+    # если там что-то есть; пустые стадии пропускаются. На первой пустой странице точного скоупа
+    # границы нет: это кадр «таких пока нет», снять чип — решение человека. Пустая НЕ первая
+    # страница — другое дело (tester 04.10, M-2): точный скоуп, кратный размеру страницы,
+    # кончается пустой догрузкой, и без границы на ней стадии не начинались вовсе.
+    boundary: ShopFeedBoundary | None = None
+    advance_to: int | None = None
+    if not has_more and cur.stage < len(plan) and (rows or cur.stage > 0 or not first_page):
+        for k in range(cur.stage + 1, len(plan) + 1):
+            eff_k, where_k = _stage_scope(filters, plan, k)
+            n_k = await _count_scope(
+                session, position, [*_filter_where(eff_k), *where_k, *exclusions]
+            )
+            if n_k > 0:
+                advance_to = k
+                boundary = ShopFeedBoundary(dropped=list(plan[cur.stage : k]), next_count=n_k)
+                break
+
     next_cursor: str | None = None
-    if has_more and rows:
-        if not keyset and served_key is not None:
+    if (has_more and rows) or advance_to is not None:
+        if not keyset and served_key is not None and page_ids:
             # Не записали отданное — следующая страница повторила бы эту: дальше keyset.
             keyset = not await _served_write(redis, s, served_key, page=cur.page, ids=page_ids)
-        last = rows[-1]  # ранжированно-последняя карточка — до перестановки; граница фолбэка
-        next_cursor = cur.encode(
-            tier=int(last.tier),
-            score=float(last.score),
-            last_id=int(last.id),
-            exclude=explore_ids,
-            keyset=keyset,
-        )
+        if has_more and rows:
+            last = rows[-1]  # ранжированно-последняя карточка — до перестановки; граница фолбэка
+            next_cursor = cur.encode(
+                tier=int(last.tier),
+                score=float(last.score),
+                last_id=int(last.id),
+                exclude=explore_ids,
+                keyset=keyset,
+            )
+        elif advance_to is not None:
+            next_cursor = cur.encode_stage(stage=advance_to, exclude=explore_ids, keyset=keyset)
 
     if first_page:
         _log_bubble(s, user_id=user_id, position=position, rows=ordered, explore=explore_ids)
     # Серверный лог выдачи (Ф1, волна C): страница, сквозная позиция, ε и его пропенсити (у
     # каждого подмешанного — своя, выбор равномерен по магазинам), плечо, формула.
+    policy = feed_log.policy_version(feed_log.SURFACE_SHOP, live=live, s=s)
     await feed_log.record_page(
         redis,
         s,
@@ -1737,7 +1906,12 @@ async def feed(
         ids=page_ids,
         reset=first_page,
         variant=variant,
-        policy=feed_log.policy_version(feed_log.SURFACE_SHOP, live=live, s=s),
+        policy=policy,
+        # Стадия ослабления в метке формулы (`…+s1`): реплей отличает показ в точном скоупе от
+        # расширенного, как «Похожие» Даром (`…+sim`).
+        policy_by_id={pid: f"{policy}+s{cur.stage}"[:24] for pid in page_ids}
+        if cur.stage
+        else None,
         explore_ids=set(explore_ids),
         explore_propensity=(
             sum(explore_props.values()) / len(explore_props) if explore_props else 0.0
@@ -1759,6 +1933,7 @@ async def feed(
         )
     ]
 
+    total: int | None = None
     if first_page:
         analytics.emit(
             session,
@@ -1766,7 +1941,41 @@ async def feed(
             session_id=session_id,
             props={"position": position, "filtered": filters.active, "count": len(items)},
         )
-    return ShopFeedPage(items=items, next_cursor=next_cursor)
+        if filters.active:
+            # «Нашлось N» по точному скоупу — тем же счётом, что `GET /shop/filters` (словарь
+            # ленты, без скрытого и сохранённого): одна цифра на полосе и в шторке (tester 02.10,
+            # LOW-5). Что реально приедет, говорит `boundary.next_count`, он с исключениями.
+            total = await count(session, position=position, filters=filters)
+        if filters.is_search and await _is_real_search(session, filters):
+            # Телеметрия спроса — один раз, на первой странице; остальные страницы это листание
+            # того же запроса. Текст запроса в событие не идёт (legal 02.10): только оси и
+            # счётчики, а неизвестные слова — суточным агрегатом, без привязки к строке. Строку
+            # `SEARCH` в журнал вкуса пишет роутер отдельной транзакцией (`record_search`).
+            demand = shop_signal_service.demand_words(filters.q_text)
+            analytics.emit(
+                session,
+                "shop_search",
+                session_id=session_id,
+                props={
+                    "position": position,
+                    "categories": len(filters.categories),
+                    "colors": len(filters.colors),
+                    "print": len(filters.print),
+                    "fit": len(filters.fit),
+                    "silhouette": len(filters.silhouette),
+                    "length": len(filters.length),
+                    "sizes": len(filters.sizes),
+                    "price_max": filters.price_max or 0,
+                    "q_terms": len(demand),
+                    "result_count": total or 0,
+                },
+            )
+            await shop_signal_service.bump_demand_words(
+                redis, s, user_id=user_id, words=demand, now=now
+            )
+    return ShopFeedPage(
+        items=items, next_cursor=next_cursor, total=total, stage=cur.stage, boundary=boundary
+    )
 
 
 # ── Карточка, магазин, фильтры ──────────────────────────────────────────────────────────────
@@ -1926,9 +2135,221 @@ async def store(
     )
 
 
-async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
+def _catalog_select(position: Position, *where: ColumnElement[bool]) -> Select[Any]:
+    """Видимый каталог позиции с признаками (LEFT JOIN) под условия поиска."""
+    return join_features(
+        select(ShopProduct)
+        .select_from(ShopProduct)
+        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+    ).where(*_visible_where(position), *where)
+
+
+async def count(session: AsyncSession, *, position: Position, filters: FeedFilters) -> int:
+    """Сколько товаров под фильтром (словарь ленты, без исключений человека)."""
+    stmt = _catalog_select(position, *_filter_where(filters)).with_only_columns(func.count())
+    return int(await session.scalar(stmt) or 0)
+
+
+async def record_search(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    position: Position,
+    filters: FeedFilters,
+) -> None:
+    """Запрос в профиль вкуса (владелец 02.10): строка `SEARCH` в журнале решений. Зовёт роутер
+    ленты после коммита первой страницы, отдельной транзакцией (security 04.10, M-1). Ничего не
+    пишет без поискового скоупа и на запрос из одних стоп-слов."""
+    if not filters.is_search:
+        return
+    if not await _is_real_search(session, filters):
+        return
+    await shop_signal_service.record_search(
+        session, user_id=user_id, position=position, filters=filters
+    )
+
+
+async def _is_real_search(session: AsyncSession, filters: FeedFilters) -> bool:
+    """Запрос из одних стоп-слов («как это») без осей и категории — не поиск: строки SEARCH и
+    события он не заслуживает. Один скаляр, только когда кроме слов ничего нет."""
+    if filters.categories or filters.needs_features or not filters.q:
+        return True
+    n = await session.scalar(select(func.numnode(func.to_tsquery("russian", filters.q))))
+    return bool(n)
+
+
+async def _count_scope(
+    session: AsyncSession, position: Position, where: Sequence[ColumnElement[bool]]
+) -> int:
+    """Счёт по видимому каталогу позиции под произвольные условия (с признаками в джойне)."""
+    stmt = _catalog_select(position, *where).with_only_columns(func.count())
+    return int(await session.scalar(stmt) or 0)
+
+
+_WITHOUT_CHIPS: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("categories", {"categories": ()}),
+    ("sizes", {"sizes": ()}),
+    ("price", {"price_max": None}),
+    ("stores", {"stores": ()}),
+    ("colors", {"colors": ()}),
+    ("print", {"print": ()}),
+    ("fit", {"fit": ()}),
+    ("silhouette", {"silhouette": ()}),
+    ("length", {"length": ()}),
+    ("q", {"q": None}),
+)
+
+
+def _chip_active(filters: FeedFilters, chip: str) -> bool:
+    if chip == "price":
+        return filters.price_max is not None
+    return bool(getattr(filters, chip))
+
+
+_ATTR_AXES: tuple[tuple[str, str], ...] = (
+    # (ось деталей, поле FeedFilters)
+    (shop_attr_lexicon.AXIS_PRINT, "print"),
+    (shop_attr_lexicon.AXIS_FIT, "fit"),
+    (shop_attr_lexicon.AXIS_SILHOUETTE, "silhouette"),
+    (shop_attr_lexicon.AXIS_LENGTH, "length"),
+)
+
+
+def _axis_expr(axis: str) -> ColumnElement[Any]:
+    if axis == shop_attr_lexicon.AXIS_PRINT:
+        return shop_features.print_value_sql()
+    return shop_features.axis_value_sql(axis)
+
+
+async def _facet_pass(
+    session: AsyncSession,
+    position: Position,
+    scope: FeedFilters,
+    *,
+    want_colors: bool,
+    want_axes: Sequence[str],
+) -> tuple[list[ShopFilterColor], list[ShopFilterDetail]]:
+    """Один проход по скоупу с GROUPING SETS: по набору на ось (цвет и каждая деталь) плюс пустой
+    набор для «с принтом, любым». `grouping()` отличает «значение NULL» от «не эта ось»."""
+    keyed: list[tuple[str, ColumnElement[Any]]] = []
+    if want_colors:
+        keyed.append(("colors", shop_features.effective_color_sql().label("g_colors")))
+    for axis in want_axes:
+        keyed.append((axis, _axis_expr(axis).label(f"g_{axis}")))
+    if not keyed:
+        return [], []
+    cols = [c for _, c in keyed]
+    sets = [*([c] for c in cols), []]
+    stmt = (
+        _catalog_select(position, *_filter_where(scope))
+        .with_only_columns(
+            *cols,
+            func.grouping(*cols).label("mask"),
+            func.count().label("n"),
+            func.count().filter(shop_features.has_print_sql()).label("n_print"),
+        )
+        .group_by(func.grouping_sets(*[tuple_(*s) if s else tuple_() for s in sets]))
+    )
+    rows = (await session.execute(stmt)).all()
+    colors: list[ShopFilterColor] = []
+    details: list[ShopFilterDetail] = []
+    k = len(keyed)
+    for row in rows:
+        mask = int(row.mask)
+        if mask == (1 << k) - 1:
+            # Пустой набор: итог по скоупу. Нужен только «с принтом, любым».
+            if shop_attr_lexicon.AXIS_PRINT in want_axes and row.n_print:
+                details.append(
+                    ShopFilterDetail(
+                        axis=shop_attr_lexicon.AXIS_PRINT,
+                        key=shop_attr_lexicon.PRINT_ANY,
+                        count=int(row.n_print),
+                    )
+                )
+            continue
+        for i, (name, _) in enumerate(keyed):
+            # Бит i выставлен, когда колонка i НЕ входит в набор строки.
+            if mask & (1 << (k - 1 - i)):
+                continue
+            value = row[i]
+            if not value or value in (shop_attr_lexicon.PRINT_ANY, shop_attr_lexicon.PRINT_SOLID):
+                break
+            if name == "colors":
+                colors.append(ShopFilterColor(key=str(value), count=int(row.n)))
+            else:
+                details.append(ShopFilterDetail(axis=name, key=str(value), count=int(row.n)))
+            break
+    colors.sort(key=lambda x: (-x.count, x.key))
+    details.sort(key=lambda x: (x.axis, -x.count, x.key))
+    return colors, details
+
+
+async def _scope_facets(
+    session: AsyncSession, position: Position, scope: FeedFilters
+) -> tuple[int, list[ShopFilterColor], list[ShopFilterDetail], list[ShopFilterWithout]]:
+    """Поиск (04-architecture.md §2): «нашлось N», «без одного чипа» одним `count(*) FILTER`,
+    фасеты цвета и деталей по скоупу без собственной оси (выбранный белый не должен гасить
+    остальные кружки). Оси без своего чипа считаются одним проходом по скоупу (GROUPING SETS),
+    ось с чипом — отдельным проходом по скоупу без неё; всё по индексированным колонкам, кэша
+    нет (каталог ≤ 10⁵ и сотни активных; дев 02.10: ~15 мс на проход по 939 джинсам)."""
+    total = await count(session, position=position, filters=scope)
+
+    active_chips = [chip for chip, _ in _WITHOUT_CHIPS if _chip_active(scope, chip)]
+    without: list[ShopFilterWithout] = []
+    if active_chips:
+        cols = [
+            func.count()
+            .filter(
+                and_(
+                    true(),
+                    *_filter_where(dataclasses.replace(scope, **dict(_WITHOUT_CHIPS)[chip])),
+                )
+            )
+            .label(chip)
+            for chip in active_chips
+        ]
+        row = (await session.execute(_catalog_select(position).with_only_columns(*cols))).one()
+        without = [
+            ShopFilterWithout(chip=chip, count=int(row._mapping[chip] or 0))
+            for chip in active_chips
+        ]
+
+    # Оси без собственного чипа — один проход по полному скоупу.
+    free_axes = [axis for axis, fld in _ATTR_AXES if not getattr(scope, fld)]
+    colors, details = await _facet_pass(
+        session, position, scope, want_colors=not scope.colors, want_axes=free_axes
+    )
+    # Ось с чипом — проход по скоупу без неё (иначе фасет показал бы только выбранное).
+    if scope.colors:
+        more_colors, _ = await _facet_pass(
+            session,
+            position,
+            dataclasses.replace(scope, colors=()),
+            want_colors=True,
+            want_axes=(),
+        )
+        colors = more_colors
+    for axis, fld in _ATTR_AXES:
+        if getattr(scope, fld):
+            minus: dict[str, Any] = {fld: ()}
+            _, more = await _facet_pass(
+                session,
+                position,
+                dataclasses.replace(scope, **minus),
+                want_colors=False,
+                want_axes=(axis,),
+            )
+            details.extend(more)
+    details.sort(key=lambda x: (x.axis, -x.count, x.key))
+    return total, colors, details, without
+
+
+async def filters(
+    session: AsyncSession, *, position: Position, scope: FeedFilters | None = None
+) -> ShopFilters:
     """Источники чипов шторки: считаются по ACTIVE-товарам позиции (без пользовательских
-    исключений — это словарь ленты, а не её остаток)."""
+    исключений — это словарь ленты, а не её остаток). `scope` (поиск 02.10) добавляет «нашлось
+    N», счётчики «без одного чипа» и фасеты цвета/деталей по текущему выбору."""
     visible = _visible_where(position)
     base = select(ShopProduct).join(ShopStore, ShopStore.id == ShopProduct.store_id).where(*visible)
 
@@ -1974,6 +2395,12 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
         ),
         key=lambda x: _SIZE_ORDER.get(x.key.value, 0),
     )
+    total: int | None = None
+    colors: list[ShopFilterColor] = []
+    details: list[ShopFilterDetail] = []
+    without: list[ShopFilterWithout] = []
+    if scope is not None:
+        total, colors, details, without = await _scope_facets(session, position, scope)
     return ShopFilters(
         categories=[
             # Пустой `group_key` (server_default "" у легаси-строк) отдаём как None: «группы нет»
@@ -1994,6 +2421,14 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
             key=lambda x: x.name.casefold(),
         ),
         only=ShopFilterOnly(my_size=bool(any_sizes)),
+        # Признак «сервер умеет поиск» (архитектор 04.10, M1): по нему приложение показывает поле
+        # поиска и новые оси. Здесь он всегда истинен (отдельного выключателя нет, владелец
+        # 04.10); на бэке до поиска поля нет вовсе, и приложение работает одними чипами.
+        search=True,
+        total=total,
+        colors=colors,
+        details=details,
+        without=without,
     )
 
 

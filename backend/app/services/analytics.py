@@ -257,8 +257,16 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
 #                          момент ухода: единственный способ увидеть путь «положила в гардероб →
 #                          ушла в магазин», не кладя в поток `user_id` (D-60)
 #   onboarding_completed — первый проход онбординга v2; props {version, existing}
+#   shop_search          — первая страница с поисковым скоупом (02.10); props {position, categories,
+#                          colors, print, fit, silhouette, length, sizes (числа), price_max,
+#                          q_terms (число слов остатка), result_count}, session_id. Сами слова
+#                          остатка в событие НЕ идут (legal 02.10): они копятся суточным HLL по
+#                          сессиям в Valkey (`demand:{день}:{слово}`, 90 дней,
+#                          `shop_signal_service.bump_demand_words`), и витрина спроса для
+#                          магазинов (роадмап п. 18) читает их только от 10 разных сессий.
 SERVER_SHOP_EVENTS = frozenset(
     {
+        "shop_search",
         "shop_feed_loaded",
         "shop_favorite_add",
         "shop_favorite_remove",
@@ -352,6 +360,11 @@ CLIENT_TAP_TARGETS = frozenset(
     {
         "upload_start",
         "filter_open",
+        # Поиск в ленте магазинов (02.10): лупа в шапке, чип полосы уточнений, разделитель стадии.
+        "search_open",
+        "refine_open",
+        "search_divider_more",
+        "search_divider_stay",
         "event_banner",
         "chat_open",
         "tryon_open",

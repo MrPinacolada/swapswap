@@ -18,6 +18,11 @@ from pydantic import BaseModel, Field, field_validator
 from app.models.enums import ItemSize, ShopProductStatus
 from app.schemas.swipe import SignalFieldsIn, clamped_bool
 
+#: Имена признаков профиля, которые запрос может зафиксировать (`ShopDecisionIn.fixed`).
+FIXED_FEATURES: frozenset[str] = frozenset(
+    {"atom", "color1", "print", "fit", "silhouette", "length", "price_band", "store"}
+)
+
 
 class ShopStoreBrief(BaseModel):
     """Магазин на карточке (D-0.20) и в списках: только имя — `display_name` коннектора
@@ -191,9 +196,36 @@ class ShopFilterOnly(BaseModel):
     my_size: bool
 
 
+class ShopFilterColor(BaseModel):
+    """Семья цвета (`shop_color_map.FAMILIES`) и сколько товаров под неё в скоупе без оси цвета."""
+
+    key: str
+    count: int
+
+
+class ShopFilterDetail(BaseModel):
+    """Значение оси деталей (`axis`: print / fit / silhouette / length; `key`: код оси, у принта
+    ещё `PRINT` = «с принтом, любым») и сколько товаров в скоупе без этой оси."""
+
+    axis: str
+    key: str
+    count: int
+
+
+class ShopFilterWithout(BaseModel):
+    """«Сколько станет, если снять этот чип»: `chip` — categories / sizes / price / stores /
+    colors / print / fit / silhouette / length / q (кадр «нашлось мало», 04-architecture.md §5)."""
+
+    chip: str
+    count: int
+
+
 class ShopFilters(BaseModel):
     """`GET /shop/filters?position` — источники чипов шторки фильтров (15). Считается по ACTIVE
-    товарам позиции; категории — только атомики, у которых есть товары."""
+    товарам позиции; категории — только атомики, у которых есть товары.
+
+    С параметрами скоупа (те же, что у ленты: поиск 02.10) добавляются `total`, `without`,
+    `colors` и `details` по текущему выбору; без них они пусты."""
 
     categories: list[ShopFilterCategory]
     sizes: list[ShopFilterSize]
@@ -201,6 +233,31 @@ class ShopFilters(BaseModel):
     price_presets: list[int]
     stores: list[ShopFilterStore]
     only: ShopFilterOnly
+    # Сервер умеет поиск и новые оси: приложение показывает поле поиска, цвет и детали только
+    # при `true`. Бэк с поиском шлёт `true` всегда; бэк до поиска поля не шлёт вовсе.
+    search: bool = False
+    total: int | None = None
+    colors: list[ShopFilterColor] = Field(default_factory=list)
+    details: list[ShopFilterDetail] = Field(default_factory=list)
+    without: list[ShopFilterWithout] = Field(default_factory=list)
+
+
+class ShopSearchParsed(BaseModel):
+    """`GET /shop/search/parse?q=…` — как бэк понял запрос (`shop_search.parse_query`): клиент
+    рисует чипы по осям, остаток слов (`rest`) уходит в ленту параметром `q`, `negated` — оси,
+    снятые словом «без». `result_count` — сколько товаров под этим разбором."""
+
+    category_keys: list[str] = Field(default_factory=list)
+    colors: list[str] = Field(default_factory=list)
+    print: list[str] = Field(default_factory=list)
+    fit: list[str] = Field(default_factory=list)
+    silhouette: list[str] = Field(default_factory=list)
+    length: list[str] = Field(default_factory=list)
+    price_max: int | None = None
+    sizes: list[ItemSize] = Field(default_factory=list)
+    rest: list[str] = Field(default_factory=list)
+    negated: dict[str, list[str]] = Field(default_factory=dict)
+    result_count: int = 0
 
 
 class ShopFeedCard(ShopProductCard):
@@ -213,10 +270,25 @@ class ShopFeedCard(ShopProductCard):
     explore: bool = False
 
 
+class ShopFeedBoundary(BaseModel):
+    """Граница стадии поиска (вариант Б, 04-architecture.md §5): точный скоуп кончился, и
+    следующая страница по `next_cursor` идёт без чипов `dropped` (`print`, `fit`, `silhouette`,
+    `length`, `colors`, `price`); `next_count` — сколько там товаров. Клиент вставляет карточку-
+    разделитель между этой страницей и следующей."""
+
+    dropped: list[str]
+    next_count: int
+
+
 class ShopFeedPage(BaseModel):
     items: list[ShopFeedCard]
     # Непрозрачная строка; null = колода кончилась (→ экран «Открыть SWAP Даром», 11).
     next_cursor: str | None = None
+    # Поиск (02.10): сколько нашлось по точному скоупу (только первая страница с фильтром),
+    # стадия ослабления этой страницы (0 — точный скоуп) и граница перед следующей стадией.
+    total: int | None = None
+    stage: int = 0
+    boundary: ShopFeedBoundary | None = None
 
 
 class ShopOutIn(BaseModel):
@@ -237,11 +309,24 @@ class ShopDecisionIn(SignalFieldsIn):
     тело или не шлёт его вовсе, и действие проходит как раньше."""
 
     explore: bool | None = None
+    # Поиск (02.10): какие признаки зафиксировал активный запрос в момент решения — `atom`,
+    # `color1`, `print`, `fit`, `silhouette`, `length`, `price_band`, `store`. Профиль такому
+    # решению эти признаки не кредитует (правило против петли, 04-architecture.md §6). Чужие
+    # имена отбрасываются, не 422.
+    fixed: list[str] | None = Field(default=None, max_length=8)
 
     @field_validator("explore", mode="before")
     @classmethod
     def _clamp_explore(cls, v: object) -> bool | None:
         return clamped_bool(v)
+
+    @field_validator("fixed", mode="before")
+    @classmethod
+    def _clamp_fixed(cls, v: object) -> list[str] | None:
+        if not isinstance(v, list):
+            return None
+        keep = [x for x in v if isinstance(x, str) and x in FIXED_FEATURES]
+        return list(dict.fromkeys(keep))[:8] or None
 
 
 class ShopSkipIn(ShopDecisionIn):

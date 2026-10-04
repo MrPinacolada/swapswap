@@ -5,6 +5,7 @@
  */
 import {
   buildShopFeedQuery,
+  buildShopFiltersQuery,
   DEFAULT_PRICE_PRESETS,
   parseFeedPage,
   parseFilters,
@@ -13,6 +14,8 @@ import {
   parseStoreRead,
   parseUnseenCount,
   parseWardrobeToggle,
+  SEARCH_HEADER,
+  searchHeaders,
   SHOP_FEED_PAGE_SIZE,
 } from '../shopApi';
 
@@ -45,8 +48,31 @@ const rawCard = {
 };
 
 describe('buildShopFeedQuery', () => {
-  it('минимум: позиция и лимит по умолчанию', () => {
-    expect(buildShopFeedQuery({ position: 'main' })).toBe(`position=main&limit=${SHOP_FEED_PAGE_SIZE}`);
+  it('минимум: позиция, лимит по умолчанию и параметр стадий', () => {
+    // `stages=true` шлёт только эта версия приложения (гейты 04.10, блокер B1): прежние поле
+    // `boundary` не читают, и без параметра сервер стадий ослабления не включает.
+    expect(buildShopFeedQuery({ position: 'main' })).toBe(
+      `position=main&limit=${SHOP_FEED_PAGE_SIZE}&stages=true`,
+    );
+  });
+
+  it('текст запроса едет заголовком, не в URL (security 04.10, H-1)', () => {
+    const scope = { colors: ['BLUE'], print: ['PRINT'], q: 'с карманами' };
+    const feed = buildShopFeedQuery({ position: 'main', ...scope });
+    const filters = buildShopFiltersQuery('main', scope);
+    for (const url of [feed, filters]) {
+      expect(new URLSearchParams(url).has('q')).toBe(false);
+      expect(decodeURIComponent(url)).not.toContain('карман');
+      expect(new URLSearchParams(url).getAll('colors')).toEqual(['BLUE']);
+    }
+    // Словарь стадий не просит: это параметр ленты.
+    expect(new URLSearchParams(filters).has('stages')).toBe(false);
+    expect(new URLSearchParams(filters).get('scoped')).toBe('true');
+    // Заголовок ASCII (percent-encoded), пустой текст — без заголовка вовсе.
+    expect(searchHeaders(' с карманами ')).toEqual({ [SEARCH_HEADER]: encodeURIComponent('с карманами') });
+    expect(searchHeaders(' с карманами ')[SEARCH_HEADER]).toMatch(/^[\x20-\x7e]+$/);
+    expect(searchHeaders('   ')).toEqual({});
+    expect(searchHeaders(null)).toEqual({});
   });
 
   it('повторяемые параметры списками, пустое не шлём', () => {
@@ -150,12 +176,30 @@ describe('parseProductCard', () => {
 });
 
 describe('parseFeedPage / parseProductDetail / parseStoreRead / parseFilters', () => {
-  it('страница: items + next_cursor, null = конец', () => {
+  it('страница: items + next_cursor, null = конец; поля поиска от старого бэка по умолчанию', () => {
     expect(parseFeedPage({ items: [rawCard], next_cursor: null })).toEqual({
       items: [rawCard],
       next_cursor: null,
+      total: null,
+      stage: 0,
+      boundary: null,
     });
-    expect(parseFeedPage({})).toEqual({ items: [], next_cursor: null });
+    expect(parseFeedPage({})).toEqual({ items: [], next_cursor: null, total: null, stage: 0, boundary: null });
+  });
+
+  it('страница поиска (02.10): «нашлось», стадия и граница; чужой чип в границе отбрасывается', () => {
+    const p = parseFeedPage({
+      items: [],
+      next_cursor: 'c',
+      total: 12,
+      stage: 1,
+      boundary: { dropped: ['print', 'nope'], next_count: 466 },
+    });
+    expect(p.total).toBe(12);
+    expect(p.stage).toBe(1);
+    expect(p.boundary).toEqual({ dropped: ['print'], next_count: 466 });
+    // Граница из одних незнакомых чипов — не граница.
+    expect(parseFeedPage({ boundary: { dropped: ['nope'], next_count: 3 } }).boundary).toBeNull();
   });
 
   it('карточка товара: SKU, атрибуты, пометка, магазин с юрлицом', () => {

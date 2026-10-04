@@ -32,6 +32,9 @@ export function shopDecisionSignals(input: {
   sessionSeq: number;
   /** Флаг ε-пина с карточки; нет поля — ключа в решении тоже нет. */
   explore: boolean | undefined;
+  /** Поиск (02.10): признаки, зафиксированные активным запросом (`lib/shopSearch.fixedFeatures`).
+   *  Пусто или нет — ключа нет: решение без запроса кредитует профиль как раньше. */
+  fixed?: readonly string[];
 }): ShopDecisionSignals {
   const { collected } = input;
   return {
@@ -43,5 +46,6 @@ export function shopDecisionSignals(input: {
     position: clampSignal(input.position ?? NaN, POSITION_MAX),
     session_seq: clampSignal(input.sessionSeq, SESSION_SEQ_MAX),
     ...(input.explore === undefined ? {} : { explore: input.explore }),
+    ...(input.fixed && input.fixed.length > 0 ? { fixed: [...input.fixed] } : {}),
   };
 }

@@ -79,6 +79,10 @@ interface Props {
   endOverlay?: ReactNode;
   /** Внешняя пауза dwell-часов: фон приложения, лента не в фокусе, шторка поверх колоды. */
   paused?: boolean;
+  /** Разделители стадий поиска (вариант Б): `index` — сколько карточек ПЕРЕД разделителем; когда
+   * курсор доходит до него, вместо карточки стоит `node` (кнопки, не свайп), кнопки деки спрятаны.
+   * Прошли разделитель — экран убирает его из списка, и курсор видит карточку под ним. */
+  dividers?: readonly { index: number; node: ReactNode }[];
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
@@ -340,10 +344,12 @@ export function ShopSwipeDeck({
   onRetry,
   endOverlay,
   paused,
+  dividers,
 }: Props) {
   const [cursor, setCursor] = useState(0);
   const dragProgress = useSharedValue(0);
   const activeRef = useRef<CardHandle>(null);
+  const divider = dividers?.find((d) => d.index === cursor) ?? null;
   const current = products[cursor];
   const next = products[cursor + 1];
   const { width: winW } = useWindowDimensions();
@@ -357,7 +363,8 @@ export function ShopSwipeDeck({
   // описания от паузы не зависят (`infoFollowsPause: false`), идут с тапа до возвращения фокуса
   // и засчитываются после `SHOP_INFO_OPENED_MIN_MS`: пуш и возврат экрана короче не бывают.
   const clock = useRef<CardAttention | null>(null);
-  const currentId = current?.id;
+  // Под разделителем карточка не видна: её часы не идут, пока разделитель не пройден.
+  const currentId = divider ? undefined : current?.id;
   const dwellPaused = paused ?? false;
   useEffect(() => {
     if (currentId != null && clock.current?.id !== currentId) {
@@ -419,6 +426,18 @@ export function ShopSwipeDeck({
     },
     [products, cursor, onSwipe, dragProgress],
   );
+
+  if (divider) {
+    // Граница стадии: та же геометрия карточки, без стопки и без кнопок «мимо / сохранить»:
+    // у разделителя нет решения, и жест по нему ничего не должен значить для вкуса.
+    return (
+      <View style={styles.root}>
+        <View style={styles.deck}>
+          <View style={styles.cardArea}>{divider.node}</View>
+        </View>
+      </View>
+    );
+  }
 
   if (!current) {
     const view = deckTailView(tail);

@@ -289,6 +289,15 @@ export interface ShopFilterState {
   sizes: string[];
   priceMax: number | null;
   stores: number[];
+  /** Поиск (02.10): семьи цвета, оси деталей и остаток слов запроса (`q`, уже без того, что
+   *  разбор разложил по осям). Коды осей — словарь бэка (`shop_attr_lexicon`), подписи в
+   *  `lib/shopSearch`. */
+  colors: string[];
+  print: string[];
+  fit: string[];
+  silhouette: string[];
+  length: string[];
+  q: string;
 }
 
 export const SHOP_FILTERS_EMPTY: ShopFilterState = {
@@ -296,6 +305,12 @@ export const SHOP_FILTERS_EMPTY: ShopFilterState = {
   sizes: [],
   priceMax: null,
   stores: [],
+  colors: [],
+  print: [],
+  fit: [],
+  silhouette: [],
+  length: [],
+  q: '',
 };
 
 export function shopFiltersActive(f: ShopFilterState): boolean {
@@ -303,7 +318,13 @@ export function shopFiltersActive(f: ShopFilterState): boolean {
     f.categories.length > 0 ||
     f.sizes.length > 0 ||
     f.priceMax != null ||
-    f.stores.length > 0
+    f.stores.length > 0 ||
+    f.colors.length > 0 ||
+    f.print.length > 0 ||
+    f.fit.length > 0 ||
+    f.silhouette.length > 0 ||
+    f.length.length > 0 ||
+    f.q.trim().length > 0
   );
 }
 
@@ -314,7 +335,13 @@ export function shopFiltersEqual(a: ShopFilterState, b: ShopFilterState): boolea
     same(a.categories, b.categories) &&
     same(a.sizes, b.sizes) &&
     a.priceMax === b.priceMax &&
-    same(a.stores, b.stores)
+    same(a.stores, b.stores) &&
+    same(a.colors, b.colors) &&
+    same(a.print, b.print) &&
+    same(a.fit, b.fit) &&
+    same(a.silhouette, b.silhouette) &&
+    same(a.length, b.length) &&
+    a.q.trim() === b.q.trim()
   );
 }
 
@@ -396,12 +423,19 @@ export function filterAppliedProps(f: ShopFilterState): {
   sizes: number;
   price_max: number;
   stores: number;
+  colors: number;
+  details: number;
+  q: number;
 } {
   return {
     categories: f.categories.length,
     sizes: f.sizes.length,
     price_max: f.priceMax ?? 0,
     stores: f.stores.length,
+    colors: f.colors.length,
+    details: f.print.length + f.fit.length + f.silhouette.length + f.length.length,
+    // Число слов остатка, не текст: слова запроса на бэке копятся только агрегатом (legal 02.10).
+    q: f.q.trim() ? f.q.trim().split(/\s+/).length : 0,
   };
 }
 

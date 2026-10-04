@@ -935,7 +935,11 @@ async def compute_profile_pop(
                 func.count().filter(
                     si.outcome.in_([ShopInteractionOutcome.HEART, ShopInteractionOutcome.WARDROBE])
                 ),
-                func.count().filter(si.outcome != ShopInteractionOutcome.UNHEART),
+                func.count().filter(
+                    si.outcome.not_in(
+                        [ShopInteractionOutcome.UNHEART, ShopInteractionOutcome.SEARCH]
+                    )
+                ),
             )
             .where(si.created_at > lo, si.created_at <= as_of)
             .group_by(si.lane)
@@ -960,7 +964,13 @@ async def compute_profile_pop(
             ii.created_at,
             ii.outcome != InteractionOutcome.UNFAVORITE,
         ),
-        (si.lane, si, si.dwell_ms, si.created_at, si.outcome != ShopInteractionOutcome.UNHEART),
+        (
+            si.lane,
+            si,
+            si.dwell_ms,
+            si.created_at,
+            si.outcome.not_in([ShopInteractionOutcome.UNHEART, ShopInteractionOutcome.SEARCH]),
+        ),
     ):
         rows = (
             await session.execute(

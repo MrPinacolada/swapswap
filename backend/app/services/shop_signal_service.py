@@ -18,14 +18,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import re
 import time
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models.category import Category
 from app.models.enums import ShopInteractionOutcome, ShopPlacement
 from app.models.shop import ShopProduct, ShopStore
@@ -33,6 +39,11 @@ from app.models.shop_interaction import LANE_ADULT, LANE_KIDS_SHOP, ShopInteract
 from app.models.shop_product_features import ShopProductFeatures
 from app.schemas.shop import ShopDecisionIn
 from app.services import feed_log, shop_features
+from app.services.category_service import ATOMIC_TO_GROUP
+from app.shop.connectors.base import tokens
+
+if TYPE_CHECKING:
+    from app.services.shop_service import FeedFilters
 
 _log = logging.getLogger(__name__)
 
@@ -115,6 +126,7 @@ async def record_decision(
     body: ShopDecisionIn | None,
     redis: Redis | None = None,
     filtered: bool | None = None,
+    fixed: Sequence[str] | None = None,
 ) -> None:
     """Одна строка `shop_interactions` на НАСТОЯЩЕЕ решение. Роутер зовёт её только на реальную
     смену состояния (вставка сердца, удаление сердца, новый скип, созданная вещь в шкафу) — повтор
@@ -156,6 +168,7 @@ async def record_decision(
             color_family=_color_family(product, feats),
             price_band=price_band(product.price),
             filtered=filtered,
+            scope_fixed=list(fixed) if fixed else None,
             dwell_ms=signals.dwell_ms,
             photo_views=photo_views,
             zoomed=signals.zoomed,
@@ -170,6 +183,220 @@ async def record_decision(
             policy_version=meta.policy_version if meta else None,
             cold_start_variant=meta.cold_start_variant if meta else None,
             client_version=await feed_log.client_version(session, user_id),
+        )
+    )
+
+
+#: Темы, которые могут косвенно раскрыть религию или здоровье (ст. 10 152-ФЗ, legal 02.10):
+#: искать по ним можно, но ни в профиль, ни в агрегат спроса такие слова не идут. Префиксы
+#: нормализованных токенов (`tokens()`).
+SENSITIVE_PREFIXES: tuple[str, ...] = (
+    "хиджаб",
+    "никаб",
+    "беремен",
+    "кормящ",
+    "ортопед",
+    "послеоперац",
+    "протез",
+    "инвалид",
+    "мусульман",
+    "православ",
+    "религиоз",
+    "церков",
+    "мечет",
+    # Security 04.10 (M-2): список пропускал соседние формы и латиницу.
+    "кормлен",
+    "грудн",
+    "hijab",
+    "niqab",
+    "хадж",
+    "намаз",
+    "абая",
+    "абаи",
+    "абаю",
+    "паранд",
+    "бандаж",
+    "компрессион",
+    "мастэктом",
+    "онко",
+    "диабет",
+)
+_DEMAND_MAX_WORDS = 3
+_DEMAND_MAX_LEN = 24
+_DEMAND_TTL_SEC = 90 * 86_400
+#: Сколько слов спроса один человек может завести за сутки (security 04.10, M-2): ключи
+#: `demand:{день}:{слово}` создавались без потолка, до тысяч в сутки с одного аккаунта.
+_DEMAND_USER_WORDS_PER_DAY = 30
+#: Повтор того же запроса в этом окне — листание и возвраты, а не новое намерение.
+_SEARCH_DEDUP_WINDOW = timedelta(minutes=10)
+#: Потолок строк `SEARCH` на человека в сутки (security 04.10, H-2): каждая первая страница под
+#: запросом писала строку без дедупа, а живая свёртка читает их все на каждой странице ленты.
+#: Константа в коде, не настройка окружения (владелец 04.10: без новых env).
+SEARCH_ROWS_PER_DAY = 60
+
+
+def demand_words(text: str | None) -> list[str]:
+    """Слова запроса для агрегата спроса: только буквенные токены (`tokens()` = `[a-zа-я0-9]+`,
+    цифры и латиница длиннее меток отброшены), не длиннее 24 символов, не больше трёх, без
+    чувствительных тем. Построчно нигде не хранятся: только в суточном HyperLogLog по сессиям
+    (`bump_demand_words`), откуда витрина спроса читает их с порогом по числу людей."""
+    if not text:
+        return []
+    out: list[str] = []
+    for tok in tokens(text):
+        if tok.isdigit() or len(tok) > _DEMAND_MAX_LEN or len(tok) < 3:
+            continue
+        if any(tok.startswith(p) for p in SENSITIVE_PREFIXES):
+            continue
+        if re.fullmatch(r"[a-z0-9]{8,}", tok):
+            continue  # латинские хвосты (ники, артикулы) словами спроса не считаем
+        if tok not in out:
+            out.append(tok)
+        if len(out) >= _DEMAND_MAX_WORDS:
+            break
+    return out
+
+
+def demand_key(day: str, word: str) -> str:
+    return f"demand:{day}:{word}"
+
+
+def demand_member(s: Settings, *, user_id: int, day: str) -> str:
+    """Кто искал слово, для HyperLogLog: суточный псевдоним ЧЕЛОВЕКА, а не сессии (security
+    04.10, M-2). Сессия меняется с токеном каждые полчаса, и порог «от 10» один человек набирал
+    сам; к тому же псевдоним сессии совпадал с `session_id` событий аналитики и проверялся на
+    членство. HMAC на секрете с днём в сообщении: сутки спустя тот же человек даёт другой
+    псевдоним, обратно к `user_id` он не разворачивается."""
+    mac = hmac.new(s.jwt_secret.encode(), f"demand:{day}:{user_id}".encode(), hashlib.sha256)
+    return mac.hexdigest()[:16]
+
+
+async def bump_demand_words(
+    redis: Redis | None,
+    s: Settings,
+    *,
+    user_id: int,
+    words: Sequence[str],
+    now: datetime,
+) -> None:
+    """Агрегат спроса (legal 02.10 п. 3): слово → HyperLogLog суточных псевдонимов людей,
+    90 дней. Ни user_id, ни строки запроса; витрина показывает слово только от 10 разных людей.
+    У человека суточная квота новых слов. Best-effort, только при `feed_signals_enabled`."""
+    if redis is None or not words or not s.feed_signals_enabled:
+        return
+    day = now.date().isoformat()
+    member = demand_member(s, user_id=user_id, day=day)
+    quota_key = f"demand:u:{day}:{member}"
+    try:
+        # Счётчик и срок жизни одной транзакцией: упавший между ними клиент оставил бы вечный ключ.
+        quota = redis.pipeline(transaction=True)
+        quota.incrby(quota_key, len(words))
+        quota.expire(quota_key, 2 * 86_400)
+        used = int((await quota.execute())[0])
+        if used > _DEMAND_USER_WORDS_PER_DAY:
+            return
+        pipe = redis.pipeline(transaction=True)
+        for w in words:
+            key = demand_key(day, w)
+            pipe.pfadd(key, member)
+            pipe.expire(key, _DEMAND_TTL_SEC)
+        await pipe.execute()
+    except Exception:  # noqa: BLE001 — агрегат не важнее страницы
+        _log.warning("shop-signals: demand words bump failed")
+
+
+async def record_search(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    position: str,
+    filters: FeedFilters,
+) -> None:
+    """Строка `SEARCH` в журнале решений (поиск 02.10, 04-architecture.md §6): запрос как
+    положительное решение без товара. Живая свёртка и ночной пересчёт читают её тем же
+    `pair_decision`, что сердце (вес `W_SEARCH`, `p = e = w`). Категория и семья цвета пишутся,
+    только когда запрос назвал их однозначно (одна категория, один цвет): запрос по целой группе
+    из шторки это не «хочу джинсы». Зовёт первая страница ленты с поисковым скоупом, в той же
+    транзакции (коммит за роутером), только при `feed_signals_enabled`.
+
+    Security 04.10 (H-2): размеры в строку не пишутся (профиль их не читает, а список без
+    потолка раздувал строку), повтор того же запроса в пределах десяти минут строки не даёт, и
+    у человека суточный потолок строк (`SEARCH_ROWS_PER_DAY`): живая свёртка читает их все
+    на каждой странице ленты. Время строки — до минуты (M-1): вместе с отдельной транзакцией
+    это убирает точное совпадение с событиями аналитики той же загрузки."""
+    s = get_settings()
+    if not s.feed_signals_enabled:
+        return
+    cat = filters.categories[0] if len(filters.categories) == 1 else None
+    group: str | None = None
+    if filters.categories:
+        groups = {ATOMIC_TO_GROUP.get(c) for c in filters.categories}
+        if len(groups) == 1:
+            group = groups.pop()
+    axes: dict[str, Any] = {
+        axis: list(vals)
+        for axis, vals in (
+            ("print", filters.print),
+            ("fit", filters.fit),
+            ("silhouette", filters.silhouette),
+            ("length", filters.length),
+        )
+        if vals
+    }
+    color = filters.colors[0] if len(filters.colors) == 1 else None
+    band = price_band(filters.price_max) if filters.price_max else None
+    lane = LANE_KIDS_SHOP if position == "kids" else LANE_ADULT
+    now = datetime.now(UTC)
+    recent = (
+        await session.execute(
+            select(
+                ShopInteraction.lane,
+                ShopInteraction.category_key,
+                ShopInteraction.group_key,
+                ShopInteraction.color_family,
+                ShopInteraction.price_band,
+                ShopInteraction.search_axes,
+                ShopInteraction.created_at,
+            )
+            .where(
+                ShopInteraction.user_id == user_id,
+                ShopInteraction.outcome == ShopInteractionOutcome.SEARCH,
+                ShopInteraction.created_at >= now - timedelta(days=1),
+            )
+            .order_by(ShopInteraction.created_at.desc())
+            .limit(SEARCH_ROWS_PER_DAY)
+        )
+    ).all()
+    if len(recent) >= SEARCH_ROWS_PER_DAY:
+        return
+    if recent:
+        last = recent[0]
+        last_axes = dict(last.search_axes or {})
+        same = (last.lane, last.category_key, last.group_key, last.color_family, last.price_band)
+        if (
+            same == (lane, cat, group, color, band)
+            and last_axes == axes
+            and last.created_at >= now - _SEARCH_DEDUP_WINDOW
+        ):
+            return
+    # Текста запроса в журнале нет (legal 02.10): под `user_id` живут только разобранные оси. И
+    # числа найденного нет (security 04.10, раунд 2): то же число лежит в событии `shop_search`
+    # с псевдонимом сессии, и пара «минута + число» снова сводила человека с сессией. Профиль
+    # его не читал.
+    session.add(
+        ShopInteraction(
+            user_id=user_id,
+            product_id=None,
+            store_id=None,
+            outcome=ShopInteractionOutcome.SEARCH,
+            lane=lane,
+            category_key=cat,
+            group_key=group,
+            color_family=color,
+            price_band=band,
+            search_axes=axes or None,
+            client_version=await feed_log.client_version(session, user_id),
+            created_at=now.replace(second=0, microsecond=0),
         )
     )
 

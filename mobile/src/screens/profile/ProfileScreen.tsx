@@ -43,6 +43,7 @@ import { useAuth } from '../../store/auth';
 import { confirmDialog } from '../../store/dialog';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
+import { useShopSearchRecents } from '../../store/shopSearchRecents';
 import { useFeedbackUnread } from '../../store/feedback';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
@@ -352,6 +353,9 @@ export function ProfileScreen() {
     deleteAccount()
       .then(() => {
         deleteRef.current?.dismiss();
+        // Недавние запросы поиска лежат только на устройстве: с удалением аккаунта уходят и
+        // они. Выход их НЕ трогает (владелец 04.10): тот же человек вернётся к своим запросам.
+        useShopSearchRecents.getState().clear();
         signOut(); // RootNavigator drops back to the consent / phone flow
       })
       .catch((e: unknown) => {
