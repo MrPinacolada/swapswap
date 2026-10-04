@@ -184,12 +184,59 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "GROUP BY 1 ORDER BY 2 DESC"
         ):
             _row(f"  {r.p}", r.n, _pct(r.n, tot.alive))
+        # Колонка у всех строк родилась как `free` и меняется только когда человек открыл
+        # приложение с Shop: доля по всем живым меряет спящие аккаунты, а не стартовую ленту.
+        # Поэтому те же позиции — по открывавшим, по новым и по прошедшим онбординг v2 (в его
+        # конце клиент сам ставит `main`, `OnboardingV2Screen.finish`).
+        print("  ... у открывавших за 7 дней:")
+        for r in await rows(
+            f"SELECT u.feed_position AS p, count(*) AS n FROM users u WHERE {live} "
+            "AND u.last_app_seen_on >= current_date - 6 GROUP BY 1 ORDER BY 2 DESC"
+        ):
+            _row(f"  {r.p}", r.n, _pct(r.n, act.d7))
+        ob = await one(
+            "SELECT count(*) FILTER (WHERE u.onboarding_version >= 2) AS done, "
+            "count(*) FILTER (WHERE u.onboarding_version >= 2 AND u.feed_position = 'free') "
+            "AS back "
+            f"FROM users u WHERE {live}"
+        )
+        _row("прошли онбординг v2 (живые)", ob.done, "в конце клиент ставит ленту Shop")
+        _row("... из них сейчас стоят на free", ob.back, "ушли в Даром сами или запись не дошла")
+        fresh = await one(
+            "SELECT count(*) AS n, "
+            "count(*) FILTER (WHERE u.feed_position <> 'free') AS pos, "
+            "count(*) FILTER (WHERE EXISTS "
+            "(SELECT 1 FROM shop_interactions x WHERE x.user_id = u.id)) AS shop "
+            f"FROM users u WHERE {live} AND u.created_at >= now() - interval '7 days'"
+        )
+        _row("новых за 7 дней (живые)", fresh.n)
+        _row("... стоят на Shop или Kids", fresh.pos, _pct(fresh.pos, fresh.n))
+        _row("... свайпали Shop", fresh.shop, _pct(fresh.shop, fresh.n))
+
+        # «Размечен» = хоть одна acq_* не пуста, а не `acq_source IS NOT NULL`: Директ размечает
+        # кампании без utm_source (тот же критерий, что `acquisition_service.attributed_filter`).
+        attributed = (
+            "(u.acq_source IS NOT NULL OR u.acq_medium IS NOT NULL OR u.acq_campaign IS NOT NULL "
+            "OR u.acq_content IS NOT NULL OR u.acq_term IS NOT NULL)"
+        )
         print("  откуда пришли (acq_source, живые, топ-8):")
         for r in await rows(
-            "SELECT coalesce(u.acq_source, '— не размечено') AS s, count(*) AS n "
+            "SELECT coalesce(u.acq_source, "
+            f"CASE WHEN {attributed} THEN '— метки есть, source пуст' ELSE '— не размечено' END"
+            ") AS s, count(*) AS n "
             f"FROM users u WHERE {live} GROUP BY 1 ORDER BY 2 DESC LIMIT 8"
         ):
             _row(f"  {r.s}", r.n, _pct(r.n, tot.alive))
+        print(f"  размечено по неделям регистрации, последние {WEEKS} (хоть одна acq_*):")
+        for r in await rows(
+            "SELECT to_char(date_trunc('week', u.created_at AT TIME ZONE 'Europe/Moscow'), "
+            f"'DD.MM') AS w, count(*) AS n, count(*) FILTER (WHERE {attributed}) AS a "
+            f"FROM users u WHERE {counted} "
+            f"AND u.created_at >= date_trunc('week', now()) - interval '{WEEKS - 1} weeks' "
+            "GROUP BY date_trunc('week', u.created_at AT TIME ZONE 'Europe/Moscow'), 1 "
+            "ORDER BY date_trunc('week', u.created_at AT TIME ZONE 'Europe/Moscow')"
+        ):
+            _row(f"  с {r.w}", f"{r.a}/{r.n}", _pct(r.a, r.n))
         tok = await rows(
             "SELECT t.platform AS p, count(DISTINCT t.user_id) AS n "
             f"FROM device_tokens t JOIN users u ON u.id = t.user_id WHERE {live} "
@@ -198,6 +245,16 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         print("  с токеном пушей (люди):")
         for r in tok:
             _row(f"  {r.p}", r.n)
+        # Знаменатель «все живые» включает тех, кто не открывал приложение месяцами. Вернуть
+        # пушем можно только тех, кто недавно был, поэтому доля считается по ним.
+        tok_act = await one(
+            "SELECT count(*) FILTER (WHERE u.last_app_seen_on >= current_date - 6) AS d7, "
+            "count(*) FILTER (WHERE u.last_app_seen_on >= current_date - 29) AS d30 "
+            f"FROM users u WHERE {live} "
+            "AND EXISTS (SELECT 1 FROM device_tokens t WHERE t.user_id = u.id)"
+        )
+        _row("  среди открывавших за 7 дней", tok_act.d7, _pct(tok_act.d7, act.d7))
+        _row("  среди открывавших за 30 дней", tok_act.d30, _pct(tok_act.d30, act.d30))
 
         # ── SHOP ──────────────────────────────────────────────────────────────────────────
         _head("SWAP SHOP")
@@ -283,6 +340,40 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         _row("людей с решениями по товарам, 7 дней", swiped.d7, "только при FEED_SIGNALS")
         _row("... за 30 дней", swiped.d30)
         _row("решений по товарам за 30 дней", swiped.dec30)
+        print("  решения по исходам за 30 дней:")
+        for r in await rows(
+            "SELECT x.outcome::text AS o, count(*) AS n "
+            f"FROM shop_interactions x JOIN users u ON u.id = x.user_id WHERE {counted} "
+            "AND x.created_at >= now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC"
+        ):
+            _row(f"  {r.o}", r.n, _pct(r.n, swiped.dec30))
+        # Люди, а не решения: среднее «решений на человека» тянут вверх два-три запойных,
+        # а сердечки в `shop_favorites` — состояние (снятое сердце исчезает), не журнал.
+        sp = await one(
+            "WITH p AS (SELECT x.user_id, count(*) AS n, "
+            "count(*) FILTER (WHERE x.outcome = 'HEART') AS hearts, "
+            "count(DISTINCT (x.created_at AT TIME ZONE 'Europe/Moscow')::date) AS days, "
+            "bool_or(u.created_at >= now() - interval '7 days') AS fresh, "
+            "bool_or(u.feed_position = 'free') AS on_free "
+            f"FROM shop_interactions x JOIN users u ON u.id = x.user_id WHERE {counted} "
+            "AND x.created_at >= now() - interval '7 days' GROUP BY x.user_id) "
+            "SELECT count(*) AS people, count(*) FILTER (WHERE fresh) AS fresh, "
+            "count(*) FILTER (WHERE hearts > 0) AS hearted, "
+            "count(*) FILTER (WHERE days >= 2) AS returned, "
+            "count(*) FILTER (WHERE on_free) AS on_free, "
+            "coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY n), 0) AS med, "
+            "coalesce(percentile_cont(0.9) WITHIN GROUP (ORDER BY n), 0) AS p90, "
+            "coalesce(max(n), 0) AS top FROM p"
+        )
+        print("  люди с решениями за 7 дней, разрез:")
+        _row("  зарегистрированы в эти же 7 дней", sp.fresh, _pct(sp.fresh, sp.people))
+        _row("  ставили сердечко (журнал HEART)", sp.hearted, _pct(sp.hearted, sp.people))
+        _row("  свайпали в 2+ разных дня (МСК)", sp.returned, _pct(sp.returned, sp.people))
+        _row("  сейчас стоят на ленте Даром", sp.on_free, _pct(sp.on_free, sp.people))
+        _row(
+            "  решений на человека: медиана / p90 / макс",
+            f"{sp.med:.0f}/{sp.p90:.0f}/{sp.top}",
+        )
         fav = await one(
             "SELECT count(*) AS n, count(DISTINCT f.user_id) AS people "
             f"FROM shop_favorites f JOIN users u ON u.id = f.user_id WHERE {live}"
