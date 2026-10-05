@@ -656,17 +656,20 @@ async def test_attention_flag_off_ignores_telemetry(
     assert get_settings().feed_attention is False
     await seed_categories(sm)
     res = []
+    # Одно «сейчас» на обоих людей: затухание считается от времени, и на медленном полном прогоне
+    # (preflight, 22 мин) разница в миллисекунды между двумя `now()` давала расхождение 1e-8.
+    t0 = now()
     for phone, tele in (("+79990004027", {}), ("+79990004028", {"dwell_ms": 300})):
         uid = await user(sm, phone)
-        await darom(sm, uid, "TOPS_TSHIRTS", InteractionOutcome.SKIP, at=now() - 3 * D, n=5)
+        await darom(sm, uid, "TOPS_TSHIRTS", InteractionOutcome.SKIP, at=t0 - 3 * D, n=5)
         await darom(
             sm,
             uid,
             "DRESSES_DRESSES",
             InteractionOutcome.SKIP,
-            at=now() - timedelta(minutes=3),
+            at=t0 - timedelta(minutes=3),
             n=3,
             **tele,
         )
-        res.append(score(await profile(sm, r, uid, at=now() + timedelta(minutes=1)), DRESS))
+        res.append(score(await profile(sm, r, uid, at=t0 + timedelta(minutes=1)), DRESS))
     assert math.isclose(res[0], res[1], abs_tol=1e-9)
