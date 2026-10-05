@@ -14,6 +14,8 @@ import {
   parseFilters,
   parseProductDetail,
   parseSearchParsed,
+  parseShopDuel,
+  parseShopLookCard,
   parseShopMissed,
   parseStoreRead,
   parseUnseenCount,
@@ -27,6 +29,8 @@ import type {
   ShopOutResponse,
   ShopPosition,
   ShopProductDetail,
+  ShopDuel,
+  ShopLookCard,
   ShopMissed,
   ShopSearchParsed,
   ShopStoreRead,
@@ -166,6 +170,36 @@ export function skipProduct(
 export function getShopMissed(): Promise<ShopMissed[]> {
   if (!SHOP_FEED) return Promise.resolve([]);
   return api<unknown>('/shop/missed').then(parseShopMissed);
+}
+
+/** Пара для карточки-дуэли (05.10): `fresh` — товары, сохранённые в этой сессии, новые первыми.
+ * `null` — пары нет, дуэль не ставится. */
+export function getShopDuel(fresh: readonly number[]): Promise<ShopDuel | null> {
+  if (!SHOP_FEED || fresh.length === 0) return Promise.resolve(null);
+  const q = fresh.slice(0, 10).map((id) => `fresh=${id}`).join('&');
+  return api<unknown>(`/shop/duel?${q}`).then(parseShopDuel);
+}
+
+/** Карточка образа для колоды (05.10). `null` — собрать нечего. Без гардероба ручки нет (404),
+ * и вызывающий карточку просто не ставит. */
+export function getShopLookCard(): Promise<ShopLookCard | null> {
+  if (!SHOP_FEED) return Promise.resolve(null);
+  return api<unknown>('/shop/look-card').then(parseShopLookCard);
+}
+
+/** «Примерить в гардеробе»: товары образа в шкаф, образ сохранён, в ответе его id. */
+export function applyShopLookCard(card: ShopLookCard): Promise<{ look_id: number; added: number }> {
+  return api<{ look_id: number; added: number }>('/shop/look-card/apply', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: card.title.slice(0, 80),
+      members: card.members.map((m) =>
+        m.product != null
+          ? { slot: m.slot, product_id: m.product.id }
+          : { slot: m.slot, wardrobe_item_id: m.wardrobe_item_id },
+      ),
+    }),
+  });
 }
 
 /** Вернуть смахнутый товар в ленту (204). 404 `missed_swipe_not_found` — уже вернули или окно

@@ -3,7 +3,7 @@ import type { RouteProp } from '@react-navigation/native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import {
@@ -113,10 +113,13 @@ const FLAT: LookLayout = { dx: 0, dy: 0, scale: 1, deg: 0, z: null };
  * (422 look_tryon_too_many), клиент лишь предупреждает заранее, чтобы тап по «Примерить» не
  * упирался в отказ. */
 const TRYON_CHAIN_MAX = 4;
+/** Ожидание вырезок после «Примерить в гардеробе» с карточки образа (05.10). */
+const PREP_POLL_MS = 3000;
+const PREP_MAX_MS = 90_000;
 
 export function LookComposerScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { lookId: routeLookId, prefillItemId } =
+  const { lookId: routeLookId, prefillItemId, autoTryOn } =
     useRoute<RouteProp<RootStackParamList, 'LookComposer'>>().params;
   const insets = useSafeAreaInsets();
   const showToast = useToast((s) => s.show);
@@ -734,6 +737,46 @@ export function LookComposerScreen() {
     if (id != null) tryOnRef.current?.open(id, previewSlots, shownTryOn);
   }, [save, previewSlots, shownTryOn]);
 
+  // «Примерить в гардеробе» с карточки образа в ленте Shop (05.10): образ уже сохранён сервером,
+  // товары только что легли в шкаф, и у них ещё сырой кадр магазина — вырезку или пэкшот делает
+  // воркер за секунды (владелец 05.10: «надо как-то обыгрывать ожидание»). Пока вещи готовятся,
+  // сцена под вуалью со счётчиком, шкаф перечитывается раз в `PREP_POLL_MS`; готовы все — вуаль
+  // уходит и примерка открывается сама. Не успели за `PREP_MAX_MS` — открываем на исходных
+  // кадрах: примерка их принимает, а ждать дольше хуже. Один раз на заход.
+  const [prepTimedOut, setPrepTimedOut] = useState(false);
+  const lookItemIds = useMemo(() => [...serverState.slots.keys()], [serverState]);
+  const prepPending = useMemo(
+    () =>
+      wardrobe == null
+        ? lookItemIds.length
+        : lookItemIds.filter((id) => wardrobe.find((w) => w.id === id)?.bg_status === 'PENDING')
+            .length,
+    [wardrobe, lookItemIds],
+  );
+  const prepReady = wardrobe != null && lookItemIds.length > 0 && prepPending === 0;
+  const preparing = !!autoTryOn && !prepTimedOut && !prepReady;
+  useEffect(() => {
+    if (!autoTryOn) return;
+    const t = setTimeout(() => setPrepTimedOut(true), PREP_MAX_MS);
+    return () => clearTimeout(t);
+  }, [autoTryOn]);
+  useEffect(() => {
+    if (!preparing || wardrobe == null) return;
+    const t = setTimeout(() => {
+      void getWardrobe()
+        .then((page) => setWardrobe(page.items))
+        .catch(() => undefined);
+    }, PREP_POLL_MS);
+    return () => clearTimeout(t);
+  }, [preparing, wardrobe]);
+  const autoFired = useRef(false);
+  useEffect(() => {
+    if (!autoTryOn || autoFired.current || preparing) return;
+    if (wardrobe == null || lookItemIds.length === 0) return;
+    autoFired.current = true;
+    void openTryOn();
+  }, [autoTryOn, preparing, wardrobe, lookItemIds, openTryOn]);
+
   // Гард выхода живёт в beforeRemove (critique P1): ловит И хедер-кнопку, И iOS edge-свайп, И
   // Android hardware back — раньше жест молча уносил несохранённый образ мимо диалога.
   const serverRef = useRef(serverState);
@@ -1050,6 +1093,22 @@ export function LookComposerScreen() {
                     onLayoutChange={commitLayout}
                     onRaise={raiseItem}
                   />
+                  {preparing ? (
+                    <View
+                      style={styles.prepVeil}
+                      accessible
+                      accessibilityRole="progressbar"
+                      accessibilityLabel={`Готовим вещи к примерке, готово ${lookItemIds.length - prepPending} из ${lookItemIds.length}`}
+                    >
+                      <ActivityIndicator color={color.primaryDeep} />
+                      <Text style={styles.prepTitle}>Готовим вещи к примерке</Text>
+                      {lookItemIds.length > 0 ? (
+                        <Text style={styles.prepSub}>
+                          {`Готово ${lookItemIds.length - prepPending} из ${lookItemIds.length}`}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {/* Тумблер силуэта — в углу самой сцены, а не отдельной строкой под ней: он
                       управляет тем, что нарисовано ВНУТРИ кадра, и снаружи читался бы как настройка
                       экрана. Иконкой без подписи: подпись «Манекен» рядом с манекеном ничего не
@@ -1205,17 +1264,17 @@ export function LookComposerScreen() {
               {previewSlots.length > 0 ? (
                 <Pressable
                   onPress={() => void openTryOn()}
-                  disabled={saving}
+                  disabled={saving || preparing}
                   style={({ pressed }) => [
                     styles.tryPill,
                     pressed ? styles.tryPillPressed : null,
-                    saving ? styles.savePillDisabled : null,
+                    saving || preparing ? styles.savePillDisabled : null,
                   ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Примерить образ на себе"
+                  accessibilityLabel={preparing ? 'Готовим вещи к примерке' : 'Примерить образ на себе'}
                 >
                   <Ionicons name="body-outline" size={15} color={color.accentDeep} />
-                  <Text style={styles.tryPillText}>Примерить</Text>
+                  <Text style={styles.tryPillText}>{preparing ? 'Готовим вещи…' : 'Примерить'}</Text>
                 </Pressable>
               ) : null}
               {/* У НЕТРОНУТОГО подбора кнопка ДРУГАЯ и всегда живая. Обычное сохранение там
@@ -1265,6 +1324,22 @@ export function LookComposerScreen() {
 }
 
 const styles = StyleSheet.create({
+  // Вуаль над сценой, пока вещи с карточки образа готовятся к примерке (05.10): сырые кадры
+  // магазина под ней видны, но приглушены — понятно, что это ещё не итог.
+  prepVeil: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: radius.xl,
+    backgroundColor: 'rgba(253,247,249,0.86)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  prepTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  prepSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   loading: { paddingHorizontal: space.gutter, paddingTop: 8, gap: 14 },
   errorWrap: {
     flex: 1,

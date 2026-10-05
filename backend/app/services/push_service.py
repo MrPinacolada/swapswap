@@ -212,11 +212,13 @@ class _Metrics:
 # ── Фанаут ───────────────────────────────────────────────────────────────────────────────────
 
 
-def _payload(settings: Settings, event_type: str, entity_id: int) -> PushPayload:
+def _payload(
+    settings: Settings, event_type: str, entity_id: int, body: str | None = None
+) -> PushPayload:
     if settings.push_copy_mode == "alert":
         copy = push_copy.copy_for(event_type)
         return PushPayload(
-            event_type=event_type, entity_id=entity_id, title=copy.title, body=copy.body
+            event_type=event_type, entity_id=entity_id, title=copy.title, body=body or copy.body
         )
     return PushPayload(event_type=event_type, entity_id=entity_id)
 
@@ -294,6 +296,8 @@ async def notify(
     entity_id: int,
     dedup: str | None = None,
     rate_limit: bool = False,
+    body: str | None = None,
+    window_checked: bool = False,
 ) -> NotifyResult:
     """Отправить no-PD пуш перечисленным получателям. Никогда не бросает.
 
@@ -303,6 +307,16 @@ async def notify(
 
     `rate_limit` — частотный потолок 1/мин на (получателя, сущность). Включается ТОЛЬКО для
     чата: остальные события редки по своей природе, и лимитер на них только съедал бы Valkey.
+
+    `body` — текст вместо типового из `push_copy` (05.10, владелец): единственный такой пуш —
+    «подешевела» по сохранённому в Shop (`shop_saved_push`), где в тексте категория вещи и
+    магазин. Остальные пуши его не передают и остаются типовыми. Владелец принял расхождение с
+    п. 4.1а политики (legal 05.10).
+
+    `window_checked` — вызывающий сам отправляет только в дневное окно по поясу города
+    получателя (пуши по сохранённому в Shop: 9–11 местного), и тихие часы по Москве здесь не
+    проверяются. Иначе для городов восточнее UTC+4 всё окно попадало в московскую ночь, и пуш не
+    уходил никогда (tester 05.10, H-2).
     """
     try:
         return await _notify(
@@ -312,6 +326,8 @@ async def notify(
             entity_id=entity_id,
             dedup=dedup,
             rate_limit=rate_limit,
+            body=body,
+            window_checked=window_checked,
         )
     except Exception:  # noqa: BLE001 — пуш best-effort, запрос он не ломает никогда
         _log.warning("push fanout failed for %s", event_type, exc_info=True)
@@ -368,6 +384,8 @@ async def _notify(
     entity_id: int,
     dedup: str | None,
     rate_limit: bool,
+    body: str | None = None,
+    window_checked: bool = False,
 ) -> NotifyResult:
     ids = list(dict.fromkeys(uid for uid in user_ids if uid))  # де-дуп, порядок сохраняем
     if not ids:
@@ -391,7 +409,7 @@ async def _notify(
         metrics.add("push_send:recipients_capped", event_type=event_type, dropped=len(ids))
         ids = ids[: settings.push_max_recipients]
 
-    payload = _payload(settings, event_type, entity_id)
+    payload = _payload(settings, event_type, entity_id, body)
 
     # Согласие + удаление + город + токены — двумя запросами в одной read-only сессии.
     async with sm() as session:
@@ -435,7 +453,7 @@ async def _notify(
         # именно по нему в релизе 2 решается открытый вопрос D-129 п.3 (морозить окно ответа
         # или строить очередь отложенной доставки) — по данным, а не по мнениям. У человека без
         # устройства подавлять нечего, поэтому его считает `no_token`, а не `quiet_hours`.
-        if is_quiet(settings, city):
+        if not window_checked and is_quiet(settings, city):
             for tok in user_tokens:
                 metrics.add("push_send:quiet_hours", event_type=event_type, platform=tok.platform)
             quiet_users += 1

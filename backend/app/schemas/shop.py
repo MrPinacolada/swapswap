@@ -12,11 +12,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.models.enums import ItemSize, ShopProductStatus
+from app.models.enums import ItemSize, LookSlot, ShopProductStatus
 from app.schemas.swipe import SignalFieldsIn, clamped_bool
 
 #: Имена признаков профиля, которые запрос может зафиксировать (`ShopDecisionIn.fixed`).
@@ -300,7 +300,9 @@ class ShopFeedPage(BaseModel):
 
 #: Откуда человек ушёл в магазин (05.10): экран товара, открытый из ленты, сохранённых, сетки
 #: магазина или гардероба, либо шторка примерки (`tryon`). Уезжает в событие `shop_out`.
-SHOP_OUT_ENTRIES: frozenset[str] = frozenset({"feed", "favorites", "store", "wardrobe", "tryon"})
+SHOP_OUT_ENTRIES: frozenset[str] = frozenset(
+    {"feed", "favorites", "store", "wardrobe", "tryon", "duel"}
+)
 
 
 class ShopOutIn(BaseModel):
@@ -313,6 +315,59 @@ class ShopOutIn(BaseModel):
     @classmethod
     def _known_entry(cls, v: object) -> str | None:
         return v if isinstance(v, str) and v in SHOP_OUT_ENTRIES else None
+
+
+class ShopDuelRead(BaseModel):
+    """Пара для карточки-дуэли в колоде Shop (05.10): две вещи из сохранённых, одна из них
+    сохранена в этой сессии. Стороны уже расставлены сервером."""
+
+    left: ShopProductCard
+    right: ShopProductCard
+
+
+class ShopLookMemberRead(BaseModel):
+    """Вещь в карточке образа (05.10): своя из шкафа, сохранённая или товар Shop по вкусу."""
+
+    slot: LookSlot
+    kind: Literal["own", "saved", "shop"]
+    wardrobe_item_id: int | None = None
+    product: ShopProductCard | None = None
+    photo_url: str | None = None
+    title: str
+
+
+class ShopLookCardRead(BaseModel):
+    """Карточка образа в колоде Shop (05.10, холст кадры 12–13)."""
+
+    members: list[ShopLookMemberRead]
+    title: str
+    kicker: str
+    temp: int | None = None
+    signature: str
+
+
+#: id в границах int4 (security 05.10, L-1): иначе огромное число доходит до asyncpg и даёт 500.
+DbId = Annotated[int, Field(ge=1, le=2_147_483_647)]
+
+
+class ShopLookApplyMember(BaseModel):
+    slot: LookSlot
+    wardrobe_item_id: DbId | None = None
+    product_id: DbId | None = None
+
+
+class ShopLookApplyIn(BaseModel):
+    """«Примерить в гардеробе»: состав карточки как есть."""
+
+    members: list[ShopLookApplyMember] = Field(min_length=1, max_length=6)
+    title: str = Field(max_length=80)
+    # `signature` клиента больше не читается (security 05.10, L-3): состав, по которому карточка
+    # не повторяется, сервер считает сам из `members`. Старый клиент его присылает — игнорируем.
+
+
+class ShopLookApplyOut(BaseModel):
+    look_id: int
+    added: int
 
 
 class ShopMissedRead(BaseModel):

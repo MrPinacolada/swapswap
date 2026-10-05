@@ -11,6 +11,9 @@
 import type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from '../types/shop';
 import type {
   ShopDetailAxis,
+  ShopDuel,
+  ShopLookCard,
+  ShopLookMember,
   ShopFeedPage,
   ShopFeedQuery,
   ShopFilters,
@@ -403,6 +406,50 @@ export function parseWardrobeToggle(raw: unknown): ShopWardrobeResponse {
 }
 
 /** `GET /shop/missed`: мусорные строки (нет id товара или времени) отбрасываются, а не роняют полку. */
+export function parseShopDuel(raw: unknown): ShopDuel | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.left !== 'object' || r.left === null || typeof r.right !== 'object' || r.right === null) {
+    return null;
+  }
+  return { left: parseProductCard(r.left), right: parseProductCard(r.right) };
+}
+
+const LOOK_KINDS = new Set(['own', 'saved', 'shop']);
+
+/** Карточка образа (05.10). Вещь без фото или незнакомого вида выпадает; меньше двух вещей —
+ * карточки нет: образ из одной вещи не образ. */
+export function parseShopLookCard(raw: unknown): ShopLookCard | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.members) || typeof r.title !== 'string' || typeof r.signature !== 'string') {
+    return null;
+  }
+  const members: ShopLookMember[] = [];
+  for (const m of r.members as unknown[]) {
+    if (typeof m !== 'object' || m === null) continue;
+    const x = m as Record<string, unknown>;
+    if (typeof x.slot !== 'string' || typeof x.kind !== 'string' || !LOOK_KINDS.has(x.kind)) continue;
+    if (typeof x.photo_url !== 'string' || !x.photo_url) continue;
+    members.push({
+      slot: x.slot as ShopLookMember['slot'],
+      kind: x.kind as ShopLookMember['kind'],
+      wardrobe_item_id: typeof x.wardrobe_item_id === 'number' ? x.wardrobe_item_id : null,
+      product: typeof x.product === 'object' && x.product !== null ? parseProductCard(x.product) : null,
+      photo_url: x.photo_url,
+      title: typeof x.title === 'string' ? x.title : '',
+    });
+  }
+  if (members.length < 2) return null;
+  return {
+    members,
+    title: r.title,
+    kicker: typeof r.kicker === 'string' ? r.kicker : '',
+    temp: typeof r.temp === 'number' ? r.temp : null,
+    signature: r.signature,
+  };
+}
+
 export function parseShopMissed(raw: unknown): ShopMissed[] {
   if (!Array.isArray(raw)) return [];
   return raw

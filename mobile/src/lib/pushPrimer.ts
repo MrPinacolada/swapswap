@@ -15,6 +15,8 @@
 import { getPushPermission } from './registerForPush';
 import { pushNativeAvailable } from './pushNative';
 import { decidePrimer, usePushPrimer, type PrimerRole, type PrimerTrigger } from '../store/push';
+import { useShopPushAsk } from '../store/shopPushAsk';
+import type { ShopProductCard } from '../types/shop';
 
 /**
  * Разрешение ОС. `null` — спрашивать не у кого: нативной части нет.
@@ -87,4 +89,23 @@ export async function canOfferSecondChance(hasLiveDeal: boolean): Promise<boolea
   } catch {
     return false;
   }
+}
+
+/**
+ * Сердечко в ленте Shop: считаем его (номер в сессии нужен и дуэли) и решаем, ложится ли в колоду
+ * карточка-просьба
+ * (`lib/shopPushAsk.ts`). Синхронно, на прочитанном заранее разрешении: карточка должна оказаться
+ * в колоде в тот же кадр, что и смена верхней карточки, а не всплыть поверх неё (владелец 05.10).
+ *
+ * `index` — место просьбы в колоде, сколько товаров перед ней. Экран кладёт её за следующую
+ * карточку: та уже выглядывает из стопки, и подменять её на глазах нельзя.
+ */
+export function noteShopHeart(
+  product: ShopProductCard,
+  index: number,
+): { hearts: number; asked: boolean } {
+  const ask = useShopPushAsk.getState();
+  const now = Date.now();
+  const hearts = ask.noteHeart(now);
+  return { hearts, asked: useShopPushAsk.getState().consider(product, hearts, index, now) };
 }

@@ -15,11 +15,13 @@ import hashlib
 import logging
 import re
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import Field
+from sqlalchemy import select
 
 from app.api.deps import (
     ActiveUser,
@@ -31,17 +33,24 @@ from app.api.deps import (
     SessionDep,
     ShopPhotosEnqueueDep,
     StorageDep,
+    get_weather_provider,
 )
 from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.models.enums import ItemSize, ShopInteractionOutcome
+from app.models.enums import ItemSize, LookSlot, ShopInteractionOutcome
+from app.models.wardrobe_item import WardrobeItem
 from app.schemas.shop import (
     ShopDecisionIn,
+    ShopDuelRead,
     ShopFavoriteResponse,
     ShopFeedPage,
     ShopFilters,
+    ShopLookApplyIn,
+    ShopLookApplyOut,
+    ShopLookCardRead,
+    ShopLookMemberRead,
     ShopMissedRead,
     ShopOutIn,
     ShopOutResponse,
@@ -54,14 +63,20 @@ from app.schemas.shop import (
 )
 from app.services import (
     analytics,
+    look_service,
     shop_attr_lexicon,
     shop_color_map,
+    shop_look_card,
+    shop_saved_push,
     shop_search,
     shop_service,
     shop_signal_service,
     wardrobe_service,
+    weather,
+    weather_score,
 )
 from app.services.shop_service import FeedFilters
+from app.services.weather import WeatherProvider
 from app.shop.connectors.base import tokens
 
 Position = Literal["main", "kids"]
@@ -566,6 +581,212 @@ async def skip(
         )
     await session.commit()
     return Response(status_code=204)
+
+
+#: Дуэль (05.10): сколько сердечек сессии клиент присылает свежими, и сколько живут показанные
+#: пары. 90 дней: «пара не повторяется» по холсту, а вечный набор на человека — лишняя память.
+DUEL_FRESH_MAX = 10
+DUEL_SEEN_TTL_SEC = 90 * 86_400
+
+
+def _duel_seen_key(user_id: int) -> str:
+    return f"shop:duel:seen:{user_id}"
+
+
+@router.get("/duel", response_model=ShopDuelRead | None)
+async def duel(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    fresh: Annotated[list[StoreId], Query(min_length=1, max_length=DUEL_FRESH_MAX)],
+) -> ShopDuelRead | None:
+    """Пара для карточки-дуэли в колоде Shop (владелец 04–05.10). `fresh` — товары, сохранённые
+    в этой сессии, новые первыми. `null` — пары нет, дуэль не ставится.
+
+    Показанные пары помнятся в Valkey (best-effort, как лимитер): упавший брокер в худшем случае
+    повторит пару, а не уронит ленту."""
+    await _limit(redis, user.id, "duel")
+    key = _duel_seen_key(user.id)
+    try:
+        seen = {m.decode() if isinstance(m, bytes) else str(m) for m in await redis.smembers(key)}  # type: ignore[misc]
+    except Exception:  # noqa: BLE001
+        seen = set()
+    pair = await shop_service.duel_pair(
+        session, user_id=user.id, fresh_ids=fresh, seen=seen, storage=storage
+    )
+    if pair is None:
+        return None
+    left, right = pair
+    try:
+        await redis.sadd(key, shop_service.duel_pair_key(left.id, right.id))  # type: ignore[misc]
+        await redis.expire(key, DUEL_SEEN_TTL_SEC)
+        await _trim_set(redis, key)
+    except Exception:  # noqa: BLE001
+        _log.warning("shop duel: seen pairs not stored, Valkey unavailable")
+    return ShopDuelRead(left=left, right=right)
+
+
+#: Образы, уже унесённые в гардероб с карточки (05.10): «образ уже сохранён — карточку этого
+#: образа больше не показываем». Год памяти — дольше живёт разве что сам гардероб.
+LOOK_APPLIED_TTL_SEC = 365 * 86_400
+
+
+def _look_applied_key(user_id: int) -> str:
+    return f"shop:lookcard:applied:{user_id}"
+
+
+#: Потолок множеств «уже было» в Valkey (security 05.10, M-3): память общего брокера не растёт
+#: без края. Лишнее выкидывается случайно — забыть старую пару дешевле, чем держать всё.
+SEEN_SET_MAX = 500
+SEEN_SET_DROP = 100
+
+
+async def _trim_set(redis: RedisDep, key: str) -> None:
+    if int(await redis.scard(key)) > SEEN_SET_MAX:  # type: ignore[misc]
+        await redis.spop(key, SEEN_SET_DROP)  # type: ignore[misc]
+
+
+@router.get("/look-card", response_model=ShopLookCardRead | None)
+async def look_card(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    weather_provider: Annotated[WeatherProvider, Depends(get_weather_provider)],
+) -> ShopLookCardRead | None:
+    """Карточка образа для колоды Shop (владелец 04–05.10): свои вещи плюс товары магазина, хотя
+    бы одна из сохранённых. `null` — собрать нечего. Без гардероба ручки нет (404), как у
+    остальных путей в шкаф."""
+    require_wardrobe_enabled()
+    await _limit(redis, user.id, "look_card")
+    snap = await weather.get(redis, weather_provider, get_settings(), user.city)
+    c = weather_score.conditions_from(snap) if snap is not None else None
+    try:
+        raw = await redis.smembers(_look_applied_key(user.id))  # type: ignore[misc]
+        applied = frozenset(m.decode() if isinstance(m, bytes) else str(m) for m in raw)
+    except Exception:  # noqa: BLE001
+        applied = frozenset()
+    card = await shop_look_card.build(
+        session,
+        storage,
+        user_id=user.id,
+        c=c,
+        local_today=shop_saved_push.local_now(user.city, datetime.now(UTC)),
+        skip_signatures=applied,
+    )
+    if card is None:
+        return None
+    return ShopLookCardRead(
+        members=[
+            ShopLookMemberRead(
+                slot=m.slot,
+                kind=m.kind,
+                wardrobe_item_id=m.wardrobe_item_id,
+                product=m.product,
+                photo_url=m.photo_url,
+                title=m.title,
+            )
+            for m in card.members
+        ],
+        title=card.title,
+        kicker=card.kicker,
+        temp=card.temp,
+        signature=card.signature,
+    )
+
+
+@router.post("/look-card/apply", response_model=ShopLookApplyOut)
+async def look_card_apply(
+    body: ShopLookApplyIn,
+    # ActiveUser: тот же платный путь в шкаф, что `POST /products/{id}/wardrobe`.
+    user: ActiveUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    enqueue_bg: BgRemovalEnqueueDep,
+    enqueue_bg_delayed: FeedBgRemovalEnqueueDep,
+) -> ShopLookApplyOut:
+    """«Примерить в гардеробе» на карточке образа (владелец 05.10): товары образа ложатся в
+    гардероб (идемпотентно, как с экрана товара), образ сохраняется, ответ — его id; примерку
+    приложение запускает уже в гардеробе. Одна транзакция: не вышло — ни образа, ни половины
+    вещей."""
+    require_wardrobe_enabled()
+    await _limit(redis, user.id, "wardrobe")
+    s = get_settings()
+    # Сначала всё дешёвое, потом всё дорогое (security 05.10, M-1): кап образов, состав и
+    # владение своими вещами проверяются ДО того, как товары поедут с CDN магазина в S3 и спишут
+    # квоту. Иначе отказ на капе каждый раз оставлял бы в хранилище осиротевшие кадры.
+    for m in body.members:
+        if (m.wardrobe_item_id is None) == (m.product_id is None):
+            raise AppError("look_member_invalid", "Вещь образа задана неверно.", 422)
+    if await look_service._looks_count(session, user.id) >= s.wardrobe_max_looks:
+        raise AppError("wardrobe_looks_full", f"У тебя уже {s.wardrobe_max_looks} образов.", 422)
+    own_ids = {m.wardrobe_item_id for m in body.members if m.wardrobe_item_id is not None}
+    if own_ids:
+        mine = set(
+            (
+                await session.scalars(
+                    select(WardrobeItem.id).where(
+                        WardrobeItem.user_id == user.id, WardrobeItem.id.in_(own_ids)
+                    )
+                )
+            ).all()
+        )
+        if mine != own_ids:
+            raise AppError("wardrobe_item_not_found", "Вещь не найдена.", 404)
+    created_items: list[tuple[int, bool]] = []
+    placed: list[tuple[int, LookSlot]] = []
+    for m in body.members:
+        if m.product_id is not None:
+            product = await shop_service.load_addable(session, product_id=m.product_id)
+            wi, created = await wardrobe_service.add_shop_product(
+                session,
+                storage,
+                user_id=user.id,
+                product=product,
+                max_dim=s.image_max_dimension,
+                max_photo_bytes=s.max_photo_bytes,
+                charge_quota=lambda paid: ratelimit.enforce_wardrobe_shop_quota(
+                    redis, get_settings(), user_id=user.id, paid=paid
+                ),
+            )
+            if created:
+                created_items.append((wi.id, wi.shop_frame_packshot is False))
+            placed.append((wi.id, m.slot))
+        elif m.wardrobe_item_id is not None:
+            placed.append((m.wardrobe_item_id, m.slot))
+    look = await look_service.create_look(
+        session, user_id=user.id, title=body.title, max_looks=s.wardrobe_max_looks
+    )
+    for wi_id, slot in placed:
+        await look_service.set_item(
+            session,
+            user_id=user.id,
+            look_id=look.id,
+            wardrobe_item_id=wi_id,
+            slot=slot,
+            max_accessories=s.wardrobe_max_accessories_per_look,
+        )
+    await session.commit()
+    for wi_id, paid in created_items:
+        await (enqueue_bg_delayed if paid else enqueue_bg)(wi_id)
+    # Состав считает сервер (security 05.10, L-3), тем же правилом, что `shop_look_card.build`:
+    # свои вещи — их id, товары — минус id товара.
+    signature = ",".join(
+        sorted(
+            str(m.wardrobe_item_id) if m.wardrobe_item_id is not None else str(-(m.product_id or 0))
+            for m in body.members
+        )
+    )
+    try:
+        key = _look_applied_key(user.id)
+        await redis.sadd(key, signature)  # type: ignore[misc]
+        await redis.expire(key, LOOK_APPLIED_TTL_SEC)
+        await _trim_set(redis, key)
+    except Exception:  # noqa: BLE001
+        _log.warning("shop look card: applied signature not stored, Valkey unavailable")
+    return ShopLookApplyOut(look_id=look.id, added=len(created_items))
 
 
 @router.get("/missed", response_model=list[ShopMissedRead])

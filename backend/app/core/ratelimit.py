@@ -205,6 +205,8 @@ async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int
 
 
 #: Потолок попыток примерки товара Shop (см. `_shop_action_windows`, security 05.10 M-2).
+LOOK_CARD_PER_MIN = 10
+LOOK_CARD_PER_DAY = 200
 TRYON_TARGET_PER_MIN = 6
 TRYON_TARGET_PER_DAY = 60
 
@@ -226,6 +228,12 @@ def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[
     # остаётся в окнах действий: открытие шторки реже листания, а проходов по каталогу больше.
     if action in ("feed", "search"):
         per_min, per_day = settings.shop_feed_rate_per_min, settings.shop_feed_rate_per_day
+    elif action in ("look_card", "duel"):
+        # Security 05.10 (M-2): карточка образа — десяток запросов, подборщик и погода на вызов;
+        # дуэль — подбор пары по сохранённым. Клиенту нужны единицы за сессию (образ — одна,
+        # дуэль — до двух слотов с повтором на следующих сердечках), общий потолок 60/мин был
+        # бы щедр для скрипта.
+        per_min, per_day = LOOK_CARD_PER_MIN, LOOK_CARD_PER_DAY
     elif action == "tryon_target":
         # Security 05.10 (M-2): примерка товара качает кадр с CDN магазина и декодирует его ДО
         # дневного капа и списания, а отказ после этого слот не тратит. Без своего потолка один

@@ -29,6 +29,10 @@ export type PushRoute =
   | { kind: 'feedback' }
   /** Карточка офлайн-свопа. */
   | { kind: 'event'; eventId: number }
+  /** Лента Shop с карточкой образа на ближайшем свайпе (пуш «Собрали образ», 05.10). */
+  | { kind: 'shopLook' }
+  /** Экран товара Shop: подешевевшая сохранённая или похожая на пропавшую (05.10). */
+  | { kind: 'shopProduct'; productId: number }
   /** Лента — домашний экран и приют для всего незнакомого. */
   | { kind: 'feed' };
 
@@ -66,6 +70,15 @@ export function routeForPush(
   // это и есть случай «домашний экран категории» из соглашения контракта §3.
   if (eventType.startsWith('look:') || eventType.startsWith('billing:')) {
     return wardrobeEnabled ? { kind: 'wardrobe' } : { kind: 'feed' };
+  }
+
+  // Пуши по сохранённому в Shop (05.10). Образ ещё не сохранён — ведём в ленту Shop, где он встанет
+  // карточкой; у остальных `entity_id` — товар, который открыть.
+  if (eventType === 'shop:look') return { kind: 'shopLook' };
+  if (eventType.startsWith('shop:')) {
+    return entityId != null && entityId > 0
+      ? { kind: 'shopProduct', productId: entityId }
+      : { kind: 'feed' };
   }
 
   return { kind: 'feed' };

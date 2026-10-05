@@ -75,7 +75,12 @@ export type RootStackParamList = {
   // prefillItemId (D-107, §3.7): вход «Собрать образ с этой вещью» из шторки вещи — драфт
   // открывается с этой вещью, уже положенной в её шкаф. Взаимоисключающ с lookId по смыслу:
   // у существующего лука состав приходит с сервера, досеивать его нечем.
-  LookComposer: { lookId?: number; prefillItemId?: number };
+  LookComposer: {
+    lookId?: number;
+    prefillItemId?: number;
+    /** Сразу открыть примерку (карточка образа в ленте Shop, 05.10: «Примерить в гардеробе»). */
+    autoTryOn?: boolean;
+  };
   // D-49: an admin-published offline-swap announcement (opened from the overlay / Feed banner).
   EventDetail: { eventId: number };
   // D-0.36 (SWAP Shop, за `SHOP_FEED`): экран товара (кадр 12) из колоды / сетки магазина /

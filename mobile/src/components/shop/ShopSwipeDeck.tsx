@@ -88,6 +88,29 @@ interface Props {
    * курсор доходит до него, вместо карточки стоит `node` (кнопки, не свайп), кнопки деки спрятаны.
    * Прошли разделитель — экран убирает его из списка, и курсор видит карточку под ним. */
   dividers?: readonly { index: number; node: ReactNode }[];
+  /** Карточка-вставка в колоде (05.10: просьба об уведомлениях, дальше дуэль и образ). Лежит в
+   * стопке на своём месте `index` (сколько товаров перед ней), как разделитель, но её свайпают,
+   * как товар: за одну карточку до своей очереди она выглядывает из-под верхней, потом встаёт
+   * наверх. Курсор колоды она не двигает: под ней лежит та же карточка товара, что лежала бы и
+   * без неё. Свайп вставки не решение по товару — ни `onSwipe`, ни часов внимания. Кнопки «мимо /
+   * сохранить» на время вставки гаснут, но место держат, чтобы колода не прыгала. */
+  inserts?: readonly DeckInsert[];
+}
+
+export interface DeckInsert {
+  /** Смена ключа — новая вставка (ремоунт карточки с нулевого смещения). */
+  key: string;
+  /** Сколько карточек товаров лежит перед вставкой. */
+  index: number;
+  node: ReactNode;
+  a11yLabel: string;
+  /** Скринридеру свайп недоступен: каждое действие вставки — отдельным действием. */
+  actions: readonly { name: string; label: string }[];
+  onAction: (name: string) => void;
+  onSwipe: (dir: ShopSwipeDirection) => void;
+  /** Увести карточку самой, без жеста (кнопка «Обе нравятся» на дуэли): улетает так же, как от
+   * свайпа, и так же зовёт `onSwipe`. */
+  leave?: ShopSwipeDirection | null;
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
@@ -110,6 +133,133 @@ interface CardHandle {
 function inFrame(f: Frame, x: number, y: number, slopX: number, slopY: number = slopX): boolean {
   'worklet';
   return f.w > 0 && x >= f.x - slopX && x <= f.x + f.w + slopX && y >= f.y - slopY && y <= f.y + f.h + slopY;
+}
+
+/**
+ * Вставка в колоде (`Props.insert`). Жест тот же, что у товара: порог, пружина, улёт за край. Нет
+ * тапа по фото, бейджей «ХОЧУ / МИМО» и зон магазина: смысл жеста несёт сама карточка. Пан
+ * включается только после явного сдвига по горизонтали, иначе он съедал бы тапы по кнопкам
+ * внутри карточки.
+ */
+function InsertCard({
+  insert,
+  dragProgress,
+  onGone,
+}: {
+  insert: DeckInsert;
+  dragProgress: SharedValue<number>;
+  onGone: (dir: ShopSwipeDirection) => void;
+}) {
+  const { width } = useWindowDimensions();
+  const offX = width * 1.4;
+  const threshold = width * 0.25;
+  const tx = useSharedValue(0);
+  const ty = useSharedValue(0);
+  const crossed = useSharedValue(false);
+  const detent = useCallback(() => haptics.tick(), []);
+
+  const fling = useCallback(
+    (dir: ShopSwipeDirection) => {
+      dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
+      tx.value = withTiming(
+        dir === 'take' ? offX : -offX,
+        { duration: FLING_MS, reduceMotion: ReduceMotion.System },
+        (finished) => {
+          if (finished) runOnJS(onGone)(dir);
+        },
+      );
+    },
+    [tx, offX, onGone, dragProgress],
+  );
+
+  // Уход по кнопке: тот же улёт, что от свайпа.
+  const leave = insert.leave ?? null;
+  useEffect(() => {
+    if (leave) fling(leave);
+  }, [leave, fling]);
+
+  const pan = Gesture.Pan()
+    .maxPointers(1)
+    .activeOffsetX([-12, 12])
+    .onBegin(() => {
+      crossed.value = false;
+      runOnJS(bannerTouch)(true);
+    })
+    .onUpdate((e) => {
+      tx.value = e.translationX;
+      ty.value = e.translationY;
+      dragProgress.value = Math.min(Math.abs(e.translationX) / threshold, 1);
+      const past = Math.abs(e.translationX) > threshold;
+      if (past && !crossed.value) {
+        crossed.value = true;
+        runOnJS(detent)();
+      } else if (!past && crossed.value && Math.abs(e.translationX) < threshold * 0.72) {
+        crossed.value = false;
+      }
+    })
+    .onEnd((e) => {
+      const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
+      if (past) {
+        runOnJS(fling)(e.translationX > 0 ? 'take' : 'skip');
+      } else {
+        crossed.value = false;
+        dragProgress.value = withSpring(0, SPRING);
+        tx.value = withSpring(0, SPRING);
+        ty.value = withSpring(0, SPRING);
+      }
+    })
+    .onFinalize(() => {
+      runOnJS(bannerTouch)(false);
+    });
+
+  const style = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: tx.value },
+      { translateY: ty.value },
+      { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
+    ],
+  }));
+
+  return (
+    <GestureDetector gesture={pan}>
+      <Animated.View
+        style={[styles.cardSlot, style]}
+        accessible
+        accessibilityLabel={insert.a11yLabel}
+        accessibilityActions={insert.actions.map((a) => ({ name: a.name, label: a.label }))}
+        onAccessibilityAction={(e) => insert.onAction(e.nativeEvent.actionName)}
+      >
+        {insert.node}
+      </Animated.View>
+    </GestureDetector>
+  );
+}
+
+/** Вставка второй в стопке: та же посадка, что у следующей карточки товара (`Card`, не активная),
+ * и так же подъезжает, пока верхнюю тянут. Касаний не ловит. */
+function InsertPeek({
+  dragProgress,
+  children,
+}: {
+  dragProgress: SharedValue<number>;
+  children: ReactNode;
+}) {
+  const style = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
+      { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
+    ],
+  }));
+  return (
+    <Animated.View
+      style={[styles.cardSlot, style]}
+      pointerEvents="none"
+      importantForAccessibility="no-hide-descendants"
+      accessibilityElementsHidden
+    >
+      {children}
+    </Animated.View>
+  );
 }
 
 const Card = forwardRef<
@@ -371,6 +521,7 @@ export function ShopSwipeDeck({
   endOverlay,
   paused,
   dividers,
+  inserts,
 }: Props) {
   const [cursor, setCursor] = useState(0);
   const dragProgress = useSharedValue(0);
@@ -390,7 +541,13 @@ export function ShopSwipeDeck({
   // и засчитываются после `SHOP_INFO_OPENED_MIN_MS`: пуш и возврат экрана короче не бывают.
   const clock = useRef<CardAttention | null>(null);
   // Под разделителем карточка не видна: её часы не идут, пока разделитель не пройден.
-  const currentId = divider ? undefined : current?.id;
+  // Под вставкой тоже: карточку товара не видно, её время не идёт.
+  const insert = (!divider && current && inserts?.find((i) => i.index === cursor)) || null;
+  const showInsert = insert != null;
+  // За одну карточку до своей очереди вставка лежит второй в стопке, вместо следующего товара.
+  const peek =
+    (!divider && current && !showInsert && inserts?.find((i) => i.index === cursor + 1)) || null;
+  const currentId = divider || showInsert ? undefined : current?.id;
   const dwellPaused = paused ?? false;
   useEffect(() => {
     if (currentId != null && clock.current?.id !== currentId) {
@@ -453,6 +610,15 @@ export function ShopSwipeDeck({
     [products, cursor, onSwipe, dragProgress],
   );
 
+  const onInsertGone = useCallback(
+    (dir: ShopSwipeDirection) => {
+      haptics.tick();
+      dragProgress.value = 0;
+      insert?.onSwipe(dir);
+    },
+    [insert, dragProgress],
+  );
+
   if (divider) {
     // Граница стадии: та же геометрия карточки, без стопки и без кнопок «мимо / сохранить»:
     // у разделителя нет решения, и жест по нему ничего не должен значить для вкуса.
@@ -501,14 +667,18 @@ export function ShopSwipeDeck({
     <View style={styles.root}>
       <View style={styles.deck}>
         <View style={styles.cardArea}>
-          {next ? (
+          {peek ? (
+            <InsertPeek key={peek.key} dragProgress={dragProgress}>
+              {peek.node}
+            </InsertPeek>
+          ) : next && !showInsert ? (
             <Card key={next.id} product={next} active={false} onSwiped={onSwiped} dragProgress={dragProgress} />
           ) : null}
           <Card
             key={current.id}
             ref={activeRef}
             product={current}
-            active
+            active={!showInsert}
             onSwiped={onSwiped}
             onPress={onCardPress}
             onStorePress={onStorePress}
@@ -516,9 +686,17 @@ export function ShopSwipeDeck({
             dragProgress={dragProgress}
             onSignal={onCardSignal}
           />
+          {showInsert && insert ? (
+            <InsertCard key={insert.key} insert={insert} dragProgress={dragProgress} onGone={onInsertGone} />
+          ) : null}
         </View>
       </View>
-      <View style={[styles.controls, { gap: controlsGap }]}>
+      <View
+        style={[styles.controls, { gap: controlsGap }, showInsert && styles.controlsAway]}
+        pointerEvents={showInsert ? 'none' : 'auto'}
+        importantForAccessibility={showInsert ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={showInsert}
+      >
         <Pressable
           onPress={() => {
             bannerTouch(false); // D-172: выброс кнопкой — тоже активность, плашка подождёт
@@ -587,5 +765,7 @@ const styles = StyleSheet.create({
   },
   skipBtn: { backgroundColor: color.surface, borderWidth: 1.5, borderColor: color.line },
   takeBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: color.accent },
+  // Под вставкой кнопки гаснут, но место держат: колода не прыгает при смене карточки (ux 05.10).
+  controlsAway: { opacity: 0 },
   pressed: { transform: [{ scale: 0.92 }] },
 });

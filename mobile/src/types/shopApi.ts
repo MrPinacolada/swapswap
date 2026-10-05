@@ -11,6 +11,7 @@
  */
 
 import type { ShopProductCard, ShopStoreBrief } from './shop';
+import type { LookSlot } from './wardrobe';
 
 export type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from './shop';
 
@@ -211,7 +212,32 @@ export interface ShopMissed {
 /** Откуда человек ушёл в магазин (05.10; бэк: `schemas/shop.SHOP_OUT_ENTRIES`): экран товара,
  * открытый одним из четырёх путей, либо кнопка под результатом примерки (`tryon`). Уезжает в
  * событие ухода, чтобы уход из примерки считался отдельно. */
-export type ShopOutEntry = ShopWardrobeEntry | 'tryon';
+export type ShopOutEntry = ShopWardrobeEntry | 'tryon' | 'duel';
+
+/** Вещь карточки образа (05.10): своя из шкафа, сохранённая или товар Shop по вкусу. */
+export interface ShopLookMember {
+  slot: LookSlot;
+  kind: 'own' | 'saved' | 'shop';
+  wardrobe_item_id: number | null;
+  product: ShopProductCard | null;
+  photo_url: string | null;
+  title: string;
+}
+
+/** Карточка образа в колоде Shop (05.10, холст кадры 12–13). */
+export interface ShopLookCard {
+  members: ShopLookMember[];
+  title: string;
+  kicker: string;
+  temp: number | null;
+  signature: string;
+}
+
+/** Пара для карточки-дуэли в колоде Shop (05.10). Стороны расставил сервер. */
+export interface ShopDuel {
+  left: ShopProductCard;
+  right: ShopProductCard;
+}
 
 export interface FavoritesUnseen {
   count: number;

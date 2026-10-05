@@ -72,3 +72,14 @@ describe('routeForPush', () => {
     }
   });
 });
+
+describe('пуши по сохранённому в Shop (05.10)', () => {
+  it('открывают товар из конверта, без товара — ленту', () => {
+    expect(routeForPush('shop:price_drop', 42)).toEqual({ kind: 'shopProduct', productId: 42 });
+    expect(routeForPush('shop:gone', 7)).toEqual({ kind: 'shopProduct', productId: 7 });
+    expect(routeForPush('shop:gone', 0)).toEqual({ kind: 'feed' });
+    expect(routeForPush('shop:price_drop', null)).toEqual({ kind: 'feed' });
+    // Образ ещё не сохранён — в ленту Shop, где он встанет карточкой.
+    expect(routeForPush('shop:look', 0)).toEqual({ kind: 'shopLook' });
+  });
+});

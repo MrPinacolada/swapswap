@@ -2704,6 +2704,111 @@ async def reclaim(
     await session.delete(row)
 
 
+#: Дуэль (05.10): цены пары отличаются не больше чем во столько раз (холст, правила дуэли).
+DUEL_PRICE_RATIO = 1.5
+#: В сохранённых минимум столько вещей в наличии, считая только что сохранённую.
+DUEL_MIN_SAVED = 4
+#: Сколько последних сохранённых смотрим в поисках пары: дальше — давно забытое.
+DUEL_SCAN = 200
+
+
+def duel_pair_key(a: int, b: int) -> str:
+    """Пара без порядка сторон: «левая против правой» и наоборот — одна и та же дуэль."""
+    lo, hi = (a, b) if a < b else (b, a)
+    return f"{lo}:{hi}"
+
+
+async def duel_pair(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    fresh_ids: Sequence[int],
+    seen: AbstractSet[str],
+    storage: StorageProvider,
+) -> tuple[ShopProductCard, ShopProductCard] | None:
+    """Пара для карточки-дуэли в колоде Shop (владелец 04–05.10, холст «Shop: дуэль»).
+
+    Правила холста: одна вещь свежая, из этой сессии (`fresh_ids`, новые первыми — их сердечки
+    клиент знает, а сервер ещё может не успеть записать); вторая — из сохранённых; одна группа
+    (низ с низом, платье с платьем); цены отличаются не больше чем в `DUEL_PRICE_RATIO` раз; обе в
+    наличии и в живом магазине; пара не повторяется (`seen`, ключи `duel_pair_key`). В сохранённых
+    вместе со свежими минимум `DUEL_MIN_SAVED` вещей в наличии — иначе дуэль из «последнего, что
+    есть» и выбирать не из чего.
+
+    Свежие ищутся мимо таблицы сохранённых намеренно: сердечко едет очередью ретраев, и на
+    пятом сердечке строка последнего может ещё не доехать. Чужие вещи этим не протащить: свежий
+    товар — просто товар каталога в продаже, ничего личного о нём не раскрывается.
+
+    `None` — пары нет; клиент дуэль просто не ставит, слот не сгорает."""
+    fresh = list(dict.fromkeys(int(i) for i in fresh_ids))
+    if not fresh:
+        return None
+    saved_rows = (
+        await session.execute(
+            select(ShopFavorite.product_id)
+            .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .where(
+                ShopFavorite.user_id == user_id,
+                ShopProduct.status == ShopProductStatus.ACTIVE,
+                *_on_sale_where(),
+                *_store_live_where(),
+            )
+            .order_by(ShopFavorite.created_at.desc(), ShopFavorite.id.desc())
+            .limit(DUEL_SCAN)
+        )
+    ).all()
+    saved = [int(pid) for (pid,) in saved_rows]
+    live_fresh = set(
+        int(pid)
+        for pid in (
+            await session.scalars(
+                select(ShopProduct.id)
+                .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+                .where(
+                    ShopProduct.id.in_(fresh),
+                    ShopProduct.status == ShopProductStatus.ACTIVE,
+                    *_on_sale_where(),
+                    *_store_live_where(),
+                )
+            )
+        ).all()
+    )
+    fresh = [f for f in fresh if f in live_fresh]
+    if not fresh or len(set(saved) | set(fresh)) < DUEL_MIN_SAVED:
+        return None
+    ids = list(dict.fromkeys([*fresh, *saved]))
+    h = await _hydrate(session, ids)
+
+    def group(pid: int) -> str | None:
+        prod = h.products.get(pid)
+        return h.groups.get(prod.category_key or "") if prod is not None else None
+
+    fresh_set = set(fresh)
+    for f in fresh:
+        g = group(f)
+        if g is None:
+            continue
+        fp = h.products[f].price
+        for other in saved:
+            # Вторая — из «старых» сохранённых: две вещи этой же сессии не о том, что давно ждёт.
+            if other in fresh_set or group(other) != g:
+                continue
+            op = h.products[other].price
+            if min(fp, op) <= 0 or max(fp, op) / min(fp, op) > DUEL_PRICE_RATIO:
+                continue
+            if duel_pair_key(f, other) in seen:
+                continue
+            in_wardrobe = await in_wardrobe_ids(session, user_id=user_id, product_ids=[f, other])
+            # Сторона свежей случайна: иначе «правая — всегда только что сохранённая» стала бы
+            # подсказкой и сдвигала выбор.
+            order = [f, other] if secrets.randbelow(2) == 0 else [other, f]
+            cards = cards_for(storage, h, order, in_wardrobe)
+            if len(cards) == 2:
+                return cards[0], cards[1]
+    return None
+
+
 @dataclass(frozen=True)
 class SavedProduct:
     """Строка сохранённого для склейки с избранным Даром (`GET /favorites/all`)."""

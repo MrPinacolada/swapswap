@@ -73,6 +73,10 @@ export type PushEventType =
   | 'item:watched'
   | 'event:updated'
   | 'event:cancelled'
+  // Пуши по сохранённому в Shop (05.10; тот же канал `items`)
+  | 'shop:price_drop'
+  | 'shop:look'
+  | 'shop:gone'
   // D · Примерка (канал `billing`)
   | 'look:tryon_done'
   | 'look:tryon_partial'
@@ -202,6 +206,23 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   'event:cancelled': {
     title: 'Офлайн-свопа не будет',
     body: 'Встречу отменили. Ехать никуда не нужно.',
+    channel: PUSH_CHANNEL.items,
+  },
+  // Пуши по сохранённому в Shop (владелец 04–05.10). Без слова «Реклама» (владелец 05.10). У
+  // «подешевела» сервер присылает своё тело с категорией и магазином; строка ниже — запасная.
+  'shop:price_drop': {
+    title: 'Подешевело',
+    body: 'Вещь из сохранённых стала дешевле.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'shop:look': {
+    title: 'Новый образ',
+    body: 'Собрали образ с вещью из сохранённых.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'shop:gone': {
+    title: 'Нет в продаже',
+    body: 'Вещи из сохранённых больше нет в продаже. Нашли похожую.',
     channel: PUSH_CHANNEL.items,
   },
 

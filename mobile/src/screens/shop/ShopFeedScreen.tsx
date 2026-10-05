@@ -4,12 +4,13 @@ import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { AppState, BackHandler, Keyboard, Pressable, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Keyboard, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import {
+  applyShopLookCard,
   favoriteProduct,
   getShopFeed,
   getShopFilters,
@@ -29,15 +30,17 @@ import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
 import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { KidsBackdrop } from '../../components/kids/KidsIdentity';
-import { PushBanner } from '../../components/push/PushBanner';
 import { HintTooltip } from '../../components/shop/HintTooltip';
 import { ShopDividerCard } from '../../components/shop/ShopDividerCard';
 import { ShopEmptyState } from '../../components/shop/ShopEmptyState';
+import { DUEL_COPY, ShopDuelCard } from '../../components/shop/ShopDuelCard';
+import { LOOK_COPY, ShopLookCardView } from '../../components/shop/ShopLookCardView';
+import { ShopPushAskCard } from '../../components/shop/ShopPushAskCard';
 import { ShopSearchEnd } from '../../components/shop/ShopSearchEnd';
 import { ShopSearchPanel, useShopSearchParse } from '../../components/shop/ShopSearchPanel';
 import type { ShopSearchPanelHandle } from '../../components/shop/ShopSearchPanel';
 import { ShopSwipeDeck } from '../../components/shop/ShopSwipeDeck';
-import type { ShopCardSignals, ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
+import type { DeckInsert, ShopCardSignals, ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
@@ -47,6 +50,12 @@ import { reportAppMetricaEvent } from '../../lib/appMetrica';
 import { deckTailReduce } from '../../lib/deckTail';
 import { MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { newInteractionId, nextFeedSessionSeq, recordPagePositions } from '../../lib/feedSignals';
+import { noteShopHeart } from '../../lib/pushPrimer';
+import { runPrimerAllow } from '../../lib/pushPrimerFlow';
+import { pushNativeAvailable } from '../../lib/pushNative';
+import { registerForPush, requestPushPermission } from '../../lib/registerForPush';
+import { ASK_COPY } from '../../lib/shopPushAsk';
+import { INSERT_GAP } from '../../lib/shopDuel';
 import { retryKindOf } from '../../lib/retryQueue';
 import type { FeedPosition } from '../../lib/shopFeed';
 import { shopDecisionSignals } from '../../lib/shopSignals';
@@ -78,6 +87,9 @@ import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
 import { installShopProbe, reportShopResponse } from '../../store/shopAvailability';
 import type { ShopWardrobeNote } from '../../store/shop';
+import { useShopDuel } from '../../store/shopDuel';
+import { useShopLook } from '../../store/shopLook';
+import { useShopPushAsk } from '../../store/shopPushAsk';
 import { useShopSearchRecents } from '../../store/shopSearchRecents';
 import { useToast } from '../../store/toast';
 import { color, space } from '../../theme';
@@ -131,6 +143,8 @@ function withWardrobeMark(cards: ShopProductCard[], note: ShopWardrobeNote): Sho
  *
  * Гео здесь не гейт: магазины доставляют по РФ, колода строится по позиции, а не по району.
  */
+const DUEL_BOTH_TOAST = 'Обе остались в сохранённых';
+
 export function ShopFeedScreen() {
   const feedPosition = useFeedMode((s) => s.feedPosition);
   const setFeedPosition = useFeedMode((s) => s.setFeedPosition);
@@ -206,6 +220,20 @@ export function ShopFeedScreen() {
   // Снимок колоды для догрузки: индекс разделителя считается от длины списка на момент ответа,
   // а не из обновителя setState (там побочным эффектам не место).
   const productsRef = useRef<ShopProductCard[] | null>(null);
+  // Вставки колоды (просьба, дуэль, образ): где лёг последний свайп и последняя вставка — от них
+  // считается место следующей.
+  const lastSwipedAt = useRef(-1);
+  const lastInsertIndex = useRef<number | null>(null);
+  // Новая колода (первая страница, смена ленты, поиск, «остаться»): места вставок считались по
+  // старой и ничего не значат — снимаем их, иначе вставка всплыла бы посреди чужой колоды или,
+  // оказавшись за концом короткой выдачи, держала бы стор и глушила новые (tester 05.10, M-2).
+  const resetInserts = useCallback(() => {
+    useShopPushAsk.getState().drop();
+    useShopDuel.getState().drop();
+    useShopLook.getState().drop();
+    lastSwipedAt.current = -1;
+    lastInsertIndex.current = null;
+  }, []);
   useEffect(() => {
     productsRef.current = products;
   }, [products]);
@@ -242,6 +270,7 @@ export function ShopFeedScreen() {
             ? [{ index: page.items.length, dropped: b.dropped, nextCount: b.next_count }]
             : [],
         );
+        resetInserts();
         setProducts(page.items);
       })
       .catch((e: unknown) => {
@@ -254,7 +283,7 @@ export function ShopFeedScreen() {
         if (seq !== loadSeq.current) return;
         setProducts((prev) => (prev == null ? (setLoadFailed(true), null) : prev));
       });
-  }, [position, feedScope]);
+  }, [position, feedScope, resetInserts]);
   useEffect(load, [load]);
 
   // Ссылка на свежий loadMore — для повтора изнутри его же ответа (страница из одних повторов).
@@ -387,16 +416,15 @@ export function ShopFeedScreen() {
   const [hintUp, setHintUp] = useState(false);
   const swipeCount = useRef(0);
   const [swipedThree, setSwipedThree] = useState(false);
-  const [pushUp, setPushUp] = useState(false);
   const [hintAnchor, setHintAnchor] = useState<{ x: number; mode: 'names' | 'fallback' } | null>(
     null,
   );
   useEffect(() => {
-    if (!profileLoaded || hintSeen || !swipedThree || pushUp || hintAnchor == null) return;
+    if (!profileLoaded || hintSeen || !swipedThree || hintAnchor == null) return;
     if (!feedFocused || hintUp) return;
     const show = setTimeout(() => setHintUp(true), 400);
     return () => clearTimeout(show);
-  }, [profileLoaded, hintSeen, swipedThree, pushUp, hintAnchor, feedFocused, hintUp]);
+  }, [profileLoaded, hintSeen, swipedThree, hintAnchor, feedFocused, hintUp]);
   const hintDone = useCallback(() => {
     setHintUp(false);
     markHintSeen('shop_switcher');
@@ -445,6 +473,9 @@ export function ShopFeedScreen() {
     setProducts(list.filter((p) => p.id !== pending.productId));
     // Разделители за уехавшей карточкой сдвигаются на одну, чтобы стоять у той же границы.
     setDividers((ds) => ds.map((d) => (d.index > at ? { ...d, index: d.index - 1 } : d)));
+    useShopPushAsk.getState().shiftIndex(at);
+    useShopDuel.getState().shiftIndex(at);
+    useShopLook.getState().shiftIndex(at);
   }, [outSeq]);
   // D-0.47: на экране товара его положили в гардероб (или забрали оттуда) — чиним метку на
   // карточке. Колода на фокус не перечитывается сознательно (человек продолжает с того же места),
@@ -486,10 +517,68 @@ export function ShopFeedScreen() {
     },
     [showToast],
   );
+  // ── Карточка-дуэль (05.10) ─────────────────────────────────────────────────────────────────
+  // Счёт сессии и сама карточка — `store/shopDuel.ts`, пару подбирает сервер.
+  const duelSlot = useShopDuel((st) => st.slot);
+  const duelInsert = useMemo<DeckInsert | null>(() => {
+    if (!duelSlot) return null;
+    const { duel, phase } = duelSlot;
+    const duelStore = useShopDuel.getState;
+    return {
+      key: duelSlot.key,
+      index: duelSlot.index,
+      node: (
+        <ShopDuelCard
+          duel={duel}
+          onPick={(side, via) => duelStore().pick(side, via)}
+          onBoth={() => duelStore().both()}
+          onUndo={() => duelStore().undo()}
+          chosen={duelSlot.chosen}
+        />
+      ),
+      a11yLabel:
+        phase === 'pair'
+          ? `${DUEL_COPY.title} ${duel.left.title} или ${duel.right.title}`
+          : `${DUEL_COPY.resultKicker}: ${(duelSlot.chosen === 'left' ? duel.left : duel.right).title}`,
+      actions:
+        phase === 'pair'
+          ? [
+              { name: 'left', label: `Выбрать: ${duel.left.title}` },
+              { name: 'right', label: `Выбрать: ${duel.right.title}` },
+              { name: 'both', label: DUEL_COPY.both },
+              { name: 'skip', label: 'Пропустить' },
+            ]
+          : [
+              { name: 'undo', label: DUEL_COPY.undo },
+              { name: 'skip', label: 'Дальше' },
+            ],
+      onAction: (name) => {
+        if (name === 'left' || name === 'right') duelStore().pick(name, 'label');
+        else if (name === 'both') duelStore().both();
+        else if (name === 'undo') duelStore().undo();
+        else duelStore().leave('skip');
+      },
+      onSwipe: (dir) => {
+        if (duelStore().gone(dir) === 'both') showToast(DUEL_BOTH_TOAST);
+      },
+      leave: duelSlot.leave,
+    };
+  }, [duelSlot, showToast]);
+
   const onSwipe = useCallback(
     (product: ShopProductCard, dir: ShopSwipeDirection, collected: ShopCardSignals | null) => {
       swiped.current.add(product.id);
       swipeCount.current += 1;
+      lastSwipedAt.current = productsRef.current?.findIndex((p) => p.id === product.id) ?? -1;
+      // Карточка образа встаёт по счёту всех карточек сессии, не сердечек (холст: «не раньше
+      // 8-й карточки»). Только в основной ленте, как и дуэль.
+      if (!kids) useShopLook.getState().noteSwipe({
+        swipedAt: () => lastSwipedAt.current,
+        lastInsert: () => lastInsertIndex.current,
+        placed: (index) => {
+          lastInsertIndex.current = index;
+        },
+      });
       bannerSwipe(); // D-172: первый свайп заводит отсчёт до въезда плашек
       if (swipeCount.current === 3) setSwipedThree(true); // указка на переключатель (D-169)
       // S-LOG: довесок решения. interaction_id один на решение — повтор из очереди сервер дедупит.
@@ -503,6 +592,27 @@ export function ShopFeedScreen() {
         fixed: filtered ? fixedFeatures(filters) : undefined,
       });
       if (dir === 'take') {
+        // Карточка-просьба об уведомлениях ложится в колоду по счёту сердечек (3, 9, 15; холст,
+        // кадр 05) — за следующую карточку: та уже выглядывает из стопки, подменять её нельзя.
+        const at = productsRef.current?.findIndex((p) => p.id === product.id) ?? -1;
+        if (at >= 0) {
+          // Не ближе INSERT_GAP товаров к прошлой вставке (tester 05.10, L-3).
+          const last = lastInsertIndex.current;
+          const askAt = last == null ? at + 2 : Math.max(at + 2, last + INSERT_GAP);
+          const { hearts, asked } = noteShopHeart(product, askAt);
+          if (asked) lastInsertIndex.current = askAt;
+          // Дуэль и образ — только в основной ленте: в Kids пара из взрослых сохранённых и образ
+          // из основной ленты были бы чужими (tester 05.10, L-4).
+          if (!kids) {
+            useShopDuel.getState().noteHeart(product, hearts, asked, {
+              swipedAt: () => lastSwipedAt.current,
+              lastInsert: () => lastInsertIndex.current,
+              placed: (index) => {
+                lastInsertIndex.current = index;
+              },
+            });
+          }
+        }
         // Бейдж на сердце растёт сразу, сервер потом скажет точное число (D-0.21).
         dispatchUnseen({ type: 'optimistic_add' });
         // Счётчик — из ЛЮБОЙ удачной попытки, в том числе из повтора очереди: иначе после
@@ -526,8 +636,141 @@ export function ShopFeedScreen() {
         .run(`shop:${product.id}`, () => skipProduct(product.id, signals, underFilter))
         .catch(onDecisionError);
     },
-    [dispatchUnseen, onDecisionError, filtered, filters],
+    [dispatchUnseen, onDecisionError, filtered, filters, kids],
   );
+  // ── Карточка-просьба об уведомлениях (05.10) ───────────────────────────────────────────────
+  const askPending = useShopPushAsk((s) => s.pending);
+  const [askBusy, setAskBusy] = useState(false);
+  // Лестница с диска и разрешение ОС читаются заранее: решение на сердечке синхронное. Разрешение
+  // перечитываем при возврате в приложение — его могли включить или выключить в настройках.
+  useEffect(() => {
+    const ask = useShopPushAsk.getState();
+    void ask.hydrate();
+    void ask.refreshPermission();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void useShopPushAsk.getState().refreshPermission();
+    });
+    return () => sub.remove();
+  }, []);
+  // Знаменатель к согласиям: событие на каждую вставшую карточку, тот же тип, что у праймера.
+  useEffect(() => {
+    if (!askPending) return;
+    track('client:push_primer_shown', {
+      trigger: 'shop_heart',
+      kind: askPending.kind,
+      step: askPending.step,
+      cycle: askPending.cycle,
+    });
+  }, [askPending]);
+  const acceptAsk = useCallback(
+    (via: 'button' | 'swipe') => {
+      const shown = useShopPushAsk.getState().pending;
+      if (!shown || askBusy) return;
+      const props = { trigger: 'shop_heart', step: shown.step, cycle: shown.cycle, via };
+      if (shown.kind === 'settings') {
+        // ОС диалог больше не покажет: только системные настройки. Включила там или нет, мы не
+        // узнаем до возврата, поэтому шаг лестницы засчитывается как показ без согласия; если
+        // включила, карточку дальше гасит само разрешение.
+        useShopPushAsk.getState().close();
+        useShopPushAsk.getState().settle(false, Date.now());
+        track('client:push_settings_open', props);
+        void Linking.openSettings().catch(() => undefined);
+        return;
+      }
+      // Свайпом карточка уже улетела: снимаем её сразу, диалог ОС ответит поверх ленты. Кнопкой —
+      // держим на месте с крутилкой, пока диалог не ответит.
+      if (via === 'swipe') useShopPushAsk.getState().close();
+      setAskBusy(true);
+      void (async () => {
+        const { outcome } = await runPrimerAllow({
+          requestPermission: requestPushPermission,
+          register: () => void registerForPush({ force: true }),
+          supported: pushNativeAvailable,
+        });
+        const granted = outcome === 'granted';
+        void useShopPushAsk.getState().refreshPermission();
+        useShopPushAsk.getState().close();
+        useShopPushAsk.getState().settle(granted, Date.now());
+        track('client:push_permission', { ...props, granted });
+        setAskBusy(false);
+      })();
+    },
+    [askBusy],
+  );
+  const declineAsk = useCallback((via: 'button' | 'swipe') => {
+    const shown = useShopPushAsk.getState().close();
+    if (!shown) return;
+    useShopPushAsk.getState().settle(false, Date.now());
+    track('client:push_ask_decline', { step: shown.step, cycle: shown.cycle, via });
+  }, []);
+  const askInsert = useMemo<DeckInsert | null>(() => {
+    if (!askPending) return null;
+    const copy = askPending.kind === 'settings' ? ASK_COPY.settings : ASK_COPY.ask;
+    return {
+      key: `push-ask-${askPending.product.id}`,
+      index: askPending.index,
+      node: (
+        <ShopPushAskCard
+          kind={askPending.kind}
+          product={askPending.product}
+          busy={askBusy}
+          onAccept={() => acceptAsk('button')}
+        />
+      ),
+      a11yLabel: `${copy.title}. ${copy.body}`,
+      actions: [
+        { name: 'accept', label: copy.a11yCta },
+        { name: 'decline', label: ASK_COPY.notNow },
+      ],
+      onAction: (name) => (name === 'accept' ? acceptAsk('button') : declineAsk('button')),
+      onSwipe: (dir) => (dir === 'take' ? acceptAsk('swipe') : declineAsk('swipe')),
+    };
+  }, [askPending, askBusy, acceptAsk, declineAsk]);
+  // ── Карточка образа (05.10) ─────────────────────────────────────────────────────────────────
+  const lookSlot = useShopLook((st) => st.slot);
+  const [lookBusy, setLookBusy] = useState(false);
+  const tryLook = useCallback(() => {
+    const slot = useShopLook.getState().slot;
+    if (!slot || lookBusy) return;
+    setLookBusy(true);
+    applyShopLookCard(slot.card)
+      .then(({ look_id, added }) => {
+        track('client:shop_look_card_tryon', { saved_items_added: added });
+        useShopLook.getState().tried();
+        rootNav.navigate('LookComposer', { lookId: look_id, autoTryOn: true });
+      })
+      .catch((e: unknown) => {
+        showToast(
+          e instanceof ApiClientError && e.message ? e.message : 'Не получилось сохранить образ.',
+        );
+      })
+      .finally(() => setLookBusy(false));
+  }, [lookBusy, rootNav, showToast]);
+  const lookInsert = useMemo<DeckInsert | null>(() => {
+    if (!lookSlot) return null;
+    return {
+      key: lookSlot.key,
+      index: lookSlot.index,
+      node: <ShopLookCardView card={lookSlot.card} busy={lookBusy} onTry={tryLook} />,
+      a11yLabel: `${lookSlot.card.kicker}. ${lookSlot.card.title}`,
+      actions: [
+        { name: 'try', label: LOOK_COPY.cta },
+        { name: 'skip', label: 'Пропустить' },
+      ],
+      onAction: (name) => (name === 'try' ? tryLook() : useShopLook.getState().leave('skip')),
+      onSwipe: () => useShopLook.getState().gone(),
+      leave: lookSlot.leave,
+    };
+  }, [lookSlot, lookBusy, tryLook]);
+
+  const deckInserts = useMemo(() => {
+    const out: DeckInsert[] = [];
+    if (askInsert) out.push(askInsert);
+    if (duelInsert) out.push(duelInsert);
+    if (lookInsert) out.push(lookInsert);
+    return out;
+  }, [askInsert, duelInsert, lookInsert]);
+
   const onPress = useCallback(
     (product: ShopProductCard) => {
       track('client:shop_card_tap', { source: 'feed' });
@@ -696,10 +939,11 @@ export function ShopFeedScreen() {
     exhausted.current = true;
     cursor.current = null;
     setDividers([]);
+    resetInserts();
     setStayEnd(true);
     setProducts((cur) => (cur == null ? cur : cur.slice(0, index)));
     dispatchTail({ type: 'page', fresh: 0, exhausted: true });
-  }, []);
+  }, [resetInserts]);
   const deckDividers = useMemo(
     () =>
       dividers.map((d) => ({
@@ -820,7 +1064,8 @@ export function ShopFeedScreen() {
       ) : null}
 
       <UpdateBanner />
-      <PushBanner onVisibleChange={setPushUp} />
+      {/* Плашки «уведомления не включены» над лентой Shop больше нет (владелец 05.10): просьба
+          стоит в колоде карточкой, по счёту сердечек (`lib/shopPushAsk.ts`). */}
       <EventBanner />
 
       {/* Сцена в своей коробке: пока едет разбор запроса, скелетон НАКРЫВАЕТ её, а дека под
@@ -876,6 +1121,7 @@ export function ShopFeedScreen() {
               paused={paused}
               endOverlay={deckEnd}
               dividers={deckDividers}
+              inserts={deckInserts}
             />
           )}
         </FeedStage>

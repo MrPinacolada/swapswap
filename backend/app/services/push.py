@@ -128,6 +128,9 @@ _CHANNEL_BY_PREFIX: tuple[tuple[str, str], ...] = (
     ("deal:", "deal"),
     ("item:", "items"),
     ("event:", "items"),
+    # Пуши по сохранённому в Shop (05.10): про вещи, как `item:` — тот же канал, новый канал
+    # после первой сборки не завести.
+    ("shop:", "items"),
     ("look:", "billing"),
     ("billing:", "billing"),
 )

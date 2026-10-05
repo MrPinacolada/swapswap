@@ -136,10 +136,10 @@ describe('экран Shop: указка не гасится в момент по
     expect(SRC).toMatch(/onDismiss=\{hintDone\}/);
   });
 
-  it('после третьего свайпа и не поверх плашки пушей', () => {
+  it('после третьего свайпа; плашки пушей над лентой Shop больше нет (05.10)', () => {
     expect(SRC).toMatch(/if \(swipeCount\.current === 3\) setSwipedThree\(true\)/);
-    expect(SRC).toMatch(/<PushBanner onVisibleChange=\{setPushUp\} \/>/);
-    expect(SRC).toMatch(/!swipedThree \|\| pushUp \|\| hintAnchor == null/);
+    expect(SRC).not.toMatch(/<PushBanner\b/);
+    expect(SRC).toMatch(/!swipedThree \|\| hintAnchor == null/);
   });
 
   it('шапка — переключатель, шторка по тапу на активное имя', () => {

@@ -38,6 +38,10 @@ const RELEASE_1: PushEventType[] = [
   'item:watched',
   'event:updated',
   'event:cancelled',
+  // Пуши по сохранённому в Shop (05.10).
+  'shop:price_drop',
+  'shop:look',
+  'shop:gone',
   'look:tryon_done',
   'look:tryon_partial',
   'look:tryon_failed',

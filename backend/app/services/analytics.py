@@ -139,6 +139,12 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # серверного enum'а под неё нет (валидируются только `screen` и `tap.target`).
         "client:push_primer_shown",  # props: {trigger}
         "client:push_permission",  # props: {granted: bool, trigger}
+        # Карточка-просьба в колоде Shop (05.10, `mobile/src/lib/shopPushAsk.ts`). Показ и согласие
+        # идут теми же двумя событиями выше с `trigger = shop_heart` (+ `kind`, `step`, `cycle`,
+        # `via`); своих типов нет только у двух исходов, которых у праймера не было: «не сейчас»
+        # на карточке и переход в системные настройки с карточки «уже отказано». ПД не несут.
+        "client:push_ask_decline",  # props: {step, cycle, via}
+        "client:push_settings_open",  # props: {trigger, step, cycle, via}
         # props.event_type — единственный способ увидеть, какие категории реально открывают, и
         # окупается ли категория до того, как её начнут глушить.
         "client:push_opened",  # props: {event_type}
@@ -228,6 +234,29 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         "client:shop_swipe_left",
         "client:shop_filter_applied",
         "client:shop_view",
+        # Карточка-дуэль в колоде Shop (05.10, холст «Shop: дуэль»). Без id товаров (D-60):
+        #   client:shop_duel_shown — показ; props: {slot: 1|2}
+        #   client:shop_duel_pick  — выбор; props: {side: left|right, cheaper: bool,
+        #                            via: photo|label}
+        #   client:shop_duel_both  — «Обе нравятся»
+        #   client:shop_duel_skip  — свайп пары; props: {dir: left|right}
+        #   client:shop_duel_next  — свайп с карточки итога; props: {dir}. Тут же проигравшая
+        #                            уходит из сохранённых (обычный DELETE favorite).
+        #   client:shop_duel_undo  — «Передумала» на итоге: назад к паре
+        # Уход в магазин с итога — обычный `shop_out` с `entry = duel`.
+        "client:shop_duel_shown",
+        "client:shop_duel_pick",
+        "client:shop_duel_both",
+        "client:shop_duel_skip",
+        "client:shop_duel_next",
+        "client:shop_duel_undo",
+        # Карточка образа в колоде Shop (05.10, холст кадры 12–13). Числа, без id (D-60):
+        #   client:shop_look_card_shown — показ; props: {own_items, saved_items, shop_items}
+        #   client:shop_look_card_tryon — «Примерить в гардеробе»; props: {saved_items_added}
+        #   client:shop_look_card_skip  — свайп карточки
+        "client:shop_look_card_shown",
+        "client:shop_look_card_tryon",
+        "client:shop_look_card_skip",
         # ── D-160: касса глазами приложения (owner 2026-09-26, амендмент D-60) ───────────────
         # D-60 исключил платёжные CTA из `client:tap` («trust-рамка», решение до кассы D-55).
         # Владелец снял это исключение для кассы: без него раздел «Платные функции» не видит

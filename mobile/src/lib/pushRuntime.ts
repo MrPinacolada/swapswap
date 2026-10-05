@@ -158,6 +158,22 @@ function applyRoute(route: PushRoute): void {
     case 'event':
       navigationRef.navigate('EventDetail', { eventId: route.eventId });
       break;
+    case 'shopLook':
+      // Основная лента Shop, и карточка образа встаёт на ближайшем свайпе, без порога восьми
+      // карточек. Сторы — ленивым импортом (tester 05.10, H-1): статический тянул за собой
+      // `api/client` → `store/connectivity`, который на загрузке модуля подписывается на
+      // AppState, и модуль пушей переставал грузиться там, где AppState нет.
+      void Promise.all([import('../store/feedMode'), import('../store/shopLook')]).then(
+        ([{ useFeedMode }, { useShopLook }]) => {
+          useFeedMode.getState().setFeedPosition('main');
+          useShopLook.getState().requestNow();
+        },
+      );
+      navigationRef.navigate('Tabs', { screen: 'Feed' });
+      break;
+    case 'shopProduct':
+      navigationRef.navigate('ShopProduct', { id: route.productId });
+      break;
     case 'feed':
       navigationRef.navigate('Tabs', { screen: 'Feed' });
       break;
