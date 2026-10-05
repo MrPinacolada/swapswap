@@ -32,7 +32,12 @@ import type { ShopProductCard } from '../../types/shop';
 
 const flush = () => new Promise((r) => setImmediate(r));
 const product = (id: number) => ({ id, price: 3000, title: `p${id}` }) as unknown as ShopProductCard;
-const ctx = (at = 10) => ({ swipedAt: () => at, lastInsert: () => null, placed: jest.fn() });
+const ctx = (at = 10) => ({
+  swipedAt: () => at,
+  lastInsert: () => null,
+  placed: jest.fn(),
+  canPlace: () => true,
+});
 
 beforeEach(() => {
   jest.clearAllMocks();

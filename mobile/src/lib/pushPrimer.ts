@@ -103,9 +103,13 @@ export async function canOfferSecondChance(hasLiveDeal: boolean): Promise<boolea
 export function noteShopHeart(
   product: ShopProductCard,
   index: number,
+  allowed = true,
 ): { hearts: number; asked: boolean } {
   const ask = useShopPushAsk.getState();
   const now = Date.now();
   const hearts = ask.noteHeart(now);
+  // Потолок вставок за сессию выбран — сердечко считаем, просьбу не ставим (шаг лестницы не
+  // двигается: показа не было).
+  if (!allowed) return { hearts, asked: false };
   return { hearts, asked: useShopPushAsk.getState().consider(product, hearts, index, now) };
 }

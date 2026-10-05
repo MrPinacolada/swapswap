@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import { getShopLookCard } from '../api/shop';
 import { duelIndex } from '../lib/shopDuel';
+import { canLookToday, noteInsertShown } from '../lib/shopInsertQuota';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import type { ShopLookCard } from '../types/shopApi';
@@ -44,6 +45,8 @@ interface ShopLookState {
     swipedAt: () => number;
     lastInsert: () => number | null;
     placed: (at: number) => void;
+    /** Потолок вставок за сессию ещё не выбран (`lib/shopInsertQuota`). */
+    canPlace: () => boolean;
   }) => void;
   /** Пуш «Собрали образ»: поставить карточку на ближайшем свайпе. */
   requestNow: () => void;
@@ -90,6 +93,8 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
     const st = get();
     if (st.loading || st.slot || st.shownThisSession) return;
     if (!st.now && swipes < LOOK_AFTER_CARDS) return;
+    // Образ не чаще раза в день; по пушу «Собрали образ» — всегда: человек пришёл за ним.
+    if (!st.now && (!canLookToday() || !ctx.canPlace())) return;
     set({ loading: true });
     const gen = get().gen;
     getShopLookCard()
@@ -101,6 +106,7 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
           return;
         }
         if (get().slot || get().gen !== gen) return;
+        noteInsertShown('look');
         const index = duelIndex(ctx.swipedAt(), ctx.lastInsert());
         ctx.placed(index);
         track('client:shop_look_card_shown', counts(card));

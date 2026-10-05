@@ -112,7 +112,7 @@ describe('замки по исходнику', () => {
     const screen = read('screens/shop/ShopFeedScreen.tsx');
     // За следующую карточку, и не ближе INSERT_GAP к прошлой вставке (tester 05.10, L-3).
     expect(screen).toMatch(/const askAt = last == null \? at \+ 2 : Math\.max\(at \+ 2, last \+ INSERT_GAP\);/);
-    expect(screen).toMatch(/noteShopHeart\(product, askAt\)/);
+    expect(screen).toMatch(/noteShopHeart\(product, askAt, canPlaceInsert\(\)\)/);
     const deck = read('components/shop/ShopSwipeDeck.tsx');
     expect(deck).toMatch(/inserts\?\.find\(\(i\) => i\.index === cursor\)/);
     expect(deck).toMatch(/inserts\?\.find\(\(i\) => i\.index === cursor \+ 1\)/);

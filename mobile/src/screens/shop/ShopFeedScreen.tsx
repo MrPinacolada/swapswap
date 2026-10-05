@@ -56,6 +56,7 @@ import { pushNativeAvailable } from '../../lib/pushNative';
 import { registerForPush, requestPushPermission } from '../../lib/registerForPush';
 import { ASK_COPY } from '../../lib/shopPushAsk';
 import { INSERT_GAP } from '../../lib/shopDuel';
+import { hydrateInsertDay, INSERTS_PER_SESSION } from '../../lib/shopInsertQuota';
 import { retryKindOf } from '../../lib/retryQueue';
 import type { FeedPosition } from '../../lib/shopFeed';
 import { shopDecisionSignals } from '../../lib/shopSignals';
@@ -143,6 +144,9 @@ function withWardrobeMark(cards: ShopProductCard[], note: ShopWardrobeNote): Sho
  *
  * Гео здесь не гейт: магазины доставляют по РФ, колода строится по позиции, а не по району.
  */
+/** Тишина в ленте дольше этого — новая сессия для потолка вставок (как у сторов вставок). */
+const INSERT_SESSION_GAP_MS = 30 * 60 * 1000;
+
 const DUEL_BOTH_TOAST = 'Обе остались в сохранённых';
 
 export function ShopFeedScreen() {
@@ -224,6 +228,14 @@ export function ShopFeedScreen() {
   // считается место следующей.
   const lastSwipedAt = useRef(-1);
   const lastInsertIndex = useRef<number | null>(null);
+  // Потолок вставок за сессию (владелец 05.10, `lib/shopInsertQuota`): сессия — до 30 минут
+  // тишины в ленте, как у просьбы, дуэли и образа.
+  const insertSession = useRef({ count: 0, last: 0 });
+  const canPlaceInsert = useCallback(() => insertSession.current.count < INSERTS_PER_SESSION, []);
+  const placeInsert = useCallback((index: number) => {
+    lastInsertIndex.current = index;
+    insertSession.current.count += 1;
+  }, []);
   // Новая колода (первая страница, смена ленты, поиск, «остаться»): места вставок считались по
   // старой и ничего не значат — снимаем их, иначе вставка всплыла бы посреди чужой колоды или,
   // оказавшись за концом короткой выдачи, держала бы стор и глушила новые (tester 05.10, M-2).
@@ -570,15 +582,21 @@ export function ShopFeedScreen() {
       swiped.current.add(product.id);
       swipeCount.current += 1;
       lastSwipedAt.current = productsRef.current?.findIndex((p) => p.id === product.id) ?? -1;
+      const swipeAt = Date.now();
+      if (swipeAt - insertSession.current.last > INSERT_SESSION_GAP_MS) {
+        insertSession.current.count = 0;
+      }
+      insertSession.current.last = swipeAt;
       // Карточка образа встаёт по счёту всех карточек сессии, не сердечек (холст: «не раньше
       // 8-й карточки»). Только в основной ленте, как и дуэль.
-      if (!kids) useShopLook.getState().noteSwipe({
-        swipedAt: () => lastSwipedAt.current,
-        lastInsert: () => lastInsertIndex.current,
-        placed: (index) => {
-          lastInsertIndex.current = index;
-        },
-      });
+      if (!kids) {
+        useShopLook.getState().noteSwipe({
+          swipedAt: () => lastSwipedAt.current,
+          lastInsert: () => lastInsertIndex.current,
+          placed: placeInsert,
+          canPlace: canPlaceInsert,
+        });
+      }
       bannerSwipe(); // D-172: первый свайп заводит отсчёт до въезда плашек
       if (swipeCount.current === 3) setSwipedThree(true); // указка на переключатель (D-169)
       // S-LOG: довесок решения. interaction_id один на решение — повтор из очереди сервер дедупит.
@@ -599,17 +617,16 @@ export function ShopFeedScreen() {
           // Не ближе INSERT_GAP товаров к прошлой вставке (tester 05.10, L-3).
           const last = lastInsertIndex.current;
           const askAt = last == null ? at + 2 : Math.max(at + 2, last + INSERT_GAP);
-          const { hearts, asked } = noteShopHeart(product, askAt);
-          if (asked) lastInsertIndex.current = askAt;
+          const { hearts, asked } = noteShopHeart(product, askAt, canPlaceInsert());
+          if (asked) placeInsert(askAt);
           // Дуэль и образ — только в основной ленте: в Kids пара из взрослых сохранённых и образ
           // из основной ленты были бы чужими (tester 05.10, L-4).
           if (!kids) {
             useShopDuel.getState().noteHeart(product, hearts, asked, {
               swipedAt: () => lastSwipedAt.current,
               lastInsert: () => lastInsertIndex.current,
-              placed: (index) => {
-                lastInsertIndex.current = index;
-              },
+              placed: placeInsert,
+              canPlace: canPlaceInsert,
             });
           }
         }
@@ -636,7 +653,7 @@ export function ShopFeedScreen() {
         .run(`shop:${product.id}`, () => skipProduct(product.id, signals, underFilter))
         .catch(onDecisionError);
     },
-    [dispatchUnseen, onDecisionError, filtered, filters, kids],
+    [dispatchUnseen, onDecisionError, filtered, filters, kids, canPlaceInsert, placeInsert],
   );
   // ── Карточка-просьба об уведомлениях (05.10) ───────────────────────────────────────────────
   const askPending = useShopPushAsk((s) => s.pending);
@@ -646,6 +663,7 @@ export function ShopFeedScreen() {
   useEffect(() => {
     const ask = useShopPushAsk.getState();
     void ask.hydrate();
+    void hydrateInsertDay();
     void ask.refreshPermission();
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active') void useShopPushAsk.getState().refreshPermission();

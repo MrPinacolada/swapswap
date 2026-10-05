@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import { getShopDuel, unfavoriteProduct } from '../api/shop';
 import { DUEL_FRESH_MAX, duelIndex, wantsDuel } from '../lib/shopDuel';
+import { canDuelToday, noteInsertShown } from '../lib/shopInsertQuota';
 import { track } from '../lib/telemetry';
 import type { ShopProductCard } from '../types/shop';
 import { useShop } from './shop';
@@ -43,7 +44,13 @@ interface ShopDuelState {
     product: ShopProductCard,
     hearts: number,
     asked: boolean,
-    ctx: { swipedAt: () => number; lastInsert: () => number | null; placed: (at: number) => void },
+    ctx: {
+      swipedAt: () => number;
+      lastInsert: () => number | null;
+      placed: (at: number) => void;
+      /** Потолок вставок за сессию ещё не выбран (`lib/shopInsertQuota`). */
+      canPlace: () => boolean;
+    },
   ) => void;
   pick: (side: DuelSide, via: 'photo' | 'label') => void;
   both: () => void;
@@ -80,14 +87,17 @@ export const useShopDuel = create<ShopDuelState>((set, get) => ({
     // На сердечке, где легла просьба, дуэль не ищем: две вставки подряд — это уже не лента.
     if (asked || s.loading || s.slot) return;
     if (!wantsDuel({ shown: s.shown, skipsInRow: s.skipsInRow }, hearts)) return;
+    if (!canDuelToday() || !ctx.canPlace()) return;
     set({ loading: true });
     const session = s.session;
     getShopDuel(fresh)
       .then((duel) => {
         const now = get();
         if (!duel || now.session !== session || now.slot) return;
+        if (!canDuelToday() || !ctx.canPlace()) return;
         const index = duelIndex(ctx.swipedAt(), ctx.lastInsert());
         ctx.placed(index);
+        noteInsertShown('duel');
         const shown = now.shown + 1;
         track('client:shop_duel_shown', { slot: shown });
         set({
