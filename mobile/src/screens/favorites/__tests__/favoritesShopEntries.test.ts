@@ -57,10 +57,16 @@ describe('один список по времени сохранения', () =>
     expect(TRAY).toMatch(/useShop\.getState\(\)\.markSeen\(\);/);
   });
 
-  it('полки «Мимо» у товаров нет: она строится из missed (вещи)', () => {
+  it('полка «Мимо» общая: вещи и смахнутые товары Shop (05.10)', () => {
     const code = stripComments(TRAY);
     expect(code).toMatch(/case 'missed':\s*return <MissedShelf items=\{missed \?\? \[\]\} onReclaim=\{onReclaim\} \/>;/);
-    expect(code).not.toMatch(/missedProduct|shopMissedShelf/);
+    // Половины грузятся независимо: отказ одной не гасит другую.
+    expect(code).toMatch(/getMissed\(\)\.catch\(\(\) => \[\]\)/);
+    expect(code).toMatch(/getShopMissed\(\)\.catch\(\(\) => \[\]\)/);
+    expect(code).toMatch(/setMissed\(mergeMissed\(items, products\)\)/);
+    // Товар возвращается своей ручкой и будит свою колоду.
+    expect(code).toMatch(/product \? reclaimShopMissed\(tile\.id\) : reclaimMissed\(tile\.id\)/);
+    expect(code).toMatch(/if \(product\) useShop\.getState\(\)\.reloadFeed\(\);/);
   });
 });
 

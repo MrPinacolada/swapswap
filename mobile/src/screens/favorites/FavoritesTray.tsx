@@ -16,7 +16,7 @@ import Animated, { Easing, LinearTransition, ReduceMotion } from 'react-native-r
 import { ApiClientError } from '../../api/client';
 import { getIncomingRequests, getMyDeals, requestItem, withdrawDeal } from '../../api/deals';
 import { getFavoriteEntries, removeFavorite } from '../../api/favorites';
-import { unfavoriteProduct } from '../../api/shop';
+import { getShopMissed, reclaimShopMissed, unfavoriteProduct } from '../../api/shop';
 import { swipeQueue } from '../../api/swipeQueue';
 import { getMissed, reclaimMissed, swipeRight } from '../../api/swipes';
 import { AcceptCard } from '../../components/deals/AcceptCard';
@@ -48,6 +48,8 @@ import { SHOP_PREVIEW } from '../../lib/favoritesLayout';
 import { haptics } from '../../lib/haptics';
 import { LAYER_SIZE } from '../../lib/layerWordmark';
 import { hoursLeftInWindow, MISSED_URGENT_HOURS } from '../../lib/missedWindow';
+import { itemTile, mergeMissed } from '../../lib/missedTiles';
+import type { MissedTile } from '../../lib/missedTiles';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { SHOP_FEED } from '../../lib/shopFeed';
 import { traySummary } from '../../lib/swapsTray';
@@ -65,7 +67,6 @@ import { useToast } from '../../store/toast';
 import { color, easeOut, font, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import type { FavoriteEntry, FavoriteItem, FavoriteProduct } from '../../types/favorite';
-import type { MissedItem } from '../../types/missed';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -209,13 +210,22 @@ export function FavoritesTray() {
   }, []);
 
   // --- Missed (last 10 left-swipes still inside the 72h reclaim window) -----------------
-  const [missed, setMissed] = useState<MissedItem[] | null>(null);
+  // С 05.10 полка «Мимо» общая: вещи Даром и смахнутые товары Shop вместе, свежие первыми.
+  // Половины грузятся независимо: отказ одной (старый бэк без `/shop/missed`, сеть) не гасит
+  // другую, полка просто показывает то, что пришло.
+  const [missed, setMissed] = useState<MissedTile[] | null>(null);
 
+  const fetchMissed = useCallback(
+    () =>
+      Promise.all([
+        getMissed().catch(() => []),
+        getShopMissed().catch(() => []),
+      ]).then(([items, products]) => setMissed(mergeMissed(items, products))),
+    [],
+  );
   const loadMissed = useCallback(() => {
-    getMissed()
-      .then(setMissed)
-      .catch(() => setMissed([]));
-  }, []);
+    void fetchMissed();
+  }, [fetchMissed]);
 
   useFocusEffect(
     useCallback(() => {
@@ -260,11 +270,11 @@ export function FavoritesTray() {
     Promise.all([
       getFavoriteEntries().then(setEntries),
       getMyDeals('all').then(setDeals),
-      getMissed().then(setMissed),
+      fetchMissed(),
     ])
       .catch(() => undefined)
       .finally(() => setRefreshing(false));
-  }, []);
+  }, [fetchMissed]);
 
   // Заявка из шторки (как раньше): тост, перечитывание, праймер.
   const onRequest = useCallback(
@@ -492,22 +502,26 @@ export function FavoritesTray() {
   }, []);
 
   const onReclaim = useCallback(
-    (itemId: number) => {
+    (tile: MissedTile) => {
       // Optimistic: drop the tile immediately, then un-skip on the server. On a race
       // (already taken / no longer available) re-sync from the server so the shelf is honest.
-      setMissed((cur) => (cur ?? []).filter((m) => m.id !== itemId));
-      reclaimMissed(itemId)
+      setMissed((cur) => (cur ?? []).filter((m) => m.key !== tile.key));
+      const product = tile.kind === 'product';
+      (product ? reclaimShopMissed(tile.id) : reclaimMissed(tile.id))
         .then(() => {
-          showToast('Вещь вернулась в ленту.');
-          // Bug #4: лента живёт локальным state'ом FeedScreen — без сигнала возвращённая вещь
-          // не появлялась до смены фильтра/города, а «лента закончилась» не сбрасывался.
-          useFeedSignal.getState().bump();
+          showToast(product ? 'Товар вернулся в ленту.' : 'Вещь вернулась в ленту.');
+          // Bug #4: лента живёт локальным state'ом — без сигнала возвращённая карточка не
+          // появлялась до смены фильтра, а «лента закончилась» не сбрасывался. У Shop своя
+          // колода и свой сигнал (05.10).
+          if (product) useShop.getState().reloadFeed();
+          else useFeedSignal.getState().bump();
         })
         .catch((e: unknown) => {
           if (e instanceof ApiClientError && e.status === 404) {
-            showToast('Эту вещь уже забрали.');
+            // У товара 404 значит «уже вернули или окно прошло»: забрать его некому.
+            showToast(product ? 'Товар уже в ленте.' : 'Эту вещь уже забрали.');
           } else if (e instanceof ApiClientError && e.status === 409) {
-            showToast('Вещь уже недоступна.');
+            showToast(product ? 'Товар уже не продаётся.' : 'Вещь уже недоступна.');
           } else {
             showToast('Не получилось. Попробуй ещё раз.');
           }
@@ -767,7 +781,10 @@ export function FavoritesTray() {
           );
         case 'shopMissed':
           return (
-            <MissedShelf items={shopMissed} onReclaim={() => shopStub('Возврат в ленту Shop')} />
+            <MissedShelf
+              items={shopMissed.map(itemTile)}
+              onReclaim={() => shopStub('Возврат в ленту Shop')}
+            />
           );
       }
     },

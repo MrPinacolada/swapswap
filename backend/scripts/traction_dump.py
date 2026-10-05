@@ -380,21 +380,124 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         )
         _row("товаров в сердечках сейчас", fav.n)
         _row("... у людей", fav.people)
-        print("  сессии Shop по событиям, по неделям (посев не вычесть, D-60):")
-        print(f"  {'':<8}{'ленту открыли':>16}{'карточки':>10}{'уходы':>8}")
+        # Топливо для «вещь отвечает на сердечко» (брейншторм 04.10): сколько сохранённого
+        # успело измениться с момента сохранения. Мало — значит, одними событиями цены и наличия
+        # возвращать людей нечем, нужен ещё и ежедневный повод.
+        moved = await one(
+            "SELECT count(*) FILTER (WHERE p.price < f.saved_price) AS cheaper, "
+            "count(*) FILTER (WHERE p.price > f.saved_price) AS pricier, "
+            "count(*) FILTER (WHERE p.status <> 'ACTIVE' OR NOT p.available) AS gone "
+            "FROM shop_favorites f JOIN users u ON u.id = f.user_id "
+            f"JOIN shop_products p ON p.id = f.product_id WHERE {live}"
+        )
+        _row("... подешевели с момента сохранения", moved.cheaper, _pct(moved.cheaper, fav.n))
+        _row("... подорожали", moved.pricier, _pct(moved.pricier, fav.n))
+        _row("... распроданы или сняты", moved.gone, _pct(moved.gone, fav.n))
+        # Цепочка до магазина. Кнопка «В магазин» живёт только на экране товара, а попасть на него
+        # можно тапом по карточке в ленте или сетке магазина (`client:shop_card_tap`) либо из
+        # сохранённых (своего события нет, виден только общий `screen_view ShopProduct`). Поэтому
+        # «экран товара» минус «тапы» = входы из сохранённых и шкафа. «Сохранённые» — экран
+        # общий с Даром, это верхняя граница. Сессия = жизнь access-токена, около получаса.
+        print("  цепочка Shop по событиям, по неделям (посев и команду не вычесть, D-60):")
+        print(
+            f"  {'':<8}{'сессий':>8}{'сердечек':>10}{'сохран.':>9}{'экран':>8}"
+            f"{'из них':>8}{'уходов':>8}"
+        )
+        print(f"  {'':<8}{'ленты':>8}{'':>10}{'открыт':>9}{'товара':>8}{'тапом':>8}{'':>8}")
+        chain_types = (
+            "'shop_feed_loaded', 'shop_favorite_add', 'client:screen_view', "
+            "'client:shop_card_tap', 'shop_out'"
+        )
         for r in await rows(
             "SELECT to_char(date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow'), "
             "'DD.MM') AS w, "
             "count(DISTINCT session_id) FILTER (WHERE event_type = 'shop_feed_loaded') AS feed, "
+            "count(*) FILTER (WHERE event_type = 'shop_favorite_add') AS hearts, "
+            "count(*) FILTER (WHERE event_type = 'client:screen_view' "
+            "AND props->>'screen' = 'Favorites') AS favs, "
+            "count(*) FILTER (WHERE event_type = 'client:screen_view' "
+            "AND props->>'screen' = 'ShopProduct') AS views, "
             "count(*) FILTER (WHERE event_type = 'client:shop_card_tap') AS taps, "
             "count(*) FILTER (WHERE event_type = 'shop_out') AS outs "
             "FROM analytics_events "
-            "WHERE event_type IN ('shop_feed_loaded', 'client:shop_card_tap', 'shop_out') "
+            f"WHERE event_type IN ({chain_types}) "
             f"AND created_at >= date_trunc('week', now()) - interval '{WEEKS - 1} weeks' "
             "GROUP BY date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow'), 1 "
             "ORDER BY date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow')"
         ):
-            print(f"  с {r.w:<6}{r.feed:>16}{r.taps:>10}{r.outs:>8}")
+            print(
+                f"  с {r.w:<6}{r.feed:>8}{r.hearts:>10}{r.favs:>9}{r.views:>8}"
+                f"{r.taps:>8}{r.outs:>8}"
+            )
+        ses = await one(
+            "WITH s AS (SELECT session_id, "
+            "bool_or(event_type = 'shop_feed_loaded') AS feed, "
+            "bool_or(event_type = 'client:screen_view' AND props->>'screen' = 'ShopProduct') "
+            "AS product, "
+            "bool_or(event_type = 'shop_out') AS out "
+            "FROM analytics_events "
+            f"WHERE event_type IN ({chain_types}) AND session_id IS NOT NULL "
+            "AND created_at >= now() - interval '7 days' GROUP BY session_id) "
+            "SELECT count(*) FILTER (WHERE feed) AS feed, "
+            "count(*) FILTER (WHERE feed AND product) AS product, "
+            "count(*) FILTER (WHERE feed AND out) AS out FROM s"
+        )
+        print("  сессии с лентой Shop за 7 дней:")
+        _row("  всего", ses.feed)
+        _row("  дошли до экрана товара", ses.product, _pct(ses.product, ses.feed))
+        _row("  ушли в магазин", ses.out, _pct(ses.out, ses.feed))
+
+        # Примерка товара из ленты Shop (05.10, D-0.50; хвосты — T-tryon-shop в TECHDEBT.md).
+        # Покрытие отвечает на вопрос T-tryon-shop-2: у какой доли примеряемых товаров кадр
+        # выбирает оценка нейронки, а у какой берётся запасной первый кадр.
+        cov = await one(
+            "SELECT count(*) AS n, count(*) FILTER "
+            "(WHERE jsonb_typeof(p.frame_analysis->'frames') = 'object') AS analysed "
+            "FROM shop_products p JOIN shop_stores s ON s.id = p.store_id "
+            "JOIN categories c ON c.key = p.category_key "
+            "WHERE p.status = 'ACTIVE' AND p.available AND s.enabled AND s.ready_for_feed "
+            "AND c.group_key IN ('TOPS', 'BOTTOMS', 'DRESSES', 'OUTERWEAR', 'SWIMWEAR')"
+        )
+        print()
+        _row("примеряемых товаров у выпущенных магазинов", cov.n, "взрослые и детские вместе")
+        _row("... с оценкой кадров от нейронки", cov.analysed, _pct(cov.analysed, cov.n))
+        # Колонка появляется миграцией a7c4e1f9b2d3: скрипт могут запустить раньше деплоя бэка.
+        has_col = await one(
+            "SELECT count(*) AS n FROM information_schema.columns "
+            "WHERE table_name = 'tryon_results' AND column_name = 'shop_product_id'"
+        )
+        if has_col.n:
+            tried = await one(
+                "SELECT count(*) AS n, count(DISTINCT r.user_id) AS people "
+                f"FROM tryon_results r JOIN users u ON u.id = r.user_id WHERE {counted} "
+                "AND r.shop_product_id IS NOT NULL"
+            )
+            _row("примерок товаров Shop (результатов)", tried.n)
+            _row("... у людей", tried.people)
+        print("  примерки товаров по способу выбора кадра, 30 дней (события, с посевом):")
+        for r in await rows(
+            "SELECT coalesce(props->>'frame', '— нет') AS f, count(*) AS n FROM analytics_events "
+            "WHERE event_type = 'tryon_succeeded' AND props->>'source' = 'shop' "
+            "AND created_at >= now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC"
+        ):
+            _row(f"  {r.f}", r.n)
+        after = await one(
+            "SELECT coalesce(sum((props->>'count')::int), 0) AS n FROM analytics_events "
+            "WHERE event_type = 'shop_out_context' "
+            "AND props->>'after_tryon' = 'true' AND created_at >= now() - interval '30 days'"
+        )
+        _row("уходов в магазин после примерки, 30 дней", after.n, "с посевом и командой")
+        # Откуда нажата кнопка «В магазин» (поле `entry` события `shop_out_context`, 05.10):
+        # `tryon` — из шторки примерки, остальное — откуда открыт экран товара. Уходы до бэка
+        # 05.10 контекста не имеют вовсе, сборки до поля дают строку «нет».
+        print("  уходы в магазин по месту нажатия, 30 дней (события, с посевом и командой):")
+        for r in await rows(
+            "SELECT coalesce(nullif(props->>'entry', ''), '— нет, старая сборка') AS e, "
+            "coalesce(sum((props->>'count')::int), 0) AS n "
+            "FROM analytics_events WHERE event_type = 'shop_out_context' "
+            "AND created_at >= now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC"
+        ):
+            _row(f"  {r.e}", r.n)
 
         # ── ДАРОМ ─────────────────────────────────────────────────────────────────────────
         _head("SWAP ДАРОМ")

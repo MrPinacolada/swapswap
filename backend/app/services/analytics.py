@@ -251,11 +251,16 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
 #   shop_feed_loaded     — первая страница колоды; props {position, filtered, count}, session_id
 #   shop_favorite_add    — реальная вставка в `shop_favorites`; props {product_id, store_id}
 #   shop_favorite_remove — реальное удаление; props {product_id}
-#   shop_out             — уход к магазину; props {product_id*, store_id, sku, in_wardrobe}
-#                          (*product_id нет при in_wardrobe=true — D-60, security 24.09),
-#                          session_id = subid. `in_wardrobe` (22.09) — товар лежал в шкафу в
-#                          момент ухода: единственный способ увидеть путь «положила в гардероб →
-#                          ушла в магазин», не кладя в поток `user_id` (D-60)
+#   shop_out             — уход к магазину; props {product_id, store_id, sku}, session_id = subid.
+#                          До 05.10 тут же жил `in_wardrobe` (без товара); с 05.10 признаки про
+#                          человека переехали в `shop_out_context` (security 05.10, M-1).
+#   shop_out_context     — ЧАСОВОЙ АГРЕГАТ контекста уходов, не строка на уход: props {hour,
+#                          entry, in_wardrobe, after_tryon, count}, без сессии, товара и магазина.
+#                          `entry`: откуда нажата кнопка (feed/favorites/store/wardrobe — экран
+#                          товара, tryon — шторка примерки, "" — сборка без поля). Копится в
+#                          Valkey (`shop_signal_service.bump_out_context`), пишет крон
+#                          `flush_shop_out_context` раз в час (security 05.10, M-1: строка на
+#                          уход склеивалась с кликом по соседнему id).
 #   onboarding_completed — первый проход онбординга v2; props {version, existing}
 #   shop_search          — первая страница с поисковым скоупом (02.10); props {position, categories,
 #                          colors, print, fit, silhouette, length, sizes (числа), price_max,
@@ -271,6 +276,7 @@ SERVER_SHOP_EVENTS = frozenset(
         "shop_favorite_add",
         "shop_favorite_remove",
         "shop_out",
+        "shop_out_context",
         "onboarding_completed",
     }
 )

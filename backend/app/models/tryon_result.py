@@ -12,7 +12,7 @@ presigned-ссылке ответа: не доехал ответ, протух�
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String
+from sqlalchemy import BigInteger, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -28,10 +28,22 @@ class TryOnResult(Base, IdCreatedMixin):
     item_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("items.id", ondelete="SET NULL")
     )
+    # Примерка товара магазина из ленты Shop (05.10): у такой строки `item_id` пуст, и наоборот.
+    # Товар мог уйти из каталога — результат остаётся результатом, как у вещи.
+    shop_product_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL")
+    )
     result_key: Mapped[str] = mapped_column(String(255), nullable=False)
 
     __table_args__ = (
         Index("ix_tryon_results_user_created", "user_id", "created_at"),
         # FK с ON DELETE SET NULL без индекса = скан таблицы на каждом удалении вещи.
         Index("ix_tryon_results_item", "item_id"),
+        # То же для товара: чистка каталога удаляет карточки пачками. Частичный: строк с товаром
+        # меньшинство, а пустые значения индексу не нужны.
+        Index(
+            "ix_tryon_results_shop_product",
+            "shop_product_id",
+            postgresql_where=text("shop_product_id IS NOT NULL"),
+        ),
     )

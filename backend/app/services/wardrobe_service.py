@@ -649,8 +649,11 @@ async def add_feed_item(
 _SHOP_FRAME_TIMEOUT_SEC = 10.0
 
 
-async def _shop_frame_bytes(
-    storage: StorageProvider, frame: shop_frames.WardrobeFrame, *, max_bytes: int
+async def shop_frame_bytes(
+    storage: StorageProvider,
+    frame: shop_frames.WardrobeFrame | shop_frames.TryonFrame,
+    *,
+    max_bytes: int,
 ) -> bytes | None:
     """Байты выбранного кадра товара: из НАШЕГО превью, если оно уже готово, иначе с CDN магазина.
 
@@ -735,7 +738,7 @@ async def add_shop_product(
         else None
     )
     try:
-        raw = await _shop_frame_bytes(storage, frame, max_bytes=max_photo_bytes)
+        raw = await shop_frame_bytes(storage, frame, max_bytes=max_photo_bytes)
         if raw is None:  # качальщик вернул None на любой свой отказ, исключения не бросает
             raise AppError("product_not_addable", "Не получилось перенести фото товара.", 422)
         # `extra_formats` обязателен: CDN магазина отдаёт и WebP (иногда под расширением .jpg) —

@@ -202,6 +202,17 @@ export interface ShopWardrobeResponse {
  */
 export type ShopWardrobeEntry = 'feed' | 'favorites' | 'store' | 'wardrobe';
 
+/** Смахнутый товар на полке «Мимо» (05.10; бэк: `schemas/shop.ShopMissedRead`, `GET /shop/missed`). */
+export interface ShopMissed {
+  product: ShopProductCard;
+  /** UTC ISO последнего свайпа влево: окно возврата считается от него, как у вещей. */
+  swiped_left_at: string;
+}
+/** Откуда человек ушёл в магазин (05.10; бэк: `schemas/shop.SHOP_OUT_ENTRIES`): экран товара,
+ * открытый одним из четырёх путей, либо кнопка под результатом примерки (`tryon`). Уезжает в
+ * событие ухода, чтобы уход из примерки считался отдельно. */
+export type ShopOutEntry = ShopWardrobeEntry | 'tryon';
+
 export interface FavoritesUnseen {
   count: number;
 }

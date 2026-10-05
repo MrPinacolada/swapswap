@@ -19,6 +19,17 @@ export function runTryOn(itemId: number, file: BodyPhotoFile): Promise<TryOnResu
   return apiForm<TryOnResult>('/tryon', form);
 }
 
+/** Примерка товара магазина из ленты Shop (05.10): та же ручка и тот же ответ, вместо `item_id`
+ * уезжает `product_id`. Кадр товара выбирает сервер (оценка нейронки по кадрам). На бэке старее
+ * этой сборки поле неизвестно, и он ответит 422: такой бэк и пилюлю на карточке не включает
+ * (`tryon_available`), так что сюда человек с ним не дойдёт. */
+export function runProductTryOn(productId: number, file: BodyPhotoFile): Promise<TryOnResult> {
+  const form = new FormData();
+  form.append('product_id', String(productId));
+  form.append('file', { uri: file.uri, name: file.name, type: file.type } as unknown as Blob);
+  return apiForm<TryOnResult>('/tryon', form);
+}
+
 /** Цель 5 point-of-use consent (B-13/D-37) — granted the first time the user taps «Примерить».
  * Returns the updated User (tryon_consent=true) so the profile store clears the consent step. */
 export function grantTryOnConsent(platform?: string | null): Promise<User> {

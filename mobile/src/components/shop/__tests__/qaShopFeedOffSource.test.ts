@@ -193,13 +193,20 @@ describe('п.7: инварианты §0 в Shop', () => {
     const code = stripComments(read('screens/shop/ShopProductScreen.tsx'));
     // d1af84a (security M-2): между productOut и openURL появился гард на схему https?://,
     // сам инвариант (один тап, без шторки) не изменился.
-    expect(code).toMatch(/productOut\(product\.id, sku\?\.id \?\? null\)\s*\.then\(\(\{ url \}\) => \{?/);
+    // 05.10: третьим аргументом уезжает метка «откуда открыт экран» для события ухода; это не
+    // человек и не subid, инвариант ниже (никаких id человека в запросе) держится.
+    expect(code).toMatch(
+      /productOut\(product\.id, sku\?\.id \?\? null, entry\)\s*\.then\(\(\{ url \}\) => \{?/,
+    );
     expect(code).toMatch(/Linking\.openURL\(url\)/);
     expect(code).toMatch(/\/\^https\?:\\\/\\\/\/i\.test\(url\)/);
     expect(code).not.toMatch(/BottomSheetModal|ConfirmSheet|Alert\.alert/);
     expect(code).not.toMatch(/user_id|userId|subid/);
     const api = stripComments(read('api/shop.ts'));
-    expect(api).toMatch(/body: JSON\.stringify\(\{ sku_id: skuId \?\? null \}\)/);
+    expect(api).toMatch(
+      /const body: \{ sku_id: number \| null; entry\?: ShopOutEntry \} = \{ sku_id: skuId \?\? null \};/,
+    );
+    expect(api).toMatch(/if \(entry\) body\.entry = entry;/);
     expect(api).not.toMatch(/user_id|userId|subid/);
   });
 

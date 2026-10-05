@@ -239,6 +239,8 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
       group_key: null,
       // D-0.47: метка «уже в гардеробе» приезжает и в сохранённых — карточка там та же.
       in_wardrobe: true,
+      // 05.10: распроданное не примеряется, флаг приезжает false.
+      tryon_available: false,
     };
     const rows = parseFavoriteEntries([
       {
@@ -277,6 +279,7 @@ describe('терпимый парсер держит полный ответ п�
     status: 'ACTIVE',
     group_key: 'OUTERWEAR',
     in_wardrobe: true,
+    tryon_available: true,
   };
 
   it('ShopProductCard как есть', () => {

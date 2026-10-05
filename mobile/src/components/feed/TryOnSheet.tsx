@@ -10,6 +10,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import {
   ActivityIndicator,
   AppState,
+  Linking,
   Pressable,
   StyleSheet,
   Text,
@@ -19,7 +20,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import { runTryOn } from '../../api/tryon';
+import { favoriteProduct, getShopProduct, productOut } from '../../api/shop';
+import { runProductTryOn, runTryOn } from '../../api/tryon';
+import { reportAppMetricaEvent } from '../../lib/appMetrica';
+import { haptics } from '../../lib/haptics';
 import {
   fetchBalances,
   fetchBillingConfig,
@@ -32,24 +36,68 @@ import { windowFit } from '../../lib/narrowLayout';
 import { tryOnBlocksReload } from '../../lib/otaReload';
 import { paywallSession, type PaywallTrigger } from '../../lib/paywallTelemetry';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { adMarkLine, SHOP_COPY } from '../../lib/shopScreen';
 import { track } from '../../lib/telemetry';
 import { useCredits } from '../../store/credits';
+import { useShop } from '../../store/shop';
 import { holdReload } from '../../store/fullScreen';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
+import type { ShopProductCard } from '../../types/shop';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
 import { WaitingLine } from '../ui/WaitingLine';
 
 export interface TryOnSheetHandle {
   open: (item: FeedItem) => void;
+  /** Товар магазина из ленты Shop (05.10): та же шторка и тот же путь, что у вещи. */
+  openProduct: (product: ShopProductCard) => void;
+}
+
+/** Что примеряем. Шторке от вещи и от товара нужно одно и то же: id для запроса, первое фото до
+ * результата и ключ сессионного кэша. */
+interface Subject {
+  kind: 'item' | 'product';
+  id: number;
+  /** Ключ кэша и `recyclingKey`: id вещи и id товара живут в разных таблицах и могут совпасть. */
+  key: string;
+  photo: string | null;
+  /** Название: у товара нужно плашке «ты ушла в магазин» (`store/shop.noteOut`). */
+  title: string;
+  /** Только у вещи: фото не студийное (`tryon_photo_ok === false`). */
+  roughPhoto: boolean;
+}
+
+function itemSubject(item: FeedItem): Subject {
+  return {
+    kind: 'item',
+    id: item.id,
+    key: `item-${item.id}`,
+    photo: item.photos[0] ?? null,
+    title: item.title,
+    roughPhoto: item.tryon_photo_ok === false,
+  };
+}
+
+function productSubject(product: ShopProductCard): Subject {
+  return {
+    kind: 'product',
+    id: product.id,
+    key: `product-${product.id}`,
+    photo: product.pictures[0] ?? null,
+    title: product.title,
+    roughPhoto: false,
+  };
 }
 
 interface Props {
   /** §4.2 (ревью 2026-08-28): шторка закрывает карточку на ~30-60с платной примерки — dwell-часы
    * деки обязаны стоять, иначе dwell завышается КОРРЕЛИРОВАННО с tryon_available-вещами. */
   onVisibleChange?: (visible: boolean) => void;
+  /** Человек ушёл в магазин кнопкой под результатом: товар при этом лёг в сохранённые, и
+   * экрану, который держит своё сердце (экран товара), есть что поправить у себя. */
+  onStoreOut?: (productId: number) => void;
 }
 
 type Stage = 'idle' | 'busy' | 'done';
@@ -62,7 +110,7 @@ const LAST_TRYON_TTL_MS = 50 * 60 * 1000;
 // Кадр результата — человек В ПОЛНЫЙ РОСТ (фигуры пресетов 677×1200 и рендеры fashn по ним);
 // коробка героя в режиме результата держит эту пропорцию, а не 3/4 кадра вещи.
 const RESULT_RATIO = 677 / 1200;
-const lastTryOns = new Map<number, { resultUri: string; remaining: number | null; at: number }>();
+const lastTryOns = new Map<string, { resultUri: string; remaining: number | null; at: number }>();
 
 /**
  * D-46: virtual try-on straight from a swipe card. NO consent step — try-on rides the entry
@@ -71,12 +119,20 @@ const lastTryOns = new Map<number, { resultUri: string; remaining: number | null
  * deleted server-side after the single call. Presented over the deck; the deck never advances.
  */
 export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnSheet(
-  { onVisibleChange },
+  { onVisibleChange, onStoreOut },
   ref,
 ) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
-  const [item, setItem] = useState<FeedItem | null>(null);
+  const [subject, setSubject] = useState<Subject | null>(null);
+  // Какой предмет открыт СЕЙЧАС: ответ про пометку рекламы приходит позже, и к тому времени
+  // шторку могли открыть уже на другом товаре.
+  const subjectKey = useRef<string | null>(null);
+  // Товар: строка пометки рекламы под кнопкой «В магазин» (юрлицо и erid). В карточке ленты этих
+  // полей нет, их отдаёт экран товара. null — ещё не приехала или не приедет: без пометки
+  // кнопки нет вовсе, уход в магазин это реклама и без неё не показывается (legal 05.10).
+  const [adLine, setAdLine] = useState<string | null>(null);
+  const [outBusy, setOutBusy] = useState(false);
   const [stage, setStage] = useState<Stage>('idle');
   const [resultUri, setResultUri] = useState<string | null>(null);
   // Ссылка на результат уже есть, а пикселей ещё нет. Взводится ТОЛЬКО после свежего расчёта:
@@ -139,43 +195,59 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
     [paywall],
   );
 
+  const present = useCallback(
+    (next: Subject) => {
+      track('client:tap', { target: 'tryon_open' }); // D-60: шит — не экран, screen_view не видит
+      setSubject(next);
+      subjectKey.current = next.key;
+      setAdLine(null);
+      setOutBusy(false);
+      if (next.kind === 'product') {
+        // Заранее, на открытии: к результату примерки (десятки секунд) строка уже на месте.
+        getShopProduct(next.id)
+          .then((detail) => {
+            if (subjectKey.current === next.key) setAdLine(adMarkLine(detail));
+          })
+          .catch(() => undefined);
+      }
+      setError(null);
+      setNoCredits(false);
+      paywall.reset();
+      // #1: повторное открытие на ТОЙ ЖЕ вещи возвращает прошлый результат (свежий кэш), иначе idle.
+      const cached = lastTryOns.get(next.key);
+      if (cached && Date.now() - cached.at < LAST_TRYON_TTL_MS) {
+        setResultUri(cached.resultUri);
+        setRemaining(cached.remaining);
+        setStage('done');
+      } else {
+        setResultUri(null);
+        setRemaining(null);
+        setStage('idle');
+      }
+      openRef.current = true;
+      setOpen(true);
+      setExternalPending(false);
+      onVisibleChange?.(true);
+      sheet.current?.present();
+      // Баланс спрашиваем СРАЗУ (owner 2026-07-30: «я всё ещё должен выбрать фото, загрузить,
+      // подождать — и только потом узнать, что надо докупить»). Раньше приложение узнавало
+      // остаток только из ответа на примерку, поэтому нулевой баланс всплывал уже ПОСЛЕ
+      // выбора фото и загрузки. Один лёгкий запрос на открытие честнее минуты впустую.
+      // Известное значение применяем синхронно, в том же кадре: моргать нечему.
+      const known = useCredits.getState().tryon;
+      if (known != null) applyBalance(known, 'open_zero');
+      void refreshCredits(); // тихо освежаем на случай покупки с другого устройства
+    },
+    [applyBalance, refreshCredits, onVisibleChange, paywall],
+  );
+
   useImperativeHandle(
     ref,
     () => ({
-      open: (next) => {
-        track('client:tap', { target: 'tryon_open' }); // D-60: шит — не экран, screen_view не видит
-        setItem(next);
-        setError(null);
-        setNoCredits(false);
-        paywall.reset();
-        // #1: повторное открытие на ТОЙ ЖЕ вещи возвращает прошлый результат (свежий кэш), иначе idle.
-        const cached = lastTryOns.get(next.id);
-        if (cached && Date.now() - cached.at < LAST_TRYON_TTL_MS) {
-          setResultUri(cached.resultUri);
-          setRemaining(cached.remaining);
-          setStage('done');
-        } else {
-          setResultUri(null);
-          setRemaining(null);
-          setStage('idle');
-        }
-        openRef.current = true;
-        setOpen(true);
-        setExternalPending(false);
-        onVisibleChange?.(true);
-        sheet.current?.present();
-        // Баланс спрашиваем СРАЗУ (owner 2026-07-30: «я всё ещё должен выбрать фото, загрузить,
-        // подождать — и только потом узнать, что надо докупить»). Раньше приложение узнавало
-        // остаток только из ответа на примерку, поэтому нулевой баланс всплывал уже ПОСЛЕ
-        // выбора фото и загрузки. Один лёгкий запрос на открытие честнее минуты впустую.
-        // Известное значение применяем синхронно, в том же кадре: моргать нечему.
-        const known = useCredits.getState().tryon;
-        if (known != null) applyBalance(known, 'open_zero');
-        void refreshCredits(); // тихо освежаем на случай покупки с другого устройства
-
-      },
+      open: (item) => present(itemSubject(item)),
+      openProduct: (product) => present(productSubject(product)),
     }),
-    [applyBalance, refreshCredits, onVisibleChange, paywall],
+    [present],
   );
 
   // Возврат из ВНЕШНЕГО экрана — точка, где приложение обязано пересобрать состояние.
@@ -228,7 +300,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
   );
 
   const runWithPhoto = useCallback(async () => {
-    if (item == null) return;
+    if (subject == null) return;
     setExternalPending(true); // галерея — чужая активность, возвращение из неё не «человек отошёл»
     const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
     setExternalPending(false);
@@ -244,7 +316,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
     try {
       // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.
       const body = await assetToJpegFile(res.assets[0]);
-      const out = await runTryOn(item.id, body);
+      const out =
+        subject.kind === 'product'
+          ? await runProductTryOn(subject.id, body)
+          : await runTryOn(subject.id, body);
       track('client:tryon_viewed'); // D-60: результат реально показан юзеру (сервер знает вызов)
       // Порядок важен: взводим ДО setResultUri, иначе между сменой ссылки и ререндером
       // проскакивает кадр с фото вещи под уже снятым оверлеем.
@@ -258,7 +333,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       // стены, а не у стены.
       if (out.remaining_today <= 0) applyBalance(out.remaining_today, 'after_last');
       // #1: запоминаем на сессию — повторное открытие шторки на этой вещи вернёт результат.
-      lastTryOns.set(item.id, {
+      lastTryOns.set(subject.key, {
         resultUri: out.result_url,
         remaining: out.remaining_today,
         at: Date.now(),
@@ -294,7 +369,38 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       );
       setStage(resultUri ? 'done' : 'idle');
     }
-  }, [item, resultUri, applyBalance, paywall]);
+  }, [subject, resultUri, applyBalance, paywall]);
+
+  /**
+   * «В магазин» под результатом примерки товара (T-tryon-shop-1): тот же уход, что с экрана
+   * товара. Ссылка с subid открывается во внешнем браузере, товар ложится в сохранённые, лента
+   * получает запись для плашки возвращения. Шторка остаётся открытой: с сайта человек вернётся
+   * к своему результату.
+   */
+  const goOut = useCallback(() => {
+    if (subject == null || subject.kind !== 'product' || outBusy) return;
+    const { id, title, photo } = subject;
+    setOutBusy(true);
+    setError(null);
+    haptics.commit();
+    // `tryon` — метка «ушла кнопкой под результатом примерки» в событии ухода.
+    productOut(id, null, 'tryon')
+      .then(({ url }) => {
+        // Security 21.09 (M-2): ссылка из фида магазина; в системный браузер только http(s).
+        if (!/^https?:\/\//i.test(url)) throw new Error('bad_scheme');
+        return Linking.openURL(url);
+      })
+      .then(() => {
+        reportAppMetricaEvent('shop_out'); // D-165: та же продуктовая конверсия, что с экрана товара
+        favoriteProduct(id)
+          .then((count) => useShop.getState().dispatchUnseen({ type: 'server', count }))
+          .catch(() => undefined);
+        useShop.getState().noteOut({ id, title, photo });
+        onStoreOut?.(id);
+      })
+      .catch(() => setError(SHOP_COPY.openFailed))
+      .finally(() => setOutBusy(false));
+  }, [subject, outBusy, onStoreOut]);
 
   const buy = useCallback(async () => {
     if (!pack) return;
@@ -326,12 +432,14 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
     return () => clearTimeout(t);
   }, [awaitingPaint]);
 
-  const hero = resultUri ?? item?.photos[0] ?? null;
+  const hero = resultUri ?? subject?.photo ?? null;
   // Пока результат НЕ отрисован, экран обязан вести себя как «ещё считаем». Ссылка приходит
   // раньше пикселей: между `setResultUri` и первым кадром на месте героя лежит фото ВЕЩИ, и
   // expo-image кросс-фейдит с него на результат — человек видит чужую картинку, потом моргание
   // (owner 2026-08-01). Поэтому ждём onLoad, а не приход URL.
   const showingResult = resultUri != null && !awaitingPaint;
+  // Кнопка ухода есть только у результата товара и только вместе со своей пометкой рекламы.
+  const storeCta = subject?.kind === 'product' && showingResult && adLine != null;
   const { height: winH, width: winW } = useWindowDimensions();
   // M-04: касса внутри шторки — ряд из 3–4 пакетов с `flex: 1`. В узком окне на пакет
   // приходилось ~38 dp, и «249 ₽» переносился по знакам. Ниже порога ряд становится колонкой.
@@ -367,7 +475,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
           { paddingBottom: insets.bottom + space.lg, paddingHorizontal: fit.gutter },
         ]}
       >
-        {item == null ? null : (
+        {subject == null ? null : (
           <>
             <Text
             style={[styles.title, fit.narrow && { fontSize: fit.sheetTitleFontSize }]}
@@ -399,7 +507,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
                       uri={resultUri}
                       style={StyleSheet.absoluteFill}
                       contentFit="fill"
-                      recyclingKey={`tryon-${item.id}-result-back`}
+                      recyclingKey={`tryon-${subject.key}-result-back`}
                     />
                   ) : null}
                   {/* recyclingKey меняется вместе с ИСТОЧНИКОМ. При неизменном ключе expo-image
@@ -410,7 +518,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
                     uri={hero}
                     style={StyleSheet.absoluteFill}
                     contentFit={resultUri ? 'contain' : 'cover'}
-                    recyclingKey={`tryon-${item.id}-${resultUri ? 'result' : 'source'}`}
+                    recyclingKey={`tryon-${subject.key}-${resultUri ? 'result' : 'source'}`}
                     onLoad={awaitingPaint ? () => setAwaitingPaint(false) : undefined}
                   />
                 </PinchZoom>
@@ -443,7 +551,30 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
                 Чтобы вещь села точно: фото в полный рост, анфас, при хорошем свете.
               </Text>
             ) : null}
-            {item?.tryon_photo_ok === false && !noCredits ? (
+            {/* Товар магазина (legal 05.10): по результату человек решает о покупке, поэтому
+                прямо говорим, что это не фото. У вещи Даром такой строки нет и не было. */}
+            {subject.kind === 'product' && showingResult ? (
+              <Text style={styles.note}>
+                Изображение создано автоматически. Посадка и цвет могут отличаться.
+              </Text>
+            ) : null}
+            {storeCta ? (
+              // Стоит выше кассы и «Другого фото»: результат уже есть, и следующее действие по
+              // нему одно. Остаётся на месте и когда примерки кончились: уход в магазин бесплатный.
+              <View>
+                <Button
+                  label={SHOP_COPY.toStore}
+                  onPress={goOut}
+                  loading={outBusy}
+                  disabled={outBusy}
+                  accessibilityRole="link"
+                />
+                <Text style={styles.ad} numberOfLines={1} accessibilityLabel={adLine ?? undefined}>
+                  {adLine}
+                </Text>
+              </View>
+            ) : null}
+            {subject.roughPhoto && !noCredits ? (
               // PM-gate: винит ФОТО, не владельца; false-only (легаси-null молчит), кнопку не блокирует.
               <Text style={styles.note}>Фото вещи не студийное — примерка может быть неточной.</Text>
             ) : null}
@@ -496,6 +627,8 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
               <>
                 <Button
                   label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
+                  // Залитая кнопка на экране одна: рядом с «В магазин» повтор примерки уходит в контур.
+                  variant={storeCta ? 'ghost' : 'primary'}
                   onPress={() => void runWithPhoto()}
                   loading={stage === 'busy'}
                   disabled={stage === 'busy'}
@@ -530,6 +663,16 @@ const styles = StyleSheet.create({
   // невысоких экранах — там кадр целиком держит contain, а не пропорция коробки.
   heroTall: { width: '100%', aspectRatio: RESULT_RATIO },
   hint: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
+  // Пометка рекламы под «В магазин»: те же метрики, что у строки в доке экрана товара (D-0.31).
+  ad: {
+    marginTop: 8,
+    textAlign: 'center',
+    fontFamily: font.regular,
+    fontSize: 8.5,
+    lineHeight: 12,
+    color: color.muted,
+    opacity: 0.55,
+  },
   heroEmpty: { backgroundColor: color.surfaceSunk },
   chip: {
     position: 'absolute',

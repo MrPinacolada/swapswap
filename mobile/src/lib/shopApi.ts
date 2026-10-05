@@ -15,6 +15,7 @@ import type {
   ShopFeedQuery,
   ShopFilters,
   ShopFilterWithout,
+  ShopMissed,
   ShopProductAttrs,
   ShopProductDetail,
   ShopRelaxChip,
@@ -193,6 +194,9 @@ export function parseProductCard(raw: unknown): ShopProductCard {
     // сторону безопасно: человеку предложат добавить то, что уже добавлено, а ручка идемпотентна.
     // Обратное враньё спрятало бы действие насовсем (разбор из `wardrobe/wardrobeRow.ts`).
     in_wardrobe: r.in_wardrobe === true,
+    // 05.10: поля нет на бэке старее OTA. Там товар не примеряется вовсе, поэтому «нет» здесь
+    // правда, а не осторожность: пилюля не обещает того, чего сервер не умеет.
+    tryon_available: r.tryon_available === true,
   };
 }
 
@@ -396,6 +400,16 @@ export function parseFilters(raw: unknown): ShopFilters {
 export function parseWardrobeToggle(raw: unknown): ShopWardrobeResponse {
   const r = obj(raw);
   return { in_wardrobe: r.in_wardrobe === true, wardrobe_item_id: num(r.wardrobe_item_id) };
+}
+
+/** `GET /shop/missed`: мусорные строки (нет id товара или времени) отбрасываются, а не роняют полку. */
+export function parseShopMissed(raw: unknown): ShopMissed[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((x) => obj(x))
+    .filter((r) => r.product != null && typeof r.swiped_left_at === 'string')
+    .map((r) => ({ product: parseProductCard(r.product), swiped_left_at: r.swiped_left_at as string }))
+    .filter((m) => m.product.id > 0);
 }
 
 export function parseUnseenCount(raw: unknown): number {

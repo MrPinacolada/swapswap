@@ -204,6 +204,11 @@ async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int
     await enforce(redis, _swipe_signal_windows(settings, user_id))
 
 
+#: Потолок попыток примерки товара Shop (см. `_shop_action_windows`, security 05.10 M-2).
+TRYON_TARGET_PER_MIN = 6
+TRYON_TARGET_PER_DAY = 60
+
+
 def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[Window]:
     """Security 21.09 (M-3): `POST /shop/*/out|favorite|skip` пишут строку на каждый вызов
     (`shop_out_clicks` ещё и сверяется с кабинетом сети) — тот же анти-DoS-потолок, что у
@@ -221,6 +226,12 @@ def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[
     # остаётся в окнах действий: открытие шторки реже листания, а проходов по каталогу больше.
     if action in ("feed", "search"):
         per_min, per_day = settings.shop_feed_rate_per_min, settings.shop_feed_rate_per_day
+    elif action == "tryon_target":
+        # Security 05.10 (M-2): примерка товара качает кадр с CDN магазина и декодирует его ДО
+        # дневного капа и списания, а отказ после этого слот не тратит. Без своего потолка один
+        # кредит и битое фото тела давали бесконечные походы на CDN. Живая примерка — минуты на
+        # штуку, так что 6 в минуту и 60 в сутки человеку не мешают.
+        per_min, per_day = TRYON_TARGET_PER_MIN, TRYON_TARGET_PER_DAY
     else:
         per_min, per_day = settings.shop_action_rate_per_min, settings.shop_action_rate_per_day
     return [

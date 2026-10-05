@@ -45,6 +45,7 @@ const rawCard = {
   status: 'ACTIVE',
   group_key: 'OUTERWEAR',
   in_wardrobe: false,
+  tryon_available: false,
 };
 
 describe('buildShopFeedQuery', () => {
@@ -155,6 +156,15 @@ describe('parseProductCard', () => {
     expect(parseProductCard({ ...rawCard, in_wardrobe: 1 }).in_wardrobe).toBe(false);
     // Карточка целиком без поля (бэк старее OTA) разбирается и не роняет ленту.
     expect(parseProductCard({ id: 1 }).in_wardrobe).toBe(false);
+  });
+
+  it('tryon_available (05.10): пилюлю «Try on» у товара включает только явное true с сервера', () => {
+    // Бэк старее OTA поля не шлёт и товар не примеряет: «нет» здесь правда. Мусор тоже «нет»,
+    // иначе пилюля пообещала бы примерку, в которой сервер откажет.
+    expect(parseProductCard({ ...rawCard, tryon_available: true }).tryon_available).toBe(true);
+    expect(parseProductCard({ ...rawCard, tryon_available: undefined }).tryon_available).toBe(false);
+    expect(parseProductCard({ ...rawCard, tryon_available: 'true' }).tryon_available).toBe(false);
+    expect(parseProductCard({ id: 1 }).tryon_available).toBe(false);
   });
 
   it('group_key едет в карточку (гейт «Try on»), без поля null', () => {

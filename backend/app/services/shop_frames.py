@@ -333,6 +333,67 @@ def wardrobe_frame(prod: ShopProduct, settings: Settings | None = None) -> Wardr
     return WardrobeFrame(entry=entry, src=src, packshot=False, box=_box(src))
 
 
+@dataclass(frozen=True)
+class TryonFrame:
+    """Кадр товара, который уходит провайдеру примерки как фото вещи (см. `tryon_frame`)."""
+
+    #: Элемент `pictures` как есть: строка-оригинал либо словарь с `preview_key` нашего S3.
+    entry: Any
+    src: str
+    #: Откуда кадр: `tryon` — лучший `tryon_fit`; `packshot` — годного для примерки нет, взят
+    #: пэкшот; `first` — разбора кадров у товара ещё нет, взят первый кадр показа. Уезжает в
+    #: событие примерки: по нему видно, какие кадры дают нормальный результат.
+    source: str
+
+
+def tryon_frame(prod: ShopProduct, settings: Settings | None = None) -> TryonFrame | None:
+    """Какой кадр товара отдавать примерке из ленты (владелец 05.10: кадр выбирает оценка
+    нейронки, а не порядок магазина).
+
+    Порядок: лучший `tryon_fit` (от 1: ноль промптом объявлен «непригоден»), иначе лучший пэкшот
+    (от `WARDROBE_PACKSHOT_MIN`: вещь одна на ровном фоне, провайдер такую читает). Разбор был, и
+    НИ ОДИН кадр не годится — примерки у товара нет (None): платная услуга по кадру, который
+    нейронка сама назвала негодным, хуже отказа (product-гейт 05.10).
+
+    Разбора ещё НЕ было (партия до товара не дошла, набор кадров сменился, разбор упал) — первый
+    кадр показа, как у вещи Даром без `best_tryon_photo_index`: молчание нейронки не вердикт
+    «не годится».
+
+    None также у карточки без единой картинки. Рамка вещи (`frame_analysis.box`) здесь не
+    применяется: она относится к кадру для шкафа, а провайдеру примерки нужен кадр целиком.
+    """
+    entries = [
+        (entry, src)
+        for entry in ordered_pictures(prod, settings)
+        if (src := picture_src(entry)) is not None
+    ]
+    if not entries:
+        return None
+    flags = frame_flags(prod)
+    if not any(isinstance(flags.get(src), dict) for _entry, src in entries):
+        entry, src = entries[0]
+        return TryonFrame(entry=entry, src=src, source="first")
+
+    def _best(key: str, floor: int) -> tuple[Any, str] | None:
+        # max по стабильному порядку показа — то же правило и та же причина, что в
+        # `wardrobe_frame`: при равных баллах выбор не должен прыгать от запуска к запуску.
+        best: tuple[Any, str] | None = None
+        best_fit = floor - 1
+        for entry, src in entries:
+            fit = _fit(flags, src, key)
+            if fit is not None and fit > best_fit:
+                best, best_fit = (entry, src), fit
+        return best
+
+    tryon = _best("tryon_fit", 1)
+    if tryon is not None:
+        return TryonFrame(entry=tryon[0], src=tryon[1], source="tryon")
+    pack = _best("packshot_fit", WARDROBE_PACKSHOT_MIN)
+    if pack is not None:
+        return TryonFrame(entry=pack[0], src=pack[1], source="packshot")
+    return None
+
+
 def analysis_is_current(prod: ShopProduct, settings: Settings) -> bool:
     """Позицию НЕ надо отправлять: есть результат для текущего набора кадров (любой уверенности)
     или исчерпаны попытки на этот же набор."""

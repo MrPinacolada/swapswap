@@ -132,6 +132,7 @@ from app.models.shop import (
 from app.models.shop_out_intent import ShopOutIntent, coarse_day, product_token
 from app.models.shop_out_intent import random_id as intent_random_id
 from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
+from app.models.tryon_result import TryOnResult
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
@@ -171,6 +172,7 @@ from app.services.category_service import SIZE_SCALE_OPTIONS
 from app.services.shop_frames import ordered_pictures
 from app.services.shop_signal_service import PRICE_BAND_EDGES
 from app.services.storage import StorageProvider
+from app.services.tryon import TRYON_FIT_GROUPS
 from app.shop.registry import CONNECTORS
 
 Position = Literal["main", "kids"]
@@ -1512,6 +1514,32 @@ async def in_wardrobe_ids(
     )
 
 
+def product_branch(prod: ShopProduct, st: ShopStore) -> str:
+    """Ветка товара (`women` / `kids`): `attrs.branch`, иначе по размещению магазина. То же
+    правило, что SQL-выражение в `_visible_where`, только на объекте."""
+    raw = (prod.attrs or {}).get("branch")
+    if isinstance(raw, str) and raw:
+        return raw
+    return "kids" if st.placement == ShopPlacement.KIDS else "women"
+
+
+def tryon_available(prod: ShopProduct, st: ShopStore, group_key: str | None) -> bool:
+    """Можно ли примерить товар из ленты (05.10). Один гейт на двоих: по нему карточка решает,
+    рисовать ли пилюлю «Try on», и по нему же `POST /tryon` принимает товар (`tryon_target`),
+    поэтому пилюля не обещает того, в чём сервер откажет.
+
+    Группа — те же примеряемые, что у вещи Даром (D-57). Детская ветка не примеряется: люди у нас
+    взрослые (product-гейт 05.10). Кадр — `shop_frames.tryon_frame`: если нейронка разобрала
+    кадры и ни один не годится, примерки нет.
+    """
+    return (
+        prod.status == ShopProductStatus.ACTIVE
+        and group_key in TRYON_FIT_GROUPS
+        and product_branch(prod, st) != "kids"
+        and shop_frames.tryon_frame(prod) is not None
+    )
+
+
 def _card(
     storage: StorageProvider,
     prod: ShopProduct,
@@ -1550,6 +1578,7 @@ def _card(
         status=prod.status,
         group_key=group_key,
         in_wardrobe=in_wardrobe,
+        tryon_available=tryon_available(prod, st, group_key),
     )
 
 
@@ -2599,6 +2628,82 @@ async def skip(
     return until, fresh
 
 
+# ── «Мимо»: смахнутые товары на полке избранного (05.10) ──────────────────────────────────────
+
+
+async def list_missed(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    within_hours: int,
+    limit: int,
+    storage: StorageProvider,
+) -> list[tuple[ShopProductCard, datetime]]:
+    """Свежие свайпы влево в ленте Shop, новые первыми — полка «Мимо» в избранном (владелец
+    05.10: смахнутые товары туда не попадали). Окно то же, что у вещей Даром, хотя скрыт товар
+    дольше (`shop_skip_days`): полка про «передумала», а не про всё, что скрыто.
+
+    Показываем только то, что вернуть можно: товар в продаже, магазин живой, срок скрытия не
+    истёк (истёк — товар и так вернулся в ленту сам). Иначе тап по плитке был бы тупиком."""
+    cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
+    rows = (
+        await session.execute(
+            select(ShopSwipeLeft.product_id, ShopSwipeLeft.created_at)
+            .join(ShopProduct, ShopProduct.id == ShopSwipeLeft.product_id)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .where(
+                ShopSwipeLeft.user_id == user_id,
+                ShopSwipeLeft.created_at > cutoff,
+                ShopSwipeLeft.until > func.now(),
+                ShopProduct.status == ShopProductStatus.ACTIVE,
+                *_on_sale_where(),
+                *_store_live_where(),
+            )
+            .order_by(ShopSwipeLeft.created_at.desc(), ShopSwipeLeft.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    if not rows:
+        return []
+    ids = [int(pid) for pid, _at in rows]
+    cards = {c.id: c for c in cards_for(storage, await _hydrate(session, ids), ids)}
+    return [(cards[int(pid)], at) for pid, at in rows if int(pid) in cards]
+
+
+async def reclaim(
+    session: AsyncSession, *, user_id: int, product_id: int, within_hours: int
+) -> None:
+    """Отменить свежий свайп влево: товар возвращается в ленту (зеркало `swipe_service.reclaim`).
+    404 — свежего скипа нет (уже вернули, окно прошло); 409 — товар больше не в продаже.
+
+    Строка скрытия удаляется целиком, и вместе с ней уходит отказ из ночного вкуса (он читает
+    `shop_swipes_left`). Запись SKIP в журнале решений остаётся: журнал это история, а не
+    состояние."""
+    cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
+    row = await session.scalar(
+        select(ShopSwipeLeft)
+        .where(
+            ShopSwipeLeft.user_id == user_id,
+            ShopSwipeLeft.product_id == product_id,
+            ShopSwipeLeft.created_at > cutoff,
+            ShopSwipeLeft.until > func.now(),
+        )
+        .with_for_update()
+    )
+    if row is None:
+        raise AppError("missed_swipe_not_found", "Свежий пропуск для этого товара не найден.", 404)
+    found = (
+        await session.execute(
+            select(ShopProduct, ShopStore)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .where(ShopProduct.id == product_id, *_on_sale_where())
+        )
+    ).first()
+    if found is None or found[0].status != ShopProductStatus.ACTIVE or not _store_live(found[1]):
+        raise AppError("item_not_available", "Товар уже недоступен.", 409)
+    await session.delete(row)
+
+
 @dataclass(frozen=True)
 class SavedProduct:
     """Строка сохранённого для склейки с избранным Даром (`GET /favorites/all`)."""
@@ -2680,16 +2785,14 @@ async def out(
     product_id: int,
     sku_id: int | None,
     subid: str,
-    in_wardrobe: bool = False,
 ) -> str:
     """`POST /shop/products/{id}/out`: ссылка с subid + строка `shop_out_clicks` + событие.
     `subid` — хэш сессии от роутера; `user_id` сюда не приходит и не пишется (§0).
 
-    `in_wardrobe` — БУЛЕВ признак «на момент ухода товар лежал у неё в шкафу», посчитанный
-    роутером. Именно булев и именно снаружи: путь «положила в гардероб → ушла в магазин» владелец
-    хочет видеть числом, а поток `analytics_events` обезличен (D-60), и класть сюда `user_id`
-    ради того же ответа нельзя. Флаг снимается В МОМЕНТ ухода: вещь потом уберут из шкафа, и
-    восстановить состояние задним числом будет нечем.
+    Признаки, которые знает только роутер про человека («товар в шкафу», «примеряла», откуда
+    нажата кнопка), в это событие больше не идут: они копятся почасовыми счётчиками без сессии
+    и товара (`shop_signal_service.bump_out_context`, security 05.10 M-1). Здесь остаётся то,
+    что про уход и так видно в `shop_out_clicks`: товар, магазин, размер, сессия.
     """
     prod, st = await _load_openable(session, product_id)
     template = prod.out_url
@@ -2705,18 +2808,11 @@ async def out(
     if not url.lower().startswith(("http://", "https://")):
         raise AppError("not_found", "Ссылка магазина недоступна.", 404)
     session.add(ShopOutClick(product_id=prod.id, sku_id=sku_id, subid=subid))
-    # D-60 (security 24.09, перепроверка): при `in_wardrobe = true` товар в событие НЕ кладём.
-    # Иначе джойн `analytics_events(product_id, in_wardrobe)` ↔ `wardrobe_items(user_id,
-    # shop_product_id)` почти всегда давал ровно одного человека — и вместе с ним всю его
-    # аналитическую сессию по `session_id`. Магазин и сам признак остаются: путь «гардероб →
-    # магазин» владелец смотрит числом, а не по товарам.
     props: dict[str, Any] = {
         "store_id": st.id,
         "sku": sku_id is not None,
-        "in_wardrobe": in_wardrobe,
+        "product_id": prod.id,
     }
-    if not in_wardrobe:
-        props["product_id"] = prod.id
     analytics.emit(session, "shop_out", session_id=subid, props=props)
     return url
 
@@ -2728,6 +2824,41 @@ async def load_openable(session: AsyncSession, *, product_id: int) -> ShopProduc
     SELECT по первичному ключу на редкой ручке."""
     prod, _store = await _load_openable(session, product_id)
     return prod
+
+
+async def tried_on(session: AsyncSession, *, user_id: int, product_id: int) -> bool:
+    """Примерял ли человек этот товар (есть сохранённый результат). Читает роутер ухода: признак
+    уезжает в событие булевым, `out()` про человека не знает (§0)."""
+    return bool(
+        await session.scalar(
+            select(
+                exists().where(
+                    TryOnResult.user_id == user_id, TryOnResult.shop_product_id == product_id
+                )
+            )
+        )
+    )
+
+
+async def tryon_target(
+    session: AsyncSession, *, product_id: int
+) -> tuple[ShopProduct, str, shop_frames.TryonFrame]:
+    """Товар для примерки из ленты: (товар, его тип-группа, кадр для провайдера).
+
+    404 — те же, что у экрана товара (нет, погашен, магазин выключен). 422 `tryon_not_available`
+    — товар есть, но примерить его нельзя: гейт `tryon_available`, тот же, по которому карточка
+    рисует пилюлю. Клиентский гейт обходится прямым POST, поэтому сервер проверяет сам.
+    """
+    prod, st = await _load_openable(session, product_id)
+    group_key = (
+        await session.scalar(select(Category.group_key).where(Category.key == prod.category_key))
+        if prod.category_key
+        else None
+    )
+    frame = shop_frames.tryon_frame(prod)
+    if frame is None or group_key is None or not tryon_available(prod, st, group_key):
+        raise AppError("tryon_not_available", "Этот товар нельзя примерить виртуально.", 422)
+    return prod, group_key, frame
 
 
 async def record_out_intent(session: AsyncSession, *, user_id: int, product: ShopProduct) -> None:

@@ -32,13 +32,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import ShopInteractionOutcome, ShopPlacement
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_interaction import LANE_ADULT, LANE_KIDS_SHOP, ShopInteraction
 from app.models.shop_product_features import ShopProductFeatures
 from app.schemas.shop import ShopDecisionIn
-from app.services import feed_log, shop_features
+from app.services import analytics, feed_log, shop_features
 from app.services.category_service import ATOMIC_TO_GROUP
 from app.shop.connectors.base import tokens
 
@@ -399,6 +400,119 @@ async def record_search(
             created_at=now.replace(second=0, microsecond=0),
         )
     )
+
+
+# ── Контекст ухода в магазин: почасовые счётчики (security 05.10, M-1) ─────────────────────────
+
+#: Ключ счётчиков контекста за час, `outctx:{начало часа, unix}`. Поле — `entry|w|t`.
+OUT_CONTEXT_PREFIX = "outctx:"
+#: Ключ, который крон забрал в работу (RENAME атомарен: поздний инкремент того же часа ляжет
+#: в новый ключ и уедет следующим прогоном, а не потеряется).
+OUT_CONTEXT_FLUSHING = "outctx-flushing:"
+#: Сколько живёт несброшенный час, если воркер лежит: потом счётчик теряется, а не копится.
+OUT_CONTEXT_KEEP_SEC = 3 * 86_400
+
+
+def out_context_hour(ts: float) -> int:
+    return int(ts // 3600 * 3600)
+
+
+async def bump_out_context(
+    redis: Redis, *, entry: str | None, in_wardrobe: bool, after_tryon: bool
+) -> None:
+    """Уход в магазин → +1 к почасовому счётчику «откуда нажата кнопка × был ли товар в шкафу ×
+    примеряла ли». Ни человека, ни сессии, ни товара, ни времени точнее часа: строки на уход
+    нет вовсе, в базу попадает только агрегат за прошедший час (`flush_out_context`).
+
+    Почему не событие на уход (так было первым заходом 05.10): у `analytics_events.id` сквозная
+    последовательность, и событие контекста, записанное сразу за кликом, склеивалось с ним по
+    соседнему id, а клик несёт сессию и товар (security 05.10, M-1, перепроверка).
+
+    Срок ключа — граница по сетке часа (EXPIREAT), одинаковая для всех уходов часа: продление на
+    каждом уходе отдавало бы время ухода через TTL. Best-effort: счётчик не важнее ссылки."""
+    try:
+        hour = out_context_hour(time.time())
+        field = f"{entry or ''}|{int(in_wardrobe)}|{int(after_tryon)}"
+        key = f"{OUT_CONTEXT_PREFIX}{hour}"
+        pipe = redis.pipeline(transaction=True)
+        pipe.hincrby(key, field, 1)
+        pipe.expireat(key, hour + OUT_CONTEXT_KEEP_SEC)
+        await pipe.execute()
+    except Exception:  # noqa: BLE001 — Valkey-хиккап не роняет уход в магазин
+        _log.warning("shop out context counter skipped: Valkey unavailable")
+
+
+async def flush_out_context(
+    session: AsyncSession, redis: Redis, *, now: float
+) -> tuple[int, list[str]]:
+    """Прошедшие часы счётчиков → строки `shop_out_context` (по одной на сочетание признаков за
+    час). Текущий час не трогаем: он ещё копится. Caller commits; ключ удаляется после
+    успешного коммита вызывающим (`drop_out_context_keys`), чтобы падение базы не стёрло часы.
+
+    Возвращает (сколько строк записано, какие ключи забраны): удалять вызывающий обязан ровно
+    эти ключи, а не все `outctx-flushing:*` (security 05.10, LOW). Час, строки которого уже есть
+    в базе (Valkey моргнул между коммитом и удалением), второй раз не пишется."""
+    current = out_context_hour(now)
+    written = 0
+    taken: list[str] = []
+    async for raw in redis.scan_iter(match=f"{OUT_CONTEXT_PREFIX}*", count=200):
+        key = raw.decode() if isinstance(raw, bytes) else str(raw)
+        try:
+            hour = int(key.removeprefix(OUT_CONTEXT_PREFIX))
+        except ValueError:
+            continue
+        if hour >= current:
+            continue
+        flushing = f"{OUT_CONTEXT_FLUSHING}{hour}"
+        if await redis.exists(flushing):
+            # Прошлый прогон забрал, но не дописал: сначала доливаем новый хвост туда же.
+            tail: dict[Any, Any] = await redis.hgetall(key)  # type: ignore[misc]
+            for field, value in tail.items():
+                await redis.hincrby(flushing, field, int(value))  # type: ignore[misc]
+            await redis.delete(key)
+        else:
+            await redis.rename(key, flushing)
+    async for raw in redis.scan_iter(match=f"{OUT_CONTEXT_FLUSHING}*", count=200):
+        key = raw.decode() if isinstance(raw, bytes) else str(raw)
+        try:
+            hour = int(key.removeprefix(OUT_CONTEXT_FLUSHING))
+        except ValueError:
+            continue
+        taken.append(key)
+        hour_iso = datetime.fromtimestamp(hour, UTC).isoformat()
+        already = await session.scalar(
+            select(AnalyticsEvent.id)
+            .where(
+                AnalyticsEvent.event_type == "shop_out_context",
+                AnalyticsEvent.props["hour"].astext == hour_iso,
+            )
+            .limit(1)
+        )
+        if already is not None:
+            continue
+        counts: dict[Any, Any] = await redis.hgetall(key)  # type: ignore[misc]
+        for field, value in counts.items():
+            f = field.decode() if isinstance(field, bytes) else str(field)
+            entry, w, t = (f.split("|") + ["", "0", "0"])[:3]
+            analytics.emit(
+                session,
+                "shop_out_context",
+                props={
+                    "hour": hour_iso,
+                    "entry": entry,
+                    "in_wardrobe": w == "1",
+                    "after_tryon": t == "1",
+                    "count": int(value),
+                },
+            )
+            written += 1
+    return written, taken
+
+
+async def drop_out_context_keys(redis: Redis, keys: Sequence[str]) -> None:
+    """После коммита `flush_out_context`: удаляются ровно забранные этим прогоном часы."""
+    if keys:
+        await redis.delete(*keys)
 
 
 async def bump_out(session: AsyncSession, redis: Redis, *, user_id: int, product_id: int) -> None:

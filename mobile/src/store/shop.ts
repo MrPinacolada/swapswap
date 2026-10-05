@@ -39,6 +39,9 @@ interface ShopState {
    *  перечитывает ленту ради одного булева. */
   lastWardrobe: ShopWardrobeNote | null;
   wardrobeSeq: number;
+  /** Порядковый номер «колоду надо перечитать» (05.10): товар вернули в ленту с полки «Мимо»,
+   *  а колода Shop живёт своим состоянием и на фокус не перечитывается. */
+  feedReloadSeq: number;
   dispatchUnseen: (action: UnseenAction) => void;
   /** Свежий счётчик с сервера (вход в приложение / возврат из фона). */
   refreshUnseen: () => Promise<void>;
@@ -50,6 +53,8 @@ interface ShopState {
   noteWardrobe: (productId: number, inWardrobe: boolean) => void;
   /** Лента: забрать запись об уходе (плашка показана). */
   takeReturn: () => ShopReturn | null;
+  /** Полка «Мимо»: товар вернулся в ленту, колоде перечитаться. */
+  reloadFeed: () => void;
 }
 
 export const useShop = create<ShopState>((set, get) => ({
@@ -58,6 +63,8 @@ export const useShop = create<ShopState>((set, get) => ({
   outSeq: 0,
   lastWardrobe: null,
   wardrobeSeq: 0,
+  feedReloadSeq: 0,
+  reloadFeed: () => set({ feedReloadSeq: get().feedReloadSeq + 1 }),
   dispatchUnseen: (action) => set({ unseenCount: unseenReduce(get().unseenCount, action) }),
   refreshUnseen: async () => {
     if (!SHOP_FEED) return;

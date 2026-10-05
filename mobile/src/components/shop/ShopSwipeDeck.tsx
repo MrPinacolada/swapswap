@@ -23,7 +23,7 @@ import type { DeckTail } from '../../lib/deckTail';
 import { CardAttention, SHOP_INFO_OPENED_MIN_MS } from '../../lib/feedSignals';
 import type { CardAttentionSnapshot } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
-import { deckControlsGap } from '../../lib/narrowLayout';
+import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
 import { SHOP_PREFETCH_FRAMES } from '../../lib/shopCard';
 import { formatRub } from '../../lib/shopScreen';
 import { bannerTouch } from '../../store/bannerReveal';
@@ -37,14 +37,16 @@ import { ShopSwipeCard } from './ShopSwipeCard';
 /**
  * Колода SWAP Shop (кадр 7). Та же механика, что у `feed/SwipeDeck` (пружина, порог коммита,
  * детент, стопка из двух карточек с общим `dragProgress`), но без всего, что в Shop не живёт:
- * корешка «Хочу забрать», нуджа бота, второго экрана карточки, примерки и чипа хозяйки. Правый
+ * корешка «Хочу забрать», нуджа бота, второго экрана карточки и чипа хозяйки. Правый
  * свайп = сохранить (бесплатно, без корешка, D-0.21), левый = скрыть на 7 дней (D-0.9).
  *
- * Тапы: по строке бренда — экран магазина (фрейм из `SwipeCard.onStoreFrame`, проверяется ДО
+ * Тапы: по пилюле «Try on» — примерка товара (05.10; зона та же, что в общей деке: пилюлю рисует
+ * общий `CardChrome`, и стоит она там же; проверяется первой, иначе тап по ней листал бы фото);
+ * по строке бренда — экран магазина (фрейм из `SwipeCard.onStoreFrame`, проверяется ДО
  * инфо-полосы, как чип хозяйки в общей деке); по инфо-полосе карточки — экран товара (та же ручка
  * «подробнее», что у вещи; фрейм приходит из `SwipeCard.onInfoLayout`); по фото — листание
  * кадров, а при одном кадре тоже экран товара. Скринридер: действия «Сохранить», «Мимо»,
- * «Подробнее», «Магазин».
+ * «Подробнее», «Примерить», «Магазин».
  *
  * Отдельная дека, а не `renderCard` в общей: у общей 800 строк логики вещи, а Shop нужны только
  * жесты. Карточку рисует `ShopSwipeCard` = `SwipeCard kind="product"`.
@@ -69,6 +71,9 @@ interface Props {
   onPress?: (product: ShopProductCard) => void;
   /** Тап по строке бренда на карточке → экран магазина (`ShopStore {id: product.store.id}`). */
   onStorePress?: (product: ShopProductCard) => void;
+  /** Тап по пилюле «Try on» → шторка примерки товара. Зона живёт только у карточек с
+   * `tryon_available`: по этому же флагу пилюля нарисована. */
+  onTryOn?: (product: ShopProductCard) => void;
   /** Колода близка к концу — экран догружает следующую страницу. */
   onNeedMore?: () => void;
   /** Хвост колоды (`lib/deckTail`): пустая дека при странице в пути рисует скелетон, при упавшей
@@ -94,6 +99,9 @@ const INFO_SLOP = 6;
 /** Слоп строки бренда: фрейм строки уже раздат в `CardChrome` до 31 (15 + 2×8), с 2×9 = 49 ≥ 44. */
 const STORE_SLOP_X = 6;
 const STORE_SLOP_Y = 9;
+/** Высота верхней полосы, в которой правый угол карточки отдан пилюле «Try on»: то же число,
+ * что у общей деки (`feed/SwipeDeck.TRYON_HIT_H`), потому что пилюля одна и та же. */
+const TRYON_HIT_H = 62;
 
 interface CardHandle {
   fling: (dir: ShopSwipeDirection) => void;
@@ -112,12 +120,18 @@ const Card = forwardRef<
     onSwiped: (d: ShopSwipeDirection) => void;
     onPress?: (p: ShopProductCard) => void;
     onStorePress?: (p: ShopProductCard) => void;
+    onTryOn?: (p: ShopProductCard) => void;
     dragProgress: SharedValue<number>;
     /** S-LOG: сменился кадр / был пинч-зум — сигналы верхней карточки. */
     onSignal?: (kind: 'photo' | 'zoom') => void;
   }
->(function Card({ product, active, onSwiped, onPress, onStorePress, dragProgress, onSignal }, ref) {
+>(function Card(
+  { product, active, onSwiped, onPress, onStorePress, onTryOn, dragProgress, onSignal },
+  ref,
+) {
   const { width } = useWindowDimensions();
+  // Ширина зоны пилюли считается от живой ширины карточки, как в общей деке (M-04).
+  const tryOnHitW = tryOnHitWidth(width - DECK_PAD_H * 2);
   const offX = width * 1.4;
   const threshold = width * 0.25;
   const tx = useSharedValue(0);
@@ -168,7 +182,10 @@ const Card = forwardRef<
     },
     [storeFrame],
   );
-
+  // Пилюля есть только при `tryon_available` (её рисует `CardChrome` по тому же флагу), и зона
+  // живёт вместе с ней: без пилюли правый верхний угол остаётся обычным листанием фото.
+  const canTryOn = !!onTryOn && product.tryon_available;
+  const openTryOn = useCallback(() => onTryOn?.(product), [onTryOn, product]);
 
   const fling = useCallback(
     (dir: ShopSwipeDirection) => {
@@ -233,6 +250,10 @@ const Card = forwardRef<
     .maxDuration(250)
     .onEnd((e, success) => {
       if (!success) return;
+      if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - tryOnHitW) {
+        runOnJS(openTryOn)();
+        return;
+      }
       // Строка бренда — внутри инфо-полосы, поэтому проверяется ДО неё.
       if (hasStore && inFrame(storeFrame.value, e.x, e.y, STORE_SLOP_X, STORE_SLOP_Y)) {
         runOnJS(openStore)();
@@ -288,6 +309,7 @@ const Card = forwardRef<
                 { name: 'take', label: 'Сохранить' },
                 { name: 'skip', label: 'Мимо' },
                 { name: 'open', label: 'Подробнее' },
+                ...(canTryOn ? [{ name: 'tryon', label: 'Примерить' }] : []),
                 ...(hasStore ? [{ name: 'store', label: `Магазин ${product.store.name}` }] : []),
               ]
             : undefined
@@ -302,6 +324,9 @@ const Card = forwardRef<
               return;
             case 'open':
               open();
+              return;
+            case 'tryon':
+              openTryOn();
               return;
             case 'store':
               openStore();
@@ -339,6 +364,7 @@ export function ShopSwipeDeck({
   onSwipe,
   onPress,
   onStorePress,
+  onTryOn,
   onNeedMore,
   tail,
   onRetry,
@@ -486,6 +512,7 @@ export function ShopSwipeDeck({
             onSwiped={onSwiped}
             onPress={onCardPress}
             onStorePress={onStorePress}
+            onTryOn={onTryOn}
             dragProgress={dragProgress}
             onSignal={onCardSignal}
           />

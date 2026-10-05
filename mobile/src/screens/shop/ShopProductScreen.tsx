@@ -28,6 +28,9 @@ import {
 } from '../../api/shop';
 import { swipeQueue } from '../../api/swipeQueue';
 import { PhotoDashes } from '../../components/feed/PhotoDashes';
+import { TryOnSheet } from '../../components/feed/TryOnSheet';
+import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
+import { ShopTryOnRow } from '../../components/shop/ShopTryOnRow';
 import { ShopWardrobeRow } from '../../components/shop/ShopWardrobeRow';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -193,7 +196,8 @@ export function ShopProductScreen() {
       if (!product || outBusy) return;
       setOutBusy(true);
       haptics.commit();
-      productOut(product.id, sku?.id ?? null)
+      // `entry` — откуда открыт этот экран: уезжает меткой в событие ухода (05.10).
+      productOut(product.id, sku?.id ?? null, entry)
         .then(({ url }) => {
           // Security 21.09 (M-2): ссылка приходит из фида магазина; в системный браузер только
           // http(s), никаких tel:/intent:/кастомных схем.
@@ -216,8 +220,17 @@ export function ShopProductScreen() {
         .catch(() => showToast(SHOP_COPY.openFailed))
         .finally(() => setOutBusy(false));
     },
-    [product, outBusy, saved, dispatchUnseen, noteOut, nav, showToast],
+    [product, outBusy, saved, entry, dispatchUnseen, noteOut, nav, showToast],
   );
+
+  // Примерка с экрана товара (05.10): та же шторка, что открывает пилюля в колоде.
+  const tryOnRef = useRef<TryOnSheetHandle>(null);
+  const openTryOn = useCallback(() => {
+    if (product) tryOnRef.current?.openProduct(product);
+  }, [product]);
+  // Ушли в магазин кнопкой под результатом примерки: товар лёг в сохранённые, сердце обязано
+  // это показать.
+  const onTryOnStoreOut = useCallback(() => setSaved(true), []);
 
   const copyErid = useCallback(() => {
     if (!product?.erid) return;
@@ -394,6 +407,9 @@ export function ShopProductScreen() {
                   группе, последней строкой. Под составом и описанием оно на телефоне уезжало бы
                   за нижнюю кромку, и единственное применение карточки ВНУТРИ приложения никто бы
                   не нашёл. Иерархию это не ломает: главный призыв прибит к доку и виден всегда. */}
+              {/* Над «В гардероб»: оба действия про «посмотреть вещь на себе до покупки»,
+                  примерка из них короче. Флаг с сервера тот же, по которому пилюля в ленте. */}
+              {product.tryon_available ? <ShopTryOnRow onPress={openTryOn} /> : null}
               <ShopWardrobeRow
                 state={shopWardrobeRowState({
                   enabled: WARDROBE_ENABLED,
@@ -488,6 +504,7 @@ export function ShopProductScreen() {
           </Pressable>
         ) : null}
       </View>
+      <TryOnSheet ref={tryOnRef} onStoreOut={onTryOnStoreOut} />
     </View>
   );
 }

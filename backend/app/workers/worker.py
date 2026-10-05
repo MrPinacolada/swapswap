@@ -47,6 +47,7 @@ from app.workers.shop import (
     shop_sync_all,
     shop_sync_store,
 )
+from app.workers.shop_out_context import flush_shop_out_context
 from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
 
@@ -226,6 +227,9 @@ class WorkerSettings:
         # Сироты медиа магазинов: 04:30 UTC — после снятия (02:10) и ретеншна (03:xx), чтобы
         # свежие кадры ночного пересъёма успели закоммититься и не попали под уборку.
         cron(shop_media_orphans_sweep, hour=4, minute=30),
+        # Security 05.10 (M-1): почасовые счётчики контекста уходов в магазин → строки агрегата.
+        # Минута 4 — мимо слотов :00/:02/:03/:10 соседних кронов.
+        cron(flush_shop_out_context, minute=4),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

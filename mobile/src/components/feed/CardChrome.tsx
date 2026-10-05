@@ -137,7 +137,9 @@ function productSubject(product: ShopProductCard): ChromeSubject {
     // обычного товара карточка остаётся прежней: бренд, название, «Подробнее».
     facts: productFactChips(product),
     defects: [],
-    hasTryOn: canTryOnGroup(product.group_key),
+    // 05.10: у товара пилюлю решает сервер (`tryon_available`): он знает, есть ли у товара кадр,
+    // годный для примерки. Группа, как у вещи, этого не знает.
+    hasTryOn: product.tryon_available,
   };
 }
 

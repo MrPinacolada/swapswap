@@ -941,7 +941,25 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
     for pid in (in_shelf, plain):
         assert (await api.post(f"/shop/products/{pid}/out", headers=_auth(uid))).status_code == 200
 
+    import time
+
+    from redis.asyncio import Redis
+
+    from app.services import shop_signal_service
+
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        async with sm() as s, s.begin():
+            _n, taken = await shop_signal_service.flush_out_context(s, r, now=time.time() + 3600)
+        await shop_signal_service.drop_out_context_keys(r, taken)
+    finally:
+        await r.aclose()
     async with sm() as s:
+        ctx = list(
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "shop_out_context")
+            )
+        )
         events = list(
             await s.scalars(
                 select(AnalyticsEvent)
@@ -949,12 +967,17 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
                 .order_by(AnalyticsEvent.id)
             )
         )
-    assert [(e.props or {}).get("in_wardrobe") for e in events] == [True, False]
+    # Security 05.10 (M-1): признак шкафа живёт в почасовом агрегате без сессии и товара. Рядом
+    # с сессией клика он сводил пару «сессия + товар» к одному человеку через `wardrobe_items`.
+    by_shelf: dict[bool, int] = {}
+    for e in ctx:
+        p = e.props or {}
+        by_shelf[p["in_wardrobe"]] = by_shelf.get(p["in_wardrobe"], 0) + p["count"]
+    assert by_shelf == {True: 1, False: 1}
+    assert all(e.session_id is None and "product_id" not in (e.props or {}) for e in ctx)
+    assert all("in_wardrobe" not in (e.props or {}) for e in events)
     assert all("user_id" not in (e.props or {}) for e in events)
-    # D-60 (security 24.09): товар из шкафа не попадает в событие — иначе джойн с
-    # `wardrobe_items` по товару вёл бы к одному человеку и его сессии. Без шкафа товар есть.
-    assert "product_id" not in (events[0].props or {})
-    assert (events[1].props or {}).get("product_id") == plain
+    assert [(e.props or {}).get("product_id") for e in events] == [in_shelf, plain]
     assert (events[0].props or {}).get("store_id") == store_id
 
 

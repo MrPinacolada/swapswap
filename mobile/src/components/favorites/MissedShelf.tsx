@@ -3,15 +3,16 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { hoursLeftInWindow } from '../../lib/missedWindow';
 import { color, font, radius, space } from '../../theme';
-import type { MissedItem } from '../../types/missed';
+import type { MissedTile } from '../../lib/missedTiles';
 import { Img } from '../ui/Img';
 
 /** Ширина плитки; фото 88×110, ниже название. */
 const TILE_W = 88;
 
 interface Props {
-  items: MissedItem[];
-  onReclaim: (itemId: number) => void;
+  /** Вещи Даром и товары Shop одной полкой (05.10, `lib/missedTiles`). */
+  items: MissedTile[];
+  onReclaim: (tile: MissedTile) => void;
 }
 
 /**
@@ -34,17 +35,17 @@ function MissedShelfBase({ items, onReclaim }: Props) {
         const photoOpacity = 0.6 + 0.4 * Math.min(1, hoursLeft / 48);
         return (
           <Pressable
-            key={item.id}
-            onPress={() => onReclaim(item.id)}
+            key={item.key}
+            onPress={() => onReclaim(item)}
             accessibilityRole="button"
             accessibilityLabel={`Вернуть «${item.title}» в ленту, осталось ${hoursLeft} ч`}
             style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
           >
-            {item.photos[0] ? (
+            {item.photo ? (
               <Img
-                uri={item.photos[0]}
+                uri={item.photo}
                 style={[styles.photo, { opacity: photoOpacity }]}
-                recyclingKey={`missed-${item.id}`}
+                recyclingKey={`missed-${item.key}`}
               />
             ) : (
               <View style={[styles.photo, styles.photoEmpty, { opacity: photoOpacity }]} />

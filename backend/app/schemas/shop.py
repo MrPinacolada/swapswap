@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -91,6 +92,12 @@ class ShopProductCard(BaseModel):
     # карточку. При выключенном `WARDROBE_ENABLED` всегда false: весь роутер `/wardrobe` в этом
     # режиме отвечает 404, кнопки на клиенте нет, и запрос ради заведомо пустого ответа не нужен.
     in_wardrobe: bool = False
+    # Примерка товара из ленты доступна (05.10): группа примеряемая, ветка не детская и есть кадр,
+    # годный провайдеру (`shop_service.tryon_available`, выбор кадра — `shop_frames.tryon_frame`).
+    # Карточка рисует пилюлю «Try on» по этому флагу, а не по `group_key`: оценок кадров клиент не
+    # знает, и пилюля без годного кадра обещала бы то, в чём `POST /tryon` откажет. Дефолт false:
+    # сборка до флага пилюлю у товара всё равно не обслуживала.
+    tryon_available: bool = False
 
 
 class ShopSkuRead(BaseModel):
@@ -291,8 +298,31 @@ class ShopFeedPage(BaseModel):
     boundary: ShopFeedBoundary | None = None
 
 
+#: Откуда человек ушёл в магазин (05.10): экран товара, открытый из ленты, сохранённых, сетки
+#: магазина или гардероба, либо шторка примерки (`tryon`). Уезжает в событие `shop_out`.
+SHOP_OUT_ENTRIES: frozenset[str] = frozenset({"feed", "favorites", "store", "wardrobe", "tryon"})
+
+
 class ShopOutIn(BaseModel):
     sku_id: int | None = None
+    # Строка, а не `Literal`: это метка для аналитики на денежной ручке, и незнакомое значение
+    # от будущей сборки обязано молча стать «не знаем», а не отказом в уходе в магазин.
+    entry: str | None = None
+
+    @field_validator("entry", mode="before")
+    @classmethod
+    def _known_entry(cls, v: object) -> str | None:
+        return v if isinstance(v, str) and v in SHOP_OUT_ENTRIES else None
+
+
+class ShopMissedRead(BaseModel):
+    """Товар на полке «Мимо» в избранном (05.10): свежий свайп влево в ленте Shop, который можно
+    отменить тапом. Зеркало `MissedItemRead` у вещей Даром, только товар приезжает карточкой."""
+
+    product: ShopProductCard
+    # Когда смахнули (последний раз: повторный скип сдвигает время). Окно возврата считается от
+    # него, как у вещей (`swipe_missed_window_hours`).
+    swiped_left_at: datetime
 
 
 class ShopOutResponse(BaseModel):

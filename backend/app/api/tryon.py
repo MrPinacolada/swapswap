@@ -1,4 +1,5 @@
-"""Virtual try-on endpoint (B-13/D-37).
+"""Virtual try-on endpoint (B-13/D-37). Примеряется вещь Даром (`item_id`) либо товар магазина из
+ленты Shop (`product_id`, 05.10): отличается только то, откуда берётся фото вещи, дальше путь один.
 
 Цель 5 consent + per-user LIFETIME free-quota gated (D-57). The body photo is EXIF-stripped, resized
 (RF-resident), recorded in RF storage FIRST (ст.18 ч.5), sent to the foreign provider, then
@@ -11,8 +12,9 @@ import contextlib
 import logging
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, UploadFile
 from sqlalchemy import select
@@ -25,6 +27,7 @@ from app.api.deps import (
     SessionmakerDep,
     StorageDep,
 )
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
@@ -33,9 +36,20 @@ from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
 from app.models.tryon_result import TryOnResult
 from app.schemas.tryon import TryOnOut, TryOnResultOut
-from app.services import analytics, billing_service, tg_bot_service
+from app.services import (
+    analytics,
+    billing_service,
+    shop_service,
+    tg_bot_service,
+    wardrobe_service,
+)
 from app.services import tryon as tryon_service
-from app.services.images import process_image_async, read_upload_capped
+from app.services.images import (
+    FEED_EXTRA_FORMATS,
+    process_image_async,
+    process_image_full_async,
+    read_upload_capped,
+)
 from app.services.storage import storage_key
 
 router = APIRouter(tags=["tryon"])
@@ -56,6 +70,78 @@ def _best_garment_key(item: Item) -> str:
     return item.photos[0]
 
 
+@dataclass(frozen=True)
+class _Target:
+    """Что примеряем. Дальше по ручке разницы между вещью и товаром нет: провайдеру уходят байты
+    фото и тип-группа, журналам — id и поля события."""
+
+    group_key: str | None
+    item_id: int | None = None
+    product_id: int | None = None
+    #: Вещь Даром: ключ её фото в нашем хранилище, читается перед вызовом провайдера, как раньше.
+    garment_key: str | None = None
+    #: Товар: кадр уже скачан и перекодирован. Его берут ДО записи фото тела: CDN магазина
+    #: отказывает чаще нашего хранилища, и фото тела не должно ложиться в бакет ради примерки,
+    #: которой не будет.
+    garment: bytes | None = None
+    garment_mime: str = "image/jpeg"
+    #: Поля событий примерки товара (источник, магазин, чем выбран кадр); у вещи пусто. Без id
+    #: товара: какие товары примеряют, видно по `tryon_results`, а событию он не нужен (D-60).
+    event_props: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def log_ref(self) -> str:
+        return f"item={self.item_id}" if self.item_id is not None else f"product={self.product_id}"
+
+
+async def _item_target(session: SessionDep, item_id: int) -> _Target:
+    item = await session.get(Item, item_id)
+    if item is None or item.status != ItemStatus.ACTIVE or not item.photos:
+        raise AppError("item_unavailable", "Эту вещь уже нельзя примерить.", 404)
+    category = await session.get(Category, item.category_id)
+    # D-57: серверное зеркало мобильного canTryOnGroup — детское/обувь/сумки/аксессуары/домашнее
+    # не примеряются; клиентский гейт обходится прямым POST, поэтому проверяем и тут.
+    if category is None or category.group_key not in tryon_service.TRYON_FIT_GROUPS:
+        raise AppError("tryon_not_available", "Эту вещь нельзя примерить виртуально.", 422)
+    return _Target(
+        group_key=category.group_key, item_id=item.id, garment_key=_best_garment_key(item)
+    )
+
+
+async def _product_target(session: SessionDep, storage: StorageDep, product_id: int) -> _Target:
+    """Товар магазина: гейты — `shop_service.tryon_target` (те же, по которым карточка рисует
+    пилюлю), кадр — лучший по оценке нейронки (`shop_frames.tryon_frame`), байты — наше превью
+    либо CDN магазина тем же SSRF-защищённым качальщиком, что у гардероба."""
+    if not get_settings().shop_feed_enabled:  # живое чтение, как у роутера /shop
+        raise AppError("not_found", "Не найдено.", 404)
+    prod, group_key, frame = await shop_service.tryon_target(session, product_id=product_id)
+    unavailable = AppError(
+        "tryon_garment_unavailable", "Не получилось взять фото товара. Попробуй ещё раз.", 422
+    )
+    try:
+        raw = await wardrobe_service.shop_frame_bytes(
+            storage, frame, max_bytes=_settings.max_photo_bytes
+        )
+        if raw is None:  # качальщик вернул None на любой свой отказ, исключения не бросает
+            raise unavailable
+        # CDN магазина отдаёт и WebP (иногда под расширением .jpg); провайдеру уходит наш
+        # JPEG/PNG, как и у вещи.
+        img = await process_image_full_async(
+            raw, _settings.image_max_dimension, extra_formats=FEED_EXTRA_FORMATS
+        )
+    except AppError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — недоступный CDN, сгинувший ключ, не-картинка
+        raise unavailable from exc
+    return _Target(
+        group_key=group_key,
+        product_id=prod.id,
+        garment=img.data,
+        garment_mime=img.content_type,
+        event_props={"source": "shop", "store_id": prod.store_id, "frame": frame.source},
+    )
+
+
 def _result_meta(data: bytes) -> tuple[str, str]:
     """Sniff the synthesized result format (it's machine-generated, no user EXIF to strip)."""
     if data[:8] == _PNG_MAGIC:
@@ -74,11 +160,16 @@ async def run_tryon(
     sm: SessionmakerDep,
     redis: RedisDep,
     storage: StorageDep,
-    item_id: Annotated[int, Form()],
     file: Annotated[UploadFile, File()],
+    item_id: Annotated[int | None, Form()] = None,
+    product_id: Annotated[int | None, Form()] = None,
 ) -> TryOnOut:
     """Composite the item's garment onto the user's body photo. Synchronous (submit + poll the
-    provider) — fine at alpha volume; an ARQ + WS variant is the follow-up if latency bites."""
+    provider) — fine at alpha volume; an ARQ + WS variant is the follow-up if latency bites.
+
+    Ровно одно из двух: `item_id` (вещь Даром, как было) или `product_id` (товар магазина)."""
+    if (item_id is None) == (product_id is None):
+        raise AppError("tryon_target_required", "Нужна одна вещь или один товар.", 422)
     # D-46 (owner override): try-on rides the SAME trans-border consent taken at entry (Цель 4 /
     # neuro-moderation), not a separate point-of-use grant — «не плодить запросы consent». The body
     # photo is still EXIF-stripped, RF-first, delete-after-fetch below; this 403 stays the source of
@@ -99,14 +190,21 @@ async def run_tryon(
         await session.commit()
         # D-138 (draft): `user_id` → строка «упёрлись в лимит» (tryon_feed) из обработчика ошибок.
         raise billing_service.NoCredits(user_id=user.id)
-    item = await session.get(Item, item_id)
-    if item is None or item.status != ItemStatus.ACTIVE or not item.photos:
-        raise AppError("item_unavailable", "Эту вещь уже нельзя примерить.", 404)
-    category = await session.get(Category, item.category_id)
-    # D-57: серверное зеркало мобильного canTryOnGroup — детское/обувь/сумки/аксессуары/домашнее
-    # не примеряются; клиентский гейт обходится прямым POST, поэтому проверяем и тут.
-    if category is None or category.group_key not in tryon_service.TRYON_FIT_GROUPS:
-        raise AppError("tryon_not_available", "Эту вещь нельзя примерить виртуально.", 422)
+    if item_id is not None:
+        target = await _item_target(session, item_id)
+    else:
+        assert product_id is not None  # noqa: S101 — сужение типа, проверено выше
+        # Security 05.10 (M-2): потолок попыток ДО похода на CDN магазина. Best-effort, как у
+        # действий Shop: упавший Valkey примерку не роняет, 429 долетает честно.
+        try:
+            await ratelimit.enforce_shop_action(
+                redis, _settings, user_id=user.id, action="tryon_target"
+            )
+        except ratelimit.RateLimited:
+            raise
+        except Exception:  # noqa: BLE001 — деградация лимитера дешевле отказа в примерке
+            _log.warning("tryon target rate-limit skipped: Valkey unavailable")
+        target = await _product_target(session, storage, product_id)
 
     raw = await read_upload_capped(file, _settings.max_photo_bytes)
     if len(raw) > _settings.max_photo_bytes:
@@ -119,16 +217,20 @@ async def run_tryon(
     body_key = storage_key(body_ext, "tryon-src")
     await storage.put(body_key, body_data, body_ct)
 
-    garment_key = _best_garment_key(item)
-    garment_bytes = await storage.get(garment_key)
-    garment_mime = "image/png" if garment_key.lower().endswith(".png") else "image/jpeg"
+    if target.garment is not None:
+        garment_bytes, garment_mime = target.garment, target.garment_mime
+    else:
+        assert target.garment_key is not None  # noqa: S101 — у вещи ключ есть всегда
+        garment_bytes = await storage.get(target.garment_key)
+        garment_mime = "image/png" if target.garment_key.lower().endswith(".png") else "image/jpeg"
 
     provider = tryon_service.make_tryon_provider(_settings)
-    _log.info("tryon start user=%s item=%s", user.id, item.id)  # bug #3: путь был безлоговым
+    _log.info("tryon start user=%s %s", user.id, target.log_ref)  # bug #3: путь был безлоговым
     # D-60: adoption-телеметрия примерки. started коммитится ДО платного вызова (упавший провайдер
     # не откатит попытку из статистики); props только counts/duration/error_code — НИКОГДА не
     # ключ/URL фото (legal-gate: try-on живёт в приватном бакете, аналитика не побочный канал).
-    analytics.emit(session, "tryon_started", item_id=item.id)
+    ev = target.event_props
+    analytics.emit(session, "tryon_started", item_id=target.item_id, props=dict(ev) or None)
     await session.commit()
     # D-55: дневной анти-абьюз кап ПОВЕРХ кредитов (ворованная карта/скрипт; платящий не должен
     # упираться). Valkey day-bucket, атомарное создание с TTL до инкремента (QS-L16-паттерн).
@@ -148,7 +250,8 @@ async def run_tryon(
     started = time.monotonic()
     # Значения, нужные ПОСЛЕ возможного rollback: после отката обращение к ORM-атрибуту тянет
     # ленивую загрузку, а в async-сессии это MissingGreenlet — и лог отказа терялся (ревью D-76).
-    tryon_item_id = item.id
+    tryon_item_id = target.item_id
+    log_ref = target.log_ref
     # Аудит 2.3: компенсируется ВЕСЬ путь после списания, а не только вызов провайдера. Раньше
     # падение на заливке результата в S3 (или отмена задачи) оставляло минус одну оплаченную
     # примерку без картинки — прямое нарушение п. 2.7 и 2.9 оферты. BaseException, а не
@@ -158,7 +261,7 @@ async def run_tryon(
             result = await provider.run(
                 garment=garment_bytes,
                 model=body_data,
-                category=tryon_service.fashn_category(category.group_key if category else None),
+                category=tryon_service.fashn_category(target.group_key),
                 garment_mime=garment_mime,
                 model_mime=body_ct,
             )
@@ -168,7 +271,7 @@ async def run_tryon(
                 await storage.delete(body_key)
 
         duration = time.monotonic() - started
-        _log.info("tryon ok user=%s item=%s %.1fs", user.id, item.id, duration)
+        _log.info("tryon ok user=%s %s %.1fs", user.id, log_ref, duration)
         result_ext, result_ct = _result_meta(result)
         result_key = storage_key(result_ext, "tryon")
         await storage.put(result_key, result, result_ct)
@@ -176,7 +279,12 @@ async def run_tryon(
         # мог не доехать, ссылка протухает, экран закрывается — единица при этом списана, и без
         # строки в БД восстанавливать было нечего (оферта п. 2.8/2.9: результат доступен «в
         # учётной записи»).
-        saved = TryOnResult(user_id=user.id, item_id=tryon_item_id, result_key=result_key)
+        saved = TryOnResult(
+            user_id=user.id,
+            item_id=tryon_item_id,
+            shop_product_id=target.product_id,
+            result_key=result_key,
+        )
         session.add(saved)
         await session.flush()
         # D-138: журнал расхода рядом с результатом (ревью 14 W-4): `tryon_results` уходят
@@ -187,7 +295,7 @@ async def run_tryon(
             session,
             "tryon_succeeded",
             item_id=tryon_item_id,
-            props={"duration_sec": round(duration, 1)},
+            props={"duration_sec": round(duration, 1), **ev},
         )
         analytics.emit(session, "tryon_spend", props={"balance_after": balance_after})
         await session.commit()
@@ -203,7 +311,10 @@ async def run_tryon(
             # Сессия могла остаться в сломанном состоянии от упавшего commit — сначала откат.
             await session.rollback()
             analytics.emit(
-                session, "tryon_failed", item_id=tryon_item_id, props={"error_code": error_code}
+                session,
+                "tryon_failed",
+                item_id=tryon_item_id,
+                props={"error_code": error_code, **ev},
             )
             await session.commit()
         raise
@@ -244,6 +355,7 @@ async def list_tryon_results(
         TryOnResultOut(
             id=row.id,
             item_id=row.item_id,
+            product_id=row.shop_product_id,
             result_url=storage.url(row.result_key),
             created_at=row.created_at,
         )

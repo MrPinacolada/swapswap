@@ -26,6 +26,8 @@ import {
   feedSwitchSettled,
 } from '../../components/feed/FeedSwitcher';
 import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
+import { TryOnSheet } from '../../components/feed/TryOnSheet';
+import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { KidsBackdrop } from '../../components/kids/KidsIdentity';
 import { PushBanner } from '../../components/push/PushBanner';
 import { HintTooltip } from '../../components/shop/HintTooltip';
@@ -148,6 +150,10 @@ export function ShopFeedScreen() {
   const rootNav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const showToast = useToast((s) => s.show);
   const layerRef = useRef<BottomSheetModal>(null);
+  // Примерка товара (05.10): та же шторка, что в ленте Даром. Пока она открыта, часы внимания
+  // карточки стоят: шторка закрывает её на всё время платной примерки (`tryOnUp` ниже в `paused`).
+  const tryOnRef = useRef<TryOnSheetHandle>(null);
+  const [tryOnUp, setTryOnUp] = useState(false);
   const feedFocused = useIsFocused();
   const insets = useSafeAreaInsets();
 
@@ -414,6 +420,17 @@ export function ShopFeedScreen() {
     layerRef.current?.present();
   }, [hintUp, hintDone]);
 
+  // Полка «Мимо» в избранном вернула товар в ленту (05.10): колода перечитывается с начала, как
+  // лента Даром на тот же сигнал (`useFeedSignal`). Первый тик пропускаем: это не возврат.
+  const feedReloadSeq = useShop((s) => s.feedReloadSeq);
+  const seenReloadSeq = useRef(feedReloadSeq);
+  useEffect(() => {
+    if (feedReloadSeq === seenReloadSeq.current) return;
+    seenReloadSeq.current = feedReloadSeq;
+    setProducts(null);
+    load();
+  }, [feedReloadSeq, load]);
+
   // ── Возврат с сайта магазина ────────────────────────────────────────────────────────────────
   // Плашки «осталось в сохранённых» (кадр 9) больше нет: владелец 28.09 убрал её после выката.
   const outSeq = useShop((s) => s.outSeq);
@@ -523,6 +540,11 @@ export function ShopFeedScreen() {
   const onStorePress = useCallback(
     (product: ShopProductCard) => rootNav.navigate('ShopStore', { id: product.store.id }),
     [rootNav],
+  );
+  // Пилюля «Try on» на карточке → шторка примерки. Событие открытия пишет сама шторка.
+  const onTryOn = useCallback(
+    (product: ShopProductCard) => tryOnRef.current?.openProduct(product),
+    [],
   );
 
   // ── Фильтры и поиск (пересмотр 02.10) ────────────────────────────────────────────────────────
@@ -699,7 +721,7 @@ export function ShopFeedScreen() {
     const sub = AppState.addEventListener('change', (next) => setAppActive(next === 'active'));
     return () => sub.remove();
   }, []);
-  const paused = !appActive || !feedFocused || searchOpen || submitting;
+  const paused = !appActive || !feedFocused || searchOpen || submitting || tryOnUp;
   // D-172: часы въезда плашек над лентой — общие с лентой Даром (`store/bannerReveal.ts`).
   useEffect(() => {
     bannerFeedFocus('shop', !paused);
@@ -847,6 +869,7 @@ export function ShopFeedScreen() {
               onSwipe={onSwipe}
               onPress={onPress}
               onStorePress={onStorePress}
+              onTryOn={onTryOn}
               onNeedMore={loadMore}
               tail={tail}
               onRetry={retryMore}
@@ -891,6 +914,7 @@ export function ShopFeedScreen() {
       />
 
       <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
+      <TryOnSheet ref={tryOnRef} onVisibleChange={setTryOnUp} />
     </Screen>
   );
 }

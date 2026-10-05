@@ -207,8 +207,11 @@ describe('грамматики товара против вещи (обход §
     expect(CHROME).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{FIXED_TONE\} \/>/);
   });
 
-  it('изъянов у товара нет, Try on — по группе, как у вещи', () => {
-    expect(CHROME).toMatch(/defects: \[\],\s*hasTryOn: canTryOnGroup\(product\.group_key\),/);
+  it('изъянов у товара нет; Try on у вещи по группе, у товара по флагу сервера', () => {
+    // 05.10: у товара пилюлю решает `tryon_available` (сервер знает, есть ли годный кадр), а не
+    // группа: пилюля по группе висела на всех карточках Shop и не делала ничего.
+    expect(CHROME).toMatch(/defects: \[\],[\s\S]{0,260}hasTryOn: product\.tryon_available,/);
+    expect(CHROME).not.toMatch(/canTryOnGroup\(product\./);
     expect(CHROME).toMatch(/hasTryOn: canTryOnGroup\(item\.group_key\),/);
   });
 });

@@ -14,6 +14,7 @@ import {
   parseFilters,
   parseProductDetail,
   parseSearchParsed,
+  parseShopMissed,
   parseStoreRead,
   parseUnseenCount,
   parseWardrobeToggle,
@@ -26,11 +27,14 @@ import type {
   ShopOutResponse,
   ShopPosition,
   ShopProductDetail,
+  ShopMissed,
   ShopSearchParsed,
   ShopStoreRead,
+  ShopOutEntry,
   ShopWardrobeEntry,
   ShopWardrobeResponse,
 } from '../types/shopApi';
+import { SHOP_FEED } from '../lib/shopFeed';
 import { api } from './client';
 import type { SwipeSignals } from './swipes';
 
@@ -157,12 +161,33 @@ export function skipProduct(
   }).then(() => undefined);
 }
 
+/** Полка «Мимо» (05.10): свежие свайпы влево в ленте Shop. Без флага Shop ручки нет, и запрос не
+ * шлём: полка остаётся из одних вещей, как была. */
+export function getShopMissed(): Promise<ShopMissed[]> {
+  if (!SHOP_FEED) return Promise.resolve([]);
+  return api<unknown>('/shop/missed').then(parseShopMissed);
+}
+
+/** Вернуть смахнутый товар в ленту (204). 404 `missed_swipe_not_found` — уже вернули или окно
+ * прошло; 409 `item_not_available` — товар больше не в продаже. */
+export function reclaimShopMissed(productId: number): Promise<void> {
+  return api<void>(`/shop/products/${productId}/reclaim`, { method: 'POST' });
+}
+
 /** Уход к магазину: партнёрская ссылка с подставленным subid (хэш сессии, не `user_id`).
  * Открывать во внешнем браузере одним тапом, без шторки (D-0.22). `skuId` — тап по размеру. */
-export function productOut(id: number, skuId?: number | null): Promise<ShopOutResponse> {
+export function productOut(
+  id: number,
+  skuId?: number | null,
+  entry?: ShopOutEntry,
+): Promise<ShopOutResponse> {
+  // `entry` — откуда нажата кнопка: метка в событии ухода (05.10). Бэк старее поля его не знает
+  // и просто пропускает; без значения ключ не шлём вовсе.
+  const body: { sku_id: number | null; entry?: ShopOutEntry } = { sku_id: skuId ?? null };
+  if (entry) body.entry = entry;
   return api<ShopOutResponse>(`/shop/products/${id}/out`, {
     method: 'POST',
-    body: JSON.stringify({ sku_id: skuId ?? null }),
+    body: JSON.stringify(body),
   });
 }
 

@@ -1,8 +1,8 @@
 """Virtual try-on contract (B-13/D-37). Source of truth for the mobile TS mirror.
 
-The request is multipart (item_id form field + the body photo file), so only the RESPONSE is
-modelled here. The body photo never appears in a schema — it's an UploadFile read in the handler,
-EXIF-stripped, stored RF-first, and deleted right after the result is fetched.
+The request is multipart (item_id OR product_id form field + the body photo file), so only the
+RESPONSE is modelled here. The body photo never appears in a schema — it's an UploadFile read in
+the handler, EXIF-stripped, stored RF-first, and deleted right after the result is fetched.
 """
 
 from __future__ import annotations
@@ -29,5 +29,8 @@ class TryOnResultOut(BaseModel):
 
     id: int
     item_id: int | None
+    # Товар магазина, если примеряли его (05.10); у примерки вещи Даром пусто. По паре полей
+    # видно, из какой ленты примерка.
+    product_id: int | None = None
     result_url: str
     created_at: datetime

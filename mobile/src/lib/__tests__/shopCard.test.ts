@@ -51,6 +51,8 @@ const PRODUCT: ShopProductCard = {
   group_key: 'DRESSES',
   // D-0.47: «уже в гардеробе». В фикстуре false — базовая карточка ленты ничем не помечена.
   in_wardrobe: false,
+  // 05.10: примерка товара из ленты; решает сервер, в базовой фикстуре выключена.
+  tryon_available: false,
 };
 
 describe('тип ShopProductCard зеркалит schemas/shop.py', () => {
@@ -71,6 +73,7 @@ describe('тип ShopProductCard зеркалит schemas/shop.py', () => {
       status: true,
       group_key: true,
       in_wardrobe: true,
+      tryon_available: true,
     };
     expect(Object.keys(keys).sort()).toEqual(Object.keys(PRODUCT).sort());
     const pic: Record<keyof ShopPicture, true> = {

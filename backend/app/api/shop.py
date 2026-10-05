@@ -42,6 +42,7 @@ from app.schemas.shop import (
     ShopFavoriteResponse,
     ShopFeedPage,
     ShopFilters,
+    ShopMissedRead,
     ShopOutIn,
     ShopOutResponse,
     ShopProductDetail,
@@ -567,6 +568,40 @@ async def skip(
     return Response(status_code=204)
 
 
+@router.get("/missed", response_model=list[ShopMissedRead])
+async def missed(
+    user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> list[ShopMissedRead]:
+    """Полка «Мимо» в избранном (05.10): свежие свайпы влево в ленте Shop, новые первыми. Окно и
+    потолок те же, что у вещей Даром (`GET /swipes/missed`)."""
+    s = get_settings()
+    rows = await shop_service.list_missed(
+        session,
+        user_id=user.id,
+        within_hours=s.swipe_missed_window_hours,
+        limit=s.swipe_missed_max,
+        storage=storage,
+    )
+    return [ShopMissedRead(product=card, swiped_left_at=at) for card, at in rows]
+
+
+@router.post("/products/{product_id}/reclaim", status_code=204, response_class=Response)
+async def reclaim(
+    product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    """Вернуть смахнутый товар в ленту с полки «Мимо». Без цены, как у вещей; анти-DoS потолок
+    тот же, что у остальных записей Shop (security 05.10, L-1)."""
+    await _limit(redis, user.id, "reclaim")
+    await shop_service.reclaim(
+        session,
+        user_id=user.id,
+        product_id=product_id,
+        within_hours=get_settings().swipe_missed_window_hours,
+    )
+    await session.commit()
+    return Response(status_code=204)
+
+
 @router.post("/products/{product_id}/out", response_model=ShopOutResponse)
 async def out(
     product_id: int,
@@ -577,19 +612,18 @@ async def out(
     token: BearerToken = None,
 ) -> ShopOutResponse:
     await _limit(redis, user.id, "out")
-    # Признак «товар лежал у неё в шкафу» снимается ЗДЕСЬ и уезжает в событие булевым: `out()`
-    # про человека не знает и знать не должен (§0), а путь «положила в гардероб → ушла в магазин»
-    # владелец хочет видеть числом. В шкафу вещь долго не живёт — снять состояние задним числом
-    # по `shop_out_clicks` будет уже нечем.
+    # Признаки «товар лежал у неё в шкафу» (22.09) и «примеряла» (05.10) снимаются ЗДЕСЬ, в
+    # момент ухода: вещь потом уберут из шкафа, и задним числом состояние не восстановить. В
+    # событие клика они НЕ идут (security 05.10, M-1), см. `bump_out_context` ниже.
     in_wardrobe = await shop_service.in_wardrobe_ids(
         session, user_id=user.id, product_ids=[product_id]
     )
+    after_tryon = await shop_service.tried_on(session, user_id=user.id, product_id=product_id)
     url = await shop_service.out(
         session,
         product_id=product_id,
         sku_id=body.sku_id if body else None,
         subid=_subid(token),
-        in_wardrobe=product_id in in_wardrobe,
     )
     await session.commit()
     # D-0.49 фаза B: намерение «ушла в магазин» пишется ЗДЕСЬ, где `user.id` и так есть, и
@@ -604,6 +638,14 @@ async def out(
     product = await shop_service.load_openable(session, product_id=product_id)
     await shop_service.record_out_intent(session, user_id=user.id, product=product)
     await session.commit()
+    # Контекст ухода (шкаф, примерка, откуда нажата кнопка) — почасовым счётчиком в Valkey, без
+    # строки на уход: строка склеивалась с кликом по соседнему id (security 05.10, M-1).
+    await shop_signal_service.bump_out_context(
+        redis,
+        entry=body.entry if body else None,
+        in_wardrobe=product_id in in_wardrobe,
+        after_tryon=after_tryon,
+    )
     # План ленты 25.09 (S-LOG): в журнал решений уход НЕ пишется (M-1/D-60) — живому профилю он
     # достаётся эфемерным счётчиком без `product_id`, после всех коммитов и best-effort.
     await shop_signal_service.bump_out(session, redis, user_id=user.id, product_id=product_id)
