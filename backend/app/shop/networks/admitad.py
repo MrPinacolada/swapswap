@@ -13,12 +13,12 @@ import logging
 import re
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any, ClassVar
 
 import httpx
 
-from app.shop.dto import NetworkKey, RawOffer, StoreInfo
+from app.shop.dto import ALL_FEEDS, NetworkKey, RawOffer, StoreInfo
 from app.shop.networks.base import (
     HttpSession,
     NetworkAdapter,
@@ -42,6 +42,7 @@ TOKEN_SAFETY_MARGIN_S = 60
 
 # «ООО "ФФ СТАЙЛ", ИНН: 7724660935» → (legal_name, inn). ИНН 10 (юрлицо) или 12 (ИП) цифр.
 _INN_RE = re.compile(r"ИНН\s*:?\s*(\d{10,12})", re.IGNORECASE)
+_SPACES_RE = re.compile(r"\s+")
 
 
 def parse_legal_info(text: str | None) -> tuple[str | None, str | None]:
@@ -136,16 +137,17 @@ class AdmitadAdapter(NetworkAdapter):
         )
 
     # ── catalog ──────────────────────────────────────────────────────────────────────────────
-    async def fetch_catalog(self, store_external_id: str) -> AsyncIterator[RawOffer]:
+    async def fetch_catalog(
+        self, store_external_id: str, *, feeds: Sequence[str] | None = None
+    ) -> AsyncIterator[RawOffer]:
+        """Офферы магазина. `feeds` — какие фиды программы читать (`StoreConnector.feed_names`):
+        None — `products_xml_link`; имена — фиды из `feeds_info` с такими именами, по порядку
+        имён; `ALL_FEEDS` — все фиды `feeds_info`. Фиды читаются друг за другом, повторы офферов
+        между ними склеивает `sync.build_products`."""
         data = await self._campaign(store_external_id)
-        xml_link = _str(data.get("products_xml_link"))
-        if not xml_link:
-            raise NetworkError(
-                f"admitad campaign {store_external_id} has no products_xml_link "
-                "(программа не подключена или фид не выдан)"
-            )
-        async for offer in self.iter_feed(xml_link):
-            yield offer
+        for xml_link in feed_links(store_external_id, data, feeds):
+            async for offer in self.iter_feed(xml_link):
+                yield offer
 
     async def iter_feed(self, xml_url: str) -> AsyncIterator[RawOffer]:
         """Потоково скачать YML и отдать офферы. Вынесено отдельно, чтобы тесты и ручной прогон
@@ -205,6 +207,61 @@ class AdmitadAdapter(NetworkAdapter):
             stock=stock,
             description=description,
         )
+
+
+def feed_name_key(name: str) -> str:
+    """Имя фида для сравнения: «Москва и МО» = «москва и  мо» = «МОСКВА И МО»."""
+    return _SPACES_RE.sub(" ", name.strip().lower().replace("ё", "е"))
+
+
+def feed_links(
+    store_external_id: str, campaign: dict[str, Any], feeds: Sequence[str] | None
+) -> list[str]:
+    """Ссылки на YML по выбору коннектора (см. `fetch_catalog`). Нечего читать — `NetworkError`:
+    снятие не должно молча взять другой регион или пустоту. В тексте ошибки только имена фидов,
+    ссылок нет (в них партнёрские параметры)."""
+    if feeds is None:
+        xml_link = _str(campaign.get("products_xml_link"))
+        if not xml_link:
+            raise NetworkError(
+                f"admitad campaign {store_external_id} has no products_xml_link "
+                "(программа не подключена или фид не выдан)"
+            )
+        return [xml_link]
+    if not feeds:
+        raise NetworkError(f"admitad campaign {store_external_id}: empty feed selection")
+    info = campaign.get("feeds_info")
+    entries = [e for e in info if isinstance(e, dict)] if isinstance(info, list) else []
+    if not entries:
+        raise NetworkError(
+            f"admitad campaign {store_external_id} has no feeds_info "
+            f"(коннектор ждёт фиды {list(feeds)})"
+        )
+    if tuple(feeds) == ALL_FEEDS:
+        chosen = entries
+    else:
+        by_name: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            by_name.setdefault(feed_name_key(_str(entry.get("name")) or ""), entry)
+        missing = [n for n in feeds if feed_name_key(n) not in by_name]
+        if missing:
+            known = [_str(e.get("name")) for e in entries]
+            raise NetworkError(
+                f"admitad campaign {store_external_id}: feeds {missing} not in feeds_info "
+                f"(есть: {known})"
+            )
+        chosen = [by_name[feed_name_key(n)] for n in feeds]
+    links: list[str] = []
+    for entry in chosen:
+        link = _str(entry.get("xml_link"))
+        if not link:
+            raise NetworkError(
+                f"admitad campaign {store_external_id}: feed {_str(entry.get('name'))!r} "
+                "has no xml_link"
+            )
+        if link not in links:
+            links.append(link)
+    return links
 
 
 def _ulp(url: str) -> str | None:

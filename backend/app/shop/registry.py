@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+from app.shop.connectors.admitad_2mood import Admitad2MoodConnector
 from app.shop.connectors.admitad_befree import AdmitadBefreeConnector
 from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
 from app.shop.connectors.admitad_gate31 import AdmitadGate31Connector
+from app.shop.connectors.admitad_gloria_jeans import AdmitadGloriaJeansConnector
 from app.shop.connectors.admitad_love_republic import AdmitadLoveRepublicConnector
 from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
 from app.shop.connectors.admitad_sela import AdmitadSelaConnector
@@ -33,6 +35,8 @@ CONNECTORS: dict[str, StoreConnector] = {
         AdmitadEkonikaConnector(),
         AdmitadGate31Connector(),
         AdmitadBefreeConnector(),
+        Admitad2MoodConnector(),
+        AdmitadGloriaJeansConnector(),
     )
 }
 

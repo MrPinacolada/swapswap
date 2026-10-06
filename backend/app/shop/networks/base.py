@@ -13,7 +13,7 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from typing import ClassVar
@@ -408,8 +408,12 @@ class NetworkAdapter(ABC):
     key: ClassVar[NetworkKey]
 
     @abstractmethod
-    def fetch_catalog(self, store_external_id: str) -> AsyncIterator[RawOffer]:
-        """Async-генератор сырых офферов магазина."""
+    def fetch_catalog(
+        self, store_external_id: str, *, feeds: Sequence[str] | None = None
+    ) -> AsyncIterator[RawOffer]:
+        """Async-генератор сырых офферов магазина. `feeds` — выбор фидов программы
+        (`StoreConnector.feed_names`): None — основной фид сети, имена — фиды с такими именами,
+        `dto.ALL_FEEDS` — все."""
 
     @abstractmethod
     async def fetch_store(self, store_external_id: str) -> StoreInfo: ...

@@ -342,6 +342,13 @@ class StoreConnector:
     display_name: ClassVar[str]
     placement: ClassVar[Placement] = "main"
     has_sizes: ClassVar[bool] = True
+    # Какие фиды программы читать (Gloria Jeans, 06.10: у программы восемь региональных фидов в
+    # `feeds_info`, у POIZON — десять кусков одного каталога). None — `products_xml_link`, как у
+    # всех магазинов до Gloria Jeans (это первый фид списка); кортеж имён — фиды с такими именами
+    # (сравнение без регистра, ё = е, пробелы схлопнуты), названного фида нет — снятие падает
+    # `NetworkError`, а не молча читает другой регион; `ALL_FEEDS` — все фиды программы по порядку.
+    # Офферы с одним id из разных фидов склеивает `sync.build_products` (первый побеждает).
+    feed_names: ClassVar[tuple[str, ...] | None] = None
     # корень дерева фида → ветка; всё остальное (Мужчинам, СПОРТ, ПУТЕШЕСТВИЯ) отбрасывается
     branch_roots: ClassVar[dict[str, Branch]] = {"женщинам": "women", "детям": "kids"}
     category_map: ClassVar[dict[str, str | None]] = {}

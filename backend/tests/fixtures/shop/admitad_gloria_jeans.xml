@@ -1,0 +1,1663 @@
+<?xml version="1.0" encoding="utf-8"?>
+<yml_catalog date="06 Oct 2026 06:53:41">
+  <shop>
+    <name>FIXTURE</name>
+    <company>Fixture Jeans</company>
+    <url>https://fixture-jeans.example/</url>
+    <currencies>
+      <currency id="RUR" rate="1" />
+    </currencies>
+    <categories>
+      <category id="5">Каталог</category>
+      <category id="7" parentId="9">Женские джинсы</category>
+      <category id="9" parentId="5">Женщины</category>
+      <category id="21" parentId="9">Женские юбки</category>
+      <category id="22" parentId="26">Женские толстовки</category>
+      <category id="25" parentId="26">Женские спортивные брюки</category>
+      <category id="26" parentId="9">Женская спортивная одежда</category>
+      <category id="28" parentId="9">Женские футболки и лонгсливы</category>
+      <category id="31" parentId="28">Женские лонгсливы</category>
+      <category id="38" parentId="2194">Женские рубашки с длинным рукавом</category>
+      <category id="39" parentId="49">Женские кардиганы</category>
+      <category id="46" parentId="9">Женские платья и сарафаны</category>
+      <category id="49" parentId="9">Женские свитеры и джемперы</category>
+      <category id="52" parentId="9">Женская верхняя одежда</category>
+      <category id="53" parentId="52">Женские куртки</category>
+      <category id="54" parentId="53">Женские утеплённые куртки</category>
+      <category id="55" parentId="52">Женские пальто</category>
+      <category id="69" parentId="9">Женские аксессуары</category>
+      <category id="71" parentId="69">Женские ремни</category>
+      <category id="75" parentId="69">Другие женские аксессуары</category>
+      <category id="84" parentId="9">Женская обувь</category>
+      <category id="87" parentId="69">Женские украшения</category>
+      <category id="91" parentId="87">Женские серьги</category>
+      <category id="94" parentId="9">Женское нижнее бельё</category>
+      <category id="98" parentId="94">Женские бюстгальтеры</category>
+      <category id="100" parentId="9">Женские пижамы и сорочки</category>
+      <category id="102" parentId="5">Мужчины</category>
+      <category id="103" parentId="102">Мужские джинсы</category>
+      <category id="162" parentId="1630">Девочки</category>
+      <category id="202" parentId="162">Платья и сарафаны для девочек</category>
+      <category id="322" parentId="1628">Девочки-подростки</category>
+      <category id="324" parentId="322">Джинсы для девочек-подростков</category>
+      <category id="378" parentId="322">Школьная одежда для девочек-подростков</category>
+      <category id="388" parentId="322">Аксессуары для девочек-подростков</category>
+      <category id="404" parentId="678">Колготки для девочек-подростков</category>
+      <category id="414" parentId="388">Аксессуары для волос для девочек-подростков</category>
+      <category id="419" parentId="1630">Мальчики</category>
+      <category id="422" parentId="419">Джинсы для мальчиков</category>
+      <category id="434" parentId="419">Спортивная одежда для мальчиков</category>
+      <category id="443" parentId="434">Спортивные брюки для мальчиков</category>
+      <category id="454" parentId="419">Верхняя одежда для мальчиков</category>
+      <category id="461" parentId="454">Утеплённые комбинезоны для мальчиков</category>
+      <category id="483" parentId="680">Носки для мальчиков</category>
+      <category id="554" parentId="1628">Мальчики-подростки</category>
+      <category id="566" parentId="569">Толстовки для мальчиков-подростков</category>
+      <category id="569" parentId="554">Спортивная одежда для мальчиков-подростков</category>
+      <category id="583" parentId="554">Рубашки для мальчиков-подростков</category>
+      <category id="584" parentId="583">Рубашки с длинным рукавом для мальчиков-подростков</category>
+      <category id="666" parentId="9">Женские носки и колготки</category>
+      <category id="678" parentId="322">Носки и колготки для девочек-подростков</category>
+      <category id="680" parentId="419">Носки и колготки для мальчиков</category>
+      <category id="687" parentId="69">Женские перчатки и варежки</category>
+      <category id="745" parentId="21">Женские юбки миди</category>
+      <category id="753" parentId="26">Женские худи</category>
+      <category id="756" parentId="666">Женские носки</category>
+      <category id="760" parentId="3214">Женские шарфы</category>
+      <category id="761" parentId="3212">Женские шапки</category>
+      <category id="825" parentId="202">Платья с коротким рукавом для девочек</category>
+      <category id="857" parentId="388">Шапки для девочек-подростков</category>
+      <category id="1300" parentId="46">Женские платья мини</category>
+      <category id="1309" parentId="9">Женские топы и майки</category>
+      <category id="1318" parentId="69">Женские аксессуары для мобильных телефонов</category>
+      <category id="1383" parentId="378">Школьные юбки для девочек-подростков</category>
+      <category id="1487" parentId="75">Брелоки для женщин</category>
+      <category id="1514" parentId="162">Легинсы для девочек</category>
+      <category id="1628" parentId="5">Подростки</category>
+      <category id="1630" parentId="5">Дети</category>
+      <category id="1655" parentId="3004">Женские свободные джинсы</category>
+      <category id="1717" parentId="100">Женские пижамы</category>
+      <category id="1718" parentId="1309">Женские боди</category>
+      <category id="2119" parentId="1309">Женские майки</category>
+      <category id="2194" parentId="9">Женские рубашки и блузки</category>
+      <category id="2276" parentId="414">Заколки для девочек-подростков</category>
+      <category id="2304" parentId="3213">Женские сумки</category>
+      <category id="2680" parentId="687">Женские перчатки</category>
+      <category id="2709" parentId="5">Девушки и парни</category>
+      <category id="2710" parentId="2709">Девушки</category>
+      <category id="2711" parentId="2709">Парни</category>
+      <category id="2715" parentId="2710">Брюки для девушек</category>
+      <category id="2729" parentId="2711">Брюки для парней</category>
+      <category id="2870" parentId="1309">Женские укороченные топы</category>
+      <category id="3002" parentId="422">Зауженные джинсы для мальчиков</category>
+      <category id="3004" parentId="7">Женские свободные джинсы</category>
+      <category id="3005" parentId="103">Мужские свободные джинсы</category>
+      <category id="3054" parentId="84">Женские балетки</category>
+      <category id="3212" parentId="69">Женские головные уборы</category>
+      <category id="3213" parentId="69">Женские сумки, рюкзаки и кошельки</category>
+      <category id="3214" parentId="69">Женские шарфы и платки</category>
+      <category id="3326" parentId="324">Джинсы Клёш для девочек-подростков</category>
+      <category id="4199" parentId="4201">Глаза</category>
+      <category id="4201" parentId="5">Косметика</category>
+      <category id="4210" parentId="4199">Гель для бровей</category>
+    </categories>
+    <offers>
+      <offer id="GJN037681-1" group_id="GJN037681" available="true">
+        <categoryId>1655</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Пыльно-розовые широкие джинсы &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Пыльно-розовые широкие джинсы FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">пыльно-розовый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">молния и пуговица</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал">хлопок</param>
+        <param name="Параметры фотомодели">81-59-91</param>
+        <param name="Плотность г/м²">310</param>
+        <param name="Размер товара на модели">42/170</param>
+        <param name="Рост модели на фото">178</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">5 карманов</param>
+        <param name="Тип посадки">стандартная</param>
+        <param name="Тип ткани">деним</param>
+        <param name="Тип ткани2">твил</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">9/10</param>
+        <param name="ВыбитостьРазмеровПроцент">10%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_09_515Wx515H.jpg</picture>
+        <price>1999</price>
+        <oldprice>3199</oldprice>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGJN037681-1%2Fitem-0</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GJN037681</vendorCode>
+      </offer>
+      <offer id="GJN037681-2" group_id="GJN037681" available="true">
+        <categoryId>1655</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Серые объёмные джинсы: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Серые объёмные джинсы FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">серый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">молния и пуговица</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">шлёвки</param>
+        <param name="Материал">хлопок</param>
+        <param name="Параметры фотомодели">80-61-88</param>
+        <param name="Размер товара на модели">42/170</param>
+        <param name="Рост модели на фото">171</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">5 карманов</param>
+        <param name="Тип ткани">твил</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">10/10</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-obemnye-dzhinsy-5_GJN037681-2_07_515Wx515H.jpg</picture>
+        <price>3199</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGJN037681-2%2Fitem-1</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GJN037681</vendorCode>
+      </offer>
+      <offer id="GKT029717-5" group_id="GKT029717" available="true">
+        <categoryId>31</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Горчичный лонгслив в рубчик: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Горчичный лонгслив в рубчик FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">шоколадный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вырез горловины">круглый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Параметры фотомодели">80-61-88</param>
+        <param name="Плотность г/м²">275</param>
+        <param name="Размер товара на модели">S</param>
+        <param name="Рост модели на фото">171</param>
+        <param name="Состав">94% вискоза; 6% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">стандартный</param>
+        <param name="Тип ткани">трикотаж</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Gorchichnyy-longsliv-v-rubchik_GKT029717-5_08_515Wx515H.jpg</picture>
+        <price>1299</price>
+        <typePrefix>Джемпер</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGKT029717-5%2Fitem-2</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GKT029717</vendorCode>
+      </offer>
+      <offer id="GKT026367-1" group_id="GKT026367" available="true">
+        <categoryId>2870</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Укороченный топ из сетки с принтом &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <model>облегающий</model>
+        <name>Укороченный топ из сетки с принтом FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый/разноцветный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Декор2">принт</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Back to school 2025</param>
+        <param name="Параметры модели">84-60-87</param>
+        <param name="Размер товара на модели">S</param>
+        <param name="Рост модели на фото">176</param>
+        <param name="Состав">92% полиамид; 8% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Узор">цветочный</param>
+        <param name="Силуэт">облегающий</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Ukorochennyy-top-iz-setki-s-printom-2_GKT026367-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Ukorochennyy-top-iz-setki-s-printom-2_GKT026367-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Ukorochennyy-top-iz-setki-s-printom-2_GKT026367-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Ukorochennyy-top-iz-setki-s-printom-2_GKT026367-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Ukorochennyy-top-iz-setki-s-printom-2_GKT026367-1_05_515Wx515H.jpg</picture>
+        <price>499</price>
+        <oldprice>799</oldprice>
+        <typePrefix>Блузка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGKT026367-1%2Fitem-3</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GKT026367</vendorCode>
+      </offer>
+      <offer id="GTN004740-1" group_id="GTN004740" available="true">
+        <categoryId>2119</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Белый облегающий укороченный топ: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <model>облегающий</model>
+        <name>Белый облегающий укороченный топ FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">белый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Коллекция">Back to school 2025</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Параметры модели">82-62-89</param>
+        <param name="Размер товара на модели">S</param>
+        <param name="Рост модели на фото">174</param>
+        <param name="Состав">91% полиамид, 9% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Силуэт">облегающий</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">3/4</param>
+        <param name="ВыбитостьРазмеровПроцент">25%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Belyy-oblegayushchiy-ukorochennyy-top_GTN004740-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belyy-oblegayushchiy-ukorochennyy-top_GTN004740-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belyy-oblegayushchiy-ukorochennyy-top_GTN004740-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belyy-oblegayushchiy-ukorochennyy-top_GTN004740-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belyy-oblegayushchiy-ukorochennyy-top_GTN004740-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belyy-oblegayushchiy-ukorochennyy-top_GTN004740-1_06_515Wx515H.jpg</picture>
+        <price>599</price>
+        <oldprice>999</oldprice>
+        <typePrefix>Блузка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGTN004740-1%2Fitem-4</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GTN004740</vendorCode>
+      </offer>
+      <offer id="GSW008731-1" group_id="GSW008731" available="true">
+        <categoryId>39</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневый кардиган из велюра: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневый кардиган из велюра FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вырез горловины">круглый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">пуговицы</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал">полиэстер</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Состав">100% полиэстер</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">реглан</param>
+        <param name="Тип ткани">велюр</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_09_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_10_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-kardigan-iz-velyura_GSW008731-1_11_515Wx515H.jpg</picture>
+        <price>2499</price>
+        <typePrefix>Жакет</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGSW008731-1%2Fitem-5</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GSW008731</vendorCode>
+      </offer>
+      <offer id="GAC025255-2" group_id="GAC025255" available="true">
+        <categoryId>22</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневый укороченный бомбер оверсайз из искусственной замши &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневый укороченный бомбер оверсайз из искусственной замши FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Воротник">стойка</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">молния</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">манжеты</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Состав">93% полиэстер, 7% эластан</param>
+        <param name="Стиль">спортивный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">со спущенной линией плеча</param>
+        <param name="Тип ткани">искусственная замша</param>
+        <param name="Узор">однотонный</param>
+        <param name="Утеплитель">нет</param>
+        <param name="ПолнотаРазмеровМодели">6/6</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-ukorochennyy-bomber-oversayz-iz-iskusstvennoy-zamshi_GAC025255-2_08_515Wx515H.jpg</picture>
+        <price>2499</price>
+        <typePrefix>Толстовка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAC025255-2%2Fitem-6</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAC025255</vendorCode>
+      </offer>
+      <offer id="GAC025379-1" group_id="GAC025379" available="true">
+        <categoryId>22</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Серое худи оверсайз со стопперами из свитерного трикотажа: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Серое худи оверсайз со стопперами из свитерного трикотажа FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">серый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">молния</param>
+        <param name="Капюшон">несъёмный</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">кулиска</param>
+        <param name="Состав">61% полиэстер, 32% хлопок, 7% эластан</param>
+        <param name="Стиль">спортивный</param>
+        <param name="Тип кармана">прорезные</param>
+        <param name="Тип рукава">со спущенной линией плеча</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">NEW</param>
+        <param name="ПолнотаРазмеровМодели">6/6</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_09_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_10_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seroe-hudi-oversayz-so-stopperami-iz-sviternogo-trikotazha_GAC025379-1_11_515Wx515H.jpg</picture>
+        <price>3499</price>
+        <typePrefix>Толстовка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAC025379-1%2Fitem-7</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAC025379</vendorCode>
+      </offer>
+      <offer id="GAC024601-1" group_id="GAC024601" available="true">
+        <categoryId>25</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Серые спортивные брюки-парашюты с контрастным кантом: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Серые спортивные брюки-парашюты с контрастным кантом FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">серый меланж</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">кант</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">на резинке</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">кулиска</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Низ брючин">резинка</param>
+        <param name="Состав">70% хлопок, 30% полиэстер</param>
+        <param name="Стиль">спортивный</param>
+        <param name="Тип кармана">внутренние</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">6/6</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_09_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-sportivnye-bryuki-parashyuty-s-kontrastnym-kantom_GAC024601-1_10_515Wx515H.jpg</picture>
+        <price>2999</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAC024601-1%2Fitem-8</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAC024601</vendorCode>
+      </offer>
+      <offer id="GKT029713-1" group_id="GKT029713" available="true">
+        <categoryId>1718</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневое боди в рубчик &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневое боди в рубчик FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вырез горловины">круглый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">кнопки</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Плотность г/м²">260</param>
+        <param name="Состав">осн.ткань: 96% вискоза, 4% эластан; ластовица: 100% хлопок</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип рукава">стандартный</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">4/4</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevoe-bodi-v-rubchik-2_GKT029713-1_09_515Wx515H.jpg</picture>
+        <price>999</price>
+        <typePrefix>Боди</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGKT029713-1%2Fitem-9</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GKT029713</vendorCode>
+      </offer>
+      <offer id="GUW011189-2" group_id="GUW011189" available="true">
+        <categoryId>98</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Жёлтый бюстгальтер с кружевом: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Жёлтый бюстгальтер с кружевом FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">желтый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вид бретелей">узкие</param>
+        <param name="Декор">кружево</param>
+        <param name="Декор2">перфорация</param>
+        <param name="Декор3">тесьма</param>
+        <param name="Застёжка">крючок</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Состав">95% вискоза (модал), 5% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип бюстгальтера">классический</param>
+        <param name="Тип чашки">формованная</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">9/9</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Zheltyy-byustgalter-s-kruzhevom_GUW011189-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zheltyy-byustgalter-s-kruzhevom_GUW011189-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zheltyy-byustgalter-s-kruzhevom_GUW011189-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zheltyy-byustgalter-s-kruzhevom_GUW011189-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zheltyy-byustgalter-s-kruzhevom_GUW011189-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zheltyy-byustgalter-s-kruzhevom_GUW011189-2_06_515Wx515H.jpg</picture>
+        <price>1299</price>
+        <typePrefix>Бюстгальтер женский</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGUW011189-2%2Fitem-10</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GUW011189</vendorCode>
+      </offer>
+      <offer id="GHS010943-2" group_id="GHS010943" available="true">
+        <categoryId>756</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрные носки в рубчик: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрные носки в рубчик FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Состав">58% вискоза; 30% полиамид; 9% шёлк; 2% ПУ (эластан); 1% полиэстер</param>
+        <param name="ПолнотаРазмеровМодели">2/2</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-noski-v-rubchik_GHS010943-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-noski-v-rubchik_GHS010943-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-noski-v-rubchik_GHS010943-2_03_515Wx515H.jpg</picture>
+        <price>199</price>
+        <typePrefix>Носки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGHS010943-2%2Fitem-11</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GHS010943</vendorCode>
+      </offer>
+      <offer id="GJW013230-1" group_id="GJW013230" available="true">
+        <categoryId>91</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Серебристые длинные серьги с подвесками-бантиками &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Серебристые длинные серьги с подвесками-бантиками FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">серебристый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вид">длинные</param>
+        <param name="Декор">бант</param>
+        <param name="Застёжка">пусет</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Состав">металлический сплав, текстиль</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Serebristye-dlinnye-sergi-s-podveskami-bantikami_GJW013230-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serebristye-dlinnye-sergi-s-podveskami-bantikami_GJW013230-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serebristye-dlinnye-sergi-s-podveskami-bantikami_GJW013230-1_03_515Wx515H.jpg</picture>
+        <price>179</price>
+        <oldprice>299</oldprice>
+        <typePrefix>Серьги</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGJW013230-1%2Fitem-12</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GJW013230</vendorCode>
+      </offer>
+      <offer id="GAS019771-2" group_id="GAS019771" available="true">
+        <categoryId>761</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрная шапка бини: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрная шапка бини FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Конструктивные элементы">подвороты</param>
+        <param name="Состав">50% полиакрилонитрил; 30% полиэстер, 20% полиамид</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип головного убора">шапка-бини</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernaya-shapka-bini-22_GAS019771-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernaya-shapka-bini-22_GAS019771-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernaya-shapka-bini-22_GAS019771-2_03_515Wx515H.jpg</picture>
+        <price>699</price>
+        <typePrefix>Шапка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS019771-2%2Fitem-13</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS019771</vendorCode>
+      </offer>
+      <offer id="GAS020230-1" group_id="GAS020230" available="true">
+        <categoryId>760</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневый шарф с бахромой: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневый шарф с бахромой FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый меланж</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">бахрома</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Состав">70% полиэстер, 30% вискоза</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-sharf-s-bahromoy_GAS020230-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-sharf-s-bahromoy_GAS020230-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-sharf-s-bahromoy_GAS020230-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-sharf-s-bahromoy_GAS020230-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-sharf-s-bahromoy_GAS020230-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-sharf-s-bahromoy_GAS020230-1_06_515Wx515H.jpg</picture>
+        <price>999</price>
+        <typePrefix>Шарф</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS020230-1%2Fitem-14</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS020230</vendorCode>
+      </offer>
+      <offer id="GAS019988-1" group_id="GAS019988" available="true">
+        <categoryId>2304</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневая меховая сумка &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневая меховая сумка FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота сумки">19.5 см</param>
+        <param name="Глубина сумки">5 см</param>
+        <param name="Декор">искусственный мех</param>
+        <param name="Длина ручки">19.5 см</param>
+        <param name="Застёжка">молния</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Состав">верх: текстиль; подкладка: текстиль</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Ширина сумки">28.5 см</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevaya-mehovaya-sumka_GAS019988-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevaya-mehovaya-sumka_GAS019988-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevaya-mehovaya-sumka_GAS019988-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevaya-mehovaya-sumka_GAS019988-1_04_515Wx515H.jpg</picture>
+        <price>1799</price>
+        <typePrefix>Сумка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS019988-1%2Fitem-15</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS019988</vendorCode>
+      </offer>
+      <offer id="GAS019903-2" group_id="GAS019903" available="true">
+        <categoryId>2680</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Бежевые перчатки: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Бежевые перчатки FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">бежевый меланж</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Состав">48% вискоза, 26% полиэстер, 21% полиамид, 5% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">NEW</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Bezhevye-perchatki-6_GAS019903-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Bezhevye-perchatki-6_GAS019903-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Bezhevye-perchatki-6_GAS019903-2_03_515Wx515H.jpg</picture>
+        <price>299</price>
+        <typePrefix>Перчатки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS019903-2%2Fitem-16</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS019903</vendorCode>
+      </offer>
+      <offer id="GAS019523-1" group_id="GAS019523" available="true">
+        <categoryId>71</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрный ремень из искусственной кожи со змеиной фактурой: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрный ремень из искусственной кожи со змеиной фактурой FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Застёжка">пряжка</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Состав">искусственная кожа</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Ширина ремня">3.3 см</param>
+        <param name="ПолнотаРазмеровМодели">3/3</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-remen-iz-iskusstvennoy-kozhi-so-zmeinoy-fakturoy_GAS019523-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-remen-iz-iskusstvennoy-kozhi-so-zmeinoy-fakturoy_GAS019523-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-remen-iz-iskusstvennoy-kozhi-so-zmeinoy-fakturoy_GAS019523-1_03_515Wx515H.jpg</picture>
+        <price>499</price>
+        <typePrefix>Ремень поясной</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS019523-1%2Fitem-17</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS019523</vendorCode>
+      </offer>
+      <offer id="GSL004046-1" group_id="GSL004046" available="true">
+        <categoryId>1717</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Светло-бежевая пижама оверсайз с принтом &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Светло-бежевая пижама оверсайз с принтом FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">светло-бежевый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вырез горловины">круглый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">принт</param>
+        <param name="Длина рукава">короткий</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал">хлопок</param>
+        <param name="Модель пижамы">футболка+шорты</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">домашний</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">со спущенной линией плеча</param>
+        <param name="Тип ткани">трикотаж</param>
+        <param name="Узор">другое</param>
+        <param name="Узор2">надписи</param>
+        <param name="Узор3">рисунок</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_09_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_10_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_11_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svetlo-bezhevaya-pizhama-oversayz-s-printom_GSL004046-1_12_515Wx515H.jpg</picture>
+        <price>1599</price>
+        <typePrefix>Пижама</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGSL004046-1%2Fitem-18</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GSL004046</vendorCode>
+      </offer>
+      <offer id="GOW004814-1" group_id="GOW004814" available="true">
+        <categoryId>55</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрное пальто из искусственной кожи с меховой отделкой: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрное пальто из искусственной кожи с меховой отделкой FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Воротник">отложной</param>
+        <param name="Вырез горловины">V-образный</param>
+        <param name="Декор">искусственный мех</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">крючок</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Конструктивные элементы">манжеты</param>
+        <param name="Состав верха">иск.кожа основа: 100% полиэстер; покрытие: 100% полиуретан</param>
+        <param name="Состав подкладки">100% полиэстер</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные</param>
+        <param name="Тип рукава">стандартный</param>
+        <param name="Тип ткани">искусственная кожа</param>
+        <param name="Узор">однотонный</param>
+        <param name="Утеплитель">нет</param>
+        <param name="Шильдик">NEW</param>
+        <param name="ПолнотаРазмеровМодели">3/3</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_09_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_10_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernoe-palto-iz-iskusstvennoy-kozhi-s-mehovoy-otdelkoy_GOW004814-1_11_515Wx515H.jpg</picture>
+        <price>7999</price>
+        <typePrefix>Пальто</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGOW004814-1%2Fitem-19</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GOW004814</vendorCode>
+      </offer>
+      <offer id="GSU001399-1" group_id="GSU001399" available="true">
+        <categoryId>38</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Белая рубашка с нагрудным карманом: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Белая рубашка с нагрудным карманом FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">белый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Воротник">отложной</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">пуговицы</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">манжеты</param>
+        <param name="Материал">хлопок</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">классический</param>
+        <param name="Тип кармана">нагрудный</param>
+        <param name="Тип рукава">со спущенной линией плеча</param>
+        <param name="Тип ткани">оксфорд</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-rubashka-s-nagrudnym-karmanom-9_GSU001399-1_08_515Wx515H.jpg</picture>
+        <price>1199</price>
+        <oldprice>1999</oldprice>
+        <typePrefix>Блузка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGSU001399-1%2Fitem-20</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GSU001399</vendorCode>
+      </offer>
+      <offer id="GOW005047-1" group_id="GOW005047" available="true">
+        <categoryId>54</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Серая утеплённая куртка оверсайз с воротником-стойкой &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Серая утеплённая куртка оверсайз с воротником-стойкой FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">серый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Воротник">стойка</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">молния</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Конструктивные элементы">манжеты</param>
+        <param name="Особенности модели">утеплённая</param>
+        <param name="Состав верха">88% полиэстер, 12% полиамид</param>
+        <param name="Состав подкладки">100% полиэстер</param>
+        <param name="Состав утеплителя">100% полиэстер</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные</param>
+        <param name="Тип рукава">стандартный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Утеплитель">есть</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Seraya-uteplennaya-kurtka-oversayz-s-vorotnikom-stoykoy_GOW005047-1_08_515Wx515H.jpg</picture>
+        <price>6999</price>
+        <typePrefix>Куртка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGOW005047-1%2Fitem-21</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GOW005047</vendorCode>
+      </offer>
+      <offer id="GDR031341-1" group_id="GDR031341" available="true">
+        <categoryId>1300</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Тёмно‑серое вязаное мини-платье в рубчик: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Тёмно‑серое вязаное мини-платье в рубчик FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">темно-серый меланж</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Вырез горловины">круглый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">короткий</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Состав">50% полиакрилонитрил, 42% полиэстер, 7% шерсть (овечья), 1% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">стандартный</param>
+        <param name="Тип ткани">трикотаж</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">3/3</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seroe-vyazanoe-mini-plate-v-rubchik_GDR031341-1_09_515Wx515H.jpg</picture>
+        <price>2999</price>
+        <typePrefix>Платье</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGDR031341-1%2Fitem-22</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GDR031341</vendorCode>
+      </offer>
+      <offer id="GSK021029-1" group_id="GSK021029" available="true">
+        <categoryId>745</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Тёмно-серая юбка-карандаш с эластичным поясом: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Тёмно-серая юбка-карандаш с эластичным поясом FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">темно-серый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина юбки">миди</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Состав">81% полиэстер, 14% вискоза, 5% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип посадки">стандартная</param>
+        <param name="Тип ткани">трикотаж</param>
+        <param name="Тип юбки">карандаш</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">4/4</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seraya-yubka-karandash-s-elastichnym-poyasom_GSK021029-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seraya-yubka-karandash-s-elastichnym-poyasom_GSK021029-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seraya-yubka-karandash-s-elastichnym-poyasom_GSK021029-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seraya-yubka-karandash-s-elastichnym-poyasom_GSK021029-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seraya-yubka-karandash-s-elastichnym-poyasom_GSK021029-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seraya-yubka-karandash-s-elastichnym-poyasom_GSK021029-1_06_515Wx515H.jpg</picture>
+        <price>1999</price>
+        <typePrefix>Юбка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGSK021029-1%2Fitem-23</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GSK021029</vendorCode>
+      </offer>
+      <offer id="GFW003852-2" group_id="GFW003852" available="true">
+        <categoryId>3054</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневые резиновые балетки в сетку &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневые резиновые балетки в сетку FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Декор">без декора</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Подошва">плоская</param>
+        <param name="Состав верха">ПВХ</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevye-rezinovye-baletki-v-setku_GFW003852-2_09_515Wx515H.jpg</picture>
+        <price>799</price>
+        <oldprice>1399</oldprice>
+        <typePrefix>Туфли открытые пляжные</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGFW003852-2%2Fitem-24</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GFW003852</vendorCode>
+      </offer>
+      <offer id="GAC023442-2" group_id="GAC023442" available="true">
+        <categoryId>753</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Молочное худи из шерпы с вышивкой: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <model>oversize</model>
+        <name>Молочное худи из шерпы с вышивкой FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">молочный</param>
+        <param name="Возраст">Детский</param>
+        <param name="Декор">вышивка</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Капюшон">несъёмный</param>
+        <param name="Коллекция">Осень 2024</param>
+        <param name="Конструктивные элементы">манжеты</param>
+        <param name="Состав">100% полиэстер</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">кенгуру</param>
+        <param name="Тип рукава">со спущенной линией плеча</param>
+        <param name="Узор">надписи</param>
+        <param name="Силуэт">oversize</param>
+        <param name="ПолнотаРазмеровМодели">4/6</param>
+        <param name="ВыбитостьРазмеровПроцент">34%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Molochnoe-hudi-iz-sherpy-s-vyshivkoy-2_GAC023442-2_07_515Wx515H.jpg</picture>
+        <price>2399</price>
+        <typePrefix>Джемпер</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAC023442-2%2Fitem-25</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAC023442</vendorCode>
+      </offer>
+      <offer id="BJN017064-1" group_id="BJN017064" available="true">
+        <categoryId>3002</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Зауженные джинсы для мальчика: описание модели для фикстуры.Цвет товара может незначительно отличаться от реального оттенка из-за особенностей экрана.Вторая фраза после дисклеймера.</description>
+        <name>Зауженные джинсы для мальчика FIXTURE JEANS</name>
+        <param name="Пол">Мальчики</param>
+        <param name="Цвет">синий /медиум айс/</param>
+        <param name="Возраст">Для малышей</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">резинка и шнурок</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Параметры модели">61-53-60</param>
+        <param name="Размер товара на модели">116</param>
+        <param name="Рост модели на фото">125</param>
+        <param name="Состав">67% хлопок, 28% полиэстер, 3% вискоза, 2% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные и накладные</param>
+        <param name="Тип ткани">деним</param>
+        <param name="Фасон">зауженные</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">8/8</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Zauzhennye-dzhinsy-dlya-malchika-3_BJN017064-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zauzhennye-dzhinsy-dlya-malchika-3_BJN017064-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zauzhennye-dzhinsy-dlya-malchika-3_BJN017064-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Zauzhennye-dzhinsy-dlya-malchika-3_BJN017064-1_04_515Wx515H.jpg</picture>
+        <price>899</price>
+        <oldprice>1799</oldprice>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBJN017064-1%2Fitem-26</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BJN017064</vendorCode>
+      </offer>
+      <offer id="GAS016597-1" group_id="GAS016597" available="true">
+        <categoryId>1318</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Брелок с бусинами-цветами для телефона &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Брелок с бусинами-цветами для телефона FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">белый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Состав">пластмасса; металлический сплав</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Brelok-s-businami-cvetami-dlya-telefona_GAS016597-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Brelok-s-businami-cvetami-dlya-telefona_GAS016597-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Brelok-s-businami-cvetami-dlya-telefona_GAS016597-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Brelok-s-businami-cvetami-dlya-telefona_GAS016597-1_04_515Wx515H.jpg</picture>
+        <price>349</price>
+        <oldprice>599</oldprice>
+        <typePrefix>Брелок для телефона</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS016597-1%2Fitem-27</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS016597</vendorCode>
+      </offer>
+      <offer id="GAS019412-1" group_id="GAS019412" available="true">
+        <categoryId>1487</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Красный брелок с креветкой из искусственной кожи: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Красный брелок с креветкой из искусственной кожи FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">красный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Состав">металлический сплав, искусственная кожа, текстиль</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Krasnyy-brelok-s-krevetkoy-iz-iskusstvennoy-kozhi_GAS019412-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Krasnyy-brelok-s-krevetkoy-iz-iskusstvennoy-kozhi_GAS019412-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Krasnyy-brelok-s-krevetkoy-iz-iskusstvennoy-kozhi_GAS019412-1_03_515Wx515H.jpg</picture>
+        <price>199</price>
+        <oldprice>399</oldprice>
+        <typePrefix>Брелок</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS019412-1%2Fitem-28</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS019412</vendorCode>
+      </offer>
+      <offer id="GPT011609-1" group_id="GPT011609" available="true">
+        <categoryId>2715</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Серые прямые брюки из искусственной замши со стрелками: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Серые прямые брюки из искусственной замши со стрелками FIXTURE JEANS</name>
+        <param name="Пол">Унисекс</param>
+        <param name="Цвет">серый /серый дарк/</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">на резинке</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">стрелки</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Состав">93% полиэстер, 7% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип ткани">искусственная замша</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Serye-pryamye-bryuki-iz-iskusstvennoy-zamshi-so-strelkami_GPT011609-1_08_515Wx515H.jpg</picture>
+        <price>2799</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGPT011609-1%2Fitem-29</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GPT011609</vendorCode>
+      </offer>
+      <offer id="BSU000493-1" group_id="BSU000493" available="true">
+        <categoryId>2729</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрные прямые брюки с защипами &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрные прямые брюки с защипами FIXTURE JEANS</name>
+        <param name="Пол">Унисекс</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">молния и пуговица</param>
+        <param name="Коллекция">Весна 2026 Лицензионная</param>
+        <param name="Конструктивные элементы">защипы</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Состав">97% полиэстер, 3% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">7/7</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-pryamye-bryuki-s-zashchipami-2_BSU000493-1_08_515Wx515H.jpg</picture>
+        <price>2799</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBSU000493-1%2Fitem-30</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BSU000493</vendorCode>
+      </offer>
+      <offer id="BJN016874-1" group_id="BJN016874" available="true">
+        <categoryId>3005</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Свободные джинсы: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Свободные джинсы FIXTURE JEANS</name>
+        <param name="Пол">Мужчины</param>
+        <param name="Цвет">синий /медиум-лайт айс/</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">резинка и шнурок</param>
+        <param name="Коллекция">Весна 2025</param>
+        <param name="Конструктивные элементы">шлёвки</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Параметры модели">93-76-95</param>
+        <param name="Размер товара на модели">L</param>
+        <param name="Рост модели на фото">190</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные и накладные</param>
+        <param name="Тип ткани">деним</param>
+        <param name="Фасон">свободные</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">5/7</param>
+        <param name="ВыбитостьРазмеровПроцент">29%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Svobodnye-dzhinsy-33_BJN016874-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svobodnye-dzhinsy-33_BJN016874-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svobodnye-dzhinsy-33_BJN016874-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svobodnye-dzhinsy-33_BJN016874-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Svobodnye-dzhinsy-33_BJN016874-1_05_515Wx515H.jpg</picture>
+        <price>1799</price>
+        <oldprice>3199</oldprice>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBJN016874-1%2Fitem-31</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BJN016874</vendorCode>
+      </offer>
+      <offer id="GBU000014-2" group_id="GBU000014" available="true">
+        <categoryId>4210</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Коричневый гель для бровей: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Коричневый гель для бровей FIXTURE JEANS</name>
+        <param name="Пол">Женщины</param>
+        <param name="Цвет">коричневый</param>
+        <param name="Возраст">Взрослый</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Объём продукта">0,6 мл</param>
+        <param name="Состав">ВОДА, ЦЕТИЛОВЫЙ СПИРТ, ГЛИЦЕРИЛ СТЕАРАТ, ПЭГ-100 СТЕАРАТ, ПЭГ-40 ГИДРОГЕНИЗИРОВАННОЕ КАСТОРОВОЕ МАСЛО, ГИДРОКСИЭТИЛЦЕЛЛЮЛОЗА, CI 77891 (ДИОКСИД ТИТАНА), МИКРОКРИСТАЛЛИЧЕСКИЙ ВОСК, КАПРИЛИЛГЛИКОЛЬ, ГИДРОКСИД АЛЮМИНИЯ, ДИНАТРИЙ ФОСФАТ, ПОЛИСОРБАТ 60, ОКСИД ЦИНКА, НАТРИЙ ФОСФАТ, ДЕКСТРАН, ПОЛИАКРИЛАТ НАТРИЯ, ПВП (ПОЛИВИНИЛПИРРОЛИДОН), ПРОПИЛЕНГЛИКОЛЬ, СОПОЛИМЕР АКРИЛАТОВ, СОРБИТАН СТЕАРАТ, ГЛИЦЕРИН, СТЕАРИЛОВЫЙ СПИРТ, ВОСК КАРНАУБЫ, CI 77499 (ОКСИД ЖЕЛЕЗА ЧЁРНЫЙ), БУТИЛЕНГЛИКОЛЬ, СЛЮДА, 1.2-ГЕКСАНДИОЛ, ПОЛИКВАТЕРНИУМ-51, ЭТИЛГЕКСИЛГЛИЦЕРИН, ТРИЭТАНОЛАМИН, СШИТЫЙ СОПОЛИМЕР ПВМ/МА ДЕКАДИЕНА, ФЕНОКСИЭТАНОЛ, ГИДРОКСИЭТИЛМОЧЕВИНА, ТРИПЕПТИД-1, CI 77491 (ОКСИД ЖЕЛЕЗА КРАСНЫЙ)</param>
+        <param name="Шильдик">NEW</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-gel-dlya-brovey_GBU000014-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-gel-dlya-brovey_GBU000014-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-gel-dlya-brovey_GBU000014-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-gel-dlya-brovey_GBU000014-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korichnevyy-gel-dlya-brovey_GBU000014-2_05_515Wx515H.jpg</picture>
+        <price>399</price>
+        <typePrefix>Гель для бровей</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGBU000014-2%2Fitem-32</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GBU000014</vendorCode>
+      </offer>
+      <offer id="GJN037254-2" group_id="GJN037254" available="true">
+        <categoryId>3326</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клёш с рельефными швами &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Джинсы клёш с рельефными швами FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">синий /медиум лайт айс/ тинт</param>
+        <param name="Возраст">Детский</param>
+        <param name="Высота талии">завышенная</param>
+        <param name="Декор">отделка строчкой</param>
+        <param name="Длина брюк">удлинённые</param>
+        <param name="Застёжка">молния и пуговица</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Конструктивные элементы">шлёвки</param>
+        <param name="Материал">хлопок</param>
+        <param name="Состав">98% хлопок, 2% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные и накладные</param>
+        <param name="Тип ткани">деним</param>
+        <param name="Узор">варка</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Dzhinsy-klesh-s-relefnymi-shvami_GJN037254-2_07_515Wx515H.jpg</picture>
+        <price>1799</price>
+        <oldprice>3199</oldprice>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGJN037254-2%2Fitem-33</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GJN037254</vendorCode>
+      </offer>
+      <offer id="GAS019787-1" group_id="GAS019787" available="true">
+        <categoryId>857</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрные наушники с ушками и металлическими кольцами: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрные наушники с ушками и металлическими кольцами FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Детский</param>
+        <param name="Декор">брошь</param>
+        <param name="Декор2">искусственный мех</param>
+        <param name="Декор3">ушки</param>
+        <param name="Декор4">цепочка</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Состав">100% полиэстер</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип головного убора">наушники</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-naushniki-s-ushkami-i-metallicheskimi-kolcami_GAS019787-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-naushniki-s-ushkami-i-metallicheskimi-kolcami_GAS019787-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-naushniki-s-ushkami-i-metallicheskimi-kolcami_GAS019787-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-naushniki-s-ushkami-i-metallicheskimi-kolcami_GAS019787-1_04_515Wx515H.jpg</picture>
+        <price>799</price>
+        <typePrefix>Наушники зимние</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAS019787-1%2Fitem-34</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAS019787</vendorCode>
+      </offer>
+      <offer id="GJW013316-1" group_id="GJW013316" available="true">
+        <categoryId>2276</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрный зажим-краб в форме бантика: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрный зажим-краб в форме бантика FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Детский</param>
+        <param name="Декор">без декора</param>
+        <param name="Застёжка">зажим</param>
+        <param name="Коллекция">Spring 2026</param>
+        <param name="Состав">пластмасса</param>
+        <param name="Стиль">повседневный</param>
+        <param name="ПолнотаРазмеровМодели">1/1</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-zazhim-krab-v-forme-bantika_GJW013316-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-zazhim-krab-v-forme-bantika_GJW013316-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-zazhim-krab-v-forme-bantika_GJW013316-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernyy-zazhim-krab-v-forme-bantika_GJW013316-1_04_515Wx515H.jpg</picture>
+        <price>299</price>
+        <typePrefix>Зажим для волос</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGJW013316-1%2Fitem-35</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GJW013316</vendorCode>
+      </offer>
+      <offer id="GHS011924-1" group_id="GHS011924" available="true">
+        <categoryId>404</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Чёрные колготки в рубчик &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Чёрные колготки в рубчик FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">черный</param>
+        <param name="Возраст">Детский</param>
+        <param name="Декор">без декора</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Состав">80% хлопок, 14% полиэстер, 6% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип ткани">трикотаж</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">4/4</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-kolgotki-v-rubchik-6_GHS011924-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-kolgotki-v-rubchik-6_GHS011924-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Chernye-kolgotki-v-rubchik-6_GHS011924-1_03_515Wx515H.jpg</picture>
+        <price>549</price>
+        <typePrefix>Колготки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGHS011924-1%2Fitem-36</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GHS011924</vendorCode>
+      </offer>
+      <offer id="GSU001451-1" group_id="GSU001451" available="true">
+        <categoryId>1383</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Тёмно-синяя школьная мини-юбка из твила со складками: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Тёмно-синяя школьная мини-юбка из твила со складками FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">темно-синий</param>
+        <param name="Возраст">Детский</param>
+        <param name="Декор">складки/плиссе</param>
+        <param name="Длина юбки">мини</param>
+        <param name="Застёжка">на резинке</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Состав">65% полиэстер, 33% вискоза, 2% эластан</param>
+        <param name="Стиль">классический</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип посадки">стандартная</param>
+        <param name="Тип юбки">в складку</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">3/4</param>
+        <param name="ВыбитостьРазмеровПроцент">25%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-sinyaya-shkolnaya-mini-yubka-iz-tvila-so-skladkami_GSU001451-1_08_515Wx515H.jpg</picture>
+        <price>599</price>
+        <oldprice>999</oldprice>
+        <typePrefix>Юбка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGSU001451-1%2Fitem-37</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GSU001451</vendorCode>
+      </offer>
+      <offer id="BSU000487-1" group_id="BSU000487" available="true">
+        <categoryId>584</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Белая школьная рубашка с акцентными пуговицами: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Белая школьная рубашка с акцентными пуговицами FIXTURE JEANS</name>
+        <param name="Пол">Мальчики</param>
+        <param name="Цвет">белый</param>
+        <param name="Возраст">Детский</param>
+        <param name="Воротник">отложной</param>
+        <param name="Декор">планка</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Материал">хлопок</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">классический</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">стандартный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">7/7</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Belaya-shkolnaya-rubashka-s-akcentnymi-pugovicami_BSU000487-1_07_515Wx515H.jpg</picture>
+        <price>899</price>
+        <oldprice>1599</oldprice>
+        <typePrefix>Сорочка</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBSU000487-1%2Fitem-38</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BSU000487</vendorCode>
+      </offer>
+      <offer id="BAC015192-2" group_id="BAC015192" available="true">
+        <categoryId>566</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Синяя куртка оверсайз из скубы на молнии с лампасами &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Синяя куртка оверсайз из скубы на молнии с лампасами FIXTURE JEANS</name>
+        <param name="Пол">Мальчики</param>
+        <param name="Цвет">синий/бежевый</param>
+        <param name="Возраст">Детский</param>
+        <param name="Воротник">отложной</param>
+        <param name="Декор">кант</param>
+        <param name="Декор2">лампасы</param>
+        <param name="Декор3">принт</param>
+        <param name="Длина рукава">длинный</param>
+        <param name="Застёжка">молния</param>
+        <param name="Капюшон">нет</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Состав">95% полиэстер, 5% эластан</param>
+        <param name="Стиль">спортивный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">со спущенной линией плеча</param>
+        <param name="Тип ткани">скуба</param>
+        <param name="Узор">надписи</param>
+        <param name="Утеплитель">нет</param>
+        <param name="ПолнотаРазмеровМодели">4/4</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sinyaya-kurtka-oversayz-iz-skuby-na-molnii-s-lampasami_BAC015192-2_08_515Wx515H.jpg</picture>
+        <price>2499</price>
+        <typePrefix>Толстовка спортивная для фитнеса</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBAC015192-2%2Fitem-39</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BAC015192</vendorCode>
+      </offer>
+      <offer id="GDR029820-1" group_id="GDR029820" available="true">
+        <categoryId>825</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Сиреневое платье с принтом для девочки: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <model>расклешённый</model>
+        <name>Сиреневое платье с принтом для девочки FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">сиреневый</param>
+        <param name="Возраст">Для малышей</param>
+        <param name="Вырез горловины">круглый</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина рукава">короткий</param>
+        <param name="Длина юбки">мини</param>
+        <param name="Застёжка">пуговица</param>
+        <param name="Коллекция">Spring 2025</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Материал подкладки">без подкладки</param>
+        <param name="Параметры модели">57-54-60</param>
+        <param name="Параметры фотомодели">58-54-62</param>
+        <param name="Размер товара на модели">116</param>
+        <param name="Рост модели на фото">115</param>
+        <param name="Рост модели на фото2">122</param>
+        <param name="Состав">100% хлопок</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">без карманов</param>
+        <param name="Тип рукава">объемный</param>
+        <param name="Тип юбки">А-силуэт</param>
+        <param name="Силуэт">расклешённый</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">4/4</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Sirenevoe-plate-s-printom-dlya-devochki_GDR029820-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sirenevoe-plate-s-printom-dlya-devochki_GDR029820-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sirenevoe-plate-s-printom-dlya-devochki_GDR029820-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sirenevoe-plate-s-printom-dlya-devochki_GDR029820-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sirenevoe-plate-s-printom-dlya-devochki_GDR029820-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Sirenevoe-plate-s-printom-dlya-devochki_GDR029820-1_06_515Wx515H.jpg</picture>
+        <price>449</price>
+        <oldprice>899</oldprice>
+        <typePrefix>Платье</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGDR029820-1%2Fitem-40</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GDR029820</vendorCode>
+      </offer>
+      <offer id="GAC026399-2" group_id="GAC026399" available="true">
+        <categoryId>1514</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Розовые спортивные легинсы в рубчик для девочки: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Розовые спортивные легинсы в рубчик для девочки FIXTURE JEANS</name>
+        <param name="Пол">Девочки</param>
+        <param name="Цвет">розовый</param>
+        <param name="Возраст">Для малышей</param>
+        <param name="Высота талии">стандартная</param>
+        <param name="Декор">без декора</param>
+        <param name="Длина брюк">стандартные</param>
+        <param name="Застёжка">без застёжки</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Конструктивные элементы">без элементов</param>
+        <param name="Состав">55% хлопок, 37% полиэстер, 8% эластан</param>
+        <param name="Стиль">спортивный</param>
+        <param name="Узор">однотонный</param>
+        <param name="ПолнотаРазмеровМодели">6/6</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Rozovye-sportivnye-leginsy-v-rubchik-dlya-devochki_GAC026399-2_07_515Wx515H.jpg</picture>
+        <price>999</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FGAC026399-2%2Fitem-41</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>GAC026399</vendorCode>
+      </offer>
+      <offer id="BOW002620-1" group_id="BOW002620" available="true">
+        <categoryId>461</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Тёмно-серый утеплённый комбинезон для мальчика &amp;mdash; описание модели для фикстуры.&amp;nbsp;Вторая фраза без бренда.
+
+Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Тёмно-серый утеплённый комбинезон для мальчика FIXTURE JEANS</name>
+        <param name="Пол">Мальчики</param>
+        <param name="Цвет">темно-серый</param>
+        <param name="Возраст">Для малышей</param>
+        <param name="Застёжка">молния и кнопки</param>
+        <param name="Коллекция">Зима 2026/2027</param>
+        <param name="Состав">верх: 100% полиэстер; подкладка: 100% полиэстер; наполнитель: 100% полиэстер</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Тип кармана">прорезные</param>
+        <param name="Тип рукава">бретели</param>
+        <param name="Утеплитель">есть</param>
+        <param name="Шильдик">NEW</param>
+        <param name="ПолнотаРазмеровМодели">6/6</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_06_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_07_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_08_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_09_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-seryy-uteplennyy-kombinezon-dlya-malchika_BOW002620-1_10_515Wx515H.jpg</picture>
+        <price>2999</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBOW002620-1%2Fitem-42</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BOW002620</vendorCode>
+      </offer>
+      <offer id="BAC014240-1" group_id="BAC014240" available="true">
+        <categoryId>443</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Тёмно-серые спортивные брюки Jogger для мальчика: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Тёмно-серые спортивные брюки Jogger для мальчика FIXTURE JEANS</name>
+        <param name="Пол">Мальчики</param>
+        <param name="Цвет">темно-серый</param>
+        <param name="Возраст">Для малышей</param>
+        <param name="Коллекция">Осень 2026</param>
+        <param name="Состав">55% хлопок, 45% полиэстер</param>
+        <param name="Стиль">спортивный</param>
+        <param name="ПолнотаРазмеровМодели">4/4</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-serye-sportivnye-bryuki-jogger-dlya-malchika-12_BAC014240-1_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-serye-sportivnye-bryuki-jogger-dlya-malchika-12_BAC014240-1_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-serye-sportivnye-bryuki-jogger-dlya-malchika-12_BAC014240-1_03_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-serye-sportivnye-bryuki-jogger-dlya-malchika-12_BAC014240-1_04_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-serye-sportivnye-bryuki-jogger-dlya-malchika-12_BAC014240-1_05_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Temno-serye-sportivnye-bryuki-jogger-dlya-malchika-12_BAC014240-1_06_515Wx515H.jpg</picture>
+        <price>1199</price>
+        <typePrefix>Брюки</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBAC014240-1%2Fitem-43</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BAC014240</vendorCode>
+      </offer>
+      <offer id="BHS005153-3" group_id="BHS005153" available="true">
+        <categoryId>483</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Короткие носки для мальчика 2 пары: описание модели для фикстуры. Цвет товара может незначительно отличаться от реального цвета из-за особенностей вашего экрана.</description>
+        <name>Короткие носки для мальчика 2 пары FIXTURE JEANS</name>
+        <param name="Пол">Мальчики</param>
+        <param name="Цвет">зеленый/разноцветный</param>
+        <param name="Возраст">Для малышей</param>
+        <param name="Высота носка">низкий</param>
+        <param name="Декор">без декора</param>
+        <param name="Количество в наборе">2</param>
+        <param name="Коллекция">Весна 2026</param>
+        <param name="Состав">71% хлопок; 25% полиэстер; 4% эластан</param>
+        <param name="Стиль">повседневный</param>
+        <param name="Узор">однотонный</param>
+        <param name="Шильдик">SALE</param>
+        <param name="ПолнотаРазмеровМодели">5/5</param>
+        <param name="ВыбитостьРазмеровПроцент">0%</param>
+        <picture>https://img.fixture-jeans.example/pictures/Korotkie-noski-dlya-malchika-2-pary-2_BHS005153-3_01_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korotkie-noski-dlya-malchika-2-pary-2_BHS005153-3_02_515Wx515H.jpg</picture>
+        <picture>https://img.fixture-jeans.example/pictures/Korotkie-noski-dlya-malchika-2-pary-2_BHS005153-3_03_515Wx515H.jpg</picture>
+        <price>119</price>
+        <oldprice>199</oldprice>
+        <typePrefix>Набор носков</typePrefix>
+        <url>https://ad.admitad.example/g/fixture/?erid=GjErid000&amp;ulp=https%3A%2F%2Ffixture-jeans.example%2Fproduct%2FBHS005153-3%2Fitem-44</url>
+        <vendor>FIXTURE JEANS</vendor>
+        <vendorCode>BHS005153</vendorCode>
+      </offer>
+    </offers>
+  </shop>
+</yml_catalog>

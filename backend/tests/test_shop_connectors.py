@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from app.models.enums import ItemSize
+from app.shop.connectors.admitad_2mood import Admitad2MoodConnector, ad_picture, waist_size
 from app.shop.connectors.admitad_befree import AdmitadBefreeConnector
 from app.shop.connectors.admitad_befree import full_size_picture as befree_full_size
 from app.shop.connectors.admitad_ekonika import AdmitadEkonikaConnector, clean_title
@@ -30,6 +31,13 @@ from app.shop.connectors.admitad_gate31 import (
     product_slug,
     with_ru_params,
 )
+from app.shop.connectors.admitad_gloria_jeans import (
+    AdmitadGloriaJeansConnector,
+    clean_gloria_description,
+    strip_brand,
+    type_name,
+)
+from app.shop.connectors.admitad_gloria_jeans import full_size_picture as gloria_full_size
 from app.shop.connectors.admitad_love_republic import (
     MAX_DESCRIPTION,
     AdmitadLoveRepublicConnector,
@@ -40,8 +48,8 @@ from app.shop.connectors.admitad_sela import AdmitadSelaConnector, strip_footnot
 from app.shop.connectors.admitad_sportmaster import AdmitadSportmasterConnector
 from app.shop.connectors.admitad_thecultt import AdmitadTheCulttConnector, size_label
 from app.shop.connectors.base import EXCLUDED_ATOMICS, StoreConnector
-from app.shop.dto import NormalizedProduct, RawOffer
-from app.shop.networks.admitad import AdmitadAdapter, parse_legal_info
+from app.shop.dto import ALL_FEEDS, NormalizedProduct, RawOffer
+from app.shop.networks.admitad import AdmitadAdapter, feed_name_key, parse_legal_info
 from app.shop.networks.base import (
     HttpSession,
     NetworkError,
@@ -75,9 +83,24 @@ GATE31_XML = (FIXTURES / "admitad_gate31.xml").read_bytes()
 # befree (Admitad 28532), живой фид 29.09: 38 офферов по узлам и случаям; бренд, магазин,
 # ссылки и описания вымышленные, параметры, цены, дерево и пути кадров живые.
 BEFREE_XML = (FIXTURES / "admitad_befree.xml").read_bytes()
+# 2MOOD (Admitad 77078), живой фид 05.10: 60 офферов-размеров на 42 модели по узлам и случаям;
+# бренд, магазин, ссылки и описания вымышленные, параметры, цены, дерево и пути кадров живые.
+MOOD_XML = (FIXTURES / "admitad_2mood.xml").read_bytes()
 # 6476 = магазин без единого `param` (SELA): заголовок из `<name>`, узел — подпуть без корня и
 # пола с разрешением по префиксам, детская ветка переводом.
 SELA_XML = (FIXTURES / "admitad_sela.xml").read_bytes()
+# Gloria Jeans (Admitad 197406), региональный фид «москва и МО» от 06.10: 45 офферов по правилам;
+# бренд, магазин, ссылки и описания вымышленные, дерево, параметры, цены и пути кадров живые.
+GLORIA_XML = (FIXTURES / "admitad_gloria_jeans.xml").read_bytes()
+# Другой регион той же программы (он же `products_xml_link`): один мужской оффер. Если снятие
+# прочитает его вместо выбранного фида, в ленту не попадёт ничего.
+GLORIA_OTHER_REGION_XML = (
+    '<?xml version="1.0" encoding="utf-8"?><yml_catalog><shop><categories>'
+    '<category id="5">Каталог</category><category id="1" parentId="5">Мужчины</category>'
+    '</categories><offers><offer id="SIB-1" group_id="SIB" available="true">'
+    "<categoryId>1</categoryId><name>Джинсы FIXTURE JEANS</name><price>999</price>"
+    "<url>https://ad.admitad.example/g/sib/?erid=E</url></offer></offers></shop></yml_catalog>"
+).encode()
 
 CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret"  # noqa: S105 — фейк
@@ -165,6 +188,54 @@ def _feed_adapter(payload: bytes) -> AdmitadAdapter:
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return AdmitadAdapter(CLIENT_ID, CLIENT_SECRET, WEBSITE_ID, client=client)
+
+
+_NO_OVERRIDE: Any = object()
+
+
+def _regional_adapter(
+    feeds: dict[str, bytes],
+    requests: list[httpx.Request] | None = None,
+    *,
+    feeds_info: Any = _NO_OVERRIDE,
+) -> AdmitadAdapter:
+    """Программа с несколькими фидами в `feeds_info` (Gloria Jeans: регионы). Фид i лежит по
+    `https://export.example/feed-i.xml`; `products_xml_link` — первый фид, как у Admitad."""
+    info = [
+        {"name": name, "xml_link": f"https://export.example/feed-{i}.xml"}
+        for i, name in enumerate(feeds)
+    ]
+    payloads = {f"/feed-{i}.xml": body for i, body in enumerate(feeds.values())}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
+        if request.url.path == "/token/":
+            return httpx.Response(200, json={"access_token": "tok-abc", "expires_in": 600})
+        if request.url.path.startswith("/advcampaigns/"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": 197406,
+                    "name": "Fixture",
+                    "products_xml_link": info[0]["xml_link"] if info else None,
+                    "feeds_info": info if feeds_info is _NO_OVERRIDE else feeds_info,
+                },
+            )
+        body = payloads.get(request.url.path)
+        if request.url.host == "export.example" and body is not None:
+            return httpx.Response(200, stream=_Chunked(body))
+        return httpx.Response(404, text="not found")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return AdmitadAdapter(CLIENT_ID, CLIENT_SECRET, WEBSITE_ID, client=client)
+
+
+def _gloria_adapter(requests: list[httpx.Request] | None = None) -> AdmitadAdapter:
+    """Как живая программа 197406: первым (и `products_xml_link`) идёт другой регион."""
+    return _regional_adapter(
+        {"фо сибириский": GLORIA_OTHER_REGION_XML, "москва и МО": GLORIA_XML}, requests
+    )
 
 
 @pytest.fixture
@@ -2132,6 +2203,536 @@ def test_befree_branch_title_and_pictures() -> None:
     assert home.exclusion_reason == "ignored_node:Товары для дома"
 
 
+# ── 2MOOD (Admitad 77078): оффер = размер, `<model>` — размер, второй кадр в параметре ────────
+
+
+@pytest.fixture
+async def mood_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(MOOD_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("77078")]
+    finally:
+        await adapter.aclose()
+
+
+# ── Gloria Jeans (Admitad 197406): региональный фид, глубокое дерево с полом в именах ───────────
+
+
+@pytest.fixture
+async def gloria_offers() -> list[RawOffer]:
+    adapter = _gloria_adapter()
+    try:
+        feeds = CONNECTORS["admitad_gloria_jeans"].feed_names
+        return [o async for o in adapter.fetch_catalog("197406", feeds=feeds)]
+    finally:
+        await adapter.aclose()
+
+
+def test_2mood_fixture_end_to_end(mood_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_2mood"]
+    assert isinstance(connector, Admitad2MoodConnector)
+    assert connector.placement == "main", "детского у магазина нет"
+    products, report = build_products(connector, mood_offers)
+
+    # Оффер = размер, карточка = `group_id` (модель × цвет); мужского нет, ветка по корню.
+    assert (report.offers_total, report.offers_dropped_branch, report.cards_total) == (60, 0, 42)
+    assert {p.external_key for p in products} == {o.group_key for o in mood_offers}
+    assert all(p.attrs.branch == "women" for p in products)
+    by_id = {p.external_key: p for p in products}
+
+    # Косметика, бельё, носки и гольфы, спорт (узлы, в том числе подузел) — мимо; перчатки,
+    # митенки, ремни (владелец 29.09), повязки, термобутылки, пропитка — словом; боди — D-0.35.
+    assert report.excluded_reasons == {
+        "excluded_node:Нижнее белье": 1,
+        "excluded_word:боди": 1,
+        "excluded_word:гольфы": 1,
+        "excluded_word:митенки": 1,
+        "excluded_word:носки": 1,
+        "excluded_word:перчатки": 1,
+        "excluded_word:повязка": 1,
+        "excluded_word:пропитка": 1,
+        "excluded_word:ремень": 1,
+        "excluded_word:термобутылка": 1,
+        "ignored_node:Аксессуары / Прочие": 1,
+        "ignored_node:Аксессуары / Теплые аксессуары": 3,
+        "ignored_node:Косметика": 1,
+        "ignored_node:Обувь / Сандалии и мюли": 2,
+        "ignored_node:Одежда / Спортивная одежда": 1,
+        "ignored_node:Одежда / Спортивная одежда / Свитшоты и худи": 1,
+    }
+    assert (report.cards_mapped, report.cards_unmapped, report.cards_excluded) == (23, 0, 19)
+
+    # Слово названия перебивает узел, узел остаётся атомиком для карты CRM.
+    def cat(key: str) -> tuple[str | None, str | None]:
+        return by_id[key].category_key, by_id[key].node_category_key
+
+    assert cat("194618") == ("BOTTOMS_SHORTS", "BOTTOMS_SKIRTS")  # «Шорты» в «Юбках и шортах»
+    assert cat("194616") == ("BOTTOMS_SHORTS", "BOTTOMS_SKIRTS")  # «Бермуды» — слово магазина
+    assert cat("194647") == ("BOTTOMS_PANTS", "BOTTOMS_SKIRTS")  # «Капри»
+    assert cat("215510") == ("TOPS_TSHIRTS", "TOPS_SWEATERS")  # футболка в «Джемперах»
+    assert cat("187570") == ("TOPS_TSHIRTS", "TOPS_TOPS")  # майка в «Майках, боди и топах»
+    assert cat("203114") == ("OUTERWEAR_RAINCOATS", "OUTERWEAR_JACKETS")
+    assert cat("221306") == ("OUTERWEAR_COATS", "OUTERWEAR_JACKETS")
+    assert cat("182859") == ("OUTERWEAR_BLAZERS",) * 2  # «Кейп»
+    # Халат лежит в «Платьях» — это платье-халат, а не домашняя одежда.
+    assert cat("194230") == ("DRESSES_DRESSES",) * 2
+    # Подузел по материалу берёт решение предка; корень «Деним» — джинсы.
+    assert cat("180021") == ("BOTTOMS_PANTS",) * 2
+    assert cat("211741") == ("TOPS_SHIRTS",) * 2
+    assert cat("187929") == ("BOTTOMS_JEANS",) * 2
+    # «Комплекты» типа не дают: атомик только из слова.
+    assert cat("189940") == ("OUTERWEAR_JACKETS", None)  # анорак
+    # «Теплые аксессуары», «Прочие», «Сандалии и мюли» не берём (владелец 06.10).
+    for key in ("212195", "214173", "195376"):
+        assert by_id[key].exclusion_reason is not None, key
+    assert cat("188628") == ("BAGS_BAGS",) * 2  # сумка в «Кожаных» остаётся
+
+    # Размеры: буквы по таблице; талия «24/32» — нашей шкалой, сошедшиеся склеены (24/32 и
+    # 24/34 → 40, 25/32 и 26/32 → 42), в наличии побеждает доступный; распроданный 30/32 — 46.
+    def sku(key: str) -> list[tuple[str, str, ItemSize | None, bool]]:
+        return [(k.external_id, k.size_label, k.size, k.available) for k in by_id[key].skus]
+
+    assert sku("196551") == [
+        ("4660543673633", "40", ItemSize.APPAREL_40, True),
+        ("4660543673640", "42", ItemSize.APPAREL_42, True),
+        ("4660543673695", "46", ItemSize.APPAREL_46, False),
+    ]
+    assert not any("/" in k.size_label for p in products for k in p.skus)
+    assert [k.size for k in by_id["194618"].skus] == [ItemSize.APPAREL_40, ItemSize.APPAREL_42]
+    assert sku("194647") == [
+        ("4660543692764", "XXS", ItemSize.APPAREL_40, True),
+        ("4660543692771", "XS", ItemSize.APPAREL_42, True),
+    ]
+    # Обувь: половинка → нижний целый.
+    assert [(k.size_label, k.size) for k in by_id["188350"].skus] == [
+        ("37", ItemSize.SHOE_37),
+        ("36", ItemSize.SHOE_36),
+        ("38", ItemSize.SHOE_38),
+        ("38,5", ItemSize.SHOE_38),
+    ]
+    assert sku("188628") == [("4660543665348", "OS", None, True)]
+    # Остаток — параметром: 0 без `available` в фиде — не в наличии (как `<count>`).
+    shuba = by_id["221306"]
+    assert shuba.available is False
+    assert all(k.stock == 0 and not k.available for k in shuba.skus)
+    assert [k.stock for k in by_id["196551"].skus] == [4, 6, 0]
+
+    # Карточка: название из `<name>`, цвет и состав из своих параметров, описание магазина.
+    card = by_id["196551"]
+    assert card.title == "Джинсы клеш FL200"
+    assert (card.price, card.old_price, card.vendor) == (14_980, None, None)
+    assert (card.attrs.color, card.attrs.materials) == ("синий", ["деним"])
+    assert by_id["201015"].attrs.color == "винный"
+    assert card.description == (
+        "Джинсы клеш FL200: описание модели для фикстуры.\nВторая строка описания, без бренда."
+    )
+    assert card.erid == "FmErid000"
+    assert card.destination_url == (
+        "https://fixture-mood.example/collection/dzhinsy/dzhinsy_flare_fl200_golubogo_tsveta/"
+    )
+    # Кадры: `<picture>` + `adpicture`, приведённый к виду первого; совпадающий не повторяется.
+    assert card.pictures == [
+        "https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg",
+        "https://img.fixture-mood.example/upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg",
+    ]
+    assert card.attrs.head_frames == 2
+    assert by_id["180021"].pictures == [
+        "https://img.fixture-mood.example/upload/iblock/724/est94cjt7rkbmwtx3wn2230269wwp3yh.jpg"
+    ]
+    # Сырой оффер не тронут: синонимы, остаток и второй кадр живут только в нормализации.
+    assert all("Цвет" not in o.params and len(o.pictures) == 1 for o in mood_offers)
+
+    products2, _ = build_products(connector, mood_offers)
+    assert [p.content_hash for p in products] == [p.content_hash for p in products2]
+
+
+def test_2mood_title_sizes_pictures_and_nodes() -> None:
+    connector = CONNECTORS["admitad_2mood"]
+
+    def offer(
+        path: tuple[str, ...],
+        name: str,
+        size: str = "S",
+        params: dict[str, list[str]] | None = None,
+    ) -> RawOffer:
+        return RawOffer(
+            id="1",
+            group_key="g1",
+            title=size,
+            price=4980,
+            old_price=None,
+            pictures=["https://x.example/upload/a.jpg"],
+            url="https://ad.example/g/x",
+            destination_url=None,
+            category_id="1",
+            category_path=path,
+            params={"size": [size], "Цвет товара": ["черный"], **(params or {})},
+            attrs={"name": name},
+        )
+
+    # `<model>` — размер: слова и заголовок из `<name>`, хвост бренда снят.
+    flip = offer(("Обувь", "Сандалии и мюли"), "Вьетнамки 2MOOD", "36")
+    assert connector.display_title(flip) == "Вьетнамки"
+    assert connector.display_title(offer(("Одежда",), "топ на бретелях")) == "Топ на бретелях"
+    assert connector.product_key(flip) == "g1"
+    assert connector.branch_of(flip) == "women"
+    assert connector.branch_of(offer(("Одежда", "Брюки"), "Брюки мужские")) is None
+    assert connector.branch_of(offer(("Дом",), "Плед")) is None
+
+    # Незнакомый подузел — решение ближайшего предка; спорт — и в подузле.
+    def resolve(path: tuple[str, ...], name: str) -> tuple[str | None, str | None, bool]:
+        r = connector.resolve_category(offer(path, name))
+        return r.category_key, r.node_category_key, r.ignored
+
+    assert resolve(("Одежда", "Брюки", "Шерсть"), "Брюки прямые") == (
+        "BOTTOMS_PANTS",
+        "BOTTOMS_PANTS",
+        False,
+    )
+    assert resolve(("Одежда", "Спортивная одежда", "Легинсы"), "Леггинсы") == (None, None, True)
+    assert resolve(("Аксессуары", "Теплые аксессуары"), "Снуд-капюшон") == (None, None, True)
+    # «Боди и топы» узлом не снимаются, сами боди — словом.
+    tops = ("Одежда", "Майки, боди и топы", "Боди и топы")
+    assert connector.is_excluded(offer(tops, "Топ-халтер")) is None
+    assert connector.is_excluded(offer(tops, "Боди с рукавом")) == "excluded_word:боди"
+    # Неизвестный узел без слова — очередь модератора.
+    unknown = connector.normalize([offer(("Аксессуары", "Новое"), "Гетры", "OS")])
+    assert (unknown.category_key, unknown.exclusion_reason) == (None, None)
+
+    assert [waist_size(s) for s in ("24/32", "25/30", "26", "27/34", "31", "33/32")] == [
+        ItemSize.APPAREL_40,
+        ItemSize.APPAREL_42,
+        ItemSize.APPAREL_42,
+        ItemSize.APPAREL_44,
+        ItemSize.APPAREL_48,
+        ItemSize.APPAREL_50,
+    ]
+    assert (waist_size("S"), waist_size("44"), waist_size("23-25"), waist_size("OS")) == (
+        None,
+        None,
+        None,
+        None,
+    )
+
+    assert ad_picture("https://www.x.example//upload/iblock/1/a.jpg") == (
+        "https://x.example/upload/iblock/1/a.jpg"
+    )
+    assert ad_picture("https://x.example/upload/a.jpg") == "https://x.example/upload/a.jpg"
+    assert ad_picture("") is None and ad_picture("not a url") is None
+
+    # Второй кадр — и в `head_frames`: он кадр представителя, а не чужого цвета.
+    two = connector.normalize(
+        [
+            offer(
+                ("Одежда", "Платья"),
+                "Платье мини",
+                params={
+                    "adpicture": ["https://www.x.example//upload/b.jpg"],
+                    "Остаток товара": ["3"],
+                },
+            )
+        ]
+    )
+    assert two.pictures == ["https://x.example/upload/a.jpg", "https://x.example/upload/b.jpg"]
+    assert two.attrs.head_frames == 2 and two.skus[0].stock == 3 and two.available
+    same = connector.normalize(
+        [
+            offer(
+                ("Одежда", "Платья"),
+                "Платье",
+                params={"adpicture": ["https://www.x.example//upload/a.jpg"]},
+            )
+        ]
+    )
+    assert same.pictures == ["https://x.example/upload/a.jpg"]
+
+
+def test_gloria_fixture_end_to_end(gloria_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_gloria_jeans"]
+    assert isinstance(connector, AdmitadGloriaJeansConnector)
+    assert connector.placement == "both"
+    assert connector.feed_names == ("москва и МО",)
+    assert not any(o.id == "SIB-1" for o in gloria_offers), "прочитан не тот регион"
+    products, report = build_products(connector, gloria_offers)
+
+    # Мужчины, «Парни» и косметика — веткой; карточка = оффер (модель × цвет).
+    assert (report.offers_total, report.offers_dropped_branch, report.cards_total) == (45, 3, 42)
+    by_id = {p.external_key: p for p in products}
+    assert "BJN016874-1" not in by_id and "BSU000493-1" not in by_id
+    assert "GBU000014-2" not in by_id
+
+    # Бельё и боди — стоп-словом узла (D-0.35), носки и брелоки — словом; спорт, пижамы, перчатки,
+    # ремни, украшения, для волос, колготки — узлом. В очередь модератора ничего.
+    assert report.excluded_reasons == {
+        "excluded_node:Женские боди": 1,
+        "excluded_node:Женское нижнее бельё": 1,
+        "excluded_word:брелок": 2,
+        "excluded_word:носки": 2,
+        "ignored_node:Каталог / Дети / Мальчики / Спортивная одежда для мальчиков / "
+        "Спортивные брюки для мальчиков": 1,
+        "ignored_node:Каталог / Женщины / Женская спортивная одежда / Женские спортивные брюки": 1,
+        "ignored_node:Каталог / Женщины / Женские аксессуары / Женские перчатки и варежки / "
+        "Женские перчатки": 1,
+        "ignored_node:Каталог / Женщины / Женские аксессуары / Женские ремни": 1,
+        "ignored_node:Каталог / Женщины / Женские аксессуары / Женские сумки, рюкзаки и кошельки / "
+        "Женские сумки": 1,
+        "ignored_node:Каталог / Женщины / Женские аксессуары / Женские шарфы и платки / "
+        "Женские шарфы": 1,
+        "ignored_node:Каталог / Женщины / Женские аксессуары / Женские украшения / "
+        "Женские серьги": 1,
+        "ignored_node:Каталог / Женщины / Женские пижамы и сорочки / Женские пижамы": 1,
+        "ignored_node:Каталог / Подростки / Девочки-подростки / Аксессуары для девочек-подростков"
+        " / Аксессуары для волос для девочек-подростков / Заколки для девочек-подростков": 1,
+        "ignored_node:Каталог / Подростки / Девочки-подростки / Носки и колготки для "
+        "девочек-подростков / Колготки для девочек-подростков": 1,
+    }
+    assert (report.cards_mapped, report.cards_unmapped, report.cards_excluded) == (26, 0, 16)
+    feed = [p for p in products if p.exclusion_reason is None]
+    assert sum(p.attrs.branch == "women" for p in feed) == 17
+    assert sum(p.attrs.branch == "kids" for p in feed) == 9
+
+    def cat(key: str) -> tuple[str | None, str | None]:
+        return by_id[key].category_key, by_id[key].node_category_key
+
+    # Узел решает по префиксу подпути без пола; слово уточняет внутри группы.
+    assert cat("GJN037681-1") == ("BOTTOMS_JEANS",) * 2
+    assert cat("GTN004740-1") == ("TOPS_TOPS",) * 2  # «топ» в «Женских майках»
+    assert cat("GOW004814-1") == ("OUTERWEAR_COATS",) * 2
+    assert cat("GFW003852-2") == ("FOOTWEAR_SHOES",) * 2
+    # Бомбер в «Женских толстовках» спортивной одежды — куртка: там слово сильнее узла.
+    assert cat("GAC025255-2") == ("OUTERWEAR_JACKETS", "TOPS_HOODIES")
+    assert cat("GAC025379-1") == ("TOPS_HOODIES",) * 2
+    # «Девушки» — взрослая линейка, в женскую ленту.
+    assert by_id["GPT011609-1"].attrs.branch == "women"
+    assert cat("GPT011609-1") == ("BOTTOMS_PANTS",) * 2
+
+    # Подростки и дети — SWAP Kids с полом вещи; зимний комбинезон остаётся верхней одеждой,
+    # школьная юбка — «платья и юбки», наушники-ушки лежат в шапках.
+    kids = {p.external_key: p for p in feed if p.attrs.branch == "kids"}
+    assert {k: (p.category_key, p.attrs.audience) for k, p in kids.items()} == {
+        "BJN017064-1": ("KIDS_BOTTOMS", "BOY"),
+        "GJN037254-2": ("KIDS_BOTTOMS", "GIRL"),
+        "GAS019787-1": ("KIDS_ACCESSORIES", "GIRL"),
+        "GSU001451-1": ("KIDS_DRESSES", "GIRL"),
+        "BSU000487-1": ("KIDS_TOPS", "BOY"),
+        "BAC015192-2": ("KIDS_OUTERWEAR", "BOY"),  # куртка в «Толстовках»
+        "GDR029820-1": ("KIDS_DRESSES", "GIRL"),
+        "GAC026399-2": ("KIDS_BOTTOMS", "GIRL"),  # «Легинсы для девочек» — не спортивный узел
+        "BOW002620-1": ("KIDS_OUTERWEAR", "BOY"),
+    }
+
+    # Две карточки одной модели (`group_id`) двух цветов — разные карточки со своей ценой.
+    assert by_id["GJN037681-2"].price == 3199 and by_id["GJN037681-2"].old_price is None
+
+    # Размеров в фиде нет.
+    assert all(p.skus == [] and p.has_sizes is False for p in products)
+    # Цвет — у каждой карточки ленты, и словарь семей его знает.
+    from app.services.shop_color_map import color_family
+
+    assert all(color_family(p.attrs.color) for p in feed), [
+        p.attrs.color for p in feed if not color_family(p.attrs.color)
+    ]
+
+    card = by_id["GJN037681-1"]
+    assert card.title == "Пыльно-розовые широкие джинсы", "хвост бренда снят"
+    assert (card.price, card.old_price) == (1999, 3199)
+    assert card.vendor == "FIXTURE JEANS" and card.attrs.color == "пыльно-розовый"
+    assert card.attrs.materials == ["100% хлопок"]
+    assert card.description == (
+        "Пыльно-розовые широкие джинсы — описание модели для фикстуры. Вторая фраза без бренда."
+    ), "сущности раскрыты, дисклеймер снят"
+    assert card.erid == "GjErid000"
+    assert card.destination_url == "https://fixture-jeans.example/product/GJN037681-1/item-0"
+    # Кадры пресета 1200 вместо 515, порядок фида, потолок 8.
+    assert len(card.pictures) == 8
+    assert all(u.endswith("_1200Wx1200H.jpg") for p in products for u in p.pictures)
+    assert card.pictures[0] == (
+        "https://img.fixture-jeans.example/pictures/"
+        "Pylno-rozovye-shirokie-dzhinsy_GJN037681-1_01_1200Wx1200H.jpg"
+    )
+    # Дисклеймер, вклеенный между фразами без пробела, тоже снят.
+    assert by_id["BJN017064-1"].description == (
+        "Зауженные джинсы для мальчика: описание модели для фикстуры.\n"
+        "Вторая фраза после дисклеймера."
+    )
+    # `<model>` — посадка («oversize»), заголовок из `<name>`.
+    assert by_id["GAC023442-2"].title == "Молочное худи из шерпы с вышивкой"
+
+    products2, _ = build_products(connector, gloria_offers)
+    assert [p.content_hash for p in products] == [p.content_hash for p in products2]
+
+
+def _gj_offer(
+    path: tuple[str, ...], title: str, *, name: str | None = None, vendor: str | None = None
+) -> RawOffer:
+    return RawOffer(
+        id="GX1-1",
+        group_key="GX1",
+        title=title,
+        price=999,
+        old_price=None,
+        pictures=["https://cdn.x.example/pictures/A_GX1-1_01_515Wx515H.jpg"],
+        url="https://ad.example/g/x/?erid=E",
+        destination_url=None,
+        category_id="1",
+        category_path=path,
+        params={"Цвет": ["черный"]},
+        attrs={"name": name} if name else {},
+        vendor=vendor,
+    )
+
+
+def test_gloria_branch_node_title_and_pictures() -> None:
+    connector = CONNECTORS["admitad_gloria_jeans"]
+    cat = ("Каталог",)
+
+    def branch(*path: str) -> tuple[str | None, str | None]:
+        offer = _gj_offer(cat + path, "Брюки")
+        return connector.branch_of(offer), connector.audience_of(offer)
+
+    assert branch("Женщины", "Женские брюки") == ("women", None)
+    assert branch("Девушки и парни", "Девушки", "Брюки для девушек") == ("women", None)
+    assert branch("Девушки и парни", "Парни", "Брюки для парней") == (None, None)
+    assert branch("Мужчины", "Мужские джинсы") == (None, None)
+    assert branch("Косметика", "Губы") == (None, None)
+    assert branch("Дом", "Кухня и столовая ") == (None, None)
+    assert branch("Подростки", "Девочки-подростки", "Брюки для девочек-подростков") == (
+        "kids",
+        "GIRL",
+    )
+    assert branch("Подростки", "Мальчики-подростки") == ("kids", "BOY")
+    assert branch("Дети", "Девочки", "Легинсы для девочек") == ("kids", "GIRL")
+    assert branch("Дети", "Мальчики") == ("kids", "BOY")
+    assert branch("Подростки") == (None, None)
+    assert connector.branch_of(_gj_offer((), "Брюки")) is None
+
+    # Имя узла без пола; ключ узла — подпуть после сегмента.
+    assert type_name("Женские джинсы Клёш") == "джинсы клеш"
+    assert type_name("Брюки для девочек-подростков") == "брюки"
+    assert type_name("Шапки для мальчиков") == "шапки"
+    assert type_name("Другие женские аксессуары") == "другие женские аксессуары"
+    teen = _gj_offer(
+        cat
+        + (
+            "Подростки",
+            "Девочки-подростки",
+            "Брюки для девочек-подростков",
+            "Широкие брюки для девочек-подростков",
+        ),
+        "Брюки",
+    )
+    assert connector.node_key(teen) == "брюки / широкие брюки"
+    assert connector.normalize([teen]).category_key == "KIDS_BOTTOMS"
+    assert connector.node_key(_gj_offer(cat + ("Дети", "Мальчики"), "Брюки")) is None
+
+    # Узла нет в словаре ни одним префиксом — атомик по слову; нет слова — очередь модератора.
+    novel = cat + ("Подростки", "Девочки-подростки", "Новая ветка")
+    rescued = connector.normalize([_gj_offer(novel, "Платье в клетку")])
+    assert (rescued.category_key, rescued.node_category_key) == ("KIDS_DRESSES", None)
+    queued = connector.normalize([_gj_offer(novel, "Набор наклеек")])
+    assert (queued.exclusion_reason, queued.category_key) == (None, None)
+    # Голые «Аксессуары»: игрушка-антистресс — стоп-слово, а не детская игрушка в очереди.
+    toy = connector.normalize([_gj_offer(cat + ("Женщины", "Женские аксессуары"), "Игрушка")])
+    assert toy.exclusion_reason == "excluded_word:игрушка"
+
+    # Заголовок: `<name>`, хвост бренда снят (кириллицей или как `<vendor>`).
+    assert strip_brand("Синие джинсы клёш Глория Джинс", "Gloria Jeans") == "Синие джинсы клёш"
+    assert strip_brand("синие джинсы  FIXTURE JEANS", "FIXTURE JEANS") == "Синие джинсы"
+    assert strip_brand("Глория Джинс", None) == "Глория Джинс", "в пустоту не срезаем"
+    assert strip_brand("Джинсы Глория", None) == "Джинсы Глория"
+    junk_model = _gj_offer(
+        cat + ("Женщины", "Женские футболки и лонгсливы"),
+        "oversize",
+        name="Футболка оверсайз Глория Джинс",
+    )
+    assert connector.display_title(junk_model) == "Футболка оверсайз"
+    assert connector.product_key(junk_model) == "GX1-1"
+
+    # Кадры: пресет 1200 вместо 515, адрес без пресета не трогается.
+    assert gloria_full_size("https://cdn.x.example/pictures/A_B-1_01_515Wx515H.jpg") == (
+        "https://cdn.x.example/pictures/A_B-1_01_1200Wx1200H.jpg"
+    )
+    assert gloria_full_size("https://cdn.x.example/pictures/A.jpg") == (
+        "https://cdn.x.example/pictures/A.jpg"
+    )
+
+    # Описание: сущности, все редакции дисклеймера, пустое.
+    assert clean_gloria_description(
+        "Брюки &mdash; на резинке.&nbsp;Карманы.Цвет товара может незначительно отличаться от "
+        "реального цвета из‑за особенностей вашего экрана.Хлопок."
+    ) == ("Брюки — на резинке. Карманы.\nХлопок.")
+    assert (
+        clean_gloria_description(
+            "Цвет товара может незначительно отличаться от реального оттенка из-за "
+            "особенностей экрана."
+        )
+        is None
+    )
+    assert clean_gloria_description(None) is None
+
+
+# ── Выбор фидов программы (`feed_names` / `fetch_catalog(feeds=…)`, 06.10) ─────────────────────
+
+
+async def _ids(adapter: AdmitadAdapter, feeds: Any = None) -> list[str]:
+    try:
+        if feeds is None:
+            return [o.id async for o in adapter.fetch_catalog("197406")]
+        return [o.id async for o in adapter.fetch_catalog("197406", feeds=feeds)]
+    finally:
+        await adapter.aclose()
+
+
+async def test_admitad_reads_only_the_named_regional_feed() -> None:
+    requests: list[httpx.Request] = []
+    ids = await _ids(_gloria_adapter(requests), feeds=("  МОСКВА и  мо ",))
+    assert len(ids) == 45 and "SIB-1" not in ids
+    fetched = [r.url.path for r in requests if r.url.host == "export.example"]
+    assert fetched == ["/feed-1.xml"], "соседний регион не скачивается"
+
+
+async def test_admitad_without_feed_choice_reads_products_xml_link() -> None:
+    assert await _ids(_gloria_adapter()) == ["SIB-1"]
+
+
+async def test_admitad_all_feeds_in_order_and_sync_dedupes_repeats() -> None:
+    ids = await _ids(_gloria_adapter(), feeds=ALL_FEEDS)
+    assert ids[0] == "SIB-1" and len(ids) == 46
+    # Один каталог в двух фидах: повторы склеивает `build_products`, первый побеждает.
+    adapter = _regional_adapter({"фо южный": GLORIA_XML, "фо уральский": GLORIA_XML})
+    try:
+        raw = [o async for o in adapter.fetch_catalog("197406", feeds=ALL_FEEDS)]
+    finally:
+        await adapter.aclose()
+    _, report = build_products(CONNECTORS["admitad_gloria_jeans"], raw)
+    assert (report.offers_total, report.offers_duplicate, report.cards_total) == (90, 45, 42)
+
+
+async def test_admitad_feed_choice_fails_loudly_without_leaking_links() -> None:
+    with pytest.raises(NetworkError) as exc:
+        await _ids(_gloria_adapter(), feeds=("москва и МО", "фо уральский"))
+    message = str(exc.value)
+    assert "фо уральский" in message and "export.example" not in message
+    assert CLIENT_SECRET not in message
+    with pytest.raises(NetworkError, match="no feeds_info"):
+        await _ids(_regional_adapter({"a": GLORIA_XML}, feeds_info=None), feeds=ALL_FEEDS)
+    with pytest.raises(NetworkError, match="has no xml_link"):
+        await _ids(
+            _regional_adapter({"a": GLORIA_XML}, feeds_info=[{"name": "москва и МО"}]),
+            feeds=("москва и МО",),
+        )
+    with pytest.raises(NetworkError, match="empty feed selection"):
+        await _ids(_gloria_adapter(), feeds=())
+    assert feed_name_key(" Москва и  МО ") == feed_name_key("москва и мо") == "москва и мо"
+    assert feed_name_key("Ёлки") == "елки"
+
+
+def test_only_regional_stores_choose_feeds() -> None:
+    """До Gloria Jeans все магазины читали `products_xml_link`; выбор фидов у них не появился."""
+    chosen = {k: c.feed_names for k, c in CONNECTORS.items() if c.feed_names is not None}
+    assert chosen == {"admitad_gloria_jeans": ("москва и МО",)}
+
+
 # ── общее ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -2145,6 +2746,8 @@ ALL_CONNECTORS = [
     "admitad_ekonika",
     "admitad_gate31",
     "admitad_befree",
+    "admitad_2mood",
+    "admitad_gloria_jeans",
 ]
 
 
@@ -2517,6 +3120,7 @@ def test_ostin_old_price_is_the_representatives() -> None:
         (AdmitadOstinConnector, "ostin_offers"),
         (AdmitadSelaConnector, "sela_offers"),
         (AdmitadSportmasterConnector, "sport_offers"),
+        (AdmitadGloriaJeansConnector, "gloria_offers"),
     ],
 )
 def test_kids_cards_keep_the_feed_segment_as_audience(

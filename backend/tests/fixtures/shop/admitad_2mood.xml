@@ -1,0 +1,1295 @@
+<?xml version="1.0" encoding="utf-8"?>
+<yml_catalog date="05 Oct 2026 19:54:04">
+  <shop>
+    <name>FIXTURE</name>
+    <company>Fixture Mood</company>
+    <url>https://fixture-mood.example</url>
+    <categories>
+      <category id="397">Одежда</category>
+      <category id="398" parentId="397">Верхняя одежда</category>
+      <category id="400" parentId="397">Трикотаж</category>
+      <category id="752" parentId="400">Джемперы</category>
+      <category id="410" parentId="397">Брюки</category>
+      <category id="1058" parentId="410">Хлопок</category>
+      <category id="403" parentId="397">Рубашки и блузы</category>
+      <category id="421" parentId="397">Джинсы</category>
+      <category id="422" parentId="397">Жакеты и жилеты</category>
+      <category id="419" parentId="397">Платья</category>
+      <category id="420" parentId="397">Футболки и лонгсливы</category>
+      <category id="404" parentId="397">Майки, боди и топы</category>
+      <category id="1054" parentId="404">Базовые</category>
+      <category id="475" parentId="397">Комплекты</category>
+      <category id="1049" parentId="475">С брюками</category>
+      <category id="533" parentId="397">Спортивная одежда</category>
+      <category id="755" parentId="533">Свитшоты и худи</category>
+      <category id="411" parentId="397">Нижнее белье</category>
+      <category id="413" parentId="411">Трусы</category>
+      <category id="414" parentId="397">Юбки и шорты</category>
+      <category id="415">Деним</category>
+      <category id="795" parentId="415">Джинсы</category>
+      <category id="393">Аксессуары</category>
+      <category id="771" parentId="393">Кожаные</category>
+      <category id="1314" parentId="393">Теплые аксессуары</category>
+      <category id="1136" parentId="393">Носки и гольфы</category>
+      <category id="773" parentId="393">Прочие</category>
+      <category id="424">Обувь</category>
+      <category id="777" parentId="424">Сапоги и ботильоны</category>
+      <category id="779" parentId="424">Кроссовки и кеды</category>
+      <category id="780" parentId="424">Сандалии и мюли</category>
+      <category id="814">Косметика</category>
+      <category id="1046" parentId="403">Хлопок</category>
+    </categories>
+    <offers>
+      <offer id="4660543673695" available="false" group_id="196551">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клеш FL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>30/32</model>
+        <name>Джинсы клеш FL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">синий</param>
+        <param name="Остаток товара">0</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы wide</param>
+        <param name="size">30/32</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx196551/?erid=FmErid000&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsy%2Fdzhinsy_flare_fl200_golubogo_tsveta%2F</url>
+        <vendorCode>FX-673695</vendorCode>
+      </offer>
+      <offer id="4660543673633" available="true" group_id="196551">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клеш FL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>24/32</model>
+        <name>Джинсы клеш FL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">синий</param>
+        <param name="Остаток товара">4</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы wide</param>
+        <param name="size">24/32</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx196551/?erid=FmErid000&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsy%2Fdzhinsy_flare_fl200_golubogo_tsveta%2F</url>
+        <vendorCode>FX-673633</vendorCode>
+      </offer>
+      <offer id="4660543673640" available="true" group_id="196551">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клеш FL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>25/32</model>
+        <name>Джинсы клеш FL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">синий</param>
+        <param name="Остаток товара">6</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы wide</param>
+        <param name="size">25/32</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx196551/?erid=FmErid000&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsy%2Fdzhinsy_flare_fl200_golubogo_tsveta%2F</url>
+        <vendorCode>FX-673640</vendorCode>
+      </offer>
+      <offer id="4660543673657" available="true" group_id="196551">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клеш FL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>26/32</model>
+        <name>Джинсы клеш FL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">синий</param>
+        <param name="Остаток товара">2</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы wide</param>
+        <param name="size">26/32</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx196551/?erid=FmErid000&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsy%2Fdzhinsy_flare_fl200_golubogo_tsveta%2F</url>
+        <vendorCode>FX-673657</vendorCode>
+      </offer>
+      <offer id="4660543673718" available="true" group_id="196551">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клеш FL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>24/34</model>
+        <name>Джинсы клеш FL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">синий</param>
+        <param name="Остаток товара">7</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы wide</param>
+        <param name="size">24/34</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx196551/?erid=FmErid000&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsy%2Fdzhinsy_flare_fl200_golubogo_tsveta%2F</url>
+        <vendorCode>FX-673718</vendorCode>
+      </offer>
+      <offer id="4660543673732" available="true" group_id="196551">
+        <categoryId>421</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы клеш FL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>26/34</model>
+        <name>Джинсы клеш FL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e38/t8xqqb8zaoevy3gfq0a1zebeceiruibp.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">синий</param>
+        <param name="Остаток товара">8</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы wide</param>
+        <param name="size">26/34</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b85/01ofuz4fj0ocy1kva2r4kxdtnzdzilbb.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx196551/?erid=FmErid000&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsy%2Fdzhinsy_flare_fl200_golubogo_tsveta%2F</url>
+        <vendorCode>FX-673732</vendorCode>
+      </offer>
+      <offer id="4660543660572" available="true" group_id="187929">
+        <categoryId>795</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы свободные RL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>30/30</model>
+        <name>Джинсы свободные RL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/07e/1ijihp5a5xx03gbcfy7w9lf0hezda8zi.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">розовый</param>
+        <param name="Остаток товара">11</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы relaxed</param>
+        <param name="size">30/30</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/52a/2kpzup6hw6wcsmg37ixcves1438gywlm.jpg</picture>
+        <price>15980</price>
+        <url>https://ad.fixture-mood.example/g/fx187929/?erid=FmErid001&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsi%2Fdzhinsy_relaxed_rl200_bledno_rozovogo_tsveta%2F</url>
+        <vendorCode>FX-660572</vendorCode>
+      </offer>
+      <offer id="4660543660589" available="true" group_id="187929">
+        <categoryId>795</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джинсы свободные RL200: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>31/30</model>
+        <name>Джинсы свободные RL200</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/07e/1ijihp5a5xx03gbcfy7w9lf0hezda8zi.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">розовый</param>
+        <param name="Остаток товара">10</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">джинсы relaxed</param>
+        <param name="size">31/30</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/52a/2kpzup6hw6wcsmg37ixcves1438gywlm.jpg</picture>
+        <price>15980</price>
+        <url>https://ad.fixture-mood.example/g/fx187929/?erid=FmErid001&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhinsi%2Fdzhinsy_relaxed_rl200_bledno_rozovogo_tsveta%2F</url>
+        <vendorCode>FX-660589</vendorCode>
+      </offer>
+      <offer id="4660543692139" available="true" group_id="194618">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шорты из денима голубого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>24</model>
+        <name>Шорты из денима голубого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/47a/dno4mzig9wyx51fl83ixglisboon2cux.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">голубой</param>
+        <param name="Остаток товара">34</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">шорты</param>
+        <param name="size">24</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/427/7gqmhtmapk1wzvekyeexxr4accn6xi0x.jpg</picture>
+        <price>7980</price>
+        <url>https://ad.fixture-mood.example/g/fx194618/?erid=FmErid002&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fshorty_iz_denima_golubogo_tsveta_1%2F</url>
+        <vendorCode>FX-692139</vendorCode>
+      </offer>
+      <offer id="4660543692146" available="true" group_id="194618">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шорты из денима голубого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>25</model>
+        <name>Шорты из денима голубого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/47a/dno4mzig9wyx51fl83ixglisboon2cux.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">голубой</param>
+        <param name="Остаток товара">44</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">шорты</param>
+        <param name="size">25</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/427/7gqmhtmapk1wzvekyeexxr4accn6xi0x.jpg</picture>
+        <price>7980</price>
+        <url>https://ad.fixture-mood.example/g/fx194618/?erid=FmErid002&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fshorty_iz_denima_golubogo_tsveta_1%2F</url>
+        <vendorCode>FX-692146</vendorCode>
+      </offer>
+      <offer id="4660543692153" available="true" group_id="194618">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шорты из денима голубого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>26</model>
+        <name>Шорты из денима голубого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/47a/dno4mzig9wyx51fl83ixglisboon2cux.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">голубой</param>
+        <param name="Остаток товара">37</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">шорты</param>
+        <param name="size">26</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/427/7gqmhtmapk1wzvekyeexxr4accn6xi0x.jpg</picture>
+        <price>7980</price>
+        <url>https://ad.fixture-mood.example/g/fx194618/?erid=FmErid002&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fshorty_iz_denima_golubogo_tsveta_1%2F</url>
+        <vendorCode>FX-692153</vendorCode>
+      </offer>
+      <offer id="4660543692764" available="true" group_id="194647">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Капри из денима: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Капри из денима</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/a08/dptp23w025cfwag07irwj10gaovk9p77.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">молочный</param>
+        <param name="Остаток товара">24</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">шорты</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/a72/1qvknz9m0cgnj2e0vncxqai08hrwcdiw.jpg</picture>
+        <price>13980</price>
+        <url>https://ad.fixture-mood.example/g/fx194647/?erid=FmErid003&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fkapri_iz_denima_molochnogo_tsveta%2F</url>
+        <vendorCode>FX-692764</vendorCode>
+      </offer>
+      <offer id="4660543692771" available="true" group_id="194647">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Капри из денима: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Капри из денима</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/a08/dptp23w025cfwag07irwj10gaovk9p77.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">молочный</param>
+        <param name="Остаток товара">26</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">шорты</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/a72/1qvknz9m0cgnj2e0vncxqai08hrwcdiw.jpg</picture>
+        <price>13980</price>
+        <url>https://ad.fixture-mood.example/g/fx194647/?erid=FmErid003&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fkapri_iz_denima_molochnogo_tsveta%2F</url>
+        <vendorCode>FX-692771</vendorCode>
+      </offer>
+      <offer id="4660543692009" available="true" group_id="194616">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Бермуды из денима с рваным низом: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>27</model>
+        <name>Бермуды из денима с рваным низом</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/f8f/jd85j0utdcdcetzm28zhhbxwq1wp4k67.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">голубой</param>
+        <param name="Остаток товара">11</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">шорты бермуды</param>
+        <param name="size">27</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/c30/fupwiw20p0z5s530hwn7su1e0iocrifh.jpg</picture>
+        <price>11980</price>
+        <url>https://ad.fixture-mood.example/g/fx194616/?erid=FmErid004&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fbermudy_iz_denima_s_rvanym_nizom_tsveta_arktik%2F</url>
+        <vendorCode>FX-692009</vendorCode>
+      </offer>
+      <offer id="4660543695024" available="true" group_id="194935">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Юбка-шорты с запахом: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Юбка-шорты с запахом</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/0cf/dbz15667ediskdplfiwuiyxud0d9q0on.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">бежевый</param>
+        <param name="Остаток товара">32</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">юбка мини</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/0cf/dbz15667ediskdplfiwuiyxud0d9q0on.jpg</picture>
+        <price>11980</price>
+        <url>https://ad.fixture-mood.example/g/fx194935/?erid=FmErid005&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fyubka_mini_so_lnom_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-695024</vendorCode>
+      </offer>
+      <offer id="4660543695031" available="true" group_id="194935">
+        <categoryId>414</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Юбка-шорты с запахом: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Юбка-шорты с запахом</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/0cf/dbz15667ediskdplfiwuiyxud0d9q0on.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">бежевый</param>
+        <param name="Остаток товара">39</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">деним</param>
+        <param name="Тип товара">юбка мини</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/0cf/dbz15667ediskdplfiwuiyxud0d9q0on.jpg</picture>
+        <price>11980</price>
+        <url>https://ad.fixture-mood.example/g/fx194935/?erid=FmErid005&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fyubki-i-shorty%2Fyubka_mini_so_lnom_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-695031</vendorCode>
+      </offer>
+      <offer id="4660543626240" available="true" group_id="180021">
+        <categoryId>1058</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джоггеры из футера светло-серого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>S</model>
+        <name>Джоггеры из футера светло-серого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/724/est94cjt7rkbmwtx3wn2230269wwp3yh.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">серый</param>
+        <param name="Остаток товара">1</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">брюки спорт</param>
+        <param name="size">S</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/724/est94cjt7rkbmwtx3wn2230269wwp3yh.jpg</picture>
+        <price>12980</price>
+        <url>https://ad.fixture-mood.example/g/fx180021/?erid=FmErid006&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbruki-khlopok%2Fdzhoggery_iz_futera_serogo_tsveta%2F</url>
+        <vendorCode>FX-626240</vendorCode>
+      </offer>
+      <offer id="4660543626233" available="true" group_id="180021">
+        <categoryId>1058</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джоггеры из футера светло-серого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Джоггеры из футера светло-серого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/724/est94cjt7rkbmwtx3wn2230269wwp3yh.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">серый</param>
+        <param name="Остаток товара">2</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">брюки спорт</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/724/est94cjt7rkbmwtx3wn2230269wwp3yh.jpg</picture>
+        <price>12980</price>
+        <url>https://ad.fixture-mood.example/g/fx180021/?erid=FmErid006&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbruki-khlopok%2Fdzhoggery_iz_futera_serogo_tsveta%2F</url>
+        <vendorCode>FX-626233</vendorCode>
+      </offer>
+      <offer id="4670307065123" group_id="221306">
+        <categoryId>398</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шуба длинная из искусственного меха: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Шуба длинная из искусственного меха</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e18/jerqaqwofnizmksfcaoxp4yrw51qxgoy.jpg</param>
+        <param name="Лейбл">Скоро</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">0</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">шуба</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/e18/jerqaqwofnizmksfcaoxp4yrw51qxgoy.jpg</picture>
+        <price>32980</price>
+        <url>https://ad.fixture-mood.example/g/fx221306/?erid=FmErid007&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fverkhnyaya-odezhda%2Fshuba_dlinnaya_iz_iskusstvennogo_mekha_yantarnogo_tsveta%2F</url>
+        <vendorCode>FX-065123</vendorCode>
+      </offer>
+      <offer id="4670307065154" group_id="221306">
+        <categoryId>398</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шуба длинная из искусственного меха: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>L</model>
+        <name>Шуба длинная из искусственного меха</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e18/jerqaqwofnizmksfcaoxp4yrw51qxgoy.jpg</param>
+        <param name="Лейбл">Скоро</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">0</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">шуба</param>
+        <param name="size">L</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/e18/jerqaqwofnizmksfcaoxp4yrw51qxgoy.jpg</picture>
+        <price>32980</price>
+        <url>https://ad.fixture-mood.example/g/fx221306/?erid=FmErid007&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fverkhnyaya-odezhda%2Fshuba_dlinnaya_iz_iskusstvennogo_mekha_yantarnogo_tsveta%2F</url>
+        <vendorCode>FX-065154</vendorCode>
+      </offer>
+      <offer id="4670307065116" group_id="221306">
+        <categoryId>398</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шуба длинная из искусственного меха: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Шуба длинная из искусственного меха</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/e18/jerqaqwofnizmksfcaoxp4yrw51qxgoy.jpg</param>
+        <param name="Лейбл">Скоро</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">0</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">шуба</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/e18/jerqaqwofnizmksfcaoxp4yrw51qxgoy.jpg</picture>
+        <price>32980</price>
+        <url>https://ad.fixture-mood.example/g/fx221306/?erid=FmErid007&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fverkhnyaya-odezhda%2Fshuba_dlinnaya_iz_iskusstvennogo_mekha_yantarnogo_tsveta%2F</url>
+        <vendorCode>FX-065116</vendorCode>
+      </offer>
+      <offer id="4660543658012" available="true" group_id="187730">
+        <categoryId>420</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Футболка свободная из хлопка: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>L</model>
+        <name>Футболка свободная из хлопка</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/0a9/l2n9xuutkfb3j00ojzgbhksw6nblg1si.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">молочный</param>
+        <param name="Остаток товара">3</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">футболка база</param>
+        <param name="size">L</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/e6b/k4kpx0nfeehrnq2y8ucpahcv5b4uklag.jpg</picture>
+        <price>4980</price>
+        <url>https://ad.fixture-mood.example/g/fx187730/?erid=FmErid008&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Ffutbolki%2Ffutbolka_relaxed_vibe_molochnogo_tsveta_1%2F</url>
+        <vendorCode>FX-658012</vendorCode>
+      </offer>
+      <offer id="4660543657985" available="true" group_id="187730">
+        <categoryId>420</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Футболка свободная из хлопка: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Футболка свободная из хлопка</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/0a9/l2n9xuutkfb3j00ojzgbhksw6nblg1si.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">молочный</param>
+        <param name="Остаток товара">4</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">футболка база</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/e6b/k4kpx0nfeehrnq2y8ucpahcv5b4uklag.jpg</picture>
+        <price>4980</price>
+        <url>https://ad.fixture-mood.example/g/fx187730/?erid=FmErid008&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Ffutbolki%2Ffutbolka_relaxed_vibe_molochnogo_tsveta_1%2F</url>
+        <vendorCode>FX-657985</vendorCode>
+      </offer>
+      <offer id="4670307053854" available="true" group_id="205801">
+        <categoryId>400</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джемпер-поло в полоску: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Джемпер-поло в полоску</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/fc8/hdbfolicvzcescurmjqnhh7ua0g1y86b.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">красный</param>
+        <param name="Остаток товара">30</param>
+        <param name="Принт">полоска</param>
+        <param name="Основной материал">тенсель</param>
+        <param name="Тип товара">джемпер</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/d99/2jrsqt0zo4pnxuyxoygrtdxbfn3hjkzq.jpg</picture>
+        <price>14980</price>
+        <url>https://ad.fixture-mood.example/g/fx205801/?erid=FmErid009&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fvyazanyy-trikotazh%2Fdzhemper_polo_v_polosku_krasnogo_tsveta%2F</url>
+        <vendorCode>FX-053854</vendorCode>
+      </offer>
+      <offer id="4670307062122" available="true" group_id="215510">
+        <categoryId>752</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Футболка из шерсти и кашемира: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>M</model>
+        <name>Футболка из шерсти и кашемира</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/100/bth0uuw8dgho69m2nzzv5lss1ueasr8d.jpg</param>
+        <param name="Лейбл">Новинка</param>
+        <param name="Цвет товара">серый</param>
+        <param name="Остаток товара">8</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">меринос</param>
+        <param name="Тип товара">джемпер</param>
+        <param name="size">M</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/100/bth0uuw8dgho69m2nzzv5lss1ueasr8d.jpg</picture>
+        <price>12980</price>
+        <url>https://ad.fixture-mood.example/g/fx215510/?erid=FmErid010&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fdzhempery%2Fpulover_s_dobavleniem_kashemira_serogo_tsveta%2F</url>
+        <vendorCode>FX-062122</vendorCode>
+      </offer>
+      <offer id="4660543689580" available="true" group_id="193956">
+        <categoryId>404</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Топ с глубоким вырезом изо льна и хлопка: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>S</model>
+        <name>Топ с глубоким вырезом изо льна и хлопка</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/429/oo9ce2eftb184nveie0cdp2qn54s0gz4.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">зеленый</param>
+        <param name="Остаток товара">5</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">лен</param>
+        <param name="Тип товара">топ бретели</param>
+        <param name="size">S</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/9c5/wz2mi0jooiid33k93yce03jmqo0yczpq.jpg</picture>
+        <price>6980</price>
+        <url>https://ad.fixture-mood.example/g/fx193956/?erid=FmErid011&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbodytops%2Ftop_izo_lna_zelenogo_tsveta%2F</url>
+        <vendorCode>FX-689580</vendorCode>
+      </offer>
+      <offer id="4660543656193" available="true" group_id="187570">
+        <categoryId>1054</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Майка вязаная в рубчик: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>M</model>
+        <name>Майка вязаная в рубчик</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/5ed/5eu9cag3t5zy7bvpkugvjw3sqethlw1r.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">темно-коричневый</param>
+        <param name="Остаток товара">8</param>
+        <param name="Принт">рубчик</param>
+        <param name="Основной материал">вискоза</param>
+        <param name="Тип товара">майка база</param>
+        <param name="size">M</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/0d8/i74ikegxsj6nljaf5q4b3i1lc8yb84u8.jpg</picture>
+        <price>6980</price>
+        <url>https://ad.fixture-mood.example/g/fx187570/?erid=FmErid012&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fmayki-bazovye%2Fmayka_vyazanaya_iz_viskozy_shokoladnogo_tsveta%2F</url>
+        <vendorCode>FX-656193</vendorCode>
+      </offer>
+      <offer id="4670307061385" available="true" group_id="207561">
+        <categoryId>404</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Боди на бретелях: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>S</model>
+        <name>Боди на бретелях</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/73a/r0zxwnwoaod3qzi3wb1gztp9y72dies2.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">33</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">боди</param>
+        <param name="size">S</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/cea/ymobfsp3uo5uf7c89286m8xxcyfhglfs.jpg</picture>
+        <price>4980</price>
+        <url>https://ad.fixture-mood.example/g/fx207561/?erid=FmErid013&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbodytops%2Fbodi_chernogo_tsveta_1%2F</url>
+        <vendorCode>FX-061385</vendorCode>
+      </offer>
+      <offer id="4660543691118" available="true" group_id="194230">
+        <categoryId>419</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Халат из жаккардовой ткани: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Халат из жаккардовой ткани</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/4af/xmrbgtf7on6qey8uhoeoq4qu7jbdiw18.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">розовый</param>
+        <param name="Остаток товара">7</param>
+        <param name="Принт">растительный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">платье-халат</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/d53/cqf504ysx3rd220jnq1woqrxwwevixs3.jpg</picture>
+        <price>25980</price>
+        <url>https://ad.fixture-mood.example/g/fx194230/?erid=FmErid014&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fplatya%2Fplate_maksi_s_dekorativnymi_lentami_rozovogo_tsveta%2F</url>
+        <vendorCode>FX-691118</vendorCode>
+      </offer>
+      <offer id="4660543691125" available="true" group_id="194230">
+        <categoryId>419</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Халат из жаккардовой ткани: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Халат из жаккардовой ткани</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/4af/xmrbgtf7on6qey8uhoeoq4qu7jbdiw18.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">розовый</param>
+        <param name="Остаток товара">23</param>
+        <param name="Принт">растительный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">платье-халат</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/d53/cqf504ysx3rd220jnq1woqrxwwevixs3.jpg</picture>
+        <price>25980</price>
+        <url>https://ad.fixture-mood.example/g/fx194230/?erid=FmErid014&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fplatya%2Fplate_maksi_s_dekorativnymi_lentami_rozovogo_tsveta%2F</url>
+        <vendorCode>FX-691125</vendorCode>
+      </offer>
+      <offer id="4670307044388" available="true" group_id="201015">
+        <categoryId>779</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Кеды мягкие из замши и текстиля: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>37</model>
+        <name>Кеды мягкие из замши и текстиля</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/cd4/xbady6dx2rkkp0nmjs5qz1b5b98wcao6.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">винный</param>
+        <param name="Остаток товара">1</param>
+        <param name="Принт">комбинирование</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="Тип товара">кеды</param>
+        <param name="size">37</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/cd4/xbady6dx2rkkp0nmjs5qz1b5b98wcao6.jpg</picture>
+        <price>18980</price>
+        <url>https://ad.fixture-mood.example/g/fx201015/?erid=FmErid015&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fkrossovki-i-kedy%2Fmyagkie_kedy_vishnevogo_tsveta%2F</url>
+        <vendorCode>FX-044388</vendorCode>
+      </offer>
+      <offer id="4660543658210" available="true" group_id="182859">
+        <categoryId>422</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Кейп из атласной ткани черного цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Кейп из атласной ткани черного цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/ed4/cgweu3v6m29gpuw4pozvtf09s4s2b7y1.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">2</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">накидка</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/ed4/cgweu3v6m29gpuw4pozvtf09s4s2b7y1.jpg</picture>
+        <price>29980</price>
+        <url>https://ad.fixture-mood.example/g/fx182859/?erid=FmErid016&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fzhakety%2Fkeyp_iz_atlasnoy_tkani_chernogo_tsveta%2F</url>
+        <vendorCode>FX-658210</vendorCode>
+      </offer>
+      <offer id="4660543674869" available="true" group_id="191663">
+        <categoryId>422</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Жакет полушерстяной с акцентными плечами: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>S</model>
+        <name>Жакет полушерстяной с акцентными плечами</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/14c/jftji6573buogeret5qp42bs8lnx6dhw.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">15</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">шерсть</param>
+        <param name="Тип товара">жакет однобортный</param>
+        <param name="size">S</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/935/1jlqeeyay7meabjjhmym3z6fqmz8ijo0.jpg</picture>
+        <price>26980</price>
+        <url>https://ad.fixture-mood.example/g/fx191663/?erid=FmErid017&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fzhakety%2Fzhaket_chernogo_tsveta_3%2F</url>
+        <vendorCode>FX-674869</vendorCode>
+      </offer>
+      <offer id="4670307049062" available="true" group_id="203114">
+        <categoryId>398</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Ветровка удлиненная с капюшоном: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>S</model>
+        <name>Ветровка удлиненная с капюшоном</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/ca0/5btcj0xcm6c2egoihpoenwrmevuen7gi.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">красный</param>
+        <param name="Остаток товара">3</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">куртка</param>
+        <param name="size">S</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/8d1/n70erv0smlu6rmpzdgkoc4pcc6divbqq.jpg</picture>
+        <price>19980</price>
+        <url>https://ad.fixture-mood.example/g/fx203114/?erid=FmErid018&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fverkhnyaya-odezhda%2Fvetrovka_udlinennaya_s_kapyushonom_krasnogo_tsveta%2F</url>
+        <vendorCode>FX-049062</vendorCode>
+      </offer>
+      <offer id="4670307050426" available="true" group_id="203579">
+        <categoryId>398</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Пуховик-парка: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>M</model>
+        <name>Пуховик-парка</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/3de/lzgy7xybk92icxs5a88lyposym6vnyyd.jpg</param>
+        <param name="Лейбл">Новинка</param>
+        <param name="Цвет товара">красный</param>
+        <param name="Остаток товара">31</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">пуховик</param>
+        <param name="size">M</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/178/sstu7a3eld5ib8wr1rq1zhsjipqfs28p.jpg</picture>
+        <price>39980</price>
+        <url>https://ad.fixture-mood.example/g/fx203579/?erid=FmErid019&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fverkhnyaya-odezhda%2Fpukhovik_parka_krasnogo_tsveta_1%2F</url>
+        <vendorCode>FX-050426</vendorCode>
+      </offer>
+      <offer id="4660543668905" available="true" group_id="189940">
+        <categoryId>1049</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Анорак из футера с вышивкой: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Анорак из футера с вышивкой</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/708/80a6guynkl5otcoqpcwtwyrqayxvvklr.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">темно-коричневый</param>
+        <param name="Остаток товара">11</param>
+        <param name="Принт">однотонный</param>
+        <param name="Особенности кроя/декор">вышивка</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">свитшот</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/0e5/y5x49qt2abkwu3i01ltkidkai8mo73l8.jpg</picture>
+        <price>15980</price>
+        <url>https://ad.fixture-mood.example/g/fx189940/?erid=FmErid020&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fkomplekty-s-bryukami%2Fsvitshot_s_vyshivkoy_shokoladnogo_tsveta%2F</url>
+        <vendorCode>FX-668905</vendorCode>
+      </offer>
+      <offer id="4670307062825" available="true" group_id="211741">
+        <categoryId>1046</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Рубашка в клетку: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Рубашка в клетку</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/002/7eg0tnzot8yrws4gpe8a1ksxrjy8g1c1.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">2</param>
+        <param name="Принт">клетка</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">рубашка</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/1e4/z4brsumjp4d91jfi2pil0fz315ok8c2z.jpg</picture>
+        <price>12980</price>
+        <url>https://ad.fixture-mood.example/g/fx211741/?erid=FmErid021&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Frubashki-khlopok%2Frubashka_v_kletku_korichnevogo_tsveta_2%2F</url>
+        <vendorCode>FX-062825</vendorCode>
+      </offer>
+      <offer id="4660543662323" available="true" group_id="188350">
+        <categoryId>777</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Ботильоны с острым мысом серо-бежевого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>37</model>
+        <name>Ботильоны с острым мысом серо-бежевого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">серо-бежевый</param>
+        <param name="Остаток товара">2</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="size">37</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</picture>
+        <price>26980</price>
+        <url>https://ad.fixture-mood.example/g/fx188350/?erid=FmErid022&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbotilony%2Fbotilony_s_ostrym_mysom_sero_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-662323</vendorCode>
+      </offer>
+      <offer id="4660543662309" available="true" group_id="188350">
+        <categoryId>777</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Ботильоны с острым мысом серо-бежевого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>36</model>
+        <name>Ботильоны с острым мысом серо-бежевого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">серо-бежевый</param>
+        <param name="Остаток товара">3</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="size">36</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</picture>
+        <price>26980</price>
+        <url>https://ad.fixture-mood.example/g/fx188350/?erid=FmErid022&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbotilony%2Fbotilony_s_ostrym_mysom_sero_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-662309</vendorCode>
+      </offer>
+      <offer id="4660543662347" available="true" group_id="188350">
+        <categoryId>777</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Ботильоны с острым мысом серо-бежевого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>38</model>
+        <name>Ботильоны с острым мысом серо-бежевого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">серо-бежевый</param>
+        <param name="Остаток товара">4</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="size">38</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</picture>
+        <price>26980</price>
+        <url>https://ad.fixture-mood.example/g/fx188350/?erid=FmErid022&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbotilony%2Fbotilony_s_ostrym_mysom_sero_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-662347</vendorCode>
+      </offer>
+      <offer id="4660543662354" available="true" group_id="188350">
+        <categoryId>777</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Ботильоны с острым мысом серо-бежевого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>38,5</model>
+        <name>Ботильоны с острым мысом серо-бежевого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">серо-бежевый</param>
+        <param name="Остаток товара">2</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="size">38,5</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/386/vbwq5bvwgat7keugqlh5qba8pgebvgm8.jpg</picture>
+        <price>26980</price>
+        <url>https://ad.fixture-mood.example/g/fx188350/?erid=FmErid022&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fbotilony%2Fbotilony_s_ostrym_mysom_sero_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-662354</vendorCode>
+      </offer>
+      <offer id="4660543664037" available="false" group_id="188390">
+        <categoryId>780</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Вьетнамки FIXTURE: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>36</model>
+        <name>Вьетнамки FIXTURE</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/13c/qlfsmjpfnlasg96k8fzjtc3mbfyv0ke9.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">0</param>
+        <param name="Принт">однотонный</param>
+        <param name="Тип товара">сандалии плоские</param>
+        <param name="size">36</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/13c/qlfsmjpfnlasg96k8fzjtc3mbfyv0ke9.jpg</picture>
+        <price>2980</price>
+        <url>https://ad.fixture-mood.example/g/fx188390/?erid=FmErid023&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fsandalii-i-myuli%2Fvetnamki_fixture_chernogo_tsveta_1%2F</url>
+        <vendorCode>FX-664037</vendorCode>
+      </offer>
+      <offer id="4660543664327" available="true" group_id="188394">
+        <categoryId>780</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Мюли на танкетке: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>37</model>
+        <name>Мюли на танкетке</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/bcc/pkymq7infbaea14dfwuormviyancstw7.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">12</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="Тип товара">мюли</param>
+        <param name="size">37</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/bcc/pkymq7infbaea14dfwuormviyancstw7.jpg</picture>
+        <price>18980</price>
+        <url>https://ad.fixture-mood.example/g/fx188394/?erid=FmErid024&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fsandalii-i-myuli%2Fvetnamki_na_tanketke_chernogo_tsveta%2F</url>
+        <vendorCode>FX-664327</vendorCode>
+      </offer>
+      <offer id="4660543665348" available="true" group_id="188628">
+        <categoryId>771</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Сумка-поуч из кожи: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Сумка-поуч из кожи</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/b0b/d8n63i9agabf4068gph1z50zt38js7ld.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">1</param>
+        <param name="Принт">однотонный</param>
+        <param name="Особенности кроя/декор">складки</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="Тип товара">сумка</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b0b/d8n63i9agabf4068gph1z50zt38js7ld.jpg</picture>
+        <price>34980</price>
+        <url>https://ad.fixture-mood.example/g/fx188628/?erid=FmErid025&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fkozhanye%2Fbolshaya_sumka_pouch_bezhevogo_tsveta%2F</url>
+        <vendorCode>FX-665348</vendorCode>
+      </offer>
+      <offer id="4660543654243" available="true" group_id="185854">
+        <categoryId>771</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Кожаные перчатки черного цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>7,5</model>
+        <name>Кожаные перчатки черного цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/dda/pq12qwm4wikwx9umg3330p38jb72ornq.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">6</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="Тип товара">перчатки</param>
+        <param name="size">7,5</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/dda/pq12qwm4wikwx9umg3330p38jb72ornq.jpg</picture>
+        <price>7980</price>
+        <url>https://ad.fixture-mood.example/g/fx185854/?erid=FmErid026&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fkozhanye%2Fkozhanye_perchatki_chernogo_tsveta%2F</url>
+        <vendorCode>FX-654243</vendorCode>
+      </offer>
+      <offer id="4670307003057" available="true" group_id="168348">
+        <categoryId>771</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Широкий ремень коричневого цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>M</model>
+        <name>Широкий ремень коричневого цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/aa1/4rrt7ltxjy3ea3g8wyleb5ktir2yhz1t.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">1</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">натуральная кожа</param>
+        <param name="Тип товара">ремень кожа</param>
+        <param name="size">M</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/aa1/4rrt7ltxjy3ea3g8wyleb5ktir2yhz1t.jpg</picture>
+        <price>5980</price>
+        <url>https://ad.fixture-mood.example/g/fx168348/?erid=FmErid027&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fkozhanye%2Fshirokiy_remen_korichnevogo_tsveta%2F</url>
+        <vendorCode>FX-003057</vendorCode>
+      </offer>
+      <offer id="4670307063174" available="true" group_id="212195">
+        <categoryId>1314</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Капор из шерсти енота: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Капор из шерсти енота</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/58b/4lerovik99a87am0ibcjddi32rqfprwx.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">106</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">шерсть</param>
+        <param name="Тип товара">капор</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/58b/4lerovik99a87am0ibcjddi32rqfprwx.jpg</picture>
+        <price>9980</price>
+        <url>https://ad.fixture-mood.example/g/fx212195/?erid=FmErid028&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fteplye-aksessuary%2Fkapor_s_sherstyu_enota_chernogo_tsveta%2F</url>
+        <vendorCode>FX-063174</vendorCode>
+      </offer>
+      <offer id="4670307063808" available="true" group_id="214173">
+        <categoryId>1314</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Манишка из искусственного меха: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Манишка из искусственного меха</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/4db/7euc64r87sa2ryogpxfsv8i4hdceo1nf.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">74</param>
+        <param name="Принт">однотонный</param>
+        <param name="Тип товара">накидка</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/bb0/6k21p1r8ya2h2j05y90m69xj555g287e.jpg</picture>
+        <price>12980</price>
+        <url>https://ad.fixture-mood.example/g/fx214173/?erid=FmErid029&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fteplye-aksessuary%2Fmanishka_iz_iskusstvennogo_mekha_yantarnogo_tsveta%2F</url>
+        <vendorCode>FX-063808</vendorCode>
+      </offer>
+      <offer id="4670307063846" available="true" group_id="215210">
+        <categoryId>1314</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Шарф из искусственного меха: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Шарф из искусственного меха</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/ef0/85vqyai963eup90lldqhf9xpilu8o1mu.jpg</param>
+        <param name="Лейбл">Новинка</param>
+        <param name="Цвет товара">коричневый</param>
+        <param name="Остаток товара">229</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиэстер</param>
+        <param name="Тип товара">шарф</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/ef0/85vqyai963eup90lldqhf9xpilu8o1mu.jpg</picture>
+        <price>7980</price>
+        <url>https://ad.fixture-mood.example/g/fx215210/?erid=FmErid030&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fteplye-aksessuary%2Fsharf_iz_iskusstvennogo_mekha_dlinnyy_korichnevogo_tsveta%2F</url>
+        <vendorCode>FX-063846</vendorCode>
+      </offer>
+      <offer id="4670307066762" available="true" group_id="215528">
+        <categoryId>1314</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Митенки из шерсти мериноса: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Митенки из шерсти мериноса</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/a2d/2jzdw47yu2osadjla4kc7jubs5585xrw.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">голубой</param>
+        <param name="Остаток товара">15</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">меринос</param>
+        <param name="Тип товара">перчатки</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/a2d/2jzdw47yu2osadjla4kc7jubs5585xrw.jpg</picture>
+        <price>3980</price>
+        <url>https://ad.fixture-mood.example/g/fx215528/?erid=FmErid031&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fteplye-aksessuary%2Fmitenki_iz_shersti_golubogo_tsveta%2F</url>
+        <vendorCode>FX-066762</vendorCode>
+      </offer>
+      <offer id="4670307066625" available="true" group_id="215525">
+        <categoryId>1314</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Повязка из шерсти: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Повязка из шерсти</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/761/yqzp0c4nx98lpovu4p3tlmdi24plwf6y.jpg</param>
+        <param name="Лейбл">Новинка</param>
+        <param name="Цвет товара">красный</param>
+        <param name="Остаток товара">41</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">меринос</param>
+        <param name="Тип товара">повязка</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/761/yqzp0c4nx98lpovu4p3tlmdi24plwf6y.jpg</picture>
+        <price>4980</price>
+        <url>https://ad.fixture-mood.example/g/fx215525/?erid=FmErid032&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fteplye-aksessuary%2Fpovyazka_iz_shersti_krasnogo_tsveta%2F</url>
+        <vendorCode>FX-066625</vendorCode>
+      </offer>
+      <offer id="4660543696496" available="true" group_id="195376">
+        <categoryId>773</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Косынка ажурная: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Косынка ажурная</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/5bc/uohwllvvfyewqwti2qvt56azclamow4x.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">молочный</param>
+        <param name="Остаток товара">33</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/5bc/uohwllvvfyewqwti2qvt56azclamow4x.jpg</picture>
+        <price>4980</price>
+        <url>https://ad.fixture-mood.example/g/fx195376/?erid=FmErid033&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fprochie%2Fkosynka_azhurnaya_molochnogo_tsveta_1%2F</url>
+        <vendorCode>FX-696496</vendorCode>
+      </offer>
+      <offer id="4660543634030" available="false" group_id="181308">
+        <categoryId>773</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Термобутылка с сумкой красного цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Термобутылка с сумкой красного цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/62b/jmcbni6m3iv4tn2klm1feyqi5cnmjbek.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">красный</param>
+        <param name="Остаток товара">0</param>
+        <param name="Тип товара">кружка</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/62b/jmcbni6m3iv4tn2klm1feyqi5cnmjbek.jpg</picture>
+        <price>4980</price>
+        <url>https://ad.fixture-mood.example/g/fx181308/?erid=FmErid034&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fprochie%2Fbutylka_zelenogo_tsveta%2F</url>
+        <vendorCode>FX-634030</vendorCode>
+      </offer>
+      <offer id="4660543634979" available="true" group_id="110831">
+        <categoryId>773</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Защитная пропитка для обуви FIXTURE, 250 мл: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>OS</model>
+        <name>Защитная пропитка для обуви FIXTURE, 250 мл</name>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">140</param>
+        <param name="Принт">однотонный</param>
+        <param name="Тип товара">пропитка</param>
+        <param name="size">OS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/b89/mneovh1vns2bxr9kiawts7rujv9bc57w.jpg</picture>
+        <price>780</price>
+        <url>https://ad.fixture-mood.example/g/fx110831/?erid=FmErid035&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fprochie%2Fzashchitnaya_propitka_dlya_obuvi_fixture_250_ml%2F</url>
+        <vendorCode>FX-634979</vendorCode>
+      </offer>
+      <offer id="4630310268034" available="true" group_id="151203">
+        <categoryId>1136</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Носки с кашемиром красного цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>23-25</model>
+        <name>Носки с кашемиром красного цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/f78/cqxnwnpo153ve0f5gwomjz4faczmykm7.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">красный</param>
+        <param name="Остаток товара">13</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">тенсель</param>
+        <param name="Тип товара">носки</param>
+        <param name="size">23-25</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/f78/cqxnwnpo153ve0f5gwomjz4faczmykm7.jpg</picture>
+        <price>1580</price>
+        <url>https://ad.fixture-mood.example/g/fx151203/?erid=FmErid036&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fnoski-golfy-kolgotki%2Fnoski-bordovogo-tsveta-s-kashemirom%2F</url>
+        <vendorCode>FX-268034</vendorCode>
+      </offer>
+      <offer id="4660543686411" available="false" group_id="193373">
+        <categoryId>1136</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Гольфы гладкие: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>23-25</model>
+        <name>Гольфы гладкие</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/15a/9h7ydt8ellxfxrhuedvt67xl4wolxnnj.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">темно-коричневый</param>
+        <param name="Остаток товара">0</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">вискоза</param>
+        <param name="Тип товара">гольфы</param>
+        <param name="size">23-25</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/15a/9h7ydt8ellxfxrhuedvt67xl4wolxnnj.jpg</picture>
+        <price>1980</price>
+        <url>https://ad.fixture-mood.example/g/fx193373/?erid=FmErid037&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fnoski-golfy-kolgotki%2Fgolfy_gladkie_shokoladnogo_tsveta%2F</url>
+        <vendorCode>FX-686411</vendorCode>
+      </offer>
+      <offer id="4670307009905" available="true" group_id="170286">
+        <categoryId>413</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Стринги с низкой посадкой из микрофибры черного цвета: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XS</model>
+        <name>Стринги с низкой посадкой из микрофибры черного цвета</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/51e/02ojtjuv5kb9c56i8618buoklra1lk94.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">черный</param>
+        <param name="Остаток товара">1</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">полиамид</param>
+        <param name="Тип товара">трусы</param>
+        <param name="size">XS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/51e/02ojtjuv5kb9c56i8618buoklra1lk94.jpg</picture>
+        <price>980</price>
+        <url>https://ad.fixture-mood.example/g/fx170286/?erid=FmErid038&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Ftrusy%2Fstringi_s_nizkoy_posadkoy_iz_mikrofibry_chernogo_tsveta%2F</url>
+        <vendorCode>FX-009905</vendorCode>
+      </offer>
+      <offer id="4660543669353" available="true" group_id="189949">
+        <categoryId>533</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Джоггеры из футера с вышивкой: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Джоггеры из футера с вышивкой</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/9b5/x8rpztvd2pxurtlgnfed5t9ktsm4ndru.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">темно-коричневый</param>
+        <param name="Остаток товара">17</param>
+        <param name="Принт">однотонный</param>
+        <param name="Особенности кроя/декор">вышивка</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">джоггеры</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/d0c/npju5esdtcvusg5gs20avl0yaiqls1p1.jpg</picture>
+        <price>12980</price>
+        <url>https://ad.fixture-mood.example/g/fx189949/?erid=FmErid039&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fsport%2Fdzhoggery_iz_futera_s_vyshivkoy_shokoladnogo_tsveta%2F</url>
+        <vendorCode>FX-669353</vendorCode>
+      </offer>
+      <offer id="4670307052185" available="true" group_id="204789">
+        <categoryId>755</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Худи на молнии: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>XXS</model>
+        <name>Худи на молнии</name>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/73f/18f1fqxu1k101324ii53fy0cww84ub0j.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">бордовый</param>
+        <param name="Остаток товара">5</param>
+        <param name="Принт">однотонный</param>
+        <param name="Основной материал">хлопок</param>
+        <param name="Тип товара">худи</param>
+        <param name="size">XXS</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/f90/cc1a3ikqz6sen5oinnum2odsavgtpbyn.jpg</picture>
+        <price>15980</price>
+        <url>https://ad.fixture-mood.example/g/fx204789/?erid=FmErid040&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fsvitshoty-i-khudi%2Fkhudi_na_molnii_s_vyshivkoy_bordovogo_tsveta%2F</url>
+        <vendorCode>FX-052185</vendorCode>
+      </offer>
+      <offer id="4620188116490" available="true" group_id="125466">
+        <categoryId>814</categoryId>
+        <currencyId>RUR</currencyId>
+        <description>Тинт для губ и щек 101: описание модели для фикстуры.
+
+Вторая строка описания, без бренда.</description>
+        <model>3г</model>
+        <name>Тинт для губ и щек 101</name>
+        <oldprice>2980</oldprice>
+        <param name="adpicture">https://www.img.fixture-mood.example//upload/iblock/15e/m2qseegfpalv6fx2kcpjl76idlhzmmgt.jpg</param>
+        <param name="Лейбл">empty</param>
+        <param name="Цвет товара">пыльно-розовый</param>
+        <param name="Остаток товара">2692</param>
+        <param name="Принт">однотонный</param>
+        <param name="Тип товара">тинт</param>
+        <param name="size">3г</param>
+        <picture>https://img.fixture-mood.example/upload/iblock/536/6idx3r8ovde15799etyg13hrmegrxlam.jpg</picture>
+        <price>1490</price>
+        <url>https://ad.fixture-mood.example/g/fx125466/?erid=FmErid041&amp;ulp=https%3A%2F%2Ffixture-mood.example%2Fcollection%2Fkosmetika%2Ftint-dlya-gub-i-shchek-101-old-money%2F</url>
+        <vendorCode>FX-116490</vendorCode>
+      </offer>
+    </offers>
+  </shop>
+</yml_catalog>

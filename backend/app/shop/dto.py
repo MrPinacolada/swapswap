@@ -15,6 +15,11 @@ Branch = Literal["women", "kids"]
 # Пол детской вещи по сегменту фида (план ленты 25.09, Ф3): «Девочки» / «Мальчики» / обе.
 Audience = Literal["GIRL", "BOY", "UNISEX"]
 
+# Выбор фидов программы (`StoreConnector.feed_names`, `fetch_catalog(feeds=…)`): «все фиды из
+# `feeds_info`». Живёт здесь, потому что его читают и коннектор, и адаптер сети, а друг друга они
+# не импортируют. Имя фида «*» у Admitad не встречается.
+ALL_FEEDS: tuple[str, ...] = ("*",)
+
 
 @dataclass(slots=True)
 class RawOffer:

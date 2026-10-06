@@ -159,7 +159,15 @@ async def sync_store(
         adapter = pkg.adapter_for(connector, settings)
         try:
             info = await adapter.fetch_store(connector.external_id)
-            raw = [offer async for offer in adapter.fetch_catalog(connector.external_id)]
+            # Выбор фидов программы (Gloria Jeans: регион из восьми) — только если коннектор его
+            # задал; без него вызов прежний, и адаптеры без аргумента `feeds` не ломаются.
+            feeds = getattr(connector, "feed_names", None)
+            catalog = (
+                adapter.fetch_catalog(connector.external_id, feeds=feeds)
+                if feeds is not None
+                else adapter.fetch_catalog(connector.external_id)
+            )
+            raw = [offer async for offer in catalog]
         finally:
             await adapter.aclose()
         products, report = pkg.build_products(connector, raw)

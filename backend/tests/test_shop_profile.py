@@ -79,6 +79,10 @@ SM = async_sessionmaker[AsyncSession]
         ("темный тинт", "DENIM"),
         ("дымчатый индиго", "BLUE"),
         ("ванильный", "BEIGE"),
+        ("кирпичный", "BROWN"),  # Gloria Jeans, 06.10
+        ("бирюза", "LIGHT_BLUE"),
+        ("медиум-лайт/айс", "LIGHT_BLUE"),
+        ("синий /медиум айс/", "BLUE"),  # «айс» один основной цвет не перебивает
         ("фуксия", None),
         ("108 mirrow", None),
         ("", None),

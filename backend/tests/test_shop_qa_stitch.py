@@ -18,8 +18,10 @@ from test_shop_connectors import (
     BEFREE_XML,
     BOUTIQUE_XML,
     MALL_XML,
+    MOOD_XML,
     _admitad_adapter,
     _feed_adapter,
+    _gloria_adapter,
 )
 
 from app.core.config import get_settings
@@ -67,6 +69,10 @@ async def _seed(sm: SM) -> None:
         ("admitad_ostin", lambda: _feed_adapter(MALL_XML), ShopNetwork.ADMITAD, "BOTH"),
         ("admitad_love_republic", lambda: _feed_adapter(BOUTIQUE_XML), ShopNetwork.ADMITAD, "MAIN"),
         ("admitad_befree", lambda: _feed_adapter(BEFREE_XML), ShopNetwork.ADMITAD, "MAIN"),
+        ("admitad_2mood", lambda: _feed_adapter(MOOD_XML), ShopNetwork.ADMITAD, "MAIN"),
+        # Региональный фид: `products_xml_link` у программы — другой регион с одним мужским
+        # оффером, так что без выбора фида воркером карточек не было бы вовсе.
+        ("admitad_gloria_jeans", lambda: _gloria_adapter(), ShopNetwork.ADMITAD, "BOTH"),
     ],
 )
 async def test_real_connector_sync_writes_products(
