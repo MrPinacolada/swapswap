@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
                 :href="storeHref(s)"
                 class="store-btn"
                 rel="noopener"
-                @click="reachDownloadGoal(s.goal)"
+                @click="reachDownloadGoal(s.goal, $event)"
               >
                 <span class="store-btn__icon" aria-hidden="true">
                   <!-- Apple glyph: Font Awesome Free brands (CC BY 4.0, fontawesome.com) -->

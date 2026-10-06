@@ -4,13 +4,14 @@ import QrGetCode from './QrGetCode.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
 import { reachDownloadGoal } from '../lib/analytics'
-import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_READY, playUrl } from '../lib/stores'
+import { appStoreUrl, APP_STORE_READY, GOOGLE_PLAY_READY, playUrl } from '../lib/stores'
 
 const { open } = useLegalModal()
 
 // Play-ссылка с меткой источника установки (P1, code-fixes.md §1.2). Считается один раз на
 // setup: мост `swap.utm` наполняется в main.ts ДО монтирования и за жизнь страницы не меняется.
 const playHref = playUrl('cta')
+const appStoreHref = appStoreUrl('cta')
 </script>
 
 <template>
@@ -33,7 +34,7 @@ const playHref = playUrl('cta')
           :href="playHref"
           class="btn btn--primary cta__btn"
           rel="noopener"
-          @click="reachDownloadGoal('download_google_play')"
+          @click="reachDownloadGoal('download_google_play', $event)"
         >Скачать в Google Play</a>
         <!-- Пока стора нет — главной кнопкой остаётся прямой APK (так лендинг жил всю альфу). -->
         <a
@@ -46,10 +47,10 @@ const playHref = playUrl('cta')
 
         <a
           v-if="APP_STORE_READY"
-          :href="APP_STORE_URL"
+          :href="appStoreHref"
           class="btn cta__btn cta__btn--ios"
           rel="noopener"
-          @click="reachDownloadGoal('download_app_store')"
+          @click="reachDownloadGoal('download_app_store', $event)"
         >
           <svg class="cta__apple" viewBox="0 0 384 512" width="20" height="20" aria-hidden="true" focusable="false">
             <!-- Apple glyph: Font Awesome Free brands (CC BY 4.0, fontawesome.com) -->

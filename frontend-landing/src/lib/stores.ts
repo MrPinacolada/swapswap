@@ -2,7 +2,7 @@
 // deploy, no code edits. UX-гейт 2026-07-19: массив, не хардкод-2 — RuStore
 // появляется в списке сам, как только владелец пропишет VITE_RUSTORE_URL.
 
-import { buildReferrer, type ReferrerContext } from './acquisition'
+import { trackerParams, type ReferrerContext } from './acquisition'
 import type { Goal } from './analytics'
 
 export interface StoreBadge {
@@ -21,48 +21,50 @@ const read = (key: string): string =>
 
 const rustoreUrl = read('VITE_RUSTORE_URL')
 
-/** Отдельные экспорты: финальная CTA даёт кнопки платформ вне сторового списка. */
-export const APP_STORE_URL = read('VITE_APP_STORE_URL')
+/** Env-ссылки сторов остаются признаком «стор живой»: пусто → кнопка честно рендерится как
+ *  «Скоро в …». Сам переход идёт через трекер AppMetrica (`playUrl` / `appStoreUrl`). */
+const APP_STORE_URL = read('VITE_APP_STORE_URL')
 export const APP_STORE_READY: boolean = APP_STORE_URL !== ''
 
 /** Google Play живёт с 2026-08-31 (ru.swap.app). Отдельно от STORES, потому что финальная CTA
  *  разводит платформы по кнопкам «Android / iPhone», а не рендерит бейджи циклом. */
-export const GOOGLE_PLAY_URL = read('VITE_GOOGLE_PLAY_URL')
+const GOOGLE_PLAY_URL = read('VITE_GOOGLE_PLAY_URL')
 export const GOOGLE_PLAY_READY: boolean = GOOGLE_PLAY_URL !== ''
 
 /**
- * Play-ссылка с меткой источника установки (P1, code-fixes.md §1.2, гейт A2-FR-01).
+ * Трекеры AppMetrica «Лендинг Android» и «Лендинг iOS» (приложение 6365965, партнёр «Лендинг
+ * swapswap.ru», заведены 2026-10-06). Без постбеков: рекламные кабинеты из AppMetrica ничего не
+ * получают, VK учится на цели `download_click` своего пикселя, а трекеры нужны владельцу, чтобы
+ * видеть установки с лендинга по меткам визита (owner 2026-10-06). Целевые ссылки на сторы
+ * прописаны в самих трекерах.
  *
- * ЕДИНСТВЕННАЯ точка сборки: `GOOGLE_PLAY_URL` в `href`/`location.replace` больше не берут
- * напрямую. Разметка в четырёх копиях разъедется на первой же правке, и получится ровно то, что
- * уже получилось с целями Метрики - молчаливый ноль в одной из веток.
+ * Установка засчитывается трекеру, когда SDK активируется, а он активируется на «Получить код»
+ * (D-165). Значит, в отчёте — начавшие регистрацию, а не все поставившие.
+ */
+const TRACKER_ANDROID = 'https://redirect.appmetrica.yandex.com/serve/822686035774359756'
+const TRACKER_IOS = 'https://redirect.appmetrica.yandex.com/serve/462398073402851185'
+
+/**
+ * Ссылки в сторы с метками визита. ЕДИНСТВЕННАЯ точка сборки: разметка в нескольких копиях
+ * разъедется на первой же правке, и получится молчаливый ноль в одной из веток.
  *
- * `referrer` живёт 90 дней и не переписывается до переустановки, поэтому размечать надо ДО
- * подключения SDK: установки, случившиеся раньше, атрибутировать задним числом невозможно.
- *
- * Границы: пусто → пусто (кнопка честно рендерится как «Скоро в Google Play»); не-Play URL
- * (владелец подставил зеркало или редирект) отдаётся как есть - `referrer` понимает только
- * Google Play, а App Store и RuStore не трогаем вовсе (A2-FR-06).
+ * Раньше Play-ссылка несла метки в `referrer=`, но приложение Install Referrer не читает, и они
+ * доходили только до Play Console; App Store не нёс ничего.
  */
 export function playUrl(context: ReferrerContext): string {
-  if (!GOOGLE_PLAY_URL) return ''
-  let host = ''
-  try {
-    host = new URL(GOOGLE_PLAY_URL).hostname.toLowerCase()
-  } catch {
-    return GOOGLE_PLAY_URL // env с мусором не повод сломать кнопку
-  }
-  if (host !== 'play.google.com' && !host.endsWith('.play.google.com')) return GOOGLE_PLAY_URL
-  // Владелец уже разметил ссылку руками - своё не дописываем, иначе параметр задвоится.
-  if (/[?&]referrer=/.test(GOOGLE_PLAY_URL)) return GOOGLE_PLAY_URL
-  const sep = GOOGLE_PLAY_URL.includes('?') ? '&' : '?'
-  return `${GOOGLE_PLAY_URL}${sep}referrer=${encodeURIComponent(buildReferrer(context))}`
+  return GOOGLE_PLAY_READY ? `${TRACKER_ANDROID}?${trackerParams(context)}` : ''
+}
+
+export function appStoreUrl(context: ReferrerContext): string {
+  return APP_STORE_READY ? `${TRACKER_IOS}?${trackerParams(context)}` : ''
 }
 
 /** Href бейджа в секции установки. `url` в массиве остаётся признаком «стор живой» (по нему
- *  бейдж рендерится как «Скоро в …»), а ссылка у Google Play собирается через `playUrl`. */
+ *  бейдж рендерится как «Скоро в …»), ссылки обоих сторов идут через трекеры. */
 export function storeHref(store: StoreBadge): string {
-  return store.id === 'google-play' ? playUrl('install') : store.url
+  if (store.id === 'google-play') return playUrl('install')
+  if (store.id === 'app-store') return appStoreUrl('install')
+  return store.url
 }
 
 export const STORES: StoreBadge[] = [

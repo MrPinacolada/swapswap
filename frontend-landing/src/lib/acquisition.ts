@@ -125,9 +125,9 @@ export function captureUtm(): void {
   }
 }
 
-/** Мост визита. Экспортируется, потому что из него же строится `referrer=` Play-ссылки
- *  (lib/stores.ts): один источник на оба канала, иначе `acquisition_clicks` и Install Referrer
- *  скажут о разных кампаниях по одному клику и расхождение нечем будет объяснить (A2-FR-02). */
+/** Мост визита. Из него же строятся метки трекинговой ссылки AppMetrica (lib/stores.ts): один
+ *  источник на оба канала, иначе `acquisition_clicks` и AppMetrica скажут о разных кампаниях по
+ *  одному клику и расхождение нечем будет объяснить (A2-FR-02). */
 export function storedUtm(): Utm {
   try {
     return JSON.parse(sessionStorage.getItem(KEY) ?? '{}') as Utm
@@ -141,33 +141,31 @@ export function storedUtm(): Utm {
  *  ведёт прямо в стор, минуя финальный экран. */
 export type ReferrerContext = 'cta' | 'install' | 'get' | 'invite' | 'hero'
 
-/** `&`, `=` и `#` внутри значения расклеили бы пару ключ-значение при разборе referrer'а на той
- *  стороне: payload кодируется один раз ЦЕЛИКОМ (code-fixes.md §4.4), внутреннего экранирования
- *  в нём нет. Метки приходят из URL, то есть от недоверенного клиента - режем здесь. */
-const referrerSafe = (v: string): string => v.replace(/[&=#]/g, ' ').trim()
-
 /**
- * Значение параметра `referrer` для ссылки в Google Play (P1, code-fixes.md §1.2, гейт A2-FR-02).
+ * Метки визита для трекинговой ссылки AppMetrica (lib/stores.ts, owner 2026-10-06). AppMetrica
+ * показывает их «параметрами трекера» в отчёте «Источники трафика», так что по ним видно, с какой
+ * площадки и кампании пришла установка с лендинга.
  *
- * Возвращает СЫРОЙ payload `utm_source=..&utm_medium=..&..`; кодирует его целиком `playUrl`,
- * ровно один раз - так выглядит образец в §4.4 плана, и так его разбирает Install Referrer.
- *
- * Клик-идентификатор сюда НЕ кладётся: формат гейта перечисляет только `utm_*`, а сам `click_id`
- * и так уезжает в `acquisition_clicks` вместе с кликом.
+ * Клик-идентификатор сюда НЕ кладётся: он и так уезжает в `acquisition_clicks` вместе с кликом.
  * Реферальный токен `/i/<token>` попасть сюда не может ни при каком раскладе (A2-FR-04): он
  * живёт в пути роутера, а мост наполняется исключительно из query-параметров (`captureUtm`).
  */
-export function buildReferrer(context: ReferrerContext): string {
+export function trackerParams(context: ReferrerContext): URLSearchParams {
   const utm = storedUtm()
-  const parts: string[] = []
+  const params = new URLSearchParams()
   for (const k of UTM_KEYS) {
     const v = utm[k]?.trim()
-    if (v) parts.push(`${k}=${referrerSafe(v).slice(0, utmLimit(k))}`)
+    if (v) params.set(k, v.slice(0, utmLimit(k)))
   }
   // Пусто - клик всё равно размечаем (A2-FR-03): иначе органика с лендинга и прямой заход в
-  // Play неразличимы, а это два канала с разной ценой.
-  if (!parts.length) return `utm_source=swapswap.ru&utm_medium=referral&utm_campaign=${context}`
-  return parts.join('&')
+  // стор неразличимы, а это два канала с разной ценой.
+  // `params.size` не берём: его нет в Safari до 17 и в старых Android-браузерах.
+  if (!params.toString()) {
+    params.set('utm_source', 'swapswap.ru')
+    params.set('utm_medium', 'referral')
+    params.set('utm_campaign', context)
+  }
+  return params
 }
 
 /** Клик скачивания / приземление QR: `platform` — что нажали (download_apk, get_ios, …). */

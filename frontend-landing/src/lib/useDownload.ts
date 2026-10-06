@@ -1,7 +1,7 @@
 import type { ReferrerContext } from './acquisition'
 import { reachDownloadGoal, type Goal } from './analytics'
 import { detectPlatform } from './device'
-import { APP_STORE_READY, APP_STORE_URL, GOOGLE_PLAY_READY, playUrl } from './stores'
+import { APP_STORE_READY, GOOGLE_PLAY_READY, appStoreUrl, playUrl } from './stores'
 
 /**
  * Кнопка «Скачать» в шапке и в первом экране главной (концепт 2026-09-26).
@@ -20,12 +20,12 @@ export function useDownload(context: ReferrerContext) {
     platform === 'android' && GOOGLE_PLAY_READY
       ? { href: playUrl(context), goal: 'download_google_play' }
       : platform === 'ios' && APP_STORE_READY
-        ? { href: APP_STORE_URL, goal: 'download_app_store' }
+        ? { href: appStoreUrl(context), goal: 'download_app_store' }
         : null
 
   function onClick(e: MouseEvent) {
     if (store) {
-      reachDownloadGoal(store.goal)
+      reachDownloadGoal(store.goal, e)
       return
     }
     e.preventDefault()

@@ -99,13 +99,30 @@ export function reachGoal(goal: Goal): void {
  *  четыре (прямой APK в двух секциях + бейджи сторов в цикле), и «забыть общую на одной из
  *  них» — вопрос времени. Тогда общий счёт молча занижается, а заметить это можно только
  *  сверив два отчёта. */
-export function reachDownloadGoal(path: Goal): void {
+export function reachDownloadGoal(path: Goal, e?: MouseEvent): void {
   reachGoal('download_click')
   reachGoal(path)
   // Мост «реклама → регистрация»: тот же клик уходит на наш бэк с UTM визита (fire-and-forget,
   // см. lib/acquisition.ts). Здесь, а не в компонентах: это единственная общая точка всех
   // кнопок скачивания, и новая кнопка получит атрибуцию автоматически.
   sendAcquisition(path)
+  if (e) deferNavigation(e)
+}
+
+/**
+ * Ссылки сторов ведут через редирект AppMetrica: браузер сначала уходит с нашей страницы, и
+ * цель пикселя VK, поставленная в очередь `_tmr` на этом же клике, может не успеть уйти. А VK
+ * учится именно на ней (owner 2026-10-06). Поэтому переход откладываем на 300 мс — тот же
+ * приём, что на /get. Клики с модификаторами и средней кнопкой (новая вкладка) не трогаем:
+ * страница при них остаётся на месте.
+ */
+function deferNavigation(e: MouseEvent): void {
+  const a = e.currentTarget
+  if (!(a instanceof HTMLAnchorElement) || !a.href) return
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  if (a.target && a.target !== '_self') return
+  e.preventDefault()
+  window.setTimeout(() => window.location.assign(a.href), 300)
 }
 
 /** Флаг модульного уровня, а не состояние компонента: секция установки въезжает в вьюпорт при

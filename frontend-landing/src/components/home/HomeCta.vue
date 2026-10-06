@@ -7,7 +7,7 @@ import { useLegalModal } from '../../lib/useLegalModal'
 import { isMobileLike } from '../../lib/device'
 import { APK_READY, APK_URL } from '../../lib/apk'
 import { reachDownloadGoal, reachInstallView } from '../../lib/analytics'
-import { APP_STORE_READY, APP_STORE_URL, GOOGLE_PLAY_READY, playUrl } from '../../lib/stores'
+import { APP_STORE_READY, appStoreUrl, GOOGLE_PLAY_READY, playUrl } from '../../lib/stores'
 import qrCta from '../../assets/qr-get-cta.svg?raw'
 
 /**
@@ -26,6 +26,7 @@ import qrCta from '../../assets/qr-get-cta.svg?raw'
  */
 const { open } = useLegalModal()
 const playHref = playUrl('cta')
+const appStoreHref = appStoreUrl('cta')
 const showQr = !isMobileLike()
 
 const root = ref<HTMLElement | null>(null)
@@ -74,7 +75,7 @@ onBeforeUnmount(() => {
             :href="playHref"
             class="cta__btn"
             rel="noopener"
-            @click="reachDownloadGoal('download_google_play')"
+            @click="reachDownloadGoal('download_google_play', $event)"
           >Скачать в Google Play</a>
           <a
             v-else-if="APK_READY"
@@ -86,10 +87,10 @@ onBeforeUnmount(() => {
 
           <a
             v-if="APP_STORE_READY"
-            :href="APP_STORE_URL"
+            :href="appStoreHref"
             class="cta__btn"
             rel="noopener"
-            @click="reachDownloadGoal('download_app_store')"
+            @click="reachDownloadGoal('download_app_store', $event)"
           >Скачать в App Store</a>
           <span v-else class="cta__btn is-soon" aria-disabled="true">Скоро в App Store</span>
         </div>

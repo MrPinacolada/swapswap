@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { detectPlatform } from '../lib/device'
-import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_READY, playUrl } from '../lib/stores'
+import { APP_STORE_READY, GOOGLE_PLAY_READY, appStoreUrl, playUrl } from '../lib/stores'
 import { reachDownloadGoal } from '../lib/analytics'
 import { sendAcquisition } from '../lib/acquisition'
 
@@ -29,6 +29,7 @@ const state = ref<'detecting' | 'ios' | 'android'>('detecting')
 // ухода - авто-редирект и ручную кнопку: разъехаться им нельзя, это один и тот же переход.
 // Мост `swap.utm` наполнен в main.ts до монтирования, считаем один раз на setup.
 const playHref = playUrl('get')
+const appStoreHref = appStoreUrl('get')
 
 onMounted(() => {
   const p = detectPlatform()
@@ -41,7 +42,7 @@ onMounted(() => {
     // весь iOS-поток со скана уходит в стор аналитически невидимым (страница живёт <1с).
     // Задержка даёт хиту Метрики улететь до выгрузки страницы.
     reachDownloadGoal('download_app_store')
-    window.setTimeout(() => window.location.replace(APP_STORE_URL), 400)
+    window.setTimeout(() => window.location.replace(appStoreHref), 400)
     return
   }
   if (p === 'android' && GOOGLE_PLAY_READY) {
@@ -61,7 +62,7 @@ onMounted(() => {
   <main class="get">
     <template v-if="state === 'ios'">
       <h1 class="get__title">Открываем App&nbsp;Store…</h1>
-      <a class="btn btn--primary" :href="APP_STORE_URL" rel="noopener">Открыть App Store</a>
+      <a class="btn btn--primary" :href="appStoreHref" rel="noopener">Открыть App Store</a>
     </template>
     <template v-else-if="state === 'android'">
       <h1 class="get__title">Открываем Google&nbsp;Play…</h1>
