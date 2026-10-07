@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -3162,3 +3163,14 @@ def test_sportmaster_both_kids_audiences_is_unisex() -> None:
     assert conn.audience_of(offer("Девочки")) == "GIRL"
     assert conn.audience_of(offer("Мальчики")) == "BOY"
     assert conn.audience_of(offer("унисекс")) is None
+
+
+def test_pictures_without_http_scheme_never_reach_the_card() -> None:
+    """Security 07.10, L-1: строку без схемы `storage.url()` принял бы за ключ нашего бакета."""
+    connector = CONNECTORS["admitad_gloria_jeans"]
+    offer = _gj_offer(("Каталог", "Женщины", "Женские брюки"), "Брюки")
+    offer = dataclasses.replace(
+        offer,
+        pictures=["tryon/abc.jpg", "javascript:alert(1)", "HTTPS://cdn.x.example/a_515Wx515H.jpg"],
+    )
+    assert connector.normalize([offer]).pictures == ["HTTPS://cdn.x.example/a_1200Wx1200H.jpg"]

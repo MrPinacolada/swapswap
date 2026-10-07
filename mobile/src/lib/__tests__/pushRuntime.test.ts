@@ -224,6 +224,21 @@ describe('тап', () => {
     ]);
   });
 
+  it('iOS: данных в content.data нет — конверт из полного payload (07.10)', async () => {
+    onResponse!({
+      notification: {
+        request: {
+          identifier: 'n1',
+          content: { title: 'Новый образ', body: 'x', data: null },
+          trigger: { type: 'push', payload: { aps: {}, event_type: 'shop:look', entity_id: 0 } },
+        },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(navigated).toEqual([{ route: 'ShopLook', params: undefined }]);
+  });
+
   it('до логина не трогает навигацию', async () => {
     signedIn = false;
     onResponse!({ notification: notification({ event_type: 'deal:accepted', entity_id: 1 }) });

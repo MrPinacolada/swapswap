@@ -90,6 +90,8 @@ export type RootStackParamList = {
   ShopProduct: { id: number; saved?: boolean; from?: ShopWardrobeEntry };
   // D-0.36: экран магазина (кадр 14) в грамматике публичного профиля (D-0.23).
   ShopStore: { id: number };
+  // Образ из пуша «Новый образ» (владелец 07.10, холст кадр 11); образ сервер собирает заново.
+  ShopLook: undefined;
 };
 
 /** Segments of the «Избранное» screen. B-35: the selected segment lives in the deals store so the

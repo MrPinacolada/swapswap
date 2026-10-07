@@ -40,13 +40,14 @@ export function ShopLookCardView({ card, busy, onTry }: Props) {
         ) : null}
       </View>
       <Text style={styles.title}>{card.title}</Text>
-      <Collage members={card.members} />
+      <ShopLookCollage members={card.members} />
       <Button label={LOOK_COPY.cta} onPress={onTry} loading={busy} style={styles.cta} />
     </View>
   );
 }
 
-function Collage({ members }: { members: ShopLookMember[] }) {
+/** Коллаж образа: тот же на карточке колоды и на экране `ShopLook`. Высоту задаёт родитель. */
+export function ShopLookCollage({ members }: { members: ShopLookMember[] }) {
   if (members.length === 3) {
     const tallAt = Math.max(
       members.findIndex((m) => m.slot === 'BOTTOM' || m.slot === 'DRESS'),

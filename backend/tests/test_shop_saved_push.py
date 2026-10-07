@@ -21,7 +21,7 @@ from app.models.device_token import DeviceToken
 from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
-from app.services import feed_profile, push_service, shop_saved_push
+from app.services import feed_profile, push_service, shop_look_card, shop_saved_push
 from app.services.feed_profile import CandidateFeatures
 from app.services.shop_saved_push import price_drop_body
 
@@ -268,9 +268,62 @@ def test_window_is_by_the_city_clock() -> None:
     assert set(SUPPORTED_CITIES) <= set(shop_saved_push.CITY_TZ)
 
 
-async def test_look_push_when_nothing_got_cheaper(
-    sm: SM, redis: Redis, sent: list[dict[str, Any]], mem_storage: Any
+async def _look_world(sm: SM, phone: str) -> int:
+    uid, st = await _world(sm, phone)
+    async with sm() as s, s.begin():
+        if (await s.scalar(select(Category).where(Category.key == "TOPS_JUMPERS"))) is None:
+            s.add(
+                Category(key="TOPS_JUMPERS", name="Джемперы", base_price_points=9, group_key="TOPS")
+            )
+    pid = await _product(sm, st, "a", 3000)
+    await _save(sm, uid, pid, 3000)
+    await _product(sm, st, "top", 2500, title="Джемпер мягкий", category_key="TOPS_JUMPERS")
+    return uid
+
+
+async def test_look_push_skips_a_look_already_taken_to_the_wardrobe(
+    sm: SM,
+    redis: Redis,
+    sent: list[dict[str, Any]],
+    mem_storage: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Tester 07.10, M-1: унесённый в шкаф образ экран не покажет — пуш вёл бы в пустоту."""
+    monkeypatch.setattr(get_settings(), "wardrobe_enabled", True)
+    uid = await _look_world(sm, "+79995554011")
+    async with sm() as session:
+        card = await shop_look_card.build(
+            session, mem_storage, user_id=uid, c=None, local_today=IN_WINDOW
+        )
+    assert card is not None
+    await redis.sadd(shop_look_card.applied_key(uid), card.signature)  # type: ignore[misc]
+
+    stats = await shop_saved_push.run(sm, redis, now=IN_WINDOW, storage=mem_storage)
+    assert stats["look"] == 0 and not [p for p in sent if p["event_type"] == "shop:look"]
+
+
+async def test_no_look_push_without_the_wardrobe(
+    sm: SM,
+    redis: Redis,
+    sent: list[dict[str, Any]],
+    mem_storage: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tester 07.10, M-2: без гардероба `GET /shop/look-card` — 404, экран образа пуст."""
+    monkeypatch.setattr(get_settings(), "wardrobe_enabled", False)
+    await _look_world(sm, "+79995554012")
+    stats = await shop_saved_push.run(sm, redis, now=IN_WINDOW, storage=mem_storage)
+    assert stats["look"] == 0
+
+
+async def test_look_push_when_nothing_got_cheaper(
+    sm: SM,
+    redis: Redis,
+    sent: list[dict[str, Any]],
+    mem_storage: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "wardrobe_enabled", True)
     uid, st = await _world(sm, "+79995554007")
     async with sm() as s, s.begin():
         if (await s.scalar(select(Category).where(Category.key == "TOPS_JUMPERS"))) is None:

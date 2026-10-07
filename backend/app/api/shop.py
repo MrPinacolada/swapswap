@@ -632,10 +632,6 @@ async def duel(
 LOOK_APPLIED_TTL_SEC = 365 * 86_400
 
 
-def _look_applied_key(user_id: int) -> str:
-    return f"shop:lookcard:applied:{user_id}"
-
-
 #: Потолок множеств «уже было» в Valkey (security 05.10, M-3): память общего брокера не растёт
 #: без края. Лишнее выкидывается случайно — забыть старую пару дешевле, чем держать всё.
 SEEN_SET_MAX = 500
@@ -662,11 +658,7 @@ async def look_card(
     await _limit(redis, user.id, "look_card")
     snap = await weather.get(redis, weather_provider, get_settings(), user.city)
     c = weather_score.conditions_from(snap) if snap is not None else None
-    try:
-        raw = await redis.smembers(_look_applied_key(user.id))  # type: ignore[misc]
-        applied = frozenset(m.decode() if isinstance(m, bytes) else str(m) for m in raw)
-    except Exception:  # noqa: BLE001
-        applied = frozenset()
+    applied = await shop_look_card.applied_signatures(redis, user.id)
     card = await shop_look_card.build(
         session,
         storage,
@@ -780,7 +772,7 @@ async def look_card_apply(
         )
     )
     try:
-        key = _look_applied_key(user.id)
+        key = shop_look_card.applied_key(user.id)
         await redis.sadd(key, signature)  # type: ignore[misc]
         await redis.expire(key, LOOK_APPLIED_TTL_SEC)
         await _trim_set(redis, key)

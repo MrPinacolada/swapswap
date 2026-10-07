@@ -17,6 +17,7 @@ import { OnboardingV2Screen } from '../screens/onboarding/OnboardingV2Screen';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { ShopProductScreen } from '../screens/shop/ShopProductScreen';
+import { ShopLookScreen } from '../screens/shop/ShopLookScreen';
 import { ShopStoreScreen } from '../screens/shop/ShopStoreScreen';
 import { SplashScreen } from '../screens/SplashScreen';
 import { ONBOARDING_PROFILE_WAIT_MS, shouldShowOnboarding } from '../lib/onboardingV2';
@@ -157,6 +158,7 @@ export function RootNavigator() {
             <>
               <Stack.Screen name="ShopProduct" component={ShopProductScreen} />
               <Stack.Screen name="ShopStore" component={ShopStoreScreen} />
+              <Stack.Screen name="ShopLook" component={ShopLookScreen} />
             </>
           ) : null}
           {/* G1.2-фикс: LegalDoc обязан жить и в залогиненной ветке — ссылки с ConsentGate

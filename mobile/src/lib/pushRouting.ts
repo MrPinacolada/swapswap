@@ -40,6 +40,9 @@ export interface RouteOptions {
   /** Таб гардероба рендерится по фича-флагу (`lib/wardrobe`); при выключенном его в баре НЕТ, и
    *  `navigate('Wardrobe')` уводит в никуда. Тогда ведём в ленту, а не в несуществующий таб. */
   wardrobeEnabled?: boolean;
+  /** Экраны Shop зарегистрированы только под `SHOP_FEED` (`RootNavigator`): без него пуши `shop:*`
+   *  ведут в ленту, а не в несуществующий маршрут (tester 07.10, L-1). */
+  shopEnabled?: boolean;
 }
 
 /**
@@ -50,7 +53,7 @@ export interface RouteOptions {
 export function routeForPush(
   eventType: string,
   entityId: number | null,
-  { wardrobeEnabled = true }: RouteOptions = {},
+  { wardrobeEnabled = true, shopEnabled = true }: RouteOptions = {},
 ): PushRoute {
   // Ответ команды на обращение живёт в «Сообщениях» вместе с чатом, но экран у него свой.
   if (eventType === 'feedback:replied') return { kind: 'feedback' };
@@ -72,9 +75,10 @@ export function routeForPush(
     return wardrobeEnabled ? { kind: 'wardrobe' } : { kind: 'feed' };
   }
 
-  // Пуши по сохранённому в Shop (05.10). Образ ещё не сохранён — ведём в ленту Shop, где он встанет
-  // карточкой; у остальных `entity_id` — товар, который открыть.
-  if (eventType === 'shop:look') return { kind: 'shopLook' };
+  // Пуши по сохранённому в Shop (05.10). Образ — свой экран (07.10), примерять его без гардероба
+  // негде; у остальных `entity_id` — товар, который открыть.
+  if (eventType.startsWith('shop:') && !shopEnabled) return { kind: 'feed' };
+  if (eventType === 'shop:look') return wardrobeEnabled ? { kind: 'shopLook' } : { kind: 'feed' };
   if (eventType.startsWith('shop:')) {
     return entityId != null && entityId > 0
       ? { kind: 'shopProduct', productId: entityId }

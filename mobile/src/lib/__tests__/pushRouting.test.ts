@@ -79,7 +79,14 @@ describe('пуши по сохранённому в Shop (05.10)', () => {
     expect(routeForPush('shop:gone', 7)).toEqual({ kind: 'shopProduct', productId: 7 });
     expect(routeForPush('shop:gone', 0)).toEqual({ kind: 'feed' });
     expect(routeForPush('shop:price_drop', null)).toEqual({ kind: 'feed' });
-    // Образ ещё не сохранён — в ленту Shop, где он встанет карточкой.
+    // Образ — свой экран (07.10).
     expect(routeForPush('shop:look', 0)).toEqual({ kind: 'shopLook' });
+  });
+
+  it('без Shop или без гардероба ведут в ленту, а не в незарегистрированный экран', () => {
+    const off = { shopEnabled: false };
+    expect(routeForPush('shop:look', 0, off)).toEqual({ kind: 'feed' });
+    expect(routeForPush('shop:price_drop', 42, off)).toEqual({ kind: 'feed' });
+    expect(routeForPush('shop:look', 0, { wardrobeEnabled: false })).toEqual({ kind: 'feed' });
   });
 });

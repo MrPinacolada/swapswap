@@ -424,11 +424,13 @@ async def _one(
         return False
 
     # Второй повод — образ с вещью из сохранённых (тот же подборщик, что у карточки в колоде;
-    # погоду пуш не ждёт). Один и тот же состав не присылаем дважды.
-    if storage is not None:
+    # погоду пуш не ждёт). Один и тот же состав не присылаем дважды. Без гардероба экрана образа
+    # нет (404), а уже унесённый в шкаф образ экран не покажет — о таких не пишем (tester 07.10).
+    if storage is not None and get_settings().wardrobe_enabled:
+        applied = await shop_look_card.applied_signatures(redis, uid)
         async with sm() as session:
             card = await shop_look_card.build(
-                session, storage, user_id=uid, c=None, local_today=local
+                session, storage, user_id=uid, c=None, local_today=local, skip_signatures=applied
             )
         if card is not None and await redis.get(_look_key(uid)) != card.signature:
             res = await push_service.notify(

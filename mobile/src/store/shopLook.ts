@@ -28,15 +28,14 @@ export interface LookSlotState {
  * (`GET /shop/look-card`); здесь — когда её поставить и что с ней сейчас.
  *
  * Одна за сессию, не раньше 8-й карточки, не ближе пяти товаров к другим вставкам (`duelIndex`).
- * Тап по пушу «Собрали образ» (`requestNow`) снимает порог восьми карточек: человек пришёл за
- * образом, ждать восьмой карточки незачем.
+ * Пуш «Новый образ» сюда не ведёт: он открывает отдельный экран `ShopLook` (владелец 07.10:
+ * карточка, вставшая через несколько свайпов, после тапа по пушу выглядела как «образа нет»).
  */
 interface ShopLookState {
   swipes: number;
   lastSwipeAt: number;
   shownThisSession: boolean;
   loading: boolean;
-  now: boolean;
   /** Поколение колоды: ответ, доехавший после перечитки колоды, не ставится (tester 05.10). */
   gen: number;
   slot: LookSlotState | null;
@@ -48,8 +47,6 @@ interface ShopLookState {
     /** Потолок вставок за сессию ещё не выбран (`lib/shopInsertQuota`). */
     canPlace: () => boolean;
   }) => void;
-  /** Пуш «Собрали образ»: поставить карточку на ближайшем свайпе. */
-  requestNow: () => void;
   leave: (dir: Dir) => void;
   /** «Примерить в гардеробе» сработало: карточка уходит сама. */
   tried: () => void;
@@ -74,7 +71,6 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
   lastSwipeAt: 0,
   shownThisSession: false,
   loading: false,
-  now: false,
   gen: 0,
   slot: null,
 
@@ -92,9 +88,9 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
     });
     const st = get();
     if (st.loading || st.slot || st.shownThisSession) return;
-    if (!st.now && swipes < LOOK_AFTER_CARDS) return;
-    // Образ не чаще раза в день; по пушу «Собрали образ» — всегда: человек пришёл за ним.
-    if (!st.now && (!canLookToday() || !ctx.canPlace())) return;
+    if (swipes < LOOK_AFTER_CARDS) return;
+    // Образ не чаще раза в день.
+    if (!canLookToday() || !ctx.canPlace()) return;
     set({ loading: true });
     const gen = get().gen;
     getShopLookCard()
@@ -102,7 +98,7 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
         // Образа нет (или нет гардероба) — в этой сессии больше не спрашиваем (tester 05.10, M-1):
         // иначе запрос с подборщиком уходил бы на каждом свайпе после восьмого.
         if (!card) {
-          set({ shownThisSession: true, now: false });
+          set({ shownThisSession: true });
           return;
         }
         if (get().slot || get().gen !== gen) return;
@@ -112,15 +108,12 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
         track('client:shop_look_card_shown', counts(card));
         set({
           shownThisSession: true,
-          now: false,
           slot: { card, index, key: `look-${card.signature}`, leave: null, tried: false },
         });
       })
-      .catch(() => set({ shownThisSession: true, now: false }))
+      .catch(() => set({ shownThisSession: true }))
       .finally(() => set({ loading: false }));
   },
-
-  requestNow: () => set({ now: true, shownThisSession: false }),
 
   leave: (dir) => {
     const slot = get().slot;

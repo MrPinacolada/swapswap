@@ -41,7 +41,7 @@ const ctx = (at = 10) => ({
 
 beforeEach(() => {
   jest.clearAllMocks();
-  useShopLook.setState({ swipes: 0, lastSwipeAt: 0, shownThisSession: false, loading: false, now: false, slot: null });
+  useShopLook.setState({ swipes: 0, lastSwipeAt: 0, shownThisSession: false, loading: false, slot: null });
   useShopDuel.setState({ shown: 0, skipsInRow: 0, fresh: [], loading: false, session: 0, slot: null });
   useShopPushAsk.setState({
     record: { step: 0, pauseUntil: 0, cycle: 0 },

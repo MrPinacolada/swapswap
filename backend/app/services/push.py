@@ -365,7 +365,11 @@ class ApnsPushProvider:
             # Без `alert` система баннер не рисует — это silent push, и Apple его троттлит.
             # Осознанная цена варианта «буква инварианта» (push_copy_mode="data").
             aps["content-available"] = 1
-        body = {"aps": aps, "event_type": payload.event_type, "entity_id": payload.entity_id}
+        envelope = {"event_type": payload.event_type, "entity_id": payload.entity_id}
+        # `expo-notifications` на iOS отдаёт в `content.data` только ключ `body` удалённого пуша:
+        # без него тап по любому пушу на iPhone открывал приложение без перехода (07.10).
+        # Верхний уровень оставлен для клиентов, которые читают полный payload.
+        body = {"aps": aps, **envelope, "body": envelope}
         headers = {
             "authorization": "",  # проставляется в send()
             "apns-topic": self._s.push_apns_topic,

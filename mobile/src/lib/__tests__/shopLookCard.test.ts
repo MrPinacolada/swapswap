@@ -76,3 +76,23 @@ describe('замки по исходнику (владелец 05.10)', () => {
     expect(store).toMatch(/if \(!WARDROBE_ENABLED\) return;/);
   });
 });
+
+describe('экран образа из пуша (07.10)', () => {
+  const read = (p: string) => readFileSync(join(__dirname, '..', '..', p), 'utf8');
+
+  it('пуш «Новый образ» открывает экран, а не ленту', () => {
+    const runtime = read('lib/pushRuntime.ts');
+    expect(runtime).toMatch(/case 'shopLook':[\s\S]{0,400}?navigationRef\.navigate\('ShopLook'\);/);
+    expect(read('store/shopLook.ts')).not.toMatch(/requestNow/);
+    expect(read('navigation/RootNavigator.tsx')).toMatch(/name="ShopLook" component=\{ShopLookScreen\}/);
+  });
+
+  it('одна кнопка «Примерить в гардеробе», переход в конструктор с автопримеркой', () => {
+    const screen = read('screens/shop/ShopLookScreen.tsx');
+    expect(screen).toMatch(/label=\{LOOK_COPY\.cta\}/);
+    expect(screen).toMatch(/nav\.replace\('LookComposer', \{ lookId: look_id, autoTryOn: true \}\)/);
+    // Уход в магазин — только с экрана товара, где есть пометка рекламы (D-0.31).
+    expect(screen).not.toMatch(/['"]В магазин['"]|out_url|shopOut/);
+    expect(screen).toMatch(/nav\.navigate\('ShopProduct'/);
+  });
+});

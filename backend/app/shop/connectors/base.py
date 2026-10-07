@@ -641,7 +641,9 @@ class StoreConnector:
         price = min(s.price for s in (_available(skus) or skus)) if skus else best.price
         old_price = _old_price_for(group, price, best)
         # L-2: число фото у карточки ограничено — каждое это скачивание в медиа-воркере.
-        pictures = self.gallery(group)
+        # Только http(s) (security 07.10, L-1): строку без схемы `storage.url()` принял бы за ключ
+        # нашего бакета и подписал бы ссылку на чужой приватный объект.
+        pictures = [u for u in self.gallery(group) if u.lower().startswith(("http://", "https://"))]
         erid = next((o.erid for o in group if o.erid), None)
         attrs = ProductAttrs(
             branch=branch,

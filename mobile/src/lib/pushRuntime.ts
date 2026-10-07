@@ -52,6 +52,7 @@ import { pushEnvelopeFrom, type PushEnvelope } from './pushPayload';
 import { routeForPush, type PushRoute } from './pushRouting';
 import { installPushTokenListener, registerForPush } from './registerForPush';
 import { track } from './telemetry';
+import { SHOP_FEED } from './shopFeed';
 import { WARDROBE_ENABLED } from './wardrobe';
 
 /** Не показывать (форграунд или мы сами сейчас нарисуем замену). */
@@ -159,17 +160,9 @@ function applyRoute(route: PushRoute): void {
       navigationRef.navigate('EventDetail', { eventId: route.eventId });
       break;
     case 'shopLook':
-      // Основная лента Shop, и карточка образа встаёт на ближайшем свайпе, без порога восьми
-      // карточек. Сторы — ленивым импортом (tester 05.10, H-1): статический тянул за собой
-      // `api/client` → `store/connectivity`, который на загрузке модуля подписывается на
-      // AppState, и модуль пушей переставал грузиться там, где AppState нет.
-      void Promise.all([import('../store/feedMode'), import('../store/shopLook')]).then(
-        ([{ useFeedMode }, { useShopLook }]) => {
-          useFeedMode.getState().setFeedPosition('main');
-          useShopLook.getState().requestNow();
-        },
-      );
-      navigationRef.navigate('Tabs', { screen: 'Feed' });
+      // Отдельный экран образа (владелец 07.10): карточка в колоде вставала через несколько
+      // свайпов, и после тапа по пушу образа было не видно.
+      navigationRef.navigate('ShopLook');
       break;
     case 'shopProduct':
       navigationRef.navigate('ShopProduct', { id: route.productId });
@@ -178,6 +171,19 @@ function applyRoute(route: PushRoute): void {
       navigationRef.navigate('Tabs', { screen: 'Feed' });
       break;
   }
+}
+
+/**
+ * Данные пуша. На iOS `expo-notifications` кладёт в `content.data` только ключ `body` из payload
+ * удалённого пуша, а наш APNs-конверт до 07.10 нёс `event_type` на верхнем уровне: `data` был
+ * `null`, и тап по любому пушу на iPhone просто открывал приложение. Запасной путь — полный
+ * payload из `trigger.payload` (там весь `userInfo`); бэк с 07.10 дублирует конверт и в `body`.
+ */
+export function pushDataOf(request: { content: { data?: unknown }; trigger?: unknown }): unknown {
+  const data = request.content.data;
+  if (data != null) return data;
+  const trigger = request.trigger as { payload?: unknown } | null | undefined;
+  return trigger?.payload ?? null;
 }
 
 async function handleTap(data: unknown): Promise<void> {
@@ -192,6 +198,7 @@ async function handleTap(data: unknown): Promise<void> {
   try {
     applyRoute(routeForPush(envelope.eventType, envelope.entityId, {
       wardrobeEnabled: WARDROBE_ENABLED,
+      shopEnabled: SHOP_FEED,
     }));
   } catch {
     // навигация не должна валить приложение из-за уведомления
@@ -223,7 +230,7 @@ export function installPushRuntime(): void {
       handleNotification: async (notification) => {
         try {
           const content = notification.request.content;
-          const envelope = pushEnvelopeFrom(content.data);
+          const envelope = pushEnvelopeFrom(pushDataOf(notification.request));
           const decision = decidePresentation({
             appState: AppState.currentState,
             hasCopy: Boolean(content.title ?? content.body),
@@ -241,7 +248,7 @@ export function installPushRuntime(): void {
     });
 
     native.addNotificationResponseReceivedListener((response) => {
-      void handleTap(response.notification.request.content.data);
+      void handleTap(pushDataOf(response.notification.request));
     });
 
     // Холодный старт: приложение подняли ТАПОМ по уведомлению. Ответ забираем синхронно и сразу
@@ -249,7 +256,7 @@ export function installPushRuntime(): void {
     const last = native.getLastNotificationResponse();
     if (last) {
       native.clearLastNotificationResponse();
-      void handleTap(last.notification.request.content.data);
+      void handleTap(pushDataOf(last.notification.request));
     }
 
     installPushTokenListener();

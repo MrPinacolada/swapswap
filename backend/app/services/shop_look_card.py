@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
+from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,21 @@ MAX_MEMBERS = 4
 OWN_SKIP_GROUPS = frozenset({"ACCESSORIES", "BAGS"})
 
 Kind = Literal["own", "saved", "shop"]
+
+
+def applied_key(user_id: int) -> str:
+    """Образы, уже унесённые в гардероб с карточки или экрана образа (05.10): их больше не
+    показываем и о них не пишем."""
+    return f"shop:lookcard:applied:{user_id}"
+
+
+async def applied_signatures(redis: Redis, user_id: int) -> frozenset[str]:
+    """Подписи унесённых образов; Valkey недоступен — пусто (карточка важнее памяти)."""
+    try:
+        raw = await redis.smembers(applied_key(user_id))  # type: ignore[misc]
+    except Exception:  # noqa: BLE001
+        return frozenset()
+    return frozenset(m.decode() if isinstance(m, bytes) else str(m) for m in raw)
 
 
 @dataclass(frozen=True)

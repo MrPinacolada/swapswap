@@ -448,6 +448,8 @@ async def test_apns_background_envelope_when_copy_is_data(
     body = json.loads(req.content)
     assert body["aps"] == {"content-available": 1}
     assert body["event_type"] == "deal:accepted" and body["entity_id"] == 5
+    # `expo-notifications` на iOS читает данные удалённого пуша только из `body` (07.10).
+    assert body["body"] == {"event_type": "deal:accepted", "entity_id": 5}
 
 
 async def test_apns_alert_envelope_when_copy_is_constant(

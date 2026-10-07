@@ -387,6 +387,8 @@ CLIENT_SCREENS = frozenset(
         "ShopProduct",
         "ShopStore",
         "ShopFilters",
+        # Экран образа из пуша «Новый образ» (07.10).
+        "ShopLook",
     }
 )
 # CTA-таргеты, утверждённые PM-гейтом (нейтральные функциональные; никаких report/block,
