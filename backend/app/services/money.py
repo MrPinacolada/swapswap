@@ -235,6 +235,25 @@ def _neuro_pass_rub(photos: int, s: Settings, fx: FxRate) -> float:
     return usd * fx.rate
 
 
+#: §13.5 спеки tg-autopost: оценка ОДНОГО вызова стилиста (Opus, ~3 тыс. токенов входа на пул
+#: до 60 вещей и погоду, ~500 выхода с размышлением) — подпись единицы в сетке «Фичи». Рубли
+#: самой строки считаются по ФАКТУ токенов журнала (`feature_usage.input/output_tokens`).
+_STYLIST_IN_TOKENS_EST = 3000
+_STYLIST_OUT_TOKENS_EST = 500
+
+
+def opus_tokens_rub(s: Settings, fx: FxRate, *, in_tokens: int, out_tokens: int) -> float:
+    """Рубли за токены Opus по ставкам `cost_opus_*` — единственная формула для строки стилиста."""
+    usd = (in_tokens * s.cost_opus_in_usd_mtok + out_tokens * s.cost_opus_out_usd_mtok) / 1e6
+    return usd * fx.rate
+
+
+def stylist_call_rub_est(s: Settings, fx: FxRate) -> float:
+    return opus_tokens_rub(
+        s, fx, in_tokens=_STYLIST_IN_TOKENS_EST, out_tokens=_STYLIST_OUT_TOKENS_EST
+    )
+
+
 def _detect_call_rub(s: Settings, fx: FxRate) -> float:
     """Один вызов «Определить вещь по фото» (Haiku, один кадр). Вынесено из `features()`, чтобы
     помесячная сетка (`money_monthly`) считала по той же формуле, а не по своей копии."""

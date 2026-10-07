@@ -374,6 +374,17 @@ const titleLine = computed(() => {
         <div class="post__badges">
           <span class="badge" :class="badge.cls">{{ badge.label }}</span>
           <span v-if="post.out_of_turn" class="badge rose" title="Собран кнопкой, сверх образа дня">вне очереди</span>
+          <span
+            v-if="isLook && post.look?.stylist"
+            class="badge"
+            :class="post.look.stylist.ok ? 'green' : 'grey'"
+            :title="
+              post.look.stylist.ok
+                ? 'Образ и фразу настроения подобрал Opus'
+                : 'Образ собран подборщиком по правилам, без настроения'
+            "
+            >{{ post.look.stylist.ok ? 'Стилист: Opus' : 'Стилист: по правилам' }}</span
+          >
           <span v-if="post.flags?.account_deleted" class="badge danger">аккаунт удалён</span>
         </div>
       </header>
@@ -511,6 +522,10 @@ const titleLine = computed(() => {
             </template>
           </li>
         </ul>
+        <!-- §13.8: одна фраза стилиста для модератора, почему вещи вместе. -->
+        <p v-if="post.look.stylist?.why" class="why cap">
+          <span class="muted">Стилист:</span> {{ post.look.stylist.why }}
+        </p>
       </section>
       <section v-else-if="post.deal" class="block" aria-label="Сделка">
         <h3 class="cap muted">Сделка</h3>
@@ -906,6 +921,10 @@ textarea[aria-invalid='true'] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.why {
+  margin-top: var(--s-2);
+  max-width: 68ch;
 }
 .facts {
   display: flex;

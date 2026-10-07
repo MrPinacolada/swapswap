@@ -67,6 +67,13 @@ export interface AutopostLookMember {
   packshot_error: string | null
 }
 
+/** §13.8: кто собрал образ. `ok` — Opus (бейдж «Стилист: Opus»), иначе подборщик по правилам,
+ *  без настроения. `why` — фраза модели для модератора, почему вещи вместе. */
+export interface AutopostLookStylist {
+  ok: boolean
+  why: string | null
+}
+
 export interface AutopostDealInfo {
   id: number
   /** null — у несобравшегося поста значений нет. */
@@ -96,7 +103,8 @@ export interface AutopostPost {
   decided_by: string | number | null
   decided_at: string | null
   created_at: string
-  look: { members: AutopostLookMember[] } | null
+  /** `stylist` — null у постов, собранных до §13. */
+  look: { members: AutopostLookMember[]; stylist?: AutopostLookStylist | null } | null
   deal: AutopostDealInfo | null
   flags: { account_deleted: boolean }
   /** §12.2: внеочередной образ — одобренный уходит сразу, не сгорает в конце дня. */

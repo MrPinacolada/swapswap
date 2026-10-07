@@ -93,8 +93,18 @@ class PostLookMemberAdmin(BaseModel):
     packshot_error: str | None = None
 
 
+class PostLookStylistAdmin(BaseModel):
+    """§13.8: кто собрал образ. `ok` — Opus (бейдж «Стилист: Opus»), иначе — подборщик по
+    правилам; `why` — фраза модели для модератора, почему вещи вместе."""
+
+    ok: bool
+    why: str | None = None
+
+
 class PostLookAdmin(BaseModel):
     members: list[PostLookMemberAdmin]
+    #: None у постов, собранных до §13 (в `data` нет `stylist`).
+    stylist: PostLookStylistAdmin | None = None
 
 
 class PostDealAdmin(BaseModel):

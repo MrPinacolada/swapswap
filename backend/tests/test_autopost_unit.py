@@ -9,48 +9,92 @@ import io
 import json
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 from PIL import Image
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
+from app.models.autopost import AutopostTextTemplate
 from app.models.enums import AutopostKind
+from app.models.shop import ShopProduct
+from app.models.shop_product_features import ShopProductFeatures
 from app.services.autopost import (
     geometry,
     links,
     placeholders,
     render,
     scheduling,
+    stylist,
     telegram,
     wording,
 )
-from app.services.autopost.service import deal_values, look_values
+from app.services.autopost.service import _pick_text, deal_values, look_values
 from app.services.geo import CITY_CENTERS
+from app.services.wardrobe_service import GROUP_TO_SLOT
+from app.services.weather_score import Conditions
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets" / "autopost"
 
 
-def _migration() -> Any:
-    path = next((ROOT / "alembic" / "versions").glob("*_autopost_tg_d175_d176.py"))
-    spec = importlib.util.spec_from_file_location("autopost_migration", path)
+def _load_migration(pattern: str, name: str) -> Any:
+    path = next((ROOT / "alembic" / "versions").glob(pattern))
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
+def _migration() -> Any:
+    """Стартовая ревизия автопостинга `c5e1a9f3d7b2` (сид §8)."""
+    return _load_migration("*_autopost_tg_d175_d176.py", "autopost_migration")
+
+
+def _stylist_migration() -> Any:
+    """Ревизия стилиста `e2b7d4c91a53`: токены у `feature_usage` и `{{mood}}` в шаблонах 2 и 5."""
+    return _load_migration("*_autopost_stylist.py", "autopost_stylist_migration")
+
+
+def _seeds() -> list[tuple[str, str, str]]:
+    """Сид §8 в состоянии после обеих ревизий — то, что лежит в базе после `alembic upgrade`."""
+    return list(_stylist_migration().with_mood(_migration().SEED_TEMPLATES))
+
+
 # ── реестр и проверки шаблонов ────────────────────────────────────────────────────────────────
 
 
 def test_seed_templates_pass_every_check() -> None:
-    """Сид §8 проходит ту же проверку, что и правка из CRM."""
-    seeds = _migration().SEED_TEMPLATES
-    assert len(seeds) == 10
-    for kind, _name, body in seeds:
+    """Сид §8 проходит ту же проверку, что и правка из CRM — и до ревизии стилиста, и после."""
+    base = _migration().SEED_TEMPLATES
+    after = _seeds()
+    assert len(base) == len(after) == 10
+    for kind, _name, body in (*base, *after):
         assert placeholders.check_template(AutopostKind(kind), body) == [], body
+
+
+def test_stylist_migration_matches_seed() -> None:
+    """Ревизия `e2b7d4c91a53` правит тела 2 и 5 образа ТОЛЬКО там, где они равны сиду
+    `c5e1a9f3d7b2` (правка модератора остаётся): старые тела в её карте — буква в букву сид,
+    новые — тот же текст с `{{mood}}` первой строкой; подмена идемпотентна."""
+    styl = _stylist_migration()
+    assert styl.revision == "e2b7d4c91a53" and styl.down_revision == "c5e1a9f3d7b2"
+    seed_by_name = {n: (k, b) for k, n, b in _migration().SEED_TEMPLATES}
+    assert set(styl.MOOD_BODIES) == {"Образ дня 2", "Образ дня 5"}
+    for name, (old, new) in styl.MOOD_BODIES.items():
+        assert seed_by_name[name] == ("daily_look", old)
+        assert new == "{{mood}}\n" + old
+    once = styl.with_mood(_migration().SEED_TEMPLATES)
+    assert styl.with_mood(once) == once  # второй прогон ничего не меняет
+    changed = [(n, b) for (k, n, b) in once if "{{mood}}" in b]
+    assert [n for n, _b in changed] == ["Образ дня 2", "Образ дня 5"]
+    # Отредактированное модератором тело миграция не трогает.
+    edited = [("daily_look", "Образ дня 2", "Своя правка: {{temps}}, {{items}}.")]
+    assert styl.with_mood(edited) == edited
 
 
 @pytest.mark.parametrize(
@@ -163,6 +207,33 @@ def test_post_text_banned_word_whitespace_normalized() -> None:
         assert "autopost_banned_word" in codes, text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "сос​ед",  # zero-width space
+        "сос‍ед",  # zero-width joiner
+        "со­сед",  # мягкий перенос
+        "﻿сосед",  # BOM
+        "в твоём‎ районе",  # маркер направления
+        "сос&#8203;ед",  # та же невидимка числовой сущностью
+        "об​мен",
+    ],
+)
+def test_banned_word_survives_invisible_characters(text: str) -> None:
+    """Security L-2: символы категории `Cf` снимаются до поиска запрещённых слов — «сос​ед»
+    читается как «сосед» и ловится как «сосед». И в готовом тексте, и в шаблоне."""
+    hit = [p for p in placeholders.check_post_text(text) if p.code == "autopost_banned_word"]
+    assert hit, text
+    tpl = [
+        p
+        for p in placeholders.check_template(AutopostKind.DEAL_DONE, "{{city}} " + text)
+        if p.code == "autopost_banned_word"
+    ]
+    assert tpl, text
+    # Невидимка сама по себе не повод: обычный текст с ней проходит.
+    assert placeholders.check_post_text("Казань​, вещь ушла") == []
+
+
 def test_allowed_markup_and_spaces_in_braces() -> None:
     body = "<b>{{ city }}</b>: <i>вещь</i> нашла новую хозяйку"
     assert placeholders.check_template(AutopostKind.DEAL_DONE, body) == []
@@ -265,6 +336,462 @@ def test_look_values_cover_registry() -> None:
     )
     assert set(vals) == placeholders.names(AutopostKind.DAILY_LOOK)
     assert vals["items"] == "джемпер и юбка" and vals["date"] == "9 октября"
+    assert vals["mood"] is None  # §13.4: без стилиста настроения нет
+
+
+def _daily_templates() -> list[AutopostTextTemplate]:
+    return [
+        AutopostTextTemplate(id=i, kind=k, name=n, body=b)
+        for i, (k, n, b) in enumerate(_seeds(), 1)
+        if k == "daily_look"
+    ]
+
+
+def test_pick_text_skips_mood_templates_without_mood() -> None:
+    """§13.4: сид — шаблоны 2 и 5 начинаются с `{{mood}}`; без настроения (образ по правилам)
+    они не берутся, даже если стоят первыми в очереди; с настроением — берутся и ставят фразу
+    первой строкой с заглавной."""
+    templates = _daily_templates()
+    with_mood_bodies = [t.body for t in templates if "{{mood}}" in t.body]
+    assert len(with_mood_bodies) == 2 and all(b.startswith("{{mood}}\n") for b in with_mood_bodies)
+    temps = {"msk": 9, "kzn": 7, "spb": 8}
+    plain = look_values(temps, ["clouds"], ["джемпер", "юбка"], date(2026, 10, 9))
+    for t in templates:
+        assert (_pick_text([t], plain) is None) == ("{{mood}}" in t.body), t.name
+    styled = look_values(
+        temps, ["clouds"], ["джемпер", "юбка"], date(2026, 10, 9), mood="сегодня хочется тепла"
+    )
+    t2 = next(t for t in templates if t.body.startswith("{{mood}}"))
+    picked = _pick_text([t2], styled)
+    assert picked is not None and picked[1].startswith("Сегодня хочется тепла\n")
+    assert placeholders.check_post_text(picked[1]) == []
+
+
+# ── стилист (§13): состав входа, запрос, проверка ответа ──────────────────────────────────────
+
+
+def _sp(pid: int, store: int, cat: str, title: str, **kw: Any) -> ShopProduct:
+    kw.setdefault("attrs", {})
+    return ShopProduct(id=pid, store_id=store, category_key=cat, title=title, **kw)
+
+
+def _stylist_pool() -> dict[int, tuple[ShopProduct, str]]:
+    return {
+        1: (
+            _sp(
+                1,
+                10,
+                "TOPS_SWEATERS",
+                "Джемпер ZARINA basic",
+                vendor="ZARINA",
+                attrs={"color": "Бежевый", "materials": ["шерсть", "акрил"]},
+            ),
+            "TOPS",
+        ),
+        2: (
+            _sp(2, 20, "BOTTOMS_SKIRTS", "Юбка миди Love Republic", vendor="Love Republic"),
+            "BOTTOMS",
+        ),
+        3: (
+            _sp(
+                3,
+                30,
+                "FOOTWEAR_BOOTS",
+                "Ботильоны кожаные Магазин Три",
+                # Свободный текст фида с брендом внутри (security L-3): латиница вырезается так
+                # же, как из названия; чисто латинский материал выпадает целиком.
+                attrs={
+                    "color": "Чёрный Love Republic",
+                    "materials": ["кожа Premium", "polyester", "текстиль", "замша"],
+                },
+            ),
+            "FOOTWEAR",
+        ),
+        4: (_sp(4, 30, "FOOTWEAR_SANDALS", "Босоножки"), "FOOTWEAR"),
+        5: (_sp(5, 10, "BOTTOMS_SKIRTS", "Юбка карандаш"), "BOTTOMS"),
+        6: (_sp(6, 40, "DRESSES_DRESSES", "Платье миди"), "DRESSES"),
+        7: (_sp(7, 50, "OUTERWEAR_JACKETS", "Куртка стёганая"), "OUTERWEAR"),
+    }
+
+
+_STORE_NAMES = {
+    10: ("Zarina", "ZARINA"),
+    20: ("Love Republic", "LOVE REPUBLIC"),
+    30: ("Магазин Три", "Магазин Три"),
+    40: ("Four", "FOUR"),
+    50: ("Five", "FIVE"),
+}
+_COLD = Conditions(t_ref=9.0)
+
+
+def test_stylist_payload_is_product_only() -> None:
+    """License 07.10: модели уходят ТОЛЬКО поля товара и погода. Закрытый список ключей — новое
+    поле добавляется только вместе с этим тестом. Ни магазинов (именем), ни брендов, ни
+    пользовательских полей; магазин — анонимный номер группы."""
+    pool = _stylist_pool()
+    feats = {
+        1: ShopProductFeatures(
+            product_id=1, store_id=10, color_primary="BEIGE", print="SOLID", material_look="KNIT"
+        ),
+        2: ShopProductFeatures(product_id=2, store_id=20, feed_color="RED", text_length="MIDI"),
+    }
+    cands = stylist.candidates(pool, _COLD, features=feats, store_names=_STORE_NAMES)
+    assert [c.id for c in cands] == [1, 2, 3, 5, 6, 7]  # босоножки отсеял сезон (+9°)
+    weather = stylist.Weather(
+        day=date(2026, 10, 9),
+        feels_like={"msk": 9, "kzn": 7, "spb": 8},
+        word="облачно",
+        rain=False,
+        snow=False,
+    )
+    payload = stylist.build_payload(cands, weather, n=3)
+    assert set(payload) == {"date", "weather", "rules", "items"}
+    assert set(payload["weather"]) == {"feels_like_c", "word", "rain", "snow"}
+    assert payload["weather"]["feels_like_c"] == {"Москва": 9, "Казань": 7, "Питер": 8}
+    assert payload["rules"]["n"] == 3 and payload["rules"]["one_item_per_store_group"] is True
+    assert {k for it in payload["items"] for k in it} == {
+        "id",
+        "slot",
+        "store_group",
+        "category",
+        "title",
+        "color",
+        "materials",
+        "print",
+        "silhouette",
+        "length",
+    }
+    raw = json.dumps(payload, ensure_ascii=False).lower()
+    for word in (
+        "zarina",
+        "love republic",
+        "магазин",
+        "user",
+        "phone",
+        "moder",
+        "owner",
+        "favorite",
+        "subid",
+        "store_id",
+        "store_name",
+        "vendor",
+    ):
+        assert word not in raw, word
+    by_id = {it["id"]: it for it in payload["items"]}
+    assert by_id[1]["title"] == "Джемпер" and by_id[1]["category"] == "джемпер"
+    assert by_id[1]["color"] == "beige" and by_id[1]["print"] == "solid"
+    assert by_id[1]["materials"] == ["шерсть", "акрил"]
+    assert by_id[2]["title"] == "Юбка миди" and by_id[2]["color"] == "red"
+    assert by_id[2]["length"] == "midi" and by_id[2]["materials"] == []
+    assert by_id[3]["title"] == "Ботильоны кожаные"
+    # `attrs.color` / `attrs.materials` — через ту же чистку от латиницы, что название (L-3):
+    # бренд из цвета вырезан, чисто латинский материал выпал, остальные — до трёх.
+    assert by_id[3]["color"] == "чёрный"
+    assert by_id[3]["materials"] == ["кожа", "текстиль", "замша"]
+    assert by_id[1]["store_group"] == by_id[5]["store_group"] != by_id[2]["store_group"]
+    assert by_id[7]["slot"] == "OUTERWEAR" and by_id[6]["slot"] == "DRESS"
+    # Запрос воспроизводим: тот же вход — тот же текст сообщения (кэш и отладка).
+    a = stylist.build_request("claude-opus-5-5", payload, max_tokens=3000)["messages"][0]
+    b = stylist.build_request("claude-opus-5-5", payload, max_tokens=3000)["messages"][0]
+    assert a["content"] == b["content"]
+
+
+@pytest.mark.parametrize(
+    ("title", "drop", "want"),
+    [
+        ("Джемпер ZARINA basic", ("ZARINA",), "Джемпер"),
+        ("Ботильоны кожаные Магазин Три", ("Магазин Три",), "Ботильоны кожаные"),
+        ("O'STIN куртка-парка", ("O'STIN",), "куртка-парка"),
+        ("  ,Юбка миди - ", (), "Юбка миди"),
+        ("ZARINA basic", ("ZARINA",), ""),
+        (None, (), ""),
+    ],
+)
+def test_stylist_clean_title(title: str | None, drop: tuple[str, ...], want: str) -> None:
+    assert stylist.clean_title(title, drop=drop) == want
+
+
+def test_stylist_request_shape() -> None:
+    """Инструмент со `strict`-схемой, `tool_choice: auto` (принудительный `tool`/`any` у
+    claude-opus-5-5 отвечает 400), запрещённые слова промпта — из реестра линта, `max_tokens` —
+    из настройки (tester L-2: потолок хвоста счёта, по умолчанию 3000 ≈ $0,06 в худшем случае)."""
+    assert Settings.model_fields["autopost_stylist_max_tokens"].default == 3000
+    body = stylist.build_request("claude-opus-5-5", {"items": []}, max_tokens=3000)
+    assert body["model"] == "claude-opus-5-5" and body["max_tokens"] == 3000
+    assert set(body) == {"model", "max_tokens", "system", "tools", "tool_choice", "messages"}
+    # Промпт без длинного тире (tester L-1): линт фразы его не пропускает, а промпт с тире
+    # подсказывал бы модели ровно этот знак.
+    assert placeholders.EM_DASH not in stylist.SYSTEM_PROMPT
+    assert placeholders.EM_DASH not in body["system"]
+    assert placeholders.EM_DASH not in json.dumps(stylist.TOOL, ensure_ascii=False)
+    (tool,) = body["tools"]
+    assert tool["name"] == "compose_look" and tool["strict"] is True
+    schema = tool["input_schema"]
+    assert schema["additionalProperties"] is False and set(schema["required"]) == {
+        "items",
+        "mood",
+        "why",
+    }
+    assert schema["properties"]["items"]["items"]["properties"]["slot"]["enum"] == list(
+        stylist.SLOT_NAMES
+    )
+    assert body["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert "compose_look" in body["system"] and "8 слов" in body["system"]
+    for w in placeholders.BANNED_WORDS:
+        assert f"«{w}»" in body["system"]
+    assert body["messages"] == [{"role": "user", "content": '{"items": []}'}]
+    # Чужих навыков и ссылок в промпте нет: он написан под эту задачу.
+    assert "skill" not in body["system"].lower() and "http" not in body["system"].lower()
+
+
+def _answer(
+    ids: list[int], mood: str = "Сегодня хочется тепла и уюта", why: str = "спокойные тона"
+) -> dict[str, Any]:
+    pool = _stylist_pool()
+    return {
+        "items": [
+            {"id": i, "slot": GROUP_TO_SLOT[pool[i][1]].value if i in pool else "FOOTWEAR"}
+            for i in ids
+        ],
+        "mood": mood,
+        "why": why,
+    }
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (_answer([1, 2, 3]), None),
+        (_answer([6, 7, 3]), None),  # платье + верхняя одежда + обувь
+        (_answer([1, 2, 99]), "unknown_id"),
+        (_answer([1, 2]), "n_mismatch"),
+        (_answer([1, 1, 3]), "duplicate_id"),
+        (_answer([1, 5, 3]), "duplicate_store"),
+        (_answer([1, 2, 4]), "season"),  # босоножки в +9°
+        (_answer([6, 2, 3]), "dress_with_separates"),
+        (_answer([1, 7, 3]), "no_base"),  # верх без низа
+        (_answer([1, 2, 3], mood="Сегодня тепло где-то рядом"), "mood_banned_word"),
+        (_answer([1, 2, 3], mood="Сегодня тепло и уютно — почти"), "mood_banned_word"),
+        (
+            _answer([1, 2, 3], mood="Раз два три четыре пять шесть семь восемь девять"),
+            "mood_too_long",
+        ),
+        (_answer([1, 2, 3], mood="Сегодня тепло!"), "mood_exclamation"),
+        (_answer([1, 2, 3], mood="   "), "mood_empty"),
+        (_answer([1, 2, 3], mood="Сегодня <br> тепло"), "mood_bad_markup"),
+        ({**_answer([1, 2, 3]), "mood": 7}, "mood_bad_shape"),
+        ({**_answer([1, 2, 3]), "items": "нет"}, "bad_shape"),
+        (
+            {
+                "items": [
+                    {"id": 1, "slot": "BOTTOM"},
+                    {"id": 2, "slot": "BOTTOM"},
+                    {"id": 3, "slot": "FOOTWEAR"},
+                ],
+                "mood": "x",
+                "why": "",
+            },
+            "slot_mismatch",
+        ),
+    ],
+)
+def test_stylist_validate(answer: dict[str, Any], reason: str | None) -> None:
+    out = stylist.validate(answer, pool=_stylist_pool(), c=_COLD, n=3)
+    if reason is None:
+        assert isinstance(out, stylist.Validated)
+        assert [p.id for _s, p in out.members] == [it["id"] for it in answer["items"]]
+        assert out.mood == "Сегодня хочется тепла и уюта" and out.why == "спокойные тона"
+    else:
+        assert out == reason
+
+
+@pytest.mark.parametrize(
+    ("mood", "reason"),
+    [
+        ("Сегодня чувствуем себя раскрепощённо", None),
+        ("Сегодня хочется тепла, пледа и какао", None),
+        ("Тёплый день, без спешки", None),  # запятая — не повод
+        ("Тёплый день 9 октября", "mood_bad_chars"),  # цифры: телефон в Telegram станет ссылкой
+        ("Загляни на пример.рф", "mood_bad_chars"),  # кириллический домен тоже линкуется
+        ("Загляни на t.me/xyz сегодня", "mood_bad_chars"),
+        ("Сегодня настроение #уют", "mood_bad_chars"),
+        ("Пиши нам @swap", "mood_bad_chars"),
+        ("Сегодня_тепло_и_уютно", "mood_bad_chars"),
+        ("Образ дня на сайт.рф/образ", "mood_bad_chars"),
+        ("Смотри на www.сайт.рф", "mood_bad_chars"),
+        ("Сегодня тепло, как в Zara", "mood_bad_chars"),
+        ("{{items}} сегодня особенно к лицу", "mood_placeholder_unknown"),
+        ("Сегодня тепло!", "mood_exclamation"),
+        ("Сегодня тепло где-то рядом", "mood_banned_word"),
+        ("", "mood_empty"),
+    ],
+)
+def test_mood_problem(mood: str, reason: str | None) -> None:
+    """Линт фразы настроения (security M-1): по спеке она русская — латиница, `@`, `#`, `/`,
+    `_`, схема URL, `www.` и домен в ней не нужны; так модель не протащит в канал ссылку или
+    ник. Плейсхолдер в фразе — свой код (из линта подписи)."""
+    assert stylist.mood_problem(mood) == reason
+
+
+def test_stylist_validate_normalizes_text() -> None:
+    answer = _answer([1, 2, 3], mood="  сегодня\n хочется   тепла ", why=" x " * 200)
+    out = stylist.validate(answer, pool=_stylist_pool(), c=_COLD, n=3)
+    assert isinstance(out, stylist.Validated)
+    assert out.mood == "сегодня хочется тепла"
+    assert out.why is not None and len(out.why) <= stylist.WHY_MAX_CHARS
+    no_why = stylist.validate({**_answer([1, 2, 3]), "why": ""}, pool=_stylist_pool(), c=_COLD, n=3)
+    assert isinstance(no_why, stylist.Validated) and no_why.why is None
+
+
+def test_stylist_parse_response_and_usage() -> None:
+    ok = {
+        "stop_reason": "tool_use",
+        "content": [
+            {"type": "text", "text": "Собираю."},
+            {"type": "tool_use", "id": "t1", "name": "compose_look", "input": {"items": []}},
+        ],
+        "usage": {"input_tokens": 10, "output_tokens": 2},
+    }
+    assert stylist.parse_response(ok) == {"items": []}
+    assert stylist.usage_of(ok) == stylist.Usage(10, 2)
+    assert stylist.usage_of({}) is None
+    # Кривой `usage` не роняет годный ответ: расхода не будет, образ — будет.
+    assert stylist.usage_of({"usage": {"input_tokens": "много"}}) is None
+    assert stylist.usage_of({"usage": {"input_tokens": -5, "output_tokens": None}}) == (
+        stylist.Usage(0, 0)
+    )
+    with pytest.raises(stylist.StylistError) as e1:
+        stylist.parse_response({"stop_reason": "refusal", "content": []})
+    assert e1.value.reason == "refusal"
+    with pytest.raises(stylist.StylistError) as e2:
+        stylist.parse_response(
+            {"stop_reason": "end_turn", "content": [{"type": "text", "text": "нет"}]}
+        )
+    assert e2.value.reason == "no_tool_use"
+    outcome = stylist.StylistOutcome("m", False, "refusal")
+    assert outcome.as_data() == {"model": "m", "ok": False, "reason": "refusal", "why": None}
+
+
+# ── стилист: `pick_look` не бросает (tester M-1, security L-1) ────────────────────────────────
+
+
+_WEATHER = stylist.Weather(
+    day=date(2026, 10, 9),
+    feels_like={"msk": 9, "kzn": 7, "spb": 8},
+    word="облачно",
+    rain=False,
+    snow=False,
+)
+
+
+def _stylist_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    s = get_settings()
+    monkeypatch.setattr(s, "autopost_stylist_enabled", True)
+    monkeypatch.setattr(s, "neuro_api_key", "k")
+    monkeypatch.setattr(s, "autopost_stylist_model", "claude-opus-5-5")
+    monkeypatch.setattr(stylist, "sleep", _no_sleep)
+    return s
+
+
+async def _no_sleep(_s: float) -> None:
+    return None
+
+
+def _fake_llm(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+
+    def _h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return handler(req)  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(
+        stylist,
+        "client_factory",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(_h), timeout=timeout),
+    )
+    return seen
+
+
+async def _pick(s: Settings) -> stylist.StylistOutcome:
+    # Клиент Valkey потолка подменён целиком (`take_autopost_stylist_call`), объект не трогается.
+    return await stylist.pick_look(
+        cast(Redis, object()),
+        s,
+        pool=_stylist_pool(),
+        c=_COLD,
+        n=3,
+        weather=_WEATHER,
+        features={},
+        store_names=_STORE_NAMES,
+    )
+
+
+@pytest.mark.asyncio
+async def test_pick_look_cap_unavailable_when_valkey_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valkey лёг → `cap_unavailable`, платного запроса нет: лучше образ по правилам, чем счёт
+    без учёта."""
+    s = _stylist_settings(monkeypatch)
+
+    async def _down(_redis: Any, _s: Any) -> bool:
+        raise RedisError("connection refused")
+
+    monkeypatch.setattr(stylist, "take_autopost_stylist_call", _down)
+    seen = _fake_llm(monkeypatch, lambda _r: httpx.Response(500))
+    out = await _pick(s)
+    assert out == stylist.StylistOutcome("claude-opus-5-5", False, "cap_unavailable")
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_pick_look_decoding_error_is_bad_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ответ пришёл, но не читается (`httpx.DecodingError` — не `TransportError`): без повтора,
+    `bad_response:<класс>`, потолок списан, расхода нет."""
+    s = _stylist_settings(monkeypatch)
+    taken = {"n": 0}
+
+    async def _take(_redis: Any, _s: Any) -> bool:
+        taken["n"] += 1
+        return True
+
+    monkeypatch.setattr(stylist, "take_autopost_stylist_call", _take)
+
+    def _broken(req: httpx.Request) -> httpx.Response:
+        raise httpx.DecodingError("bad gzip", request=req)
+
+    seen = _fake_llm(monkeypatch, _broken)
+    out = await _pick(s)
+    assert out.ok is False and out.reason == "bad_response:DecodingError"
+    assert out.usage is None and len(seen) == 1 and taken["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pick_look_swallows_unexpected_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Исключение без своего кода (клиент не собрался: кривой адрес прокси) → `exception`,
+    потолок уже списан (вызов не состоялся, но и запроса не было)."""
+    s = _stylist_settings(monkeypatch)
+
+    async def _take(_redis: Any, _s: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(stylist, "take_autopost_stylist_call", _take)
+
+    def _no_client(_timeout: float) -> httpx.AsyncClient:
+        raise ValueError("bad proxy url")
+
+    monkeypatch.setattr(stylist, "client_factory", _no_client)
+    out = await _pick(s)
+    assert out == stylist.StylistOutcome("claude-opus-5-5", False, stylist.REASON_EXCEPTION)
+    assert out.reason == "exception"
+    # И исключение из разбора ответа тоже не наружу: `content` не список.
+    monkeypatch.setattr(stylist, "sleep", _no_sleep)
+    _fake_llm(
+        monkeypatch,
+        lambda _r: httpx.Response(
+            200, json={"stop_reason": "tool_use", "content": 5, "usage": {"input_tokens": 1}}
+        ),
+    )
+    out2 = await _pick(s)
+    assert out2.ok is False and out2.reason == "exception"
 
 
 # ── геометрия и рендер ────────────────────────────────────────────────────────────────────────
@@ -512,3 +1039,73 @@ def test_packshot_job_registered_with_own_timeout() -> None:
     assert main["autopost_packshot"].timeout_s == want  # type: ignore[union-attr]
     media = run._media_worker()
     assert media.functions["autopost_packshot"].timeout_s == want
+
+
+# ── сезонное правило каталога (владелец 07.10: «в +9 в босоножках?») ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("category", "t", "rain", "ok"),
+    [
+        ("FOOTWEAR_SANDALS", 9.0, 0.0, False),
+        ("FOOTWEAR_SANDALS", 15.5, 0.0, False),
+        ("FOOTWEAR_SANDALS", 16.0, 0.0, True),
+        ("FOOTWEAR_SANDALS", 22.0, 1.0, False),  # дождь
+        ("BOTTOMS_SHORTS", 17.0, 0.0, False),
+        ("BOTTOMS_SHORTS", 18.0, 2.0, True),  # шортам дождь не помеха
+        ("FOOTWEAR_BOOTS", 18.0, 0.0, True),
+        ("FOOTWEAR_BOOTS", 19.0, 0.0, False),
+        ("FOOTWEAR_SNEAKERS", -5.0, 0.0, True),
+        (None, 9.0, 0.0, True),
+    ],
+)
+def test_season_ok(category: str | None, t: float, rain: float, ok: bool) -> None:
+    from app.services.weather_score import Conditions, season_ok
+
+    assert season_ok(category, Conditions(t_ref=t, rain_mm_h=rain)) is ok
+    assert season_ok(category, None) is True  # без погоды правило молчит
+
+
+def test_season_ok_snow_closes_open_shoes() -> None:
+    """Снег при любой температуре — не для босоножек; шортам и ботинкам снег не помеха."""
+    from app.services.weather_score import Conditions, season_ok
+
+    assert season_ok("FOOTWEAR_SANDALS", Conditions(t_ref=20.0, snow=True)) is False
+    assert season_ok("BOTTOMS_SHORTS", Conditions(t_ref=20.0, snow=True)) is True
+    assert season_ok("FOOTWEAR_BOOTS", Conditions(t_ref=0.0, snow=True)) is True
+
+
+def _prod(pid: int, store: int, category: str) -> ShopProduct:
+    return ShopProduct(id=pid, store_id=store, category_key=category, title=f"Вещь {pid}")
+
+
+def test_assemble_look_never_puts_sandals_in_the_cold() -> None:
+    from app.services.autopost.service import assemble_look
+    from app.services.weather_score import Conditions
+
+    pool = {
+        1: (_prod(1, 1, "TOPS_TSHIRTS"), "TOPS"),
+        2: (_prod(2, 2, "BOTTOMS_JEANS"), "BOTTOMS"),
+        3: (_prod(3, 3, "FOOTWEAR_SANDALS"), "FOOTWEAR"),
+        4: (_prod(4, 4, "FOOTWEAR_SNEAKERS"), "FOOTWEAR"),
+    }
+    cold = Conditions(t_ref=9.0)
+    for seed in range(12):
+        look = assemble_look(pool, cold, n=3, seed=seed)
+        assert look is not None
+        assert {p.category_key for _s, p in look} == {
+            "TOPS_TSHIRTS",
+            "BOTTOMS_JEANS",
+            "FOOTWEAR_SNEAKERS",
+        }
+    # Единственная обувь — босоножки: при +9° образ на три вещи не собирается, на две — без обуви.
+    only_sandals = {k: v for k, v in pool.items() if k != 4}
+    assert assemble_look(only_sandals, cold, n=3, seed=1) is None
+    two = assemble_look(only_sandals, cold, n=2, seed=1)
+    assert two is not None and {p.category_key for _s, p in two} == {
+        "TOPS_TSHIRTS",
+        "BOTTOMS_JEANS",
+    }
+    # В тепло босоножки берутся как обычно.
+    warm = assemble_look(only_sandals, Conditions(t_ref=24.0), n=3, seed=1)
+    assert warm is not None and any(p.category_key == "FOOTWEAR_SANDALS" for _s, p in warm)

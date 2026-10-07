@@ -353,6 +353,18 @@ async def refund_autopost_packshot_credits(redis: Redis, *, amount: int) -> None
         await redis.decrby(autopost_packshot_credits_key(), amount)
 
 
+def autopost_stylist_key() -> str:
+    return f"rl:autopost:stylist:{_utc_day()}"
+
+
+async def take_autopost_stylist_call(redis: Redis, settings: Settings) -> bool:
+    """§13.5: один вызов Opus из суточного бюджета `autopost_stylist_per_day` (крон и кнопки CRM
+    вместе, внеочередные образы считаются). `True` — вызов списан и разрешён; `False` — потолок,
+    и генератор идёт запасным путём без оплаты. Не исключение: образ собирается всегда."""
+    cap = settings.autopost_stylist_per_day
+    return await _take_global_day_amount(redis, autopost_stylist_key(), cap, 1) is None
+
+
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 

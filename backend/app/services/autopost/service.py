@@ -55,6 +55,7 @@ from app.models.enums import (
     ShopProductStatus,
     WardrobeSourceType,
 )
+from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
@@ -68,13 +69,15 @@ from app.services.autopost import (
     placeholders,
     render,
     scheduling,
+    stylist,
     telegram,
     wording,
 )
 from app.services.shop_frames import ordered_pictures, wardrobe_frame
 from app.services.storage import StorageProvider
 from app.services.weather import WeatherProvider, WeatherSnapshot
-from app.services.weather_score import conditions_from
+from app.services.weather_score import Conditions, conditions_from, default_warmth, season_ok
+from app.shop.registry import parse_disabled
 
 _log = logging.getLogger("swap.autopost")
 
@@ -410,7 +413,15 @@ async def posts_out(
                         packshot_error=ps.error,
                     )
                 )
-            look = schemas.PostLookAdmin(members=members)
+            # §13.8: кто собрал образ — для бейджа «Стилист: Opus / по правилам» и фразы `why`.
+            st_raw = (p.data or {}).get("stylist")
+            stylist_out = None
+            if isinstance(st_raw, dict):
+                why = st_raw.get("why")
+                stylist_out = schemas.PostLookStylistAdmin(
+                    ok=bool(st_raw.get("ok")), why=why if isinstance(why, str) and why else None
+                )
+            look = schemas.PostLookAdmin(members=members, stylist=stylist_out)
         deal = None
         flags = schemas.PostFlags()
         if p.deal_id and p.deal_id in deals:
@@ -1082,13 +1093,21 @@ def has_box(prod: ShopProduct) -> bool:
 Pool = dict[int, tuple[ShopProduct, str]]
 
 
-async def _look_pool(session: AsyncSession, now: datetime) -> tuple[Pool, set[int]]:
+async def _look_pool(
+    session: AsyncSession,
+    now: datetime,
+    *,
+    excluded_connectors: frozenset[str] = frozenset(),
+) -> tuple[Pool, set[int]]:
     """Популярные товары на группу: больше сохранений за 30 дней, при равенстве свежее. Без
     пользователя, лента Shop (не Kids), в наличии, с превью; без товаров из постов 14 дней.
 
     §12.1: вторым числом — товары с рамкой вещи (`has_box`). На группу берём до
     `POOL_PER_GROUP` с рамкой и столько же без неё (запасной путь), поэтому и окно запроса шире:
-    рамка есть не у каждого популярного товара."""
+    рамка есть не у каждого популярного товара.
+
+    §13.6: `excluded_connectors` — магазины, чьи товары в образы канала не берутся (у программы
+    Admitad запрещён трафик из мессенджеров); в ленте приложения они остаются."""
     recent_rows = await session.scalars(
         select(PostLook.members).where(
             PostLook.for_date >= scheduling.msk_date(now) - timedelta(days=REPEAT_QUARANTINE_DAYS)
@@ -1101,6 +1120,9 @@ async def _look_pool(session: AsyncSession, now: datetime) -> tuple[Pool, set[in
         .group_by(ShopFavorite.product_id)
         .subquery()
     )
+    excluded: list[ColumnElement[bool]] = []
+    if excluded_connectors:
+        excluded.append(ShopStore.connector_key.not_in(sorted(excluded_connectors)))
     out: Pool = {}
     boxed: set[int] = set()
     for group in LOOK_GROUPS:
@@ -1113,6 +1135,7 @@ async def _look_pool(session: AsyncSession, now: datetime) -> tuple[Pool, set[in
                 Category.group_key == group,
                 *shop_service._visible_where("main"),
                 ShopProduct.id.not_in(list(recent) or [0]),
+                *excluded,
             )
             .order_by(
                 func.coalesce(favs.c.n, 0).desc(),
@@ -1162,6 +1185,9 @@ def _transient(prod: ShopProduct, group: str) -> WardrobeItem:
         group_key=group,
         category_key=prod.category_key,
         title=prod.title,
+        # Тепло по атомику, как у вещи шкафа (`wardrobe_service`, FR-1.3): без него подборщик
+        # считал босоножки нейтральной обувью и ставил их в образ на +9° (владелец 07.10).
+        warmth=default_warmth(prod.category_key),
     )
 
 
@@ -1174,7 +1200,9 @@ def assemble_look(
 ) -> list[tuple[LookSlot, ShopProduct]] | None:
     """Образ ровно из `n` вещей тем же подборщиком, что у карточки образа: без слоёного скелета,
     не больше одной вещи из магазина. Случайность — от `seed` (дата): повтор даёт тот же образ."""
-    items = [_transient(p, g) for p, g in pool.values()]
+    # Сезонное правило каталога (босоножки и шорты в холод, сапоги в жару) — до подборщика: его
+    # собственные кривые тепла мягкие под маленький шкаф (`weather_score.season_ok`).
+    items = [_transient(p, g) for p, g in pool.values() if season_ok(p.category_key, cond)]
     for o in outfit_service.generate(items, cond, count=60, seed=seed):
         slots = [slot for slot, _wi in o.members]
         if LookSlot.DRESS in slots and (LookSlot.TOP in slots or LookSlot.BOTTOM in slots):
@@ -1209,11 +1237,19 @@ async def _product_photo(deps: Deps, prod: ShopProduct) -> bytes | None:
 
 
 def look_values(
-    temps: dict[str, int | None], conditions: list[str], words: list[str], d: date
+    temps: dict[str, int | None],
+    conditions: list[str],
+    words: list[str],
+    d: date,
+    *,
+    mood: str | None = None,
 ) -> dict[str, str | None]:
+    """Значения плейсхолдеров образа — ТОЛЬКО ключи реестра `daily_look`. `mood` (§13.4) — фраза
+    стилиста; `None`, когда образ собран по правилам: шаблон с `{{mood}}` тогда не берётся."""
     return {
         "temps": wording.temps_line(temps),
         "items": wording.join_items(words),
+        "mood": mood,
         "temp_msk": wording.temp_text(temps.get("msk")),
         "temp_kzn": wording.temp_text(temps.get("kzn")),
         "temp_spb": wording.temp_text(temps.get("spb")),
@@ -1291,6 +1327,7 @@ async def generate_daily_look(
         creative: AutopostCreativeTemplate | None = None
         chosen: tuple[AutopostTextTemplate, str] | None = None
         photos: list[bytes] = []
+        outcome: stylist.StylistOutcome | None = None
         prev_text, prev_creative = await _last_template_ids(session, AutopostKind.DAILY_LOOK)
         # Образ дня воспроизводим от даты; внеочередной — нет: второй за день должен отличаться.
         seed = secrets.randbits(31) if out_of_turn else d.toordinal()
@@ -1304,15 +1341,25 @@ async def generate_daily_look(
             )
             if not creatives:
                 reason = "нет активного шаблона креатива образа"
-            pool, boxed = await _look_pool(session, now) if creatives else ({}, set())
+            pool, boxed = (
+                await _look_pool(
+                    session,
+                    now,
+                    excluded_connectors=parse_disabled(s.autopost_excluded_connectors),
+                )
+                if creatives
+                else ({}, set())
+            )
             # §12.1: сначала образ из товаров с рамкой вещи (пэкшот режется по ней), остальные —
             # только если иначе не собирается.
+            stage_used: Pool = {}
             for stage in look_stages(pool, boxed):
                 for c in creatives:
                     for n in sorted(c.layouts, reverse=True):
                         members = assemble_look(stage, cond, n=n, seed=seed)
                         if members:
                             creative = c
+                            stage_used = stage
                             break
                     if creative is not None:
                         break
@@ -1320,9 +1367,33 @@ async def generate_daily_look(
                     break
             if creatives and creative is None:
                 reason = "образ не собрался ни под один шаблон креатива"
+            mood: str | None = None
             if members and creative is not None:
+                # §13: стилист получает тот же пул (ступень), из которого собрался образ по
+                # правилам, и то же `n`; его ответ проходит те же жёсткие правила. Не прошёл или
+                # не ответил — остаётся образ по правилам, уже собранный выше, без настроения.
+                try:
+                    outcome = await _stylist_pick(
+                        session,
+                        deps,
+                        s,
+                        pool=stage_used,
+                        cond=cond,
+                        n=len(members),
+                        snaps=snaps,
+                        temps=temps,
+                        d=d,
+                    )
+                except Exception as exc:  # noqa: BLE001 — стилист не роняет образ дня (M-1)
+                    _log.warning("autopost: stylist raised %s, rules fallback", type(exc).__name__)
+                    outcome = stylist.StylistOutcome(
+                        s.autopost_stylist_model, False, stylist.REASON_EXCEPTION
+                    )
+                if outcome.ok and outcome.members:
+                    members = list(outcome.members)
+                    mood = outcome.mood
                 words = [wording.product_word(p.title, p.category_key) for _s, p in members]
-                values = look_values(temps, [x.condition for x in snaps], words, d)
+                values = look_values(temps, [x.condition for x in snaps], words, d, mood=mood)
                 chosen = _pick_text(
                     _shuffled_without(
                         await _active_text_templates(session, AutopostKind.DAILY_LOOK),
@@ -1360,13 +1431,16 @@ async def generate_daily_look(
             )
             session.add(post_look)
             await session.flush()
+        post_data: dict[str, Any] = {"values": values, "temps": temps}
+        if outcome is not None:
+            post_data["stylist"] = outcome.as_data()
         post = AutopostPost(
             kind=AutopostKind.DAILY_LOOK.value,
             status=AutopostStatus.DRAFT.value if reason is None else AutopostStatus.FAILED.value,
             text_template_id=chosen[0].id if chosen and reason is None else None,
             creative_template_id=creative.id if creative and reason is None else None,
             text=chosen[1] if chosen and reason is None else "",
-            data={"values": values, "temps": temps},
+            data=post_data,
             image_key=image_key,
             post_look_id=post_look.id if post_look else None,
             for_date=d,
@@ -1381,6 +1455,20 @@ async def generate_daily_look(
             if image_key:
                 await _delete_files(deps.storage, [image_key])
             return None
+        if outcome is not None and outcome.usage is not None:
+            # §13.5: провайдер ответил — счёт выставлен, даже если ответ не прошёл проверку.
+            # Одним коммитом с постом (`ref_id` = пост); гонка двух запусков дня откатит и
+            # строку — осознанный недосчёт, как у пэкшотов.
+            session.add(
+                FeatureUsage(
+                    feature=stylist.USAGE_FEATURE,
+                    user_id=None,
+                    calls=1,
+                    ref_id=post.id,
+                    input_tokens=outcome.usage.input_tokens,
+                    output_tokens=outcome.usage.output_tokens,
+                )
+            )
         if actor_id is not None:
             _audit(session, AdminAuditAction.AUTOPOST_POST_GENERATE, post, actor_id, actor_ip)
         await session.commit()
@@ -1392,6 +1480,36 @@ async def generate_daily_look(
         )
         await _notify(sm, deps.redis, event, post)
     return post
+
+
+async def _stylist_pick(
+    session: AsyncSession,
+    deps: Deps,
+    s: Settings,
+    *,
+    pool: Pool,
+    cond: Conditions,
+    n: int,
+    snaps: list[WeatherSnapshot],
+    temps: dict[str, int | None],
+    d: date,
+) -> stylist.StylistOutcome:
+    """§13: один вызов стилиста на образ. Признаки товаров и имена магазинов (чтобы вырезать их
+    из названий) читаются здесь; сам запрос — в `stylist.pick_look`."""
+    features, store_names = await stylist.load_context(session, pool)
+    weather = stylist.Weather.build(
+        day=d, temps=temps, conditions=[x.condition for x in snaps], c=cond
+    )
+    return await stylist.pick_look(
+        deps.redis,
+        s,
+        pool=pool,
+        c=cond,
+        n=n,
+        weather=weather,
+        features=features,
+        store_names=store_names,
+    )
 
 
 async def regenerate_daily_look_members(

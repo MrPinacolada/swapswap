@@ -33,7 +33,7 @@ from app.models.wardrobe_item import WardrobeItem
 from app.schemas.shop import ShopProductCard
 from app.services import outfit_service, shop_saved_push, shop_service, wardrobe_service
 from app.services.storage import StorageProvider
-from app.services.weather_score import Conditions
+from app.services.weather_score import Conditions, default_warmth, season_ok
 
 #: Группы, из которых магазин добирает образ. Аксессуары и сумки — нет: их подборщик кладёт
 #: «надстройкой», и из магазина они превращали бы образ в витрину.
@@ -143,6 +143,9 @@ def _transient(prod: ShopProduct, group: str, user_id: int) -> WardrobeItem:
         group_key=group,
         category_key=prod.category_key,
         title=prod.title,
+        # Тепло по атомику, как у вещи шкафа (`wardrobe_service`, FR-1.3): без него подборщик
+        # считал босоножки нейтральной обувью и ставил их в образ на +9° (владелец 07.10).
+        warmth=default_warmth(prod.category_key),
     )
 
 
@@ -226,7 +229,8 @@ async def build(
         )
         if wi.group_key not in OWN_SKIP_GROUPS
     ]
-    products = {int(p.id): (p, g) for p, g in [*saved, *picks]}
+    # Товары магазина — по сезонному правилу каталога (`season_ok`); своих вещей оно не касается.
+    products = {int(p.id): (p, g) for p, g in [*saved, *picks] if season_ok(p.category_key, c)}
     items = [*own, *(_transient(p, g, user_id) for p, g in products.values())]
     seed = user_id * 1_000_003 + local_today.toordinal()
     outfits = outfit_service.generate(items, c, count=CANDIDATES, seed=seed)

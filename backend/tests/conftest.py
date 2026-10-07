@@ -126,6 +126,18 @@ def _stub_neuro_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _stylist_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§13 tg-autopost: стилист образа дня (Opus, платный) в тестах ВЫКЛЮЧЕН по умолчанию
+    (tester M-2). Дефолт настройки — `true`, и любой тест, который собирает образ дня с ключом из
+    личного `.env`, уходил бы в сеть (гард `_no_live_network` поймает, но падением теста, а не
+    зелёным запасным путём). Тесты стилиста включают его сами (`stylist_on` в
+    `test_autopost.py`). Тот же setattr-on-singleton, что у соседних глушилок."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "autopost_stylist_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _all_shop_connectors_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """Набор выключенных коннекторов тесты задают сами, а не берут из `backend/.env`.
 

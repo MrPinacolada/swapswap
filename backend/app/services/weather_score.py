@@ -507,3 +507,38 @@ def score(
     value += _layer_premium(group, c, warmth)
     value += _exposure_delta(category_key, warmth, t_eff)  # B-77: только вниз, после потолка
     return max(0.0, min(100.0, value))
+
+
+#: Сезонные границы для подбора ИЗ КАТАЛОГА (образ дня в канале, карточка образа в ленте Shop):
+#: (мин. t_eff, макс. t_eff, допустима ли в дождь/снег). Кривые тепла намеренно мягкие, чтобы в
+#: маленьком шкафу было что предложить, и босоножки при +9° проходят гейт отбора (67 ≥ 30). У
+#: каталога тысячи вещей, щадить его незачем: открытой обуви и шортам ниже этих температур в
+#: образе не место (владелец 07.10: «в +9 в босоножках?»). На шкаф человека правило не действует.
+_SEASON_BOUNDS: dict[str, tuple[float | None, float | None, bool]] = {
+    "FOOTWEAR_SANDALS": (16.0, None, False),
+    "BOTTOMS_SHORTS": (18.0, None, True),
+    "FOOTWEAR_BOOTS": (None, 18.0, True),
+}
+
+
+def raining(c: Conditions) -> bool:
+    """«Дождь идёт» тем же порогом, что у сезонного правила и поправок таблицы (ресёрч §3)."""
+    return c.rain_mm_h >= _RAIN_MM_H
+
+
+def season_ok(category_key: str | None, c: Conditions | None) -> bool:
+    """Можно ли брать вещь этого атомика в образ из каталога при такой погоде. Без погоды —
+    можно."""
+    if c is None or category_key is None:
+        return True
+    bounds = _SEASON_BOUNDS.get(category_key)
+    if bounds is None:
+        return True
+    lo, hi, wet_ok = bounds
+    if lo is not None and c.t_ref < lo:
+        return False
+    if hi is not None and c.t_ref > hi:
+        return False
+    if not wet_ok and (c.rain_mm_h >= _RAIN_MM_H or c.snow):
+        return False
+    return True

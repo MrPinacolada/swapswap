@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -88,6 +89,16 @@ REGISTRY: dict[AutopostKind, tuple[Placeholder, ...]] = {
             "День, температуры и погода одной строкой, как на креативе",
             False,
             "в четверг · Москва +9° · Казань +7° · Питер +8° · облачно",
+        ),
+        # §13.4: фраза настроения от стилиста (Opus). Необязательный: когда образ собран по
+        # правилам, значения нет — и шаблон с `{{mood}}` не берётся (правило §8). На креатив
+        # не идёт.
+        Placeholder(
+            "mood",
+            "Настроение",
+            "Одна фраза от стилиста; без стилиста шаблон с ней не выбирается",
+            False,
+            "Сегодня чувствуем себя раскрепощённо",
         ),
     ),
     AutopostKind.DEAL_DONE: (
@@ -213,11 +224,19 @@ def _markup_problem(text: str) -> Problem | None:
     )
 
 
+def _strip_format_chars(text: str) -> str:
+    """Без символов категории Unicode `Cf` (нулевой ширины, мягкий перенос, маркеры направления,
+    BOM): «сос​ед» читается как «сосед», а подстрокой не ловился (security L-2)."""
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
 def _normalized(text: str) -> str:
-    """Текст для поиска запрещённых слов: без разрешённых тегов, с раскрытыми сущностями, любые
-    пробелы (неразрывный, несколько подряд, перевод строки) — один пробел, строчными. Иначе «в
-    твоём&#160;районе» или «в  твоём районе» проходили бы мимо проверки."""
-    return _WS_RE.sub(" ", html.unescape(_ALLOWED_TAG_RE.sub("", text))).lower()
+    """Текст для поиска запрещённых слов: без разрешённых тегов, с раскрытыми сущностями, без
+    невидимых символов `Cf`, любые пробелы (неразрывный, несколько подряд, перевод строки) — один
+    пробел, строчными. Иначе «в твоём&#160;районе», «в  твоём районе» или «сос&#8203;ед»
+    проходили бы мимо проверки."""
+    plain = _strip_format_chars(html.unescape(_ALLOWED_TAG_RE.sub("", text)))
+    return _WS_RE.sub(" ", plain).lower()
 
 
 def _banned_problem(text: str) -> Problem | None:

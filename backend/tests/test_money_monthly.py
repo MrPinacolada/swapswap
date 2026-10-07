@@ -568,6 +568,39 @@ class TestFeaturesGrid:
         assert row.title == "Пэкшоты автопостинга" and row.calls == [None, 3]
         assert row.rub == [None, pytest.approx(3 * r.packshot_rub)]
 
+    async def test_стилист_автопостинга_по_токенам(self, sm: async_sessionmaker) -> None:
+        """§13.5 tg-autopost: вызов Opus — строка журнала без человека с токенами; рубли строки —
+        по ФАКТУ токенов (`cost_opus_*`), а не «вызовы × ставка»; в прогноз «×10» не идёт."""
+        from app.services import money
+
+        oct_now = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
+        async with sm() as s, s.begin():
+            for tok_in, tok_out in ((3000, 500), (1000, 100)):
+                s.add(
+                    FeatureUsage(
+                        feature="autopost_stylist",
+                        user_id=None,
+                        calls=1,
+                        ref_id=7,
+                        input_tokens=tok_in,
+                        output_tokens=tok_out,
+                        created_at=datetime(2026, 10, 8, 9, 0, tzinfo=UTC),
+                    )
+                )
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=oct_now)
+            summ = await money_monthly.summary(s, get_settings(), RATE, now=oct_now)
+        row = _by_key(grid, "autopost_stylist")
+        s_ = get_settings()
+        want = (4000 * s_.cost_opus_in_usd_mtok + 600 * s_.cost_opus_out_usd_mtok) / 1e6 * RATE.rate
+        assert row.title == "Стилист автопостинга" and row.calls == [None, 2]
+        assert row.rub == [None, pytest.approx(want)]
+        assert row.no_data_before == "2026-10-07"
+        assert row.unit_rub == pytest.approx(
+            round(money.stylist_call_rub_est(s_, RATE), 2), abs=0.01
+        )
+        assert "autopost_stylist" not in {f["key"] for f in summ.forecast_features_x10}
+
 
 # ── бэкфилл образа дня (миграция d5e6f7a8b9c0) ───────────────────────────────────────────────
 

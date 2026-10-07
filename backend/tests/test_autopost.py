@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_autopost_packshot_enqueuer, get_autopost_send_enqueuer
 from app.core import ratelimit
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.main import app
 from app.models.admin_audit_log import AdminAuditLog
@@ -58,12 +58,12 @@ from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
 from app.services import account_service
-from app.services.autopost import packshots, placeholders, scheduling, service, telegram
+from app.services.autopost import packshots, placeholders, scheduling, service, stylist, telegram
 from app.services.category_service import seed_categories
 from app.services.packshot import PackshotError
 from app.services.storage import MemoryStorageProvider, is_public_key
 from app.services.weather import StubWeatherProvider
-from app.shop.registry import CONNECTORS
+from app.shop.registry import CONNECTORS, parse_disabled
 
 SM = async_sessionmaker[AsyncSession]
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,13 +81,22 @@ def _jpeg(color: tuple[int, int, int] = (180, 60, 90)) -> bytes:
     return buf.getvalue()
 
 
-def _seed_bodies() -> list[tuple[str, str, str]]:
-    path = next((ROOT / "alembic" / "versions").glob("*_autopost_tg_d175_d176.py"))
-    spec = importlib.util.spec_from_file_location("autopost_migration_db", path)
+def _load_migration(pattern: str, name: str) -> Any:
+    path = next((ROOT / "alembic" / "versions").glob(pattern))
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return list(mod.SEED_TEMPLATES)
+    return mod
+
+
+def _seed_bodies() -> list[tuple[str, str, str]]:
+    """Сид §8 так, как он лежит в базе после `alembic upgrade head`: стартовые шаблоны
+    `c5e1a9f3d7b2` плюс `{{mood}}` первой строкой у 2 и 5 образа из ревизии стилиста
+    `e2b7d4c91a53` (та же подмена, что делает её `upgrade`)."""
+    base = _load_migration("*_autopost_tg_d175_d176.py", "autopost_migration_db")
+    styl = _load_migration("*_autopost_stylist.py", "autopost_stylist_migration_db")
+    return list(styl.with_mood(base.SEED_TEMPLATES))
 
 
 @pytest_asyncio.fixture
@@ -107,6 +116,10 @@ def autopost_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s, "tg_channel_test_chat_id", "-100999")
     monkeypatch.setattr(s, "tg_channel_username", "")
     monkeypatch.setattr(service, "sleep", _no_sleep)
+    # §13: без ключа стилист молчит (запасной путь по правилам) — иначе личный `.env` разработчика
+    # с живым ключом гонял бы образ дня через сеть. Тесты стилиста ставят ключ сами (`stylist_on`).
+    monkeypatch.setattr(s, "neuro_api_key", "")
+    monkeypatch.setattr(stylist, "sleep", _no_sleep)
 
 
 async def _no_sleep(_s: float) -> None:
@@ -931,6 +944,25 @@ async def test_send_ok(
         row = await s.get(AutopostPost, pid)
         assert row is not None
         assert row.status == "published" and row.tg_message_id == 101 and row.published_at
+
+
+async def test_send_ignores_autopost_enabled_flag(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`AUTOPOST_ENABLED=false` гасит только кроны сборки: одобренный модератором пост уходит
+    всегда (владелец 07.10), `send_post` отвечает `ok`, а не «выключено»."""
+    monkeypatch.setattr(get_settings(), "autopost_enabled", False)
+    pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
+    seen = _fake_tg(monkeypatch, _ok(55))
+    out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+    assert out == "ok" and len(seen) == 1
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "published" and row.tg_message_id == 55
 
 
 async def test_send_not_before_slot_and_skips_unapproved(
@@ -2250,3 +2282,496 @@ async def test_deal_does_not_wait_for_out_of_turn_look(
         sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at11
     )
     assert out == "ok" and len(seen) == 1
+
+
+# ── стилист (§13): Opus собирает образ и пишет настроение ─────────────────────────────────────
+
+
+@pytest.fixture
+def stylist_on(autopost_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "neuro_api_key", "k")
+    monkeypatch.setattr(s, "autopost_stylist_enabled", True)
+    monkeypatch.setattr(s, "autopost_stylist_model", "claude-opus-5-5")
+    monkeypatch.setattr(s, "autopost_stylist_per_day", 10)
+
+
+def _fake_stylist(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+
+    def _h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return handler(req)
+
+    monkeypatch.setattr(
+        stylist,
+        "client_factory",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(_h), timeout=timeout),
+    )
+    return seen
+
+
+def _stylist_payload(req: httpx.Request) -> dict[str, Any]:
+    body = json.loads(req.content)
+    return dict(json.loads(body["messages"][0]["content"]))
+
+
+def _tool_reply(
+    items: list[dict[str, Any]],
+    mood: str,
+    why: str = "Спокойные тона, объём сверху и узкий низ",
+    *,
+    usage: tuple[int, int] = (3000, 500),
+) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-5-5",
+            "stop_reason": "tool_use",
+            "content": [
+                {"type": "thinking", "thinking": "", "signature": "x"},
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "compose_look",
+                    "input": {"items": items, "mood": mood, "why": why},
+                },
+            ],
+            "usage": {"input_tokens": usage[0], "output_tokens": usage[1]},
+        },
+    )
+
+
+def _pick_by_slot(payload: dict[str, Any], slots: list[str]) -> list[dict[str, Any]]:
+    """Первая вещь каждого слота из того, что реально ушло модели."""
+    out: list[dict[str, Any]] = []
+    for slot in slots:
+        it = next(i for i in payload["items"] if i["slot"] == slot)
+        out.append({"id": it["id"], "slot": slot})
+    return out
+
+
+async def _mood_templates_only(sm: SM) -> None:
+    """Оставить активными только шаблоны образа с `{{mood}}` — иначе выбор шаблона случайный."""
+    async with sm() as s, s.begin():
+        rows = await s.scalars(
+            select(AutopostTextTemplate).where(AutopostTextTemplate.kind == "daily_look")
+        )
+        for t in rows:
+            t.is_active = "{{mood}}" in t.body
+
+
+async def _extra_products(
+    sm: SM, storage: MemoryStorageProvider, product_ids: list[int]
+) -> dict[str, int]:
+    """Юбка в магазине джемпера (дубль магазина) и босоножки (сезон, стаб +14°) — для кривых
+    ответов стилиста. Обе попадают в пул, босоножки — не в запрос."""
+    async with sm() as s, s.begin():
+        top = await s.get(ShopProduct, product_ids[0])
+        boots = await s.get(ShopProduct, product_ids[2])
+        assert top is not None and boots is not None
+        spec = {
+            "skirt_same_store": (top.store_id, "BOTTOMS_SKIRTS", "Юбка карандаш"),
+            "sandals": (boots.store_id, "FOOTWEAR_SANDALS", "Босоножки на ремешках"),
+        }
+        out: dict[str, int] = {}
+        for key, (store_id, cat, title) in spec.items():
+            preview = f"shop/{store_id}/{key}/p.jpg"
+            await storage.put(preview, _jpeg(), "image/jpeg")
+            p = ShopProduct(
+                store_id=store_id,
+                external_key=key,
+                title=title,
+                price=1990,
+                pictures=[{"src": f"https://cdn.example/{key}.jpg", "preview_key": preview}],
+                out_url="https://ad.example/g/?subid={subid}",
+                status=ShopProductStatus.ACTIVE,
+                category_key=cat,
+            )
+            s.add(p)
+            await s.flush()
+            out[key] = p.id
+    return out
+
+
+def _day(plus: int = 0) -> datetime:
+    """Утро образа дня; `plus` дней — следующий образ вне 14-дневного карантина товаров."""
+    return scheduling.msk_at(date(2026, 10, 9) + timedelta(days=plus), 7, 9)
+
+
+async def _generate(
+    sm: SM, storage: MemoryStorageProvider, redis: Redis, **kw: Any
+) -> AutopostPost:
+    kw.setdefault("now", _day())
+    post = await service.generate_daily_look(
+        sm, _deps(redis, storage), get_settings(), notify=False, **kw
+    )
+    assert post is not None
+    return post
+
+
+async def _stylist_usage(
+    sm: SM,
+) -> list[tuple[int | None, int | None, int, int | None, int | None]]:
+    async with sm() as s:
+        rows = await s.scalars(
+            select(FeatureUsage).where(FeatureUsage.feature == "autopost_stylist")
+        )
+        return [(r.ref_id, r.user_id, r.calls, r.input_tokens, r.output_tokens) for r in rows]
+
+
+async def test_stylist_picks_look_and_mood(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Счастливый путь: образ — из ответа модели, фраза настроения — первой строкой подписи
+    (шаблон с `{{mood}}` стал годен), строка журнала с токенами, в карточке CRM — бейдж и `why`."""
+    await _templates(sm, mem_storage)
+    await _mood_templates_only(sm)
+    product_ids = await _shop(sm, mem_storage)
+    box: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        payload = _stylist_payload(req)
+        box["payload"] = payload
+        return _tool_reply(
+            _pick_by_slot(payload, ["TOP", "BOTTOM", "FOOTWEAR"]), "сегодня хочется тепла и уюта"
+        )
+
+    seen = _fake_stylist(monkeypatch, handler)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft", post.fail_reason
+    assert len(seen) == 1
+    req = seen[0]
+    assert req.url.path == "/v1/messages"
+    assert req.headers["x-api-key"] == "k" and req.headers["anthropic-version"] == "2023-06-01"
+    body = json.loads(req.content)
+    assert body["model"] == "claude-opus-5-5" and body["tools"][0]["strict"] is True
+    assert body["tool_choice"]["type"] == "auto"
+    payload = box["payload"]
+    raw = json.dumps(payload, ensure_ascii=False)
+    assert "Магазин" not in raw and "+7999" not in raw  # ни имён магазинов, ни телефонов
+    assert sorted(i["id"] for i in payload["items"]) == sorted(product_ids)
+    assert payload["rules"]["n"] == 3 and payload["weather"]["feels_like_c"]["Москва"] == 14
+    assert {i["store_group"] for i in payload["items"]} == {1, 2, 3}
+    assert post.data["stylist"] == {
+        "model": "claude-opus-5-5",
+        "ok": True,
+        "reason": None,
+        "why": "Спокойные тона, объём сверху и узкий низ",
+    }
+    assert post.data["values"]["mood"] == "сегодня хочется тепла и уюта"
+    assert post.text.startswith("Сегодня хочется тепла и уюта\n")
+    assert placeholders.check_post_text(post.text) == []
+    assert await _stylist_usage(sm) == [(post.id, None, 1, 3000, 500)]
+    async with sm() as s:
+        out = await service.post_out(s, mem_storage, get_settings(), post)
+    assert out.look is not None and out.look.stylist is not None
+    assert out.look.stylist.ok is True
+    assert out.look.stylist.why == "Спокойные тона, объём сверху и узкий низ"
+    assert out.data["stylist"]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "case", ["unknown_id", "duplicate_store", "season", "mood_banned_word", "mood_too_long"]
+)
+async def test_stylist_bad_answer_falls_back_to_rules(
+    case: str,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§13.3: кривой ответ → образ по правилам, без настроения, шаблон с `{{mood}}` не выбран;
+    счёт провайдер выставил — строка журнала есть."""
+    await _templates(sm, mem_storage)
+    product_ids = await _shop(sm, mem_storage)
+    extra = await _extra_products(sm, mem_storage, product_ids)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        payload = _stylist_payload(req)
+        assert extra["sandals"] not in {i["id"] for i in payload["items"]}  # сезон — до модели
+        items = _pick_by_slot(payload, ["TOP", "BOTTOM", "FOOTWEAR"])
+        mood = "Сегодня хочется тепла и уюта"
+        if case == "unknown_id":
+            items[2] = {"id": 999_999, "slot": "FOOTWEAR"}
+        elif case == "duplicate_store":
+            items[1] = {"id": extra["skirt_same_store"], "slot": "BOTTOM"}
+        elif case == "season":
+            items[2] = {"id": extra["sandals"], "slot": "FOOTWEAR"}
+        elif case == "mood_banned_word":
+            mood = "Сегодня тепло где-то рядом"
+        elif case == "mood_too_long":
+            mood = "Сегодня хочется тепла уюта пледа какао книги и тишины"
+        return _tool_reply(items, mood)
+
+    seen = _fake_stylist(monkeypatch, handler)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft", post.fail_reason
+    assert len(seen) == 1
+    assert post.data["stylist"] == {
+        "model": "claude-opus-5-5",
+        "ok": False,
+        "reason": case,
+        "why": None,
+    }
+    assert post.data["values"]["mood"] is None
+    async with sm() as s:
+        t = await s.get(AutopostTextTemplate, post.text_template_id)
+        assert t is not None and "{{mood}}" not in t.body
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = {int(m["product_id"]) for m in pl.members}
+    assert len(ids) == 3 and 999_999 not in ids and extra["sandals"] not in ids
+    assert await _stylist_usage(sm) == [(post.id, None, 1, 3000, 500)]
+    async with sm() as s:
+        out = await service.post_out(s, mem_storage, get_settings(), post)
+    assert out.look is not None and out.look.stylist is not None
+    assert out.look.stylist.ok is False and out.look.stylist.why is None
+
+
+async def test_stylist_timeout_retries_once_then_falls_back(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=req)
+
+    seen = _fake_stylist(monkeypatch, handler)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft", post.fail_reason
+    assert len(seen) == 2  # один повтор, не больше
+    assert post.data["stylist"]["ok"] is False
+    assert post.data["stylist"]["reason"] == "transport:ReadTimeout"
+    assert post.data["values"]["mood"] is None
+    assert await _stylist_usage(sm) == []  # ответа не было — счёта нет
+    # Потолок списан ДО запроса и после сбоя не возвращается: таймаут — тоже попытка (tester).
+    assert await redis_client.get(ratelimit.autopost_stylist_key()) == "1"
+
+
+async def test_stylist_retries_5xx_once_and_refusal_is_final(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+    calls = {"n": 0}
+
+    def flaky(req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(503, json={"type": "error", "error": {"type": "overloaded"}})
+        payload = _stylist_payload(req)
+        return _tool_reply(_pick_by_slot(payload, ["TOP", "BOTTOM", "FOOTWEAR"]), "Тепло и уют")
+
+    seen = _fake_stylist(monkeypatch, flaky)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft" and len(seen) == 2
+    assert post.data["stylist"]["ok"] is True and post.data["values"]["mood"] == "Тепло и уют"
+
+    # Отказ модели — HTTP 200 со stop_reason=refusal: без повтора, по правилам; счёт есть.
+    def refusal(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "stop_reason": "refusal",
+                "content": [],
+                "usage": {"input_tokens": 5, "output_tokens": 1},
+            },
+        )
+
+    seen2 = _fake_stylist(monkeypatch, refusal)
+    post2 = await _generate(sm, mem_storage, redis_client, now=_day(15))
+    assert post2.status == "draft" and len(seen2) == 1
+    assert post2.data["stylist"]["ok"] is False and post2.data["stylist"]["reason"] == "refusal"
+    assert (post2.id, None, 1, 5, 1) in await _stylist_usage(sm)
+    assert await redis_client.get(ratelimit.autopost_stylist_key()) == "2"  # отказ — попытка
+    # 4xx — сразу по правилам, без повтора.
+    seen3 = _fake_stylist(monkeypatch, lambda _r: httpx.Response(400, json={"type": "error"}))
+    post3 = await _generate(sm, mem_storage, redis_client, now=_day(30))
+    assert post3.status == "draft" and len(seen3) == 1
+    assert post3.data["stylist"]["reason"] == "http_400"
+    assert len(await _stylist_usage(sm)) == 2  # 4xx счёта не несёт
+    assert await redis_client.get(ratelimit.autopost_stylist_key()) == "3"  # но потолок списан
+
+
+async def test_stylist_no_tool_use_on_max_tokens_falls_back(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ответ упёрся в `max_tokens` (размышление съело потолок, инструмента нет): `no_tool_use`,
+    образ по правилам без настроения, а счёт провайдер выставил — строка журнала с токенами
+    есть, потолок списан."""
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+
+    def cut(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "stop_reason": "max_tokens",
+                "content": [{"type": "text", "text": "Думаю над образом"}],
+                "usage": {"input_tokens": 2900, "output_tokens": 3000},
+            },
+        )
+
+    seen = _fake_stylist(monkeypatch, cut)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft", post.fail_reason
+    assert len(seen) == 1  # не сеть и не 5xx: повтора нет
+    assert json.loads(seen[0].content)["max_tokens"] == get_settings().autopost_stylist_max_tokens
+    assert post.data["stylist"] == {
+        "model": "claude-opus-5-5",
+        "ok": False,
+        "reason": "no_tool_use",
+        "why": None,
+    }
+    assert post.data["values"]["mood"] is None
+    async with sm() as s:
+        t = await s.get(AutopostTextTemplate, post.text_template_id)
+        assert t is not None and "{{mood}}" not in t.body
+        assert post.post_look_id is not None
+    assert await _stylist_usage(sm) == [(post.id, None, 1, 2900, 3000)]
+    assert await redis_client.get(ratelimit.autopost_stylist_key()) == "1"
+
+
+async def test_stylist_exception_in_generator_falls_back(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Стилист бросил что угодно (M-1): образ дня всё равно собирается по правилам, в `data` —
+    `reason: exception`, расхода нет."""
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+
+    async def _boom(*_a: Any, **_kw: Any) -> stylist.StylistOutcome:
+        raise RuntimeError("features table on fire")
+
+    monkeypatch.setattr(service, "_stylist_pick", _boom)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft", post.fail_reason
+    assert post.data["stylist"] == {
+        "model": "claude-opus-5-5",
+        "ok": False,
+        "reason": "exception",
+        "why": None,
+    }
+    assert post.data["values"]["mood"] is None and post.post_look_id is not None
+    assert await _stylist_usage(sm) == []
+
+
+async def test_stylist_daily_cap_skips_call(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§13.5: потолок вызовов в сутки на крон и CRM разом; сверх — по правилам, без запроса."""
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+    monkeypatch.setattr(get_settings(), "autopost_stylist_per_day", 1)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        payload = _stylist_payload(req)
+        return _tool_reply(_pick_by_slot(payload, ["TOP", "BOTTOM", "FOOTWEAR"]), "Тепло и уют")
+
+    seen = _fake_stylist(monkeypatch, handler)
+    first = await _generate(sm, mem_storage, redis_client)
+    assert first.data["stylist"]["ok"] is True and len(seen) == 1
+    second = await _generate(sm, mem_storage, redis_client, now=_day(15))
+    assert second.status == "draft" and len(seen) == 1  # запроса не было
+    assert second.data["stylist"] == {
+        "model": "claude-opus-5-5",
+        "ok": False,
+        "reason": "daily_cap",
+        "why": None,
+    }
+    assert second.data["values"]["mood"] is None
+    assert await redis_client.get(ratelimit.autopost_stylist_key()) == "1"
+    assert len(await _stylist_usage(sm)) == 1
+
+
+async def test_stylist_disabled_or_without_key_makes_no_call(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+    seen = _fake_stylist(monkeypatch, lambda _r: httpx.Response(500))
+    # Включён, но ключ пуст (`autopost_on`): запроса нет. Включать надо явно — в тестах стилист
+    # выключен автофикстурой `conftest._stylist_off` (tester M-2).
+    monkeypatch.setattr(get_settings(), "autopost_stylist_enabled", True)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft" and seen == []
+    assert post.data["stylist"]["ok"] is False and post.data["stylist"]["reason"] == "no_api_key"
+    monkeypatch.setattr(get_settings(), "neuro_api_key", "k")
+    monkeypatch.setattr(get_settings(), "autopost_stylist_enabled", False)
+    post2 = await _generate(sm, mem_storage, redis_client, now=_day(15))
+    assert post2.status == "draft" and seen == []
+    assert post2.data["stylist"]["reason"] == "disabled"
+    assert await redis_client.get(ratelimit.autopost_stylist_key()) is None
+    assert await _stylist_usage(sm) == []
+
+
+async def test_generate_without_stylist_fixture_is_disabled_by_default(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    """Автофикстура `conftest._stylist_off`: тест, который про стилиста ничего не знает, не
+    ходит в сеть и не упирается в ключ — просто `disabled` и образ по правилам."""
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+    assert get_settings().autopost_stylist_enabled is False
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft" and post.data["stylist"]["reason"] == "disabled"
+
+
+async def test_excluded_connector_filtered_from_pool(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§13.6: товары коннекторов из `AUTOPOST_EXCLUDED_CONNECTORS` в образы канала не берутся."""
+    assert Settings.model_fields["autopost_excluded_connectors"].default == "admitad_gloria_jeans"
+    await _templates(sm, mem_storage)
+    product_ids = await _shop(sm, mem_storage)
+    key0 = list(CONNECTORS)[0]
+    async with sm() as s:
+        full, _ = await service._look_pool(s, NOW)
+        cut, _ = await service._look_pool(s, NOW, excluded_connectors=frozenset({key0}))
+    assert set(full) == set(product_ids)
+    assert set(cut) == set(product_ids) - {product_ids[0]}
+    # Через настройку: без верха образ на три вещи не собирается — пост `failed`, виден в CRM.
+    monkeypatch.setattr(get_settings(), "autopost_excluded_connectors", f" {key0.upper()} ,")
+    assert parse_disabled(get_settings().autopost_excluded_connectors) == {key0}
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "failed" and post.fail_reason and "не собрался" in post.fail_reason

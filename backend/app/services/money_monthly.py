@@ -94,14 +94,20 @@ FEATURE_KEYS = (
     "daily_look",
     "login_code",
     "autopost_packshot",
+    "autopost_stylist",
 )
 
 #: Строки сетки, которых нет в прайс-листе на человека (`money.features()`): расход сервиса без
 #: пользователя. Пэкшоты автопостинга (§12.1 спеки tg-autopost) — fashn по кнопке модератора в
-#: CRM, у человека ни квоты, ни потолка; поэтому в прайс-лист (и в «потолок на юзера») не идут.
-SERVICE_FEATURE_TITLES: dict[str, str] = {"autopost_packshot": "Пэкшоты автопостинга"}
-#: Журнал пэкшотов автопостинга пишется с выката §12 (07.10.2026).
+#: CRM; стилист автопостинга (§13.5) — вызов Opus из крона образа дня. У человека ни квоты, ни
+#: потолка; поэтому в прайс-лист (и в «потолок на юзера», и в прогноз «×10») не идут.
+SERVICE_FEATURE_TITLES: dict[str, str] = {
+    "autopost_packshot": "Пэкшоты автопостинга",
+    "autopost_stylist": "Стилист автопостинга",
+}
+#: Журнал пэкшотов автопостинга пишется с выката §12 (07.10.2026); стилиста — с §13, тот же день.
 AUTOPOST_PACKSHOT_SINCE = date(2026, 10, 7)
+AUTOPOST_STYLIST_SINCE = date(2026, 10, 7)
 
 #: Маппинг `feature_quota_hits.feature` → строка листа. У «Примерки образа» два источника:
 #: дневной кап (429) и пустой кошелёк (402) — в сетке сумма. У кода входа квота по номеру ДО
@@ -423,6 +429,29 @@ async def _usage_by_month(
     return await _count_by_month(session, q.group_by(m))
 
 
+async def _usage_tokens_by_month(
+    session: AsyncSession, feature: str
+) -> dict[str, tuple[int, int, int]]:
+    """{YYYY-MM: (вызовов, токенов входа, токенов выхода)} по журналу — для фич, у которых цена
+    по токенам, а не «за раз» (стилист автопостинга). Без фильтра по людям: строки без
+    человека, фильтр посевных их не касается."""
+    m = _msk_month(FeatureUsage.created_at)
+    q = (
+        select(
+            m,
+            func.sum(FeatureUsage.calls),
+            func.coalesce(func.sum(FeatureUsage.input_tokens), 0),
+            func.coalesce(func.sum(FeatureUsage.output_tokens), 0),
+        )
+        .where(FeatureUsage.feature == feature)
+        .group_by(m)
+    )
+    return {
+        str(mo): (int(calls or 0), int(tok_in or 0), int(tok_out or 0))
+        for mo, calls, tok_in, tok_out in (await session.execute(q)).all()
+    }
+
+
 async def _first_usage_day(session: AsyncSession, feature: str) -> date | None:
     """MSK-дата самой ранней строки журнала по фиче — «с какого дня есть данные». Без фильтра по
     людям: граница данных — свойство журнала, а не выборки."""
@@ -688,6 +717,18 @@ async def features_grid(
     wardrobe_calls, wardrobe_shop_calls = await _wardrobe_add_by_month(
         session, include_seed=include_seed
     )
+    # Стилист: рубли месяца — по факту токенов, не «вызовы × ставка» (§13.5).
+    stylist_tok = await _usage_tokens_by_month(session, "autopost_stylist")
+    stylist_calls = {m: v[0] for m, v in stylist_tok.items()}
+    stylist_rub = {
+        m: money.opus_tokens_rub(s, fx, in_tokens=v[1], out_tokens=v[2])
+        for m, v in stylist_tok.items()
+    }
+    #: Фичи, у которых рубли месяца посчитаны точно, а не `вызовы × ставка`.
+    exact_rub: dict[str, dict[str, float]] = {
+        "item_upload": upload_rub,
+        "autopost_stylist": stylist_rub,
+    }
     #: Источники разрезов — по ключу журнала (`FEATURE_SUBS[...][0]`), а не по ключу фичи.
     sub_sources: dict[str, dict[str, int]] = {"wardrobe_add_shop": wardrobe_shop_calls}
     sources: dict[str, dict[str, int]] = {
@@ -702,6 +743,7 @@ async def features_grid(
         "autopost_packshot": await _usage_by_month(
             session, "autopost_packshot", include_seed=include_seed
         ),
+        "autopost_stylist": stylist_calls,
     }
     units: dict[str, tuple[float, str, str, str | None]] = {
         # key: (₽ за раз, подпись единицы, точность, с какого месяца есть данные)
@@ -762,6 +804,17 @@ async def features_grid(
                 "магазина уже пэкшот, не оплачивается; повтор по вещи — новый пэкшот"
             ),
             AUTOPOST_PACKSHOT_SINCE.isoformat(),
+        ),
+        "autopost_stylist": (
+            round(money.stylist_call_rub_est(s, fx), 4),
+            "за вызов Opus (оценка; рубли строки — по факту токенов)",
+            (
+                "Opus собирает образ дня для Telegram-канала из пула товаров и пишет фразу "
+                "настроения (§13 спеки tg-autopost), один вызов на образ, внеочередные образы "
+                "тоже; рубли — по токенам входа и выхода из журнала, не по оценке; строка "
+                "пишется и когда ответ не прошёл проверку и образ собрался по правилам"
+            ),
+            AUTOPOST_STYLIST_SINCE.isoformat(),
         ),
     }
     #: С какой даты числа фичи — счёт вызовов, а не оценка/смесь. Фронт ставит «≈» на месяцы до
@@ -830,7 +883,7 @@ async def features_grid(
             else:
                 n = sources[key].get(m, 0)
                 fs.calls.append(n)
-                fs.rub.append(upload_rub.get(m, 0.0) if key == "item_upload" else n * unit)
+                fs.rub.append(exact_rub[key].get(m, 0.0) if key in exact_rub else n * unit)
             if sub is not None:
                 if not _has_data(m, sub.no_data_before):
                     sub.calls.append(None)

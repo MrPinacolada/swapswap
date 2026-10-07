@@ -22,7 +22,14 @@
   а `wardrobe_add_shop` показывается её разрезом (`FEATURE_SUBS` в `money_monthly`): каталог
   чужой, и владелец должен видеть, сколько платит за чужой ассортимент;
 - `tryon_feed` — примерка из ленты (calls=1, `ref_id` = id `tryon_results`), по той же причине:
-  строки результатов уходят CASCADE'ом вместе с аккаунтом.
+  строки результатов уходят CASCADE'ом вместе с аккаунтом;
+- `autopost_packshot` — оплаченный fashn-пэкшот вещи образа дня для Telegram-канала (без
+  человека, `ref_id` = id поста; §12.1 спеки tg-autopost);
+- `autopost_stylist` — вызов Opus, собравшего образ дня (без человека, `ref_id` = id поста;
+  §13.5). Единственная фича, у которой цена — не «за раз», а по токенам: `input_tokens` /
+  `output_tokens` ниже заполнены только у неё, у остальных NULL. Строка пишется, когда провайдер
+  ответил и счёт выставлен — в том числе если ответ не прошёл проверку и образ собрался по
+  правилам.
 
 `user_id` SET NULL: удаление аккаунта не должно стирать историю расхода — деньги уже потрачены.
 """
@@ -47,6 +54,9 @@ class FeatureUsage(Base, IdCreatedMixin):
     )
     calls: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     ref_id: Mapped[int | None] = mapped_column(BigInteger)
+    #: Факт токенов вызова (пока только `autopost_stylist`); NULL — фича считается «за раз».
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
 
     __table_args__ = (
         Index("ix_feature_usage_feature_created", "feature", "created_at"),

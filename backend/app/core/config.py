@@ -155,6 +155,24 @@ class Settings(BaseSettings):
     # (≈6 ₽ за кредит; кадр-пэкшот магазина не считается). Сверх — 429 `autopost_quota`.
     autopost_out_of_turn_per_day: int = Field(5, ge=0, le=100)
     autopost_packshot_credits_per_day: int = Field(40, ge=0, le=1000)
+    # §13 (владелец 07.10): стилист образа дня — Opus собирает образ из пула кандидатов и пишет
+    # фразу настроения для подписи. Ключ — `neuro_api_key`, маршрут — тот же `/v1/messages`
+    # через KZ-прокси, что у модерации. Выключен, пустой ключ, отказ модели, таймаут после
+    # повтора, кривой ответ → запасной путь: прежний подборщик по правилам, без настроения.
+    # Задаётся И у backend, И у worker (крон образа дня живёт в воркере, кнопка CRM — в API).
+    autopost_stylist_enabled: bool = True
+    autopost_stylist_model: str = "claude-opus-5-5"
+    autopost_stylist_timeout_sec: int = Field(45, ge=5, le=300)
+    # Потолок ответа модели (размышление + вызов инструмента). Ограничивает хвост счёта: худший
+    # случай 3000 × $20/MTok ≈ $0,06 за образ. Ответ не влез → `no_tool_use`, образ по правилам.
+    autopost_stylist_max_tokens: int = Field(3000, ge=256, le=32_000)
+    # Суточный потолок вызовов на всю CRM и крон разом (UTC-сутки, Valkey `rl:autopost:stylist`);
+    # внеочередные образы считаются. Сверх — запасной путь без оплаты.
+    autopost_stylist_per_day: int = Field(10, ge=0, le=200)
+    # §13.6: коннекторы, чьи товары в образы канала не берутся (через запятую, как
+    # `shop_disabled_connectors`). Gloria Jeans: в программе Admitad запрещён трафик из
+    # мессенджеров (проверено по API 07.10); у остальных одиннадцати разрешён.
+    autopost_excluded_connectors: str = "admitad_gloria_jeans"
 
     # D-88: служебные уведомления оператора об активности ПОСЕВНЫХ аккаунтов (D-86) и о заявках
     # на вывоз. Адресаты живут в таблице `ops_notify_targets` (env-чат остаётся фолбэком, когда
@@ -936,6 +954,10 @@ class Settings(BaseSettings):
     cost_neuro_out_usd_mtok: float = 10.0
     cost_neuro_text_in_usd_mtok: float = 1.0
     cost_neuro_text_out_usd_mtok: float = 5.0
+    # Стилист автопостинга (§13 спеки tg-autopost) — claude-opus-5-5. Публичный прайс на 07.10.
+    # Строка «Стилист автопостинга» в «Деньгах» считается по ФАКТУ токенов журнала.
+    cost_opus_in_usd_mtok: float = 4.0
+    cost_opus_out_usd_mtok: float = 20.0
     # Оценка токенов на ОДИН кадр для проходов, у которых нет фактического usage (всё, что до
     # 2026-09-07). Anthropic считает картинку как ~(ширина×высота)/750; фото у нас режется до
     # 1200 по длинной стороне, типичный портрет ~900×1200 → ~1440. Держим 1400 как круглую оценку.
