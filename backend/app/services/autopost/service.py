@@ -157,10 +157,6 @@ def _version_conflict(current: int) -> AppError:
     )
 
 
-def _disabled() -> AppError:
-    return AppError("autopost_disabled", "Автопостинг выключен (AUTOPOST_ENABLED).", 409)
-
-
 def _account_gone() -> AppError:
     return AppError(
         "autopost_account_deleted",
@@ -1744,8 +1740,8 @@ async def send_post(
 ) -> str:
     """Отправить одобренный пост, если подошло его время. Возвращает исход строкой (для логов и
     тестов). Идемпотентна: не `approved` или время не пришло — ничего не делает."""
-    if not s.autopost_enabled:
-        return "disabled"
+    # Флаг `AUTOPOST_ENABLED` отправку не гасит: одобренный модератором пост уходит всегда, флаг
+    # отвечает только за автоматическую сборку по расписанию (владелец 07.10).
     if not s.tg_bot_token or not s.tg_channel_chat_id:
         return "no_channel"
     now = now or _now()
@@ -1954,8 +1950,6 @@ async def tick(
         )
         stats["stale"] = int(getattr(res, "rowcount", 0) or 0)
     await _delete_files(storage, deal_keys)
-    if not s.autopost_enabled:
-        return stats
     async with sm() as session:
         due = list(
             await session.scalars(

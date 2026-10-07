@@ -812,25 +812,30 @@ async def test_remove_fails_loudly_when_telegram_refuses(
         assert row is not None and row.status == "published"
 
 
-async def test_generate_endpoint_conflict_and_disabled(
+async def test_generate_endpoint_conflict_and_flag_gates_only_crons(
     crm: tuple[httpx.AsyncClient, int, list[Any]],
     sm: SM,
     mem_storage: MemoryStorageProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """`AUTOPOST_ENABLED=false` не мешает ручной сборке из CRM (владелец 07.10: сначала проверить
+    руками), но кроны при нём молчат."""
+    from app.workers import autopost as autopost_worker
+
     api, mod, _ = crm
     monkeypatch.setattr(get_settings(), "autopost_enabled", False)
-    r = await api.post("/admin/autopost/generate", json={"kind": "daily_look"}, headers=_auth(mod))
-    assert r.status_code == 409 and r.json()["error"] == "autopost_disabled"
-    monkeypatch.setattr(get_settings(), "autopost_enabled", True)
     async with sm() as s, s.begin():
         s.add(
             AutopostPost(
                 kind="daily_look", status="draft", for_date=scheduling.msk_date(datetime.now(UTC))
             )
         )
+    # Ручная сборка дошла до проверки дня, а не отбита флагом.
     r = await api.post("/admin/autopost/generate", json={"kind": "daily_look"}, headers=_auth(mod))
     assert r.status_code == 409 and r.json()["error"] == "autopost_day_taken"
+    # Кроны с выключенным флагом ничего не делают (до `_deps` не доходят — ctx пустой).
+    assert await autopost_worker.autopost_generate_daily({}) == "disabled"
+    assert await autopost_worker.autopost_generate_deals({}) == 0
 
 
 async def test_regenerate_creative_layout_mismatch(

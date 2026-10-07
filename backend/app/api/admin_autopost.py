@@ -397,8 +397,8 @@ async def generate(
     s = get_settings()
     if not body.out_of_turn and not admin_account_service.is_superadmin(mod, s):
         raise AppError("forbidden", "Только для владельца.", 403)
-    if not s.autopost_enabled:
-        raise AppError("autopost_disabled", "Автопостинг выключен (AUTOPOST_ENABLED).", 409)
+    # `AUTOPOST_ENABLED` здесь не проверяется: флаг гасит только автоматику по расписанию, ручная
+    # сборка из CRM работает всегда (владелец 07.10: сначала проверить руками, потом включать).
     if body.out_of_turn:
         # §12.4: глобальный суточный потолок на всю CRM (429 `autopost_quota`).
         await enforce_autopost_out_of_turn(redis, s)

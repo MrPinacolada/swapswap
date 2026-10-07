@@ -278,7 +278,9 @@ async function regenerateDay(): Promise<void> {
     else void load()
     void loadCounts()
   } catch (e) {
-    if (e instanceof ApiError && e.status === 409) {
+    // Только «день занят» — своя подсказка; остальные 409 (автопостинг выключен и т.п.) показываем
+    // словами сервера: иначе выключенный флаг выглядел как «уже есть образ» (владелец 07.10).
+    if (e instanceof ApiError && e.code === 'autopost_day_taken') {
       toast.warn('У сегодняшнего дня уже есть живой образ. Отклони его, если нужен другой.')
     } else {
       toast.err(e)

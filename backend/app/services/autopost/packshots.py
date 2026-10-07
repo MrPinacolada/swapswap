@@ -366,9 +366,7 @@ async def _render_from(
             if not k:
                 raise render.RenderError("нет файла пэкшота")
             photos.append(await storage.get(k))
-        key = await svc._render_and_store(
-            storage, creative, photos, values
-        )
+        key = await svc._render_and_store(storage, creative, photos, values)
         return key, None
     except Exception as exc:  # noqa: BLE001 — сбой рендера виден в CRM, повтор «Пэкшотить»
         _log.warning("autopost: packshot re-render failed (%s)", type(exc).__name__)
