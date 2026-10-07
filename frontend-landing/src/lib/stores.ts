@@ -51,12 +51,20 @@ const TRACKER_IOS = 'https://redirect.appmetrica.yandex.com/serve/46239807340285
  * Раньше Play-ссылка несла метки в `referrer=`, но приложение Install Referrer не читает, и они
  * доходили только до Play Console; App Store не нёс ничего.
  */
-export function playUrl(context: ReferrerContext): string {
-  return GOOGLE_PLAY_READY ? `${TRACKER_ANDROID}?${trackerParams(context)}` : ''
+export function playUrl(context: ReferrerContext, overrides?: Record<string, string>): string {
+  return GOOGLE_PLAY_READY ? `${TRACKER_ANDROID}?${withOverrides(context, overrides)}` : ''
 }
 
-export function appStoreUrl(context: ReferrerContext): string {
-  return APP_STORE_READY ? `${TRACKER_IOS}?${trackerParams(context)}` : ''
+export function appStoreUrl(context: ReferrerContext, overrides?: Record<string, string>): string {
+  return APP_STORE_READY ? `${TRACKER_IOS}?${withOverrides(context, overrides)}` : ''
+}
+
+/** Метки визита + точечные замены поверх них (/open из поста в Telegram: `deeplink` и метки
+ *  канала, lib/openTarget.ts). Без замен ссылка та же, что и была. */
+function withOverrides(context: ReferrerContext, overrides?: Record<string, string>): string {
+  const params = trackerParams(context)
+  for (const [k, v] of Object.entries(overrides ?? {})) params.set(k, v)
+  return params.toString()
 }
 
 /** Href бейджа в секции установки. `url` в массиве остаётся признаком «стор живой» (по нему

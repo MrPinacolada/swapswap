@@ -2,7 +2,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { Deal } from '../types/deal';
 import type { LegalSlug } from '../types/legal';
-import type { ShopWardrobeEntry } from '../types/shopApi';
+import type { PostLookSource, ShopWardrobeEntry } from '../types/shopApi';
 
 export type RootStackParamList = {
   // B-07: shown while the session is restored from the persisted refresh token on cold start.
@@ -91,7 +91,9 @@ export type RootStackParamList = {
   // D-0.36: экран магазина (кадр 14) в грамматике публичного профиля (D-0.23).
   ShopStore: { id: number };
   // Образ из пуша «Новый образ» (владелец 07.10, холст кадр 11); образ сервер собирает заново.
-  ShopLook: undefined;
+  // С `publicId` — образ из поста в Telegram-канале (D-175, tg-autopost §6.4): снимок по id,
+  // шапка «Образ из канала». `source` — откуда открыт, для `client:post_look_open`.
+  ShopLook: { publicId?: string; source?: PostLookSource } | undefined;
 };
 
 /** Segments of the «Избранное» screen. B-35: the selected segment lives in the deals store so the

@@ -648,6 +648,47 @@ class AdminAuditAction(enum.StrEnum):
     PROMO_CAMPAIGN_CREATED = "PROMO_CAMPAIGN_CREATED"
     PROMO_CAMPAIGN_REVOKED = "PROMO_CAMPAIGN_REVOKED"
     PROMO_CAMPAIGN_CODE_REVEALED = "PROMO_CAMPAIGN_CODE_REVEALED"
+    # D-175/D-176: автопостинг в Telegram-канал. Пост в публичном канале — речь от лица сервиса
+    # перед неограниченным кругом лиц, поэтому каждое решение по шаблону и посту пишется. В
+    # `reason` — только id шаблона/поста и короткая причина модератора, без текста поста.
+    AUTOPOST_TEMPLATE_CREATE = "AUTOPOST_TEMPLATE_CREATE"
+    AUTOPOST_TEMPLATE_UPDATE = "AUTOPOST_TEMPLATE_UPDATE"
+    AUTOPOST_TEMPLATE_ARCHIVE = "AUTOPOST_TEMPLATE_ARCHIVE"
+    AUTOPOST_POST_EDIT = "AUTOPOST_POST_EDIT"
+    AUTOPOST_POST_REGENERATE = "AUTOPOST_POST_REGENERATE"
+    AUTOPOST_POST_APPROVE = "AUTOPOST_POST_APPROVE"
+    AUTOPOST_POST_UNAPPROVE = "AUTOPOST_POST_UNAPPROVE"
+    AUTOPOST_POST_REJECT = "AUTOPOST_POST_REJECT"
+    AUTOPOST_POST_RETRY = "AUTOPOST_POST_RETRY"
+    AUTOPOST_POST_MARK_PUBLISHED = "AUTOPOST_POST_MARK_PUBLISHED"
+    AUTOPOST_POST_REMOVE = "AUTOPOST_POST_REMOVE"
+    AUTOPOST_POST_GENERATE = "AUTOPOST_POST_GENERATE"
+    AUTOPOST_POST_PACKSHOT = "AUTOPOST_POST_PACKSHOT"
+
+
+class AutopostKind(enum.StrEnum):
+    """D-175/D-176: вид поста в Telegram-канал. Значения строчные — так они записаны в спеке и в
+    частичных индексах миграции (`kind='daily_look'`)."""
+
+    DAILY_LOOK = "daily_look"
+    DEAL_DONE = "deal_done"
+
+
+class AutopostStatus(enum.StrEnum):
+    """Жизненный цикл поста (спека tg-autopost §1, таблица статусов).
+
+    draft → approved → publishing → published → removed; publishing → failed → approved;
+    draft|approved → rejected; draft|approved (образ дня) → expired. rejected, expired, removed —
+    концы."""
+
+    DRAFT = "draft"
+    APPROVED = "approved"
+    PUBLISHING = "publishing"
+    PUBLISHED = "published"
+    FAILED = "failed"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    REMOVED = "removed"
 
 
 class InteractionOutcome(enum.StrEnum):

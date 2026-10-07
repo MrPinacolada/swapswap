@@ -58,7 +58,17 @@ _log = logging.getLogger("swap.packshot")
 
 
 class PackshotError(Exception):
-    """Любой отказ провайдера. Наружу не показывается — воркер откатывается на оригинал."""
+    """Любой отказ провайдера. Наружу не показывается — воркер откатывается на оригинал.
+
+    `charged` — fashn, скорее всего, кредит уже списал: задача принята (`/v1/run` вернул id) и
+    либо закончилась `completed`, а сломалось скачивание или проверка результата, либо вышел
+    бюджет поллинга (задача у fashn продолжает идти и будет оплачена). Отказ ДО приёма задачи и
+    явные `failed`/`canceled` — `False`. Журнал расхода автопостинга пишет строку по этому флагу
+    (спека tg-autopost §12.4)."""
+
+    def __init__(self, *args: object, charged: bool = False) -> None:
+        super().__init__(*args)
+        self.charged = charged
 
 
 #: Потолок скачиваемого результата. Пэкшот на 1k — сотни КБ; 12 МБ — щедрый запас на 4k. Без
@@ -257,13 +267,13 @@ class FashnPackshotProvider:
             try:
                 await _assert_safe_output_url(output_url)
             except Exception as exc:  # noqa: BLE001
-                raise PackshotError("unsafe output url") from exc
+                raise PackshotError("unsafe output url", charged=True) from exc
             _log.info("packshot: job %s output host=%s", job_id, urlsplit(output_url).hostname)
             try:
                 data = await _fetch_capped(client, output_url)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("packshot: output fetch failed: %s", exc)
-                raise PackshotError() from exc
+                raise PackshotError(charged=True) from exc
             # 200 с не-картинкой (JSON-ошибка, HTML шлюза, пустое тело) — это отказ ПРОВАЙДЕРА, и
             # он обязан стать PackshotError здесь. Пропусти его дальше — маска упадёт на
             # `Image.open`, воркер пометит вещь FAILED, и сторож откатов промолчит ровно в тот
@@ -272,7 +282,7 @@ class FashnPackshotProvider:
                 await asyncio.to_thread(_verify_image, data)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("packshot: output is not an image (%s)", type(exc).__name__)
-                raise PackshotError("output is not an image") from exc
+                raise PackshotError("output is not an image", charged=True) from exc
             return data
 
     async def _poll_until_done(self, client: httpx.AsyncClient, job_id: str) -> str:
@@ -297,11 +307,13 @@ class FashnPackshotProvider:
                 output = data.get("output") or []
                 if output:
                     return str(output[0])
-                raise PackshotError(f"job {job_id} completed with empty output")
+                raise PackshotError(f"job {job_id} completed with empty output", charged=True)
             if status in {"failed", "canceled"}:
                 raise PackshotError(f"job {job_id} ended as {status}")
             await asyncio.sleep(self._poll)
-        raise PackshotError(f"job {job_id} poll budget exhausted (last status={last})")
+        raise PackshotError(
+            f"job {job_id} poll budget exhausted (last status={last})", charged=True
+        )
 
 
 def make_packshot_provider(settings: Settings) -> PackshotProvider | None:

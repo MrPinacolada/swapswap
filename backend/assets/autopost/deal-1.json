@@ -1,0 +1,62 @@
+{
+  "_note": "Дизайн 07.10.2026 (impeccable, по временному шаблону владельца). Генератор: scripts/autopost_make_templates.py. Фото вещи пользовательницы — cover в полароиде.",
+  "kind": "deal_done",
+  "canvas": [
+    1080,
+    1350
+  ],
+  "layouts": {
+    "1": [
+      {
+        "x": 200,
+        "y": 240,
+        "w": 680,
+        "h": 700,
+        "radius": 4,
+        "fit": "cover",
+        "bg": "#FFFFFF"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "key": "city",
+      "x": 60,
+      "y": 1075,
+      "w": 960,
+      "h": 90,
+      "font": "unbounded-700",
+      "size": 60,
+      "min_size": 40,
+      "color": "#A8425F",
+      "align": "center",
+      "max_lines": 1
+    },
+    {
+      "key": "category",
+      "x": 60,
+      "y": 1175,
+      "w": 960,
+      "h": 60,
+      "font": "golos-600",
+      "size": 40,
+      "min_size": 30,
+      "color": "#272128",
+      "align": "center",
+      "max_lines": 1
+    },
+    {
+      "key": "days_text",
+      "x": 60,
+      "y": 1255,
+      "w": 960,
+      "h": 44,
+      "font": "golos-400",
+      "size": 28,
+      "min_size": 22,
+      "color": "#6B5E64",
+      "align": "center",
+      "max_lines": 1
+    }
+  ]
+}

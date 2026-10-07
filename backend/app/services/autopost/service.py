@@ -1,0 +1,2085 @@
+"""Автопостинг в Telegram-канал: шаблоны, посты, генерация, отправка (D-175, D-176).
+
+Спека — `docs/research/tg-autopost-2026-10-07/README.md` (§1–§5, контракт §11). Роутеры
+(`api/admin_autopost.py`, `api/post_looks.py`) и крон (`workers/autopost.py`) тонкие — вся
+логика здесь.
+
+Инварианты:
+- данные поста о сделке — только белый список `placeholders.REGISTRY[DEAL_DONE]`: город из
+  списка 31, атомик, дни. Ни имени, ни названия вещи, ни района (тест);
+- переходы статусов — только под `SELECT … FOR UPDATE` и с оптимистичной версией из CRM;
+- в Telegram не ходим внутри транзакции: статус `publishing` коммитится ДО вызова;
+- потерянный ответ Telegram → `failed` без автоповтора (дубль в канале хуже пропуска);
+- пост о сделке удалённой или забаненной отдающей не уходит в канал ни одним путём: одобрение,
+  повтор и отправка перепроверяют её, генератор — в той же транзакции, что пишет черновик;
+- отправки сериализованы advisory-локом (`SEND_LOCK_KEY`): проверка интервала и переход в
+  `publishing` у двух задач не пересекаются.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import secrets
+import string
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, cast
+from uuid import uuid4
+
+from redis.asyncio import Redis
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql import ColumnElement
+
+from app.core.config import Settings, get_settings
+from app.core.errors import AppError
+from app.models.autopost import (
+    AutopostCreativeTemplate,
+    AutopostPost,
+    AutopostTextTemplate,
+    PostLook,
+)
+from app.models.category import Category
+from app.models.deal import Deal
+from app.models.enums import (
+    AdminAuditAction,
+    AutopostKind,
+    AutopostStatus,
+    DealSettledBy,
+    DealStatus,
+    LookSlot,
+    ShopProductStatus,
+    WardrobeSourceType,
+)
+from app.models.item import Item
+from app.models.shop import ShopFavorite, ShopProduct, ShopStore
+from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
+from app.schemas import autopost as schemas
+from app.services import audit_service, ops_notify, outfit_service, shop_media, shop_service
+from app.services import weather as weather_mod
+from app.services.autopost import (
+    links,
+    packshot_state,
+    placeholders,
+    render,
+    scheduling,
+    telegram,
+    wording,
+)
+from app.services.shop_frames import ordered_pictures, wardrobe_frame
+from app.services.storage import StorageProvider
+from app.services.weather import WeatherProvider, WeatherSnapshot
+from app.services.weather_score import conditions_from
+
+_log = logging.getLogger("swap.autopost")
+
+#: Группы, из которых собирается образ дня (спека §4.1): без аксессуаров и сумок.
+LOOK_GROUPS = ("TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "FOOTWEAR")
+#: Сколько популярных товаров на группу даём подборщику.
+POOL_PER_GROUP = 12
+#: Окно популярности (сохранения за 30 дней) и карантин товара после поста.
+POPULARITY_DAYS = 30
+REPEAT_QUARANTINE_DAYS = 14
+#: Вещь Даром: пост не позже 6 дней после передачи (на 7-й ретеншн удаляет фото).
+DEAL_MAX_AGE_DAYS = 6
+#: У отдающей не больше одного поста о сделке за 7 дней.
+GIVER_COOLDOWN_DAYS = 7
+#: «Последний опубликованный» образ для запасного показа в приложении (§6.2 п.4).
+LATEST_LOOK_DAYS = 3
+#: Пост о сделке, не ушедший за 7 дней с создания (черновик, одобрен, не отправился), сгорает
+#: вместе с файлами: копия чужого фото не живёт дольше оригинала (security M-2).
+DEAL_POST_TTL = timedelta(days=7)
+#: Ключ глобального advisory-лока отправки (`pg_advisory_xact_lock`). Число произвольное, но
+#: постоянное и ни с чем не совпадающее: остальные advisory-локи проекта берут id пользователя.
+SEND_LOCK_KEY = 0x5A9_7057
+#: Приватный префикс копии фото вещи Даром (не в `storage._PUBLIC_PREFIXES`, security L-1).
+DEAL_SRC_PREFIX = "autopost-src/deals/"
+#: Пост в `publishing` дольше этого — воркер прервался посреди отправки.
+STALE_PUBLISHING = timedelta(minutes=15)
+#: Повторы отправки (§5): 5xx и обрыв до отправки — до 3 повторов с паузой.
+SEND_RETRIES = 3
+RETRY_PAUSE_SEC = 3.0
+MAX_RETRY_AFTER_SEC = 60
+
+_PUBLIC_ID_ALPHABET = string.ascii_letters + string.digits
+_LIVE_DAY_EXCLUDED = (AutopostStatus.REJECTED.value, AutopostStatus.EXPIRED.value)
+_EDITABLE = (AutopostStatus.DRAFT.value, AutopostStatus.APPROVED.value)
+
+#: Пауза между повторами — подменяется в тестах.
+sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+SendEnqueuer = Callable[[int, int, datetime], Awaitable[None]]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_public_id() -> str:
+    return "".join(secrets.choice(_PUBLIC_ID_ALPHABET) for _ in range(10))
+
+
+def _window(s: Settings) -> scheduling.Window:
+    return scheduling.Window(
+        start_hour=s.autopost_window_start_hour_msk,
+        end_hour=s.autopost_window_end_hour_msk,
+        gap=timedelta(minutes=s.autopost_min_gap_minutes),
+    )
+
+
+# ── ошибки ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _not_found() -> AppError:
+    return AppError("autopost_post_not_found", "Пост не найден.", 404)
+
+
+def _bad_status(status: str, allowed: Sequence[str]) -> AppError:
+    return AppError(
+        "autopost_bad_status",
+        "Это действие недоступно в текущем статусе поста.",
+        409,
+        {"status": status, "allowed": list(allowed)},
+    )
+
+
+def _version_conflict(current: int) -> AppError:
+    return AppError(
+        "autopost_version_conflict",
+        "Пост уже изменили. Обнови карточку.",
+        409,
+        {"version": current},
+    )
+
+
+def _disabled() -> AppError:
+    return AppError("autopost_disabled", "Автопостинг выключен (AUTOPOST_ENABLED).", 409)
+
+
+def _account_gone() -> AppError:
+    return AppError(
+        "autopost_account_deleted",
+        "Аккаунт отдающей удалён или заблокирован: этот пост публиковать нельзя.",
+        409,
+    )
+
+
+async def _giver_gone(
+    session: AsyncSession, deal_id: int | None, now: datetime, *, lock: bool = False
+) -> bool:
+    """Отдающая сделки удалена или в бане. `lock` — `FOR SHARE` на её строку: удаление аккаунта
+    и бан пишут в ту же строку, поэтому до конца нашей транзакции они ждут нас, а мы, если они
+    успели раньше, читаем уже их итог (READ COMMITTED перечитывает строку после ожидания)."""
+    if deal_id is None:
+        return False
+    q = select(User.deleted_at, User.banned_until).join(Deal, Deal.giver_id == User.id)
+    q = q.where(Deal.id == deal_id)
+    if lock:
+        q = q.with_for_update(read=True, of=User)
+    row = (await session.execute(q)).first()
+    if row is None:
+        return True
+    deleted_at, banned_until = row
+    return deleted_at is not None or (banned_until is not None and banned_until > now)
+
+
+# ── шаблоны текста ─────────────────────────────────────────────────────────────────────────────
+
+
+async def user_names(session: AsyncSession, ids: set[int | None]) -> dict[int, str]:
+    """id модератора → имя для CRM (`updated_by`, `decided_by`)."""
+    clean = {i for i in ids if i}
+    if not clean:
+        return {}
+    rows = await session.execute(select(User.id, User.name).where(User.id.in_(clean)))
+    return {uid: name for uid, name in rows.all() if name}
+
+
+def text_template_out(
+    t: AutopostTextTemplate, names: dict[int, str] | None = None
+) -> schemas.TextTemplateOut:
+    return schemas.TextTemplateOut(
+        id=t.id,
+        kind=t.kind,
+        name=t.name,
+        body=t.body,
+        is_active=t.is_active,
+        archived_at=t.archived_at,
+        placeholders=placeholders.used(t.body),
+        updated_at=t.updated_at,
+        updated_by=(names or {}).get(t.updated_by) if t.updated_by else None,
+    )
+
+
+async def list_text_templates(
+    session: AsyncSession, *, kind: AutopostKind | None, archived: bool
+) -> list[AutopostTextTemplate]:
+    q = select(AutopostTextTemplate)
+    if kind is not None:
+        q = q.where(AutopostTextTemplate.kind == kind.value)
+    q = q.where(
+        AutopostTextTemplate.archived_at.is_not(None)
+        if archived
+        else AutopostTextTemplate.archived_at.is_(None)
+    )
+    return list(await session.scalars(q.order_by(AutopostTextTemplate.id)))
+
+
+async def create_text_template(
+    session: AsyncSession,
+    *,
+    kind: AutopostKind,
+    name: str,
+    body: str,
+    is_active: bool,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostTextTemplate:
+    placeholders.raise_first(placeholders.check_template(kind, body))
+    t = AutopostTextTemplate(
+        kind=kind.value,
+        name=name.strip(),
+        body=body,
+        is_active=is_active,
+        created_by=actor_id,
+        updated_by=actor_id,
+    )
+    session.add(t)
+    await session.flush()
+    audit_service.record(
+        session,
+        AdminAuditAction.AUTOPOST_TEMPLATE_CREATE,
+        moderator_id=actor_id,
+        moderator_ip=actor_ip,
+        target_type="autopost_text_template",
+        target_id=t.id,
+    )
+    await session.commit()
+    await session.refresh(t)
+    return t
+
+
+async def update_text_template(
+    session: AsyncSession,
+    *,
+    template_id: int,
+    name: str | None,
+    body: str | None,
+    is_active: bool | None,
+    archived: bool | None,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostTextTemplate:
+    t = await session.get(AutopostTextTemplate, template_id, with_for_update=True)
+    if t is None:
+        raise AppError("autopost_template_not_found", "Шаблон не найден.", 404)
+    if body is not None:
+        placeholders.raise_first(placeholders.check_template(AutopostKind(t.kind), body))
+        t.body = body
+    if name is not None:
+        t.name = name.strip()
+    if is_active is not None:
+        t.is_active = is_active
+    action = AdminAuditAction.AUTOPOST_TEMPLATE_UPDATE
+    if archived is not None:
+        if archived and t.archived_at is None:
+            t.archived_at = _now()
+            t.is_active = False
+            action = AdminAuditAction.AUTOPOST_TEMPLATE_ARCHIVE
+        elif not archived:
+            t.archived_at = None
+    t.updated_by = actor_id
+    t.updated_at = _now()
+    audit_service.record(
+        session,
+        action,
+        moderator_id=actor_id,
+        moderator_ip=actor_ip,
+        target_type="autopost_text_template",
+        target_id=t.id,
+    )
+    await session.commit()
+    await session.refresh(t)
+    return t
+
+
+def preview(kind: AutopostKind, body: str) -> schemas.TextPreviewOut:
+    """Превью на примерах. Ошибки проверки здесь не 422, а `warnings` — форма показывает их
+    по мере набора; сохранить такой шаблон всё равно нельзя."""
+    problems = placeholders.check_template(kind, body)
+    text = placeholders.substitute(body, placeholders.examples(kind))
+    return schemas.TextPreviewOut(
+        text=text,
+        length=placeholders.caption_length(text),
+        warnings=[p.message for p in problems],
+    )
+
+
+# ── шаблоны креативов ──────────────────────────────────────────────────────────────────────────
+
+
+async def list_creative_templates(
+    session: AsyncSession, storage: StorageProvider, *, kind: AutopostKind | None
+) -> list[schemas.CreativeTemplateOut]:
+    q = select(AutopostCreativeTemplate).order_by(AutopostCreativeTemplate.id)
+    if kind is not None:
+        q = q.where(AutopostCreativeTemplate.kind == kind.value)
+    return [
+        schemas.CreativeTemplateOut(
+            id=c.id,
+            kind=c.kind,
+            key=c.key,
+            png_url=storage.url(c.png_key),
+            layouts=list(c.layouts),
+            is_active=c.is_active,
+        )
+        for c in await session.scalars(q)
+    ]
+
+
+# ── сериализация поста ─────────────────────────────────────────────────────────────────────────
+
+
+async def post_out(
+    session: AsyncSession, storage: StorageProvider, s: Settings, p: AutopostPost
+) -> schemas.PostOut:
+    return (await posts_out(session, storage, s, [p]))[0]
+
+
+async def posts_out(
+    session: AsyncSession, storage: StorageProvider, s: Settings, posts: Sequence[AutopostPost]
+) -> list[schemas.PostOut]:
+    look_ids = {p.post_look_id for p in posts if p.post_look_id}
+    looks: dict[int, PostLook] = {}
+    if look_ids:
+        looks = {
+            pl.id: pl
+            for pl in await session.scalars(select(PostLook).where(PostLook.id.in_(look_ids)))
+        }
+    product_ids = sorted(
+        {
+            int(m["product_id"])
+            for pl in looks.values()
+            for m in pl.members
+            if m.get("product_id") is not None
+        }
+    )
+    products: dict[int, tuple[ShopProduct, ShopStore]] = {}
+    if product_ids:
+        rows = await session.execute(
+            select(ShopProduct, ShopStore)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .where(ShopProduct.id.in_(product_ids))
+        )
+        products = {prod.id: (prod, st) for prod, st in rows.all()}
+    deal_ids = {p.deal_id for p in posts if p.deal_id}
+    deals: dict[int, tuple[Deal, User | None]] = {}
+    if deal_ids:
+        rows2 = await session.execute(
+            select(Deal, User)
+            .outerjoin(User, User.id == Deal.giver_id)
+            .where(Deal.id.in_(deal_ids))
+        )
+        deals = {d.id: (d, u) for d, u in rows2.all()}
+
+    names = await user_names(session, {p.decided_by for p in posts})
+    now = _now()
+    out: list[schemas.PostOut] = []
+    for p in posts:
+        look = None
+        pl = looks.get(p.post_look_id) if p.post_look_id else None
+        if pl is not None:
+            members = []
+            for m in pl.members:
+                pid = int(m["product_id"])
+                pair = products.get(pid)
+                prod, st = pair if pair else (None, None)
+                ps = packshot_state.member(p.packshots, pid, now)
+                members.append(
+                    schemas.PostLookMemberAdmin(
+                        product_id=pid,
+                        title=prod.title if prod else None,
+                        store_name=shop_service.brand_name(st.connector_key, st.name)
+                        if st
+                        else None,
+                        photo_url=_photo_url(storage, prod) if prod else None,
+                        admin_url=f"/shop/stores?store={st.id}&product={pid}" if st else None,
+                        packshot_status=cast(schemas.PackshotStatusLit, ps.status),
+                        packshot_url=packshot_state.url(storage, ps),
+                        packshot_error=ps.error,
+                    )
+                )
+            look = schemas.PostLookAdmin(members=members)
+        deal = None
+        flags = schemas.PostFlags()
+        if p.deal_id and p.deal_id in deals:
+            d, giver = deals[p.deal_id]
+            values = (p.data or {}).get("values") or {}
+            deal = schemas.PostDealAdmin(
+                id=d.id,
+                city=values.get("city"),
+                category=values.get("category"),
+                settled_by=d.settled_by,
+                settled_at=d.settled_at,
+            )
+            flags = schemas.PostFlags(
+                account_deleted=bool(giver is not None and giver.deleted_at is not None)
+            )
+        out.append(
+            schemas.PostOut(
+                id=p.id,
+                kind=p.kind,
+                status=p.status,
+                text=p.text,
+                image_url=storage.url(p.image_key) if p.image_key else None,
+                data=p.data or {},
+                for_date=p.for_date,
+                deal_id=p.deal_id,
+                post_look_public_id=pl.public_id if pl else None,
+                text_template_id=p.text_template_id,
+                creative_template_id=p.creative_template_id,
+                version=p.version,
+                scheduled_for=p.scheduled_for,
+                published_at=p.published_at,
+                tg_message_url=links.message_url(s, p.tg_chat_id, p.tg_message_id),
+                fail_reason=p.fail_reason,
+                decided_by=names.get(p.decided_by) if p.decided_by else None,
+                decided_at=p.decided_at,
+                created_at=p.created_at,
+                look=look,
+                deal=deal,
+                flags=flags,
+                out_of_turn=p.out_of_turn,
+                packshot_ready=_packshot_ready(p, pl, now),
+            )
+        )
+    return out
+
+
+def _packshot_ready(p: AutopostPost, pl: PostLook | None, now: datetime) -> bool:
+    """§12.1: образ дня публикуется только с пэкшотами всех вещей. У сделки пэкшотов нет."""
+    if p.kind != AutopostKind.DAILY_LOOK.value:
+        return True
+    if pl is None:
+        return False
+    return packshot_state.ready(
+        p.packshots, packshot_state.member_ids(pl.members), now, p.image_key
+    )
+
+
+def _preview_entry(prod: ShopProduct) -> dict[str, Any] | None:
+    for pic in ordered_pictures(prod):
+        if isinstance(pic, dict) and pic.get("preview_key"):
+            return pic
+    return None
+
+
+def _photo_url(storage: StorageProvider, prod: ShopProduct) -> str | None:
+    entry = _preview_entry(prod)
+    if entry is not None:
+        return storage.url(str(entry["preview_key"]))
+    for pic in prod.pictures or []:
+        src = pic.get("src") if isinstance(pic, dict) else pic
+        if src:
+            return str(src)
+    return None
+
+
+async def list_posts(
+    session: AsyncSession,
+    *,
+    statuses: Sequence[AutopostStatus] | None,
+    kind: AutopostKind | None,
+    page: int,
+    limit: int,
+) -> tuple[list[AutopostPost], int]:
+    where: list[ColumnElement[bool]] = []
+    if statuses:
+        where.append(AutopostPost.status.in_([x.value for x in statuses]))
+    if kind is not None:
+        where.append(AutopostPost.kind == kind.value)
+    total = int(await session.scalar(select(func.count(AutopostPost.id)).where(*where)) or 0)
+    rows = await session.scalars(
+        select(AutopostPost)
+        .where(*where)
+        .order_by(
+            func.coalesce(AutopostPost.scheduled_for, AutopostPost.created_at).desc(),
+            AutopostPost.id.desc(),
+        )
+        .offset((page - 1) * limit)
+        .limit(limit)
+    )
+    return list(rows), total
+
+
+async def get_post(session: AsyncSession, post_id: int) -> AutopostPost:
+    p = await session.get(AutopostPost, post_id)
+    if p is None:
+        raise _not_found()
+    return p
+
+
+async def _locked(session: AsyncSession, post_id: int) -> AutopostPost:
+    p = await session.scalar(
+        select(AutopostPost).where(AutopostPost.id == post_id).with_for_update()
+    )
+    if p is None:
+        raise _not_found()
+    return p
+
+
+def _check(p: AutopostPost, version: int | None, allowed: Sequence[str]) -> None:
+    if version is not None and p.version != version:
+        raise _version_conflict(p.version)
+    if p.status not in allowed:
+        raise _bad_status(p.status, allowed)
+
+
+def _touch(p: AutopostPost) -> None:
+    p.version += 1
+    p.updated_at = _now()
+
+
+def _audit(
+    session: AsyncSession,
+    action: AdminAuditAction,
+    p: AutopostPost,
+    actor_id: int | None,
+    actor_ip: str | None,
+    reason: str | None = None,
+) -> None:
+    audit_service.record(
+        session,
+        action,
+        moderator_id=actor_id,
+        moderator_ip=actor_ip,
+        target_type="autopost_post",
+        target_id=p.id,
+        reason=reason,
+    )
+
+
+# ── правки из CRM ──────────────────────────────────────────────────────────────────────────────
+
+
+async def edit_text(
+    session: AsyncSession,
+    *,
+    post_id: int,
+    text: str,
+    version: int,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    placeholders.raise_first(placeholders.check_post_text(text))
+    p.text = text
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_EDIT, p, actor_id, actor_ip)
+    await session.commit()
+    return p
+
+
+async def _busy_times(session: AsyncSession, s: Settings, *, exclude_id: int) -> list[datetime]:
+    gap = timedelta(minutes=s.autopost_min_gap_minutes)
+    since = _now() - gap - timedelta(minutes=1)
+    rows = await session.execute(
+        select(AutopostPost.status, AutopostPost.scheduled_for, AutopostPost.published_at).where(
+            AutopostPost.id != exclude_id,
+            # Внеочередной образ (§12.2) уходит сразу и расписание остальных не двигает.
+            AutopostPost.out_of_turn.is_(False),
+            or_(
+                and_(
+                    AutopostPost.status.in_(
+                        [AutopostStatus.APPROVED.value, AutopostStatus.PUBLISHING.value]
+                    ),
+                    AutopostPost.scheduled_for.is_not(None),
+                ),
+                and_(
+                    AutopostPost.status.in_(
+                        [AutopostStatus.PUBLISHED.value, AutopostStatus.REMOVED.value]
+                    ),
+                    AutopostPost.published_at >= since,
+                ),
+            ),
+        )
+    )
+    out: list[datetime] = []
+    for status, sched, pub in rows.all():
+        if status in (AutopostStatus.PUBLISHED.value, AutopostStatus.REMOVED.value):
+            if pub is not None:
+                out.append(pub)
+        elif sched is not None:
+            out.append(sched)
+    return out
+
+
+async def _look_holds(session: AsyncSession, s: Settings) -> dict[date, datetime]:
+    """Дни, где образ дня ещё не ушёл: день → момент, который он держит (§5, «образ первым»)."""
+    today = scheduling.msk_date(_now())
+    rows = await session.execute(
+        select(AutopostPost.for_date, AutopostPost.status, AutopostPost.scheduled_for).where(
+            AutopostPost.kind == AutopostKind.DAILY_LOOK.value,
+            AutopostPost.out_of_turn.is_(False),  # сделки внеочередной образ не ждут (§12.2)
+            AutopostPost.for_date >= today,
+            AutopostPost.status.in_(
+                [
+                    AutopostStatus.DRAFT.value,
+                    AutopostStatus.APPROVED.value,
+                    AutopostStatus.PUBLISHING.value,
+                ]
+            ),
+        )
+    )
+    holds: dict[date, datetime] = {}
+    for d, status, sched in rows.all():
+        if d is None:
+            continue
+        if status == AutopostStatus.DRAFT.value or sched is None:
+            holds[d] = scheduling.msk_at(d, s.autopost_window_start_hour_msk)
+        else:
+            holds[d] = sched
+    return holds
+
+
+async def _look_pending(session: AsyncSession, d: date) -> bool:
+    """Образ дня `d` ещё не ушёл: черновик или одобрен (у `publishing` своя проверка)."""
+    n = await session.scalar(
+        select(func.count(AutopostPost.id)).where(
+            AutopostPost.kind == AutopostKind.DAILY_LOOK.value,
+            AutopostPost.out_of_turn.is_(False),
+            AutopostPost.for_date == d,
+            AutopostPost.status.in_(_EDITABLE),
+        )
+    )
+    return bool(n)
+
+
+async def _schedule(
+    session: AsyncSession,
+    s: Settings,
+    p: AutopostPost,
+    *,
+    now: datetime | None = None,
+    earliest: datetime | None = None,
+) -> datetime:
+    now = now or _now()
+    if p.out_of_turn:
+        # §12.2: одобренный внеочередной образ уходит сразу — без окна 09–21 и паузы 2 ч.
+        return now
+    w = _window(s)
+    taken = await _busy_times(session, s, exclude_id=p.id)
+    if p.kind == AutopostKind.DAILY_LOOK.value and p.for_date is not None:
+        day = scheduling.msk_at(p.for_date, w.start_hour)
+        return scheduling.slot(
+            now=now, taken=taken, w=w, earliest=max(day, earliest) if earliest else day
+        )
+    # Сделка: не раньше 11:00 своего дня (09:00 за образом) и не раньше слота неушедшего образа
+    # + интервал (§5, tester M-2).
+    return scheduling.slot(
+        now=now,
+        taken=taken,
+        w=w,
+        earliest=earliest,
+        look_hold=await _look_holds(session, s),
+        deal=True,
+    )
+
+
+async def approve(
+    session: AsyncSession,
+    s: Settings,
+    *,
+    post_id: int,
+    version: int,
+    actor_id: int,
+    actor_ip: str | None,
+    enqueue: SendEnqueuer | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, version, (AutopostStatus.DRAFT.value,))
+    if not p.image_key:
+        raise AppError("autopost_no_image", "У поста нет креатива: собери его заново.", 409)
+    if p.kind == AutopostKind.DEAL_DONE.value and await _giver_gone(session, p.deal_id, _now()):
+        raise _account_gone()
+    if p.kind == AutopostKind.DAILY_LOOK.value:
+        pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+        if not _packshot_ready(p, pl, _now()):
+            # §12.1 (владелец): без пэкшотов всех вещей образ не публикуется.
+            raise AppError(
+                "autopost_packshot_required",
+                "Сначала пэкшоты всех вещей образа: «Пэкшотить».",
+                409,
+            )
+    p.status = AutopostStatus.APPROVED.value
+    p.decided_by = actor_id
+    p.decided_at = _now()
+    p.fail_reason = None
+    p.scheduled_for = await _schedule(session, s, p)
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_APPROVE, p, actor_id, actor_ip)
+    await session.commit()
+    if enqueue is not None:
+        await _safe_enqueue(enqueue, p)
+    return p
+
+
+async def _safe_enqueue(enqueue: SendEnqueuer, p: AutopostPost) -> None:
+    """Отложенная задача отправки. Не поставилась — не беда: крон-страховка подберёт пост по
+    `scheduled_for` (минуты :29 и :59)."""
+    if p.scheduled_for is None:
+        return
+    try:
+        await enqueue(p.id, p.version, p.scheduled_for)
+    except Exception:  # noqa: BLE001
+        _log.warning("autopost: enqueue send #%s failed, cron will pick it up", p.id)
+
+
+async def unapprove(
+    session: AsyncSession, *, post_id: int, version: int, actor_id: int, actor_ip: str | None
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, version, (AutopostStatus.APPROVED.value,))
+    p.status = AutopostStatus.DRAFT.value
+    p.scheduled_for = None
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_UNAPPROVE, p, actor_id, actor_ip)
+    await session.commit()
+    return p
+
+
+def _deal_files(p: AutopostPost) -> list[str]:
+    """Файлы поста о сделке, которые уходят вместе с отказом от публикации (privacy §6.4): копия
+    фото вещи и креатив с ней. У образа дня в креативе только фото магазинов — его храним."""
+    if p.kind != AutopostKind.DEAL_DONE.value:
+        return []
+    keys = [k for k in (p.source_photo_key, p.image_key) if k]
+    p.source_photo_key = None
+    p.image_key = None
+    return keys
+
+
+async def _delete_files(storage: StorageProvider, keys: Sequence[str]) -> None:
+    for k in keys:
+        try:
+            await storage.delete(k)
+        except Exception:  # noqa: BLE001 — уборка best-effort; ключ останется сиротой
+            _log.warning("autopost: storage delete failed for %s", k.split("/", 1)[0])
+
+
+async def reject(
+    session: AsyncSession,
+    storage: StorageProvider,
+    *,
+    post_id: int,
+    reason: str,
+    version: int,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    p.status = AutopostStatus.REJECTED.value
+    p.fail_reason = reason.strip()[:300]
+    p.scheduled_for = None
+    p.decided_by = actor_id
+    p.decided_at = _now()
+    keys = _deal_files(p)
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_REJECT, p, actor_id, actor_ip, reason)
+    await session.commit()
+    await _delete_files(storage, keys)
+    return p
+
+
+async def retry(
+    session: AsyncSession,
+    s: Settings,
+    *,
+    post_id: int,
+    actor_id: int,
+    actor_ip: str | None,
+    enqueue: SendEnqueuer | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, None, (AutopostStatus.FAILED.value,))
+    if not p.image_key:
+        raise AppError(
+            "autopost_no_image",
+            "Пост не собрался, отправлять нечего. Для образа дня — «Собрать заново».",
+            409,
+        )
+    if (
+        p.kind == AutopostKind.DAILY_LOOK.value
+        and not p.out_of_turn  # внеочередной не привязан к своему дню (§12.2)
+        and p.for_date is not None
+        and p.for_date < scheduling.msk_date(_now())
+    ):
+        # Вчерашний образ сегодня уже не «образ дня» (tester L-9): его день прошёл.
+        raise AppError(
+            "autopost_day_passed", "День этого образа прошёл: повторять его поздно.", 409
+        )
+    if p.kind == AutopostKind.DEAL_DONE.value and await _giver_gone(session, p.deal_id, _now()):
+        raise _account_gone()
+    p.status = AutopostStatus.APPROVED.value
+    p.fail_reason = None
+    p.attempts = 0
+    p.scheduled_for = await _schedule(session, s, p)
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_RETRY, p, actor_id, actor_ip)
+    await session.commit()
+    if enqueue is not None:
+        await _safe_enqueue(enqueue, p)
+    return p
+
+
+async def mark_published(
+    session: AsyncSession,
+    s: Settings,
+    *,
+    post_id: int,
+    tg_message_url: str | None,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, None, (AutopostStatus.FAILED.value,))
+    p.status = AutopostStatus.PUBLISHED.value
+    p.published_at = p.published_at or _now()
+    p.tg_chat_id = p.tg_chat_id or (s.tg_channel_chat_id or None)
+    mid = links.message_id_from_url(tg_message_url)
+    if mid is not None:
+        p.tg_message_id = mid
+    p.fail_reason = None
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_MARK_PUBLISHED, p, actor_id, actor_ip)
+    await session.commit()
+    return p
+
+
+async def remove(
+    session: AsyncSession,
+    storage: StorageProvider,
+    s: Settings,
+    *,
+    post_id: int,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, None, (AutopostStatus.PUBLISHED.value,))
+    if p.tg_message_id and p.tg_chat_id:
+        # Сеть внутри открытой транзакции здесь сознательно: строка поста под локом, второе
+        # нажатие «Снять» ждёт исхода первого, а не шлёт второй deleteMessage.
+        outcome, err = await telegram.delete_message(s, p.tg_chat_id, p.tg_message_id)
+        if outcome == "error":
+            await session.rollback()
+            raise AppError(
+                "autopost_tg_delete_failed",
+                f"Telegram не удалил пост: {err}. Удали руками и повтори.",
+                502,
+            )
+    p.status = AutopostStatus.REMOVED.value
+    keys = _deal_files(p)
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_REMOVE, p, actor_id, actor_ip)
+    await session.commit()
+    await _delete_files(storage, keys)
+    return p
+
+
+async def test_send(
+    session: AsyncSession, storage: StorageProvider, s: Settings, *, post_id: int
+) -> schemas.TestSendOut:
+    p = await get_post(session, post_id)
+    if not s.tg_bot_token or not s.tg_channel_test_chat_id:
+        return schemas.TestSendOut(ok=False, error="Не задан бот или служебный чат.")
+    if not p.image_key:
+        return schemas.TestSendOut(ok=False, error="У поста нет креатива.")
+    try:
+        image = await storage.get(p.image_key)
+    except Exception:  # noqa: BLE001
+        return schemas.TestSendOut(ok=False, error="Креатив не читается из хранилища.")
+    public_id = await _public_id(session, p)
+    res = await telegram.send_photo(
+        s,
+        s.tg_channel_test_chat_id,
+        image,
+        p.text,
+        links.button(s, AutopostKind(p.kind), public_id),
+    )
+    return schemas.TestSendOut(
+        ok=res.outcome == "ok", error=None if res.outcome == "ok" else res.error
+    )
+
+
+async def _public_id(session: AsyncSession, p: AutopostPost) -> str | None:
+    if not p.post_look_id:
+        return None
+    pl = await session.get(PostLook, p.post_look_id)
+    return pl.public_id if pl else None
+
+
+# ── генерация: общее ───────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Deps:
+    """То, что генерации нужно снаружи. В API — из зависимостей, в воркере — из контекста."""
+
+    redis: Redis
+    storage: StorageProvider
+    weather: WeatherProvider
+    #: Скачивание фото товара по ссылке фида (запасной путь). Подменяется в тестах.
+    fetch_url: Callable[[str], Awaitable[bytes | None]] | None = None
+
+
+def _rnd(seed: int) -> random.Random:
+    return random.Random(seed)  # noqa: S311 — воспроизводимый выбор, не криптография
+
+
+async def _last_template_ids(
+    session: AsyncSession, kind: AutopostKind
+) -> tuple[int | None, int | None]:
+    """Шаблоны текста и креатива прошлого поста этого вида (не повторяем подряд, §4.1/§8)."""
+    row = (
+        await session.execute(
+            select(AutopostPost.text_template_id, AutopostPost.creative_template_id)
+            .where(AutopostPost.kind == kind.value, AutopostPost.image_key.is_not(None))
+            .order_by(AutopostPost.created_at.desc(), AutopostPost.id.desc())
+            .limit(1)
+        )
+    ).first()
+    return (row[0], row[1]) if row else (None, None)
+
+
+def _shuffled_without(items: list[Any], avoid_id: int | None, rnd: random.Random) -> list[Any]:
+    """Случайный порядок; прошлый — в конец (если других нет, он всё же годится)."""
+    pool = list(items)
+    rnd.shuffle(pool)
+    return [x for x in pool if x.id != avoid_id] + [x for x in pool if x.id == avoid_id]
+
+
+async def _active_text_templates(
+    session: AsyncSession, kind: AutopostKind
+) -> list[AutopostTextTemplate]:
+    return list(
+        await session.scalars(
+            select(AutopostTextTemplate)
+            .where(
+                AutopostTextTemplate.kind == kind.value,
+                AutopostTextTemplate.is_active.is_(True),
+                AutopostTextTemplate.archived_at.is_(None),
+            )
+            .order_by(AutopostTextTemplate.id)
+        )
+    )
+
+
+async def _active_creatives(
+    session: AsyncSession, kind: AutopostKind
+) -> list[AutopostCreativeTemplate]:
+    return list(
+        await session.scalars(
+            select(AutopostCreativeTemplate)
+            .where(
+                AutopostCreativeTemplate.kind == kind.value,
+                AutopostCreativeTemplate.is_active.is_(True),
+            )
+            .order_by(AutopostCreativeTemplate.id)
+        )
+    )
+
+
+def _pick_text(
+    templates: list[AutopostTextTemplate], values: dict[str, str | None]
+) -> tuple[AutopostTextTemplate, str] | None:
+    """Первый шаблон, для которого есть все значения (§8: нет формы города → другой шаблон)."""
+    for t in templates:
+        if placeholders.missing_values(t.body, values):
+            continue
+        text = placeholders.substitute(t.body, values)
+        if placeholders.check_post_text(text):
+            continue  # значение породило запрещённое слово или перебор длины — мимо
+        return t, text
+    return None
+
+
+async def _render_and_store(
+    storage: StorageProvider,
+    creative: AutopostCreativeTemplate,
+    photos: list[bytes],
+    texts: dict[str, str | None],
+) -> str:
+    template_png = await storage.get(creative.png_key)
+    jpeg = await asyncio.to_thread(render.render, template_png, creative.geometry, photos, texts)
+    key = f"tgpost/posts/{uuid4().hex}.jpg"
+    await storage.put(key, jpeg, "image/jpeg")
+    return key
+
+
+async def _notify(
+    sm: async_sessionmaker[AsyncSession] | None,
+    redis: Redis,
+    event: ops_notify.OpsEvent,
+    p: AutopostPost,
+) -> None:
+    if sm is None:
+        return
+    payload: dict[str, object] = {"post_id": p.id, "kind": p.kind}
+    if event is ops_notify.OpsEvent.AUTOPOST_FAILED:
+        payload["reason"] = (p.fail_reason or "")[:160]
+    await ops_notify.send(sm, redis, get_settings(), event=event, entity_id=p.id, payload=payload)
+
+
+# ── генерация: образ дня (§4.1) ────────────────────────────────────────────────────────────────
+
+
+def _avg_snapshot(snaps: list[WeatherSnapshot]) -> WeatherSnapshot:
+    """«Средние условия» трёх городов — среднее полей снимков (для подборщика)."""
+
+    def avg(name: str) -> float | None:
+        vals = [getattr(x, name) for x in snaps if getattr(x, name) is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    conds = [x.condition for x in snaps]
+    return WeatherSnapshot(
+        temp_c=avg("temp_c") or 0.0,
+        feels_like_c=avg("feels_like_c") or 0.0,
+        wind_ms=avg("wind_ms") or 0.0,
+        condition=max(set(conds), key=conds.count) if conds else "",
+        humidity=avg("humidity") or 0.0,
+        precip_mm_h=avg("precip_mm_h") or 0.0,
+        window_min_feels_c=avg("window_min_feels_c"),
+        window_max_feels_c=avg("window_max_feels_c"),
+        window_swing_c=avg("window_swing_c"),
+        window_hours=min(x.window_hours for x in snaps),
+        precip_max_mm_h=avg("precip_max_mm_h") or 0.0,
+        wind_max_ms=avg("wind_max_ms") or 0.0,
+    )
+
+
+async def _weather3(deps: Deps, s: Settings) -> tuple[dict[str, int | None], list[WeatherSnapshot]]:
+    temps: dict[str, int | None] = {}
+    snaps: list[WeatherSnapshot] = []
+    for code, city, _label in wording.LOOK_CITIES:
+        snap = await weather_mod.get(deps.redis, deps.weather, s, city)
+        # «Ощущается как» (владелец 07.10): одеваются по ощущению, а не по термометру.
+        temps[code] = round(snap.feels_like_c) if snap is not None else None
+        if snap is not None:
+            snaps.append(snap)
+    return temps, snaps
+
+
+def has_box(prod: ShopProduct) -> bool:
+    """У товара есть рамка вещи на кадре для шкафа (D-0.46): пэкшот режется по ней (§12.1)."""
+    frame = wardrobe_frame(prod)
+    return frame is not None and frame.box is not None
+
+
+Pool = dict[int, tuple[ShopProduct, str]]
+
+
+async def _look_pool(session: AsyncSession, now: datetime) -> tuple[Pool, set[int]]:
+    """Популярные товары на группу: больше сохранений за 30 дней, при равенстве свежее. Без
+    пользователя, лента Shop (не Kids), в наличии, с превью; без товаров из постов 14 дней.
+
+    §12.1: вторым числом — товары с рамкой вещи (`has_box`). На группу берём до
+    `POOL_PER_GROUP` с рамкой и столько же без неё (запасной путь), поэтому и окно запроса шире:
+    рамка есть не у каждого популярного товара."""
+    recent_rows = await session.scalars(
+        select(PostLook.members).where(
+            PostLook.for_date >= scheduling.msk_date(now) - timedelta(days=REPEAT_QUARANTINE_DAYS)
+        )
+    )
+    recent = {int(m["product_id"]) for members in recent_rows for m in members}
+    favs = (
+        select(ShopFavorite.product_id, func.count(ShopFavorite.id).label("n"))
+        .where(ShopFavorite.created_at >= now - timedelta(days=POPULARITY_DAYS))
+        .group_by(ShopFavorite.product_id)
+        .subquery()
+    )
+    out: Pool = {}
+    boxed: set[int] = set()
+    for group in LOOK_GROUPS:
+        rows = await session.scalars(
+            select(ShopProduct)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .outerjoin(favs, favs.c.product_id == ShopProduct.id)
+            .where(
+                Category.group_key == group,
+                *shop_service._visible_where("main"),
+                ShopProduct.id.not_in(list(recent) or [0]),
+            )
+            .order_by(
+                func.coalesce(favs.c.n, 0).desc(),
+                ShopProduct.first_seen_at.desc(),
+                ShopProduct.id.desc(),
+            )
+            .limit(POOL_PER_GROUP * 6)
+        )
+        with_box = without_box = 0
+        for prod in rows:
+            if _preview_entry(prod) is None:
+                continue
+            if has_box(prod):
+                if with_box >= POOL_PER_GROUP:
+                    continue
+                with_box += 1
+                boxed.add(int(prod.id))
+            else:
+                if without_box >= POOL_PER_GROUP:
+                    continue
+                without_box += 1
+            out[int(prod.id)] = (prod, group)
+    return out, boxed
+
+
+def look_stages(pool: Pool, boxed: set[int]) -> list[Pool]:
+    """Пулы для подборщика по убыванию предпочтения (§12.1, «предпочитает товары с рамкой»):
+    только с рамкой → с рамкой, а в группах, где таких нет, любые → все. Одинаковые ступени
+    схлопываются."""
+    only = {pid: v for pid, v in pool.items() if pid in boxed}
+    groups_boxed = {g for _p, g in only.values()}
+    mixed = {pid: v for pid, v in pool.items() if pid in boxed or v[1] not in groups_boxed}
+    stages: list[Pool] = []
+    for st in (only, mixed, pool):
+        if st and all(set(st) != set(prev) for prev in stages):
+            stages.append(st)
+    return stages
+
+
+def _transient(prod: ShopProduct, group: str) -> WardrobeItem:
+    """Товар как временная вещь шкафа для подборщика (как `shop_look_card._transient`, только
+    без пользователя)."""
+    return WardrobeItem(
+        id=-int(prod.id),
+        user_id=0,
+        source_type=WardrobeSourceType.SHOP_PRODUCT,
+        group_key=group,
+        category_key=prod.category_key,
+        title=prod.title,
+    )
+
+
+def assemble_look(
+    pool: dict[int, tuple[ShopProduct, str]],
+    cond: Any,
+    *,
+    n: int,
+    seed: int,
+) -> list[tuple[LookSlot, ShopProduct]] | None:
+    """Образ ровно из `n` вещей тем же подборщиком, что у карточки образа: без слоёного скелета,
+    не больше одной вещи из магазина. Случайность — от `seed` (дата): повтор даёт тот же образ."""
+    items = [_transient(p, g) for p, g in pool.values()]
+    for o in outfit_service.generate(items, cond, count=60, seed=seed):
+        slots = [slot for slot, _wi in o.members]
+        if LookSlot.DRESS in slots and (LookSlot.TOP in slots or LookSlot.BOTTOM in slots):
+            continue
+        if len(o.members) != n:
+            continue
+        prods = [pool[-wi.id][0] for _slot, wi in o.members]
+        if len({p.store_id for p in prods}) != len(prods):
+            continue
+        return [(slot, pool[-wi.id][0]) for slot, wi in o.members]
+    return None
+
+
+async def _product_photo(deps: Deps, prod: ShopProduct) -> bytes | None:
+    entry = _preview_entry(prod)
+    if entry is not None:
+        try:
+            return await deps.storage.get(str(entry["preview_key"]))
+        except Exception:  # noqa: BLE001 — превью пропало: запасной путь по ссылке фида
+            _log.warning("autopost: preview missing for product #%s", prod.id)
+    src = None
+    for pic in ordered_pictures(prod):
+        src = pic.get("src") if isinstance(pic, dict) else pic
+        if src:
+            break
+    if not src:
+        return None
+    if deps.fetch_url is not None:
+        return await deps.fetch_url(str(src))
+    async with shop_media.guarded_client(20.0) as client:
+        return await shop_media.download_image(client, str(src), max_bytes=15 * 1024 * 1024)
+
+
+def look_values(
+    temps: dict[str, int | None], conditions: list[str], words: list[str], d: date
+) -> dict[str, str | None]:
+    return {
+        "temps": wording.temps_line(temps),
+        "items": wording.join_items(words),
+        "temp_msk": wording.temp_text(temps.get("msk")),
+        "temp_kzn": wording.temp_text(temps.get("kzn")),
+        "temp_spb": wording.temp_text(temps.get("spb")),
+        "weather": wording.weather_word(conditions),
+        "weekday": wording.weekday_in(d),
+        "date": wording.date_text(d),
+        # Одна тихая строка под заголовком креатива (владелец 07.10: «каша из текста» из четырёх
+        # отдельных подписей): день · температуры · погода. Только для креатива, в подписи поста
+        # эти части подставляются по отдельности.
+        "meta": " · ".join(
+            part
+            for part in (
+                wording.weekday_in(d),
+                wording.temps_line(temps),
+                wording.weather_word(conditions),
+            )
+            if part
+        ),
+    }
+
+
+async def _live_daily(session: AsyncSession, d: date) -> AutopostPost | None:
+    live: AutopostPost | None = await session.scalar(
+        select(AutopostPost).where(
+            AutopostPost.kind == AutopostKind.DAILY_LOOK.value,
+            AutopostPost.out_of_turn.is_(False),
+            AutopostPost.for_date == d,
+            AutopostPost.status.not_in(_LIVE_DAY_EXCLUDED),
+        )
+    )
+    return live
+
+
+async def generate_daily_look(
+    sm: async_sessionmaker[AsyncSession],
+    deps: Deps,
+    s: Settings,
+    *,
+    now: datetime | None = None,
+    actor_id: int | None = None,
+    actor_ip: str | None = None,
+    notify: bool = True,
+    out_of_turn: bool = False,
+) -> AutopostPost | None:
+    """Черновик образа дня (§4.1). `None` — у дня уже есть живой пост (второй запуск ничего не
+    делает). Не собралось — пост `failed` с причиной, видно в CRM.
+
+    `out_of_turn` (§12.2) — внеочередной образ по кнопке модератора: собирается всегда, даже
+    если образ дня уже есть; товары образов последних 14 дней (и сегодняшнего) не берёт, так
+    что выходит другой образ."""
+    now = now or _now()
+    d = scheduling.msk_date(now)
+    async with sm() as session:
+        live = None if out_of_turn else await _live_daily(session, d)
+        if live is not None:
+            # «Собрать заново» поверх несобравшегося дня: такой пост без креатива — освобождаем
+            # день (в отклонённые, с прежней причиной), иначе он держал бы день до полуночи.
+            if (
+                actor_id is not None
+                and live.status == AutopostStatus.FAILED.value
+                and not live.image_key
+            ):
+                live = await _locked(session, live.id)
+                live.status = AutopostStatus.REJECTED.value
+                live.fail_reason = f"пересобран: {live.fail_reason or ''}"[:300]
+                _touch(live)
+                await session.commit()
+            else:
+                return None
+
+        temps, snaps = await _weather3(deps, s)
+        values: dict[str, str | None] = {}
+        reason: str | None = None
+        members: list[tuple[LookSlot, ShopProduct]] | None = None
+        creative: AutopostCreativeTemplate | None = None
+        chosen: tuple[AutopostTextTemplate, str] | None = None
+        photos: list[bytes] = []
+        prev_text, prev_creative = await _last_template_ids(session, AutopostKind.DAILY_LOOK)
+        # Образ дня воспроизводим от даты; внеочередной — нет: второй за день должен отличаться.
+        seed = secrets.randbits(31) if out_of_turn else d.toordinal()
+        rnd = _rnd(seed)
+        if not snaps:
+            reason = "нет погоды ни в одном из трёх городов"
+        else:
+            cond = conditions_from(_avg_snapshot(snaps))
+            creatives = _shuffled_without(
+                await _active_creatives(session, AutopostKind.DAILY_LOOK), prev_creative, rnd
+            )
+            if not creatives:
+                reason = "нет активного шаблона креатива образа"
+            pool, boxed = await _look_pool(session, now) if creatives else ({}, set())
+            # §12.1: сначала образ из товаров с рамкой вещи (пэкшот режется по ней), остальные —
+            # только если иначе не собирается.
+            for stage in look_stages(pool, boxed):
+                for c in creatives:
+                    for n in sorted(c.layouts, reverse=True):
+                        members = assemble_look(stage, cond, n=n, seed=seed)
+                        if members:
+                            creative = c
+                            break
+                    if creative is not None:
+                        break
+                if creative is not None:
+                    break
+            if creatives and creative is None:
+                reason = "образ не собрался ни под один шаблон креатива"
+            if members and creative is not None:
+                words = [wording.product_word(p.title, p.category_key) for _s, p in members]
+                values = look_values(temps, [x.condition for x in snaps], words, d)
+                chosen = _pick_text(
+                    _shuffled_without(
+                        await _active_text_templates(session, AutopostKind.DAILY_LOOK),
+                        prev_text,
+                        rnd,
+                    ),
+                    values,
+                )
+                if chosen is None:
+                    reason = "нет подходящего шаблона текста"
+                else:
+                    for _slot, prod in members:
+                        data = await _product_photo(deps, prod)
+                        if data is None:
+                            reason = f"нет фото товара #{prod.id}"
+                            break
+                        photos.append(data)
+
+        image_key: str | None = None
+        if reason is None and creative is not None and members:
+            try:
+                image_key = await _render_and_store(deps.storage, creative, photos, values)
+            except Exception as e:  # noqa: BLE001 — любой сбой рендера = failed с причиной
+                _log.warning("autopost: daily look render failed: %s", type(e).__name__)
+                reason = f"креатив не собрался ({type(e).__name__})"
+
+        post_look = None
+        if reason is None and members:
+            post_look = PostLook(
+                public_id=new_public_id(),
+                for_date=d,
+                temps=temps,
+                members=[{"product_id": int(p.id), "slot": slot.value} for slot, p in members],
+                title=f"Образ дня, {wording.date_text(d)}",
+            )
+            session.add(post_look)
+            await session.flush()
+        post = AutopostPost(
+            kind=AutopostKind.DAILY_LOOK.value,
+            status=AutopostStatus.DRAFT.value if reason is None else AutopostStatus.FAILED.value,
+            text_template_id=chosen[0].id if chosen and reason is None else None,
+            creative_template_id=creative.id if creative and reason is None else None,
+            text=chosen[1] if chosen and reason is None else "",
+            data={"values": values, "temps": temps},
+            image_key=image_key,
+            post_look_id=post_look.id if post_look else None,
+            for_date=d,
+            fail_reason=reason,
+            out_of_turn=out_of_turn,
+        )
+        session.add(post)
+        try:
+            await session.flush()
+        except IntegrityError:
+            await session.rollback()
+            if image_key:
+                await _delete_files(deps.storage, [image_key])
+            return None
+        if actor_id is not None:
+            _audit(session, AdminAuditAction.AUTOPOST_POST_GENERATE, post, actor_id, actor_ip)
+        await session.commit()
+    if notify:
+        event = (
+            ops_notify.OpsEvent.AUTOPOST_DRAFT
+            if post.status == AutopostStatus.DRAFT.value
+            else ops_notify.OpsEvent.AUTOPOST_FAILED
+        )
+        await _notify(sm, deps.redis, event, post)
+    return post
+
+
+async def regenerate_daily_look_members(
+    session: AsyncSession, deps: Deps, pl: PostLook, packshots: dict[str, Any] | None = None
+) -> tuple[list[bytes], bool]:
+    """Фото вещей образа для перерисовки креатива и «все ли — пэкшоты». Готовый пэкшот вещи
+    берётся вместо фото магазина (§12.1: «вернуть сырое фото нельзя»)."""
+    ids = [int(m["product_id"]) for m in pl.members]
+    prods = {
+        p.id: p for p in await session.scalars(select(ShopProduct).where(ShopProduct.id.in_(ids)))
+    }
+    now = _now()
+    photos: list[bytes] = []
+    all_packshots = bool(ids)
+    for pid in ids:
+        ps = packshot_state.member(packshots, pid, now)
+        if ps.status == packshot_state.DONE and ps.key:
+            try:
+                photos.append(await deps.storage.get(ps.key))
+                continue
+            except Exception:  # noqa: BLE001 — файл пропал: дальше фото магазина
+                _log.warning("autopost: packshot file missing for product #%s", pid)
+        all_packshots = False
+        prod = prods.get(pid)
+        data = await _product_photo(deps, prod) if prod is not None else None
+        if data is None:
+            raise AppError(
+                "autopost_photo_missing", f"Нет фото товара #{pid}, собрать заново нельзя.", 409
+            )
+        photos.append(data)
+    return photos, all_packshots
+
+
+# ── генерация: сделки Даром (§4.2) ─────────────────────────────────────────────────────────────
+
+
+def deal_values(
+    *, city: str, category_key: str | None, activated_at: datetime | None, settled_at: datetime
+) -> dict[str, str | None]:
+    """Значения плейсхолдеров сделки — ТОЛЬКО ключи реестра `deal_done` (белый список)."""
+    days = None
+    if activated_at is not None:
+        days = (scheduling.msk_date(settled_at) - scheduling.msk_date(activated_at)).days
+    return {
+        "city": city,
+        "city_in": wording.city_in(city),
+        "city_from": wording.city_from(city),
+        "category": wording.category_singular(category_key),
+        "days_text": wording.days_text(days),
+    }
+
+
+def eligible_deals_query(now: datetime, s: Settings) -> Any:
+    """Сделки, о которых можно написать (§4.2), новые первыми. Условия — все сразу:
+
+    - `COMPLETED`, спора по пути не было (`disputed_at` пуст);
+    - «Я забрала» — сразу; автозачёт — только когда закрылось окно пост-спора (D-59) и его не
+      открывали; закрытая админом — мимо;
+    - ни у одной стороны нет бана и удаления;
+    - с передачи не больше 6 дней, фото на месте;
+    (удаление и бан перепроверяются ещё раз в транзакции, которая пишет черновик);
+    - город отдающей из списка 31;
+    - сделку ещё не постили (и не отклоняли), у отдающей не было поста о сделке 7 дней.
+    """
+    giver = User.__table__.alias("giver")
+    receiver = User.__table__.alias("receiver")
+    window_closed = now - timedelta(hours=s.post_dispute_window_hours)
+    giver_recent = (
+        select(Deal.giver_id)
+        .join(AutopostPost, AutopostPost.deal_id == Deal.id)
+        .where(AutopostPost.created_at >= now - timedelta(days=GIVER_COOLDOWN_DAYS))
+    )
+    return (
+        select(Deal, Item, Category.key, giver.c.city)
+        .join(Item, Item.id == Deal.item_id)
+        .join(Category, Category.id == Item.category_id)
+        .join(giver, giver.c.id == Deal.giver_id)
+        .join(receiver, receiver.c.id == Deal.receiver_id)
+        .where(
+            Deal.status == DealStatus.COMPLETED,
+            Deal.disputed_at.is_(None),
+            Deal.post_dispute_opened_at.is_(None),
+            Deal.settled_at.is_not(None),
+            Deal.settled_at >= now - timedelta(days=DEAL_MAX_AGE_DAYS),
+            or_(
+                Deal.settled_by == DealSettledBy.RECEIVER,
+                and_(Deal.settled_by == DealSettledBy.AUTO, Deal.settled_at <= window_closed),
+            ),
+            giver.c.deleted_at.is_(None),
+            receiver.c.deleted_at.is_(None),
+            or_(giver.c.banned_until.is_(None), giver.c.banned_until <= now),
+            or_(receiver.c.banned_until.is_(None), receiver.c.banned_until <= now),
+            giver.c.city.in_(list(wording.CITY_FORMS)),
+            func.cardinality(Item.photos) > 0,
+            ~select(AutopostPost.id).where(AutopostPost.deal_id == Deal.id).exists(),
+            Deal.giver_id.not_in(giver_recent),
+        )
+        .order_by(Deal.settled_at.desc(), Deal.id.desc())
+    )
+
+
+async def generate_deal_posts(
+    sm: async_sessionmaker[AsyncSession],
+    deps: Deps,
+    s: Settings,
+    *,
+    now: datetime | None = None,
+    notify: bool = True,
+) -> list[AutopostPost]:
+    now = now or _now()
+    created: list[AutopostPost] = []
+    async with sm() as session:
+        rows = (await session.execute(eligible_deals_query(now, s).limit(50))).all()
+    seen_givers: set[int] = set()
+    for deal, item, category_key, city in rows:
+        if len(created) >= s.autopost_deal_drafts_per_day:
+            break
+        if deal.giver_id in seen_givers:
+            continue
+        seen_givers.add(deal.giver_id)
+        post = await _make_deal_post(sm, deps, deal, item, category_key, str(city))
+        if post is not None:
+            created.append(post)
+    if notify:
+        for p in created:
+            event = (
+                ops_notify.OpsEvent.AUTOPOST_DRAFT
+                if p.status == AutopostStatus.DRAFT.value
+                else ops_notify.OpsEvent.AUTOPOST_FAILED
+            )
+            await _notify(sm, deps.redis, event, p)
+    return created
+
+
+def _ext(key: str) -> str:
+    tail = key.rsplit(".", 1)[-1].lower() if "." in key else "jpg"
+    return tail if tail in ("jpg", "jpeg", "png", "webp") else "jpg"
+
+
+_CONTENT_TYPES = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
+
+
+async def _make_deal_post(
+    sm: async_sessionmaker[AsyncSession],
+    deps: Deps,
+    deal: Deal,
+    item: Item,
+    category_key: str | None,
+    city: str,
+) -> AutopostPost | None:
+    if deal.settled_at is None:  # отфильтровано запросом; сужение типа
+        return None
+    values = deal_values(
+        city=city,
+        category_key=category_key,
+        activated_at=item.activated_at,
+        settled_at=deal.settled_at,
+    )
+    reason: str | None = None
+    copy_key: str | None = None
+    ext = _ext(item.photos[0])
+    copy_target = f"{DEAL_SRC_PREFIX}{uuid4().hex}.{ext}"
+    image_key: str | None = None
+    chosen = None
+    creative = None
+    try:
+        # Чтение + запись, а не `copy`: оригинал в публичном бакете, копия — в приватном
+        # (security L-1), а серверная копия между бакетами зависит от провайдера.
+        photo = await deps.storage.get(item.photos[0])
+        await deps.storage.put(copy_target, photo, _CONTENT_TYPES[ext])
+        copy_key = copy_target
+    except Exception:  # noqa: BLE001 — фото уже нет (ретеншн успел) — сделку пропускаем
+        _log.info("autopost: deal #%s photo unavailable, skipped", deal.id)
+        await _delete_files(deps.storage, [copy_target])
+        return None
+    async with sm() as session:
+        prev_text, prev_creative = await _last_template_ids(session, AutopostKind.DEAL_DONE)
+        rnd = _rnd(deal.id)
+        chosen = _pick_text(
+            _shuffled_without(
+                await _active_text_templates(session, AutopostKind.DEAL_DONE), prev_text, rnd
+            ),
+            values,
+        )
+        creatives = [
+            c
+            for c in _shuffled_without(
+                await _active_creatives(session, AutopostKind.DEAL_DONE), prev_creative, rnd
+            )
+            if 1 in c.layouts
+        ]
+        creative = creatives[0] if creatives else None
+        if chosen is None:
+            reason = "нет подходящего шаблона текста"
+        elif creative is None:
+            reason = "нет активного шаблона креатива сделки"
+        else:
+            try:
+                image_key = await _render_and_store(deps.storage, creative, [photo], values)
+            except Exception as e:  # noqa: BLE001
+                reason = f"креатив не собрался ({type(e).__name__})"
+        if reason is not None:
+            # Копия без поста не хранится (privacy §6.4).
+            await _delete_files(deps.storage, [copy_target])
+            copy_key = None
+        # Гонка «выбрали сделку → удаление аккаунта или бан → пишем черновик» (security M-1):
+        # отдающая перепроверяется под `FOR SHARE` в транзакции, которая пишет черновик. Удаление
+        # аккаунта уже обновило её строку — ждём его и видим `deleted_at`; не успело — оно ждёт
+        # наш коммит и снимает черновик своим `on_account_deleted`.
+        if await _giver_gone(session, deal.id, _now(), lock=True):
+            await session.rollback()
+            _log.info("autopost: deal #%s giver gone before draft, skipped", deal.id)
+            await _delete_files(deps.storage, [k for k in (copy_target, image_key) if k])
+            return None
+        post = AutopostPost(
+            kind=AutopostKind.DEAL_DONE.value,
+            status=AutopostStatus.DRAFT.value if reason is None else AutopostStatus.FAILED.value,
+            text_template_id=chosen[0].id if chosen and reason is None else None,
+            creative_template_id=creative.id if creative and reason is None else None,
+            text=chosen[1] if chosen and reason is None else "",
+            data={"values": values},
+            image_key=image_key,
+            source_photo_key=copy_key,
+            deal_id=deal.id,
+            fail_reason=reason,
+        )
+        session.add(post)
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            await _delete_files(deps.storage, [k for k in (copy_key, image_key) if k])
+            return None
+    return post
+
+
+# ── перегенерация (CRM «Другой текст / креатив») ──────────────────────────────────────────────
+
+
+async def regenerate(
+    session: AsyncSession,
+    deps: Deps,
+    *,
+    post_id: int,
+    text_template_id: int | None,
+    creative_template_id: int | None,
+    version: int,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    kind = AutopostKind(p.kind)
+    values: dict[str, str | None] = dict((p.data or {}).get("values") or {})
+    rnd = _rnd(p.id * 7919 + p.version)
+
+    new_text: tuple[AutopostTextTemplate, str] | None = None
+    if text_template_id is not None:
+        t = await session.get(AutopostTextTemplate, text_template_id)
+        if t is None or t.kind != p.kind or t.archived_at is not None:
+            raise AppError("autopost_template_not_found", "Шаблон текста не найден.", 404)
+        if placeholders.missing_values(t.body, values):
+            raise AppError(
+                "autopost_template_unfit",
+                "Для этого шаблона нет всех значений поста.",
+                422,
+                {"missing": placeholders.missing_values(t.body, values)},
+            )
+        new_text = (t, placeholders.substitute(t.body, values))
+    elif creative_template_id is None:
+        others = [
+            t for t in await _active_text_templates(session, kind) if t.id != p.text_template_id
+        ]
+        rnd.shuffle(others)
+        new_text = _pick_text(others, values)
+        if new_text is None:
+            raise AppError("autopost_no_other_template", "Другого подходящего шаблона нет.", 409)
+    if new_text is not None:
+        # Тот же набор проверок, что у правки руками (tester L-4): шаблон мог пройти проверку на
+        # примерах, а на настоящих значениях дать перебор длины или запрещённое слово. 422 до
+        # любых изменений — пост и его креатив остаются прежними.
+        placeholders.raise_first(placeholders.check_post_text(new_text[1]))
+
+    if creative_template_id is not None:
+        creative = await session.get(AutopostCreativeTemplate, creative_template_id)
+        if creative is None or creative.kind != p.kind or not creative.is_active:
+            raise AppError("autopost_creative_not_found", "Шаблон креатива не найден.", 404)
+        if kind == AutopostKind.DAILY_LOOK:
+            pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+            if pl is None:
+                raise AppError("autopost_no_look", "У поста нет образа: собери день заново.", 409)
+            if len(pl.members) not in creative.layouts:
+                raise AppError(
+                    "autopost_creative_layout_mismatch",
+                    f"У шаблона нет раскладки под {len(pl.members)} вещи.",
+                    422,
+                )
+            photos, from_packshots = await regenerate_daily_look_members(
+                session, deps, pl, p.packshots
+            )
+            texts = values
+        else:
+            if not p.source_photo_key:
+                raise AppError("autopost_photo_missing", "Копии фото вещи нет.", 409)
+            photos = [await deps.storage.get(p.source_photo_key)]
+            texts = values
+            from_packshots = False
+        old_image = p.image_key
+        p.image_key = await _render_and_store(deps.storage, creative, photos, texts)
+        p.creative_template_id = creative.id
+        if kind == AutopostKind.DAILY_LOOK:
+            # Креатив из пэкшотов всех вещей — готов к публикации (§12.1); иначе метка снимается.
+            marks = dict(p.packshots or {})
+            marks[packshot_state.RENDERED] = p.image_key if from_packshots else None
+            p.packshots = marks
+        if old_image:
+            await _delete_files(deps.storage, [old_image])
+    if new_text is not None:
+        p.text_template_id = new_text[0].id
+        p.text = new_text[1]
+    p.status = AutopostStatus.DRAFT.value
+    p.scheduled_for = None
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_REGENERATE, p, actor_id, actor_ip)
+    await session.commit()
+    return p
+
+
+# ── отправка (§5) ──────────────────────────────────────────────────────────────────────────────
+
+
+async def send_post(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    storage: StorageProvider,
+    s: Settings,
+    *,
+    post_id: int,
+    enqueue: SendEnqueuer | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Отправить одобренный пост, если подошло его время. Возвращает исход строкой (для логов и
+    тестов). Идемпотентна: не `approved` или время не пришло — ничего не делает."""
+    if not s.autopost_enabled:
+        return "disabled"
+    if not s.tg_bot_token or not s.tg_channel_chat_id:
+        return "no_channel"
+    now = now or _now()
+    gone_keys: list[str] | None = None
+    async with sm() as session:
+        # Одна отправка за раз (tester L-8): без лока две задачи, проснувшиеся в один слот, обе
+        # видели «никто не публикуется, интервал свободен» и обе уходили в канал. Лок
+        # транзакционный: отпускается коммитом, который уже записал `publishing`, и вторая задача
+        # видит его и переезжает на следующий слот. Сеть в Telegram — после коммита, вне лока.
+        await session.execute(select(func.pg_advisory_xact_lock(SEND_LOCK_KEY)))
+        # Порядок локов — строка пользователя, ПОТОМ строка поста: так же, как удаление аккаунта
+        # (`delete_account` берёт пользователя, `on_account_deleted` — его посты). Обратный порядок
+        # давал дедлок «отправка ↔ удаление» (tester + security LOW). `kind` и `deal_id` поста не
+        # меняются, поэтому читаем их без лока, чтобы узнать отдающую до лока поста.
+        head = (
+            await session.execute(
+                select(AutopostPost.kind, AutopostPost.deal_id).where(AutopostPost.id == post_id)
+            )
+        ).first()
+        if head is None:
+            return "skip"
+        is_deal = head.kind == AutopostKind.DEAL_DONE.value
+        giver_gone = is_deal and await _giver_gone(session, head.deal_id, now, lock=True)
+        p = await session.scalar(
+            select(AutopostPost).where(AutopostPost.id == post_id).with_for_update(skip_locked=True)
+        )
+        if p is None or p.status != AutopostStatus.APPROVED.value:
+            return "skip"
+        if p.scheduled_for is None or p.scheduled_for > now + timedelta(seconds=30):
+            return "not_yet"
+        gap = timedelta(minutes=s.autopost_min_gap_minutes)
+        if giver_gone:
+            # Аккаунт удалили или забанили после одобрения (security M-1): пост с очереди
+            # снимается насовсем, копия фото и креатив удаляются (privacy §6.4).
+            p.status = AutopostStatus.REJECTED.value
+            p.fail_reason = "account_deleted"
+            p.scheduled_for = None
+            gone_keys = _deal_files(p)
+            _touch(p)
+            await session.commit()
+        else:
+            today = scheduling.msk_date(now)
+            if is_deal and scheduling.deal_yields_to_look(
+                now, look_pending=await _look_pending(session, today)
+            ):
+                # Образ дня первым (tester M-2): пока образ этого дня в черновике или одобрен,
+                # сделка ждёт — но не дольше 15:00 МСК.
+                cutoff = scheduling.look_priority_cutoff(today)
+                p.scheduled_for = await _schedule(
+                    session, s, p, now=now, earliest=min(now + gap, cutoff)
+                )
+                _touch(p)
+                await session.commit()
+                if enqueue is not None:
+                    await _safe_enqueue(enqueue, p)
+                return "waiting_look"
+            # Интервал перепроверяется в момент отправки: «Отметить опубликованным» или соседняя
+            # отправка могли занять окно после того, как слот был выдан.
+            recent = await session.scalar(
+                select(func.max(AutopostPost.published_at)).where(
+                    AutopostPost.id != p.id,
+                    AutopostPost.out_of_turn.is_(False),  # не двигает остальных (§12.2)
+                    AutopostPost.status.in_(
+                        [AutopostStatus.PUBLISHED.value, AutopostStatus.REMOVED.value]
+                    ),
+                )
+            )
+            publishing = await session.scalar(
+                select(func.count(AutopostPost.id)).where(
+                    AutopostPost.id != p.id,
+                    AutopostPost.out_of_turn.is_(False),
+                    AutopostPost.status == AutopostStatus.PUBLISHING.value,
+                )
+            )
+            # §12.2: внеочередной уходит сразу — ни паузы, ни «кто-то публикуется». Две отправки
+            # всё равно не пересекаются: advisory-лок выше.
+            if not p.out_of_turn and (publishing or (recent is not None and now - recent < gap)):
+                p.scheduled_for = await _schedule(session, s, p, now=now)
+                _touch(p)
+                await session.commit()
+                if enqueue is not None:
+                    await _safe_enqueue(enqueue, p)
+                return "rescheduled"
+            p.status = AutopostStatus.PUBLISHING.value
+            p.attempts += 1
+            _touch(p)
+            image_key, text, kind = p.image_key, p.text, AutopostKind(p.kind)
+            public_id = await _public_id(session, p)
+            await session.commit()
+    if gone_keys is not None:
+        await _delete_files(storage, gone_keys)
+        return "account_deleted"
+
+    result: telegram.SendResult
+    try:
+        if not image_key:
+            raise ValueError("no image")
+        image = await storage.get(image_key)
+    except Exception:  # noqa: BLE001
+        result = telegram.SendResult("rejected", error="креатив не читается из хранилища")
+    else:
+        button = links.button(s, kind, public_id)
+        retries = 0
+        while True:
+            result = await telegram.send_photo(s, s.tg_channel_chat_id, image, text, button)
+            if result.outcome == "retry_after" and retries < SEND_RETRIES:
+                retries += 1
+                await sleep(float(min(result.retry_after or 5, MAX_RETRY_AFTER_SEC)))
+                continue
+            if result.outcome == "transient" and retries < SEND_RETRIES:
+                retries += 1
+                await sleep(RETRY_PAUSE_SEC * retries)
+                continue
+            break
+
+    async with sm() as session:
+        p = await _locked(session, post_id)
+        if result.outcome == "ok":
+            p.status = AutopostStatus.PUBLISHED.value
+            p.published_at = _now()
+            p.tg_chat_id = s.tg_channel_chat_id
+            p.tg_message_id = result.message_id
+            p.fail_reason = None
+        else:
+            p.status = AutopostStatus.FAILED.value
+            p.fail_reason = (result.error or result.outcome)[:300]
+        _touch(p)
+        await session.commit()
+    if result.outcome != "ok":
+        await _notify(sm, redis, ops_notify.OpsEvent.AUTOPOST_FAILED, p)
+    return result.outcome
+
+
+async def tick(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    storage: StorageProvider,
+    s: Settings,
+    *,
+    now: datetime | None = None,
+    enqueue: SendEnqueuer | None = None,
+) -> dict[str, int]:
+    """Крон-страховка: просрочка образа дня в 23:59 МСК, сгоревшие посты о сделках (7 дней с
+    создания), зависшие `publishing`, и одобренные посты, чья отложенная задача не дошла."""
+    now = now or _now()
+    stats = {"expired": 0, "deals_expired": 0, "stale": 0, "sent": 0}
+    deal_keys: list[str] = []
+    today = scheduling.msk_date(now)
+    msk_now = now.astimezone(UTC) + scheduling.MSK
+    day_over = (msk_now.hour, msk_now.minute) >= (23, 59)
+    async with sm() as session, session.begin():
+        expire_cond = AutopostPost.for_date <= today if day_over else AutopostPost.for_date < today
+        res = await session.execute(
+            update(AutopostPost)
+            .where(
+                AutopostPost.kind == AutopostKind.DAILY_LOOK.value,
+                AutopostPost.out_of_turn.is_(False),  # внеочередной не сгорает (§12.2)
+                AutopostPost.status.in_(_EDITABLE),
+                expire_cond,
+            )
+            .values(
+                status=AutopostStatus.EXPIRED.value,
+                fail_reason="не одобрен до конца своего дня",
+                scheduled_for=None,
+                version=AutopostPost.version + 1,
+                updated_at=now,
+            )
+        )
+        stats["expired"] = int(getattr(res, "rowcount", 0) or 0)
+        # Посты о сделках, не ушедшие за 7 дней (security M-2): черновик, одобренный и
+        # несостоявшийся сгорают, копия фото вещи и креатив удаляются. Оригинал фото к этому
+        # времени уже удалил ретеншн — копия не должна его пережить.
+        stale_deals = list(
+            await session.scalars(
+                select(AutopostPost)
+                .where(
+                    AutopostPost.kind == AutopostKind.DEAL_DONE.value,
+                    AutopostPost.status.in_(
+                        [*_EDITABLE, AutopostStatus.FAILED.value],
+                    ),
+                    AutopostPost.created_at < now - DEAL_POST_TTL,
+                )
+                .with_for_update(skip_locked=True)
+            )
+        )
+        for p in stale_deals:
+            p.status = AutopostStatus.EXPIRED.value
+            p.fail_reason = "не ушёл за 7 дней"
+            p.scheduled_for = None
+            deal_keys += _deal_files(p)
+            p.version += 1
+            p.updated_at = now
+        stats["deals_expired"] = len(stale_deals)
+        res = await session.execute(
+            update(AutopostPost)
+            .where(
+                AutopostPost.status == AutopostStatus.PUBLISHING.value,
+                AutopostPost.updated_at < now - STALE_PUBLISHING,
+            )
+            .values(
+                status=AutopostStatus.FAILED.value,
+                fail_reason="неизвестно, ушёл ли пост: отправка прервалась",
+                version=AutopostPost.version + 1,
+                updated_at=now,
+            )
+        )
+        stats["stale"] = int(getattr(res, "rowcount", 0) or 0)
+    await _delete_files(storage, deal_keys)
+    if not s.autopost_enabled:
+        return stats
+    async with sm() as session:
+        due = list(
+            await session.scalars(
+                select(AutopostPost.id)
+                .where(
+                    AutopostPost.status == AutopostStatus.APPROVED.value,
+                    AutopostPost.scheduled_for <= now,
+                )
+                .order_by(AutopostPost.scheduled_for, AutopostPost.id)
+            )
+        )
+    for pid in due:
+        outcome = await send_post(sm, redis, storage, s, post_id=pid, enqueue=enqueue, now=now)
+        if outcome == "ok":
+            stats["sent"] += 1
+    return stats
+
+
+# ── удаление аккаунта (§4.3) ───────────────────────────────────────────────────────────────────
+
+
+async def on_account_deleted(session: AsyncSession, user_id: int) -> list[str]:
+    """В транзакции удаления аккаунта: посты о сделках, где она отдающая, в `draft`/`approved`/
+    `failed` → `rejected` (`account_deleted`). `failed` тоже: из него «Повторить» вернул бы пост в
+    очередь (security M-1). Возвращает ключи файлов (копия фото и креатив) — удалить
+    ПОСЛЕ коммита. Опубликованным ничего не делаем: в CRM у них отметка «аккаунт удалён»
+    (считается по `deleted_at` отдающей) и кнопка «Снять из канала»."""
+    posts = list(
+        await session.scalars(
+            select(AutopostPost)
+            .join(Deal, Deal.id == AutopostPost.deal_id)
+            .where(
+                Deal.giver_id == user_id,
+                AutopostPost.status.in_([*_EDITABLE, AutopostStatus.FAILED.value]),
+            )
+            .with_for_update(of=AutopostPost)
+        )
+    )
+    keys: list[str] = []
+    for p in posts:
+        p.status = AutopostStatus.REJECTED.value
+        p.fail_reason = "account_deleted"
+        p.scheduled_for = None
+        keys += _deal_files(p)
+        _touch(p)
+    return keys
+
+
+# ── приложение: образ из канала (§6.3) ─────────────────────────────────────────────────────────
+
+
+def _on_sale(prod: ShopProduct, st: ShopStore) -> bool:
+    return (
+        prod.status == ShopProductStatus.ACTIVE
+        and bool(prod.available)
+        and prod.missing_streak < get_settings().shop_feed_hide_after_misses
+        and shop_service._store_live(st)
+    )
+
+
+async def post_look_out(
+    session: AsyncSession, storage: StorageProvider, pl: PostLook
+) -> schemas.PostLookOut:
+    ids = [int(m["product_id"]) for m in pl.members]
+    h = await shop_service._hydrate(session, ids)
+    live = [
+        pid
+        for pid in ids
+        if pid in h.products and _on_sale(h.products[pid], h.stores[h.products[pid].store_id])
+    ]
+    cards = {c.id: c for c in shop_service.cards_for(storage, h, live)}
+    temps = pl.temps or {}
+    # §12.1: пэкшоты живут на посте (у образа он один). Без поста или без пэкшота — null.
+    packshots = await session.scalar(
+        select(AutopostPost.packshots)
+        .where(AutopostPost.post_look_id == pl.id)
+        .order_by(AutopostPost.id.desc())
+        .limit(1)
+    )
+    now = _now()
+    return schemas.PostLookOut(
+        public_id=pl.public_id,
+        title=pl.title,
+        for_date=pl.for_date,
+        temps=schemas.PostLookTemps(
+            msk=temps.get("msk"), kzn=temps.get("kzn"), spb=temps.get("spb")
+        ),
+        members=[
+            schemas.PostLookMemberOut(
+                product=cards.get(int(m["product_id"])),
+                slot=str(m["slot"]),
+                packshot_url=packshot_state.url(
+                    storage, packshot_state.member(packshots, int(m["product_id"]), now)
+                ),
+            )
+            for m in pl.members
+        ],
+    )
+
+
+async def get_post_look(
+    session: AsyncSession, storage: StorageProvider, public_id: str
+) -> schemas.PostLookOut:
+    pl = await session.scalar(select(PostLook).where(PostLook.public_id == public_id))
+    if pl is None:
+        raise AppError("post_look_not_found", "Образ не найден.", 404)
+    return await post_look_out(session, storage, pl)
+
+
+async def latest_post_look(
+    session: AsyncSession, storage: StorageProvider, *, now: datetime | None = None
+) -> schemas.PostLookOut | None:
+    now = now or _now()
+    pl = await session.scalar(
+        select(PostLook)
+        .join(AutopostPost, AutopostPost.post_look_id == PostLook.id)
+        .where(
+            AutopostPost.kind == AutopostKind.DAILY_LOOK.value,
+            AutopostPost.status == AutopostStatus.PUBLISHED.value,
+            AutopostPost.published_at >= now - timedelta(days=LATEST_LOOK_DAYS),
+        )
+        .order_by(AutopostPost.published_at.desc())
+        .limit(1)
+    )
+    if pl is None:
+        return None
+    return await post_look_out(session, storage, pl)

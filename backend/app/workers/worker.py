@@ -17,6 +17,14 @@ from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
+from app.workers.autopost import (
+    autopost_generate_daily,
+    autopost_generate_deals,
+    autopost_packshot,
+    autopost_send,
+    autopost_tick,
+    packshot_job_timeout_sec,
+)
 from app.workers.billing_reconcile import reconcile_payments
 from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.events_expiry import run_event_sweep
@@ -179,6 +187,11 @@ class WorkerSettings:
         shop_frames_tick,
         shop_media_backfill_tick,
         shop_media_orphans_sweep,
+        # D-175/D-176: отложенная отправка одобренного поста в Telegram-канал (ставит CRM).
+        autopost_send,
+        # §12.1: пэкшот вещи образа. Живёт в медиа-очереди (`run.py`), здесь — на то же
+        # переходное окно, что `shop_media`.
+        func(autopost_packshot, timeout=packshot_job_timeout_sec(_settings)),
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
@@ -234,6 +247,14 @@ class WorkerSettings:
         # Пуши по сохранённому в Shop (05.10): раз в час, отправка — тем, у кого сейчас 9–11 по
         # городу. Минута 13 свободна (чётные заняты бэкфиллом медиа, кратные 5 — остальными).
         cron(send_shop_saved_pushes, minute=13),
+        # D-175/D-176, автопостинг в Telegram-канал (`workers/autopost.py`). Спека ставит 04:00 и
+        # 04:10 UTC, но минуты :00 и :10 заняты кронами «каждые 5 минут» — сдвиг на 9 минут, в
+        # единственный свободный ряд (:x9). Образ дня 04:09 (07:09 МСК), сделки 04:19 (07:19 МСК).
+        cron(autopost_generate_daily, hour=4, minute=9),
+        cron(autopost_generate_deals, hour=4, minute=19),
+        # Страховка: просрочка образа дня (тик 20:59 UTC = 23:59 МСК), зависшие отправки,
+        # одобренные посты без дошедшей отложенной задачи. Без флага делает только уборку.
+        cron(autopost_tick, minute={29, 59}),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

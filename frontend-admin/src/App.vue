@@ -82,6 +82,14 @@ function logout(): void {
       <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
       <RouterLink class="nav-link" to="/neuro-audit">Вердикты нейронки</RouterLink>
       <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
+      <!-- D-175/D-176: посты в Telegram-канал. Подсвечен на всех подстраницах раздела. -->
+      <RouterLink
+        class="nav-link"
+        :class="{ 'router-link-active': route.path.startsWith('/autopost') }"
+        to="/autopost"
+      >
+        Автопостинг
+      </RouterLink>
       <RouterLink class="nav-link" to="/users">Люди</RouterLink>
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>

@@ -538,8 +538,35 @@ class TestFeaturesGrid:
         async with sm() as s:
             grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=NOW)
         expected = [f.title for f in money.features(get_settings(), RATE)]
-        assert [f.title for f in grid.features] == expected
+        # Расход сервиса без человека (пэкшоты автопостинга, §12.1) — строки сверх прайс-листа.
+        extra = list(money_monthly.SERVICE_FEATURE_TITLES.values())
+        assert [f.title for f in grid.features] == expected + extra
         assert expected[0] == "Вещь в ленту" and expected[-1] == "Код входа"
+
+    async def test_пэкшоты_автопостинга_отдельной_строкой(self, sm: async_sessionmaker) -> None:
+        """§12.1 tg-autopost: оплаченный пэкшот образа — строка журнала без человека; в сетке
+        своя строка по ставке пэкшота."""
+        from app.services import money
+
+        oct_now = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
+        async with sm() as s, s.begin():
+            for _ in range(3):
+                s.add(
+                    FeatureUsage(
+                        feature="autopost_packshot",
+                        user_id=None,
+                        calls=1,
+                        ref_id=1,
+                        created_at=datetime(2026, 10, 8, 9, 0, tzinfo=UTC),
+                    )
+                )
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=oct_now)
+        row = _by_key(grid, "autopost_packshot")
+        r = money.rates(get_settings(), RATE)
+        # Сентябрь — до выката §12: прочерк, а не ноль.
+        assert row.title == "Пэкшоты автопостинга" and row.calls == [None, 3]
+        assert row.rub == [None, pytest.approx(3 * r.packshot_rub)]
 
 
 # ── бэкфилл образа дня (миграция d5e6f7a8b9c0) ───────────────────────────────────────────────

@@ -139,7 +139,7 @@ export function storedUtm(): Utm {
 /** Место, откуда человек уходит в магазин. Попадает в `utm_campaign` при пустом мосте.
  *  `hero` — «Скачать» в шапке и первом экране главной (концепт 2026-09-26): с телефона она
  *  ведёт прямо в стор, минуя финальный экран. */
-export type ReferrerContext = 'cta' | 'install' | 'get' | 'invite' | 'hero'
+export type ReferrerContext = 'cta' | 'install' | 'get' | 'invite' | 'hero' | 'open'
 
 /**
  * Метки визита для трекинговой ссылки AppMetrica (lib/stores.ts, owner 2026-10-06). AppMetrica

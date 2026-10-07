@@ -268,6 +268,91 @@ async def enforce_feed_read(redis: Redis, settings: Settings, *, user_id: int) -
     await enforce_fixed(redis, _feed_read_windows(settings, user_id))
 
 
+#: Анти-DoS-потолок чтения образа из Telegram-канала (security L-5, 07.10).
+POST_LOOK_PER_MIN = 60
+
+
+def _post_look_windows(user_id: int) -> list[Window]:
+    """`GET /post-looks/{id}` и `/latest`: каждый вызов — гидрация товаров образа из базы. Живому
+    человеку хватает единиц за сессию (кнопка под постом, плашка в ленте); 60 в минуту — потолок
+    для скрипта, перебирающего id. Окно фиксированное: с открытием образа пишется аналитика с
+    псевдонимом сессии, времена запросов под ключом с `user_id` связывать с ней нельзя."""
+    return [Window(f"rl:postlook:min:{user_id}", POST_LOOK_PER_MIN, 60)]
+
+
+async def enforce_post_look_read(redis: Redis, *, user_id: int) -> None:
+    await enforce_fixed(redis, _post_look_windows(user_id))
+
+
+# --- Автопостинг: глобальные суточные потолки CRM (§12.4, security M, 07.10) -----------------
+# Не на человека, а на всю CRM: «вне очереди» и платные пэкшоты fashn жмёт любой модератор, а
+# угнанная учётка модератора без потолка выжгла бы кредиты fashn за вечер. UTC-сутки — как у всех
+# дневных квот этого файла. Ключи под `rl:` (их чистят тесты).
+
+
+class AutopostQuotaExceeded(AppError):
+    """Не `QuotaHit`: человека-потребителя нет, расход — служебный (строка «Пэкшоты автопостинга»
+    в «Деньгах» пишется по факту оплаты, а не по отказу)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("autopost_quota", message, 429)
+
+
+def _utc_day() -> int:
+    return int(time.time() // 86_400)
+
+
+def autopost_out_of_turn_key() -> str:
+    return f"rl:autopost:out_of_turn:{_utc_day()}"
+
+
+def autopost_packshot_credits_key() -> str:
+    return f"rl:autopost:packshot_credits:{_utc_day()}"
+
+
+async def _take_global_day_amount(redis: Redis, key: str, cap: int, amount: int) -> int | None:
+    """Списать `amount` из суточного бюджета `cap` одним атомарным INCRBY. Не влезло — вернуть
+    списанное и отдать, сколько оставалось (`int`); влезло — `None`. Пачка параллельных запусков
+    не проскочит потолок: каждый видит сумму после своего INCRBY."""
+    if amount <= 0:
+        return None
+    pipe = redis.pipeline(transaction=True)
+    pipe.incrby(key, amount)
+    pipe.expire(key, 2 * 86_400)
+    used, _ = await pipe.execute()
+    if int(used) > cap:
+        await redis.decrby(key, amount)
+        return max(cap - (int(used) - amount), 0)
+    return None
+
+
+async def enforce_autopost_out_of_turn(redis: Redis, settings: Settings) -> None:
+    cap = settings.autopost_out_of_turn_per_day
+    if await _take_global_day_amount(redis, autopost_out_of_turn_key(), cap, 1) is not None:
+        raise AutopostQuotaExceeded(
+            f"На сегодня внеочередных образов достаточно (лимит {cap} в сутки). Продолжишь завтра."
+        )
+
+
+async def enforce_autopost_packshot_credits(
+    redis: Redis, settings: Settings, *, amount: int
+) -> None:
+    """`amount` — число вещей, которые РЕАЛЬНО пойдут в fashn (кадр-пэкшот магазина бесплатен)."""
+    cap = settings.autopost_packshot_credits_per_day
+    left = await _take_global_day_amount(redis, autopost_packshot_credits_key(), cap, amount)
+    if left is not None:
+        raise AutopostQuotaExceeded(
+            f"Дневной лимит платных пэкшотов: нужно {amount}, осталось {left} из {cap}. "
+            "Продолжишь завтра."
+        )
+
+
+async def refund_autopost_packshot_credits(redis: Redis, *, amount: int) -> None:
+    """Вернуть кредиты, которые не ушли в fashn (задача не встала в очередь)."""
+    if amount > 0:
+        await redis.decrby(autopost_packshot_credits_key(), amount)
+
+
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 

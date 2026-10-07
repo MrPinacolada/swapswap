@@ -99,6 +99,15 @@ from app.models.fixed_cost import FixedCost
 from app.models.founder_hours_log import FounderHoursLog
 from app.models.money_setting import MoneySetting
 
+# isort: split
+# D-175/D-176: автопостинг в Telegram-канал.
+from app.models.autopost import (
+    AutopostCreativeTemplate,
+    AutopostPost,
+    AutopostTextTemplate,
+    PostLook,
+)
+
 __all__ = [
     "AcquisitionClick",
     "AcquisitionDaily",
@@ -195,4 +204,9 @@ __all__ = [
     "FixedCost",
     "FounderHoursLog",
     "MoneySetting",
+    # D-175/D-176
+    "AutopostCreativeTemplate",
+    "AutopostPost",
+    "AutopostTextTemplate",
+    "PostLook",
 ]

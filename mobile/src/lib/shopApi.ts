@@ -14,6 +14,8 @@ import type {
   ShopDuel,
   ShopLookCard,
   ShopLookMember,
+  PostLook,
+  PostLookMember,
   ShopFeedPage,
   ShopFeedQuery,
   ShopFilters,
@@ -447,6 +449,48 @@ export function parseShopLookCard(raw: unknown): ShopLookCard | null {
     kicker: typeof r.kicker === 'string' ? r.kicker : '',
     temp: typeof r.temp === 'number' ? r.temp : null,
     signature: r.signature,
+  };
+}
+
+const LOOK_SLOTS = new Set(['TOP', 'BOTTOM', 'DRESS', 'OUTERWEAR', 'FOOTWEAR', 'BAG', 'ACCESSORY']);
+
+const temp = (v: unknown): number | null => {
+  const n = num(v);
+  return n == null ? null : Math.round(n);
+};
+
+/**
+ * Образ из Telegram-канала (D-175, спек tg-autopost §6.3): `GET /post-looks/{public_id}` и
+ * `GET /post-looks/latest`. `null` — ответа нет (у `latest` это штатное «образа нет»), либо он
+ * без `public_id`. Вещь с незнакомым слотом выпадает; снятый с продажи товар остаётся с
+ * `product: null` (экран показывает его без перехода). Товар без id читается как снятый.
+ */
+export function parsePostLook(raw: unknown): PostLook | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Raw;
+  const publicId = str(r.public_id);
+  if (!publicId) return null;
+  const t = obj(r.temps);
+  const members: PostLookMember[] = [];
+  for (const m of Array.isArray(r.members) ? r.members : []) {
+    const x = obj(m);
+    if (typeof x.slot !== 'string' || !LOOK_SLOTS.has(x.slot)) continue;
+    const product =
+      typeof x.product === 'object' && x.product !== null ? parseProductCard(x.product) : null;
+    const packshot = str(x.packshot_url);
+    members.push({
+      slot: x.slot as PostLookMember['slot'],
+      product: product && product.id > 0 ? product : null,
+      // Старый бэк поля не знает — null; пустая строка тоже не ссылка.
+      packshot_url: packshot ? packshot : null,
+    });
+  }
+  return {
+    public_id: publicId,
+    title: str(r.title) ?? '',
+    for_date: str(r.for_date) ?? '',
+    temps: { msk: temp(t.msk), kzn: temp(t.kzn), spb: temp(t.spb) },
+    members,
   };
 }
 

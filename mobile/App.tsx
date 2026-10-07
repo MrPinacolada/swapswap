@@ -43,6 +43,12 @@ import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 import { initYandexMaps } from './src/lib/maps';
 import { startAppMetricaOnLaunch } from './src/lib/appMetrica';
+import {
+  deepLinking,
+  installDeepLinks,
+  scheduleDeepLinkReplay,
+  syncDeepLinkLookHold,
+} from './src/lib/deepLinkRuntime';
 
 // B-55: initialise the Yandex MapKit SDK once at startup, from the env key. No-op (safe) when the
 // key is unset — e.g. Expo Go, where the native module is absent — so the rest of the app is
@@ -97,11 +103,20 @@ installFeedPositionSync();
 // D-0.29 (онбординг v2): `POST /users/me/onboarding/complete` и его повтор после сетевой ошибки.
 // Под флагом `SHOP_FEED`; без него порт не ставится, завершение живёт на диске, как раньше.
 installOnboardingSync();
+// D-175: ссылки из Telegram-канала (`swap://look/<id>`, `swap://darom`), отложенная ссылка до
+// входа и запасной показ образа новой (tg-autopost §6.2). На модульном уровне по той же причине,
+// что и пуши: ссылка поднимает приложение с нуля раньше любого экрана.
+installDeepLinks();
 
 // D-60: screen_view по фактической смене роута (дедуп подряд идущих одинаковых имён — onStateChange
 // стреляет и на параметры). Имена — из RootNavigator/TabNavigator, зеркалятся серверным enum'ом.
 let lastTrackedRoute: string | undefined;
 function onNavStateChange(): void {
+  // Вход, конец онбординга, снятый гейт согласия — всё это смена навигации: ждущая ссылка
+  // открывается здесь (дешёво: без ссылки и с поднятым флагом это пара сравнений).
+  scheduleDeepLinkReplay();
+  // Образ из ссылки наверху держит место полноэкранных хостов (D-175); ушла с него — отпускаем.
+  syncDeepLinkLookHold();
   const name = navigationRef.getCurrentRoute()?.name;
   if (!name || name === lastTrackedRoute) return;
   lastTrackedRoute = name;
@@ -142,6 +157,8 @@ export default function App() {
             <NavigationContainer
               ref={navigationRef}
               theme={navTheme}
+              linking={deepLinking}
+              onReady={scheduleDeepLinkReplay}
               onStateChange={onNavStateChange}
             >
               <RootNavigator />

@@ -24,6 +24,8 @@ from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
 from app.services.weather import WeatherProvider, make_weather_provider
 from app.workers.enqueue import (
+    enqueue_autopost_packshot,
+    enqueue_autopost_send,
     enqueue_bg_removal,
     enqueue_daily_render,
     enqueue_look_tryon,
@@ -50,6 +52,10 @@ DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Aw
 ShopSyncEnqueuer = Callable[[str], Awaitable[bool]]
 # Владелец 21.09: (product_id) → доготовить ОСТАЛЬНЫЕ кадры карточки по сигналу из ленты.
 ShopPhotosEnqueuer = Callable[[int], Awaitable[bool]]
+# D-175/D-176: (post_id, version, когда) → отложенная отправка поста в Telegram-канал.
+AutopostSendEnqueuer = Callable[[int, int, datetime], Awaitable[None]]
+# §12.1: (post_id, product_id, метка запуска) → пэкшот вещи образа в очереди медиа.
+AutopostPackshotEnqueuer = Callable[[int, int, str], Awaitable[None]]
 
 
 def admin_revoked_key(jti: str) -> str:
@@ -390,6 +396,17 @@ def get_shop_photos_enqueuer() -> ShopPhotosEnqueuer:
     return enqueue_shop_photos
 
 
+def get_autopost_send_enqueuer() -> AutopostSendEnqueuer:
+    """D-175/D-176: отложенная отправка одобренного поста. Зависимостью — тесты подменяют её,
+    в живой ARQ из тестов ходить нельзя."""
+    return enqueue_autopost_send
+
+
+def get_autopost_packshot_enqueuer() -> AutopostPackshotEnqueuer:
+    """§12.1: пэкшот вещи образа дня. Зависимостью — тесты подменяют её."""
+    return enqueue_autopost_packshot
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -407,3 +424,8 @@ LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueu
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
 ShopSyncEnqueueDep = Annotated[ShopSyncEnqueuer, Depends(get_shop_sync_enqueuer)]
 ShopPhotosEnqueueDep = Annotated[ShopPhotosEnqueuer, Depends(get_shop_photos_enqueuer)]
+AutopostSendEnqueueDep = Annotated[AutopostSendEnqueuer, Depends(get_autopost_send_enqueuer)]
+AutopostPackshotEnqueueDep = Annotated[
+    AutopostPackshotEnqueuer, Depends(get_autopost_packshot_enqueuer)
+]
+WeatherDep = Annotated[WeatherProvider, Depends(get_weather_provider)]

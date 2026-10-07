@@ -86,6 +86,9 @@ interface ProfileState {
   onboardingExisting: boolean;
   /** Слайд «Твой город» последним (ни города, ни координат). Default false. */
   onboardingNeedsCity: boolean;
+  /** Аккаунт моложе суток по серверу: только явный `onboarding_existing === false`. Default false
+   *  (fail-safe): запасной показ образа из канала (tg-autopost §6.2 п. 4) без ответа не идёт. */
+  accountNew: boolean;
   /** Три факта слайда-анонса; `null`, пока сервер не прислал. */
   onboardingFacts: OnboardingFacts | null;
   loaded: boolean;
@@ -129,6 +132,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   onboardingRequired: null,
   onboardingExisting: false,
   onboardingNeedsCity: false,
+  accountNew: false,
   onboardingFacts: null,
   loaded: false,
   refresh: async () => {
@@ -205,6 +209,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
         typeof me.onboarding_required === 'boolean' ? me.onboarding_required : null,
       onboardingExisting: me.onboarding_existing === true,
       onboardingNeedsCity: me.onboarding_needs_city === true,
+      accountNew: me.onboarding_existing === false,
       onboardingFacts: me.onboarding_facts ?? null,
       loaded: true,
     });

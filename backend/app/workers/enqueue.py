@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from arq import create_pool
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
+from app.services.autopost import packshot_state
 
 _settings = get_settings()
 _pool: Any = None
@@ -120,3 +122,34 @@ async def enqueue_daily_render(
     """
     pool = await _get_pool()
     await pool.enqueue_job("run_daily_look_render", user_id, look_id, model_key, plan, mode)
+
+
+async def enqueue_autopost_send(post_id: int, version: int, at: datetime) -> None:
+    """D-175/D-176: отправка одобренного поста в канал ровно в его слот (`scheduled_for`).
+
+    `_job_id` на (пост, версию): каждое изменение поста поднимает версию, поэтому повторное
+    одобрение ставит новую задачу, а дубль той же — отбрасывается. Снятое одобрение задачу не
+    отменяет: она проснётся, увидит, что пост не `approved`, и выйдет. Не дошла задача —
+    подберёт крон-страховка `autopost_tick`."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "autopost_send", post_id, _job_id=f"autopost_send:{post_id}:{version}", _defer_until=at
+    )
+
+
+async def enqueue_autopost_packshot(post_id: int, product_id: int, token: str) -> None:
+    """§12.1: пэкшот вещи образа дня — в очередь медиа (D-142), как вырезка шкафа: fashn ждёт
+    до минуты, и общей очереди с модерацией это ни к чему. `_job_id` на метку запуска: дубль той
+    же постановки отбрасывается, повтор по вещи (новая метка) — нет."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "autopost_packshot",
+        post_id,
+        product_id,
+        token,
+        _queue_name=_settings.arq_media_queue,
+        _job_id=f"autopost_packshot:{post_id}:{product_id}:{token}",
+        # §12.4: не начатая к сроку задача выбрасывается — CRM к тому времени уже показала бы
+        # «прервался», и запоздалый прогон платил бы fashn за брошенный запуск.
+        _expires=packshot_state.queue_expires_sec(_settings),
+    )

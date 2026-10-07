@@ -26,6 +26,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 import { useDailyReveal } from '../dailyReveal';
+import { useDeepLinkHold } from '../deepLinkHold';
 import { useEvents } from '../events';
 import { fullScreenBusy, holdReload, holdReloadOverlay, onFullScreenFree, reloadBusy } from '../fullScreen';
 import { useItemSent } from '../itemSent';
@@ -39,6 +40,7 @@ beforeEach(() => {
   useSignatureMoment.setState({ current: null, queue: [] });
   useItemSent.setState({ card: null });
   useReferralPrompt.setState({ invite: null });
+  useDeepLinkHold.setState({ replaying: false, lookOnTop: false });
 });
 
 describe('fullScreenBusy', () => {
@@ -148,6 +150,27 @@ describe('reloadBusy — второй ярус, «можно ли убить р�
     expect(reloadBusy()).toBe(true);
     release();
     expect(fullScreenBusy()).toBe(false);
+  });
+});
+
+describe('образ из ссылки канала (D-175)', () => {
+  it('ссылка вот-вот откроется — место занято, и автообновление тоже ждёт', () => {
+    useDeepLinkHold.setState({ replaying: true });
+    expect(fullScreenBusy()).toBe(true);
+    expect(reloadBusy()).toBe(true);
+  });
+
+  it('образ наверху — занято; ушла с него — ждущий хост просыпается', () => {
+    useDeepLinkHold.setState({ lookOnTop: true });
+    const cb = jest.fn();
+    onFullScreenFree(cb);
+    expect(fullScreenBusy()).toBe(true);
+    // Передача эстафеты: повтор открыл образ и снял `replaying` — место всё ещё занято.
+    useDeepLinkHold.setState({ replaying: false });
+    expect(cb).not.toHaveBeenCalled();
+    useDeepLinkHold.setState({ lookOnTop: false });
+    expect(fullScreenBusy()).toBe(false);
+    expect(cb).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,0 +1,228 @@
+import { api } from './client'
+
+// D-175 / D-176: автопостинг в Telegram-канал. Контракт — docs/research/tg-autopost-2026-10-07
+// §11 (источник правды для CRM; бэк реализует ровно так). Типы живут здесь, а не в общем
+// types.ts: раздел самодостаточный, и ручки больше нигде не нужны.
+
+export type AutopostKind = 'daily_look' | 'deal_done'
+
+export type AutopostStatus =
+  | 'draft'
+  | 'approved'
+  | 'publishing'
+  | 'published'
+  | 'failed'
+  | 'rejected'
+  | 'expired'
+  | 'removed'
+
+export interface AutopostPlaceholder {
+  name: string
+  label: string
+  description: string
+  required: boolean
+  example: string
+}
+
+export interface AutopostTextTemplate {
+  id: number
+  kind: AutopostKind
+  name: string
+  body: string
+  is_active: boolean
+  archived_at: string | null
+  placeholders: string[]
+  updated_at: string
+  /** Кто правил последним. В §11 тип не уточнён: бэк может отдать имя или id. */
+  updated_by: string | number | null
+}
+
+export interface AutopostPreview {
+  text: string
+  length: number
+  warnings: string[]
+}
+
+export interface AutopostCreativeTemplate {
+  id: number
+  kind: AutopostKind
+  key: string
+  png_url: string
+  layouts: number[]
+  is_active: boolean
+}
+
+/** §12.1: пэкшот вещи образа. `pending` — воркер делает; `failed` — причина в `packshot_error`. */
+export type AutopostPackshotStatus = 'none' | 'pending' | 'done' | 'failed'
+
+export interface AutopostLookMember {
+  product_id: number
+  /** null — товар удалён из каталога после поста. */
+  title: string | null
+  store_name: string | null
+  photo_url: string | null
+  admin_url: string | null
+  packshot_status: AutopostPackshotStatus
+  packshot_url: string | null
+  packshot_error: string | null
+}
+
+export interface AutopostDealInfo {
+  id: number
+  /** null — у несобравшегося поста значений нет. */
+  city: string | null
+  category: string | null
+  settled_by: string | null
+  settled_at: string | null
+}
+
+export interface AutopostPost {
+  id: number
+  kind: AutopostKind
+  status: AutopostStatus
+  text: string
+  image_url: string | null
+  data: Record<string, unknown> | null
+  for_date: string | null
+  deal_id: number | null
+  post_look_public_id: string | null
+  text_template_id: number | null
+  creative_template_id: number | null
+  version: number
+  scheduled_for: string | null
+  published_at: string | null
+  tg_message_url: string | null
+  fail_reason: string | null
+  decided_by: string | number | null
+  decided_at: string | null
+  created_at: string
+  look: { members: AutopostLookMember[] } | null
+  deal: AutopostDealInfo | null
+  flags: { account_deleted: boolean }
+  /** §12.2: внеочередной образ — одобренный уходит сразу, не сгорает в конце дня. */
+  out_of_turn: boolean
+  /** §12.1: пэкшоты всех вещей готовы и креатив из них — образ можно публиковать. */
+  packshot_ready: boolean
+}
+
+export interface AutopostPostPage {
+  items: AutopostPost[]
+  total: number
+}
+
+const BASE = '/admin/autopost'
+
+function qs(params: Record<string, string | number | boolean | undefined | null>): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+function post<T>(path: string, body?: unknown): Promise<T> {
+  return api<T>(`${BASE}${path}`, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
+}
+
+// ── Плейсхолдеры и шаблоны текста ──────────────────────────────────────────────────────────────
+
+export function listPlaceholders(kind: AutopostKind): Promise<AutopostPlaceholder[]> {
+  return api<AutopostPlaceholder[]>(`${BASE}/placeholders${qs({ kind })}`)
+}
+
+export function listTextTemplates(opts: { kind?: AutopostKind; archived?: boolean } = {}): Promise<AutopostTextTemplate[]> {
+  return api<AutopostTextTemplate[]>(`${BASE}/text-templates${qs({ kind: opts.kind, archived: opts.archived ?? false })}`)
+}
+
+export function createTextTemplate(body: {
+  kind: AutopostKind
+  name: string
+  body: string
+  is_active: boolean
+}): Promise<AutopostTextTemplate> {
+  return post<AutopostTextTemplate>('/text-templates', body)
+}
+
+export function updateTextTemplate(
+  id: number,
+  patch: { name?: string; body?: string; is_active?: boolean; archived?: boolean },
+): Promise<AutopostTextTemplate> {
+  return api<AutopostTextTemplate>(`${BASE}/text-templates/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
+}
+
+export function previewTextTemplate(kind: AutopostKind, body: string): Promise<AutopostPreview> {
+  return post<AutopostPreview>('/text-templates/preview', { kind, body })
+}
+
+// ── Креативы ───────────────────────────────────────────────────────────────────────────────────
+
+export function listCreativeTemplates(kind?: AutopostKind): Promise<AutopostCreativeTemplate[]> {
+  return api<AutopostCreativeTemplate[]>(`${BASE}/creative-templates${qs({ kind })}`)
+}
+
+// ── Посты ──────────────────────────────────────────────────────────────────────────────────────
+
+/** `status` — один статус или несколько через запятую (вкладка «Отклонённые и ошибки»). */
+export function listPosts(opts: {
+  status?: AutopostStatus | AutopostStatus[]
+  kind?: AutopostKind
+  page?: number
+  limit?: number
+}): Promise<AutopostPostPage> {
+  const status = Array.isArray(opts.status) ? opts.status.join(',') : opts.status
+  return api<AutopostPostPage>(
+    `${BASE}/posts${qs({ status, kind: opts.kind, page: opts.page ?? 1, limit: opts.limit ?? 20 })}`,
+  )
+}
+
+export function getPost(id: number): Promise<AutopostPost> {
+  return api<AutopostPost>(`${BASE}/posts/${id}`)
+}
+
+export function editPostText(id: number, text: string, version: number): Promise<AutopostPost> {
+  return api<AutopostPost>(`${BASE}/posts/${id}`, { method: 'PATCH', body: JSON.stringify({ text, version }) })
+}
+
+export function regeneratePost(
+  id: number,
+  body: { text_template_id?: number; creative_template_id?: number; version: number },
+): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/regenerate`, body)
+}
+
+export function approvePost(id: number, version: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/approve`, { version })
+}
+
+export function unapprovePost(id: number, version: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/unapprove`, { version })
+}
+
+export function rejectPost(id: number, reason: string, version: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/reject`, { reason, version })
+}
+
+export function testSendPost(id: number): Promise<{ ok: boolean; error?: string | null }> {
+  return post<{ ok: boolean; error?: string | null }>(`/posts/${id}/test-send`)
+}
+
+export function retryPost(id: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/retry`)
+}
+
+export function markPostPublished(id: number, tgMessageUrl?: string): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/mark-published`, tgMessageUrl ? { tg_message_url: tgMessageUrl } : {})
+}
+
+export function removePost(id: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/remove`)
+}
+
+export function generateDailyLook(opts: { outOfTurn?: boolean } = {}): Promise<AutopostPost> {
+  return post<AutopostPost>('/generate', { kind: 'daily_look', out_of_turn: opts.outOfTurn ?? false })
+}
+
+/** §12.1: «Пэкшотить» (без `productId` — все вещи без готового пэкшота) или «Пэкшотить заново»
+ *  одну вещь (платно). 409: `autopost_packshot_disabled` / `_in_progress`. */
+export function packshotPost(id: number, version: number, productId?: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/packshot`, productId == null ? { version } : { version, product_id: productId })
+}

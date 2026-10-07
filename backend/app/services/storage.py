@@ -43,7 +43,23 @@ from app.core.config import Settings
 # `shop/` — превью и пред-размытые полосы товаров магазинов (D-0.20, `services/shop_media.py`).
 # Товарные фото с CDN магазина — не ПД и не наш пользовательский контент, ключ опаковый
 # (`shop/{store_id}/{product_id}/{digest(src)}`), поэтому публичный бакет как у вещей.
-_PUBLIC_PREFIXES: tuple[str, ...] = ("items/", "events/", "models/", "guide/", "shop/")
+#
+# `tgpost/templates/`, `tgpost/posts/` — автопостинг в Telegram-канал (D-175/D-176): подложки
+# шаблонов и готовые креативы. Они уходят в открытый канал, то есть публичны по назначению; ключи
+# опаковые. Публичны ровно эти два подпрефикса, не весь `tgpost/`: копия фото вещи Даром для поста
+# о сделке (`autopost-src/deals/`) — исходник с чужим фото, которое может так и не уйти в канал
+# (отклонили, сгорел, аккаунт удалён), поэтому она живёт в приватном бакете (security L-1, 07.10).
+_PUBLIC_PREFIXES: tuple[str, ...] = (
+    "items/",
+    "events/",
+    "models/",
+    "guide/",
+    "shop/",
+    "tgpost/templates/",
+    "tgpost/posts/",
+    # §12.1: пэкшоты вещей образа дня — фото товаров магазинов, ПД нет.
+    "tgpost/packshots/",
+)
 
 
 def is_public_key(key: str) -> bool:

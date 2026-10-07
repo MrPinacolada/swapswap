@@ -93,7 +93,15 @@ FEATURE_KEYS = (
     "tryon_look",
     "daily_look",
     "login_code",
+    "autopost_packshot",
 )
+
+#: Строки сетки, которых нет в прайс-листе на человека (`money.features()`): расход сервиса без
+#: пользователя. Пэкшоты автопостинга (§12.1 спеки tg-autopost) — fashn по кнопке модератора в
+#: CRM, у человека ни квоты, ни потолка; поэтому в прайс-лист (и в «потолок на юзера») не идут.
+SERVICE_FEATURE_TITLES: dict[str, str] = {"autopost_packshot": "Пэкшоты автопостинга"}
+#: Журнал пэкшотов автопостинга пишется с выката §12 (07.10.2026).
+AUTOPOST_PACKSHOT_SINCE = date(2026, 10, 7)
 
 #: Маппинг `feature_quota_hits.feature` → строка листа. У «Примерки образа» два источника:
 #: дневной кап (429) и пустой кошелёк (402) — в сетке сумма. У кода входа квота по номеру ДО
@@ -690,6 +698,10 @@ async def features_grid(
         "tryon_look": await _tryon_look_by_month(session, include_seed=include_seed),
         "daily_look": await _usage_by_month(session, "daily_look", include_seed=include_seed),
         "login_code": await _events_by_month(session, "sms_sent"),
+        # Без человека (`user_id` NULL) — фильтр посевных и учёток CRM его не задевает.
+        "autopost_packshot": await _usage_by_month(
+            session, "autopost_packshot", include_seed=include_seed
+        ),
     }
     units: dict[str, tuple[float, str, str, str | None]] = {
         # key: (₽ за раз, подпись единицы, точность, с какого месяца есть данные)
@@ -742,6 +754,15 @@ async def features_grid(
             daily_day,
         ),
         "login_code": (r.sms_rub, "за код", "", None),
+        "autopost_packshot": (
+            r.packshot_rub,
+            f"за пэкшот fashn ({r.packshot_credits} кр.)",
+            (
+                "пэкшоты вещей образа дня для Telegram-канала по кнопке в CRM; кадр, который у "
+                "магазина уже пэкшот, не оплачивается; повтор по вещи — новый пэкшот"
+            ),
+            AUTOPOST_PACKSHOT_SINCE.isoformat(),
+        ),
     }
     #: С какой даты числа фичи — счёт вызовов, а не оценка/смесь. Фронт ставит «≈» на месяцы до
     #: неё и на месяц, в который она попадает не первым числом (смешанный: часть дней не
@@ -780,7 +801,7 @@ async def features_grid(
         unit, label, note, no_data_before = units[key]
         fs = FeatureSeries(
             key=key,
-            title=feats[key].title,
+            title=feats[key].title if key in feats else SERVICE_FEATURE_TITLES[key],
             unit_rub=round(unit, 2),
             unit_label=label,
             note=note,
@@ -1080,6 +1101,8 @@ async def summary(
             "share_pct": _r1(f.share_pct[0]),
         }
         for f in grid.features
+        # Расход сервиса (пэкшоты автопостинга) с числом людей не растёт — в прогноз не идёт.
+        if f.key not in SERVICE_FEATURE_TITLES
     ]
 
     capital = await money_tables.get_capital_rub(session)

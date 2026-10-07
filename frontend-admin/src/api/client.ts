@@ -26,11 +26,14 @@ export function setEnrollRequiredHandler(h: (() => void) | null): void {
 export class ApiError extends Error {
   readonly code: string
   readonly status: number
-  constructor(code: string, message: string, status: number) {
+  /** Необязательное `details` общего формата ошибок (CLAUDE.md §12): поля 422 и т.п. */
+  readonly details: unknown
+  constructor(code: string, message: string, status: number, details?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.status = status
+    this.details = details
   }
 }
 
@@ -40,12 +43,12 @@ async function parse(res: Response): Promise<unknown> {
 }
 
 function fail(data: unknown, res: Response, silent401 = false): never {
-  const e = (data ?? {}) as { error?: string; message?: string }
+  const e = (data ?? {}) as { error?: string; message?: string; details?: unknown }
   // `silent401` = запрос шёл не сессией (bearer / noAuth): чужую сессию не трогаем ни по 401,
   // ни по 403.
   if (res.status === 401 && !silent401) onUnauthorized?.()
   if (res.status === 403 && !silent401 && e.error === ENROLL_REQUIRED) onEnrollRequired?.()
-  throw new ApiError(e.error ?? 'http_error', e.message ?? res.statusText, res.status)
+  throw new ApiError(e.error ?? 'http_error', e.message ?? res.statusText, res.status, e.details)
 }
 
 function authHeaders(base: Record<string, string> = {}): Record<string, string> {

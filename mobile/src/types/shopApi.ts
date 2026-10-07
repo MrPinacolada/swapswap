@@ -222,6 +222,9 @@ export interface ShopLookMember {
   product: ShopProductCard | null;
   photo_url: string | null;
   title: string;
+  /** `photo_url` — пэкшот (вещь на белом, §12.1 tg-autopost): коллаж вписывает его целиком на
+   *  белое, а не обрезает. Нет поля — обычное фото. */
+  packshot?: boolean;
 }
 
 /** Карточка образа в колоде Shop (05.10, холст кадры 12–13). */
@@ -232,6 +235,37 @@ export interface ShopLookCard {
   temp: number | null;
   signature: string;
 }
+
+/** Температуры трёх городов поста образа дня (D-175, спек tg-autopost §6.3). Целые градусы;
+ *  `null` — погоды по городу не было. */
+export interface PostLookTemps {
+  msk: number | null;
+  kzn: number | null;
+  spb: number | null;
+}
+
+/** Вещь образа из канала: товар магазина или `null`, если его сняли с продажи (тогда вещь
+ *  показывается без перехода и в шкаф не уходит). */
+export interface PostLookMember {
+  slot: LookSlot;
+  product: ShopProductCard | null;
+  /** Пэкшот вещи из поста (§12.1 tg-autopost) — для коллажа; `null` — пэкшота нет. */
+  packshot_url: string | null;
+}
+
+/** Образ из поста в Telegram-канале (`GET /post-looks/{public_id}`, `GET /post-looks/latest`). */
+export interface PostLook {
+  public_id: string;
+  title: string;
+  /** День образа по Москве, `YYYY-MM-DD`. */
+  for_date: string;
+  temps: PostLookTemps;
+  members: PostLookMember[];
+}
+
+/** Откуда открыт образ из канала: ссылка, отложенный диплинк AppMetrica, запасной показ
+ *  последнего поста новой пользовательнице (§6.2, п. 1–4). Уезжает в `client:post_look_open`. */
+export type PostLookSource = 'link' | 'deferred' | 'latest';
 
 /** Пара для карточки-дуэли в колоде Shop (05.10). Стороны расставил сервер. */
 export interface ShopDuel {

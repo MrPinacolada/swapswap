@@ -4,6 +4,7 @@ import { create } from 'zustand';
 // `api/client.ts` именно потому, что реестр не имеет права затащить сюда весь граф приложения.
 import { uploadsInFlight } from '../api/inflight';
 import { useDailyReveal } from './dailyReveal';
+import { useDeepLinkHold } from './deepLinkHold';
 import { useEvents } from './events';
 import { useItemSent } from './itemSent';
 import { useReferralPrompt } from './referralPrompt';
@@ -33,6 +34,11 @@ import { useSignatureMoment } from './signatureMoment';
  * меньше секунды, но именно в эту секунду умирает рантайм, и чужой разовый показ под ним сгорел бы
  * молча. Видимость свою он публикует не полем состояния, а меткой в реестре ниже — той же, что
  * прочие блокировщики перезагрузки.
+ *
+ * СЕДЬМОЙ — образ из ссылки канала (D-175, `ShopLook` с `publicId`). Это не модалка, а экран
+ * стека, но для новой пользовательницы, пришедшей из поста, он и есть то, ради чего она здесь:
+ * шторка приглашения или праймер поверх него — тот же сломанный экран. Держится, пока ссылка
+ * вот-вот откроется и пока образ наверху (`store/deepLinkHold.ts`, решения — `lib/deepLink.ts`).
  *
  * ПОЧЕМУ «ВОТ-ВОТ ПОЯВИТСЯ» ВАЖНЕЕ, ЧЕМ КАЖЕТСЯ. Два из четырёх хостов узнают, что им пора,
  * только из ответа сервера, и запрос уходит на монтировании ленты — то есть ровно тогда же, когда
@@ -73,6 +79,11 @@ export function fullScreenBusy(): boolean {
 
   // Оверлей автообновления: пока он на экране, чужой полноэкранный поднимать некуда.
   if (holdingReload(OTA_OVERLAY)) return true;
+
+  // Образ из ссылки канала (D-175): ссылка вот-вот откроется или экран образа наверху. Через
+  // `reloadBusy` это заодно откладывает автообновление — перезапуск выкинул бы человека с образа.
+  const deepLink = useDeepLinkHold.getState();
+  if (deepLink.replaying || deepLink.lookOnTop) return true;
 
   // Образ дня (D-120): карточка на экране плюс запрос слейта, из которого она берётся.
   const reveal = useDailyReveal.getState();
@@ -181,7 +192,7 @@ export function onFullScreenFree(cb: () => void): () => void {
     stopped = true;
     unsubs.forEach((u) => u());
   };
-  // Подписываемся на все шесть: освободить место может любой из них, а какой именно занят
+  // Подписываемся на всех: освободить место может любой из них, а какой именно занят
   // сейчас — не важно, повторная проверка всё равно спрашивает целиком. Реестр меток
   // (`useReloadHolds`) в списке потому, что оверлей автообновления публикует своё исчезновение
   // именно через него; лишние срабатывания от чужих меток безвредны — колбэк всё равно уходит
@@ -192,6 +203,7 @@ export function onFullScreenFree(cb: () => void): () => void {
     useEvents,
     useReferralPrompt,
     useDailyReveal,
+    useDeepLinkHold,
     useReloadHolds,
   ].forEach((store) =>
     unsubs.push(

@@ -57,6 +57,13 @@ export const router = createRouter({
     { path: '/analytics/money', component: () => import('./pages/AnalyticsMoneyPage.vue') },
     { path: '/analytics/paid', component: () => import('./pages/AnalyticsPaidPage.vue') },
     { path: '/analytics/payback', component: () => import('./pages/AnalyticsPaybackPage.vue') },
+    // D-175/D-176: автопостинг в Telegram-канал (спек tg-autopost-2026-10-07 §7). Очередь — всем
+    // модераторам; шаблоны текста правит супер-админ (бэк 403), креативы — только просмотр.
+    { path: '/autopost', component: () => import('./pages/AutopostQueuePage.vue') },
+    { path: '/autopost/text-templates', component: () => import('./pages/AutopostTextTemplatesPage.vue') },
+    { path: '/autopost/text-templates/new', component: () => import('./pages/AutopostTextTemplateFormPage.vue') },
+    { path: '/autopost/text-templates/:id(\\d+)', component: () => import('./pages/AutopostTextTemplateFormPage.vue') },
+    { path: '/autopost/creatives', component: () => import('./pages/AutopostCreativesPage.vue') },
     // D-0.36: раздел «Магазины» (08-ui-final §3) — магазины-партнёры и очередь узлов категорий.
     { path: '/shop', redirect: '/shop/stores' },
     { path: '/shop/stores', component: () => import('./pages/ShopStoresPage.vue') },

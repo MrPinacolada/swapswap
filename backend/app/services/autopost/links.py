@@ -1,0 +1,62 @@
+"""Ссылки кнопок под постом (спека tg-autopost §5, §6.1).
+
+Telegram пускает в url-кнопки только https, поэтому кнопка ведёт на мост лендинга `/open`, а он
+уже уводит в `swap://look/<id>` или в стор. UTM — чтобы переходы из канала были видны в
+Метрике лендинга отдельно от остального трафика.
+"""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urlencode
+
+from app.core.config import Settings
+from app.models.enums import AutopostKind
+
+_UTM = {"utm_source": "telegram", "utm_medium": "channel"}
+
+LOOK_BUTTON = "Смотреть образ"
+DEAL_BUTTON = "Отдать или забрать вещь"
+
+
+def look_url(s: Settings, public_id: str) -> str:
+    q = {"look": public_id, **_UTM, "utm_campaign": AutopostKind.DAILY_LOOK.value}
+    return f"{s.autopost_open_url}?{urlencode(q)}"
+
+
+def deal_url(s: Settings) -> str:
+    q = {"to": "darom", **_UTM, "utm_campaign": AutopostKind.DEAL_DONE.value}
+    return f"{s.autopost_open_url}?{urlencode(q)}"
+
+
+def button(s: Settings, kind: AutopostKind, public_id: str | None) -> tuple[str, str]:
+    """(текст, url) единственной кнопки под постом."""
+    if kind == AutopostKind.DAILY_LOOK:
+        if not public_id:
+            raise ValueError("у образа дня нет public_id")
+        return LOOK_BUTTON, look_url(s, public_id)
+    return DEAL_BUTTON, deal_url(s)
+
+
+def message_url(s: Settings, chat_id: str | None, message_id: int | None) -> str | None:
+    """Ссылка на пост в канале для CRM: по имени канала, иначе по числовому id (`t.me/c/…`)."""
+    if not message_id:
+        return None
+    if s.tg_channel_username:
+        return f"https://t.me/{s.tg_channel_username.lstrip('@')}/{message_id}"
+    cid = (chat_id or "").strip()
+    if cid.startswith("@"):
+        return f"https://t.me/{cid[1:]}/{message_id}"
+    if cid.startswith("-100") and cid[4:].isdigit():
+        return f"https://t.me/c/{cid[4:]}/{message_id}"
+    return None
+
+
+def message_id_from_url(url: str | None) -> int | None:
+    """«Отметить опубликованным» со ссылкой на пост: id сообщения — последний сегмент пути."""
+    if not url:
+        return None
+    tail = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    # Только ASCII-цифры и не длиннее 12: `str.isdigit` пропускал «²» и прочие Unicode-цифры
+    # (int() на них падает 500), а длина без потолка — число мимо BIGINT (security L-2).
+    return int(tail) if re.fullmatch(r"[0-9]{1,12}", tail) else None

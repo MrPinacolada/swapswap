@@ -106,6 +106,7 @@ async def delete_account(
 ) -> None:
     old_avatar: str | None = None
     wardrobe_keys: list[str] = []
+    autopost_keys: list[str] = []
     async with sm() as session, session.begin():
         user = await session.get(User, user_id, with_for_update=True)
         if user is None or user.deleted_at is not None:
@@ -276,11 +277,19 @@ async def delete_account(
             await session.execute(
                 delete(WardrobeItem).where(WardrobeItem.id.in_([c[0] for c in copies]))
             )
+        # D-176 (спека tg-autopost §4.3): посты о её сделках, ещё не ушедшие в канал, снимаются
+        # с очереди (`rejected`, причина `account_deleted`), копия фото вещи и креатив с ней
+        # удаляются (privacy §6.4). Опубликованные не трогаем — в CRM у них отметка «аккаунт
+        # удалён» и кнопка «Снять из канала». Импорт локальный: автопостинг тянет Shop и погоду,
+        # а удалению аккаунта они не нужны.
+        from app.services.autopost.service import on_account_deleted
+
+        autopost_keys = await on_account_deleted(session, user_id)
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
     if old_avatar and not old_avatar.startswith("http"):
         with contextlib.suppress(Exception):
             await storage.delete(old_avatar)
-    for key in tryon_keys + wardrobe_keys + ([old_model] if old_model else []):
+    for key in tryon_keys + wardrobe_keys + autopost_keys + ([old_model] if old_model else []):
         with contextlib.suppress(Exception):
             await storage.delete(key)

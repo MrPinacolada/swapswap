@@ -257,6 +257,13 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         "client:shop_look_card_shown",
         "client:shop_look_card_tryon",
         "client:shop_look_card_skip",
+        # D-175: образ из Telegram-канала (экран `ShopLook` по `publicId`). Без id образа и
+        # товаров (D-60):
+        #   client:post_look_open  — открытие; props: {source: link | deferred | latest}
+        #                            (диплинк / отложенный диплинк AppMetrica / запасной показ)
+        #   client:post_look_tryon — «Примерить в гардеробе»; props: {}
+        "client:post_look_open",
+        "client:post_look_tryon",
         # ── D-160: касса глазами приложения (owner 2026-09-26, амендмент D-60) ───────────────
         # D-60 исключил платёжные CTA из `client:tap` («trust-рамка», решение до кассы D-55).
         # Владелец снял это исключение для кассы: без него раздел «Платные функции» не видит

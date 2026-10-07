@@ -128,6 +128,32 @@ class Settings(BaseSettings):
     # CRM», а сами контакты человек читает уже там.
     tg_ops_chat_id: str = ""
 
+    # D-175/D-176: автопостинг в Telegram-канал (образ дня + сделка Даром), спека
+    # docs/research/tg-autopost-2026-10-07. Один флаг гасит и генерацию, и отправку разом.
+    # Постит основной бот (`tg_bot_token`): владелец добавляет его админом канала. Переезд с
+    # тестового канала на основной — смена `TG_CHANNEL_CHAT_ID`, без кода. Флаг задаётся И у
+    # backend, И у worker (Coolify держит env ресурсов раздельно).
+    autopost_enabled: bool = False
+    tg_channel_chat_id: str = ""  # "-100…" или "@username" канала
+    tg_channel_test_chat_id: str = ""  # служебный чат кнопки «Тест»
+    # Публичное имя канала без @ — для ссылки «Открыть в Telegram» в CRM. Пусто → ссылка строится
+    # по числовому id (`t.me/c/…`), она открывается только у участников канала.
+    tg_channel_username: str = ""
+    # Черновиков постов о сделках за один проход крона (спека §4.2).
+    autopost_deal_drafts_per_day: int = Field(3, ge=0, le=20)
+    # Кнопка под постом ведёт на мост лендинга (`/open`), а не на `swap://`: Telegram пускает в
+    # url-кнопки только https. UTM — в `services/autopost/links.py`.
+    autopost_open_url: str = "https://swapswap.ru/open"
+    # Окно публикаций по Москве и минимальный интервал между автопостами (спека §5).
+    autopost_window_start_hour_msk: int = Field(9, ge=0, le=23)
+    autopost_window_end_hour_msk: int = Field(21, ge=1, le=24)
+    autopost_min_gap_minutes: int = Field(120, ge=0, le=720)
+    # §12.4 (security M, 07.10): глобальные суточные потолки CRM на всех модераторов разом, UTC-
+    # сутки. «Собрать образ вне очереди» — штук; пэкшоты — вещей, которые реально пойдут в fashn
+    # (≈6 ₽ за кредит; кадр-пэкшот магазина не считается). Сверх — 429 `autopost_quota`.
+    autopost_out_of_turn_per_day: int = Field(5, ge=0, le=100)
+    autopost_packshot_credits_per_day: int = Field(40, ge=0, le=1000)
+
     # D-88: служебные уведомления оператора об активности ПОСЕВНЫХ аккаунтов (D-86) и о заявках
     # на вывоз. Адресаты живут в таблице `ops_notify_targets` (env-чат остаётся фолбэком, когда
     # включённых целей нет). Выключено по умолчанию: пока цель не настроена, слать некуда.

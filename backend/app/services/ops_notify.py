@@ -57,6 +57,10 @@ class OpsEvent(StrEnum):
     # Раз в сутки на коннектор максимум (дедуп по дню), пользовательских данных нет по построению:
     # ключ коннектора — наша константа, остальное — числа.
     SHOP_CATALOG_DROP = "shop_catalog_drop"
+    # D-175/D-176: автопостинг в канал. Черновик ждёт одобрения / пост не ушёл. В тексте — вид
+    # поста, его id и причина отказа Telegram; ни города, ни категории, ни текста поста.
+    AUTOPOST_DRAFT = "autopost_draft"
+    AUTOPOST_FAILED = "autopost_failed"
     TEST = "test"
 
 
@@ -142,6 +146,17 @@ def build_text(event: OpsEvent, payload: dict[str, object]) -> str:
             f"SWAP Shop: каталог «{payload.get('connector_key')}» просел "
             f"с {payload.get('previous_active')} до {payload.get('active')} активных карточек "
             "за одно снятие. Проверить фид и очередь узлов в CRM."
+        )
+    if event is OpsEvent.AUTOPOST_DRAFT:
+        what = "образа дня" if payload.get("kind") == "daily_look" else "поста о сделке"
+        return (
+            f"Автопостинг: черновик {what} #{payload.get('post_id')} ждёт одобрения. "
+            "CRM, раздел «Автопостинг»."
+        )
+    if event is OpsEvent.AUTOPOST_FAILED:
+        return (
+            f"Автопостинг: пост #{payload.get('post_id')} не ушёл в канал "
+            f"({payload.get('reason')}). Проверить в CRM."
         )
     return "Проверка канала: уведомления доходят."
 

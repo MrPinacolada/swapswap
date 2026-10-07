@@ -1,0 +1,2247 @@
+"""Автопостинг (D-175/D-176) с базой: уникальность дня и сделки, допуск сделок по каждому
+условию §4.2, генерация образа дня и поста о сделке, CRM-переходы и контракт §11, отправка
+(окно, интервал, потерянный ответ без автоповтора, 429), снятие поста, удаление аккаунта, ручки
+приложения `/post-looks`.
+
+Telegram и погода — только подделки: живой сети в тестах нет (conftest).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import io
+import json
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from PIL import Image
+from redis.asyncio import Redis
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api.deps import get_autopost_packshot_enqueuer, get_autopost_send_enqueuer
+from app.core import ratelimit
+from app.core.config import get_settings
+from app.core.security import create_access_token
+from app.main import app
+from app.models.admin_audit_log import AdminAuditLog
+from app.models.autopost import (
+    AutopostCreativeTemplate,
+    AutopostPost,
+    AutopostTextTemplate,
+    PostLook,
+)
+from app.models.category import Category
+from app.models.deal import Deal
+from app.models.enums import (
+    AdminAuditAction,
+    AutopostKind,
+    DealSettledBy,
+    DealStatus,
+    ItemCondition,
+    ItemStatus,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
+)
+from app.models.feature_usage import FeatureUsage
+from app.models.item import Item
+from app.models.shop import ShopFavorite, ShopProduct, ShopStore
+from app.models.user import User
+from app.services import account_service
+from app.services.autopost import packshots, placeholders, scheduling, service, telegram
+from app.services.category_service import seed_categories
+from app.services.packshot import PackshotError
+from app.services.storage import MemoryStorageProvider, is_public_key
+from app.services.weather import StubWeatherProvider
+from app.shop.registry import CONNECTORS
+
+SM = async_sessionmaker[AsyncSession]
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "assets" / "autopost"
+NOW = datetime.now(UTC)
+
+
+def _auth(user_id: int) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+
+def _jpeg(color: tuple[int, int, int] = (180, 60, 90)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 400), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _seed_bodies() -> list[tuple[str, str, str]]:
+    path = next((ROOT / "alembic" / "versions").glob("*_autopost_tg_d175_d176.py"))
+    spec = importlib.util.spec_from_file_location("autopost_migration_db", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return list(mod.SEED_TEMPLATES)
+
+
+@pytest_asyncio.fixture
+async def redis_client() -> AsyncIterator[Redis]:
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+def autopost_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "autopost_enabled", True)
+    monkeypatch.setattr(s, "tg_bot_token", "123:test")
+    monkeypatch.setattr(s, "tg_bot_username", "")  # ops_notify молчит: бот «не настроен»
+    monkeypatch.setattr(s, "tg_channel_chat_id", "-1001234567")
+    monkeypatch.setattr(s, "tg_channel_test_chat_id", "-100999")
+    monkeypatch.setattr(s, "tg_channel_username", "")
+    monkeypatch.setattr(service, "sleep", _no_sleep)
+
+
+async def _no_sleep(_s: float) -> None:
+    return None
+
+
+def _fake_tg(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+
+    def _h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return handler(req)
+
+    monkeypatch.setattr(
+        telegram,
+        "client_factory",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(_h), timeout=timeout),
+    )
+    return seen
+
+
+def _ok(mid: int = 77) -> Callable[[httpx.Request], httpx.Response]:
+    return lambda r: httpx.Response(200, json={"ok": True, "result": {"message_id": mid}})
+
+
+async def _templates(sm: SM, storage: MemoryStorageProvider) -> None:
+    """Сид шаблонов текста §8 + креативы образа на 3 вещи и сделки."""
+    async with sm() as s, s.begin():
+        for kind, name, body in _seed_bodies():
+            s.add(AutopostTextTemplate(kind=kind, name=name, body=body))
+        for key, kind in (("look-3", "daily_look"), ("deal-1", "deal_done")):
+            geo = json.loads((ASSETS / f"{key}.json").read_text())
+            png_key = f"tgpost/templates/{key}.png"
+            await storage.put(png_key, (ASSETS / f"{key}.png").read_bytes(), "image/png")
+            s.add(
+                AutopostCreativeTemplate(
+                    kind=kind,
+                    key=key,
+                    png_key=png_key,
+                    geometry=geo,
+                    layouts=[int(n) for n in geo["layouts"]],
+                    sha256="x" * 64,
+                )
+            )
+
+
+async def _user(sm: SM, phone: str, **kw: Any) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone=phone, **kw)
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def _shop(sm: SM, storage: MemoryStorageProvider) -> list[int]:
+    """Три магазина и по товару на верх, низ, обувь — с превью в хранилище. Плюс сохранения,
+    чтобы популярность что-то значила."""
+    keys = list(CONNECTORS)[:3]
+    groups = [
+        ("TOPS_SWEATERS", "Джемпер вязаный"),
+        ("BOTTOMS_SKIRTS", "Юбка миди"),
+        ("FOOTWEAR_BOOTS", "Ботильоны кожаные"),
+    ]
+    ids: list[int] = []
+    async with sm() as s, s.begin():
+        await seed_categories(s)
+        fan = User(phone="+79990007001")
+        s.add(fan)
+        await s.flush()
+        for i, (key, (cat, title)) in enumerate(zip(keys, groups, strict=True)):
+            st = ShopStore(
+                connector_key=key,
+                network=ShopNetwork.ADMITAD,
+                external_id=f"ext{i}",
+                name=f"Магазин {i}",
+                placement=ShopPlacement.MAIN,
+                cities=[],
+                enabled=True,
+                ready_for_feed=True,
+            )
+            s.add(st)
+            await s.flush()
+            preview = f"shop/{st.id}/{i}/p.jpg"
+            await storage.put(preview, _jpeg((40 * i, 120, 200)), "image/jpeg")
+            p = ShopProduct(
+                store_id=st.id,
+                external_key=f"p{i}",
+                title=title,
+                price=2990,
+                pictures=[{"src": f"https://cdn.example/{i}.jpg", "preview_key": preview}],
+                out_url="https://ad.example/g/?subid={subid}",
+                status=ShopProductStatus.ACTIVE,
+                category_key=cat,
+            )
+            s.add(p)
+            await s.flush()
+            s.add(ShopFavorite(user_id=fan.id, product_id=p.id, saved_price=2990))
+            ids.append(p.id)
+    return ids
+
+
+def _deps(redis: Redis, storage: MemoryStorageProvider) -> service.Deps:
+    async def _no_fetch(_url: str) -> bytes | None:
+        return None
+
+    return service.Deps(
+        redis=redis, storage=storage, weather=StubWeatherProvider(), fetch_url=_no_fetch
+    )
+
+
+# ── уникальность ──────────────────────────────────────────────────────────────────────────────
+
+
+async def test_one_live_daily_look_per_day(sm: SM) -> None:
+    d = date(2026, 10, 9)
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d))
+    with pytest.raises(IntegrityError):
+        async with sm() as s, s.begin():
+            s.add(AutopostPost(kind="daily_look", status="approved", for_date=d))
+    async with sm() as s, s.begin():
+        first = await s.scalar(select(AutopostPost))
+        assert first is not None
+        first.status = "rejected"
+    async with sm() as s, s.begin():  # отклонённый день освобождается
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d))
+
+
+async def test_deal_never_posted_twice_even_after_reject(sm: SM) -> None:
+    deal_id = await _deal(sm, tag="u1")
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="deal_done", status="rejected", deal_id=deal_id))
+    with pytest.raises(IntegrityError):
+        async with sm() as s, s.begin():
+            s.add(AutopostPost(kind="deal_done", status="draft", deal_id=deal_id))
+
+
+# ── допуск сделок (§4.2) ──────────────────────────────────────────────────────────────────────
+
+
+async def _deal(
+    sm: SM,
+    *,
+    tag: str,
+    city: str = "Казань",
+    settled_by: DealSettledBy = DealSettledBy.RECEIVER,
+    settled_ago: timedelta = timedelta(days=1),
+    photos: list[str] | None = None,
+) -> int:
+    giver = await _user(
+        sm, f"+7999{tag}01", name="Аня Секретная", city=city, district="Ново-Савиновский"
+    )
+    receiver = await _user(sm, f"+7999{tag}02", name="Получательница", city=city)
+    async with sm() as s, s.begin():
+        c = await s.scalar(select(Category).where(Category.key == "OUTERWEAR_JACKETS"))
+        if c is None:
+            c = Category(
+                key="OUTERWEAR_JACKETS", name="Куртки", base_price_points=12, group_key="OUTERWEAR"
+            )
+            s.add(c)
+            await s.flush()
+        it = Item(
+            owner_id=giver,
+            category_id=c.id,
+            photos=["items/p.jpg"] if photos is None else photos,
+            title="Куртка от бабушки Зинаиды с ул. Баумана",
+            status=ItemStatus.HANDED_OVER,
+            condition=ItemCondition.GOOD,
+            price_points=12,
+            district=city,
+            activated_at=NOW - settled_ago - timedelta(days=2),
+        )
+        s.add(it)
+        await s.flush()
+        d = Deal(
+            item_id=it.id,
+            giver_id=giver,
+            receiver_id=receiver,
+            status=DealStatus.COMPLETED,
+            settled_by=settled_by,
+            settled_at=NOW - settled_ago,
+        )
+        s.add(d)
+        await s.flush()
+        return d.id
+
+
+async def _eligible(sm: SM) -> set[int]:
+    async with sm() as s:
+        rows = (await s.execute(service.eligible_deals_query(NOW, get_settings()))).all()
+    return {r[0].id for r in rows}
+
+
+async def _mut_none(sm: SM, deal_id: int) -> None:
+    return None
+
+
+async def _mut_disputed(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.disputed_at = NOW - timedelta(days=2)
+
+
+async def _mut_admin(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.settled_by = DealSettledBy.ADMIN
+
+
+async def _mut_auto_window_open(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.settled_by = DealSettledBy.AUTO
+        d.settled_at = NOW - timedelta(hours=10)
+
+
+async def _mut_auto_window_closed(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.settled_by = DealSettledBy.AUTO
+        d.settled_at = NOW - timedelta(hours=80)
+
+
+async def _mut_post_dispute(sm: SM, deal_id: int) -> None:
+    await _mut_auto_window_closed(sm, deal_id)
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.post_dispute_opened_at = NOW - timedelta(hours=5)
+
+
+async def _set_user(sm: SM, deal_id: int, role: str, **kw: Any) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        u = await s.get(User, d.giver_id if role == "giver" else d.receiver_id)
+        assert u is not None
+        for k, v in kw.items():
+            setattr(u, k, v)
+
+
+async def _mut_giver_deleted(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "giver", deleted_at=NOW)
+
+
+async def _mut_receiver_deleted(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "receiver", deleted_at=NOW)
+
+
+async def _mut_giver_banned(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "giver", banned_until=NOW + timedelta(days=3))
+
+
+async def _mut_receiver_banned(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "receiver", banned_until=NOW + timedelta(days=3))
+
+
+async def _mut_old_ban(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "giver", banned_until=NOW - timedelta(days=3))
+
+
+async def _mut_too_old(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.settled_at = NOW - timedelta(days=6, hours=2)
+
+
+async def _mut_no_photo(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        it = await s.get(Item, d.item_id)
+        assert it is not None
+        it.photos = []
+
+
+async def _mut_city(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "giver", city="Тверь")
+
+
+async def _mut_already_posted(sm: SM, deal_id: int) -> None:
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="deal_done", status="rejected", deal_id=deal_id))
+
+
+async def _mut_giver_cooldown(sm: SM, deal_id: int) -> None:
+    other = await _deal(sm, tag="zz")
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        o = await s.get(Deal, other)
+        assert d is not None and o is not None
+        o.giver_id = d.giver_id
+        s.add(AutopostPost(kind="deal_done", status="published", deal_id=other))
+
+
+async def _mut_seed_giver(sm: SM, deal_id: int) -> None:
+    await _set_user(sm, deal_id, "giver", is_seed=True)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "eligible"),
+    [
+        (_mut_none, True),
+        (_mut_disputed, False),
+        (_mut_admin, False),
+        (_mut_auto_window_open, False),
+        (_mut_auto_window_closed, True),
+        (_mut_post_dispute, False),
+        (_mut_giver_deleted, False),
+        (_mut_receiver_deleted, False),
+        (_mut_giver_banned, False),
+        (_mut_receiver_banned, False),
+        (_mut_old_ban, True),
+        (_mut_too_old, False),
+        (_mut_no_photo, False),
+        (_mut_city, False),
+        (_mut_already_posted, False),
+        (_mut_giver_cooldown, False),
+        (_mut_seed_giver, True),  # посевные не исключаются (владелец 07.10)
+    ],
+)
+async def test_deal_eligibility(sm: SM, mutate: Any, eligible: bool) -> None:
+    deal_id = await _deal(sm, tag="e1")
+    await mutate(sm, deal_id)
+    assert (deal_id in await _eligible(sm)) is eligible
+
+
+async def test_deal_not_completed_is_skipped(sm: SM) -> None:
+    deal_id = await _deal(sm, tag="e2")
+    async with sm() as s, s.begin():
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        d.status = DealStatus.GIVER_CONFIRMED
+    assert deal_id not in await _eligible(sm)
+
+
+# ── генерация ─────────────────────────────────────────────────────────────────────────────────
+
+
+async def test_generate_daily_look_draft(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    await _templates(sm, mem_storage)
+    product_ids = await _shop(sm, mem_storage)
+    now = scheduling.msk_at(date(2026, 10, 9), 7, 9)
+    post = await service.generate_daily_look(
+        sm, _deps(redis_client, mem_storage), get_settings(), now=now, notify=False
+    )
+    assert post is not None and post.status == "draft", post and post.fail_reason
+    assert post.image_key and post.image_key.startswith("tgpost/posts/")
+    assert mem_storage.store[post.image_key][:2] == b"\xff\xd8"  # JPEG
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None and len(pl.public_id) == 10
+        assert sorted(m["product_id"] for m in pl.members) == sorted(product_ids)
+        assert pl.temps == {"msk": 14, "kzn": 14, "spb": 14}  # «ощущается как» стаба
+    assert "Москва +14°" in post.text
+    # Магазинов и брендов в подписи нет.
+    assert "Магазин" not in post.text
+    assert placeholders.check_post_text(post.text) == []
+    # Второй запуск в тот же день ничего не делает.
+    again = await service.generate_daily_look(
+        sm, _deps(redis_client, mem_storage), get_settings(), now=now, notify=False
+    )
+    assert again is None
+
+
+async def test_generate_daily_look_without_weather_fails_visibly(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    class _Down(StubWeatherProvider):
+        async def fetch(self, *, lat: float, lon: float) -> Any:
+            raise RuntimeError("down")
+
+    await _templates(sm, mem_storage)
+    deps = service.Deps(redis=redis_client, storage=mem_storage, weather=_Down())
+    post = await service.generate_daily_look(
+        sm, deps, get_settings(), now=scheduling.msk_at(date(2026, 10, 10), 7), notify=False
+    )
+    assert post is not None and post.status == "failed"
+    assert post.fail_reason and "погоды" in post.fail_reason
+
+
+async def test_generate_deal_post_whitelist(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    await _templates(sm, mem_storage)
+    await mem_storage.put("items/p.jpg", _jpeg(), "image/jpeg")
+    deal_id = await _deal(sm, tag="g1")
+    created = await service.generate_deal_posts(
+        sm, _deps(redis_client, mem_storage), get_settings(), now=NOW, notify=False
+    )
+    assert [p.deal_id for p in created] == [deal_id]
+    post = created[0]
+    assert post.status == "draft", post.fail_reason
+    # Копия фото вещи — в приватном префиксе (security L-1), креатив — в публичном.
+    assert post.source_photo_key and post.source_photo_key.startswith("autopost-src/deals/")
+    assert not is_public_key(post.source_photo_key)
+    assert post.image_key and is_public_key(post.image_key)
+    assert post.source_photo_key in mem_storage.store
+    # Белый список: в данных только ключи реестра, в тексте ни имени, ни названия, ни района.
+    assert set(post.data["values"]) <= placeholders.names(AutopostKind.DEAL_DONE)
+    blob = json.dumps(post.data, ensure_ascii=False) + post.text
+    for leak in (
+        "Аня",
+        "Секретная",
+        "Получательница",
+        "Зинаиды",
+        "Баумана",
+        "Ново-Савиновский",
+        "+7999",
+    ):
+        assert leak not in blob
+
+
+async def test_deal_drafts_capped_per_day(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "autopost_deal_drafts_per_day", 2)
+    await _templates(sm, mem_storage)
+    await mem_storage.put("items/p.jpg", _jpeg(), "image/jpeg")
+    newest = []
+    for i, ago in enumerate((3, 1, 2)):
+        newest.append((ago, await _deal(sm, tag=f"c{i}", settled_ago=timedelta(days=ago))))
+    created = await service.generate_deal_posts(
+        sm, _deps(redis_client, mem_storage), get_settings(), now=NOW, notify=False
+    )
+    want = [d for _ago, d in sorted(newest)][:2]  # новые первыми
+    assert [p.deal_id for p in created] == want
+
+
+# ── CRM: контракт §11 ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest_asyncio.fixture
+async def crm(
+    sm: SM, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[httpx.AsyncClient, int, list[tuple[int, int, datetime]]]]:
+    mod = await _user(sm, "+79990008001", is_moderator=True, name="Модератор Оля")
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)
+    enq: list[tuple[int, int, datetime]] = []
+
+    async def _enqueue(post_id: int, version: int, at: datetime) -> None:
+        enq.append((post_id, version, at))
+
+    app.dependency_overrides[get_autopost_send_enqueuer] = lambda: _enqueue
+    yield api, mod, enq
+
+
+async def _draft(
+    sm: SM, storage: MemoryStorageProvider, *, kind: str = "deal_done", deal_id: int | None = None
+) -> int:
+    await storage.put("tgpost/posts/x.jpg", _jpeg(), "image/jpeg")
+    async with sm() as s, s.begin():
+        p = AutopostPost(
+            kind=kind,
+            status="draft",
+            text="Казань: ещё одна вещь нашла новую хозяйку.",
+            data={"values": {"city": "Казань", "category": "куртка"}},
+            image_key="tgpost/posts/x.jpg",
+            deal_id=deal_id,
+            for_date=date(2026, 10, 9) if kind == "daily_look" else None,
+        )
+        s.add(p)
+        await s.flush()
+        return p.id
+
+
+async def _packshots_ready(sm: SM, pid: int) -> None:
+    """Образ черновика с одной вещью, пэкшот которой готов и креатив нарисован из него (§12.1):
+    такой можно одобрять."""
+    async with sm() as s, s.begin():
+        pl = PostLook(
+            public_id=service.new_public_id(),
+            for_date=date(2026, 10, 9),
+            temps={},
+            members=[{"product_id": 1, "slot": "TOP"}],
+            title="Образ дня",
+        )
+        s.add(pl)
+        await s.flush()
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.post_look_id = pl.id
+        row.packshots = {
+            "1": {"status": "done", "key": f"tgpost/packshots/{pid}/1.png", "attempts": 1},
+            "_rendered": row.image_key,
+        }
+
+
+async def test_placeholders_and_template_crud(
+    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM
+) -> None:
+    api, mod, _ = crm
+    h = _auth(mod)
+    r = await api.get("/admin/autopost/placeholders?kind=deal_done", headers=h)
+    assert r.status_code == 200
+    assert {p["name"] for p in r.json()} == placeholders.names(AutopostKind.DEAL_DONE)
+
+    r = await api.post(
+        "/admin/autopost/text-templates",
+        json={"kind": "deal_done", "name": "x", "body": "{{city}} рядом", "is_active": True},
+        headers=h,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"] == "autopost_banned_word"
+    assert r.json()["details"] == {"words": ["рядом"]}
+
+    r = await api.post(
+        "/admin/autopost/text-templates",
+        json={"kind": "deal_done", "name": "Тест", "body": "<b>{{city}}</b>: вещь нашла хозяйку"},
+        headers=h,
+    )
+    assert r.status_code == 201, r.text
+    t = r.json()
+    assert t["placeholders"] == ["city"] and t["updated_by"] == "Модератор Оля"
+
+    r = await api.patch(
+        f"/admin/autopost/text-templates/{t['id']}", json={"archived": True}, headers=h
+    )
+    assert r.status_code == 200 and r.json()["archived_at"] and r.json()["is_active"] is False
+    assert (await api.get("/admin/autopost/text-templates", headers=h)).json() == []
+    arch = (await api.get("/admin/autopost/text-templates?archived=true", headers=h)).json()
+    assert [x["id"] for x in arch] == [t["id"]]
+
+    r = await api.post(
+        "/admin/autopost/text-templates/preview",
+        json={"kind": "daily_look", "body": "{{temps}}, {{weather}}. {{items}}."},
+        headers=h,
+    )
+    assert r.status_code == 200
+    assert r.json()["text"].startswith("Москва +9°") and r.json()["warnings"] == []
+
+    async with sm() as s:
+        actions = set(await s.scalars(select(AdminAuditLog.action)))
+    assert {
+        AdminAuditAction.AUTOPOST_TEMPLATE_CREATE,
+        AdminAuditAction.AUTOPOST_TEMPLATE_ARCHIVE,
+    } <= actions
+
+
+async def test_template_edit_needs_superadmin(
+    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM
+) -> None:
+    api, _mod, _ = crm
+    other = await _user(sm, "+79990008002", is_moderator=True)
+    r = await api.post(
+        "/admin/autopost/text-templates",
+        json={"kind": "deal_done", "name": "x", "body": "{{city}}"},
+        headers=_auth(other),
+    )
+    assert r.status_code == 403
+    user = await _user(sm, "+79990008003")
+    assert (await api.get("/admin/autopost/posts", headers=_auth(user))).status_code == 403
+
+
+async def test_post_flow_approve_version_reject(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, enq = crm
+    h = _auth(mod)
+    deal_id = await _deal(sm, tag="f1")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+
+    r = await api.get(f"/admin/autopost/posts/{pid}", headers=h)
+    assert r.status_code == 200
+    post = r.json()
+    assert post["deal"]["city"] == "Казань" and post["flags"] == {"account_deleted": False}
+    assert post["image_url"] == "memory://tgpost/posts/x.jpg"
+
+    r = await api.patch(
+        f"/admin/autopost/posts/{pid}", json={"text": "Вещь — ушла", "version": 1}, headers=h
+    )
+    assert r.status_code == 422 and r.json()["error"] == "autopost_banned_word"
+    r = await api.patch(
+        f"/admin/autopost/posts/{pid}", json={"text": "<b>Казань</b>", "version": 1}, headers=h
+    )
+    assert r.status_code == 200 and r.json()["version"] == 2
+
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
+    assert r.json()["details"] == {"version": 2}
+
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 2}, headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "approved" and body["decided_by"] == "Модератор Оля"
+    sched = datetime.fromisoformat(body["scheduled_for"])
+    msk = sched.astimezone(UTC) + scheduling.MSK
+    assert 9 <= msk.hour < 21 or (msk.hour, msk.minute) == (21, 0)
+    assert enq and enq[-1][0] == pid and enq[-1][1] == body["version"]
+
+    r = await api.get("/admin/autopost/posts?status=approved,publishing", headers=h)
+    assert r.status_code == 200 and r.json()["total"] == 1
+    r = await api.get("/admin/autopost/posts?status=approved,bogus", headers=h)
+    assert r.status_code == 422
+
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/unapprove", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200 and r.json()["status"] == "draft"
+    v = r.json()["version"]
+    await mem_storage.put("autopost-src/deals/c.jpg", _jpeg(), "image/jpeg")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.source_photo_key = "autopost-src/deals/c.jpg"
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/reject",
+        json={"reason": "фото с лицом", "version": v},
+        headers=h,
+    )
+    assert r.status_code == 200
+    assert r.json()["status"] == "rejected" and r.json()["fail_reason"] == "фото с лицом"
+    # Копия фото и креатив отказной публикации удаляются (privacy §6.4).
+    assert "autopost-src/deals/c.jpg" not in mem_storage.store
+    assert "tgpost/posts/x.jpg" not in mem_storage.store
+
+
+async def test_approved_daily_look_waits_for_nine(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, _ = crm
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    await _packshots_ready(sm, pid)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.for_date = scheduling.msk_date(NOW) + timedelta(days=1)
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200
+    sched = datetime.fromisoformat(r.json()["scheduled_for"])
+    assert sched == scheduling.msk_at(scheduling.msk_date(NOW) + timedelta(days=1), 9)
+
+
+async def test_mark_published_and_remove(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    autopost_on: None,
+) -> None:
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "failed"
+    r = await api.post(f"/admin/autopost/posts/{pid}/mark-published", json={}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "published"
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.tg_message_id = 55
+    seen = _fake_tg(monkeypatch, lambda req: httpx.Response(200, json={"ok": True, "result": True}))
+    r = await api.post(f"/admin/autopost/posts/{pid}/remove", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "removed"
+    assert seen and seen[0].url.path.endswith("/deleteMessage")
+    assert json.loads(seen[0].content) == {"chat_id": "-1001234567", "message_id": 55}
+
+
+async def test_remove_fails_loudly_when_telegram_refuses(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    autopost_on: None,
+) -> None:
+    api, mod, _ = crm
+    pid = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status, row.tg_chat_id, row.tg_message_id = "published", "-1001234567", 9
+    _fake_tg(
+        monkeypatch,
+        lambda req: httpx.Response(
+            400, json={"ok": False, "description": "message can't be deleted"}
+        ),
+    )
+    r = await api.post(f"/admin/autopost/posts/{pid}/remove", headers=_auth(mod))
+    assert r.status_code == 502 and r.json()["error"] == "autopost_tg_delete_failed"
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "published"
+
+
+async def test_generate_endpoint_conflict_and_disabled(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, _ = crm
+    monkeypatch.setattr(get_settings(), "autopost_enabled", False)
+    r = await api.post("/admin/autopost/generate", json={"kind": "daily_look"}, headers=_auth(mod))
+    assert r.status_code == 409 and r.json()["error"] == "autopost_disabled"
+    monkeypatch.setattr(get_settings(), "autopost_enabled", True)
+    async with sm() as s, s.begin():
+        s.add(
+            AutopostPost(
+                kind="daily_look", status="draft", for_date=scheduling.msk_date(datetime.now(UTC))
+            )
+        )
+    r = await api.post("/admin/autopost/generate", json={"kind": "daily_look"}, headers=_auth(mod))
+    assert r.status_code == 409 and r.json()["error"] == "autopost_day_taken"
+
+
+async def test_regenerate_creative_layout_mismatch(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, _ = crm
+    await _templates(sm, mem_storage)
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    async with sm() as s, s.begin():
+        pl = PostLook(
+            public_id="AAAAAAAAAA",
+            for_date=date(2026, 10, 9),
+            temps={"msk": 9, "kzn": 7, "spb": 8},
+            members=[{"product_id": 1, "slot": "TOP"}, {"product_id": 2, "slot": "BOTTOM"}],
+            title="Образ дня",
+        )
+        s.add(pl)
+        await s.flush()
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.post_look_id = pl.id
+        creative = await s.scalar(
+            select(AutopostCreativeTemplate.id).where(AutopostCreativeTemplate.key == "look-3")
+        )
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/regenerate",
+        json={"creative_template_id": creative, "version": 1},
+        headers=_auth(mod),
+    )
+    assert r.status_code == 422 and r.json()["error"] == "autopost_creative_layout_mismatch"
+
+
+async def test_regenerate_without_ids_picks_other_text(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, _ = crm
+    await _templates(sm, mem_storage)
+    pid = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        first = await s.scalar(
+            select(AutopostTextTemplate.id).where(AutopostTextTemplate.kind == "deal_done")
+        )
+        assert row is not None
+        row.text_template_id = first
+        row.data = {
+            "values": service.deal_values(
+                city="Казань",
+                category_key="OUTERWEAR_JACKETS",
+                activated_at=NOW - timedelta(days=3),
+                settled_at=NOW,
+            )
+        }
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/regenerate", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["text_template_id"] != first and r.json()["status"] == "draft"
+    assert "{{" not in r.json()["text"]
+
+
+# ── отправка (§5) ─────────────────────────────────────────────────────────────────────────────
+
+
+async def _approved(
+    sm: SM, storage: MemoryStorageProvider, *, at: datetime, kind: str = "deal_done"
+) -> int:
+    pid = await _draft(sm, storage, kind=kind)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status, row.scheduled_for = "approved", at
+    return pid
+
+
+async def test_send_ok(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
+    seen = _fake_tg(monkeypatch, _ok(101))
+    out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+    assert out == "ok" and len(seen) == 1
+    assert b"utm_campaign=deal_done" in seen[0].content
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        assert row.status == "published" and row.tg_message_id == 101 and row.published_at
+
+
+async def test_send_not_before_slot_and_skips_unapproved(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_tg(monkeypatch, _ok())
+    pid = await _approved(sm, mem_storage, at=NOW + timedelta(hours=1))
+    assert (
+        await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+        == "not_yet"
+    )
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "draft"  # сняли одобрение до отправки
+        row.scheduled_for = NOW - timedelta(minutes=1)
+    assert (
+        await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+        == "skip"
+    )
+    assert seen == []
+
+
+async def test_send_respects_two_hour_gap(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_tg(monkeypatch, _ok())
+    async with sm() as s, s.begin():
+        s.add(
+            AutopostPost(
+                kind="deal_done", status="published", published_at=NOW - timedelta(minutes=30)
+            )
+        )
+    pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
+    assert (
+        await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+        == "rescheduled"
+    )
+    assert seen == []
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "approved"
+        assert row.scheduled_for is not None and row.scheduled_for >= NOW + timedelta(minutes=89)
+
+
+async def test_lost_response_fails_without_auto_retry(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _lost(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout", request=req)
+
+    seen = _fake_tg(monkeypatch, _lost)
+    pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
+    assert (
+        await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+        == "unknown"
+    )
+    assert len(seen) == 1  # ни одного повтора: дубль в канале хуже пропуска
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "failed"
+        assert row.fail_reason and "неизвестно" in row.fail_reason
+
+
+async def test_retry_after_then_ok_and_5xx_retries(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = [
+        httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 3}}),
+        httpx.Response(502),
+        httpx.Response(200, json={"ok": True, "result": {"message_id": 9}}),
+    ]
+    seen = _fake_tg(monkeypatch, lambda req: answers.pop(0))
+    pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
+    assert (
+        await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid) == "ok"
+    )
+    assert len(seen) == 3
+
+
+async def test_bad_request_fails_without_retry(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_tg(
+        monkeypatch,
+        lambda req: httpx.Response(
+            403, json={"ok": False, "description": "Forbidden: bot is not a member"}
+        ),
+    )
+    pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
+    assert (
+        await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+        == "rejected"
+    )
+    assert len(seen) == 1
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "failed" and "403" in (row.fail_reason or "")
+
+
+async def test_tick_expires_daily_look_at_end_of_day(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    d = date(2026, 10, 9)
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d))
+    before = scheduling.msk_at(d, 23, 29)
+    stats = await service.tick(sm, redis_client, mem_storage, get_settings(), now=before)
+    assert stats["expired"] == 0
+    stats = await service.tick(
+        sm, redis_client, mem_storage, get_settings(), now=scheduling.msk_at(d, 23, 59)
+    )
+    assert stats["expired"] == 1
+    async with sm() as s:
+        row = await s.scalar(select(AutopostPost))
+        assert row is not None and row.status == "expired"
+
+
+# ── удаление аккаунта (§4.3) ──────────────────────────────────────────────────────────────────
+
+
+async def test_account_deletion_rejects_pending_deal_posts(
+    sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    deal_id = await _deal(sm, tag="a1")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    await mem_storage.put("autopost-src/deals/c.jpg", _jpeg(), "image/jpeg")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.source_photo_key = "autopost-src/deals/c.jpg"
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        giver = d.giver_id
+    await account_service.delete_account(sm, user_id=giver, storage=mem_storage)
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        assert row.status == "rejected" and row.fail_reason == "account_deleted"
+        assert row.source_photo_key is None and row.image_key is None
+    assert "autopost-src/deals/c.jpg" not in mem_storage.store
+
+
+async def test_published_deal_post_flags_deleted_account(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, _ = crm
+    deal_id = await _deal(sm, tag="a2")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "published"
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        giver = d.giver_id
+    await account_service.delete_account(sm, user_id=giver, storage=mem_storage)
+    r = await api.get(f"/admin/autopost/posts/{pid}", headers=_auth(mod))
+    assert r.json()["status"] == "published" and r.json()["flags"] == {"account_deleted": True}
+
+
+# ── приложение: /post-looks (§6.3) ────────────────────────────────────────────────────────────
+
+
+async def test_post_looks_endpoints(
+    api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    product_ids = await _shop(sm, mem_storage)
+    viewer = await _user(sm, "+79990009001")
+    async with sm() as s, s.begin():
+        sold = await s.get(ShopProduct, product_ids[2])
+        assert sold is not None
+        sold.status = ShopProductStatus.SOLD_OUT
+        pl = PostLook(
+            public_id="Ab3dE5gH9k",
+            for_date=date(2026, 10, 9),
+            temps={"msk": 9, "kzn": None, "spb": 8},
+            members=[
+                {"product_id": product_ids[0], "slot": "TOP"},
+                {"product_id": product_ids[1], "slot": "BOTTOM"},
+                {"product_id": product_ids[2], "slot": "FOOTWEAR"},
+            ],
+            title="Образ дня, 9 октября",
+        )
+        s.add(pl)
+        await s.flush()
+        s.add(
+            AutopostPost(
+                kind="daily_look",
+                status="published",
+                post_look_id=pl.id,
+                for_date=date(2026, 10, 9),
+                published_at=NOW - timedelta(hours=5),
+            )
+        )
+    assert (await api.get("/post-looks/latest")).status_code == 401
+    r = await api.get("/post-looks/Ab3dE5gH9k", headers=_auth(viewer))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["temps"] == {"msk": 9, "kzn": None, "spb": 8}
+    assert [m["slot"] for m in body["members"]] == ["TOP", "BOTTOM", "FOOTWEAR"]
+    assert body["members"][0]["product"]["id"] == product_ids[0]
+    assert body["members"][2]["product"] is None  # снят с продажи
+    r = await api.get("/post-looks/latest", headers=_auth(viewer))
+    assert r.status_code == 200 and r.json()["public_id"] == "Ab3dE5gH9k"
+    assert (await api.get("/post-looks/nope", headers=_auth(viewer))).status_code == 404
+
+
+async def test_latest_post_look_null_when_stale(api: httpx.AsyncClient, sm: SM) -> None:
+    viewer = await _user(sm, "+79990009002")
+    async with sm() as s, s.begin():
+        pl = PostLook(
+            public_id="OldOldOld1", for_date=date(2026, 10, 1), temps={}, members=[], title="x"
+        )
+        s.add(pl)
+        await s.flush()
+        s.add(
+            AutopostPost(
+                kind="daily_look",
+                status="published",
+                post_look_id=pl.id,
+                for_date=date(2026, 10, 1),
+                published_at=NOW - timedelta(days=4),
+            )
+        )
+    r = await api.get("/post-looks/latest", headers=_auth(viewer))
+    assert r.status_code == 200 and r.json() is None
+
+
+def test_analytics_allowlist_has_post_look_events() -> None:
+    from app.services.analytics import CLIENT_EVENT_ALLOWLIST
+
+    assert {"client:post_look_open", "client:post_look_tryon"} <= CLIENT_EVENT_ALLOWLIST
+
+
+# ── ревью 07.10: удалённая/забаненная отдающая, сгорание, порядок дня, лок, проверки ─────────
+
+
+async def _giver_of(sm: SM, deal_id: int) -> int:
+    async with sm() as s:
+        d = await s.get(Deal, deal_id)
+        assert d is not None
+        return d.giver_id
+
+
+async def _with_src(sm: SM, storage: MemoryStorageProvider, pid: int, status: str) -> None:
+    await storage.put("autopost-src/deals/c.jpg", _jpeg(), "image/jpeg")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = status
+        row.source_photo_key = "autopost-src/deals/c.jpg"
+
+
+async def test_account_deletion_rejects_failed_deal_post(
+    sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Security M-1: `failed` тоже снимается — иначе «Повторить» вернул бы его в очередь."""
+    deal_id = await _deal(sm, tag="a3")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    await _with_src(sm, mem_storage, pid, "failed")
+    await account_service.delete_account(
+        sm, user_id=await _giver_of(sm, deal_id), storage=mem_storage
+    )
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        assert row.status == "rejected" and row.fail_reason == "account_deleted"
+        assert row.source_photo_key is None and row.image_key is None
+    assert "autopost-src/deals/c.jpg" not in mem_storage.store
+    assert "tgpost/posts/x.jpg" not in mem_storage.store
+
+
+async def test_retry_and_approve_refuse_gone_giver(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Security M-1 / tester M-1: удалённая (минуя `on_account_deleted` — гонка) или забаненная
+    отдающая → 409 `autopost_account_deleted` и на «Повторить», и на «Опубликовать»."""
+    api, mod, enq = crm
+    h = _auth(mod)
+    deal_id = await _deal(sm, tag="a4")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    await _mut_giver_banned(sm, deal_id)
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_account_deleted"
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "failed"
+    await _set_user(sm, deal_id, "giver", banned_until=None, deleted_at=NOW)
+    r = await api.post(f"/admin/autopost/posts/{pid}/retry", headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_account_deleted"
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "failed" and row.scheduled_for is None
+    assert enq == []
+
+
+async def test_send_rejects_post_of_gone_giver(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_tg(monkeypatch, _ok())
+    deal_id = await _deal(sm, tag="a5")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    await _with_src(sm, mem_storage, pid, "approved")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.scheduled_for = NOW - timedelta(minutes=1)
+    await _mut_giver_deleted(sm, deal_id)
+    out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+    assert out == "account_deleted" and seen == []
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        assert row.status == "rejected" and row.fail_reason == "account_deleted"
+        assert row.source_photo_key is None and row.image_key is None
+    assert "autopost-src/deals/c.jpg" not in mem_storage.store
+    assert "tgpost/posts/x.jpg" not in mem_storage.store
+
+
+async def test_generator_rechecks_giver_before_commit(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    """Гонка: сделку выбрали, потом аккаунт удалили — черновик не пишется, файлов не остаётся."""
+    await _templates(sm, mem_storage)
+    await mem_storage.put("items/p.jpg", _jpeg(), "image/jpeg")
+    deal_id = await _deal(sm, tag="a6")
+    async with sm() as s:
+        rows = (await s.execute(service.eligible_deals_query(NOW, get_settings()))).all()
+    assert [r[0].id for r in rows] == [deal_id]
+    await _mut_giver_deleted(sm, deal_id)
+    deal, item, category_key, city = rows[0]
+    post = await service._make_deal_post(
+        sm, _deps(redis_client, mem_storage), deal, item, category_key, str(city)
+    )
+    assert post is None
+    async with sm() as s:
+        assert await s.scalar(select(AutopostPost.id)) is None
+    assert not [k for k in mem_storage.store if k.startswith(("autopost-src/", "tgpost/posts/"))]
+
+
+async def test_tick_expires_stale_deal_posts_with_files(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    """Security M-2: пост о сделке, не ушедший за 7 дней, сгорает вместе с копией фото."""
+    old_ids = []
+    for status in ("draft", "failed", "approved"):
+        pid = await _draft(sm, mem_storage)
+        key = f"autopost-src/deals/{status}.jpg"
+        img = f"tgpost/posts/{status}.jpg"
+        await mem_storage.put(key, _jpeg(), "image/jpeg")
+        await mem_storage.put(img, _jpeg(), "image/jpeg")
+        async with sm() as s, s.begin():
+            row = await s.get(AutopostPost, pid)
+            assert row is not None
+            row.status, row.source_photo_key, row.image_key = status, key, img
+            row.created_at = NOW - timedelta(days=7, hours=1)
+            row.scheduled_for = NOW + timedelta(days=1) if status == "approved" else None
+        old_ids.append(pid)
+    fresh = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, fresh)
+        assert row is not None
+        row.created_at = NOW - timedelta(days=6)
+    stats = await service.tick(sm, redis_client, mem_storage, get_settings(), now=NOW)
+    assert stats["deals_expired"] == 3
+    async with sm() as s:
+        for pid in old_ids:
+            row = await s.get(AutopostPost, pid)
+            assert row is not None and row.status == "expired"
+            assert row.source_photo_key is None and row.image_key is None
+            assert row.scheduled_for is None
+        row = await s.get(AutopostPost, fresh)
+        assert row is not None and row.status == "draft"
+    assert not [k for k in mem_storage.store if k.startswith("autopost-src/")]
+
+
+async def test_deal_waits_for_daily_look_until_three(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tester M-2: образ дня D в черновике — сделка дня D не уходит до 15:00, переезжает на +2 ч;
+    после 15:00 уходит без образа."""
+    seen = _fake_tg(monkeypatch, _ok())
+    d = scheduling.msk_date(NOW) + timedelta(days=1)
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d))
+    at11 = scheduling.msk_at(d, 11)
+    pid = await _approved(sm, mem_storage, at=at11)
+    out = await service.send_post(
+        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at11
+    )
+    assert out == "waiting_look" and seen == []
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.status == "approved"
+        assert row.scheduled_for == scheduling.msk_at(d, 13)
+    at14 = scheduling.msk_at(d, 14)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.scheduled_for = at14
+    out = await service.send_post(
+        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at14
+    )
+    assert out == "waiting_look"
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.scheduled_for == scheduling.msk_at(d, 15)  # не позже 15:00
+    at15 = scheduling.msk_at(d, 15)
+    out = await service.send_post(
+        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at15
+    )
+    assert out == "ok" and len(seen) == 1
+
+
+async def test_approved_deal_never_before_eleven(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, _ = crm
+    deal_id = await _deal(sm, tag="a7")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200, r.text
+    msk = datetime.fromisoformat(r.json()["scheduled_for"]).astimezone(UTC) + scheduling.MSK
+    assert (msk.hour, msk.minute) >= (11, 0)
+
+
+async def test_concurrent_sends_publish_one_per_slot(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tester L-8: отправка ждёт глобальный advisory-лок и только под ним смотрит интервал. Пока
+    «первая задача» держит лок, вторая стоит; первая успевает перевести свой пост в `publishing`
+    — вторая, получив лок, видит это и переезжает на следующий слот, в канал не идёт."""
+    seen = _fake_tg(monkeypatch, _ok())
+    # Настоящее «сейчас»: интервал меряется от `published_at`, который пишется по часам.
+    at = datetime.now(UTC)
+    first = await _approved(sm, mem_storage, at=at)
+    second = await _approved(sm, mem_storage, at=at)
+    async with sm() as holder:
+        await holder.execute(select(func.pg_advisory_xact_lock(service.SEND_LOCK_KEY)))
+        task = asyncio.create_task(
+            service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=second, now=at)
+        )
+        await asyncio.sleep(0.3)
+        assert not task.done()  # ждёт лок, а не проверяет интервал мимо него
+        row = await holder.get(AutopostPost, first)
+        assert row is not None
+        row.status = "publishing"
+        await holder.commit()  # коммит отпускает лок
+    assert await task == "rescheduled"
+    assert seen == []
+    async with sm() as s:
+        row = await s.get(AutopostPost, second)
+        assert row is not None and row.status == "approved"
+        assert row.scheduled_for is not None and row.scheduled_for > at
+
+
+async def test_send_locks_giver_before_post(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Дедлок «отправка ↔ удаление аккаунта» (tester + security LOW): удаление держит строку
+    отдающей и потом берёт её посты. Отправка обязана ждать на строке отдающей, НЕ держа лок
+    поста: иначе `NOWAIT` ниже упадёт (а без него Postgres поймал бы дедлок)."""
+    seen = _fake_tg(monkeypatch, _ok())
+    deal_id = await _deal(sm, tag="a8")
+    giver_id = await _giver_of(sm, deal_id)
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    await _with_src(sm, mem_storage, pid, "approved")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.scheduled_for = NOW - timedelta(minutes=1)
+    async with sm() as holder:
+        user = await holder.get(User, giver_id, with_for_update=True)  # как delete_account
+        assert user is not None
+        task = asyncio.create_task(
+            service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+        )
+        await asyncio.sleep(0.3)
+        assert not task.done()  # ждёт строку отдающей
+        locked = await holder.scalar(
+            select(AutopostPost.id).where(AutopostPost.id == pid).with_for_update(nowait=True)
+        )
+        assert locked == pid  # строка поста свободна: отправка её ещё не брала
+        keys = await service.on_account_deleted(holder, giver_id)
+        user.deleted_at = NOW
+        await holder.commit()
+    assert keys
+    assert await task == "skip" and seen == []
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        assert row.status == "rejected" and row.fail_reason == "account_deleted"
+
+
+async def test_retry_daily_look_after_its_day_is_refused(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    api, mod, _ = crm
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "failed"
+        row.for_date = scheduling.msk_date(datetime.now(UTC)) - timedelta(days=1)
+    r = await api.post(f"/admin/autopost/posts/{pid}/retry", headers=_auth(mod))
+    assert r.status_code == 409 and r.json()["error"] == "autopost_day_passed"
+
+
+async def test_regenerate_runs_post_text_check(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Tester L-4: шаблон на настоящих значениях дал перебор длины → 422, пост прежний."""
+    api, mod, _ = crm
+    pid = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        # Шаблон в обход CRM-проверки: так бывает со старой строкой или длинным значением.
+        t = AutopostTextTemplate(kind="deal_done", name="длинный", body="{{city}}: " + "а" * 1100)
+        bad = AutopostTextTemplate(kind="deal_done", name="сосед", body="{{city}}: отдала соседке")
+        s.add_all([t, bad])
+        await s.flush()
+        ids = (t.id, bad.id)
+    for tid, code in zip(ids, ("autopost_too_long", "autopost_banned_word"), strict=True):
+        r = await api.post(
+            f"/admin/autopost/posts/{pid}/regenerate",
+            json={"text_template_id": tid, "version": 1},
+            headers=_auth(mod),
+        )
+        assert r.status_code == 422 and r.json()["error"] == code
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.version == 1
+        assert row.text == "Казань: ещё одна вещь нашла новую хозяйку."
+
+
+async def test_post_looks_rate_limited(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security L-5: потолок чтения образа на человека."""
+    monkeypatch.setattr(ratelimit, "POST_LOOK_PER_MIN", 2)
+    now = (int(time.time()) // 60) * 60 + 30.25
+    monkeypatch.setattr(ratelimit, "_clock", lambda: now)
+    viewer = await _user(sm, "+79990009003")
+    h = _auth(viewer)
+    assert (await api.get("/post-looks/latest", headers=h)).status_code == 200
+    assert (await api.get("/post-looks/nope", headers=h)).status_code == 404
+    r = await api.get("/post-looks/latest", headers=h)
+    assert r.status_code == 429 and r.json()["error"] == "rate_limit_exceeded"
+    other = await _user(sm, "+79990009004")
+    assert (await api.get("/post-looks/latest", headers=_auth(other))).status_code == 200
+
+
+# ── §12: пэкшоты образа и внеочередной образ ─────────────────────────────────────────────────
+
+
+def _png(
+    color: tuple[int, int, int] = (255, 255, 255), size: tuple[int, int] = (200, 260)
+) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+class _FakePackshot:
+    """Подделка fashn `packshot`: запоминает вход, отдаёт белый PNG (или падает)."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[tuple[tuple[int, int], str, Any]] = []
+
+    async def run(self, *, image: bytes, mime: str = "image/jpeg", garment: Any = None) -> bytes:
+        with Image.open(io.BytesIO(image)) as im:
+            self.calls.append((im.size, mime, garment))
+        if self.fail:
+            raise RuntimeError("fashn down")
+        return _png()
+
+
+@pytest.fixture
+def packshot_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "bg_removal_packshot_enabled", True)
+    monkeypatch.setattr(s, "tryon_api_key", "test-key")
+    monkeypatch.setattr(s, "tryon_endpoint", "https://fashn.example")
+
+
+@pytest_asyncio.fixture
+async def ps_crm(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+) -> AsyncIterator[tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]]]:
+    api, mod, _ = crm
+    jobs: list[tuple[int, int, str]] = []
+
+    async def _enqueue(post_id: int, product_id: int, token: str) -> None:
+        jobs.append((post_id, product_id, token))
+
+    app.dependency_overrides[get_autopost_packshot_enqueuer] = lambda: _enqueue
+    yield api, mod, jobs
+
+
+#: Рамка вещи на кадре (проценты): кадр 300×400 режется примерно до 174×232 с запасом 8%.
+_BOX = [10, 10, 60, 60]
+
+
+async def _frames(sm: SM, product_ids: list[int]) -> tuple[int, int, int]:
+    """Товар 0 — кадр магазина уже пэкшот (fashn не нужен); товар 1 — с рамкой вещи (кроп);
+    товар 2 — без разбора кадров (кадр целиком)."""
+    async with sm() as s, s.begin():
+        p0 = await s.get(ShopProduct, product_ids[0])
+        p1 = await s.get(ShopProduct, product_ids[1])
+        assert p0 is not None and p1 is not None
+        src0 = p0.pictures[0]["src"]
+        p0.frame_analysis = {"frames": {src0: {"packshot_fit": 3}}}
+        src1 = p1.pictures[0]["src"]
+        p1.frame_analysis = {"box": {"src": src1, "box": _BOX}}
+    return product_ids[0], product_ids[1], product_ids[2]
+
+
+async def _look_draft(sm: SM, storage: MemoryStorageProvider, redis: Redis) -> AutopostPost:
+    await _templates(sm, storage)
+    await _shop(sm, storage)
+    post = await service.generate_daily_look(
+        sm,
+        _deps(redis, storage),
+        get_settings(),
+        now=scheduling.msk_at(scheduling.msk_date(NOW), 7, 9),
+        notify=False,
+    )
+    assert post is not None and post.status == "draft", post and post.fail_reason
+    return post
+
+
+async def _run_jobs(
+    sm: SM, storage: MemoryStorageProvider, jobs: list[tuple[int, int, str]], provider: Any
+) -> list[str]:
+    out = []
+    for post_id, product_id, token in jobs:
+        out.append(
+            await packshots.run(
+                sm,
+                storage,
+                get_settings(),
+                provider,
+                post_id=post_id,
+                product_id=product_id,
+                token=token,
+            )
+        )
+    jobs.clear()
+    return out
+
+
+async def test_packshot_happy_path_and_approve(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = [int(m["product_id"]) for m in pl.members]
+    ready_shot, boxed, plain = await _frames(sm, sorted(ids))
+    raw_image = post.image_key
+
+    # Без пэкшотов образ не публикуется.
+    r = await api.post(f"/admin/autopost/posts/{post.id}/approve", json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_required"
+
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["packshot_ready"] is False and body["out_of_turn"] is False
+    assert {m["packshot_status"] for m in body["look"]["members"]} == {"pending"}
+    assert sorted(j[1] for j in jobs) == sorted(ids)
+
+    fake = _FakePackshot()
+    assert await _run_jobs(sm, mem_storage, jobs, fake) == ["done"] * 3
+    # Кадр магазина уже пэкшот — fashn не зовётся; рамка — кадр обрезан до вещи.
+    assert len(fake.calls) == 2
+    sizes = {g.title: size for size, _mime, g in fake.calls}
+    async with sm() as s:
+        titles = {pid: (await s.get(ShopProduct, pid)).title for pid in ids}  # type: ignore[union-attr]
+    assert titles[ready_shot] not in sizes
+    assert sizes[titles[plain]] == (300, 400)
+    bw, bh = sizes[titles[boxed]]
+    assert 150 < bw < 200 and 200 < bh < 260  # 58% кадра с запасом 8% от рамки
+    assert all(g.category_key for _s, _m, g in fake.calls)  # подсказка describe_garment
+    for pid in ids:
+        key = f"tgpost/packshots/{post.id}/{pid}.png"
+        assert mem_storage.store[key][:8] == b"\x89PNG\r\n\x1a\n" and is_public_key(key)
+
+    r = await api.get(f"/admin/autopost/posts/{post.id}", headers=h)
+    body = r.json()
+    assert body["packshot_ready"] is True and body["image_url"] != f"memory://{raw_image}"
+    assert raw_image not in mem_storage.store  # сырой креатив заменён и удалён
+    assert all(
+        m["packshot_status"] == "done" and m["packshot_url"].endswith("?v=1")
+        for m in body["look"]["members"]
+    )
+    async with sm() as s:
+        usage = list(
+            await s.scalars(
+                select(FeatureUsage.ref_id).where(FeatureUsage.feature == "autopost_packshot")
+            )
+        )
+        actions = set(await s.scalars(select(AdminAuditLog.action)))
+    assert usage == [post.id, post.id]  # платные — только два fashn-пэкшота
+    assert AdminAuditAction.AUTOPOST_POST_PACKSHOT in actions
+
+    # Приложение: коллаж берёт пэкшот.
+    viewer = await _user(sm, "+79990009101")
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+    r = await api.get(f"/post-looks/{pl.public_id}", headers=_auth(viewer))
+    assert r.status_code == 200
+    assert all(
+        m["packshot_url"] == f"memory://tgpost/packshots/{post.id}/{m['product']['id']}.png?v=1"
+        for m in r.json()["members"]
+    )
+
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/approve", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200, r.text
+
+
+async def test_packshot_failure_redo_and_conflicts(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = [int(m["product_id"]) for m in pl.members]
+
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    v = r.json()["version"]
+    # Уже делается — и целиком, и по вещи.
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": v}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_in_progress"
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot",
+        json={"version": v, "product_id": ids[0]},
+        headers=h,
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_in_progress"
+
+    # Первая вещь — отказ fashn, остальные — готовы.
+    first, rest = jobs[0], jobs[1:]
+    jobs[:] = [first]
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot(fail=True)) == ["failed"]
+    jobs[:] = rest
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot()) == ["done", "done"]
+    r = await api.get(f"/admin/autopost/posts/{post.id}", headers=h)
+    body = r.json()
+    by_id = {m["product_id"]: m for m in body["look"]["members"]}
+    assert by_id[first[1]]["packshot_status"] == "failed"
+    assert "fashn" in by_id[first[1]]["packshot_error"] and by_id[first[1]]["packshot_url"] is None
+    assert body["packshot_ready"] is False
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/approve", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_required"
+
+    # «Пэкшотить заново» по вещи → готово, креатив перерисован.
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot",
+        json={"version": body["version"], "product_id": first[1]},
+        headers=h,
+    )
+    assert r.status_code == 200
+    assert [j[1] for j in jobs] == [first[1]]
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot()) == ["done"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["packshot_ready"] is True
+    image_after_all = body["image_url"]
+
+    # Повтор готовой вещи — новый платный пэкшот, ссылка с новой попыткой, новый креатив.
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot",
+        json={"version": body["version"], "product_id": ids[1]},
+        headers=h,
+    )
+    assert r.status_code == 200 and r.json()["packshot_ready"] is False
+    old_token = jobs[0][2]
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot()) == ["done"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    m1 = next(m for m in body["look"]["members"] if m["product_id"] == ids[1])
+    assert m1["packshot_url"].endswith("?v=2") and body["image_url"] != image_after_all
+    assert body["packshot_ready"] is True
+    # Задача с прежней меткой (дубль из очереди) ничего не трогает.
+    stale = await packshots.run(
+        sm,
+        mem_storage,
+        get_settings(),
+        _FakePackshot(),
+        post_id=post.id,
+        product_id=ids[1],
+        token=old_token,
+    )
+    assert stale == "stale"
+
+    # Всё готово — «Пэкшотить» целиком ничего не запускает.
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200 and jobs == []
+
+
+async def test_packshot_disabled_and_deal_post(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    monkeypatch.setattr(get_settings(), "bg_removal_packshot_enabled", False)
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_disabled"
+    assert jobs == []
+    deal_post = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="pk1"))
+    r = await api.get(f"/admin/autopost/posts/{deal_post}", headers=h)
+    assert r.json()["packshot_ready"] is True  # у сделки пэкшотов нет — одобрять можно
+
+
+class _BarrierSM:
+    """Сессии `_done` с жёстким чередованием: второй сеанс (шаг 3) каждого вызова ждёт, пока
+    ОБА вызова пройдут шаг 1. Так обе последние вещи видят соседа `pending` — ровно гонка §12.4."""
+
+    def __init__(self, sm: SM, parties: int) -> None:
+        self.sm = sm
+        self.barrier = asyncio.Barrier(parties)
+        self.opened: dict[Any, int] = {}
+
+    def __call__(self) -> Any:
+        task = asyncio.current_task()
+        n = self.opened.get(task, 0) + 1
+        self.opened[task] = n
+        if n != 2:
+            return self.sm()
+        sm, barrier = self.sm, self.barrier
+
+        @asynccontextmanager
+        async def _cm() -> AsyncIterator[AsyncSession]:
+            await barrier.wait()
+            async with sm() as s:
+                yield s
+
+        return _cm()
+
+
+async def test_packshot_last_two_done_concurrently_rerender(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    raw_image = post.image_key
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    assert len(jobs) == 3
+    first, a, b = jobs
+    jobs[:] = [first]
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot()) == ["done"]
+
+    ensured: list[str] = []
+    real_ensure = packshots.ensure_rendered
+
+    async def _spy(*args: Any, **kw: Any) -> str:
+        out = await real_ensure(*args, **kw)
+        ensured.append(out)
+        return out
+
+    monkeypatch.setattr(packshots, "ensure_rendered", _spy)
+    for _post_id, pid, _token in (a, b):
+        await mem_storage.put(f"tgpost/packshots/{post.id}/{pid}.png", _png(), "image/png")
+    bsm = _BarrierSM(sm, 2)
+    outs = await asyncio.gather(
+        *(
+            packshots._done(
+                bsm,  # type: ignore[arg-type]
+                mem_storage,
+                post.id,
+                pid,
+                token,
+                f"tgpost/packshots/{post.id}/{pid}.png",
+                paid=False,
+            )
+            for _post_id, pid, token in (a, b)
+        )
+    )
+    assert outs == ["done", "done"]
+    # Ни одна не решила на шаге 1, что последняя; вторая по коммиту дорисовала креатив.
+    assert ensured == ["rendered"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["packshot_ready"] is True
+    assert body["image_url"] != f"memory://{raw_image}"
+    assert {m["packshot_status"] for m in body["look"]["members"]} == {"done"}
+    # Повторный проход идемпотентен.
+    assert await real_ensure(sm, mem_storage, post.id) == "noop"
+
+
+async def test_packshot_all_done_unrendered_rerenders_free(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    fake = _FakePackshot()
+    assert await _run_jobs(sm, mem_storage, jobs, fake) == ["done"] * 3
+    # Перерисовка сорвалась / оборвалась: пэкшоты есть, креатив не из них.
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None
+        state = dict(row.packshots)
+        state.pop("_rendered")
+        row.packshots = state
+        row.fail_reason = "креатив из пэкшотов не собрался (RenderError)"
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["packshot_ready"] is False
+    calls = len(fake.calls)
+    async with sm() as s:
+        usage_before = await s.scalar(select(func.count(FeatureUsage.id)))
+
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["packshot_ready"] is True and r.json()["fail_reason"] is None
+    assert jobs == [] and len(fake.calls) == calls  # без fashn
+    async with sm() as s:
+        assert await s.scalar(select(func.count(FeatureUsage.id))) == usage_before
+
+
+async def test_packshot_daily_credit_cap(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = sorted(int(m["product_id"]) for m in pl.members)
+    ready_shot, boxed, _plain = await _frames(sm, ids)
+    s_ = get_settings()
+    # Платных вещи две (кадр товара 0 — пэкшот магазина), а бюджет — одна.
+    monkeypatch.setattr(s_, "autopost_packshot_credits_per_day", 1)
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert r.status_code == 429, r.text
+    err = r.json()
+    assert err["error"] == "autopost_quota" and "нужно 2, осталось 1 из 1" in err["message"]
+    assert jobs == []
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert {m["packshot_status"] for m in body["look"]["members"]} == {"none"}
+    assert await redis_client.get(ratelimit.autopost_packshot_credits_key()) in (None, "0")
+
+    monkeypatch.setattr(s_, "autopost_packshot_credits_per_day", 2)
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    assert len(jobs) == 3  # бесплатная вещь тоже в очереди, но из бюджета не берёт
+    assert await redis_client.get(ratelimit.autopost_packshot_credits_key()) == "2"
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot()) == ["done"] * 3
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+
+    # Повтор платной вещи — сверх бюджета; повтор кадра-пэкшота магазина — бесплатно.
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot",
+        json={"version": body["version"], "product_id": boxed},
+        headers=h,
+    )
+    assert r.status_code == 429 and r.json()["error"] == "autopost_quota"
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot",
+        json={"version": body["version"], "product_id": ready_shot},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+
+
+async def test_packshot_enqueue_failure_refunds_credits(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    api, mod, _ = crm
+
+    async def _broken(post_id: int, product_id: int, token: str) -> None:
+        raise ConnectionError("queue down")
+
+    app.dependency_overrides[get_autopost_packshot_enqueuer] = lambda: _broken
+    post = await _look_draft(sm, mem_storage, redis_client)
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200, r.text
+    assert {m["packshot_status"] for m in r.json()["look"]["members"]} == {"failed"}
+    assert await redis_client.get(ratelimit.autopost_packshot_credits_key()) == "0"
+
+
+async def test_packshot_charged_failure_is_logged(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    """fashn принял задачу, а кадр не дошёл (бюджет поллинга) — кредит списан, строка расхода
+    есть; отказ до приёма задачи — без строки."""
+    api, mod, jobs = ps_crm
+    post = await _look_draft(sm, mem_storage, redis_client)
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200
+
+    class _Raising:
+        def __init__(self, exc: Exception) -> None:
+            self.exc = exc
+
+        async def run(self, **_kw: Any) -> bytes:
+            raise self.exc
+
+    j0, j1, j2 = jobs
+    jobs[:] = [j0]
+    charged = PackshotError("poll budget exhausted", charged=True)
+    assert await _run_jobs(sm, mem_storage, jobs, _Raising(charged)) == ["failed"]
+    jobs[:] = [j1]
+    assert await _run_jobs(sm, mem_storage, jobs, _Raising(PackshotError())) == ["failed"]
+    jobs[:] = [j2]
+    assert await _run_jobs(sm, mem_storage, jobs, _Raising(TimeoutError())) == ["failed"]
+    async with sm() as s:
+        usage = list(
+            await s.scalars(
+                select(FeatureUsage.ref_id).where(FeatureUsage.feature == "autopost_packshot")
+            )
+        )
+    assert usage == [post.id]
+
+
+async def test_out_of_turn_daily_cap(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, _ = crm
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+    monkeypatch.setattr(get_settings(), "autopost_out_of_turn_per_day", 1)
+    body = {"kind": "daily_look", "out_of_turn": True}
+    r = await api.post("/admin/autopost/generate", json=body, headers=_auth(mod))
+    assert r.status_code == 200, r.text
+    r = await api.post("/admin/autopost/generate", json=body, headers=_auth(mod))
+    assert r.status_code == 429
+    assert r.json()["error"] == "autopost_quota"
+    assert "внеочередных образов достаточно (лимит 1" in r.json()["message"]
+
+
+def test_look_stages_prefer_boxed() -> None:
+    pool: dict[int, Any] = {
+        1: ("top-boxed", "TOPS"),
+        2: ("top-plain", "TOPS"),
+        3: ("skirt-plain", "BOTTOMS"),
+        4: ("boots-boxed", "FOOTWEAR"),
+    }
+    stages = service.look_stages(pool, {1, 4})
+    assert [sorted(st) for st in stages] == [[1, 4], [1, 3, 4], [1, 2, 3, 4]]
+    assert [sorted(st) for st in service.look_stages(pool, set())] == [[1, 2, 3, 4]]
+
+
+async def test_generator_prefers_boxed_products(
+    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
+) -> None:
+    """§12.1: у каждой группы есть товар с рамкой и (популярнее) без — образ из товаров с
+    рамкой."""
+    await _templates(sm, mem_storage)
+    plain = await _shop(sm, mem_storage)  # популярные (есть сохранения), без рамки
+    boxed: list[int] = []
+    async with sm() as s, s.begin():
+        prods = [await s.get(ShopProduct, pid) for pid in plain]
+        for i, src in enumerate(prods):
+            assert src is not None
+            store_id = prods[(i + 1) % 3].store_id  # другой магазин: образ собирается целиком
+            preview = f"shop/{store_id}/b{i}/p.jpg"
+            await mem_storage.put(preview, _jpeg(), "image/jpeg")
+            pic = f"https://cdn.example/b{i}.jpg"
+            p = ShopProduct(
+                store_id=store_id,
+                external_key=f"b{i}",
+                title=f"{src.title} с рамкой",
+                price=2990,
+                pictures=[{"src": pic, "preview_key": preview}],
+                out_url="https://ad.example/g/?subid={subid}",
+                status=ShopProductStatus.ACTIVE,
+                category_key=src.category_key,
+                frame_analysis={"box": {"src": pic, "box": _BOX}},
+            )
+            s.add(p)
+            await s.flush()
+            boxed.append(p.id)
+    post = await service.generate_daily_look(
+        sm,
+        _deps(redis_client, mem_storage),
+        get_settings(),
+        now=scheduling.msk_at(date(2026, 10, 11), 7, 9),
+        notify=False,
+    )
+    assert post is not None and post.status == "draft", post and post.fail_reason
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        assert sorted(int(m["product_id"]) for m in pl.members) == sorted(boxed)
+
+
+async def test_out_of_turn_generate_permissions_and_uniqueness(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+) -> None:
+    api, owner, _ = crm
+    other = await _user(sm, "+79990008011", is_moderator=True, name="Модератор Катя")
+    await _templates(sm, mem_storage)
+    await _shop(sm, mem_storage)
+    today = scheduling.msk_date(datetime.now(UTC))
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=today))
+    # «Собрать заново» — только владельцу; вне очереди — любому модератору, даже при живом дне.
+    r = await api.post(
+        "/admin/autopost/generate", json={"kind": "daily_look"}, headers=_auth(other)
+    )
+    assert r.status_code == 403
+    r = await api.post(
+        "/admin/autopost/generate",
+        json={"kind": "daily_look", "out_of_turn": True},
+        headers=_auth(other),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["out_of_turn"] is True and body["status"] == "draft"
+    assert body["for_date"] == today.isoformat() and body["post_look_public_id"]
+    assert body["look"]["members"] and all(m["admin_url"] for m in body["look"]["members"])
+    # Второй внеочередной в тот же день — тоже можно (уникальность дня его не касается).
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=today, out_of_turn=True))
+    # А второй обычный — нет.
+    with pytest.raises(IntegrityError):
+        async with sm() as s, s.begin():
+            s.add(AutopostPost(kind="daily_look", status="draft", for_date=today))
+    _ = owner
+
+
+async def test_out_of_turn_sends_now_and_never_expires(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, enq = crm
+    # Соседний пост одобрен на завтра 09:00, а другой только что ушёл в канал (пауза 2 ч).
+    tomorrow9 = scheduling.msk_at(scheduling.msk_date(NOW) + timedelta(days=1), 9)
+    neighbour = await _approved(sm, mem_storage, at=tomorrow9)
+    async with sm() as s, s.begin():
+        s.add(
+            AutopostPost(
+                kind="deal_done",
+                status="published",
+                published_at=datetime.now(UTC) - timedelta(minutes=5),
+                tg_message_id=1,
+            )
+        )
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    await _packshots_ready(sm, pid)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.out_of_turn = True
+    before = datetime.now(UTC)
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200, r.text
+    sched = datetime.fromisoformat(r.json()["scheduled_for"])
+    assert before - timedelta(seconds=1) <= sched <= datetime.now(UTC)  # сразу, без окна
+    assert enq[-1][0] == pid
+    async with sm() as s:
+        nb = await s.get(AutopostPost, neighbour)
+        assert nb is not None and nb.scheduled_for == tomorrow9  # расписание не сдвинулось
+    seen = _fake_tg(monkeypatch, _ok(303))
+    out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+    assert out == "ok" and len(seen) == 1  # пауза 2 ч не держит
+    assert b"utm_campaign=daily_look" in seen[0].content  # та же кнопка, что у образа дня
+
+    # Не сгорает в конце дня (черновик вне очереди за вчера).
+    stale = await _draft(sm, mem_storage, kind="daily_look")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, stale)
+        assert row is not None
+        row.out_of_turn = True
+        row.for_date = scheduling.msk_date(NOW) - timedelta(days=1)
+    await service.tick(sm, redis_client, mem_storage, get_settings())
+    async with sm() as s:
+        row = await s.get(AutopostPost, stale)
+        assert row is not None and row.status == "draft"
+
+
+async def test_deal_does_not_wait_for_out_of_turn_look(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_tg(monkeypatch, _ok())
+    d = scheduling.msk_date(NOW) + timedelta(days=1)
+    async with sm() as s, s.begin():
+        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d, out_of_turn=True))
+    at11 = scheduling.msk_at(d, 11)
+    pid = await _approved(sm, mem_storage, at=at11)
+    out = await service.send_post(
+        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at11
+    )
+    assert out == "ok" and len(seen) == 1

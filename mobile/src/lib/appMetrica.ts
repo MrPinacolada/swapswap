@@ -119,6 +119,62 @@ export function onAppMetricaStoredSession(): void {
   activate(true);
 }
 
+/** Сколько ждём ответа SDK про отложенный диплинк. Install referrer Google Play отвечает за
+ *  доли секунды; дольше — значит не ответит, и экран не должен ждать его вечно. */
+export const DEFERRED_DEEPLINK_TIMEOUT_MS = 8000;
+
+let deferredPromise: Promise<string | null> | null = null;
+
+type DeferredSdk = Sdk & {
+  requestDeferredDeeplink?: (listener: {
+    onSuccess: (deeplink: string) => void;
+    onFailure: (error: string, referrer?: string) => void;
+  }) => void;
+};
+
+/**
+ * Отложенный диплинк AppMetrica (D-175, спек tg-autopost §6.2 п. 3): ссылка, с которой человек
+ * пришёл в Google Play (трекер с `deeplink=swap://look/<id>`), отдаётся приложению после установки.
+ *
+ * Зовём ОДИН раз за процесс, сразу после регистрации нового номера (`store/auth.setSession`):
+ * SDK отдаёт ссылку только на первом запуске после установки (`NOT_A_FIRST_LAUNCH` дальше), а
+ * регистрация как раз в нём. Только Android: на iOS у AppMetrica этого нет. Без нативной части
+ * (линии до 0.1.4), без ключа или до активации SDK ничего не грузит и сразу отвечает `null`.
+ * Никаких данных отсюда в AppMetrica не уходит: это чтение install referrer, не событие.
+ */
+export function requestDeferredDeeplinkOnce(os: string): Promise<string | null> {
+  if (deferredPromise) return deferredPromise;
+  const mod = sdk as DeferredSdk | null;
+  if (!mod || os !== 'android' || typeof mod.requestDeferredDeeplink !== 'function') {
+    deferredPromise = Promise.resolve(null);
+    return deferredPromise;
+  }
+  deferredPromise = new Promise<string | null>((resolve) => {
+    let settled = false;
+    const done = (v: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => done(null), DEFERRED_DEEPLINK_TIMEOUT_MS);
+    try {
+      mod.requestDeferredDeeplink!({
+        onSuccess: (deeplink) => done(typeof deeplink === 'string' ? deeplink : null),
+        onFailure: () => done(null),
+      });
+    } catch {
+      done(null);
+    }
+  });
+  return deferredPromise;
+}
+
+/** Результат запроса из этого процесса или `null`, если его не было (не регистрация). */
+export function deferredDeeplinkResult(): Promise<string | null> | null {
+  return deferredPromise;
+}
+
 /** Событие из закрытого списка. До активации ничего не копим: такие события просто теряются. */
 export function reportAppMetricaEvent(event: AppMetricaEvent): void {
   if (!sdk) return;

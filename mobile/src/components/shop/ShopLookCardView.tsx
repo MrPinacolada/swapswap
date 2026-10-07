@@ -46,8 +46,16 @@ export function ShopLookCardView({ card, busy, onTry }: Props) {
   );
 }
 
-/** Коллаж образа: тот же на карточке колоды и на экране `ShopLook`. Высоту задаёт родитель. */
-export function ShopLookCollage({ members }: { members: ShopLookMember[] }) {
+/** Коллаж образа: тот же на карточке колоды и на экране `ShopLook`. Высоту задаёт родитель.
+ *  `tags={false}` — без меток происхождения: у образа из канала все вещи из Shop, и одинаковая
+ *  метка на каждой плитке ничего не говорит. */
+export function ShopLookCollage({
+  members,
+  tags = true,
+}: {
+  members: ShopLookMember[];
+  tags?: boolean;
+}) {
   if (members.length === 3) {
     const tallAt = Math.max(
       members.findIndex((m) => m.slot === 'BOTTOM' || m.slot === 'DRESS'),
@@ -59,10 +67,10 @@ export function ShopLookCollage({ members }: { members: ShopLookMember[] }) {
       <View style={styles.collage}>
         <View style={styles.col}>
           {rest.map((m, i) => (
-            <Tile key={i} member={m} />
+            <Tile key={i} member={m} tag={tags} />
           ))}
         </View>
-        <View style={styles.col}>{tall ? <Tile member={tall} /> : null}</View>
+        <View style={styles.col}>{tall ? <Tile member={tall} tag={tags} /> : null}</View>
       </View>
     );
   }
@@ -74,27 +82,34 @@ export function ShopLookCollage({ members }: { members: ShopLookMember[] }) {
     <View style={styles.collage}>
       {cols.map((col, c) => (
         <View key={c} style={styles.col}>
-          {col.map((m, i) => (m ? <Tile key={i} member={m} /> : null))}
+          {col.map((m, i) => (m ? <Tile key={i} member={m} tag={tags} /> : null))}
         </View>
       ))}
     </View>
   );
 }
 
-function Tile({ member }: { member: ShopLookMember }) {
+function Tile({ member, tag }: { member: ShopLookMember; tag: boolean }) {
   return (
-    <View style={styles.tile}>
+    <View style={[styles.tile, member.packshot ? styles.tileShot : null]}>
       {member.photo_url ? (
-        <Img uri={member.photo_url} style={StyleSheet.absoluteFill} accessibilityLabel={member.title} />
+        <Img
+          uri={member.photo_url}
+          style={member.packshot ? styles.shot : StyleSheet.absoluteFill}
+          contentFit={member.packshot ? 'contain' : 'cover'}
+          accessibilityLabel={member.title}
+        />
       ) : null}
-      <View style={styles.tag}>
-        {member.kind === 'saved' ? (
-          <Ionicons name="heart" size={12} color={color.accentDeep} />
-        ) : member.kind === 'shop' ? (
-          <Ionicons name="bag-handle-outline" size={12} color={color.accentDeep} />
-        ) : null}
-        <Text style={styles.tagText}>{LOOK_COPY[member.kind]}</Text>
-      </View>
+      {tag ? (
+        <View style={styles.tag}>
+          {member.kind === 'saved' ? (
+            <Ionicons name="heart" size={12} color={color.accentDeep} />
+          ) : member.kind === 'shop' ? (
+            <Ionicons name="bag-handle-outline" size={12} color={color.accentDeep} />
+          ) : null}
+          <Text style={styles.tagText}>{LOOK_COPY[member.kind]}</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -140,6 +155,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: color.surfaceSunk,
   },
+  // Пэкшот — вещь на белом (§12.1 tg-autopost): вписываем целиком, с полем, на белой плитке.
+  tileShot: { backgroundColor: '#FFFFFF' },
+  shot: { position: 'absolute', top: 8, left: 8, right: 8, bottom: 8 },
   tag: {
     position: 'absolute',
     left: 8,

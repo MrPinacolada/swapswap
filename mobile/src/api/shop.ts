@@ -16,6 +16,7 @@ import {
   parseSearchParsed,
   parseShopDuel,
   parseShopLookCard,
+  parsePostLook,
   parseShopMissed,
   parseStoreRead,
   parseUnseenCount,
@@ -23,6 +24,7 @@ import {
   searchHeaders,
 } from '../lib/shopApi';
 import type {
+  PostLook,
   ShopFeedPage,
   ShopFeedQuery,
   ShopFilters,
@@ -38,6 +40,7 @@ import type {
   ShopWardrobeEntry,
   ShopWardrobeResponse,
 } from '../types/shopApi';
+import { postLookApplyBody } from '../lib/postLook';
 import { SHOP_FEED } from '../lib/shopFeed';
 import { api } from './client';
 import type { SwipeSignals } from './swipes';
@@ -199,6 +202,25 @@ export function applyShopLookCard(card: ShopLookCard): Promise<{ look_id: number
           : { slot: m.slot, wardrobe_item_id: m.wardrobe_item_id },
       ),
     }),
+  });
+}
+
+/** Образ из поста в Telegram-канале (D-175, спек tg-autopost §6.3). 404 — образа с таким id нет. */
+export function getPostLook(publicId: string): Promise<PostLook | null> {
+  return api<unknown>(`/post-looks/${encodeURIComponent(publicId)}`).then(parsePostLook);
+}
+
+/** Последний опубликованный образ не старше 3 дней или `null` (запасной показ новой, §6.2 п. 4). */
+export function getLatestPostLook(): Promise<PostLook | null> {
+  return api<unknown>('/post-looks/latest').then(parsePostLook);
+}
+
+/** «Примерить в гардеробе» для образа из канала: тот же `POST /shop/look-card/apply`, снятые с
+ *  продажи вещи не передаются (§6.4). */
+export function applyPostLook(look: PostLook): Promise<{ look_id: number; added: number }> {
+  return api<{ look_id: number; added: number }>('/shop/look-card/apply', {
+    method: 'POST',
+    body: JSON.stringify(postLookApplyBody(look)),
   });
 }
 

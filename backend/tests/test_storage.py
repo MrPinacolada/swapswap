@@ -17,6 +17,17 @@ def test_is_public_key_is_private_by_default() -> None:
         assert not is_public_key(k)  # faces / body / chat / unknown → private
 
 
+def test_autopost_prefixes_public_only_for_channel_files() -> None:
+    """Security L-1 (07.10): в канал уходят подложки и креативы — они публичные; копия фото вещи
+    Даром для поста о сделке — приватная, как и любой другой `tgpost/`-ключ вне этих трёх.
+    §12.1: пэкшоты вещей образа — фото товаров магазинов, тоже публичные."""
+    assert is_public_key("tgpost/templates/look-3.png")
+    assert is_public_key("tgpost/posts/abc.jpg")
+    assert is_public_key("tgpost/packshots/12/345.png")
+    for k in ("autopost-src/deals/abc.jpg", "tgpost/deals/abc.jpg", "tgpost/other.jpg"):
+        assert not is_public_key(k)
+
+
 def _s3_settings() -> Settings:
     return Settings(
         _env_file=None,  # type: ignore[call-arg]

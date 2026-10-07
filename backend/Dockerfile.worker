@@ -24,6 +24,8 @@ COPY --from=deps /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+# D-175/D-176: шрифты (OFL) и шаблоны креативов автопостинга — рендер постов в Telegram.
+COPY assets ./assets
 USER app
 # No EXPOSE / no HTTP server. Background ARQ worker: neuro-moderation, deal timeouts, expiry, feed
 # cron, retention. Needs the SAME env as the API (DATABASE_URL, REDIS_URL, secrets, S3, …).

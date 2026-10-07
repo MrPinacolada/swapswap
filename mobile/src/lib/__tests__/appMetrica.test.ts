@@ -32,7 +32,11 @@ function load(opts: { native: boolean; key?: string; stored?: string | null }) {
   jest.doMock('react-native', () => ({
     TurboModuleRegistry: { get: () => (opts.native ? {} : null) },
   }));
-  const sdk = { activate: jest.fn(), reportEvent: jest.fn() };
+  const sdk = {
+    activate: jest.fn(),
+    reportEvent: jest.fn(),
+    requestDeferredDeeplink: jest.fn(),
+  };
   const pkgRequired = jest.fn(() => ({ __esModule: true, default: sdk }));
   jest.doMock('@appmetrica/react-native-analytics', pkgRequired);
   const mod = require('../appMetrica') as Mod;
@@ -123,5 +127,65 @@ describe('appMetrica', () => {
     // Активация не удалась → событиям некуда идти, и это тоже без исключений.
     expect(() => mod.reportAppMetricaEvent('shop_out')).not.toThrow();
     expect(sdk.reportEvent).not.toHaveBeenCalled();
+  });
+  // D-175, tg-autopost §6.2 п. 3: отложенный диплинк после регистрации.
+  describe('requestDeferredDeeplinkOnce', () => {
+    it('линия без нативной части: null, пакет не грузится', async () => {
+      const { mod, pkgRequired } = load({ native: false });
+      mod.grantAppMetricaConsent();
+      await expect(mod.requestDeferredDeeplinkOnce('android')).resolves.toBeNull();
+      expect(pkgRequired).not.toHaveBeenCalled();
+    });
+
+    it('до активации SDK и на iOS: null, SDK не спрашиваем', async () => {
+      const a = load({ native: true });
+      await expect(a.mod.requestDeferredDeeplinkOnce('android')).resolves.toBeNull();
+      expect(a.sdk.requestDeferredDeeplink).not.toHaveBeenCalled();
+      const b = load({ native: true });
+      b.mod.grantAppMetricaConsent();
+      await expect(b.mod.requestDeferredDeeplinkOnce('ios')).resolves.toBeNull();
+      expect(b.sdk.requestDeferredDeeplink).not.toHaveBeenCalled();
+    });
+
+    it('Android: ссылка из SDK, запрос один на процесс', async () => {
+      const { mod, sdk } = load({ native: true });
+      sdk.requestDeferredDeeplink.mockImplementation((l: { onSuccess: (s: string) => void }) =>
+        l.onSuccess('swap://look/Ab3dE6gH9k'),
+      );
+      mod.grantAppMetricaConsent();
+      expect(mod.deferredDeeplinkResult()).toBeNull();
+      await expect(mod.requestDeferredDeeplinkOnce('android')).resolves.toBe('swap://look/Ab3dE6gH9k');
+      await expect(mod.requestDeferredDeeplinkOnce('android')).resolves.toBe('swap://look/Ab3dE6gH9k');
+      await expect(mod.deferredDeeplinkResult()).resolves.toBe('swap://look/Ab3dE6gH9k');
+      expect(sdk.requestDeferredDeeplink).toHaveBeenCalledTimes(1);
+    });
+
+    it('отказ SDK и исключение — null', async () => {
+      const a = load({ native: true });
+      a.sdk.requestDeferredDeeplink.mockImplementation((l: { onFailure: (e: string) => void }) =>
+        l.onFailure('NO_REFERRER'),
+      );
+      a.mod.grantAppMetricaConsent();
+      await expect(a.mod.requestDeferredDeeplinkOnce('android')).resolves.toBeNull();
+      const b = load({ native: true });
+      b.sdk.requestDeferredDeeplink.mockImplementation(() => {
+        throw new Error('native');
+      });
+      b.mod.grantAppMetricaConsent();
+      await expect(b.mod.requestDeferredDeeplinkOnce('android')).resolves.toBeNull();
+    });
+
+    it('SDK молчит — null по таймауту', async () => {
+      jest.useFakeTimers();
+      try {
+        const { mod } = load({ native: true });
+        mod.grantAppMetricaConsent();
+        const p = mod.requestDeferredDeeplinkOnce('android');
+        jest.advanceTimersByTime(mod.DEFERRED_DEEPLINK_TIMEOUT_MS);
+        await expect(p).resolves.toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });
