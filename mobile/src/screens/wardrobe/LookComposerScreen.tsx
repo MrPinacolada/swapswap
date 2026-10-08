@@ -38,13 +38,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptics } from '../../lib/haptics';
 import { layoutPayload } from '../../lib/lookLayout';
 import { track } from '../../lib/telemetry';
-import {
-  BUCKET_LABEL,
-  bucketOf,
-  derivedSlot,
-  WARDROBE_PICKER_BUCKETS,
-  WEARABLE_SLOTS,
-} from '../../lib/wardrobe';
+import { BUCKET_LABEL, derivedSlot, WARDROBE_PICKER_BUCKETS } from '../../lib/wardrobe';
+import { chipDrawerKeys, drawerKeyOf, groupLookItems } from '../../lib/wardrobeLooks';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, showDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
@@ -72,24 +67,6 @@ const SLOT_NOM: Record<string, string> = {
   OUTERWEAR: 'Верхний слой',
   FOOTWEAR: 'Обувь',
 };
-
-/** Шкаф вещи = полка ?? бакет — та же «видимая категория», что и в комоде (D-94). */
-function drawerKeyOf(it: WardrobeItem): string {
-  return it.custom_category_id != null ? `c${it.custom_category_id}` : bucketOf(it);
-}
-
-/** Шкафы, которые рендерятся чипами-мультиселектом (ни одной надеваемой вещи): «Другое» всегда
- * (его содержимое — SWIMWEAR/бельё/детское/нераспознанное → ACCESSORY) и полки без body-вещей. */
-function chipDrawerKeys(wardrobe: WardrobeItem[], customs: WardrobeCustomCategory[]): Set<string> {
-  const wearableShelves = new Set<number>();
-  for (const it of wardrobe) {
-    if (it.custom_category_id != null && WEARABLE_SLOTS.has(derivedSlot(it.group_key)))
-      wearableShelves.add(it.custom_category_id);
-  }
-  const keys = new Set<string>(['OTHER']);
-  for (const c of customs) if (!wearableShelves.has(c.id)) keys.add(`c${c.id}`);
-  return keys;
-}
 
 interface DrawerSection {
   key: string; // 'TOPS' | ... | 'OTHER' | 'c<id>'
@@ -237,25 +214,16 @@ export function LookComposerScreen() {
               l.items.flatMap((li) => (li.layout != null ? [[li.item.id, li.layout] as const] : [])),
             ),
           );
-          // Восстановление выбора по шкафам: чип-шкаф → мультиселект; рулетка → первая вещь шкафа
-          // становится позицией, остальные — carryover (легаси-луки со стопкой аксессуаров).
-          const chipKeys = chipDrawerKeys(w, cats);
-          const p = new Map<string, WardrobeItem>();
-          const order: string[] = [];
-          const acc: WardrobeItem[] = [];
-          const co: WardrobeItem[] = [];
-          for (const li of l.items) {
-            const key = drawerKeyOf(li.item);
-            if (chipKeys.has(key)) acc.push(li.item);
-            else if (!p.has(key)) {
-              p.set(key, li.item);
-              order.push(key);
-            } else co.push(li.item);
-          }
-          setPicks(p);
-          setPickOrder(order);
-          setAccSel(acc);
-          setCarryover(co);
+          // Восстановление выбора по шкафам (`groupLookItems`): чип-шкаф → мультиселект; рулетка →
+          // первая вещь шкафа становится позицией, остальные — carryover (легаси-луки со стопкой).
+          const g = groupLookItems(
+            l.items.map((li) => li.item),
+            chipDrawerKeys(w, cats),
+          );
+          setPicks(g.picks);
+          setPickOrder(g.order);
+          setAccSel(g.acc);
+          setCarryover(g.carryover);
           setRestoredSlots(new Map(l.items.map((li) => [li.item.id, li.slot])));
           setTitle(l.title ?? '');
           if (l.items.some((li) => ['DRESS', 'TOP', 'BOTTOM'].includes(li.slot)))
@@ -382,15 +350,25 @@ export function LookComposerScreen() {
   // Итоговый состав образа: победители резолва + аксессуары-чипы. Чип-выбор всегда едет открытым
   // слотом (ACCESSORY; легаси-BAG не перекладываем) — даже если у вещи в луке дрейфом остался
   // надеваемый слот: чип-шкаф = аксессуарный слой, надеваемое мимо резолва не протаскиваем.
+  //
+  // Вещь в составе — всегда СВЕЖИЙ объект из шкафа по id: `picks` держат снимок на момент выбора, а
+  // у вещи, которую воркер ещё готовит (вырезка, пэкшот после «Примерить в гардеробе»), кадр
+  // меняется под ногами. Иначе доска показывала сырой кадр магазина, пока рулетку не тронешь
+  // (владелец 08.10). Слоты и выбор от этого не зависят: они по id.
+  const freshById = useMemo(
+    () => new Map((wardrobe ?? []).map((it) => [it.id, it] as const)),
+    [wardrobe],
+  );
   const desired = useMemo(() => {
-    const m = new Map<number, { slot: LookSlot; item: WardrobeItem }>(resolved.winners);
+    const m = new Map<number, { slot: LookSlot; item: WardrobeItem }>();
+    for (const [id, w] of resolved.winners) m.set(id, { slot: w.slot, item: freshById.get(id) ?? w.item });
     for (const it of accSel) {
       if (m.has(it.id)) continue;
       const r = restoredSlots.get(it.id);
-      m.set(it.id, { slot: r === 'BAG' ? 'BAG' : 'ACCESSORY', item: it });
+      m.set(it.id, { slot: r === 'BAG' ? 'BAG' : 'ACCESSORY', item: freshById.get(it.id) ?? it });
     }
     return m;
-  }, [resolved, accSel, restoredSlots]);
+  }, [resolved, accSel, restoredSlots, freshById]);
 
   // Toast конфликта — один раз в момент ВОЗНИКНОВЕНИЯ, с дебаунсом после устаканивания рулетки
   // (PM/UX-гейт: не спамить на каждый tick скролла при TICK_THROTTLE_MS=60).
@@ -764,11 +742,27 @@ export function LookComposerScreen() {
     if (!preparing || wardrobe == null) return;
     const t = setTimeout(() => {
       void getWardrobe()
-        .then((page) => setWardrobe(page.items))
+        .then((page) => {
+          setWardrobe(page.items);
+          // Выбор по шкафам снимается заново с перечитанного шкафа (владелец 08.10: на доске
+          // оставались сырые кадры, рулетка стояла на «без вещи»): у готовящейся вещи меняется кадр,
+          // может смениться и шкаф. Только пока человек ничего не трогал: его выбор важнее.
+          if (dirtyRef.current) return;
+          const byId = new Map(page.items.map((it) => [it.id, it] as const));
+          const items = lookItemIds.flatMap((id) => {
+            const it = byId.get(id);
+            return it != null ? [it] : [];
+          });
+          const g = groupLookItems(items, chipDrawerKeys(page.items, customs));
+          setPicks(g.picks);
+          setPickOrder(g.order);
+          setAccSel(g.acc);
+          setCarryover(g.carryover);
+        })
         .catch(() => undefined);
     }, PREP_POLL_MS);
     return () => clearTimeout(t);
-  }, [preparing, wardrobe]);
+  }, [preparing, wardrobe, lookItemIds, customs]);
   const autoFired = useRef(false);
   useEffect(() => {
     if (!autoTryOn || autoFired.current || preparing) return;

@@ -9,6 +9,9 @@ import {
   lookHasShop,
   lookItemNoun,
   sortLookItems,
+  chipDrawerKeys,
+  drawerKeyOf,
+  groupLookItems,
 } from '../wardrobeLooks';
 import type { LookSlot } from '../../types/wardrobe';
 
@@ -122,5 +125,48 @@ describe('ярлык Shop', () => {
   it('ставится, если в образе есть товар магазина', () => {
     expect(lookHasShop({ items: [li('TOP', null), li('BAG', null, 'SHOP_PRODUCT')] })).toBe(true);
     expect(lookHasShop({ items: [li('TOP', null, 'FEED_ITEM')] })).toBe(false);
+  });
+});
+
+describe('конструктор: вещи образа по шкафам (D-96, повтор при перечитывании шкафа 08.10)', () => {
+  const item = (id: number, group_key: string | null, custom_category_id: number | null = null) => ({
+    id,
+    group_key,
+    custom_category_id,
+  });
+
+  it('шкаф вещи: полка важнее группы, без группы — «Другое»', () => {
+    expect(drawerKeyOf(item(1, 'TOPS'))).toBe('TOPS');
+    expect(drawerKeyOf(item(2, 'TOPS', 7))).toBe('c7');
+    expect(drawerKeyOf(item(3, null))).toBe('OTHER');
+  });
+
+  it('чипами идут «Другое» всегда и полки без надеваемых вещей', () => {
+    const wardrobe = [item(1, 'TOPS', 7), item(2, 'BAGS', 8)];
+    const keys = chipDrawerKeys(wardrobe, [{ id: 7 }, { id: 8 }, { id: 9 }]);
+    expect(keys.has('OTHER')).toBe(true);
+    expect(keys.has('c7')).toBe(false); // на полке есть верх — рулетка
+    expect(keys.has('c8')).toBe(true);
+    expect(keys.has('c9')).toBe(true); // пустая полка — чип
+  });
+
+  it('рулетка берёт первую вещь шкафа, остальные того же шкафа — carryover, чипы — мультиселект', () => {
+    const items = [item(1, 'TOPS'), item(2, 'BOTTOMS'), item(3, 'TOPS'), item(4, null), item(5, 'BAGS', 8)];
+    const g = groupLookItems(items, new Set(['OTHER', 'c8']));
+    expect([...g.picks.keys()]).toEqual(['TOPS', 'BOTTOMS']);
+    expect(g.picks.get('TOPS')?.id).toBe(1);
+    expect(g.order).toEqual(['TOPS', 'BOTTOMS']);
+    expect(g.carryover.map((i) => i.id)).toEqual([3]);
+    expect(g.acc.map((i) => i.id)).toEqual([4, 5]);
+  });
+
+  it('повтор по свежим объектам даёт тот же выбор по id, а объекты — новые', () => {
+    const stale = [item(1, 'TOPS'), item(2, 'FOOTWEAR')];
+    const fresh = [{ ...item(1, 'TOPS'), photo: 'cutout' }, { ...item(2, 'FOOTWEAR'), photo: 'cutout' }];
+    const a = groupLookItems(stale, new Set(['OTHER']));
+    const b = groupLookItems(fresh, new Set(['OTHER']));
+    expect([...b.picks.keys()]).toEqual([...a.picks.keys()]);
+    expect(b.picks.get('TOPS')).toBe(fresh[0]);
+    expect(b.picks.get('TOPS')).not.toBe(a.picks.get('TOPS'));
   });
 });

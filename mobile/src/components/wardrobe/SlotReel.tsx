@@ -162,15 +162,28 @@ export function SlotReel({ label, items, selectedId, emptyAction, onSelect }: Sl
     },
   });
 
-  // Initial position: stand on the selected garment once the channel is measured. Mid-life resync
-  // не нужен: selectedId меняет только сама рулетка (mode-свап пересоздаёт её через key).
+  // Initial position: stand on the selected garment once BOTH the channel and the content are
+  // measured. Mid-life resync не нужен: selectedId меняет только сама рулетка (mode-свап
+  // пересоздаёт её через key).
+  //
+  // Раньше `scrollTo` шёл по одному `onLayout` канала. На Android прокрутка до раскладки
+  // содержимого молча игнорируется, а паддинги канала (`sidePad` зависит от `channelW`) приходят
+  // следующим проходом раскладки, и цель в конце длинной полки была недостижима: рулетка стояла
+  // на «пусто», хотя состояние уже держало вещь, и в шапке стояло её имя (владелец 08.10,
+  // «Примерить в гардеробе» с образа канала: новые вещи ложатся в хвост полок). Повторяем, пока
+  // цель не станет достижимой по ширине содержимого.
   const initialIdx = useRef(centeredIdx);
+  const positioned = useRef(false);
+  const [contentW, setContentW] = useState(0);
   useEffect(() => {
-    if (channelW === 0 || initialIdx.current === 0) return;
+    if (positioned.current || channelW === 0 || contentW === 0) return;
+    const x = initialIdx.current * STEP;
+    if (x > contentW - channelW + 1) return; // содержимое ещё без паддингов: ждём следующий размер
+    positioned.current = true;
+    if (x === 0) return; // «пусто» и так в центре
     suppressUntil.current = Date.now() + 400;
-    scrollRef.current?.scrollTo({ x: initialIdx.current * STEP, animated: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot positioning per layout
-  }, [channelW]);
+    scrollRef.current?.scrollTo({ x, animated: false });
+  }, [channelW, contentW, scrollRef]);
 
   const assistScroll = (index: number) => {
     if (screenReader.current) {
@@ -224,6 +237,7 @@ export function SlotReel({ label, items, selectedId, emptyAction, onSelect }: Sl
             decelerationRate="fast"
             onScroll={onScroll}
             scrollEventThrottle={16}
+            onContentSizeChange={(w) => setContentW(Math.round(w))}
             contentContainerStyle={[styles.reelContent, { paddingHorizontal: sidePad }]}
           >
             <ReelCell
