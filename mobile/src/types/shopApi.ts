@@ -261,6 +261,12 @@ export interface PostLook {
   for_date: string;
   temps: PostLookTemps;
   members: PostLookMember[];
+  /** §14.4 tg-autopost: собранная сцена образа (пэкшоты на одном холсте, без шапки
+   *  шаблона). Есть — экран показывает её одним кадром вместо коллажа; `null` — коллаж. */
+  scene_url: string | null;
+  /** Размер этого холста в пикселях — пропорция кадра на экране. `null` вместе со `scene_url`
+   *  или от старого бэка: тогда 2:3, как у шаблона `look-scene`. */
+  scene: { w: number; h: number } | null;
 }
 
 /** Откуда открыт образ из канала: ссылка, отложенный диплинк AppMetrica, запасной показ

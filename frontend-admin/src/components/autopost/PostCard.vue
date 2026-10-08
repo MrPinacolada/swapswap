@@ -34,8 +34,10 @@ import {
   packshotErrorText,
   packshotProgress,
   packshotUnrendered,
+  sceneEditable,
 } from '../../lib/autopost'
 import { toast } from '../../stores/toast'
+import SceneEditor from './SceneEditor.vue'
 import TgPostPreview from './TgPostPreview.vue'
 
 /**
@@ -173,7 +175,7 @@ const packshotNote = ref<string | null>(null)
 const busyMember = ref<number | null>(null)
 
 async function packshot(productId?: number): Promise<void> {
-  if (busy.value) return
+  if (busy.value || layoutDirty.value) return // пэкшот размонтирует редактор — сначала сохранить
   if (productId != null && !window.confirm('Сделать пэкшот этой вещи заново? Это новый платный пэкшот (≈6 ₽).')) return
   busy.value = 'packshot'
   busyMember.value = productId ?? null
@@ -207,6 +209,47 @@ const PACKSHOT_LABEL: Record<string, string> = {
   failed: 'не вышел',
 }
 
+// ── Раскладка холста (§14.3): редактор открыт только при готовых пэкшотах ──────────────────────
+
+/** У шаблона есть холст — кнопка «Разложить» показывается; откроется, когда пэкшоты готовы. */
+const hasScene = computed(() => isLook.value && p.value.scene != null)
+const canLayout = computed(() => sceneEditable(p.value))
+const laying = ref(false)
+/** В редакторе несохранённые дельты (`update:dirty`): «Опубликовать» и всё, что его размонтирует
+ *  (пэкшот заново, другой креатив), закрыто — иначе правки пропали бы молча. */
+const layoutDirty = ref(false)
+const LAYOUT_DIRTY_HINT = 'Сначала сохрани раскладку'
+/** Почему «Опубликовать» закрыта у образа дня: сначала пэкшоты, потом раскладка. */
+const publishBlock = computed<string | null>(() => {
+  if (!isLook.value) return null
+  if (!p.value.packshot_ready) return 'Сначала пэкшоты всех вещей'
+  if (layoutDirty.value) return LAYOUT_DIRTY_HINT
+  if (!p.value.layout_ready) return 'Сначала сохрани раскладку в «Разложить»'
+  return null
+})
+function onLayoutUpdate(next: AutopostPost): void {
+  conflict.value = false
+  emit('update', next)
+}
+function closeLayout(): void {
+  laying.value = false
+  layoutDirty.value = false
+}
+/** Кнопка «Разложить / Свернуть»: свернуть с несохранёнными правками — только с подтверждением. */
+function toggleLayout(): void {
+  if (!laying.value) {
+    laying.value = true
+    return
+  }
+  if (layoutDirty.value && !window.confirm('Раскладка не сохранена. Свернуть и потерять правки?')) return
+  closeLayout()
+}
+// Вещь перепэкшотили или сменили креатив — редактор закрывается, чтобы не держать старую сцену.
+// С несохранёнными правками он остаётся: сам замораживает полотно и показывает плашку.
+watch(canLayout, (ok) => {
+  if (!ok && !layoutDirty.value) laying.value = false
+})
+
 function approve(): Promise<boolean> {
   return run('approve', () => approvePost(p.value.id, p.value.version), 'Пост встал в очередь на отправку')
 }
@@ -226,10 +269,12 @@ async function openReject(): Promise<void> {
 async function reject(): Promise<void> {
   const reason = rejectReason.value.trim()
   if (!reason) return
+  if (layoutDirty.value && !window.confirm('Раскладка не сохранена и пропадёт. Отклонить пост?')) return
   const done = await run('reject', () => rejectPost(p.value.id, reason, p.value.version), 'Пост отклонён')
   if (done) {
     rejecting.value = false
     rejectReason.value = ''
+    closeLayout()
   }
 }
 
@@ -279,12 +324,13 @@ const textOptions = computed(() =>
 )
 /** Число мест под фото, которое нужно креативу: состав образа (или 1 у сделки). */
 const slotsNeeded = computed(() => (p.value.kind === 'deal_done' ? 1 : (p.value.look?.members.length ?? null)))
+/** §14: у шаблона с холстом `layouts` пуст — он подходит под любое число вещей. */
 const creativeOptions = computed(() =>
   props.creatives.filter(
     (c) =>
       c.kind === p.value.kind &&
       c.is_active &&
-      (slotsNeeded.value == null || c.layouts.includes(slotsNeeded.value)),
+      (slotsNeeded.value == null || c.layouts.length === 0 || c.layouts.includes(slotsNeeded.value)),
   ),
 )
 const otherTexts = computed(() => textOptions.value.filter((t) => t.id !== p.value.text_template_id))
@@ -313,6 +359,7 @@ function regenText(id?: number): void {
 
 function regenCreative(id?: number): void {
   if (creativeMenu.value) creativeMenu.value.open = false
+  if (layoutDirty.value) return // другой креатив = другой холст или его нет: сначала сохранить
   const target = id ?? pickRandom(otherCreatives.value)?.id
   if (target == null) return
   void run(
@@ -511,7 +558,8 @@ const titleLine = computed(() => {
               v-if="isLook && post.status === 'draft' && (m.packshot_status === 'done' || m.packshot_status === 'failed')"
               class="btn small ghost"
               type="button"
-              :disabled="busy !== null"
+              :disabled="busy !== null || layoutDirty"
+              :title="layoutDirty ? LAYOUT_DIRTY_HINT : undefined"
               @click="packshot(m.product_id)"
             >
               {{ busyMember === m.product_id ? 'Запускаю…' : 'Пэкшотить заново' }}
@@ -550,6 +598,16 @@ const titleLine = computed(() => {
         <div><dt>Шаблон креатива</dt><dd class="mono">{{ creativeKey ?? 'не указан' }}</dd></div>
       </dl>
 
+      <!-- Раскладка холста (§14.3) -->
+      <SceneEditor
+        v-if="laying && (canLayout || layoutDirty)"
+        :post="post"
+        :busy="busy !== null"
+        @update="onLayoutUpdate"
+        @update:dirty="layoutDirty = $event"
+        @close="closeLayout"
+      />
+
       <!-- Действия -->
       <p v-if="post.status === 'draft' && isLook && !post.packshot_ready" class="hint" :id="`publish-hint-${post.id}`">
         <template v-if="progress.pending">Пэкшоты делаются, креатив перерисуется сам. Потом можно публиковать.</template>
@@ -557,13 +615,24 @@ const titleLine = computed(() => {
         <template v-else-if="canRerender">Пэкшоты готовы, а креатив из них не собрался: «Перерисовать креатив» — бесплатно.</template>
         <template v-else>Образ публикуется только с пэкшотами всех вещей: сначала «Пэкшотить», потом посмотри креатив.</template>
       </p>
+      <p v-else-if="post.status === 'draft' && isLook && layoutDirty" class="hint" :id="`publish-hint-${post.id}`">
+        Раскладка не сохранена: «Сохранить и перерисовать» в редакторе, потом публиковать.
+      </p>
+      <p
+        v-else-if="post.status === 'draft' && isLook && !post.layout_ready"
+        class="hint"
+        :id="`publish-hint-${post.id}`"
+      >
+        Креатив ещё не перерисован из текущей раскладки: открой «Разложить» и сохрани её.
+      </p>
       <p v-if="post.status === 'draft' && packshotNote" class="issue" role="alert">{{ packshotNote }}</p>
       <div v-if="post.status === 'draft'" class="actions">
         <button
           v-if="canPackshotAll"
           class="btn small"
           type="button"
-          :disabled="busy !== null"
+          :disabled="busy !== null || layoutDirty"
+          :title="layoutDirty ? LAYOUT_DIRTY_HINT : undefined"
           @click="packshot()"
         >
           {{ busy === 'packshot' && busyMember == null ? 'Запускаю…' : progress.failed ? 'Пэкшотить остальные' : 'Пэкшотить' }}
@@ -572,17 +641,29 @@ const titleLine = computed(() => {
           v-if="canRerender"
           class="btn small"
           type="button"
-          :disabled="busy !== null"
+          :disabled="busy !== null || layoutDirty"
+          :title="layoutDirty ? LAYOUT_DIRTY_HINT : undefined"
           @click="packshot()"
         >
           {{ busy === 'packshot' && busyMember == null ? 'Перерисовываю…' : 'Перерисовать креатив' }}
         </button>
         <button
+          v-if="hasScene"
+          class="btn small"
+          type="button"
+          :disabled="busy !== null || (!canLayout && !laying)"
+          :title="canLayout || laying ? undefined : 'Сначала пэкшоты всех вещей'"
+          :aria-pressed="laying"
+          @click="toggleLayout"
+        >
+          {{ laying ? 'Свернуть раскладку' : 'Разложить' }}
+        </button>
+        <button
           class="btn small give"
           type="button"
-          :disabled="busy !== null || dirty || (isLook && !post.packshot_ready)"
-          :title="dirty ? 'Сначала сохрани текст' : isLook && !post.packshot_ready ? 'Сначала пэкшоты всех вещей' : undefined"
-          :aria-describedby="isLook && !post.packshot_ready ? `publish-hint-${post.id}` : undefined"
+          :disabled="busy !== null || dirty || publishBlock !== null"
+          :title="dirty ? 'Сначала сохрани текст' : (publishBlock ?? undefined)"
+          :aria-describedby="publishBlock ? `publish-hint-${post.id}` : undefined"
           @click="approve"
         >
           {{ busy === 'approve' ? 'Ставлю в очередь…' : post.out_of_turn ? 'Опубликовать сразу' : 'Опубликовать' }}
@@ -608,11 +689,20 @@ const titleLine = computed(() => {
           </div>
         </details>
         <details ref="creativeMenu" class="menu">
-          <summary class="btn small ghost" :class="{ disabled: busy !== null || !otherCreatives.length }">
+          <summary
+            class="btn small ghost"
+            :class="{ disabled: busy !== null || !otherCreatives.length || layoutDirty }"
+            :title="layoutDirty ? LAYOUT_DIRTY_HINT : undefined"
+          >
             {{ busy === 'regen-creative' ? 'Собираю…' : 'Другой креатив' }}
           </summary>
           <div class="menu__list" role="menu">
-            <button type="button" role="menuitem" :disabled="!otherCreatives.length" @click="regenCreative()">
+            <button
+              type="button"
+              role="menuitem"
+              :disabled="!otherCreatives.length || layoutDirty"
+              @click="regenCreative()"
+            >
               Любой другой
             </button>
             <button
@@ -620,7 +710,7 @@ const titleLine = computed(() => {
               :key="c.id"
               type="button"
               role="menuitem"
-              :disabled="c.id === post.creative_template_id"
+              :disabled="c.id === post.creative_template_id || layoutDirty"
               @click="regenCreative(c.id)"
             >
               <img :src="c.png_url" alt="" class="menu__thumb" loading="lazy" />
@@ -659,6 +749,16 @@ const titleLine = computed(() => {
       <div v-else-if="post.status === 'approved'" class="actions">
         <button class="btn small ghost" type="button" :disabled="busy !== null" @click="unapprove">
           {{ busy === 'unapprove' ? 'Возвращаю…' : 'Вернуть в черновики' }}
+        </button>
+        <button
+          v-if="hasScene"
+          class="btn small ghost"
+          type="button"
+          :disabled="busy !== null || (!canLayout && !laying)"
+          :aria-pressed="laying"
+          @click="toggleLayout"
+        >
+          {{ laying ? 'Свернуть раскладку' : 'Разложить' }}
         </button>
         <button class="btn small ghost" type="button" :disabled="busy !== null" @click="testSend">
           {{ busy === 'test' ? 'Отправляю…' : 'Тест в служебный чат' }}

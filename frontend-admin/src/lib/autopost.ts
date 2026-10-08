@@ -353,5 +353,96 @@ export function packshotErrorText(e: unknown): string | null {
   if (e.code === 'autopost_packshot_required') return 'Сначала пэкшоты всех вещей образа.'
   // §12.4: суточный потолок платных пэкшотов на всю CRM — бэк говорит, сколько осталось.
   if (e.code === 'autopost_quota') return e.message || 'Дневной лимит пэкшотов исчерпан.'
+  // §14.2: креатив ещё не из текущей раскладки.
+  if (e.code === 'autopost_layout_required') return 'Сначала сохрани раскладку в «Разложить».'
+  if (e.code === 'autopost_layout_unsupported') return e.message || 'У этого креатива нет холста.'
+  if (e.code === 'autopost_layout_invalid') return e.message || 'Раскладка не прошла проверку.'
   return null
+}
+
+// ── §14.2: раскладка на холсте — те же формулы, что `scene.apply_deltas` на сервере ───────────
+
+/** Границы дельт — зеркало `scene.py` (и `LookLayout` гардероба). */
+export const LAYOUT_BOUNDS = { shift: 1, scaleMin: 0.5, scaleMax: 2, deg: 180, zMax: 64 } as const
+/** Вынесенная вещь встаёт выше семантической шкалы слоёв (`scene.RAISED_Z`). */
+export const RAISED_Z = 10
+
+export interface SceneDelta {
+  dx: number
+  dy: number
+  scale: number
+  deg: number
+  z: number | null
+}
+
+export const ZERO_DELTA: SceneDelta = { dx: 0, dy: 0, scale: 1, deg: 0, z: null }
+
+/** Где вещь лежит на холсте после дельт: левый верх и размер неповёрнутого бокса (пиксели
+ *  холста), поворот по часовой, слой. */
+export interface ScenePlacement {
+  x: number
+  y: number
+  w: number
+  h: number
+  deg: number
+  z: number
+}
+
+function clampNum(v: number, lo: number, hi: number, fallback: number): number {
+  if (!Number.isFinite(v)) return fallback
+  return v < lo ? lo : v > hi ? hi : v
+}
+
+/** Дельта в границах серверной схемы (на сервере набор проверяется целиком, 422 на всё). */
+export function clampDelta(d: SceneDelta): SceneDelta {
+  const B = LAYOUT_BOUNDS
+  return {
+    dx: clampNum(d.dx, -B.shift, B.shift, 0),
+    dy: clampNum(d.dy, -B.shift, B.shift, 0),
+    scale: clampNum(d.scale, B.scaleMin, B.scaleMax, 1),
+    deg: clampNum(d.deg, -B.deg, B.deg, 0),
+    z: d.z == null || !Number.isFinite(d.z) ? null : Math.round(clampNum(d.z, 0, B.zMax, 0)),
+  }
+}
+
+/**
+ * Поза + дельта с прижатием к краю, формула в формулу как `scene.apply_deltas`: центр сдвигается
+ * на доли холста, размер умножается, поворот складывается; повёрнутый бокс не выходит за холст,
+ * вещь шире холста ставится по центру оси.
+ */
+export function placeWithDelta(
+  auto: { x: number; y: number; w: number; h: number; deg: number; z: number },
+  d: SceneDelta,
+  sceneW: number,
+  sceneH: number,
+): ScenePlacement {
+  const w = auto.w * d.scale
+  const h = auto.h * d.scale
+  const deg = auto.deg + d.deg
+  let cx = auto.x + auto.w / 2 + d.dx * sceneW
+  let cy = auto.y + auto.h / 2 + d.dy * sceneH
+  const rad = (deg * Math.PI) / 180
+  const bw = Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad))
+  const bh = Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad))
+  cx = bw >= sceneW ? sceneW / 2 : Math.min(Math.max(cx, bw / 2), sceneW - bw / 2)
+  cy = bh >= sceneH ? sceneH / 2 : Math.min(Math.max(cy, bh / 2), sceneH - bh / 2)
+  return { x: cx - w / 2, y: cy - h / 2, w, h, deg, z: d.z == null ? auto.z : RAISED_Z + d.z }
+}
+
+/** Дельта — не нулевая (есть что сохранять поверх автораскладки). */
+export function deltaIsSet(d: SceneDelta): boolean {
+  return d.dx !== 0 || d.dy !== 0 || d.scale !== 1 || d.deg !== 0 || d.z != null
+}
+
+/** Редактор раскладки открывается, когда у шаблона есть холст и пэкшоты всех вещей готовы с позой. */
+export function sceneEditable(post: AutopostPost): boolean {
+  const members = post.look?.members ?? []
+  return (
+    post.kind === 'daily_look' &&
+    (post.status === 'draft' || post.status === 'approved') &&
+    post.scene != null &&
+    post.packshot_ready &&
+    members.length > 0 &&
+    members.every((m) => m.auto != null && m.packshot_url != null)
+  )
 }

@@ -27,6 +27,7 @@ from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.core.redis import redis
 from app.services.autopost import packshot_state, packshots, service
+from app.services.bg_removal import make_bg_removal_provider
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
 from app.services.weather import make_weather_provider
@@ -87,7 +88,9 @@ async def autopost_send(ctx: dict[Any, Any], post_id: int) -> str:
 async def autopost_packshot(ctx: dict[Any, Any], post_id: int, product_id: int, token: str) -> str:
     """§12.1: пэкшот вещи образа. Провайдер — тот же fashn, что у шкафа, и тот же выключатель
     `BG_REMOVAL_PACKSHOT_ENABLED` (в окружении ВОРКЕРА); строится здесь, а не берётся из `ctx`:
-    там пэкшот гасится вместе со стоп-краном вырезки шкафа, а образу вырезка не нужна."""
+    там пэкшот гасится вместе со стоп-краном вырезки шкафа. §14.1: после fashn — та же
+    бесплатная локальная вырезка, что у шкафа (`BG_REMOVAL_PROVIDER`), чтобы вещи легли на холст
+    внахлёст; не вышла — остаётся пэкшот на белом."""
     s = get_settings()
     return await packshots.run(
         SessionFactory,
@@ -97,4 +100,5 @@ async def autopost_packshot(ctx: dict[Any, Any], post_id: int, product_id: int, 
         post_id=post_id,
         product_id=product_id,
         token=token,
+        bg=make_bg_removal_provider(s),
     )

@@ -136,16 +136,40 @@ def _draw_text(canvas: Image.Image, spec: dict[str, Any], value: str) -> None:
         draw.text((lx, top + i * line_h), line, font=font, fill=color)
 
 
+def _place_scene(canvas: Image.Image, spec: dict[str, Any], data: bytes) -> None:
+    """§14.2: собранный холст (`scene.compose`) ложится в прямоугольник шаблона со скруглением.
+    Размер холста должен совпасть с прямоугольником — иначе это чужая сцена."""
+    x, y, w, h = (int(spec[k]) for k in ("x", "y", "w", "h"))
+    tile = _open_photo(data)
+    if tile.size != (w, h):
+        raise RenderError(f"сцена {tile.size}, а холст шаблона {(w, h)}")
+    mask = Image.new("L", (w, h), 0)
+    radius = int(spec.get("radius", 0))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=radius, fill=255)
+    canvas.paste(tile, (x, y), mask)
+
+
 def render(
     template_png: bytes,
     geometry: dict[str, Any],
     photos: list[bytes],
     texts: dict[str, str | None],
+    *,
+    scene: bytes | None = None,
 ) -> bytes:
-    """Собрать креатив. Число фото выбирает раскладку; раскладки нет — `RenderError`."""
-    layout = (geometry.get("layouts") or {}).get(str(len(photos)))
-    if not layout:
-        raise RenderError(f"у шаблона нет раскладки под {len(photos)} фото")
+    """Собрать креатив. У шаблона со слотами число фото выбирает раскладку (нет — `RenderError`);
+    у шаблона с холстом (§14) фото не кладутся, вместо них `scene` — уже собранный холст."""
+    scene_spec = geometry.get("scene")
+    layout: list[dict[str, Any]] = []
+    if isinstance(scene_spec, dict):
+        if scene is None:
+            raise RenderError("у шаблона холст, а сцена не собрана")
+        if photos:
+            raise RenderError("у шаблона с холстом фото кладутся только через сцену")
+    else:
+        layout = (geometry.get("layouts") or {}).get(str(len(photos))) or []
+        if not layout:
+            raise RenderError(f"у шаблона нет раскладки под {len(photos)} фото")
     try:
         base = Image.open(io.BytesIO(template_png))
         base.load()
@@ -154,6 +178,8 @@ def render(
     canvas = base.convert("RGB")
     if canvas.size != CANVAS:
         raise RenderError(f"подложка {canvas.size}, нужна {CANVAS}")
+    if isinstance(scene_spec, dict) and scene is not None:
+        _place_scene(canvas, scene_spec, scene)
     for slot, data in zip(layout, photos, strict=True):
         _place_photo(canvas, slot, data)
     for spec in geometry.get("texts") or []:

@@ -372,7 +372,18 @@ function PostLookScreen({ publicId, source }: { publicId: string; source: PostLo
         {look && view ? (
           <>
             {temps ? <Text style={styles.note}>{temps}</Text> : null}
-            {view.complete ? (
+            {view.complete && view.scene ? (
+              // §14.4 tg-autopost: собранная сцена поста одним кадром в пропорции холста
+              // вместо коллажа — ровно то, что подписчица видела в канале.
+              <View style={[styles.scene, { aspectRatio: view.sceneAspect }]}>
+                <Img
+                  uri={view.scene}
+                  style={StyleSheet.absoluteFill}
+                  contentFit="cover"
+                  accessibilityLabel={POST_LOOK_COPY.title}
+                />
+              </View>
+            ) : view.complete ? (
               <View style={{ height: collageH }}>
                 <ShopLookCollage members={view.collage} tags={false} />
               </View>
@@ -476,6 +487,15 @@ const styles = StyleSheet.create({
   },
   gap: { marginTop: 14 },
   gapSm: { marginTop: 8 },
+  // Сцена — белый холст в пропорции поста (`sceneAspect`); волосяная рамка отделяет белое от бумаги.
+  scene: {
+    width: '100%',
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+  },
   rows: { marginTop: 18, gap: 8 },
   rowsFlush: { marginTop: 0 },
   rowGone: { backgroundColor: 'transparent', borderWidth: 1, borderColor: color.line },

@@ -2,7 +2,7 @@
  * D-175, tg-autopost §6.3–§6.4: разбор `PostLook`, строка температур, снятые товары не идут в
  * шкаф и не держат коллаж.
  */
-import { formatTemp, formatTemps, postLookApplyBody, postLookView } from '../postLook';
+import { SCENE_ASPECT, formatTemp, formatTemps, postLookApplyBody, postLookView } from '../postLook';
 import { parsePostLook } from '../shopApi';
 
 const product = (id: number) => ({
@@ -70,7 +70,30 @@ describe('parsePostLook', () => {
       for_date: '',
       temps: { msk: null, kzn: null, spb: null },
       members: [],
+      scene_url: null,
+      scene: null,
     });
+  });
+
+  it('сцена поста (§14.4): ссылка или null, пустая строка и не-строка — null', () => {
+    expect(parsePostLook({ ...raw, scene_url: 'https://media/tgpost/scenes/5-ab12.png' })!.scene_url).toBe(
+      'https://media/tgpost/scenes/5-ab12.png',
+    );
+    expect(parsePostLook({ ...raw, scene_url: '' })!.scene_url).toBeNull();
+    expect(parsePostLook({ ...raw, scene_url: 7 })!.scene_url).toBeNull();
+    expect(parsePostLook(raw)!.scene_url).toBeNull();
+  });
+
+  it('размер холста сцены: целые положительные w и h вместе со ссылкой, иначе null', () => {
+    const url = 'https://media/tgpost/scenes/5-ab12.png';
+    expect(parsePostLook({ ...raw, scene_url: url, scene: { w: 600, h: 900 } })!.scene).toEqual({ w: 600, h: 900 });
+    // Без ссылки размер ничего не значит; мусор и нули — null (экран берёт 2:3).
+    expect(parsePostLook({ ...raw, scene: { w: 600, h: 900 } })!.scene).toBeNull();
+    expect(parsePostLook({ ...raw, scene_url: url, scene: { w: 0, h: 900 } })!.scene).toBeNull();
+    expect(parsePostLook({ ...raw, scene_url: url, scene: { w: '600', h: 900 } })!.scene).toBeNull();
+    expect(parsePostLook({ ...raw, scene_url: url, scene: { w: 600 } })!.scene).toBeNull();
+    expect(parsePostLook({ ...raw, scene_url: url, scene: null })!.scene).toBeNull();
+    expect(parsePostLook({ ...raw, scene_url: url })!.scene).toBeNull();
   });
 });
 
@@ -122,6 +145,27 @@ describe('экран и «Примерить»', () => {
   it('меньше двух вещей в продаже — не образ', () => {
     const one = parsePostLook({ ...raw, members: [raw.members[0], raw.members[1]] })!;
     expect(postLookView(one).complete).toBe(false);
+  });
+
+  it('сцена показывается одним кадром только у полного образа (§14.4)', () => {
+    const scene = 'https://media/tgpost/scenes/5-ab12.png';
+    const full = postLookView(parsePostLook({ ...raw, scene_url: scene })!);
+    expect(full.scene).toBe(scene);
+    expect(full.collage).toHaveLength(2); // строки и коллаж-запас остаются как были
+    expect(postLookView(parsePostLook(raw)!).scene).toBeNull();
+    const one = parsePostLook({ ...raw, scene_url: scene, members: [raw.members[0], raw.members[1]] })!;
+    expect(postLookView(one).scene).toBeNull();
+  });
+
+  it('пропорция кадра сцены — из размера холста, без него 2:3', () => {
+    const scene = 'https://media/tgpost/scenes/5-ab12.png';
+    expect(SCENE_ASPECT).toBe(2 / 3);
+    expect(postLookView(parsePostLook({ ...raw, scene_url: scene, scene: { w: 600, h: 900 } })!).sceneAspect).toBe(
+      600 / 900,
+    );
+    expect(postLookView(parsePostLook({ ...raw, scene_url: scene, scene: { w: 800, h: 800 } })!).sceneAspect).toBe(1);
+    expect(postLookView(parsePostLook({ ...raw, scene_url: scene })!).sceneAspect).toBe(SCENE_ASPECT);
+    expect(postLookView(parsePostLook(raw)!).sceneAspect).toBe(SCENE_ASPECT);
   });
 
   it('снятые товары не передаются', () => {

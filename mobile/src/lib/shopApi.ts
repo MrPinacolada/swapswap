@@ -485,12 +485,23 @@ export function parsePostLook(raw: unknown): PostLook | null {
       packshot_url: packshot ? packshot : null,
     });
   }
+  const sceneUrl = str(r.scene_url);
+  const sc = obj(r.scene);
+  const sceneW = num(sc.w);
+  const sceneH = num(sc.h);
   return {
     public_id: publicId,
     title: str(r.title) ?? '',
     for_date: str(r.for_date) ?? '',
     temps: { msk: temp(t.msk), kzn: temp(t.kzn), spb: temp(t.spb) },
     members,
+    // §14.4: старый бэк поля не знает — null; пустая строка тоже не ссылка.
+    scene_url: sceneUrl ? sceneUrl : null,
+    // Размер холста — только вместе со ссылкой и только положительный: иначе пропорция 2:3.
+    scene:
+      sceneUrl && sceneW != null && sceneH != null && sceneW > 0 && sceneH > 0
+        ? { w: sceneW, h: sceneH }
+        : null,
   };
 }
 

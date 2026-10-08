@@ -64,10 +64,12 @@ from app.schemas import autopost as schemas
 from app.services import audit_service, ops_notify, outfit_service, shop_media, shop_service
 from app.services import weather as weather_mod
 from app.services.autopost import (
+    geometry,
     links,
     packshot_state,
     placeholders,
     render,
+    scene,
     scheduling,
     stylist,
     telegram,
@@ -83,6 +85,9 @@ _log = logging.getLogger("swap.autopost")
 
 #: Группы, из которых собирается образ дня (спека §4.1): без аксессуаров и сумок.
 LOOK_GROUPS = ("TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "FOOTWEAR")
+#: §14.2: у шаблона с холстом число вещей к шаблону не привязано — пробуем 4 → 3 → 2, как
+#: раньше перебирали раскладки `look-4/3/2`.
+SCENE_COUNTS = (4, 3, 2)
 #: Сколько популярных товаров на группу даём подборщику.
 POOL_PER_GROUP = 12
 #: Окно популярности (сохранения за 30 дней) и карантин товара после поста.
@@ -360,6 +365,18 @@ async def posts_out(
             pl.id: pl
             for pl in await session.scalars(select(PostLook).where(PostLook.id.in_(look_ids)))
         }
+    # §14.5: холст шаблона (размер для редактора) и автораскладка считаются по геометрии креатива.
+    creative_ids = {p.creative_template_id for p in posts if p.creative_template_id}
+    creatives: dict[int, AutopostCreativeTemplate] = {}
+    if creative_ids:
+        creatives = {
+            c.id: c
+            for c in await session.scalars(
+                select(AutopostCreativeTemplate).where(
+                    AutopostCreativeTemplate.id.in_(creative_ids)
+                )
+            )
+        }
     product_ids = sorted(
         {
             int(m["product_id"])
@@ -392,13 +409,20 @@ async def posts_out(
     for p in posts:
         look = None
         pl = looks.get(p.post_look_id) if p.post_look_id else None
+        creative = creatives.get(p.creative_template_id) if p.creative_template_id else None
+        scene_out = _scene_out(creative)
         if pl is not None:
+            states = {
+                int(m["product_id"]): packshot_state.member(p.packshots, int(m["product_id"]), now)
+                for m in pl.members
+            }
+            auto = _auto_placements(pl, states, scene_out)
             members = []
             for m in pl.members:
                 pid = int(m["product_id"])
                 pair = products.get(pid)
                 prod, st = pair if pair else (None, None)
-                ps = packshot_state.member(p.packshots, pid, now)
+                ps = states[pid]
                 members.append(
                     schemas.PostLookMemberAdmin(
                         product_id=pid,
@@ -411,6 +435,10 @@ async def posts_out(
                         packshot_status=cast(schemas.PackshotStatusLit, ps.status),
                         packshot_url=packshot_state.url(storage, ps),
                         packshot_error=ps.error,
+                        slot=str(m.get("slot") or ""),
+                        packshot_w=ps.w,
+                        packshot_h=ps.h,
+                        auto=auto.get(pid),
                     )
                 )
             # §13.8: кто собрал образ — для бейджа «Стилист: Opus / по правилам» и фразы `why`.
@@ -463,6 +491,9 @@ async def posts_out(
                 flags=flags,
                 out_of_turn=p.out_of_turn,
                 packshot_ready=_packshot_ready(p, pl, now),
+                layout=_layout_out(p),
+                scene=scene_out,
+                layout_ready=_layout_ready(p, pl, now),
             )
         )
     return out
@@ -477,6 +508,57 @@ def _packshot_ready(p: AutopostPost, pl: PostLook | None, now: datetime) -> bool
     return packshot_state.ready(
         p.packshots, packshot_state.member_ids(pl.members), now, p.image_key
     )
+
+
+def _layout_ready(p: AutopostPost, pl: PostLook | None, now: datetime) -> bool:
+    """§14.2: креатив нарисован из текущих пэкшотов И текущей раскладки. Включает
+    `_packshot_ready`. У шаблона со слотами (нет сцены) раскладки нет — совпадает с ним."""
+    if p.kind != AutopostKind.DAILY_LOOK.value:
+        return True
+    if not _packshot_ready(p, pl, now):
+        return False
+    if not p.scene_key:
+        return True
+    return (p.packshots or {}).get(packshot_state.RENDERED_LAYOUT) == scene.signature(p.layout)
+
+
+def _scene_out(creative: AutopostCreativeTemplate | None) -> schemas.PostScene | None:
+    if creative is None or not geometry.is_scene(creative.geometry):
+        return None
+    x, y, w, h = geometry.scene_rect(creative.geometry)
+    return schemas.PostScene(
+        x=x, y=y, w=w, h=h, canvas_w=geometry.CANVAS[0], canvas_h=geometry.CANVAS[1]
+    )
+
+
+def _layout_out(p: AutopostPost) -> schemas.PostLayout | None:
+    norm = scene.normalize(p.layout)
+    if norm is None:
+        return None
+    return schemas.PostLayout(
+        auto=norm["auto"], items=[schemas.PostLayoutItem(**it) for it in norm["items"]]
+    )
+
+
+def _auto_placements(
+    pl: PostLook,
+    states: dict[int, packshot_state.MemberState],
+    scene_out: schemas.PostScene | None,
+) -> dict[int, schemas.PostAutoPlacement]:
+    """Автораскладка для редактора — только когда у всех вещей есть пэкшот с размером: до этого
+    редактор закрыт, а считать позу по сырым фото нечего."""
+    if scene_out is None:
+        return {}
+    members: list[scene.Member] = []
+    for m in pl.members:
+        st = states[int(m["product_id"])]
+        if st.status != packshot_state.DONE or st.w is None or st.h is None:
+            return {}
+        members.append((int(m["product_id"]), str(m.get("slot") or ""), st.w, st.h))
+    return {
+        pl_.product_id: schemas.PostAutoPlacement(**pl_.as_api())
+        for pl_ in scene.auto_layout(members, scene_out.w, scene_out.h)
+    }
 
 
 def _preview_entry(prod: ShopProduct) -> dict[str, Any] | None:
@@ -722,6 +804,13 @@ async def approve(
             raise AppError(
                 "autopost_packshot_required",
                 "Сначала пэкшоты всех вещей образа: «Пэкшотить».",
+                409,
+            )
+        if not _layout_ready(p, pl, _now()):
+            # §14.2: креатив должен быть нарисован из текущей раскладки холста.
+            raise AppError(
+                "autopost_layout_required",
+                "Креатив ещё не перерисован из текущей раскладки: сохрани её в «Разложить».",
                 409,
             )
     p.status = AutopostStatus.APPROVED.value
@@ -1023,12 +1112,81 @@ async def _render_and_store(
     creative: AutopostCreativeTemplate,
     photos: list[bytes],
     texts: dict[str, str | None],
+    *,
+    scene_png: bytes | None = None,
 ) -> str:
     template_png = await storage.get(creative.png_key)
-    jpeg = await asyncio.to_thread(render.render, template_png, creative.geometry, photos, texts)
+    jpeg = await asyncio.to_thread(
+        render.render, template_png, creative.geometry, photos, texts, scene=scene_png
+    )
     key = f"tgpost/posts/{uuid4().hex}.jpg"
     await storage.put(key, jpeg, "image/jpeg")
     return key
+
+
+#: Состав образа для рендера: (product_id, slot) в порядке `PostLook.members`.
+LookMembers = Sequence[tuple[int, str]]
+
+
+def look_members(pl: PostLook) -> list[tuple[int, str]]:
+    return [(int(m["product_id"]), str(m.get("slot") or "")) for m in pl.members]
+
+
+async def render_look(
+    storage: StorageProvider,
+    creative: AutopostCreativeTemplate,
+    photos: list[bytes],
+    texts: dict[str, str | None],
+    *,
+    members: LookMembers,
+    layout: dict[str, Any] | None,
+    post_id: int | None,
+) -> tuple[str, str | None]:
+    """Креатив образа дня: `(image_key, scene_key)`.
+
+    Шаблон со слотами — как раньше, `scene_key` None. Шаблон с холстом (§14.2): фото вещей
+    кладутся на один холст автораскладкой по слотам плюс дельты `layout`, холст — в подложку.
+    Сцена сохраняется (`tgpost/scenes/<post_id>.png`, для приложения) только с `post_id`: это
+    делается для креатива из пэкшотов; черновик с сырыми фото сцену не хранит."""
+    if not geometry.is_scene(creative.geometry):
+        return await _render_and_store(storage, creative, photos, texts), None
+    if len(photos) != len(members):
+        raise render.RenderError("фото и состав образа разошлись")
+    _x, _y, w, h = geometry.scene_rect(creative.geometry)
+    bg = str(creative.geometry["scene"].get("bg", "#FFFFFF"))
+
+    def _build() -> bytes:
+        sized: list[scene.Member] = [
+            (pid, slot, *scene.image_size(data))
+            for (pid, slot), data in zip(members, photos, strict=True)
+        ]
+        placed = scene.placements(sized, layout, w, h)
+        images = {pid: data for (pid, _s), data in zip(members, photos, strict=True)}
+        return scene.compose(w, h, bg, images, placed)
+
+    scene_png = await asyncio.to_thread(_build)
+    image_key = await _render_and_store(storage, creative, [], texts, scene_png=scene_png)
+    scene_key = None
+    if post_id is not None:
+        scene_key = scene.new_key(post_id)
+        await storage.put(scene_key, scene_png, "image/png")
+    return image_key, scene_key
+
+
+def with_dims(state: dict[str, Any], ids: Sequence[int], photos: Sequence[bytes]) -> dict[str, Any]:
+    """Дописать размер пэкшота в записи, где его нет (пэкшоты до §14): автораскладка в CRM
+    считается от него, а файл мы только что читали."""
+    out = dict(state)
+    for pid, data in zip(ids, photos, strict=True):
+        entry = out.get(str(pid))
+        if isinstance(entry, dict) and (entry.get("w") is None or entry.get("h") is None):
+            try:
+                w, h = scene.image_size(data)
+            except Exception:  # noqa: BLE001, S112 — размер не критичен, рендер уже прошёл
+                _log.warning("autopost: packshot size unreadable for product #%s", pid)
+                continue
+            out[str(pid)] = {**entry, "w": w, "h": h}
+    return out
 
 
 async def _notify(
@@ -1355,7 +1513,8 @@ async def generate_daily_look(
             stage_used: Pool = {}
             for stage in look_stages(pool, boxed):
                 for c in creatives:
-                    for n in sorted(c.layouts, reverse=True):
+                    # §14.2: у шаблона с холстом раскладок нет — число вещей 4 → 3 → 2.
+                    for n in sorted(c.layouts, reverse=True) or SCENE_COUNTS:
                         members = assemble_look(stage, cond, n=n, seed=seed)
                         if members:
                             creative = c
@@ -1415,7 +1574,17 @@ async def generate_daily_look(
         image_key: str | None = None
         if reason is None and creative is not None and members:
             try:
-                image_key = await _render_and_store(deps.storage, creative, photos, values)
+                # Черновик с сырыми фото: на холсте они лежат автораскладкой, чтобы модератор
+                # видел образ; сцена не хранится (появится вместе с пэкшотами, §14.2).
+                image_key, _scene_key = await render_look(
+                    deps.storage,
+                    creative,
+                    photos,
+                    values,
+                    members=[(int(p.id), slot.value) for slot, p in members],
+                    layout=None,
+                    post_id=None,
+                )
             except Exception as e:  # noqa: BLE001 — любой сбой рендера = failed с причиной
                 _log.warning("autopost: daily look render failed: %s", type(e).__name__)
                 reason = f"креатив не собрался ({type(e).__name__})"
@@ -1802,11 +1971,12 @@ async def regenerate(
         creative = await session.get(AutopostCreativeTemplate, creative_template_id)
         if creative is None or creative.kind != p.kind or not creative.is_active:
             raise AppError("autopost_creative_not_found", "Шаблон креатива не найден.", 404)
+        old_scene = p.scene_key
         if kind == AutopostKind.DAILY_LOOK:
             pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
             if pl is None:
                 raise AppError("autopost_no_look", "У поста нет образа: собери день заново.", 409)
-            if len(pl.members) not in creative.layouts:
+            if not geometry.is_scene(creative.geometry) and len(pl.members) not in creative.layouts:
                 raise AppError(
                     "autopost_creative_layout_mismatch",
                     f"У шаблона нет раскладки под {len(pl.members)} вещи.",
@@ -1815,23 +1985,37 @@ async def regenerate(
             photos, from_packshots = await regenerate_daily_look_members(
                 session, deps, pl, p.packshots
             )
-            texts = values
+            old_image = p.image_key
+            # §14.3: «Другой креатив» раскладку сохраняет; сцена хранится только из пэкшотов.
+            p.image_key, p.scene_key = await render_look(
+                deps.storage,
+                creative,
+                photos,
+                values,
+                members=look_members(pl),
+                layout=p.layout,
+                post_id=p.id if from_packshots else None,
+            )
+            # Креатив из пэкшотов всех вещей — готов к публикации (§12.1); иначе метка снимается.
+            marks = dict(p.packshots or {})
+            marks[packshot_state.RENDERED] = p.image_key if from_packshots else None
+            marks[packshot_state.RENDERED_LAYOUT] = (
+                scene.signature(p.layout) if from_packshots and p.scene_key else None
+            )
+            if from_packshots:
+                marks = with_dims(marks, packshot_state.member_ids(pl.members), photos)
+            p.packshots = marks
         else:
             if not p.source_photo_key:
                 raise AppError("autopost_photo_missing", "Копии фото вещи нет.", 409)
             photos = [await deps.storage.get(p.source_photo_key)]
-            texts = values
-            from_packshots = False
-        old_image = p.image_key
-        p.image_key = await _render_and_store(deps.storage, creative, photos, texts)
+            old_image = p.image_key
+            p.image_key = await _render_and_store(deps.storage, creative, photos, values)
         p.creative_template_id = creative.id
-        if kind == AutopostKind.DAILY_LOOK:
-            # Креатив из пэкшотов всех вещей — готов к публикации (§12.1); иначе метка снимается.
-            marks = dict(p.packshots or {})
-            marks[packshot_state.RENDERED] = p.image_key if from_packshots else None
-            p.packshots = marks
         if old_image:
             await _delete_files(deps.storage, [old_image])
+        if old_scene and old_scene != p.scene_key:
+            await _delete_files(deps.storage, [old_scene])
     if new_text is not None:
         p.text_template_id = new_text[0].id
         p.text = new_text[1]
@@ -1840,6 +2024,95 @@ async def regenerate(
     _touch(p)
     _audit(session, AdminAuditAction.AUTOPOST_POST_REGENERATE, p, actor_id, actor_ip)
     await session.commit()
+    return p
+
+
+# ── раскладка холста (§14.3, CRM «Разложить») ─────────────────────────────────────────────────
+
+
+async def set_layout(
+    session: AsyncSession,
+    storage: StorageProvider,
+    *,
+    post_id: int,
+    version: int,
+    items: list[dict[str, Any]] | None,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    """Раскладка модератора (`items` — дельты поверх автораскладки) или сброс к автораскладке
+    (`items is None`). Креатив и сцена перерисовываются синхронно под локом поста и пишутся
+    одним коммитом с раскладкой: после ответа `layout_ready` уже true. Только когда пэкшоты всех
+    вещей готовы: редактор в CRM до этого закрыт, а сырые фото раскладывать не из чего."""
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    if p.kind != AutopostKind.DAILY_LOOK.value:
+        raise AppError("autopost_layout_unsupported", "Раскладка — только у образа дня.", 409)
+    pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+    if pl is None:
+        raise AppError("autopost_no_look", "У поста нет образа: собери день заново.", 409)
+    creative = (
+        await session.get(AutopostCreativeTemplate, p.creative_template_id)
+        if p.creative_template_id
+        else None
+    )
+    if creative is None or not geometry.is_scene(creative.geometry):
+        raise AppError(
+            "autopost_layout_unsupported",
+            "У этого креатива нет холста: выбери «Другой креатив» с холстом.",
+            409,
+        )
+    now = _now()
+    if not _packshot_ready(p, pl, now):
+        raise AppError(
+            "autopost_packshot_required", "Сначала пэкшоты всех вещей образа: «Пэкшотить».", 409
+        )
+    ids = packshot_state.member_ids(pl.members)
+    # Нулевые дельты не хранятся: набор из одних нулей ≡ автораскладка (тот же отпечаток), и
+    # CRM показывает «Автораскладка», а не «Раскладка модератора» без единого сдвига.
+    deltas = [] if items is None else [d for d in scene.parse_items(items, ids) if d.is_set]
+    layout: dict[str, Any] = {"auto": not deltas, "items": [d.as_json() for d in deltas]}
+    photos: list[bytes] = []
+    for pid in ids:
+        key = packshot_state.member(p.packshots, pid, now).key
+        try:
+            photos.append(await storage.get(key or ""))
+        except Exception as e:  # noqa: BLE001 — файл пэкшота пропал: повтор «Пэкшотить заново»
+            raise AppError(
+                "autopost_photo_missing", f"Файл пэкшота вещи #{pid} не читается.", 409
+            ) from e
+    values = dict((p.data or {}).get("values") or {})
+    try:
+        image_key, scene_key = await render_look(
+            storage, creative, photos, values, members=look_members(pl), layout=layout, post_id=p.id
+        )
+    except Exception as e:  # noqa: BLE001 — сбой рендера наружу словами, пост не трогаем
+        _log.warning("autopost: layout render failed #%s (%s)", post_id, type(e).__name__)
+        raise AppError(
+            "autopost_render_failed", f"Креатив не собрался ({type(e).__name__}).", 500
+        ) from e
+    old_image, old_scene = p.image_key, p.scene_key
+    p.image_key = image_key
+    p.scene_key = scene_key
+    p.layout = layout
+    marks = dict(p.packshots or {})
+    marks[packshot_state.RENDERED] = image_key
+    marks[packshot_state.RENDERED_LAYOUT] = scene.signature(layout)
+    p.packshots = with_dims(marks, ids, photos)
+    p.fail_reason = None
+    _touch(p)
+    _audit(
+        session,
+        AdminAuditAction.AUTOPOST_POST_LAYOUT,
+        p,
+        actor_id,
+        actor_ip,
+        "reset" if items is None else None,
+    )
+    await session.commit()
+    await _delete_files(
+        storage, [k for k in (old_image, old_scene) if k and k not in (image_key, scene_key)]
+    )
     return p
 
 
@@ -2141,12 +2414,28 @@ async def post_look_out(
     cards = {c.id: c for c in shop_service.cards_for(storage, h, live)}
     temps = pl.temps or {}
     # §12.1: пэкшоты живут на посте (у образа он один). Без поста или без пэкшота — null.
-    packshots = await session.scalar(
-        select(AutopostPost.packshots)
-        .where(AutopostPost.post_look_id == pl.id)
-        .order_by(AutopostPost.id.desc())
-        .limit(1)
-    )
+    row = (
+        await session.execute(
+            select(
+                AutopostPost.packshots, AutopostPost.scene_key, AutopostCreativeTemplate.geometry
+            )
+            .outerjoin(
+                AutopostCreativeTemplate,
+                AutopostCreativeTemplate.id == AutopostPost.creative_template_id,
+            )
+            .where(AutopostPost.post_look_id == pl.id)
+            .order_by(AutopostPost.id.desc())
+            .limit(1)
+        )
+    ).first()
+    packshots = row[0] if row else None
+    # §14.4: собранная сцена (ключ уникален на каждую перерисовку, кэш CDN не мешает) и размер
+    # её холста из геометрии шаблона — приложению для пропорции кадра.
+    scene_url = storage.url(row[1]) if row and row[1] else None
+    scene_out: schemas.PostLookSceneOut | None = None
+    if scene_url and row is not None and isinstance(row[2], dict) and geometry.is_scene(row[2]):
+        _x, _y, scene_w, scene_h = geometry.scene_rect(row[2])
+        scene_out = schemas.PostLookSceneOut(w=scene_w, h=scene_h)
     now = _now()
     return schemas.PostLookOut(
         public_id=pl.public_id,
@@ -2155,6 +2444,8 @@ async def post_look_out(
         temps=schemas.PostLookTemps(
             msk=temps.get("msk"), kzn=temps.get("kzn"), spb=temps.get("spb")
         ),
+        scene_url=scene_url,
+        scene=scene_out,
         members=[
             schemas.PostLookMemberOut(
                 product=cards.get(int(m["product_id"])),

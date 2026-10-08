@@ -73,7 +73,16 @@ export interface PostLookView {
   /** Коллаж и «Примерить» — только когда в продаже хотя бы две вещи: одна вещь не образ
    *  (то же правило, что у карточки образа в колоде, `parseShopLookCard`). */
   complete: boolean;
+  /** §14.4: собранная сцена поста одним кадром — вместо коллажа, когда образ полный;
+   *  `null` — коллаж из плиток, как раньше. */
+  scene: string | null;
+  /** Ширина к высоте этого кадра (`aspectRatio`): из размера холста поста, без него —
+   *  `SCENE_ASPECT`. */
+  sceneAspect: number;
 }
+
+/** Пропорция сцены, когда бэк не прислал размер холста: шаблон `look-scene` — 2:3. */
+export const SCENE_ASPECT = 2 / 3;
 
 export function postLookView(look: PostLook): PostLookView {
   const available: ShopLookMember[] = [];
@@ -95,7 +104,15 @@ export function postLookView(look: PostLook): PostLookView {
     available.push(row);
     collage.push(m.packshot_url ? { ...row, photo_url: m.packshot_url, packshot: true } : row);
   }
-  return { available, collage, soldOut, complete: available.length >= 2 };
+  const complete = available.length >= 2;
+  return {
+    available,
+    collage,
+    soldOut,
+    complete,
+    scene: complete ? look.scene_url : null,
+    sceneAspect: look.scene ? look.scene.w / look.scene.h : SCENE_ASPECT,
+  };
 }
 
 /** Тело `POST /shop/look-card/apply` (§6.4): только вещи в продаже. Заголовок режется до 80, как

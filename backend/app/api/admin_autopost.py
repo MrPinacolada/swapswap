@@ -33,6 +33,7 @@ from app.schemas.autopost import (
     KindLit,
     PlaceholderOut,
     PostEditIn,
+    PostLayoutIn,
     PostListOut,
     PostMarkPublishedIn,
     PostOut,
@@ -317,6 +318,54 @@ async def packshot_post(
         redis=redis,
         sm=sm,
         storage=storage,
+    )
+    return await svc.post_out(session, storage, s, p)
+
+
+@router.patch("/posts/{post_id}/layout", response_model=PostOut)
+async def set_post_layout(
+    post_id: int,
+    body: PostLayoutIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    request: Request,
+) -> PostOut:
+    """§14.3: «Сохранить и перерисовать» — дельты модератора поверх автораскладки; креатив и
+    сцена перерисовываются синхронно. 422 `autopost_layout_invalid` — вещь не из образа или
+    дельты вне границ; 409 `autopost_packshot_required` — пэкшоты ещё не готовы."""
+    s = get_settings()
+    p = await svc.set_layout(
+        session,
+        storage,
+        post_id=post_id,
+        version=body.version,
+        items=[it.model_dump() for it in body.items],
+        actor_id=mod.id,
+        actor_ip=_ip(request),
+    )
+    return await svc.post_out(session, storage, s, p)
+
+
+@router.post("/posts/{post_id}/layout/reset", response_model=PostOut)
+async def reset_post_layout(
+    post_id: int,
+    body: PostVersionIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    request: Request,
+) -> PostOut:
+    """§14.3: «Сбросить» — к автораскладке, с перерисовкой."""
+    s = get_settings()
+    p = await svc.set_layout(
+        session,
+        storage,
+        post_id=post_id,
+        version=body.version,
+        items=None,
+        actor_id=mod.id,
+        actor_ip=_ip(request),
     )
     return await svc.post_out(session, storage, s, p)
 

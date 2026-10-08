@@ -55,6 +55,18 @@ export interface AutopostCreativeTemplate {
 /** §12.1: пэкшот вещи образа. `pending` — воркер делает; `failed` — причина в `packshot_error`. */
 export type AutopostPackshotStatus = 'none' | 'pending' | 'done' | 'failed'
 
+/** §14.5: автораскладка вещи на холсте — левый верх и размер неповёрнутого бокса в пикселях
+ *  холста, наклон слота (по часовой, как CSS `rotate`) и семантический слой. */
+export interface AutopostAutoPlacement {
+  product_id: number
+  x: number
+  y: number
+  w: number
+  h: number
+  deg: number
+  z: number
+}
+
 export interface AutopostLookMember {
   product_id: number
   /** null — товар удалён из каталога после поста. */
@@ -65,6 +77,38 @@ export interface AutopostLookMember {
   packshot_status: AutopostPackshotStatus
   packshot_url: string | null
   packshot_error: string | null
+  /** §14.5: слот в образе; размер пэкшота и поза на холсте есть, когда пэкшоты всех вещей
+   *  готовы и у шаблона есть холст. */
+  slot: string
+  packshot_w: number | null
+  packshot_h: number | null
+  auto: AutopostAutoPlacement | null
+}
+
+/** §14.2: дельта вещи поверх автораскладки — как раскладка образа в гардеробе: `dx`/`dy` в долях
+ *  холста (−1…1), `scale` 0.5…2, `deg` поверх наклона слота, `z` — счётчик выноса наверх. */
+export interface AutopostLayoutItem {
+  product_id: number
+  dx: number
+  dy: number
+  scale: number
+  deg: number
+  z: number | null
+}
+
+export interface AutopostLayout {
+  auto: boolean
+  items: AutopostLayoutItem[]
+}
+
+/** §14.5: холст шаблона на подложке креатива (пиксели подложки `canvas_w × canvas_h`). */
+export interface AutopostScene {
+  x: number
+  y: number
+  w: number
+  h: number
+  canvas_w: number
+  canvas_h: number
 }
 
 /** §13.8: кто собрал образ. `ok` — Opus (бейдж «Стилист: Opus»), иначе подборщик по правилам,
@@ -111,6 +155,12 @@ export interface AutopostPost {
   out_of_turn: boolean
   /** §12.1: пэкшоты всех вещей готовы и креатив из них — образ можно публиковать. */
   packshot_ready: boolean
+  /** §14.2: раскладка холста (null — руками не двигали), холст шаблона (null у шаблона со
+   *  слотами и у сделки) и «креатив нарисован из текущих пэкшотов и текущей раскладки» — только
+   *  тогда образ дня публикуется (включает `packshot_ready`). */
+  layout: AutopostLayout | null
+  scene: AutopostScene | null
+  layout_ready: boolean
 }
 
 export interface AutopostPostPage {
@@ -233,4 +283,15 @@ export function generateDailyLook(opts: { outOfTurn?: boolean } = {}): Promise<A
  *  одну вещь (платно). 409: `autopost_packshot_disabled` / `_in_progress`. */
 export function packshotPost(id: number, version: number, productId?: number): Promise<AutopostPost> {
   return post<AutopostPost>(`/posts/${id}/packshot`, productId == null ? { version } : { version, product_id: productId })
+}
+
+/** §14.3: «Сохранить и перерисовать» — раскладка целиком; сервер перерисовывает креатив и сцену
+ *  синхронно. 422 `autopost_layout_invalid`, 409 `autopost_packshot_required` / версия. */
+export function setPostLayout(id: number, version: number, items: AutopostLayoutItem[]): Promise<AutopostPost> {
+  return api<AutopostPost>(`${BASE}/posts/${id}/layout`, { method: 'PATCH', body: JSON.stringify({ version, items }) })
+}
+
+/** §14.3: «Сбросить» — к автораскладке, с перерисовкой. */
+export function resetPostLayout(id: number, version: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/layout/reset`, { version })
 }

@@ -58,7 +58,15 @@ from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
 from app.services import account_service
-from app.services.autopost import packshots, placeholders, scheduling, service, stylist, telegram
+from app.services.autopost import (
+    geometry,
+    packshots,
+    placeholders,
+    scheduling,
+    service,
+    stylist,
+    telegram,
+)
 from app.services.category_service import seed_categories
 from app.services.packshot import PackshotError
 from app.services.storage import MemoryStorageProvider, is_public_key
@@ -147,12 +155,16 @@ def _ok(mid: int = 77) -> Callable[[httpx.Request], httpx.Response]:
     return lambda r: httpx.Response(200, json={"ok": True, "result": {"message_id": mid}})
 
 
-async def _templates(sm: SM, storage: MemoryStorageProvider) -> None:
-    """Сид шаблонов текста §8 + креативы образа на 3 вещи и сделки."""
+async def _templates(sm: SM, storage: MemoryStorageProvider, *, legacy: bool = False) -> None:
+    """Сид шаблонов текста §8 + креативы: образ на холсте (`look-scene`, §14) и сделка.
+    `legacy` — ещё и снятый шаблон со слотами на 3 вещи (`look-3`), выключенный: прежний путь
+    рендера и «Другой креатив» на него; в генератор он не попадает (`is_active=False`)."""
+    from tests.test_autopost_unit import legacy_geometry
+
     async with sm() as s, s.begin():
         for kind, name, body in _seed_bodies():
             s.add(AutopostTextTemplate(kind=kind, name=name, body=body))
-        for key, kind in (("look-3", "daily_look"), ("deal-1", "deal_done")):
+        for key, kind in (("look-scene", "daily_look"), ("deal-1", "deal_done")):
             geo = json.loads((ASSETS / f"{key}.json").read_text())
             png_key = f"tgpost/templates/{key}.png"
             await storage.put(png_key, (ASSETS / f"{key}.png").read_bytes(), "image/png")
@@ -162,8 +174,20 @@ async def _templates(sm: SM, storage: MemoryStorageProvider) -> None:
                     key=key,
                     png_key=png_key,
                     geometry=geo,
-                    layouts=[int(n) for n in geo["layouts"]],
+                    layouts=geometry.layout_counts(geo),
                     sha256="x" * 64,
+                )
+            )
+        if legacy:
+            s.add(
+                AutopostCreativeTemplate(
+                    kind="daily_look",
+                    key="look-3",
+                    png_key="tgpost/templates/look-scene.png",
+                    geometry=legacy_geometry(3),
+                    layouts=[3],
+                    sha256="y" * 64,
+                    is_active=False,
                 )
             )
 
@@ -857,7 +881,7 @@ async def test_regenerate_creative_layout_mismatch(
     mem_storage: MemoryStorageProvider,
 ) -> None:
     api, mod, _ = crm
-    await _templates(sm, mem_storage)
+    await _templates(sm, mem_storage, legacy=True)
     pid = await _draft(sm, mem_storage, kind="daily_look")
     async with sm() as s, s.begin():
         pl = PostLook(
@@ -872,9 +896,12 @@ async def test_regenerate_creative_layout_mismatch(
         row = await s.get(AutopostPost, pid)
         assert row is not None
         row.post_look_id = pl.id
-        creative = await s.scalar(
-            select(AutopostCreativeTemplate.id).where(AutopostCreativeTemplate.key == "look-3")
+        legacy = await s.scalar(
+            select(AutopostCreativeTemplate).where(AutopostCreativeTemplate.key == "look-3")
         )
+        assert legacy is not None
+        legacy.is_active = True
+        creative = legacy.id
     r = await api.post(
         f"/admin/autopost/posts/{pid}/regenerate",
         json={"creative_template_id": creative, "version": 1},
@@ -1188,6 +1215,7 @@ async def test_post_looks_endpoints(
     assert [m["slot"] for m in body["members"]] == ["TOP", "BOTTOM", "FOOTWEAR"]
     assert body["members"][0]["product"]["id"] == product_ids[0]
     assert body["members"][2]["product"] is None  # снят с продажи
+    assert body["scene_url"] is None and body["scene"] is None  # сцены у поста нет (§14.4)
     r = await api.get("/post-looks/latest", headers=_auth(viewer))
     assert r.status_code == 200 and r.json()["public_id"] == "Ab3dE5gH9k"
     assert (await api.get("/post-looks/nope", headers=_auth(viewer))).status_code == 404
@@ -2092,6 +2120,360 @@ async def test_packshot_charged_failure_is_logged(
             )
         )
     assert usage == [post.id]
+
+
+# ── §14: вырезка, холст, раскладка модератора ────────────────────────────────────────────────
+
+
+def _rgba_png(
+    color: tuple[int, int, int] = (200, 30, 60), size: tuple[int, int] = (160, 240)
+) -> bytes:
+    """Вырезка с прозрачными полями, как отдаёт `bg_removal`."""
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    im.paste((*color, 255), (20, 20, size[0] - 20, size[1] - 20))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+class _FakeBg:
+    """Подделка локальной вырезки (§14.1): отдаёт RGBA PNG, `None` (стаб) или падает."""
+
+    def __init__(self, *, mode: str = "cut") -> None:
+        self.mode = mode
+        self.calls = 0
+
+    async def remove_background(self, *, image: bytes) -> bytes | None:
+        self.calls += 1
+        with Image.open(io.BytesIO(image)) as im:
+            assert im.format == "PNG"  # на вход — PNG пэкшота
+        if self.mode == "fail":
+            raise RuntimeError("onnx down")
+        if self.mode == "none":
+            return None
+        return _rgba_png()
+
+
+async def _run_jobs_bg(
+    sm: SM,
+    storage: MemoryStorageProvider,
+    jobs: list[tuple[int, int, str]],
+    provider: Any,
+    bg: Any,
+) -> list[str]:
+    out = []
+    for post_id, product_id, token in jobs:
+        out.append(
+            await packshots.run(
+                sm,
+                storage,
+                get_settings(),
+                provider,
+                post_id=post_id,
+                product_id=product_id,
+                token=token,
+                bg=bg,
+            )
+        )
+    jobs.clear()
+    return out
+
+
+def _mode(data: bytes) -> str:
+    with Image.open(io.BytesIO(data)) as im:
+        return im.mode
+
+
+async def test_scene_cutout_layout_and_approve(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    """Черновик на холсте → пэкшоты с вырезкой → автораскладка и сцена → редактор → публикация."""
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    # Черновик с сырыми фото: холст у шаблона есть, сцены и раскладки ещё нет.
+    assert body["scene"] == {
+        "x": 240,
+        "y": 262,
+        "w": 600,
+        "h": 900,
+        "canvas_w": 1080,
+        "canvas_h": 1350,
+    }
+    assert body["layout"] is None and body["layout_ready"] is False
+    assert {m["slot"] for m in body["look"]["members"]} == {"TOP", "BOTTOM", "FOOTWEAR"}
+    assert all(m["auto"] is None and m["packshot_w"] is None for m in body["look"]["members"])
+    ids = [m["product_id"] for m in body["look"]["members"]]
+    # Редактор до пэкшотов закрыт и на сервере.
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout", json={"version": 1, "items": []}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_required"
+
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    bg = _FakeBg()
+    assert await _run_jobs_bg(sm, mem_storage, jobs, _FakePackshot(), bg) == ["done"] * 3
+    assert bg.calls == 3  # вырезка и после fashn, и у кадра-пэкшота магазина
+    for pid in ids:
+        assert _mode(mem_storage.store[f"tgpost/packshots/{post.id}/{pid}.png"]) == "RGBA"
+
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["packshot_ready"] is True and body["layout_ready"] is True
+    assert body["layout"] == {"auto": True, "items": []}
+    for m in body["look"]["members"]:
+        assert (m["packshot_w"], m["packshot_h"]) == (160, 240)
+        assert m["auto"]["product_id"] == m["product_id"] and m["auto"]["w"] > 0
+    autos = {m["slot"]: m["auto"] for m in body["look"]["members"]}
+    assert autos["TOP"]["y"] < autos["BOTTOM"]["y"] and autos["FOOTWEAR"]["deg"] == -9
+    async with sm() as s:
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None and row.scene_key and is_public_key(row.scene_key)
+        assert row.scene_key.startswith("tgpost/scenes/")
+        scene_key, v1 = row.scene_key, row.version
+        usage_before = len(list(await s.scalars(select(FeatureUsage.id))))
+    assert _mode(mem_storage.store[scene_key]) == "RGB"
+
+    # Приложение видит сцену.
+    viewer = await _user(sm, "+79990009102")
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+    r = await api.get(f"/post-looks/{pl.public_id}", headers=_auth(viewer))
+    assert r.status_code == 200 and r.json()["scene_url"] == f"memory://{scene_key}"
+    assert r.json()["scene"] == {"w": 600, "h": 900}  # пропорция кадра — из холста шаблона
+
+    # Раскладка вне границ и чужая вещь — 422 на весь набор, пост не тронут.
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout",
+        json={"version": v1, "items": [{"product_id": ids[0], "dx": 2}]},
+        headers=h,
+    )
+    assert r.status_code == 422 and r.json()["error"] == "autopost_layout_invalid"
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout",
+        json={"version": v1, "items": [{"product_id": 999999, "dx": 0.1}]},
+        headers=h,
+    )
+    assert r.status_code == 422 and r.json()["error"] == "autopost_layout_invalid"
+    assert r.json()["details"] == {"product_id": 999999}
+
+    # Сохранить и перерисовать: новый креатив и новая сцена, прежние удалены, готов к публикации.
+    image_v1 = body["image_url"]
+    items = [{"product_id": ids[0], "dx": 0.05, "dy": -0.03, "scale": 1.2, "deg": 5, "z": 1}]
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout", json={"version": v1, "items": items}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["layout"]["auto"] is False and body["layout"]["items"][0]["product_id"] == ids[0]
+    assert body["layout"]["items"][0]["scale"] == 1.2 and body["layout"]["items"][0]["z"] == 1
+    assert body["layout_ready"] is True and body["packshot_ready"] is True
+    assert body["image_url"] != image_v1 and body["version"] == v1 + 1
+    async with sm() as s:
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None and row.scene_key != scene_key
+        scene_v2 = row.scene_key
+        assert image_v1.removeprefix("memory://") not in mem_storage.store
+        assert scene_key not in mem_storage.store and scene_v2 in mem_storage.store
+        assert len(list(await s.scalars(select(FeatureUsage.id)))) == usage_before  # денег нет
+        actions = list(
+            await s.scalars(
+                select(AdminAuditLog).where(
+                    AdminAuditLog.action == AdminAuditAction.AUTOPOST_POST_LAYOUT
+                )
+            )
+        )
+    assert len(actions) == 1 and actions[0].reason is None
+    # Версия — оптимистичная: повтор со старой версией отбивается.
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout", json={"version": v1, "items": items}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
+
+    # Креатив не из текущей раскладки (сдвинули отпечаток) — «Опубликовать» отбивается.
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None
+        row.packshots = {**row.packshots, "_rendered_layout": "stale"}
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["packshot_ready"] is True and body["layout_ready"] is False
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/approve", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_layout_required"
+
+    # «Сбросить» — автораскладка, перерисовка, снова готов.
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/layout/reset",
+        json={"version": body["version"]},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["layout"] == {"auto": True, "items": []} and body["layout_ready"] is True
+    async with sm() as s:
+        reasons = list(
+            await s.scalars(
+                select(AdminAuditLog.reason).where(
+                    AdminAuditLog.action == AdminAuditAction.AUTOPOST_POST_LAYOUT
+                )
+            )
+        )
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None and row.scene_key != scene_v2 and scene_v2 not in mem_storage.store
+    assert sorted(reasons, key=str) == [None, "reset"]
+
+    # Набор из одних нулевых дельт хранится как автораскладка: статус и «Сбросить» в CRM не врут.
+    zero = [{"product_id": ids[0], "dx": 0, "dy": 0, "scale": 1, "deg": 0, "z": None}]
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout",
+        json={"version": body["version"], "items": zero},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["layout"] == {"auto": True, "items": []} and body["layout_ready"] is True
+
+    # Повтор пэкшота одной вещи дельты не трогает, а до перерисовки образ не готов.
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout",
+        json={"version": body["version"], "items": items},
+        headers=h,
+    )
+    assert r.status_code == 200
+    body = r.json()
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/packshot",
+        json={"version": body["version"], "product_id": ids[1]},
+        headers=h,
+    )
+    assert r.status_code == 200 and r.json()["layout_ready"] is False
+    assert r.json()["layout"]["items"][0]["product_id"] == ids[0]
+    assert await _run_jobs_bg(sm, mem_storage, jobs, _FakePackshot(), _FakeBg()) == ["done"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["layout_ready"] is True and body["layout"]["items"][0]["dx"] == 0.05
+
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/approve", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    # В одобренном раскладку ещё можно поправить (§14.5: draft|approved).
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/layout/reset",
+        json={"version": r.json()["version"]},
+        headers=h,
+    )
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+
+
+async def test_cutout_fallback_keeps_white_packshot(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    """Вырезка упала или ничего не дала (стаб) — остаётся пэкшот на белом, вещь `done`."""
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert r.status_code == 200
+    j0, j1, j2 = jobs
+    jobs[:] = [j0]
+    assert await _run_jobs_bg(sm, mem_storage, jobs, _FakePackshot(), _FakeBg(mode="fail")) == [
+        "done"
+    ]
+    jobs[:] = [j1]
+    assert await _run_jobs_bg(sm, mem_storage, jobs, _FakePackshot(), _FakeBg(mode="none")) == [
+        "done"
+    ]
+    jobs[:] = [j2]
+    assert await _run_jobs(sm, mem_storage, jobs, _FakePackshot()) == ["done"]  # без вырезки вовсе
+    for _pid, pid, _t in (j0, j1, j2):
+        assert _mode(mem_storage.store[f"tgpost/packshots/{post.id}/{pid}.png"]) == "RGB"
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert {m["packshot_status"] for m in body["look"]["members"]} == {"done"}
+    assert body["layout_ready"] is True  # белые прямоугольники легли на холст, образ готов
+    assert all((m["packshot_w"], m["packshot_h"]) == (200, 260) for m in body["look"]["members"])
+
+
+async def test_legacy_slot_template_has_no_layout(
+    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    packshot_on: None,
+) -> None:
+    """«Другой креатив» на шаблон со слотами: сцены нет, раскладка не нужна, `layout_ready`
+    совпадает с `packshot_ready`; редактор отвечает 409. У сделки — тоже 409."""
+    api, mod, jobs = ps_crm
+    h = _auth(mod)
+    await _templates(sm, mem_storage, legacy=True)
+    await _shop(sm, mem_storage)
+    post = await service.generate_daily_look(
+        sm,
+        _deps(redis_client, mem_storage),
+        get_settings(),
+        now=scheduling.msk_at(scheduling.msk_date(NOW), 7, 9),
+        notify=False,
+    )
+    assert post is not None and post.status == "draft", post and post.fail_reason
+    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
+    assert await _run_jobs_bg(sm, mem_storage, jobs, _FakePackshot(), _FakeBg()) == ["done"] * 3
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["layout_ready"] is True and body["scene"] is not None
+    async with sm() as s, s.begin():
+        legacy = await s.scalar(
+            select(AutopostCreativeTemplate).where(AutopostCreativeTemplate.key == "look-3")
+        )
+        assert legacy is not None
+        legacy.is_active = True
+        legacy_id = legacy.id
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None
+        old_scene = row.scene_key
+    assert old_scene and old_scene in mem_storage.store
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/regenerate",
+        json={"creative_template_id": legacy_id, "version": body["version"]},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["scene"] is None and body["packshot_ready"] is True and body["layout_ready"] is True
+    assert all(m["auto"] is None for m in body["look"]["members"])
+    async with sm() as s:
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None and row.scene_key is None
+    assert old_scene not in mem_storage.store
+    r = await api.patch(
+        f"/admin/autopost/posts/{post.id}/layout",
+        json={"version": body["version"], "items": []},
+        headers=h,
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_layout_unsupported"
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/approve", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    deal_post = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="ly1"))
+    r = await api.post(
+        f"/admin/autopost/posts/{deal_post}/layout/reset", json={"version": 1}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_layout_unsupported"
+    assert (await api.get(f"/admin/autopost/posts/{deal_post}", headers=h)).json()[
+        "layout_ready"
+    ] is True
 
 
 async def test_out_of_turn_daily_cap(

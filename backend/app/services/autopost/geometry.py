@@ -81,7 +81,22 @@ def validate(geometry: dict[str, Any], *, kind: AutopostKind | None = None) -> A
         raise GeometryError(f"canvas: должен быть {list(CANVAS)}")
 
     layouts = geometry.get("layouts")
-    if not isinstance(layouts, dict) or not layouts:
+    scene = geometry.get("scene")
+    if scene is not None:
+        # §14.2: один холст под раскладку пэкшотов — только у образа дня и вместо слотов.
+        if gkind != AutopostKind.DAILY_LOOK:
+            raise GeometryError("scene: холст бывает только у образа дня")
+        if layouts:
+            raise GeometryError("scene: холст и раскладки layouts вместе не живут")
+        if not isinstance(scene, dict):
+            raise GeometryError("scene: ожидался объект")
+        _rect(scene, "scene")
+        if int(scene.get("radius", 0)) < 0:
+            raise GeometryError("scene: radius не может быть отрицательным")
+        if "bg" in scene and not _COLOR_RE.fullmatch(str(scene["bg"])):
+            raise GeometryError("scene: bg — цвет #RRGGBB")
+        layouts = {}
+    elif not isinstance(layouts, dict) or not layouts:
         raise GeometryError("layouts: нужна хотя бы одна раскладка")
     for n_raw, slots in layouts.items():
         if not str(n_raw).isdigit() or int(n_raw) < 1:
@@ -134,4 +149,16 @@ def validate(geometry: dict[str, Any], *, kind: AutopostKind | None = None) -> A
 
 
 def layout_counts(geometry: dict[str, Any]) -> list[int]:
-    return sorted(int(n) for n in geometry.get("layouts", {}))
+    """Числа вещей, под которые есть раскладка. У шаблона с холстом (§14) — пусто: число вещей к
+    шаблону не привязано."""
+    return sorted(int(n) for n in geometry.get("layouts") or {})
+
+
+def is_scene(geometry: dict[str, Any]) -> bool:
+    """§14.2: шаблон с одним холстом под раскладку (вместо `layouts`)."""
+    return isinstance(geometry.get("scene"), dict)
+
+
+def scene_rect(geometry: dict[str, Any]) -> tuple[int, int, int, int]:
+    """`(x, y, w, h)` холста на подложке. Только для `is_scene`."""
+    return _rect(dict(geometry["scene"]), "scene")

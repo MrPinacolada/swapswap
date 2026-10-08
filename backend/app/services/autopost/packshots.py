@@ -13,8 +13,12 @@
    разрешение, таймаут и выключатель `BG_REMOVAL_PACKSHOT_ENABLED`).
 
 Итог — `tgpost/packshots/<post_id>/<product_id>.png` (публичный префикс: фото товара, ПД нет).
-Когда готова последняя вещь, креатив перерисовывается из пэкшотов (`fit` — как в шаблоне;
-прозрачность пэкшота рендер кладёт на белое).
+§14.1: после fashn (или сразу, если кадр магазина уже пэкшот) — та же бесплатная локальная
+вырезка, что у шкафа (`bg_removal`: u2netp → `finish_mask`), и в файл идёт PNG с альфой; не
+вышла — остаётся пэкшот на белом (ляжет на холст прямоугольником, модератор увидит). Размер
+файла пишется в запись вещи (`w`, `h`): от него считается автораскладка в CRM.
+Когда готова последняя вещь, креатив перерисовывается из пэкшотов: у шаблона с холстом (§14.2)
+вещи ложатся автораскладкой (или по сохранённым дельтам), сцена хранится для приложения.
 
 Деньги: оплаченный fashn-пэкшот — строка журнала `feature_usage` с `feature="autopost_packshot"`
 (без человека, `ref_id` = пост) в момент, когда провайдер вернул кадр, — как у шкафа (D-138).
@@ -41,7 +45,9 @@ import asyncio
 import io
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 from PIL import Image
@@ -58,8 +64,9 @@ from app.models.feature_usage import FeatureUsage
 from app.models.shop import ShopProduct
 from app.services import shop_frames, wardrobe_service
 from app.services.autopost import packshot_state as ps
-from app.services.autopost import render
+from app.services.autopost import render, scene
 from app.services.autopost import service as svc
+from app.services.bg_removal import BgRemovalProvider
 from app.services.images import FEED_EXTRA_FORMATS, process_image_full_async
 from app.services.packshot import GarmentHint, PackshotError, PackshotProvider
 from app.services.storage import StorageProvider
@@ -247,6 +254,18 @@ async def _current(
         return await session.get(ShopProduct, product_id)
 
 
+async def _cutout(bg: BgRemovalProvider, png: bytes, s: Settings, product_id: int) -> bytes | None:
+    """§14.1: локальная вырезка пэкшота под бюджетом `bg_removal_timeout_sec` (как у шкафа).
+    `None` — выреза нет (стаб, вырожденная маска, таймаут, любой сбой): остаётся белый пэкшот,
+    это не отказ вещи."""
+    try:
+        async with asyncio.timeout(s.bg_removal_timeout_sec or 20):
+            return await bg.remove_background(image=png)
+    except Exception as exc:  # noqa: BLE001 — вырезка не роняет пэкшот
+        _log.warning("autopost: cutout failed #%s (%s)", product_id, type(exc).__name__)
+        return None
+
+
 async def run(
     sm: async_sessionmaker[AsyncSession],
     storage: StorageProvider,
@@ -256,8 +275,10 @@ async def run(
     post_id: int,
     product_id: int,
     token: str,
+    bg: BgRemovalProvider | None = None,
 ) -> str:
-    """Пэкшот одной вещи. Возвращает исход строкой (логи и тесты): `stale` | `done` | `failed`."""
+    """Пэкшот одной вещи. Возвращает исход строкой (логи и тесты): `stale` | `done` | `failed`.
+    `bg` — локальная вырезка фона после пэкшота (§14.1); без неё файл остаётся на белом."""
     prod = await _current(sm, post_id, product_id, token)
     if prod is False:
         return "stale"
@@ -314,11 +335,17 @@ async def run(
             )
     key = ps.key_for(post_id, product_id)
     try:
-        await storage.put(key, await asyncio.to_thread(_to_png, shot), "image/png")
+        png = await asyncio.to_thread(_to_png, shot)
+        if bg is not None:
+            cut = await _cutout(bg, png, s, product_id)
+            if cut is not None:
+                png = cut
+        dims = await asyncio.to_thread(scene.image_size, png)
+        await storage.put(key, png, "image/png")
     except Exception as exc:  # noqa: BLE001
         _log.warning("autopost: packshot store failed #%s (%s)", product_id, type(exc).__name__)
         return await _fail(sm, post_id, product_id, token, "пэкшот не сохранился", paid=paid)
-    return await _done(sm, storage, post_id, product_id, token, key, paid=paid)
+    return await _done(sm, storage, post_id, product_id, token, key, paid=paid, dims=dims)
 
 
 def _usage(session: AsyncSession, post_id: int) -> None:
@@ -351,13 +378,41 @@ async def _fail(
     return "failed"
 
 
+@dataclass(frozen=True)
+class _Rendered:
+    image_key: str
+    scene_key: str | None
+    photos: list[bytes]
+
+
+@dataclass(frozen=True)
+class _RenderInput:
+    """Что нужно перерисовке сверх ключей пэкшотов: состав по слотам, раскладка и её отпечаток
+    на момент решения (применяется, только если раскладка не сдвинулась)."""
+
+    members: list[tuple[int, str]]
+    layout: dict[str, Any] | None
+    layout_sig: str
+
+
+def _render_input(p: AutopostPost, pl: PostLook | None) -> _RenderInput:
+    return _RenderInput(
+        members=svc.look_members(pl) if pl is not None else [],
+        layout=p.layout,
+        layout_sig=scene.signature(p.layout),
+    )
+
+
 async def _render_from(
     storage: StorageProvider,
     creative: AutopostCreativeTemplate | None,
     keys: list[str | None],
     values: dict[str, str | None],
-) -> tuple[str | None, str | None]:
-    """Креатив из пэкшотов: (новый `image_key`, None) или (None, причина словами для CRM)."""
+    inp: _RenderInput,
+    post_id: int,
+) -> tuple[_Rendered | None, str | None]:
+    """Креатив из пэкшотов: (результат, None) или (None, причина словами для CRM). У шаблона с
+    холстом (§14.2) сюда же — сцена для приложения и автораскладка (или дельты модератора)."""
     if creative is None:
         return None, "нет шаблона креатива: собери образ заново"
     try:
@@ -366,11 +421,46 @@ async def _render_from(
             if not k:
                 raise render.RenderError("нет файла пэкшота")
             photos.append(await storage.get(k))
-        key = await svc._render_and_store(storage, creative, photos, values)
-        return key, None
+        image_key, scene_key = await svc.render_look(
+            storage,
+            creative,
+            photos,
+            values,
+            members=inp.members,
+            layout=inp.layout,
+            post_id=post_id,
+        )
+        return _Rendered(image_key, scene_key, photos), None
     except Exception as exc:  # noqa: BLE001 — сбой рендера виден в CRM, повтор «Пэкшотить»
         _log.warning("autopost: packshot re-render failed (%s)", type(exc).__name__)
         return None, f"креатив из пэкшотов не собрался ({type(exc).__name__})"
+
+
+def _apply_render(
+    p: AutopostPost,
+    state: dict[str, Any],
+    ids: list[int],
+    rendered: _Rendered,
+    inp: _RenderInput,
+) -> tuple[str | None, str | None]:
+    """Записать перерисованный креатив (и сцену) в пост под локом. Возвращает прежние ключи
+    креатива и сцены — удалить после коммита."""
+    old_image, old_scene = p.image_key, p.scene_key
+    p.image_key = rendered.image_key
+    p.scene_key = rendered.scene_key
+    state[ps.RENDERED] = rendered.image_key
+    state[ps.RENDERED_LAYOUT] = inp.layout_sig if rendered.scene_key else None
+    if rendered.scene_key and p.layout is None:
+        p.layout = {"auto": True, "items": []}  # §14.2: после последнего пэкшота — автораскладка
+    state.update(svc.with_dims(state, ids, rendered.photos))
+    p.fail_reason = None
+    return old_image, old_scene
+
+
+async def _discard(storage: StorageProvider, rendered: _Rendered | None) -> None:
+    """Опоздавший рендер (пост сдвинулся за время сборки) — файлы не нужны."""
+    if rendered is not None:
+        await svc._delete_files(storage, [k for k in (rendered.image_key, rendered.scene_key) if k])
 
 
 async def _done(
@@ -382,6 +472,7 @@ async def _done(
     key: str,
     *,
     paid: bool,
+    dims: tuple[int, int] | None = None,
 ) -> str:
     """Записать готовый пэкшот. Если он последний в образе черновика — сначала перерисовать
     креатив из пэкшотов и записать всё одним коммитом: иначе CRM на миг увидела бы «все готовы»
@@ -420,21 +511,25 @@ async def _done(
         before = ps.snapshot(p.packshots, others, now)
         other_keys = {pid: ps.member(p.packshots, pid, now).key for pid in others}
         values = dict((p.data or {}).get("values") or {})
+        inp = _render_input(p, pl)
         await session.commit()
 
     # 2) Перерисовка вне транзакции (S3 и CPU).
-    new_image: str | None = None
+    rendered: _Rendered | None = None
     render_error: str | None = None
     if last:
-        new_image, render_error = await _render_from(
+        rendered, render_error = await _render_from(
             storage,
             creative,
             [key if pid == product_id else other_keys[pid] for pid in ids],
             values,
+            inp,
+            post_id,
         )
 
-    # 3) Итог под локом, только если метка и соседи не сдвинулись.
+    # 3) Итог под локом, только если метка, соседи и раскладка не сдвинулись.
     old_image: str | None = None
+    old_scene: str | None = None
     applied = False
     need_render = False
     async with sm() as session:
@@ -451,14 +546,14 @@ async def _done(
                 "key": key,
                 "error": None,
                 "finished_at": now.isoformat(),
+                "w": dims[0] if dims else None,
+                "h": dims[1] if dims else None,
             }
             recorded_failure = False
-            if last and ps.snapshot(state, others, now) == before:
-                if new_image is not None and p.status == AutopostStatus.DRAFT.value:
-                    old_image = p.image_key
-                    p.image_key = new_image
-                    state[ps.RENDERED] = new_image
-                    p.fail_reason = None
+            same_layout = scene.signature(p.layout) == inp.layout_sig
+            if last and same_layout and ps.snapshot(state, others, now) == before:
+                if rendered is not None and p.status == AutopostStatus.DRAFT.value:
+                    old_image, old_scene = _apply_render(p, state, ids, rendered, inp)
                     applied = True
                 elif render_error is not None:
                     p.fail_reason = render_error[:300]
@@ -476,10 +571,9 @@ async def _done(
             p.packshots = state
             svc._touch(p)
         await session.commit()
-    if new_image is not None and not applied:
-        await svc._delete_files(storage, [new_image])
-    if old_image and old_image != new_image:
-        await svc._delete_files(storage, [old_image])
+    if not applied:
+        await _discard(storage, rendered)
+    await svc._delete_files(storage, [k for k in (old_image, old_scene) if k])
     if need_render:
         await ensure_rendered(sm, storage, post_id)
     return "done"
@@ -519,11 +613,13 @@ async def ensure_rendered(
             else None
         )
         values = dict((p.data or {}).get("values") or {})
+        inp = _render_input(p, pl)
         await session.commit()
 
-    new_image, render_error = await _render_from(storage, creative, keys, values)
+    rendered, render_error = await _render_from(storage, creative, keys, values, inp, post_id)
 
     old_image: str | None = None
+    old_scene: str | None = None
     applied = False
     outcome = "stale"
     async with sm() as session:
@@ -532,14 +628,14 @@ async def ensure_rendered(
         )
         if p is not None and p.status == AutopostStatus.DRAFT.value:
             now = _now()
-            same = ps.snapshot(p.packshots, ids, now) == before
+            same = (
+                ps.snapshot(p.packshots, ids, now) == before
+                and scene.signature(p.layout) == inp.layout_sig
+            )
             if same and not ps.ready(p.packshots, ids, now, p.image_key):
                 state = dict(p.packshots or {})
-                if new_image is not None:
-                    old_image = p.image_key
-                    p.image_key = new_image
-                    state[ps.RENDERED] = new_image
-                    p.fail_reason = None
+                if rendered is not None:
+                    old_image, old_scene = _apply_render(p, state, ids, rendered, inp)
                     applied = True
                     outcome = "rendered"
                 elif render_error is not None:
@@ -548,8 +644,7 @@ async def ensure_rendered(
                 p.packshots = state
                 svc._touch(p)
         await session.commit()
-    if new_image is not None and not applied:
-        await svc._delete_files(storage, [new_image])
-    if old_image and old_image != new_image:
-        await svc._delete_files(storage, [old_image])
+    if not applied:
+        await _discard(storage, rendered)
+    await svc._delete_files(storage, [k for k in (old_image, old_scene) if k])
     return outcome

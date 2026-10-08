@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import math
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -18,6 +19,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.core.config import Settings, get_settings
+from app.core.errors import AppError
 from app.models.autopost import AutopostTextTemplate
 from app.models.enums import AutopostKind
 from app.models.shop import ShopProduct
@@ -27,6 +29,7 @@ from app.services.autopost import (
     links,
     placeholders,
     render,
+    scene,
     scheduling,
     stylist,
     telegram,
@@ -803,18 +806,40 @@ def _jpeg(color: tuple[int, int, int], size: tuple[int, int] = (300, 400)) -> by
     return buf.getvalue()
 
 
+#: Слоты снятого `look-3` (07.10) — шаблон со слотами для проверки прежнего пути рендера (§14:
+#: `look-2/3/4` из `assets/` убраны, в базе их гасит `is_active`).
+LEGACY_SLOTS = [(60, 282, 470, 740), (550, 282, 470, 360), (550, 662, 470, 360)]
+
+
+def legacy_geometry(n: int = 3) -> dict[str, Any]:
+    """Геометрия образа со слотами на `n` вещей поверх подложки `look-scene`."""
+    geo = json.loads((ASSETS / "look-scene.json").read_text())
+    geo.pop("scene")
+    geo["layouts"] = {
+        str(n): [
+            {"x": x, "y": y, "w": w, "h": h, "radius": 28, "fit": "contain", "bg": "#FFFFFF"}
+            for x, y, w, h in LEGACY_SLOTS[:n]
+        ]
+    }
+    return geo
+
+
 def test_shipped_creatives_are_valid() -> None:
-    """Шаблоны из `scripts/autopost_make_templates.py`: раскладка по числу вещей в ключе."""
-    for key, kind, n in (
-        ("look-2", AutopostKind.DAILY_LOOK, 2),
-        ("look-3", AutopostKind.DAILY_LOOK, 3),
-        ("look-4", AutopostKind.DAILY_LOOK, 4),
-        ("deal-1", AutopostKind.DEAL_DONE, 1),
+    """Шаблоны из `scripts/autopost_make_templates.py`: холст у образа (число вещей к шаблону не
+    привязано, §14), одна раскладка у сделки."""
+    for key, kind, counts in (
+        ("look-scene", AutopostKind.DAILY_LOOK, []),
+        ("deal-1", AutopostKind.DEAL_DONE, [1]),
     ):
         geo = json.loads((ASSETS / f"{key}.json").read_text())
         assert geometry.validate(geo) == kind
-        assert geometry.layout_counts(geo) == [n]
+        assert geometry.layout_counts(geo) == counts
         assert (ASSETS / f"{key}.png").exists() and (ASSETS / f"{key}.mask.png").exists()
+    scene_geo = json.loads((ASSETS / "look-scene.json").read_text())
+    assert geometry.is_scene(scene_geo)
+    assert geometry.scene_rect(scene_geo) == (240, 262, 600, 900)  # вертикальный 2:3 по центру
+    assert geometry.validate(legacy_geometry(3)) == AutopostKind.DAILY_LOOK
+    assert geometry.layout_counts(legacy_geometry(3)) == [3]
 
 
 @pytest.mark.parametrize(
@@ -828,15 +853,34 @@ def test_shipped_creatives_are_valid() -> None:
     ],
 )
 def test_geometry_validation(mutate: Any, fragment: str) -> None:
-    geo = json.loads((ASSETS / "look-3.json").read_text())
+    geo = legacy_geometry(3)
+    mutate(geo)
+    with pytest.raises(geometry.GeometryError, match=fragment):
+        geometry.validate(geo)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda g: g["scene"].update(x=600), "вне холста"),
+        (lambda g: g["scene"].update(radius=-1), "radius"),
+        (lambda g: g["scene"].update(bg="white"), "bg"),
+        (lambda g: g.update(layouts={"3": []}), "вместе"),
+        (lambda g: g.update(kind="deal_done", texts=[]), "образа дня"),
+        (lambda g: g.update(scene=[1, 2]), "объект"),
+    ],
+)
+def test_scene_geometry_validation(mutate: Any, fragment: str) -> None:
+    geo = json.loads((ASSETS / "look-scene.json").read_text())
     mutate(geo)
     with pytest.raises(geometry.GeometryError, match=fragment):
         geometry.validate(geo)
 
 
 def test_render_is_deterministic_and_jpeg() -> None:
-    geo = json.loads((ASSETS / "look-3.json").read_text())
-    png = (ASSETS / "look-3.png").read_bytes()
+    """Прежний путь со слотами (`layouts`) рендерится как раньше."""
+    geo = legacy_geometry(3)
+    png = (ASSETS / "look-scene.png").read_bytes()
     photos = [_jpeg((200, 10, 10)), _jpeg((10, 200, 10), (800, 300)), _jpeg((10, 10, 200))]
     texts = {
         "temps": "Москва +9° · Казань +7° · Питер +8°",
@@ -849,10 +893,255 @@ def test_render_is_deterministic_and_jpeg() -> None:
     with Image.open(io.BytesIO(a)) as im:
         assert im.format == "JPEG" and im.size == (1080, 1350)
         # Фото легло в первый слот: центр слота красный.
-        r, g, bl = im.convert("RGB").getpixel((60 + 235, 260 + 350))  # type: ignore[misc]
+        r, g, bl = im.convert("RGB").getpixel((60 + 235, 282 + 370))  # type: ignore[misc]
         assert r > 150 and g < 80 and bl < 80
     with pytest.raises(render.RenderError):
         render.render(png, geo, photos[:2], texts)  # раскладки под 2 нет
+    with pytest.raises(render.RenderError, match="сцена"):
+        render.render(png, json.loads((ASSETS / "look-scene.json").read_text()), [], texts)
+
+
+# ── сцена (§14.2) ─────────────────────────────────────────────────────────────────────────────
+
+SCENE_W, SCENE_H = 600, 900
+
+
+def _rgba(color: tuple[int, int, int], size: tuple[int, int] = (200, 300), pad: int = 40) -> bytes:
+    """Вырезка: цветной прямоугольник с прозрачными полями `pad`."""
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    im.paste((*color, 255), (pad, pad, size[0] - pad, size[1] - pad))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _by_pid(placed: list[scene.Placement]) -> dict[int, scene.Placement]:
+    return {p.product_id: p for p in placed}
+
+
+def test_auto_layout_is_deterministic_and_follows_stage_rules() -> None:
+    members: list[scene.Member] = [
+        (1, "TOP", 800, 1000),
+        (2, "BOTTOM", 700, 1000),
+        (3, "OUTERWEAR", 800, 1100),
+        (4, "FOOTWEAR", 1000, 600),
+    ]
+    a = scene.auto_layout(members, SCENE_W, SCENE_H)
+    assert a == scene.auto_layout(members, SCENE_W, SCENE_H)
+    assert [p.product_id for p in a] == [1, 2, 3, 4]
+    by = _by_pid(a)
+    top, bottom, outer, foot = by[1], by[2], by[3], by[4]
+    # Колонна: верх над низом, оба у центра по горизонтали, с наклонами −4° / +2.5°.
+    assert top.cy < bottom.cy and abs(top.cx - SCENE_W / 2) < 60 and abs(bottom.cx - 300) < 60
+    assert (top.deg, bottom.deg) == (-4.0, 2.5)
+    # Верх и низ перекрываются (низ заезжает под подол): высота колонны меньше суммы ростов.
+    assert bottom.y < top.y + top.h
+    # Верхняя одежда выглядывает справа (её правый край правее колонны), под всеми, −6°.
+    assert outer.x + outer.w > max(top.x + top.w, bottom.x + bottom.w) and outer.deg == -6.0
+    assert outer.z == scene.Z_OUTER < bottom.z == scene.Z_BOTTOM < top.z == scene.Z_TOP
+    # Обувь — правый нижний угол, −9°, на «земле», мельче вещей колонны.
+    assert foot.cx > SCENE_W * 0.6 and foot.cy > SCENE_H * 0.6 and foot.deg == -9.0
+    assert foot.z == scene.Z_GROUND and foot.w < top.w
+    # Ничего не вылезло за холст.
+    for p in a:
+        assert 0 <= p.x and p.x + p.w <= SCENE_W and 0 <= p.y and p.y + p.h <= SCENE_H
+    # Кадр вписан целиком с сохранением пропорций: 800×1000 → бокс по высоте.
+    assert top.w / top.h == pytest.approx(0.8, abs=0.01)
+
+    # Платье: колонна TOP → DRESS → BOTTOM, платье крупнее и поверх всех, наклоны −6/−2/+5.
+    with_dress = _by_pid(
+        scene.auto_layout(
+            [(1, "TOP", 800, 1000), (5, "DRESS", 600, 1000), (2, "BOTTOM", 700, 1000)],
+            SCENE_W,
+            SCENE_H,
+        )
+    )
+    assert with_dress[5].z == scene.Z_DRESS > with_dress[1].z
+    assert with_dress[5].h > with_dress[1].h
+    assert (with_dress[1].deg, with_dress[5].deg, with_dress[2].deg) == (-6.0, -2.0, 5.0)
+    assert with_dress[1].cy < with_dress[5].cy < with_dress[2].cy
+
+    # Сумка и аксессуар — по углам, ±12°, мельче обуви.
+    small = _by_pid(
+        scene.auto_layout(
+            [
+                (1, "TOP", 1, 1),
+                (2, "BOTTOM", 1, 1),
+                (6, "BAG", 500, 500),
+                (7, "ACCESSORY", 500, 500),
+            ],
+            SCENE_W,
+            SCENE_H,
+        )
+    )
+    assert small[6].deg == -12.0 and small[6].cx < 150 and small[6].cy < 150  # левый верх
+    assert small[7].deg == 12.0 and small[7].cx > 450 and small[7].cy < 150  # правый верх
+    assert small[6].w < foot.w
+    # Одна верхняя одежда без колонны — сама колонна, по центру.
+    alone = scene.auto_layout([(3, "OUTERWEAR", 1, 1)], SCENE_W, SCENE_H)[0]
+    assert abs(alone.cx - 300) < 1 and alone.deg == -6.0
+    # Вторая вещь того же слота не теряется — ложится мелочью.
+    assert len(scene.auto_layout([(1, "TOP", 1, 1), (8, "TOP", 1, 1)], SCENE_W, SCENE_H)) == 2
+
+
+def test_auto_layout_small_corners_repeat_occupancy_on_wrap() -> None:
+    """Пятая и дальше мелочь идёт по кругу углов лесенкой; угол, занятый верхней одеждой (второй)
+    или обувью (четвёртый), сдвинут на КАЖДОМ витке, а не только на первом."""
+    k = min(SCENE_W / scene.BASE_W, SCENE_H / scene.BASE_H)
+    members: list[scene.Member] = [
+        (1, "TOP", 1, 1),
+        (2, "BOTTOM", 1, 1),
+        (3, "OUTERWEAR", 1, 1),
+        (4, "FOOTWEAR", 1, 1),
+    ] + [(10 + i, "ACCESSORY", 1, 1) for i in range(8)]
+    by = _by_pid(scene.auto_layout(members, SCENE_W, SCENE_H))
+    small = [by[10 + i] for i in range(8)]
+    # Второй угол (правый верх) занят верхней одеждой: поза 9° и ниже обычной — на обоих витках.
+    assert small[1].deg == 9.0 and small[5].deg == 9.0
+    assert small[1].cy > small[0].cy and small[5].cy > small[4].cy
+    # Четвёртый угол (правый низ) занят обувью: мелочь поднята над ней на обоих витках,
+    # второй виток — лесенкой на 10 базовых от первого.
+    assert small[3].cy < small[2].cy and small[7].cy < small[6].cy
+    assert small[7].cy == pytest.approx(small[3].cy - 10 * k)
+    assert small[7].cx == pytest.approx(small[3].cx - 10 * k)
+    # Незанятые углы тоже лесенкой: сдвиг на 10 базовых от своего угла.
+    assert small[4].cx == pytest.approx(small[0].cx + 10 * k)
+    assert small[4].cy == pytest.approx(small[0].cy + 10 * k)
+
+
+def test_apply_deltas_and_clamp() -> None:
+    auto = scene.auto_layout([(1, "TOP", 800, 1000), (2, "BOTTOM", 700, 1000)], SCENE_W, SCENE_H)
+    same = scene.apply_deltas(auto, None, SCENE_W, SCENE_H)
+    assert [p.product_id for p in same] == [1, 2]
+    # Без дельт поза та же (прижатие ничего не двигает, автораскладка внутри холста).
+    for p0, p1 in zip(auto, same, strict=True):
+        assert (p0.cx, p0.cy, p0.w, p0.deg, p0.z) == pytest.approx(
+            (p1.cx, p1.cy, p1.w, p1.deg, p1.z)
+        )
+    layout = {
+        "auto": False,
+        "items": [{"product_id": 1, "dx": 0.1, "dy": -0.02, "scale": 1.05, "deg": 7, "z": 2}],
+    }
+    moved = _by_pid(scene.apply_deltas(auto, layout, SCENE_W, SCENE_H))
+    base = _by_pid(auto)[1]
+    assert moved[1].cx == pytest.approx(base.cx + 0.1 * SCENE_W)
+    assert moved[1].cy == pytest.approx(base.cy - 0.02 * SCENE_H)
+    assert moved[1].w == pytest.approx(base.w * 1.05) and moved[1].h == pytest.approx(base.h * 1.05)
+    assert moved[1].deg == pytest.approx(base.deg + 7) and moved[1].z == scene.RAISED_Z + 2
+    assert moved[2] == _by_pid(same)[2]  # вещь без дельты не тронута
+    # Сдвиг на целый холст прижимает к краю по повёрнутому боксу, а не выкидывает за него.
+    far = _by_pid(
+        scene.apply_deltas(auto, {"items": [{"product_id": 1, "dx": 1, "dy": 1}]}, SCENE_W, SCENE_H)
+    )[1]
+    rad = math.radians(far.deg)
+    bw = abs(far.w * math.cos(rad)) + abs(far.h * math.sin(rad))
+    bh = abs(far.w * math.sin(rad)) + abs(far.h * math.cos(rad))
+    assert far.cx + bw / 2 == pytest.approx(SCENE_W) and far.cy + bh / 2 == pytest.approx(SCENE_H)
+    # Вещь шире холста (масштаб 2 на крупной вещи) — по центру оси.
+    huge = _by_pid(
+        scene.apply_deltas(auto, {"items": [{"product_id": 1, "scale": 2, "dx": -1}]}, 300, 300)
+    )[1]
+    assert huge.cx == pytest.approx(150)
+
+    # Отпечаток: автораскладка, пустой набор и нулевые дельты — одно и то же; сдвиг — другое.
+    zero = {"auto": False, "items": [{"product_id": 1, "dx": 0, "dy": 0, "scale": 1, "deg": 0}]}
+    assert (
+        scene.signature(None)
+        == scene.signature({"auto": True, "items": []})
+        == scene.signature(zero)
+    )
+    assert scene.signature(layout) != scene.signature(None)
+    assert scene.normalize(zero) == {
+        "auto": False,
+        "items": [{"product_id": 1, "dx": 0.0, "dy": 0.0, "scale": 1.0, "deg": 0.0, "z": None}],
+    }
+    assert scene.normalize(None) is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"product_id": 9, "dx": 0},  # не из образа
+        {"product_id": 1, "dx": 1.5},
+        {"product_id": 1, "dy": -2},
+        {"product_id": 1, "scale": 0.4},
+        {"product_id": 1, "scale": 2.5},
+        {"product_id": 1, "deg": 181},
+        {"product_id": 1, "z": 65},
+        {"product_id": 1, "z": -1},
+        {"product_id": 1, "dx": float("nan")},
+        {"product_id": "x"},
+        "не объект",
+    ],
+)
+def test_parse_items_rejects_out_of_bounds(bad: Any) -> None:
+    with pytest.raises(AppError) as ei:
+        scene.parse_items([bad], [1, 2])
+    assert ei.value.error == "autopost_layout_invalid" and ei.value.status_code == 422
+
+
+def test_parse_items_rejects_duplicates_and_accepts_bounds() -> None:
+    with pytest.raises(AppError, match="дважды"):
+        scene.parse_items([{"product_id": 1}, {"product_id": 1}], [1])
+    ok = scene.parse_items(
+        [{"product_id": 1, "dx": -1, "dy": 1, "scale": 0.5, "deg": -180, "z": 64}], [1]
+    )
+    assert ok[0].as_json() == {
+        "product_id": 1,
+        "dx": -1.0,
+        "dy": 1.0,
+        "scale": 0.5,
+        "deg": -180.0,
+        "z": 64,
+    }
+
+
+def test_compose_is_deterministic_and_respects_alpha() -> None:
+    red, blue = _rgba((220, 20, 20)), _rgba((20, 20, 220), size=(300, 200))
+    members: list[scene.Member] = [(1, "TOP", 200, 300), (2, "BOTTOM", 300, 200)]
+    placed = scene.placements(members, None, SCENE_W, SCENE_H)
+    a = scene.compose(SCENE_W, SCENE_H, "#FFFFFF", {1: red, 2: blue}, placed)
+    assert a == scene.compose(SCENE_W, SCENE_H, "#FFFFFF", {1: red, 2: blue}, placed)
+    with Image.open(io.BytesIO(a)) as im:
+        assert im.format == "PNG" and im.size == (SCENE_W, SCENE_H)
+        rgb = im.convert("RGB")
+        by = _by_pid(placed)
+        # Центр верха — красный (верх выше низа по z, перекрытие — за ним).
+        assert rgb.getpixel((round(by[1].cx), round(by[1].cy)))[0] > 180  # type: ignore[index]
+        # Прозрачные поля вырезки не красят холст: угол бокса верха остаётся белым.
+        corner = rgb.getpixel((round(by[1].x) + 2, round(by[1].y) + 2))
+        assert corner == (255, 255, 255)
+        # Далёкий угол холста пуст.
+        assert rgb.getpixel((2, 2)) == (255, 255, 255)
+    # Фото без альфы (белый пэкшот, сырой JPEG) ложится прямоугольником и не роняет сборку.
+    jpeg_only = scene.compose(SCENE_W, SCENE_H, "#FFFFFF", {1: _jpeg((10, 200, 10))}, placed[:1])
+    with Image.open(io.BytesIO(jpeg_only)) as im:
+        p = placed[0]
+        assert im.convert("RGB").getpixel((round(p.x) + 3, round(p.y) + 3))[1] > 150  # type: ignore[index]
+    # Вещь без картинки пропускается, порядок слоёв — по z, при равенстве по составу.
+    assert scene.compose(SCENE_W, SCENE_H, "#FFFFFF", {}, placed) == scene.compose(
+        SCENE_W, SCENE_H, "#FFFFFF", {}, []
+    )
+
+
+def test_render_scene_template_places_scene_in_card() -> None:
+    geo = json.loads((ASSETS / "look-scene.json").read_text())
+    png = (ASSETS / "look-scene.png").read_bytes()
+    x, y, w, h = geometry.scene_rect(geo)
+    placed = scene.placements([(1, "TOP", 200, 300)], None, w, h)
+    scene_png = scene.compose(w, h, "#FFFFFF", {1: _rgba((220, 20, 20))}, placed)
+    texts = {"meta": "в четверг · Москва +9°", "items": "джемпер и юбка"}
+    a = render.render(png, geo, [], texts, scene=scene_png)
+    assert a == render.render(png, geo, [], texts, scene=scene_png)
+    with Image.open(io.BytesIO(a)) as im:
+        assert im.size == (1080, 1350)
+        p = placed[0]
+        r, g, _b = im.convert("RGB").getpixel((x + round(p.cx), y + round(p.cy)))  # type: ignore[misc]
+        assert r > 180 and g < 80
+    with pytest.raises(render.RenderError, match="холст"):
+        render.render(png, geo, [], texts, scene=scene.compose(10, 10, "#FFFFFF", {}, []))
+    with pytest.raises(render.RenderError, match="через сцену"):
+        render.render(png, geo, [_jpeg((1, 1, 1))], texts, scene=scene_png)
 
 
 # ── ссылки кнопок ─────────────────────────────────────────────────────────────────────────────

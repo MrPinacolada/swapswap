@@ -1,0 +1,44 @@
+{
+  "_note": "Дизайн 08.10.2026 (impeccable): один холст под раскладку пэкшотов (§14), вещи двигает модератор в CRM. Генератор: scripts/autopost_make_templates.py.",
+  "kind": "daily_look",
+  "canvas": [
+    1080,
+    1350
+  ],
+  "scene": {
+    "x": 240,
+    "y": 262,
+    "w": 600,
+    "h": 900,
+    "radius": 28,
+    "bg": "#FFFFFF"
+  },
+  "texts": [
+    {
+      "key": "meta",
+      "x": 60,
+      "y": 200,
+      "w": 960,
+      "h": 36,
+      "font": "golos-500",
+      "size": 26,
+      "min_size": 20,
+      "color": "#6B5E64",
+      "align": "left",
+      "max_lines": 1
+    },
+    {
+      "key": "items",
+      "x": 60,
+      "y": 1180,
+      "w": 960,
+      "h": 70,
+      "font": "golos-600",
+      "size": 40,
+      "min_size": 28,
+      "color": "#272128",
+      "align": "left",
+      "max_lines": 1
+    }
+  ]
+}

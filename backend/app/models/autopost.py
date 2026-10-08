@@ -159,6 +159,13 @@ class AutopostPost(Base, IdCreatedMixin):
     packshots: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
     )
+    #: §14.2: раскладка вещей на холсте — дельты модератора поверх автораскладки, как у
+    #: `LookItem.layout_*`: {"auto": bool, "items": [{product_id, dx, dy, scale, deg, z}]}.
+    #: NULL — руками не двигали, рисуется автораскладка (`services/autopost/scene.py`).
+    layout: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    #: §14.4: собранная сцена без шапки шаблона (`tgpost/scenes/<post_id>.png`, публичный
+    #: префикс) — для экрана «Образ из канала». Есть только у креатива из пэкшотов на холсте.
+    scene_key: Mapped[str | None] = mapped_column(String(300))
 
     __table_args__ = (
         CheckConstraint(_KIND_CHECK, name="ck_autopost_posts_kind"),

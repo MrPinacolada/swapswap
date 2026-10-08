@@ -57,6 +57,9 @@ def queue_expires_sec(s: Settings) -> int:
 NONE, PENDING, DONE, FAILED = "none", "pending", "done", "failed"
 #: Служебный ключ в `packshots`: креатив, нарисованный из пэкшотов всех вещей.
 RENDERED = "_rendered"
+#: §14.2: отпечаток раскладки (`scene.signature`), из которой нарисован `_rendered`. У шаблона
+#: со слотами (без холста) — None.
+RENDERED_LAYOUT = "_rendered_layout"
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,10 @@ class MemberState:
     key: str | None = None
     error: str | None = None
     attempts: int = 0
+    #: Размер готового пэкшота (§14.2: автораскладка считается от него). None у записей до §14 —
+    #: перерисовка дописывает его из файла.
+    w: int | None = None
+    h: int | None = None
 
 
 def key_for(post_id: int, product_id: int) -> str:
@@ -94,7 +101,11 @@ def member(packshots: dict[str, Any] | None, product_id: int, now: datetime) -> 
             return MemberState(FAILED, key=key, error=STALE_ERROR, attempts=attempts)
         return MemberState(PENDING, key=key, attempts=attempts)
     if status == DONE and key:
-        return MemberState(DONE, key=key, attempts=attempts)
+        w, h = entry.get("w"), entry.get("h")
+        dims = isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0
+        return MemberState(
+            DONE, key=key, attempts=attempts, w=w if dims else None, h=h if dims else None
+        )
     if status == FAILED:
         return MemberState(FAILED, key=key, error=error or "не получилось", attempts=attempts)
     return MemberState(NONE)

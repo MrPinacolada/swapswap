@@ -15,7 +15,7 @@
 Кредов не спрашивает: те же переменные окружения, что у бэкенда (`DATABASE_URL`, `S3_*`).
 
     cd backend && STORAGE_BACKEND=s3 .venv/bin/python scripts/upload_autopost_creatives.py
-    cd backend && .venv/bin/python scripts/upload_autopost_creatives.py look-3 deal-1
+    cd backend && .venv/bin/python scripts/upload_autopost_creatives.py look-scene deal-1
     cd backend && .venv/bin/python scripts/upload_autopost_creatives.py --check   # без заливки
 """
 
@@ -119,7 +119,7 @@ async def upload(
             if row.sha256 != c.sha256:
                 raise UploadError(
                     f"{c.key}: шаблон уже залит с другим содержимым. Шаблоны неизменяемы — "
-                    "сохрани новый дизайн под новым ключом (например, look-3-v2)."
+                    "сохрани новый дизайн под новым ключом (например, look-scene-v2)."
                 )
             return "unchanged"
         await storage.put(c.png_key, c.png, "image/png")

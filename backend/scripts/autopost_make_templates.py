@@ -1,9 +1,14 @@
 """Шаблоны креативов автопостинга: подложки PNG + маски + геометрия JSON (спека tg-autopost §3).
 
 Запуск: `cd backend && .venv/bin/python scripts/autopost_make_templates.py`
-Пишет в `assets/autopost/`: `<key>.png`, `<key>.mask.png`, `<key>.json` для `look-2`, `look-3`,
-`look-4`, `deal-1`. Детерминирован: тот же код даёт те же байты, поэтому перерисовка не меняет
-sha256 залитых шаблонов (скрипт заливки откажет, если дизайн поменялся под старым ключом).
+Пишет в `assets/autopost/`: `<key>.png`, `<key>.mask.png`, `<key>.json` для `look-scene` (один
+холст под раскладку пэкшотов, §14) и `deal-1`. Детерминирован: тот же код даёт те же байты,
+поэтому перерисовка не меняет sha256 залитых шаблонов (скрипт заливки откажет, если дизайн
+поменялся под старым ключом).
+
+Шаблоны со слотами под каждую вещь (`look-2`, `look-3`, `look-4`, генератор `make_look` с
+`LOOK_LAYOUTS`) сняты 08.10 (§14): в базе их гасит `is_active=false`, из `assets/` они убраны,
+код — в истории git. Путь рендера со слотами на бэке остаётся (сделка, тест геометрии).
 
 Почему генератор, а не экспорт из Figma: тот же приём, что у `marketing/*.py` — вордмарк и токены
 берутся из кода, а не перерисовываются на глаз. Отправная точка — временные шаблоны, которые
@@ -126,17 +131,6 @@ def text_right(
 
 # ── образ дня ───────────────────────────────────────────────────────────────────────────────
 
-LOOK_LAYOUTS: dict[str, list[Rect]] = {
-    "look-2": [(60, 282, 470, 740), (550, 282, 470, 740)],
-    "look-3": [(60, 282, 470, 740), (550, 282, 470, 360), (550, 662, 470, 360)],
-    "look-4": [
-        (60, 282, 470, 360),
-        (550, 282, 470, 360),
-        (60, 662, 470, 360),
-        (550, 662, 470, 360),
-    ],
-}
-
 LOOK_TITLE = "Образ дня"
 
 
@@ -168,49 +162,33 @@ def text_slot(
     }
 
 
+# ── коллаж на одном холсте (§14): вещи раскладывает модератор ──────────────────────────────
+SCENE: Rect = (240, 262, 600, 900)  # вертикальный 2:3 по центру, как референс владельца
 # Два динамических текста: строка данных «в пятницу · Москва +9° · … · облачно» под заголовком и
-# список вещей под карточками. Остальное — статика подложки.
-LOOK_TEXTS: list[dict[str, Any]] = [
+# список вещей под холстом. Остальное — статика подложки.
+SCENE_TEXTS: list[dict[str, Any]] = [
     text_slot("meta", 60, 200, 960, 36, "golos-500", 26, 20, MUTED, "left"),
-    text_slot("items", 60, 1050, 960, 130, "golos-600", 50, 36, INK, "left", 2),
+    text_slot("items", 60, 1180, 960, 70, "golos-600", 40, 28, INK, "left", 1),
 ]
 
-RULE_Y = 1225
 
-
-def make_look(key: str) -> None:
-    slots = LOOK_LAYOUTS[key]
+def make_scene(key: str = "look-scene") -> None:
     im = Image.new("RGB", (W, H), BG)
     draw_header(im, LOOK_TITLE, INK)
     d = ImageDraw.Draw(im)
-    for rect in slots:
-        draw_card(d, rect, CARD_RADIUS)
-    d.line((MARGIN, RULE_Y, W - MARGIN, RULE_Y), fill=LINE, width=2)
-    text_right(d, W - MARGIN, 1260, FOOTER_TEXT, font("GolosText_500Medium.ttf", 24), ACCENT_DEEP)
+    draw_card(d, SCENE, CARD_RADIUS)
+    text_right(d, W - MARGIN, 1292, FOOTER_TEXT, font("GolosText_500Medium.ttf", 22), ACCENT_DEEP)
     im.save(OUT / f"{key}.png", optimize=True)
-
+    x, y, w, h = SCENE
     geometry = {
-        "_note": "Дизайн 07.10.2026 (impeccable, по временному шаблону владельца). Генератор: "
-        "scripts/autopost_make_templates.py. Пэкшоты на белом → слоты белые, fit contain.",
+        "_note": "Дизайн 08.10.2026 (impeccable): один холст под раскладку пэкшотов (§14), вещи "
+        "двигает модератор в CRM. Генератор: scripts/autopost_make_templates.py.",
         "kind": "daily_look",
         "canvas": [W, H],
-        "layouts": {
-            str(len(slots)): [
-                {
-                    "x": x,
-                    "y": y,
-                    "w": w,
-                    "h": h,
-                    "radius": CARD_RADIUS,
-                    "fit": "contain",
-                    "bg": hexc(WHITE),
-                }
-                for x, y, w, h in slots
-            ]
-        },
-        "texts": LOOK_TEXTS,
+        "scene": {"x": x, "y": y, "w": w, "h": h, "radius": CARD_RADIUS, "bg": hexc(WHITE)},
+        "texts": SCENE_TEXTS,
     }
-    save_mask(im, key, slots, LOOK_TEXTS)
+    save_mask(im, key, [SCENE], SCENE_TEXTS)
     (OUT / f"{key}.json").write_text(json.dumps(geometry, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -299,10 +277,9 @@ def save_mask(im: Image.Image, key: str, photos: list[Rect], texts: list[dict[st
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    for key in LOOK_LAYOUTS:
-        make_look(key)
+    make_scene()
     make_deal()
-    print("ok:", ", ".join([*LOOK_LAYOUTS, "deal-1"]))
+    print("ok: look-scene, deal-1")
 
 
 if __name__ == "__main__":

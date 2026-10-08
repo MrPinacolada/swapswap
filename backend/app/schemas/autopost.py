@@ -78,6 +78,20 @@ class CreativeTemplateOut(BaseModel):
 # ── CRM: посты ─────────────────────────────────────────────────────────────────────────────────
 
 
+class PostAutoPlacement(BaseModel):
+    """§14.5: автораскладка вещи на холсте — левый верх и размер неповёрнутого бокса в пикселях
+    холста, наклон слота (по часовой, как CSS) и семантический слой. Редактор CRM кладёт поверх
+    дельты теми же формулами, что сервер (`scene.apply_deltas`)."""
+
+    product_id: int
+    x: float
+    y: float
+    w: float
+    h: float
+    deg: float
+    z: int
+
+
 class PostLookMemberAdmin(BaseModel):
     product_id: int
     title: str | None
@@ -91,6 +105,12 @@ class PostLookMemberAdmin(BaseModel):
     packshot_status: PackshotStatusLit = "none"
     packshot_url: str | None = None
     packshot_error: str | None = None
+    #: §14.5: слот вещи в образе и размер пэкшота (null, пока пэкшота нет); `auto` — поза на
+    #: холсте, есть только у шаблона с холстом и когда пэкшоты всех вещей готовы.
+    slot: str = ""
+    packshot_w: int | None = None
+    packshot_h: int | None = None
+    auto: PostAutoPlacement | None = None
 
 
 class PostLookStylistAdmin(BaseModel):
@@ -117,6 +137,37 @@ class PostDealAdmin(BaseModel):
 
 class PostFlags(BaseModel):
     account_deleted: bool = False
+
+
+class PostLayoutItem(BaseModel):
+    """§14.2: дельта вещи поверх автораскладки — как `LookLayout` гардероба: `dx`/`dy` в долях
+    холста, `scale`, `deg` поверх наклона слота, `z` — счётчик выноса наверх (null — слой из
+    семантики). Границы проверяет сервис (422 `autopost_layout_invalid` на весь набор)."""
+
+    product_id: int
+    dx: float = 0
+    dy: float = 0
+    scale: float = 1
+    deg: float = 0
+    z: int | None = None
+
+
+class PostLayout(BaseModel):
+    #: true — автораскладка (дельт нет или их сбросили); false — модератор двигал вещи.
+    auto: bool
+    items: list[PostLayoutItem]
+
+
+class PostScene(BaseModel):
+    """§14.5: холст шаблона для редактора. Сверх спеки — положение на подложке и её размер:
+    полотно редактора ложится поверх приглушённого креатива ровно на место холста."""
+
+    x: int
+    y: int
+    w: int
+    h: int
+    canvas_w: int
+    canvas_h: int
 
 
 class PostOut(BaseModel):
@@ -148,6 +199,12 @@ class PostOut(BaseModel):
     #: §12.1: у всех вещей образа готов пэкшот — образ дня можно одобрять. У сделки всегда true
     #: (пэкшотов у неё нет).
     packshot_ready: bool = False
+    #: §14.2: раскладка холста (null — руками не двигали); холст шаблона (null у шаблона со
+    #: слотами и у сделки); креатив нарисован из текущих пэкшотов и текущей раскладки — только
+    #: тогда образ дня можно одобрять (включает `packshot_ready`).
+    layout: PostLayout | None = None
+    scene: PostScene | None = None
+    layout_ready: bool = False
 
 
 class PostListOut(BaseModel):
@@ -202,6 +259,14 @@ class PostPackshotIn(BaseModel):
     product_id: int | None = None
 
 
+class PostLayoutIn(BaseModel):
+    """§14.5: раскладка целиком, одним запросом на «Сохранить и перерисовать». Вещь, которой
+    нет в списке, остаётся на автораскладке."""
+
+    version: int
+    items: list[PostLayoutItem] = Field(default_factory=list, max_length=32)
+
+
 # ── Приложение: образ из канала (§6.3) ─────────────────────────────────────────────────────────
 
 
@@ -220,9 +285,22 @@ class PostLookMemberOut(BaseModel):
     packshot_url: str | None = None
 
 
+class PostLookSceneOut(BaseModel):
+    """§14.4: размер холста сцены в пикселях — приложению для пропорции кадра (холст шаблона не
+    обязан быть 2:3)."""
+
+    w: int
+    h: int
+
+
 class PostLookOut(BaseModel):
     public_id: str
     title: str
     for_date: date
     temps: PostLookTemps
     members: list[PostLookMemberOut]
+    #: §14.4: собранная сцена (те же пэкшоты на одном холсте, без шапки шаблона) — экран «Образ
+    #: из канала» показывает её одним кадром вместо коллажа. Null — холста у поста нет.
+    scene_url: str | None = None
+    #: Размер этого холста; null вместе со `scene_url` (приложение тогда берёт 2:3).
+    scene: PostLookSceneOut | None = None
