@@ -624,17 +624,16 @@ async def run(
     try:
         # Сборка промпта и референса — в том же `try` (tester §16 L-5): битый ассет должен дать
         # `failed` с причиной, а не `pending` до stale.
-        prompt = build_prompt(
-            build_payload(
-                p,
-                pl,
-                products,
-                values,
-                store_names=store_names,
-                features=features,
-                notes=notes,
-            )
+        payload = build_payload(
+            p,
+            pl,
+            products,
+            values,
+            store_names=store_names,
+            features=features,
+            notes=notes,
         )
+        prompt = build_prompt(payload)
         images: list[tuple[str, bytes, str]] = [(REFERENCE_NAME, reference_png(), "image/png")]
         for i, (_prod, data) in enumerate(photos, 1):
             ext = svc._image_ext(data) or "jpg"
@@ -666,9 +665,18 @@ async def run(
             sm, redis, post_id, token, f"exception:{type(exc).__name__}", notes=notes_outcome
         )
     try:
-        # Шапка наша: логотип с ровно разрезанной `S`, «ОБРАЗ ДНЯ» и строка дня и погоды поверх
-        # пустой зоны A (владелец 08.10: модель каждый раз рисовала знак иначе).
-        png = await asyncio.to_thread(header.overlay_header, gen.png, day_line(p, pl, values))
+        # Шапка и подвал наши (владелец 08.10): логотип с ровно разрезанной `S`, «ОБРАЗ ДНЯ»,
+        # строка дня и погоды, линия, заголовок и подпись стилиста — нашими шрифтами поверх
+        # закрашенных зон A и C; модель рисовала знак каждый раз иначе, а текст подвала клеила к
+        # левому краю.
+        subtitle = payload.get("subtitle")
+        png = await asyncio.to_thread(
+            header.overlay,
+            gen.png,
+            day_line=day_line(p, pl, values),
+            title=str(payload["title"]),
+            subtitle=str(subtitle) if subtitle else None,
+        )
         jpeg = await asyncio.to_thread(render.prepare_custom_image, png)
     except render.RenderError as exc:
         _log.warning("autopost gpt image: result rejected #%s", post_id)

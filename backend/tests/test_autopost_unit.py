@@ -2001,3 +2001,64 @@ def test_gpt_image_paper_warmed_to_reference() -> None:
     assert header.warm_paper(im2, header.paper_sample(im2)).getpixel((10, 1000)) == header.PAPER
     with pytest.raises(render.RenderError):
         header.overlay_header(b"definitely not a picture", "В четверг")
+
+
+def test_gpt_image_footer_overlay() -> None:
+    """§16 (владелец 08.10): подвал наш, антиква, те же поля, что у шапки: подвал модели
+    закрашен, линия между полями, заголовок не длиннее двух строк и не у левого края, подпись
+    курсивом, ниже нижнего поля пусто."""
+    from app.services.autopost import header
+
+    src = Image.new("RGB", (1024, 1536), header.PAPER)
+    ImageDraw.Draw(src).rectangle((10, 1300, 60, 1520), fill=(0, 0, 0))  # «подвал» модели у края
+    buf = io.BytesIO()
+    src.save(buf, "PNG")
+    out = header.overlay(
+        buf.getvalue(),
+        day_line="В четверг · облачно",
+        title="Платье-жакет, куртка и ботильоны",
+        subtitle="Облака серые, а мы в карамельных тонах",
+    )
+    assert out == header.overlay(
+        buf.getvalue(),
+        day_line="В четверг · облачно",
+        title="Платье-жакет, куртка и ботильоны",
+        subtitle="Облака серые, а мы в карамельных тонах",
+    )
+    with Image.open(io.BytesIO(out)) as im:
+        rgb = im.convert("RGB")
+
+        def count(box: tuple[int, int, int, int], color: tuple[int, int, int]) -> int:
+            x0, y0, x1, y1 = box
+            return sum(
+                1
+                for x in range(x0, x1)
+                for y in range(y0, y1)
+                if all(abs(rgb.getpixel((x, y))[i] - color[i]) < 24 for i in range(3))  # type: ignore[index]
+            )
+
+        # Чёрное модели у левого края стёрто; в левом поле (до 96 px) ниже линии ничего нет.
+        assert count((0, int(1536 * header.ZONE_C_TOP), header.MARGIN, 1536), header.INK) == 0
+        assert count((0, int(1536 * header.ZONE_C_TOP), 1024, 1536), (0, 0, 0)) == 0
+        # Линия розовая между полями, за полями её нет.
+        y = header.FOOTER_RULE_Y
+        assert count((header.MARGIN, y - 2, 1024 - header.MARGIN, y + 3), header.ROSE) > 600
+        assert count((0, y - 2, header.MARGIN - 2, y + 3), header.ROSE) == 0
+        # Заголовок начинается ровно от поля и занимает две строки, подпись под ним приглушённая.
+        assert (
+            count(
+                (header.MARGIN, header.TITLE_TOP, header.MARGIN + 120, header.TITLE_TOP + 150),
+                header.INK,
+            )
+            > 200
+        )
+        assert count((header.MARGIN, 1440, 1024 - header.MARGIN, 1500), header.MUTED) > 100
+        # Ниже нижнего поля пусто.
+        assert count((0, header.FOOTER_BOTTOM + 4, 1024, 1536), header.INK) == 0
+    # Длинный заголовок ужимается до двух строк, а не ломает подвал.
+    f, lines = header.title_lines(
+        "Очень длинное платье-жакет с поясом, куртка с меховым воротником, брюки и ботильоны",
+        1024 - 2 * header.MARGIN,
+        1.0,
+    )
+    assert len(lines) == 2 and f.size >= header.TITLE_MIN_SIZE
