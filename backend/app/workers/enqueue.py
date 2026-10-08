@@ -9,7 +9,7 @@ from arq import create_pool
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
-from app.services.autopost import packshot_state
+from app.services.autopost import gpt_image_state, packshot_state
 
 _settings = get_settings()
 _pool: Any = None
@@ -152,4 +152,20 @@ async def enqueue_autopost_packshot(post_id: int, product_id: int, token: str) -
         # §12.4: не начатая к сроку задача выбрасывается — CRM к тому времени уже показала бы
         # «прервался», и запоздалый прогон платил бы fashn за брошенный запуск.
         _expires=packshot_state.queue_expires_sec(_settings),
+    )
+
+
+async def enqueue_autopost_gpt_image(post_id: int, token: str) -> None:
+    """§16: картинка образа дня через GPT — в очередь медиа, как пэкшоты: OpenAI рисует до
+    полутора минут, общей очереди с модерацией это ни к чему. `_job_id` на метку запуска: дубль
+    той же постановки отбрасывается, повтор (новая метка) — нет. `_expires` — как у пэкшотов:
+    не начатая к сроку задача выбрасывается, а не платит OpenAI за брошенный запуск."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "autopost_gpt_image",
+        post_id,
+        token,
+        _queue_name=_settings.arq_media_queue,
+        _job_id=f"autopost_gpt_image:{post_id}:{token}",
+        _expires=gpt_image_state.queue_expires_sec(_settings),
     )

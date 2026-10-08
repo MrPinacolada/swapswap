@@ -35,7 +35,12 @@ from arq import func
 from arq.worker import Worker
 
 from app.core.config import get_settings
-from app.workers.autopost import autopost_packshot, packshot_job_timeout_sec
+from app.workers.autopost import (
+    autopost_gpt_image,
+    autopost_packshot,
+    gpt_image_job_timeout_sec,
+    packshot_job_timeout_sec,
+)
 from app.workers.shop import (
     MEDIA_JOB_TIMEOUT_SEC,
     shop_frames_collect,
@@ -69,6 +74,8 @@ def _media_worker() -> Worker:
             func(shop_frames_collect, timeout=MEDIA_JOB_TIMEOUT_SEC),
             # §12.1: пэкшот вещи образа дня (fashn до минуты, как вырезка шкафа).
             func(autopost_packshot, timeout=packshot_job_timeout_sec(_settings)),
+            # §16: картинка образа дня через OpenAI (до полутора минут на запрос, один повтор).
+            func(autopost_gpt_image, timeout=gpt_image_job_timeout_sec(_settings)),
         ],
         queue_name=_settings.arq_media_queue,
         redis_settings=WorkerSettings.redis_settings,

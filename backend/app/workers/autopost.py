@@ -12,7 +12,10 @@
   отправки, одобренные посты, чья отложенная задача не дошла;
 - `autopost_send` — отложенная задача, ставится на одобрение ровно на `scheduled_for`;
 - `autopost_packshot` — пэкшот одной вещи образа (§12.1), очередь медиа (как вырезка шкафа):
-  ставит CRM кнопкой «Пэкшотить».
+  ставит CRM кнопкой «Пэкшотить»;
+- `autopost_gpt_image` — картинка образа дня через OpenAI (§16), та же медиа-очередь: ставит
+  CRM кнопкой «Нарисовать GPT» или крон образа дня сразу после черновика
+  (`AUTOPOST_GPT_IMAGE_AUTO`).
 
 За `AUTOPOST_ENABLED` только автоматическая сборка по расписанию (образ дня, сделки). Ручные
 действия из CRM, отправка одобренного, просрочка и разбор зависших идут и с выключенным флагом.
@@ -26,7 +29,8 @@ from typing import Any
 from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.core.redis import redis
-from app.services.autopost import packshot_state, packshots, service
+from app.models.enums import AutopostStatus
+from app.services.autopost import gpt_image, gpt_image_state, packshot_state, packshots, service
 from app.services.bg_removal import make_bg_removal_provider
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
@@ -34,6 +38,8 @@ from app.services.weather import make_weather_provider
 
 #: §12.4: таймаут ARQ задачи пэкшота — в регистрации обоих воркеров (`run.py`, `worker.py`).
 packshot_job_timeout_sec = packshot_state.job_timeout_sec
+#: §16: то же для картинки GPT (два запроса к OpenAI по таймауту плюс запас).
+gpt_image_job_timeout_sec = gpt_image_state.job_timeout_sec
 
 
 def _deps(ctx: dict[Any, Any]) -> service.Deps:
@@ -58,11 +64,40 @@ def _enqueuer(ctx: dict[Any, Any]) -> service.SendEnqueuer | None:
     return _enqueue
 
 
+def _gpt_enqueuer(ctx: dict[Any, Any]) -> gpt_image.GptImageEnqueuer:
+    """§16: постановка картинки GPT из крона — тем же пулом ARQ, что отложенная отправка
+    (`ctx["redis"]`), в медиа-очередь с теми же `_job_id` и `_expires`, что у кнопки CRM
+    (`workers/enqueue.py`). Нет пула (тесты) — постановка бросает, и `auto_start` пишет
+    warning, черновик живёт как обычно."""
+    pool = ctx.get("redis")
+    s = get_settings()
+
+    async def _enqueue(post_id: int, token: str) -> None:
+        if pool is None:
+            raise RuntimeError("no arq pool in worker ctx")
+        await pool.enqueue_job(
+            "autopost_gpt_image",
+            post_id,
+            token,
+            _queue_name=s.arq_media_queue,
+            _job_id=f"autopost_gpt_image:{post_id}:{token}",
+            _expires=gpt_image_state.queue_expires_sec(s),
+        )
+
+    return _enqueue
+
+
 async def autopost_generate_daily(ctx: dict[Any, Any], *_a: Any, **_k: Any) -> str:
     s = get_settings()
     if not s.autopost_enabled:
         return "disabled"
     post = await service.generate_daily_look(SessionFactory, _deps(ctx), s)
+    if post is not None and post.status == AutopostStatus.DRAFT.value:
+        # §16.6: автозапуск картинки GPT только отсюда (крон образа дня), после коммита
+        # черновика; внеочередной образ из CRM — кнопкой. Отказ — warning, черновик живёт.
+        await gpt_image.auto_start(
+            SessionFactory, s, redis, post_id=post.id, enqueue=_gpt_enqueuer(ctx)
+        )
     return "exists" if post is None else post.status
 
 
@@ -101,4 +136,14 @@ async def autopost_packshot(ctx: dict[Any, Any], post_id: int, product_id: int, 
         product_id=product_id,
         token=token,
         bg=make_bg_removal_provider(s),
+    )
+
+
+async def autopost_gpt_image(ctx: dict[Any, Any], post_id: int, token: str) -> str:
+    """§16: картинка образа дня через OpenAI `gpt-image-1`. Ключ и флаг — из env ВОРКЕРА (бэк
+    лишь проверяет доступность для кнопки); сеть вне транзакции, итог под локом поста только
+    при той же метке запуска."""
+    s = get_settings()
+    return await gpt_image.run(
+        SessionFactory, s, redis, post_id=post_id, token=token, deps=_deps(ctx)
     )

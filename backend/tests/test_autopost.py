@@ -14,7 +14,7 @@ import io
 import json
 import time
 import zipfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -29,7 +29,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import get_autopost_packshot_enqueuer, get_autopost_send_enqueuer
+from app.api.deps import (
+    get_autopost_gpt_image_enqueuer,
+    get_autopost_packshot_enqueuer,
+    get_autopost_send_enqueuer,
+)
 from app.core import ratelimit
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
@@ -61,6 +65,8 @@ from app.models.user import User
 from app.services import account_service
 from app.services.autopost import (
     geometry,
+    gpt_image,
+    gpt_image_state,
     packshots,
     placeholders,
     scheduling,
@@ -129,6 +135,10 @@ def autopost_on(monkeypatch: pytest.MonkeyPatch) -> None:
     # с живым ключом гонял бы образ дня через сеть. Тесты стилиста ставят ключ сами (`stylist_on`).
     monkeypatch.setattr(s, "neuro_api_key", "")
     monkeypatch.setattr(stylist, "sleep", _no_sleep)
+    # §16: то же для OpenAI — выключено и без ключа; тесты картинки GPT включают сами (`gpt_on`).
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", False)
+    monkeypatch.setattr(s, "autopost_gpt_image_auto", False)
+    monkeypatch.setattr(s, "openai_api_key", "")
 
 
 async def _no_sleep(_s: float) -> None:
@@ -3595,3 +3605,541 @@ def test_photo_url_filters_non_http() -> None:
     assert service._photo_url(_S(), _P()) == "HTTPS://cdn.example/ok.jpg"  # type: ignore[arg-type]
     _P.pictures = [{"src": "ftp://x/y.jpg"}, "mailto:a@b"]
     assert service._photo_url(_S(), _P()) is None  # type: ignore[arg-type]
+
+
+# ── §16: картинка образа дня через GPT ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def gpt_on(autopost_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", True)
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(s, "autopost_gpt_image_quality", "high")
+    monkeypatch.setattr(s, "autopost_gpt_images_per_day", 5)
+    monkeypatch.setattr(s, "autopost_gpt_image_auto", False)
+    monkeypatch.setattr(gpt_image, "sleep", _no_sleep)
+
+
+@pytest_asyncio.fixture
+async def gpt_crm(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+) -> AsyncIterator[tuple[httpx.AsyncClient, int, list[tuple[int, str]]]]:
+    api, mod, _ = crm
+    jobs: list[tuple[int, str]] = []
+
+    async def _enqueue(post_id: int, token: str) -> None:
+        jobs.append((post_id, token))
+
+    app.dependency_overrides[get_autopost_gpt_image_enqueuer] = lambda: _enqueue
+    yield api, mod, jobs
+
+
+def _poster() -> bytes:
+    """Ответ модели как он есть: PNG-портрет 1024×1536 на пудровом фоне пака."""
+    return _png((244, 235, 239), (1024, 1536))
+
+
+_GPT_USAGE = gpt_image.Usage(12000, 6240, 11000, 1000)
+
+
+class _FakeGpt:
+    """Подделка `gpt_image.generate`: запоминает промпт и картинки запроса, отдаёт постер (или
+    мусор / исключение). `hook` — что случается «пока рисует» (гонка с действием в CRM)."""
+
+    def __init__(
+        self,
+        *,
+        exc: Exception | None = None,
+        png: bytes | None = None,
+        usage: gpt_image.Usage | None = _GPT_USAGE,
+        hook: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        self.exc, self.png, self.usage, self.hook = exc, png or _poster(), usage, hook
+        self.calls: list[tuple[str, list[tuple[str, bytes, str]]]] = []
+
+    async def __call__(self, _s: Settings, *, prompt: str, images: Any) -> gpt_image.Generated:
+        self.calls.append((prompt, list(images)))
+        if self.hook is not None:
+            await self.hook()
+        if self.exc is not None:
+            raise self.exc
+        return gpt_image.Generated(png=self.png, usage=self.usage)
+
+
+async def _run_gpt(
+    sm: SM, storage: MemoryStorageProvider, redis: Redis, jobs: list[tuple[int, str]]
+) -> list[str]:
+    out = [
+        await gpt_image.run(
+            sm, get_settings(), redis, post_id=pid, token=tok, deps=_deps(redis, storage)
+        )
+        for pid, tok in jobs
+    ]
+    jobs.clear()
+    return out
+
+
+async def _gpt_usage(sm: SM) -> list[tuple[int | None, int | None, int | None, int | None]]:
+    async with sm() as s:
+        rows = await s.scalars(
+            select(FeatureUsage)
+            .where(FeatureUsage.feature == "autopost_gpt_image")
+            .order_by(FeatureUsage.id)
+        )
+        return [(r.ref_id, r.user_id, r.input_tokens, r.output_tokens) for r in rows]
+
+
+async def _gpt_row(sm: SM, post_id: int) -> AutopostPost:
+    async with sm() as s:
+        row = await s.get(AutopostPost, post_id)
+        assert row is not None
+        return row
+
+
+async def test_gpt_image_button_gates(
+    gpt_crm: tuple[httpx.AsyncClient, int, list[tuple[int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§16.6: 409 `unavailable` с причиной (выключено, чужое качество), только образ дня, 409
+    `busy` при `pending`, 429 `autopost_quota` сверх потолка дня; 4xx провайдера — `failed` без
+    строки расхода и без возврата квоты (запрос был)."""
+    api, mod, jobs = gpt_crm
+    h = _auth(mod)
+    s = get_settings()
+    post = await _look_draft(sm, mem_storage, redis_client)
+    url = f"/admin/autopost/posts/{post.id}/gpt-image"
+
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", False)
+    r = await api.post(url, json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_unavailable"
+    assert "AUTOPOST_GPT_IMAGE_ENABLED" in r.json()["message"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"] is None and body["gpt_image_reason"] and body["version"] == 1
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", True)
+    monkeypatch.setattr(s, "autopost_gpt_image_quality", "ultra")
+    r = await api.post(url, json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_unavailable"
+    assert "качество" in r.json()["message"]
+    monkeypatch.setattr(s, "autopost_gpt_image_quality", "high")
+    # Сделка — не образ дня; в карточке кнопка закрыта причиной.
+    deal_post = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="g1"))
+    r = await api.post(
+        f"/admin/autopost/posts/{deal_post}/gpt-image", json={"version": 1}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_unsupported"
+    body = (await api.get(f"/admin/autopost/posts/{deal_post}", headers=h)).json()
+    assert body["gpt_image"] is None and body["gpt_image_reason"]
+    # Чужая версия — 409 раньше всего остального.
+    r = await api.post(url, json={"version": 9}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
+    assert jobs == [] and await redis_client.get(ratelimit.autopost_gpt_image_key()) is None
+
+    # Запуск: `pending` с меткой, задача в медиа-очереди, аудит `gpt`, квота списана.
+    monkeypatch.setattr(s, "autopost_gpt_images_per_day", 1)
+    r = await api.post(url, json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["gpt_image"]["status"] == "pending" and body["gpt_image"]["error"] is None
+    assert body["gpt_image"]["started_at"] and body["gpt_image_reason"] is None
+    assert body["image_custom"] is False and body["version"] == 2
+    assert len(jobs) == 1 and jobs[0][0] == post.id and len(jobs[0][1]) == 32
+    assert await redis_client.get(ratelimit.autopost_gpt_image_key()) == "1"
+    r = await api.post(url, json={"version": 2}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_busy"
+
+    monkeypatch.setattr(gpt_image, "generate", _FakeGpt(exc=gpt_image.GptImageError("http_400")))
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["failed"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"]["status"] == "failed" and body["gpt_image"]["error"] == "http_400"
+    assert body["image_custom"] is False and await _gpt_usage(sm) == []
+    assert body["image_url"] == f"memory://{post.image_key}"  # креатив шаблона на месте
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 429 and r.json()["error"] == "autopost_quota"
+    assert "картинок GPT" in r.json()["message"]
+    async with sm() as s_:
+        reasons = list(
+            await s_.scalars(
+                select(AdminAuditLog.reason).where(
+                    AdminAuditLog.action == AdminAuditAction.AUTOPOST_POST_IMAGE
+                )
+            )
+        )
+    assert reasons == ["gpt"]
+
+
+async def test_gpt_image_enqueue_failure_refunds_quota(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+) -> None:
+    api, mod, _ = crm
+
+    async def _broken(post_id: int, token: str) -> None:
+        raise ConnectionError("queue down")
+
+    app.dependency_overrides[get_autopost_gpt_image_enqueuer] = lambda: _broken
+    post = await _look_draft(sm, mem_storage, redis_client)
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/gpt-image", json={"version": 1}, headers=_auth(mod)
+    )
+    assert r.status_code == 200, r.text
+    st = r.json()["gpt_image"]
+    assert st["status"] == "failed" and "очередь" in st["error"]
+    assert await redis_client.get(ratelimit.autopost_gpt_image_key()) == "0"
+
+
+async def test_gpt_image_job_applies_result_and_bills(
+    gpt_crm: tuple[httpx.AsyncClient, int, list[tuple[int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Счастливый путь: в запрос идут референс и ТОЛЬКО магазинные кадры (готовый пэкшот — нет,
+    владелец 08.10); результат — своя картинка поста (`image_custom`), `done`, строка расхода
+    с токенами. Повтор заменяет прежнюю; своя картинка руками и «Вернуть собранный» снимают
+    состояние GPT; поздний результат по чужой метке выброшен, файла нет."""
+    api, mod, jobs = gpt_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    url = f"/admin/autopost/posts/{post.id}/gpt-image"
+    async with sm() as s_:
+        pl = await s_.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = [int(m["product_id"]) for m in pl.members]
+        previews = []
+        for pid in ids:
+            prod = await s_.get(ShopProduct, pid)
+            assert prod is not None
+            previews.append(mem_storage.store[prod.pictures[0]["preview_key"]])
+    shot_key = f"tgpost/packshots/{post.id}/{ids[0]}.png"
+    shot = _png((1, 2, 3))
+    await mem_storage.put(shot_key, shot, "image/png")
+    async with sm() as s_, s_.begin():
+        row = await s_.get(AutopostPost, post.id)
+        assert row is not None
+        row.packshots = {str(ids[0]): {"status": "done", "key": shot_key, "attempts": 1}}
+
+    r = await api.post(url, json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    fake = _FakeGpt()
+    monkeypatch.setattr(gpt_image, "generate", fake)
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+    prompt, images = fake.calls[0]
+    assert [n for n, _b, _m in images] == [
+        "style_reference.png",
+        "item_1.jpg",
+        "item_2.jpg",
+        "item_3.jpg",
+    ]
+    assert images[0][1] == gpt_image.reference_png() and images[0][2] == "image/png"
+    assert [b for _n, b, _m in images[1:]] == previews  # магазинные кадры в порядке состава
+    assert all(m == "image/jpeg" for _n, _b, m in images[1:])
+    assert shot not in [b for _n, b, _m in images]
+    assert "SYSTEM INSTRUCTIONS" in prompt and '"day_label"' in prompt
+    assert "Магазин" not in prompt and "2990" not in prompt
+
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["image_custom"] is True and body["gpt_image"]["status"] == "done"
+    assert body["gpt_image"]["error"] is None and body["gpt_image_reason"] is None
+    key1 = body["image_url"].removeprefix("memory://")
+    assert key1.startswith("tgpost/posts/") and key1 != post.image_key and is_public_key(key1)
+    assert mem_storage.store[key1][:2] == b"\xff\xd8"  # PNG модели стал JPEG для канала
+    with Image.open(io.BytesIO(mem_storage.store[key1])) as im:
+        assert im.size == (1024, 1536)
+    assert post.image_key in mem_storage.store  # собранный креатив лежит под низом
+    assert body["packshot_ready"] is True and body["layout_ready"] is True
+    assert await _gpt_usage(sm) == [(post.id, None, 12000, 6240)]
+
+    # Повтор при `done` — новая картинка, прежняя удалена, ещё одна строка расхода.
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200 and r.json()["gpt_image"]["status"] == "pending"
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    key2 = body["image_url"].removeprefix("memory://")
+    assert key2 != key1 and key2 in mem_storage.store and key1 not in mem_storage.store
+    assert len(await _gpt_usage(sm)) == 2
+
+    # Своя картинка руками снимает состояние GPT целиком.
+    r = await _upload(api, h, post.id, body["version"], _custom_png())
+    assert r.status_code == 200, r.text
+    assert r.json()["gpt_image"] is None and r.json()["image_custom"] is True
+    assert key2 not in mem_storage.store
+
+    # Запуск, затем «Вернуть собранный»: поздний результат выброшен по метке, запроса нет.
+    r = await api.post(url, json={"version": r.json()["version"]}, headers=h)
+    assert r.status_code == 200 and r.json()["gpt_image"]["status"] == "pending"
+    r = await api.post(
+        f"/admin/autopost/posts/{post.id}/image/clear",
+        json={"version": r.json()["version"]},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["gpt_image"] is None and r.json()["image_custom"] is False
+    n_files, n_calls = len(mem_storage.store), len(fake.calls)
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["discarded"]
+    assert len(mem_storage.store) == n_files and len(fake.calls) == n_calls
+    assert len(await _gpt_usage(sm)) == 2
+
+    # Метка сменилась, пока модель рисовала (своя картинка руками): результат выброшен, файла
+    # нет, но ответ оплачен — строка расхода есть.
+    r = await api.post(url, json={"version": r.json()["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    pending_version = r.json()["version"]
+
+    async def _upload_meanwhile() -> None:
+        async with sm() as s_:
+            await service.set_custom_image(
+                s_,
+                mem_storage,
+                post_id=post.id,
+                version=pending_version,
+                raw=_custom_png(),
+                actor_id=mod,
+                actor_ip=None,
+            )
+
+    monkeypatch.setattr(gpt_image, "generate", _FakeGpt(hook=_upload_meanwhile))
+    n_files = len(mem_storage.store)
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["discarded"]
+    assert len(mem_storage.store) == n_files + 1  # только своя картинка, без результата GPT
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"] is None and body["image_custom"] is True
+    assert len(await _gpt_usage(sm)) == 3
+
+
+async def test_gpt_image_failed_paths(
+    gpt_crm: tuple[httpx.AsyncClient, int, list[tuple[int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Картинка модели не прошла проверку §15.2 — `failed`, но ответ оплачен (строка есть);
+    исключение без кода — `failed` без строки; ответ без `usage` — строка без токенов; нет фото
+    вещей — отказ ДО запроса: `failed`, квота возвращена."""
+    api, mod, jobs = gpt_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    url = f"/admin/autopost/posts/{post.id}/gpt-image"
+    key = ratelimit.autopost_gpt_image_key()
+
+    r = await api.post(url, json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(
+        gpt_image,
+        "generate",
+        _FakeGpt(png=b"definitely not a picture", usage=gpt_image.Usage(100, 10)),
+    )
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["failed"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"]["status"] == "failed"
+    assert "не прошла проверку" in body["gpt_image"]["error"] and body["image_custom"] is False
+    assert await _gpt_usage(sm) == [(post.id, None, 100, 10)]
+
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(gpt_image, "generate", _FakeGpt(exc=RuntimeError("boom")))
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["failed"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"]["error"] == "exception:RuntimeError"
+    assert len(await _gpt_usage(sm)) == 1
+
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(gpt_image, "generate", _FakeGpt(usage=None))
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+    assert (await _gpt_usage(sm))[-1] == (post.id, None, None, None)
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["image_custom"] is True and body["gpt_image"]["status"] == "done"
+    # Применена — бейдж «картинка GPT»; метка запуска модератору не отдаётся (security L-2).
+    assert body["gpt_image"]["applied"] is True
+    assert "token" not in body["data"]["gpt_image"]
+
+    # Без фото одной из вещей не рисуем (tester L-2): заголовок назвал бы вещь, которой модель не
+    # видела. Отказ до запроса: квота возвращена, прежняя картинка GPT и её бейдж на месте.
+    used = int(await redis_client.get(key) or 0)
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["gpt_image"]["status"] == "pending" and r.json()["gpt_image"]["applied"] is True
+    async with sm() as s_, s_.begin():
+        pl = await s_.get(PostLook, post.post_look_id)
+        assert pl is not None
+        prod = await s_.get(ShopProduct, int(pl.members[0]["product_id"]))
+        assert prod is not None
+        prod.pictures = []
+    fake = _FakeGpt()
+    monkeypatch.setattr(gpt_image, "generate", fake)
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["failed"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"]["error"] == "нет фото у 1 из вещей" and fake.calls == []
+    assert int(await redis_client.get(key) or 0) == used
+    assert body["image_custom"] is True and body["gpt_image"]["applied"] is True
+
+    used = int(await redis_client.get(key) or 0)
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    assert int(await redis_client.get(key) or 0) == used + 1
+    async with sm() as s_, s_.begin():
+        pl = await s_.get(PostLook, post.post_look_id)
+        assert pl is not None
+        for m in pl.members:
+            prod = await s_.get(ShopProduct, int(m["product_id"]))
+            assert prod is not None
+            prod.pictures = []
+    fake = _FakeGpt()
+    monkeypatch.setattr(gpt_image, "generate", fake)
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["failed"]
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"]["error"] == "нет фото вещей" and fake.calls == []
+    assert int(await redis_client.get(key) or 0) == used
+    assert body["image_custom"] is True  # прежняя картинка GPT на месте
+
+
+async def test_gpt_image_stale_pending_reads_failed(
+    gpt_crm: tuple[httpx.AsyncClient, int, list[tuple[int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pending` старше 15 минут читается как `failed` («не дождались»), в базу не пишется;
+    кнопка не заперта, а задача с прежней меткой ничего не делает и не платит."""
+    api, mod, jobs = gpt_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    old = (NOW - timedelta(minutes=20)).isoformat()
+    async with sm() as s_, s_.begin():
+        row = await s_.get(AutopostPost, post.id)
+        assert row is not None
+        row.data = {
+            **row.data,
+            "gpt_image": {"status": "pending", "error": None, "started_at": old, "token": "old"},
+        }
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    assert body["gpt_image"]["status"] == "failed"
+    assert body["gpt_image"]["error"] == gpt_image_state.STALE_ERROR
+    assert (await _gpt_row(sm, post.id)).data["gpt_image"]["status"] == "pending"
+
+    r = await api.post(f"/admin/autopost/posts/{post.id}/gpt-image", json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["gpt_image"]["status"] == "pending" and jobs[0][1] != "old"
+    fake = _FakeGpt()
+    monkeypatch.setattr(gpt_image, "generate", fake)
+    stale = await gpt_image.run(
+        sm,
+        get_settings(),
+        redis_client,
+        post_id=post.id,
+        token="old",
+        deps=_deps(redis_client, mem_storage),
+    )
+    assert stale == "discarded" and fake.calls == [] and await _gpt_usage(sm) == []
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+
+
+async def test_gpt_image_cron_auto_start(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§16.6: крон образа дня ставит картинку только при `ENABLED` и `AUTO`; потолок дня и
+    недоступная очередь — пропуск с warning, черновик живёт; без аудита (модератора нет).
+    Крон воркера зовёт автозапуск только для черновика образа дня."""
+    s = get_settings()
+    post = await _look_draft(sm, mem_storage, redis_client)
+    key = ratelimit.autopost_gpt_image_key()
+    jobs: list[tuple[int, str]] = []
+
+    async def _enqueue(post_id: int, token: str) -> None:
+        jobs.append((post_id, token))
+
+    assert await gpt_image.auto_start(sm, s, redis_client, post_id=post.id, enqueue=_enqueue) is (
+        False
+    )
+    assert jobs == [] and "gpt_image" not in (await _gpt_row(sm, post.id)).data
+
+    monkeypatch.setattr(s, "autopost_gpt_image_auto", True)
+    assert await gpt_image.auto_start(sm, s, redis_client, post_id=post.id, enqueue=_enqueue) is (
+        True
+    )
+    assert len(jobs) == 1 and jobs[0][0] == post.id
+    row = await _gpt_row(sm, post.id)
+    assert row.data["gpt_image"]["status"] == "pending" and row.version == 2
+    assert row.status == "draft" and await redis_client.get(key) == "1"
+    async with sm() as s_:
+        assert list(await s_.scalars(select(AdminAuditLog.id))) == []
+
+    # Потолок дня — пропуск, состояние не тронуто (`pending` занято — тоже пропуск, 409 busy).
+    assert await gpt_image.auto_start(sm, s, redis_client, post_id=post.id, enqueue=_enqueue) is (
+        False
+    )
+    async with sm() as s_, s_.begin():
+        row = await s_.get(AutopostPost, post.id)
+        assert row is not None
+        row.data = {**row.data, "gpt_image": {**row.data["gpt_image"], "status": "failed"}}
+    monkeypatch.setattr(s, "autopost_gpt_images_per_day", 1)
+    assert await gpt_image.auto_start(sm, s, redis_client, post_id=post.id, enqueue=_enqueue) is (
+        False
+    )
+    assert len(jobs) == 1 and (await _gpt_row(sm, post.id)).data["gpt_image"]["status"] == "failed"
+    assert await redis_client.get(key) == "1"
+    # `ENABLED` важнее `AUTO`.
+    monkeypatch.setattr(s, "autopost_gpt_images_per_day", 5)
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", False)
+    assert await gpt_image.auto_start(sm, s, redis_client, post_id=post.id, enqueue=_enqueue) is (
+        False
+    )
+    assert len(jobs) == 1
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", True)
+
+    # Очередь недоступна — `failed`, квота возвращена, крон не падает.
+    async def _broken(post_id: int, token: str) -> None:
+        raise ConnectionError("queue down")
+
+    assert await gpt_image.auto_start(sm, s, redis_client, post_id=post.id, enqueue=_broken) is (
+        False
+    )
+    row = await _gpt_row(sm, post.id)
+    assert (
+        row.data["gpt_image"]["status"] == "failed" and "очередь" in row.data["gpt_image"]["error"]
+    )
+    assert row.status == "draft" and await redis_client.get(key) == "1"
+
+    # Крон воркера: автозапуск только для черновика образа дня (не `failed`, не «уже есть»).
+    from app.workers import autopost as w
+
+    calls: list[int] = []
+
+    async def _auto(_sm: Any, _s: Any, _r: Any, *, post_id: int, enqueue: Any) -> bool:
+        calls.append(post_id)
+        return True
+
+    monkeypatch.setattr(w.gpt_image, "auto_start", _auto)
+
+    class _P:
+        def __init__(self, pid: int, status: str) -> None:
+            self.id, self.status = pid, status
+
+    outcomes: list[Any] = [_P(7, "draft"), _P(8, "failed"), None]
+
+    async def _gen(*_a: Any, **_k: Any) -> Any:
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(w.service, "generate_daily_look", _gen)
+    ctx: dict[Any, Any] = {"storage": mem_storage}
+    assert await w.autopost_generate_daily(ctx) == "draft" and calls == [7]
+    assert await w.autopost_generate_daily(ctx) == "failed" and calls == [7]
+    assert await w.autopost_generate_daily(ctx) == "exists" and calls == [7]

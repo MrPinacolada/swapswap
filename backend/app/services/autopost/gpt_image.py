@@ -1,0 +1,698 @@
+"""Картинка образа дня через OpenAI `gpt-image-1` (спека tg-autopost §16, D-180).
+
+Владелец собирал постер руками в чате GPT по своему паку (референс + system/style + контракт
+payload) и принял результат; здесь то же самое через API. На входе STYLE REFERENCE пака
+(`assets/autopost/gpt/reference.png`) первой картинкой, затем фото вещей образа `item_1…item_N`
+— те же кадры, что идут в ZIP «Скачать фото» (§15.6, `service.look_photos`: наше превью или
+кадр магазина через SSRF-гард; пэкшоты не нужны). В промпте — тексты пака (`system.md` +
+`user_prompt.md`) и payload из данных поста. PNG ответа проходит `render.prepare_custom_image`
+(те же проверки и JPEG, что у своей картинки §15.2) и встаёт в `custom_image_key` поста:
+собранный креатив остаётся под ним, «Вернуть собранный» работает как в §15.
+
+Payload — только из данных поста, ничего не выдумываем (правило пака): день, строка погоды,
+строка вещей, фраза стилиста (§13), по вещи — слово категории и название без магазина и цены.
+Название магазина, цена и erid в картинку не идут; тест держит белый список ключей.
+
+Поток: CRM «Нарисовать GPT» или крон образа дня → `start` (под локом поста: статус
+`draft|approved`, версия, потолок дня) → задача медиа-очереди `autopost_gpt_image(post_id,
+token)` → `run` (сеть и CPU вне транзакции) → итог под локом поста, только если метка запуска
+не сменилась и пост всё ещё `draft|approved`. Сбой — `failed` с причиной в CRM, без автоповтора;
+креатив шаблона остаётся. Через `foreign_client` (KZ-прокси, D-05): фото и названия товаров
+магазинов и референс дизайна уходят за рубеж, ПД в образе дня нет по построению (§16.3).
+
+Деньги (§16.2): ответ провайдера — строка `feature_usage` (`autopost_gpt_image`, без человека,
+`ref_id` = пост, токены входа и выхода из `usage`), в «Деньгах» строка «Картинки GPT
+автопостинга». Потолок дня списывается при старте (московские сутки) и возвращается только
+если до запроса дело не дошло: ответ пришёл — деньги списаны, как у пэкшотов (§12.4).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from functools import lru_cache
+from typing import Any
+from uuid import uuid4
+
+import httpx
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core import ratelimit
+from app.core.config import Settings
+from app.core.egress import foreign_client
+from app.core.errors import AppError
+from app.models.autopost import AutopostPost, PostLook
+from app.models.enums import AdminAuditAction, AutopostKind
+from app.models.feature_usage import FeatureUsage
+from app.models.shop import ShopProduct, ShopStore
+from app.services import shop_service
+from app.services.autopost import geometry, render, stylist, wording
+from app.services.autopost import gpt_image_state as gs
+from app.services.autopost import service as svc
+from app.services.storage import StorageProvider
+
+_log = logging.getLogger("swap.autopost.gpt_image")
+
+#: Ключ журнала расхода (`feature_usage.feature`) — строка «Картинки GPT автопостинга».
+USAGE_FEATURE = "autopost_gpt_image"
+#: (post_id, token) → задача медиа-очереди.
+GptImageEnqueuer = Callable[[int, str], Awaitable[None]]
+
+#: Тексты и референс пака владельца (§16.4); правятся только вместе с паком.
+ASSETS_DIR = geometry.ASSETS_DIR / "autopost" / "gpt"
+#: Место под payload в `user_prompt.md` — ровно так, как написано в паке.
+PAYLOAD_SLOT = "`[ВСТАВИТЬ DAILY PAYLOAD JSON]`"
+#: Служебная шапка `system.md` (кто и когда слил пак) — модели не нужна.
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->\s*", re.DOTALL)
+
+# ── OpenAI Images API: `POST /v1/images/edits`, multipart ─────────────────────────────────────
+# Имена полей сверены с типами официального python-SDK (openai-python) на 08.10.2026. Сверить с
+# документацией при смене модели: у `gpt-image-1` нет `response_format` (ответ всегда
+# `b64_json`), а несколько картинок на входе — повторяющаяся часть `image[]`.
+FIELD_IMAGE = "image[]"
+FIELD_PROMPT = "prompt"
+FIELD_MODEL = "model"
+FIELD_SIZE = "size"
+FIELD_QUALITY = "quality"
+FIELD_OUTPUT_FORMAT = "output_format"
+FIELD_INPUT_FIDELITY = "input_fidelity"
+FIELD_N = "n"
+#: Портрет 2:3 (§16.1) из перечня `1024x1024 | 1536x1024 | 1024x1536 | auto`.
+SIZE = "1024x1536"
+OUTPUT_FORMAT = "png"
+#: Вещи должны остаться теми же (фасон, цвет, детали): `high`, не `low`.
+INPUT_FIDELITY = "high"
+#: Имя референса в запросе; промпт пака зовёт его STYLE REFERENCE.
+REFERENCE_NAME = "style_reference.png"
+#: Меньше двух фото вещей — образа нет, рисовать нечего (деньги не тратим).
+MIN_PHOTOS = 2
+#: Один повтор на сетевой сбой или 5xx (§16.5); 4xx — сразу отказ: тот же запрос даст тот же
+#: ответ. Пауза короткая: это задача воркера, время не критично.
+RETRY_PAUSE_SEC = 2.0
+_RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
+_MIME = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+#: Подменяется в тестах (как `stylist.client_factory`).
+client_factory: Callable[[float], httpx.AsyncClient] = foreign_client
+sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+#: Ключи payload по контракту пака `03_INPUT_CONTRACT` (§16.1). Сверх них — ничего: тест
+#: держит белый список, чтобы магазин, цена или erid не просочились в картинку.
+PAYLOAD_KEYS = frozenset(
+    {
+        "format",
+        "day_label",
+        "weather_line",
+        "title",
+        "subtitle",
+        "items",
+        "annotations",
+        "footer_line",
+    }
+)
+ITEM_KEYS = frozenset({"id", "category", "garment_description", "photo_ref"})
+
+
+class GptImageError(Exception):
+    """Запрос не состоялся или ответ непригоден. `reason` — короткий код для CRM и лога;
+    `charged` — провайдер ответил 200 (счёт выставлен), `usage` — его факт токенов, если был."""
+
+    def __init__(self, reason: str, *, charged: bool = False, usage: Usage | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.charged = charged
+        self.usage = usage
+
+
+# ── payload и промпт ──────────────────────────────────────────────────────────────────────────
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def item_id(i: int) -> str:
+    return f"item_{i}"
+
+
+def item_photo_ref(i: int) -> str:
+    return f"item_{i}_image"
+
+
+def build_payload(
+    p: AutopostPost,
+    pl: PostLook,
+    products: Sequence[ShopProduct],
+    values: Mapping[str, str | None],
+    *,
+    store_names: Mapping[int, Sequence[str]] | None = None,
+) -> dict[str, Any]:
+    """Payload по контракту пака из данных поста (§16.1). `products` — вещи, у которых есть фото,
+    в порядке состава (`service.look_photos`): `items[i]` описывает картинку `item_{i+1}`.
+    `store_names` — имена магазинов по `store_id`, чтобы ВЫРЕЗАТЬ их из названий (как у
+    стилиста, §13.9); в payload они не идут.
+
+    `day_label` — «В четверг» (`wording.weekday_in` с заглавной); `weather_line` — температуры
+    трёх городов и слово погоды, без дня (как `meta` креатива); `title` — строка вещей `items`;
+    `subtitle` — фраза стилиста, без неё ключа нет; `category` — слово вещи так же, как его
+    берёт строка `items` подписи (`wording.product_word`); `garment_description` — название
+    товара без вендора, магазина и латиницы (`stylist.clean_title`): ни магазина, ни цены, ни
+    erid. `annotations: auto` — рукописные подписи сочиняет модель; `footer_line: null` — как у
+    утверждённого референса."""
+    d = p.for_date or pl.for_date
+    weather = [part for part in (wording.temps_line(pl.temps), values.get("weather")) if part]
+    items: list[dict[str, Any]] = []
+    for i, prod in enumerate(products, 1):
+        category = wording.product_word(prod.title, prod.category_key)
+        drop = (*(store_names or {}).get(prod.store_id, ()), prod.vendor or "")
+        items.append(
+            {
+                "id": item_id(i),
+                "category": category,
+                "garment_description": stylist.clean_title(prod.title, drop=drop) or category,
+                "photo_ref": item_photo_ref(i),
+            }
+        )
+    title = values.get("items") or wording.join_items([it["category"] for it in items])
+    payload: dict[str, Any] = {
+        "format": "portrait_2_3",
+        "day_label": _cap(wording.weekday_in(d)),
+        "weather_line": " · ".join(weather) or None,
+        "title": _cap(title),
+        "items": items,
+        "annotations": "auto",
+        "footer_line": None,
+    }
+    mood = values.get("mood")
+    if mood:
+        payload["subtitle"] = _cap(mood)
+    return payload
+
+
+@lru_cache(maxsize=1)
+def pack_texts() -> tuple[str, str]:
+    """Тексты пака, читаются один раз на процесс: `system.md` без служебной шапки и
+    `user_prompt.md` с местом под payload."""
+    system = _HTML_COMMENT_RE.sub("", (ASSETS_DIR / "system.md").read_text("utf-8")).strip()
+    user = (ASSETS_DIR / "user_prompt.md").read_text("utf-8").strip()
+    if PAYLOAD_SLOT not in user:
+        raise RuntimeError("autopost gpt image: user_prompt.md без места под payload")
+    return system, user
+
+
+@lru_cache(maxsize=1)
+def reference_png() -> bytes:
+    return (ASSETS_DIR / "reference.png").read_bytes()
+
+
+def build_prompt(payload: Mapping[str, Any]) -> str:
+    """Один текст запроса: инструкции пака, затем user-сообщение с подставленным JSON payload
+    (`ensure_ascii=False`: модель читает кириллицу как есть)."""
+    system, user = pack_texts()
+    body = "```json\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```"
+    return f"{system}\n\n{user.replace(PAYLOAD_SLOT, body)}"
+
+
+# ── запрос к OpenAI ───────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Факт токенов ответа. `image_tokens` / `text_tokens` — разбивка входа из
+    `input_tokens_details`, если провайдер её дал; в журнал идут только суммы."""
+
+    input_tokens: int
+    output_tokens: int
+    image_tokens: int | None = None
+    text_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class Generated:
+    png: bytes
+    usage: Usage | None
+
+
+#: Картинки запроса: (имя файла, байты, MIME) — референс первым, затем `item_1…`.
+Images = Sequence[tuple[str, bytes, str]]
+
+
+def _opt_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    return max(int(raw), 0)
+
+
+def usage_of(data: Mapping[str, Any]) -> Usage | None:
+    """`usage` ответа; `None`, если провайдер его не дал или дал не числа. Кривой `usage` не
+    роняет годную картинку: строка расхода тогда без токенов (оценка по качеству в «Деньгах»)."""
+    raw = data.get("usage")
+    if not isinstance(raw, dict):
+        return None
+    details = raw.get("input_tokens_details")
+    det = details if isinstance(details, dict) else {}
+    try:
+        return Usage(
+            input_tokens=max(int(raw.get("input_tokens") or 0), 0),
+            output_tokens=max(int(raw.get("output_tokens") or 0), 0),
+            image_tokens=_opt_int(det.get("image_tokens")),
+            text_tokens=_opt_int(det.get("text_tokens")),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+#: Потолок тела ответа до разбора (security §16 L-3): PNG 1024×1536 в base64 — единицы МБ,
+#: 32 МБ хватает с запасом, а бесконечный ответ подменённого хоста в память не ляжет.
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
+def parse_response(data: Mapping[str, Any]) -> Generated:
+    """`data[0].b64_json` → байты картинки. Ответ 200 без картинки — счёт уже выставлен."""
+    usage = usage_of(data)
+    items = data.get("data")
+    first = items[0] if isinstance(items, list) and items else None
+    b64 = first.get("b64_json") if isinstance(first, dict) else None
+    if not isinstance(b64, str) or not b64:
+        raise GptImageError("no_image", charged=True, usage=usage)
+    try:
+        png = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise GptImageError("bad_base64", charged=True, usage=usage) from exc
+    return Generated(png=png, usage=usage)
+
+
+def request_fields(s: Settings, prompt: str) -> dict[str, str]:
+    """Текстовые поля multipart (без картинок) — одной функцией, чтобы тест видел ровно их."""
+    return {
+        FIELD_MODEL: s.autopost_gpt_image_model,
+        FIELD_PROMPT: prompt,
+        FIELD_SIZE: SIZE,
+        FIELD_QUALITY: s.autopost_gpt_image_quality,
+        FIELD_OUTPUT_FORMAT: OUTPUT_FORMAT,
+        FIELD_INPUT_FIDELITY: INPUT_FIDELITY,
+        FIELD_N: "1",
+    }
+
+
+async def generate(s: Settings, *, prompt: str, images: Images) -> Generated:
+    """Один запрос `images/edits` и один повтор на сетевой сбой или 5xx. 4xx — сразу
+    `http_<код>`: повтор того же тела даст тот же ответ. Ответ пришёл, но не читается
+    (`DecodingError` и прочие `httpx.HTTPError` вне транспорта, кривой JSON) — без повтора: счёт
+    за него уже выставлен. В логи — только код причины, ни тела, ни ключа."""
+    url = f"{s.openai_base_url.rstrip('/')}/v1/images/edits"
+    headers = {"Authorization": f"Bearer {s.openai_api_key}"}
+    fields = request_fields(s, prompt)
+    files = [(FIELD_IMAGE, (name, blob, mime)) for name, blob, mime in images]
+    reason = "transport"
+    for attempt in range(2):
+        if attempt:
+            await sleep(RETRY_PAUSE_SEC)
+        try:
+            async with client_factory(float(s.autopost_gpt_image_timeout_sec)) as client:
+                resp = await client.post(url, headers=headers, data=fields, files=files)
+        except httpx.ReadTimeout as exc:
+            # Запрос ушёл, ответа не дождались: картинка могла быть нарисована и оплачена —
+            # повторять нельзя (второй счёт), считаем оплаченной (security §16 L-5).
+            raise GptImageError("timeout", charged=True) from exc
+        except httpx.TransportError as exc:  # сеть до отправки, включая прокси
+            reason = f"transport:{type(exc).__name__}"
+            continue
+        except httpx.HTTPError as exc:  # DecodingError, TooManyRedirects: ответ есть, но негоден
+            raise GptImageError(f"bad_response:{type(exc).__name__}", charged=True) from exc
+        if resp.status_code in _RETRYABLE_STATUS:
+            reason = f"http_{resp.status_code}"
+            continue
+        if resp.status_code >= 400:
+            raise GptImageError(f"http_{resp.status_code}")
+        if len(resp.content) > MAX_RESPONSE_BYTES:
+            raise GptImageError("too_large", charged=True)
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise GptImageError("malformed_json", charged=True) from exc
+        if not isinstance(data, dict):
+            raise GptImageError("malformed_json", charged=True)
+        return parse_response(data)
+    raise GptImageError(reason)
+
+
+def estimate_usd(s: Settings, usage: Usage) -> float:
+    """Оценка счёта за ответ по прайсу OpenAI — для лога воркера. Здесь разбивка входа ещё
+    есть (картинки и текст по своим ставкам); «Деньги» считают по журналу, где её нет."""
+    if usage.image_tokens is not None and usage.text_tokens is not None:
+        tin = (
+            usage.image_tokens * s.cost_gpt_image_in_usd_mtok
+            + usage.text_tokens * s.cost_gpt_image_text_in_usd_mtok
+        )
+    else:
+        tin = usage.input_tokens * s.cost_gpt_image_in_usd_mtok
+    return (tin + usage.output_tokens * s.cost_gpt_image_out_usd_mtok) / 1e6
+
+
+# ── запуск: кнопка CRM и крон ─────────────────────────────────────────────────────────────────
+
+
+def _now() -> datetime:
+    return svc._now()
+
+
+async def start(
+    session: AsyncSession,
+    s: Settings,
+    redis: Redis,
+    *,
+    post_id: int,
+    version: int | None,
+    actor_id: int | None,
+    actor_ip: str | None,
+    enqueue: GptImageEnqueuer,
+    by_cron: bool = False,
+) -> AutopostPost:
+    """«Нарисовать GPT» (платно, повтор заменяет прежнюю картинку) или автозапуск кроном
+    (`by_cron`: без версии и без аудита, модератора нет). Под локом поста: `draft|approved`,
+    только образ дня; 409 `autopost_gpt_image_unavailable` — выключено, нет ключа или чужое
+    качество; 409 `autopost_gpt_image_busy` — уже рисует; 429 `autopost_quota` — потолок дня.
+    Потолок списывается до записи `pending`; задача не встала в очередь — картинка
+    возвращается в бюджет, запись `failed`."""
+    p = await svc._locked(session, post_id)
+    svc._check(p, version, svc._EDITABLE)
+    if p.kind != AutopostKind.DAILY_LOOK.value:
+        raise AppError("autopost_gpt_image_unsupported", "Картинка GPT: только у образа дня.", 409)
+    reason = gs.unavailable_reason(s)
+    if reason is not None:
+        raise AppError("autopost_gpt_image_unavailable", reason, 409)
+    now = _now()
+    current = gs.read_state(p, now)
+    if current is not None and current.status == gs.PENDING:
+        raise AppError(
+            "autopost_gpt_image_busy", "GPT уже рисует картинку: дождись результата.", 409
+        )
+    await ratelimit.enforce_autopost_gpt_images(redis, s)
+    token = uuid4().hex
+    prev = gs.entry(p) or {}
+    gs.with_entry(
+        p,
+        {
+            "status": gs.PENDING,
+            "error": None,
+            "started_at": now.isoformat(),
+            "token": token,
+            # Повтор поверх применённой картинки GPT: она всё ещё под постом, бейдж остаётся.
+            "applied": bool(prev.get("applied")),
+        },
+    )
+    svc._touch(p)
+    if actor_id is not None and not by_cron:
+        svc._audit(session, AdminAuditAction.AUTOPOST_POST_IMAGE, p, actor_id, actor_ip, "gpt")
+    await session.commit()
+    try:
+        await enqueue(p.id, token)
+    except Exception:  # noqa: BLE001 — очередь недоступна: `failed`, кнопка «ещё раз»
+        _log.warning("autopost gpt image: enqueue failed #%s", p.id)
+        try:
+            await ratelimit.refund_autopost_gpt_image(redis)
+        except Exception:  # noqa: BLE001 — недовозврат лишь ужимает бюджет до конца суток
+            _log.warning("autopost gpt image: quota refund failed #%s", p.id)
+        p = await svc._locked(session, post_id)
+        e = gs.entry(p)
+        if e is not None and e.get("token") == token:
+            gs.with_entry(p, {**e, "status": gs.FAILED, "error": "очередь недоступна"})
+            svc._touch(p)
+        await session.commit()
+    return p
+
+
+async def auto_start(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    redis: Redis,
+    *,
+    post_id: int,
+    enqueue: GptImageEnqueuer,
+) -> bool:
+    """Крон образа дня (§16.6): сразу после коммита черновика — запуск под флагами
+    `AUTOPOST_GPT_IMAGE_ENABLED` и `AUTOPOST_GPT_IMAGE_AUTO`. Внеочередной образ из CRM сюда не
+    попадает (владелец: кнопкой). Любой отказ — выключено, нет ключа, потолок дня, очередь,
+    исключение — warning в лог, черновик живёт как обычно. `True` — задача поставлена."""
+    if not (s.autopost_gpt_image_enabled and s.autopost_gpt_image_auto):
+        return False
+    try:
+        async with sm() as session:
+            p = await start(
+                session,
+                s,
+                redis,
+                post_id=post_id,
+                version=None,
+                actor_id=None,
+                actor_ip=None,
+                enqueue=enqueue,
+                by_cron=True,
+            )
+            st = gs.read_state(p, _now())
+            return st is not None and st.status == gs.PENDING
+    except AppError as exc:
+        _log.warning("autopost gpt image: auto start skipped #%s (%s)", post_id, exc.error)
+    except Exception as exc:  # noqa: BLE001 — картинка не роняет крон образа дня
+        _log.warning("autopost gpt image: auto start failed #%s (%s)", post_id, type(exc).__name__)
+    return False
+
+
+# ── задача воркера ─────────────────────────────────────────────────────────────────────────────
+
+
+def _live(p: AutopostPost, token: str, now: datetime) -> bool:
+    """Запуск ещё актуален: та же метка, `pending` не протух, пост `draft|approved`."""
+    st = gs.read_state(p, now)
+    return (
+        st is not None
+        and st.status == gs.PENDING
+        and st.token == token
+        and p.status in svc._EDITABLE
+    )
+
+
+def _token_matches(p: AutopostPost, token: str) -> bool:
+    e = gs.entry(p)
+    return e is not None and e.get("token") == token
+
+
+async def _store_names(
+    session: AsyncSession, products: Sequence[ShopProduct]
+) -> dict[int, tuple[str, ...]]:
+    """Имена магазинов вещей (и имя программы в сети) — только чтобы вырезать их из названий,
+    как `stylist.load_context`; в запрос они не идут."""
+    store_ids = {prod.store_id for prod in products}
+    if not store_ids:
+        return {}
+    out: dict[int, tuple[str, ...]] = {}
+    for st in await session.scalars(select(ShopStore).where(ShopStore.id.in_(list(store_ids)))):
+        out[int(st.id)] = (st.name, shop_service.brand_name(st.connector_key, st.name))
+    return out
+
+
+def _usage(session: AsyncSession, post_id: int, usage: Usage | None) -> None:
+    session.add(
+        FeatureUsage(
+            feature=USAGE_FEATURE,
+            user_id=None,
+            calls=1,
+            ref_id=post_id,
+            input_tokens=usage.input_tokens if usage else None,
+            output_tokens=usage.output_tokens if usage else None,
+        )
+    )
+
+
+async def run(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    redis: Redis,
+    *,
+    post_id: int,
+    token: str,
+    deps: svc.Deps,
+) -> str:
+    """Картинка одного поста. Исход строкой (логи и тесты): `discarded` (метка сменилась или
+    пост уже не `draft|approved` — ничего не делаем и не платим) | `done` | `failed`.
+
+    Сеть и обработка — вне транзакции; итог — под локом поста только при той же метке. Потолок
+    дня возвращается лишь при отказе ДО запроса (нет образа, нет фото): ответ пришёл — деньги
+    списаны, строка расхода пишется и при `failed` (как `PackshotError.charged`)."""
+    async with sm() as session:
+        p = await session.get(AutopostPost, post_id)
+        if p is None or not _live(p, token, _now()):
+            return "discarded"
+        pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+        if pl is None:
+            return await _fail(sm, redis, post_id, token, "у поста нет образа", refund=True)
+        values = dict((p.data or {}).get("values") or {})
+        try:
+            photos = await svc.look_photos(session, deps, p)
+        except Exception as exc:  # noqa: BLE001 — S3 или CDN магазина
+            _log.warning("autopost gpt image: photos failed #%s (%s)", post_id, type(exc).__name__)
+            return await _fail(
+                sm,
+                redis,
+                post_id,
+                token,
+                f"фото вещей не скачались ({type(exc).__name__})",
+                refund=True,
+            )
+        store_names = await _store_names(session, [prod for prod, _d in photos])
+        members = len(pl.members)
+    if len(photos) < MIN_PHOTOS:
+        return await _fail(sm, redis, post_id, token, "нет фото вещей", refund=True)
+    if len(photos) < members:
+        # Заголовок и правило «ровно столько предметов» назвали бы вещь, фото которой модель не
+        # видела, и она бы её дорисовала (tester §16 L-2). Без полного набора не рисуем.
+        return await _fail(
+            sm, redis, post_id, token, f"нет фото у {members - len(photos)} из вещей", refund=True
+        )
+    products = [prod for prod, _d in photos]
+
+    try:
+        # Сборка промпта и референса — в том же `try` (tester §16 L-5): битый ассет должен дать
+        # `failed` с причиной, а не `pending` до stale.
+        prompt = build_prompt(build_payload(p, pl, products, values, store_names=store_names))
+        images: list[tuple[str, bytes, str]] = [(REFERENCE_NAME, reference_png(), "image/png")]
+        for i, (_prod, data) in enumerate(photos, 1):
+            ext = svc._image_ext(data) or "jpg"
+            images.append((f"{item_id(i)}.{ext}", data, _MIME.get(ext, "image/jpeg")))
+        # Общий бюджет на запрос с повтором (tester §16 L-3): таймаут httpx пофазный, а срыв по
+        # таймауту задачи ARQ оставил бы `pending` без причины.
+        async with asyncio.timeout(
+            2 * float(s.autopost_gpt_image_timeout_sec) + RETRY_PAUSE_SEC + 10
+        ):
+            gen = await generate(s, prompt=prompt, images=images)
+    except TimeoutError:
+        _log.warning("autopost gpt image: overall timeout #%s", post_id)
+        return await _fail(sm, redis, post_id, token, "timeout", charged=True)
+    except GptImageError as exc:
+        _log.warning("autopost gpt image: request failed #%s (%s)", post_id, exc.reason)
+        return await _fail(
+            sm, redis, post_id, token, exc.reason, usage=exc.usage, charged=exc.charged
+        )
+    except Exception as exc:  # noqa: BLE001 — клиент не собрался и прочее без своего кода
+        _log.warning("autopost gpt image: unexpected #%s (%s)", post_id, type(exc).__name__)
+        return await _fail(sm, redis, post_id, token, f"exception:{type(exc).__name__}")
+    try:
+        jpeg = await asyncio.to_thread(render.prepare_custom_image, gen.png)
+    except render.RenderError as exc:
+        _log.warning("autopost gpt image: result rejected #%s", post_id)
+        return await _fail(
+            sm,
+            redis,
+            post_id,
+            token,
+            f"картинка не прошла проверку: {exc}",
+            usage=gen.usage,
+            charged=True,
+        )
+    if gen.usage is not None:
+        _log.info(
+            "autopost gpt image: #%s drawn, tokens in=%s out=%s, ≈ $%.3f",
+            post_id,
+            gen.usage.input_tokens,
+            gen.usage.output_tokens,
+            estimate_usd(s, gen.usage),
+        )
+    return await _done(sm, deps.storage, post_id, token, jpeg, gen.usage)
+
+
+async def _done(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    post_id: int,
+    token: str,
+    jpeg: bytes,
+    usage: Usage | None,
+) -> str:
+    """Применить картинку под локом поста. Файл кладётся ДО коммита и только при живой метке:
+    строка никогда не указывает на то, чего нет в хранилище, а опоздавший результат файла не
+    оставляет. Прежняя своя картинка удаляется после коммита (best effort, как в §15)."""
+    key = f"tgpost/posts/{uuid4().hex}.jpg"
+    old: str | None = None
+    applied = False
+    async with sm() as session:
+        p = await session.scalar(
+            select(AutopostPost).where(AutopostPost.id == post_id).with_for_update()
+        )
+        _usage(session, post_id, usage)  # ответ пришёл — счёт выставлен при любом исходе
+        if p is not None and _live(p, token, _now()):
+            e = gs.entry(p) or {}
+            try:
+                await storage.put(key, jpeg, "image/jpeg")
+            except Exception as exc:  # noqa: BLE001 — S3 лёг: счёт остаётся, итог `failed`
+                _log.warning(
+                    "autopost gpt image: store failed #%s (%s)", post_id, type(exc).__name__
+                )
+                gs.with_entry(p, {**e, "status": gs.FAILED, "error": "хранилище недоступно"})
+                svc._touch(p)
+                await session.commit()
+                return "failed"
+            old = p.custom_image_key
+            p.custom_image_key = key
+            gs.with_entry(
+                p,
+                {
+                    **e,
+                    "status": gs.DONE,
+                    "error": None,
+                    "finished_at": _now().isoformat(),
+                    "applied": True,
+                },
+            )
+            svc._touch(p)
+            applied = True
+        try:
+            await session.commit()
+        except Exception:
+            if applied:
+                await svc._delete_files(storage, [key])
+            raise
+    if not applied:
+        return "discarded"
+    if old:
+        await svc._delete_files(storage, [old])
+    return "done"
+
+
+async def _fail(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    post_id: int,
+    token: str,
+    error: str,
+    *,
+    usage: Usage | None = None,
+    charged: bool = False,
+    refund: bool = False,
+) -> str:
+    if refund:
+        try:
+            await ratelimit.refund_autopost_gpt_image(redis)
+        except Exception:  # noqa: BLE001 — недовозврат лишь ужимает бюджет до конца суток
+            _log.warning("autopost gpt image: quota refund failed #%s", post_id)
+    async with sm() as session:
+        p = await session.scalar(
+            select(AutopostPost).where(AutopostPost.id == post_id).with_for_update()
+        )
+        if charged:
+            _usage(session, post_id, usage)
+        if p is not None and _token_matches(p, token):
+            e = gs.entry(p) or {}
+            gs.with_entry(p, {**e, "status": gs.FAILED, "error": error[:300]})
+            svc._touch(p)
+        await session.commit()
+    return "failed"

@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 
 from app.api.deps import (
+    AutopostGptImageEnqueueDep,
     AutopostPackshotEnqueueDep,
     AutopostSendEnqueueDep,
     ModeratorUser,
@@ -49,7 +50,7 @@ from app.schemas.autopost import (
     TextTemplatePatchIn,
 )
 from app.services import admin_account_service
-from app.services.autopost import packshots, placeholders
+from app.services.autopost import gpt_image, packshots, placeholders
 from app.services.autopost import service as svc
 
 router = APIRouter(prefix="/admin/autopost", tags=["admin"])
@@ -423,6 +424,34 @@ async def clear_post_image(
         actor_ip=_ip(request),
     )
     return await svc.post_out(session, storage, get_settings(), p)
+
+
+@router.post("/posts/{post_id}/gpt-image", response_model=PostOut)
+async def gpt_image_post(
+    post_id: int,
+    body: PostVersionIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    enqueue: AutopostGptImageEnqueueDep,
+    redis: RedisDep,
+    request: Request,
+) -> PostOut:
+    """§16: «Нарисовать GPT» — картинка образа дня через OpenAI, платно; повтор заменяет прежнюю
+    (draft|approved). 409 `autopost_gpt_image_unavailable` — выключено или нет ключа (причина в
+    message); 409 `autopost_gpt_image_busy` — уже рисует; 429 `autopost_quota` — потолок дня."""
+    s = get_settings()
+    p = await gpt_image.start(
+        session,
+        s,
+        redis,
+        post_id=post_id,
+        version=body.version,
+        actor_id=mod.id,
+        actor_ip=_ip(request),
+        enqueue=enqueue,
+    )
+    return await svc.post_out(session, storage, s, p)
 
 
 @router.get("/posts/{post_id}/photos.zip")

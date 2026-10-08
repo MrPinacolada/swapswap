@@ -254,6 +254,32 @@ def stylist_call_rub_est(s: Settings, fx: FxRate) -> float:
     )
 
 
+#: §16.2 спеки tg-autopost: оценка ОДНОЙ картинки `gpt-image-1` 1024×1536 без факта `usage`
+#: (подпись единицы в сетке «Фичи» и строки журнала, где провайдер токенов не дал). Выход по
+#: прайсу OpenAI на 08.10 для портрета: `high` ≈ 6240 токенов, `medium` ≈ 1568, `low` ≈ 272;
+#: прочие качества (`xhigh`, `max`, `auto`) считаем как `high`. Вход ≈ 3000: референс пака,
+#: 3–4 фото вещей и текст пака; весь вход — по ставке картинок (см. `cost_gpt_image_*`).
+_GPT_IMAGE_IN_TOKENS_EST = 3000
+_GPT_IMAGE_OUT_TOKENS_EST: dict[str, int] = {"low": 272, "medium": 1568, "high": 6240}
+
+
+def gpt_image_tokens_rub(s: Settings, fx: FxRate, *, in_tokens: int, out_tokens: int) -> float:
+    """Рубли за токены `gpt-image-1` по ставкам `cost_gpt_image_in/out` — единственная формула
+    строки «Картинки GPT автопостинга». Вход целиком по ставке картинок: журнал разбивки входа
+    не хранит, а текст в нём — единицы процентов."""
+    usd = (
+        in_tokens * s.cost_gpt_image_in_usd_mtok + out_tokens * s.cost_gpt_image_out_usd_mtok
+    ) / 1e6
+    return usd * fx.rate
+
+
+def gpt_image_call_rub_est(s: Settings, fx: FxRate) -> float:
+    out = _GPT_IMAGE_OUT_TOKENS_EST.get(
+        s.autopost_gpt_image_quality, _GPT_IMAGE_OUT_TOKENS_EST["high"]
+    )
+    return gpt_image_tokens_rub(s, fx, in_tokens=_GPT_IMAGE_IN_TOKENS_EST, out_tokens=out)
+
+
 def _detect_call_rub(s: Settings, fx: FxRate) -> float:
     """Один вызов «Определить вещь по фото» (Haiku, один кадр). Вынесено из `features()`, чтобы
     помесячная сетка (`money_monthly`) считала по той же формуле, а не по своей копии."""

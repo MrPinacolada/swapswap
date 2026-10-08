@@ -327,7 +327,8 @@ export function packshotProgress(post: AutopostPost): { done: number; total: num
 
 /** Все пэкшоты образа готовы, а креатив ещё не из них (§12.4). При своей картинке (§15) не
  *  считается: в канал уйдёт она, перерисовывать собранный креатив незачем (бэк и так отдаёт
- *  `packshot_ready: true`, проверка здесь — на случай, если флаг отстал). */
+ *  `packshot_ready: true`, проверка здесь — на случай, если флаг отстал). Картинка GPT (§16)
+ *  приходит тем же `image_custom`, так что блоки пэкшотов и раскладки прячутся и для неё. */
 export function packshotUnrendered(post: AutopostPost): boolean {
   const members = post.look?.members ?? []
   return (
@@ -360,6 +361,28 @@ export function packshotErrorText(e: unknown): string | null {
   if (e.code === 'autopost_layout_required') return 'Сначала сохрани раскладку в «Разложить».'
   if (e.code === 'autopost_layout_unsupported') return e.message || 'У этого креатива нет холста.'
   if (e.code === 'autopost_layout_invalid') return e.message || 'Раскладка не прошла проверку.'
+  return null
+}
+
+// ── §16: картинка образа дня от GPT ───────────────────────────────────────────────────────────
+
+/** Пост ждёт воркера картинки GPT — страница опрашивает его раз в 5 с, пока так (как пэкшоты).
+ *  Только там, где итог вообще может записаться: воркер пишет его лишь в `draft|approved`. */
+export function gptImagePending(post: AutopostPost): boolean {
+  return (
+    post.kind === 'daily_look' &&
+    (post.status === 'draft' || post.status === 'approved') &&
+    post.gpt_image?.status === 'pending'
+  )
+}
+
+/** 409/429 «Нарисовать GPT» — тостом с `message` бэка как есть; запас на случай пустого.
+ *  Проверять ДО `isVersionConflict`: оба отказа 409, но это не чужая версия поста. */
+export function gptImageErrorText(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null
+  if (e.code === 'autopost_gpt_image_unavailable') return e.message || 'Картинки GPT сейчас выключены.'
+  if (e.code === 'autopost_gpt_image_busy') return e.message || 'GPT уже рисует картинку, дождись результата.'
+  if (e.code === 'autopost_quota') return e.message || 'Дневной лимит картинок GPT исчерпан.'
   return null
 }
 

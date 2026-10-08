@@ -24,6 +24,7 @@ from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
 from app.services.weather import WeatherProvider, make_weather_provider
 from app.workers.enqueue import (
+    enqueue_autopost_gpt_image,
     enqueue_autopost_packshot,
     enqueue_autopost_send,
     enqueue_bg_removal,
@@ -56,6 +57,8 @@ ShopPhotosEnqueuer = Callable[[int], Awaitable[bool]]
 AutopostSendEnqueuer = Callable[[int, int, datetime], Awaitable[None]]
 # §12.1: (post_id, product_id, метка запуска) → пэкшот вещи образа в очереди медиа.
 AutopostPackshotEnqueuer = Callable[[int, int, str], Awaitable[None]]
+#: §16: (post_id, token) → задача картинки GPT в медиа-очереди.
+AutopostGptImageEnqueuer = Callable[[int, str], Awaitable[None]]
 
 
 def admin_revoked_key(jti: str) -> str:
@@ -407,6 +410,11 @@ def get_autopost_packshot_enqueuer() -> AutopostPackshotEnqueuer:
     return enqueue_autopost_packshot
 
 
+def get_autopost_gpt_image_enqueuer() -> AutopostGptImageEnqueuer:
+    """§16: картинка образа дня через GPT. Зависимостью — тесты подменяют её."""
+    return enqueue_autopost_gpt_image
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -427,5 +435,8 @@ ShopPhotosEnqueueDep = Annotated[ShopPhotosEnqueuer, Depends(get_shop_photos_enq
 AutopostSendEnqueueDep = Annotated[AutopostSendEnqueuer, Depends(get_autopost_send_enqueuer)]
 AutopostPackshotEnqueueDep = Annotated[
     AutopostPackshotEnqueuer, Depends(get_autopost_packshot_enqueuer)
+]
+AutopostGptImageEnqueueDep = Annotated[
+    AutopostGptImageEnqueuer, Depends(get_autopost_gpt_image_enqueuer)
 ]
 WeatherDep = Annotated[WeatherProvider, Depends(get_weather_provider)]

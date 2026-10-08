@@ -22,6 +22,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from redis.asyncio import Redis
@@ -363,6 +364,39 @@ async def take_autopost_stylist_call(redis: Redis, settings: Settings) -> bool:
     и генератор идёт запасным путём без оплаты. Не исключение: образ собирается всегда."""
     cap = settings.autopost_stylist_per_day
     return await _take_global_day_amount(redis, autopost_stylist_key(), cap, 1) is None
+
+
+#: Москва без перехода на летнее время: фиксированный сдвиг, как `autopost/scheduling.MSK`.
+_MSK = timedelta(hours=3)
+
+
+def _msk_day() -> str:
+    return (datetime.now(UTC) + _MSK).date().isoformat()
+
+
+def autopost_gpt_image_key() -> str:
+    """§16.2: потолок картинок GPT — по МОСКОВСКИМ суткам, а не UTC, как остальные квоты
+    автопостинга: крон рисует образ ДНЯ в 07:09 МСК, и «пять в сутки» должны считаться по тому
+    же дню, что и сам образ."""
+    return f"rl:autopost:gpt_image:{_msk_day()}"
+
+
+async def enforce_autopost_gpt_images(redis: Redis, settings: Settings) -> None:
+    """Одна картинка из суточного бюджета `autopost_gpt_images_per_day` (крон и кнопка CRM
+    разом). Сверх — 429 `autopost_quota`; крон на него пропускает автозапуск с записью в лог."""
+    cap = settings.autopost_gpt_images_per_day
+    left = await _take_global_day_amount(redis, autopost_gpt_image_key(), cap, 1)
+    if left is not None:
+        raise AutopostQuotaExceeded(
+            f"Дневной лимит картинок GPT: {cap} в сутки, на сегодня все израсходованы. "
+            "Продолжишь завтра."
+        )
+
+
+async def refund_autopost_gpt_image(redis: Redis) -> None:
+    """Вернуть картинку в бюджет, когда до запроса к OpenAI дело не дошло (задача не встала в
+    очередь, нет фото вещей). Ответ пришёл — не возвращается: деньги списаны."""
+    await redis.decrby(autopost_gpt_image_key(), 1)
 
 
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком

@@ -119,6 +119,20 @@ export interface AutopostLookStylist {
   why: string | null
 }
 
+/** §16: картинка образа дня от GPT. `pending` — воркер рисует (30–90 с); `done` — встала как
+ *  своя картинка (§15, `image_custom: true`); `failed` — причина в `error`, автоповтора нет.
+ *  Зависший `pending` старше 15 минут бэк отдаёт как `failed` при чтении. */
+export type AutopostGptImageStatus = 'pending' | 'done' | 'failed'
+
+export interface AutopostGptImage {
+  status: AutopostGptImageStatus
+  error: string | null
+  started_at: string | null
+  /** Текущая своя картинка поста нарисована GPT (бейдж «картинка GPT»); повтор поверх неё
+   *  флаг не снимает, ручная загрузка снимает запись целиком. */
+  applied: boolean
+}
+
 export interface AutopostDealInfo {
   id: number
   /** null — у несобравшегося поста значений нет. */
@@ -166,6 +180,11 @@ export interface AutopostPost {
    *  а `packshot_ready` и `layout_ready` приходят `true` (гейты §12 и §14 не действуют);
    *  собранный креатив лежит под ней, «Вернуть собранный» снимает её без перерисовки. */
   image_custom: boolean
+  /** §16.6: состояние картинки GPT (null — не запускали). «Своя картинка» руками и «Вернуть
+   *  собранный» сбрасывают в null; при `done` `image_custom === true` и `image_url` — она. */
+  gpt_image: AutopostGptImage | null
+  /** §16.6: почему «Нарисовать GPT» недоступна (выключено, нет ключа); null — доступна. */
+  gpt_image_reason: string | null
 }
 
 export interface AutopostPostPage {
@@ -316,6 +335,14 @@ export function uploadPostImage(id: number, version: number, file: File): Promis
 /** «Вернуть собранный»: снимает свою картинку, собранный креатив показывается снова без перерисовки. */
 export function clearPostImage(id: number, version: number): Promise<AutopostPost> {
   return post<AutopostPost>(`/posts/${id}/image/clear`, { version })
+}
+
+/** §16.6: «Нарисовать GPT» — только `daily_look` в `draft|approved`, платно, повтор заменяет
+ *  прежнюю. Ответ — пост с `gpt_image.status === 'pending'`; итог приходит опросом. 409 версии и
+ *  статуса как у остальных; 409 `autopost_gpt_image_unavailable` (message почему) и
+ *  `autopost_gpt_image_busy`, 429 `autopost_quota` — потолок дня. */
+export function requestGptImage(id: number, version: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/gpt-image`, { version })
 }
 
 /** §15.6: «Скачать фото» — один ZIP с фото вещей образа и готовыми пэкшотами (у сделки одно

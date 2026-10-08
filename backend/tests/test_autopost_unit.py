@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import json
 import math
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -20,12 +22,14 @@ from redis.exceptions import RedisError
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.models.autopost import AutopostTextTemplate
+from app.models.autopost import AutopostPost, AutopostTextTemplate, PostLook
 from app.models.enums import AutopostKind
 from app.models.shop import ShopProduct
 from app.models.shop_product_features import ShopProductFeatures
 from app.services.autopost import (
     geometry,
+    gpt_image,
+    gpt_image_state,
     links,
     placeholders,
     render,
@@ -508,6 +512,8 @@ def test_stylist_payload_is_product_only() -> None:
         ("  ,Юбка миди - ", (), "Юбка миди"),
         ("ZARINA basic", ("ZARINA",), ""),
         (None, (), ""),
+        # Обратные кавычки и переводы строк не доходят до JSON-блока промпта (security §16 L-4).
+        ("Платье ```\nмакси", (), "Платье макси"),
     ],
 )
 def test_stylist_clean_title(title: str | None, drop: tuple[str, ...], want: str) -> None:
@@ -1476,3 +1482,346 @@ def test_assemble_look_never_puts_sandals_in_the_cold() -> None:
     # В тепло босоножки берутся как обычно.
     warm = assemble_look(only_sandals, Conditions(t_ref=24.0), n=3, seed=1)
     assert warm is not None and any(p.category_key == "FOOTWEAR_SANDALS" for _s, p in warm)
+
+
+# ── §16: картинка образа дня через GPT — payload, промпт, запрос, состояние ───────────────────
+
+
+def _gpt_post(
+    mood: str | None,
+) -> tuple[AutopostPost, PostLook, list[ShopProduct], dict[str, str | None]]:
+    """Пост образа дня на четверг 8 октября: три вещи (бренд и магазин в названиях, цена) и
+    значения плейсхолдеров — ровно то, из чего собирается payload."""
+    d = date(2026, 10, 8)
+    temps = {"msk": 12, "kzn": 12, "spb": 11}
+    products = [
+        _sp(1, 10, "TOPS_SWEATERS", "Джемпер ZARINA basic", vendor="ZARINA", price=2990),
+        _sp(2, 20, "BOTTOMS_SKIRTS", "Юбка миди Love Republic", vendor="Love Republic"),
+        _sp(3, 30, "FOOTWEAR_BOOTS", "Ботильоны кожаные Магазин Три"),
+    ]
+    words = [wording.product_word(p.title, p.category_key) for p in products]
+    values = look_values(temps, ["clouds", "clouds", "clear"], words, d, mood=mood)
+    pl = PostLook(
+        public_id="abcdefghij",
+        for_date=d,
+        temps=temps,
+        members=[{"product_id": p.id, "slot": "TOP"} for p in products],
+        title="Образ дня",
+    )
+    post = AutopostPost(
+        kind="daily_look", status="draft", data={"values": values, "temps": temps}, for_date=d
+    )
+    return post, pl, products, values
+
+
+def test_gpt_image_payload_is_whitelisted_and_from_post_data() -> None:
+    """§16.1: только данные поста по контракту пака — белый список ключей, день с заглавной,
+    строка погоды без дня, `subtitle` только при фразе стилиста; ни магазина, ни бренда, ни
+    цены, ни erid."""
+    post, pl, products, values = _gpt_post("сегодня хочется тепла и уюта")
+    payload = gpt_image.build_payload(
+        post, pl, products, values, store_names={30: ("Магазин Три", "МАГАЗИН ТРИ")}
+    )
+    assert set(payload) == gpt_image.PAYLOAD_KEYS
+    assert all(set(it) == gpt_image.ITEM_KEYS for it in payload["items"])
+    assert payload["format"] == "portrait_2_3"
+    assert payload["day_label"] == "В четверг"
+    assert payload["weather_line"] == "Москва +12° · Казань +12° · Питер +11° · облачно"
+    assert payload["title"] == "Джемпер, юбка и ботильоны"
+    assert payload["subtitle"] == "Сегодня хочется тепла и уюта"
+    assert payload["annotations"] == "auto" and payload["footer_line"] is None
+    assert [it["id"] for it in payload["items"]] == ["item_1", "item_2", "item_3"]
+    assert [it["photo_ref"] for it in payload["items"]] == [
+        "item_1_image",
+        "item_2_image",
+        "item_3_image",
+    ]
+    assert [it["category"] for it in payload["items"]] == ["джемпер", "юбка", "ботильоны"]
+    assert payload["items"][0]["garment_description"] == "Джемпер"
+    assert payload["items"][2]["garment_description"] == "Ботильоны кожаные"
+    blob = json.dumps(payload, ensure_ascii=False)
+    for leak in ("ZARINA", "Love Republic", "Магазин", "2990", "erid", "store", "price"):
+        assert leak not in blob
+    # Без фразы стилиста ключа `subtitle` нет вовсе (пак: ничего не выдумываем).
+    post2, pl2, products2, values2 = _gpt_post(None)
+    payload2 = gpt_image.build_payload(post2, pl2, products2, values2)
+    assert "subtitle" not in payload2
+    assert set(payload2) == gpt_image.PAYLOAD_KEYS - {"subtitle"}
+
+
+def test_gpt_image_prompt_is_pack_plus_payload() -> None:
+    post, pl, products, values = _gpt_post(None)
+    prompt = gpt_image.build_prompt(gpt_image.build_payload(post, pl, products, values))
+    assert "SYSTEM INSTRUCTIONS" in prompt and "Visual specification" in prompt
+    assert '"day_label": "В четверг"' in prompt
+    assert gpt_image.PAYLOAD_SLOT not in prompt and "<!--" not in prompt
+    assert (
+        prompt.index("SYSTEM INSTRUCTIONS")
+        < prompt.index("Per-run user prompt")
+        < prompt.index('"day_label"')
+    )
+    # Файлы пака читаются один раз на процесс.
+    assert gpt_image.pack_texts() is gpt_image.pack_texts()
+    assert gpt_image.reference_png()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def _gpt_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    s = get_settings()
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", True)
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(s, "openai_base_url", "https://api.openai.com")
+    monkeypatch.setattr(s, "autopost_gpt_image_model", "gpt-image-1")
+    monkeypatch.setattr(s, "autopost_gpt_image_quality", "high")
+    monkeypatch.setattr(s, "autopost_gpt_image_timeout_sec", 120)
+    monkeypatch.setattr(gpt_image, "sleep", _no_sleep)
+    return s
+
+
+def _fake_gpt(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+
+    def _h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return handler(req)  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(
+        gpt_image,
+        "client_factory",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(_h), timeout=timeout),
+    )
+    return seen
+
+
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+_GPT_IMAGES = [
+    ("style_reference.png", _PNG_BYTES, "image/png"),
+    ("item_1.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg"),
+    ("item_2.png", _PNG_BYTES, "image/png"),
+]
+
+
+def _image_reply(png: bytes, usage: dict[str, Any] | None) -> httpx.Response:
+    body: dict[str, Any] = {
+        "created": 1,
+        "data": [{"b64_json": base64.b64encode(png).decode()}],
+        "size": "1024x1536",
+        "quality": "high",
+        "output_format": "png",
+    }
+    if usage is not None:
+        body["usage"] = usage
+    return httpx.Response(200, json=body)
+
+
+@pytest.mark.asyncio
+async def test_gpt_image_request_fields_and_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Поля multipart `images/edits` по типам SDK: `image[]` — референс первым, затем вещи;
+    `model`, `prompt`, `size=1024x1536`, `quality`, `output_format=png`, `input_fidelity=high`,
+    `n=1`; без `response_format`. Ответ: `data[0].b64_json` и `usage` с разбивкой входа."""
+    s = _gpt_settings(monkeypatch)
+    usage = {
+        "input_tokens": 12000,
+        "output_tokens": 6240,
+        "total_tokens": 18240,
+        "input_tokens_details": {"image_tokens": 11000, "text_tokens": 1000},
+    }
+    seen = _fake_gpt(monkeypatch, lambda _r: _image_reply(_PNG_BYTES, usage))
+    gen = await gpt_image.generate(s, prompt="нарисуй", images=_GPT_IMAGES)
+    assert gen.png == _PNG_BYTES
+    assert gen.usage == gpt_image.Usage(12000, 6240, 11000, 1000)
+    # Оценка по прайсу: картинки и текст входа по своим ставкам, выход — по своей.
+    want = (11000 * 10.0 + 1000 * 5.0 + 6240 * 40.0) / 1e6
+    assert gpt_image.estimate_usd(s, gen.usage) == pytest.approx(want)
+    assert gpt_image.estimate_usd(s, gpt_image.Usage(12000, 6240)) == pytest.approx(
+        (12000 * 10.0 + 6240 * 40.0) / 1e6
+    )
+
+    assert len(seen) == 1
+    req = seen[0]
+    assert str(req.url) == "https://api.openai.com/v1/images/edits"
+    assert req.headers["authorization"] == "Bearer k"
+    assert req.headers["content-type"].startswith("multipart/form-data")
+    body = req.content
+    for name, value in gpt_image.request_fields(s, "нарисуй").items():
+        assert f'name="{name}"\r\n\r\n{value}\r\n'.encode() in body, name
+    assert gpt_image.request_fields(s, "p") == {
+        "model": "gpt-image-1",
+        "prompt": "p",
+        "size": "1024x1536",
+        "quality": "high",
+        "output_format": "png",
+        "input_fidelity": "high",
+        "n": "1",
+    }
+    assert b'name="response_format"' not in body
+    names = re.findall(rb'name="image\[\]"; filename="([^"]+)"', body)
+    assert names == [b"style_reference.png", b"item_1.jpg", b"item_2.png"]
+    assert b"Content-Type: image/jpeg" in body and b"Content-Type: image/png" in body
+
+
+@pytest.mark.asyncio
+async def test_gpt_image_retries_5xx_and_network_but_not_4xx(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _gpt_settings(monkeypatch)
+    replies = iter([httpx.Response(503), _image_reply(_PNG_BYTES, None)])
+    seen = _fake_gpt(monkeypatch, lambda _r: next(replies))
+    gen = await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert gen.png == _PNG_BYTES and gen.usage is None and len(seen) == 2
+
+    # 4xx — сразу, без повтора; счёт не выставлен.
+    for status in (400, 429):
+        seen = _fake_gpt(monkeypatch, lambda _r, st=status: httpx.Response(st, json={"error": {}}))
+        with pytest.raises(gpt_image.GptImageError) as e1:
+            await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+        assert e1.value.reason == f"http_{status}" and e1.value.charged is False
+        assert len(seen) == 1
+
+    def _down(req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=req)
+
+    seen = _fake_gpt(monkeypatch, _down)
+    with pytest.raises(gpt_image.GptImageError) as e2:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e2.value.reason == "transport:ConnectError" and len(seen) == 2
+
+    # Ответ пришёл, но негоден — без повтора, счёт выставлен.
+    def _broken(req: httpx.Request) -> httpx.Response:
+        raise httpx.DecodingError("bad gzip", request=req)
+
+    seen = _fake_gpt(monkeypatch, _broken)
+    with pytest.raises(gpt_image.GptImageError) as e3:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e3.value.reason == "bad_response:DecodingError" and e3.value.charged is True
+    assert len(seen) == 1
+
+    seen = _fake_gpt(
+        monkeypatch,
+        lambda _r: httpx.Response(
+            200, json={"data": [], "usage": {"input_tokens": 5, "output_tokens": 0}}
+        ),
+    )
+    with pytest.raises(gpt_image.GptImageError) as e4:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e4.value.reason == "no_image" and e4.value.charged is True
+    assert e4.value.usage == gpt_image.Usage(5, 0) and len(seen) == 1
+
+    seen = _fake_gpt(monkeypatch, lambda _r: httpx.Response(200, content=b"<html>"))
+    with pytest.raises(gpt_image.GptImageError) as e5:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e5.value.reason == "malformed_json" and e5.value.charged is True
+
+    seen = _fake_gpt(
+        monkeypatch, lambda _r: httpx.Response(200, json={"data": [{"b64_json": "@"}]})
+    )
+    with pytest.raises(gpt_image.GptImageError) as e6:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e6.value.reason == "bad_base64" and e6.value.charged is True
+
+    # Таймаут чтения: запрос ушёл, картинка могла быть оплачена — без повтора, счёт выставлен.
+    def _slow(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=req)
+
+    seen = _fake_gpt(monkeypatch, _slow)
+    with pytest.raises(gpt_image.GptImageError) as e7:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e7.value.reason == "timeout" and e7.value.charged is True and len(seen) == 1
+
+    # Тело больше потолка в память и в разбор не идёт (security L-3).
+    monkeypatch.setattr(gpt_image, "MAX_RESPONSE_BYTES", 64)
+    seen = _fake_gpt(monkeypatch, lambda _r: httpx.Response(200, content=b"x" * 65))
+    with pytest.raises(gpt_image.GptImageError) as e8:
+        await gpt_image.generate(s, prompt="p", images=_GPT_IMAGES[:2])
+    assert e8.value.reason == "too_large" and e8.value.charged is True
+
+
+def test_gpt_image_usage_of_and_state() -> None:
+    assert gpt_image.usage_of({}) is None
+    assert gpt_image.usage_of({"usage": {"input_tokens": "много"}}) is None
+    assert gpt_image.usage_of({"usage": {"input_tokens": 10, "output_tokens": 2}}) == (
+        gpt_image.Usage(10, 2, None, None)
+    )
+    assert gpt_image.usage_of(
+        {
+            "usage": {
+                "input_tokens": -1,
+                "output_tokens": None,
+                "input_tokens_details": {"image_tokens": 3},
+            }
+        }
+    ) == gpt_image.Usage(0, 0, 3, None)
+
+    now = datetime(2026, 10, 8, 10, 0, tzinfo=UTC)
+    p = AutopostPost(kind="daily_look", status="draft", data={"values": {}})
+    assert gpt_image_state.read_state(p, now) is None
+    fresh = (now - timedelta(minutes=5)).isoformat()
+    gpt_image_state.with_entry(
+        p, {"status": "pending", "error": None, "started_at": fresh, "token": "t"}
+    )
+    assert p.data["values"] == {}  # соседние ключи `data` не тронуты
+    assert gpt_image_state.read_state(p, now) == gpt_image_state.State(
+        "pending", started_at=now - timedelta(minutes=5), token="t"
+    )
+    # Зависший `pending` — `failed` при чтении, в базе как был.
+    entry = gpt_image_state.entry(p)
+    assert entry is not None
+    stale = (now - timedelta(minutes=16)).isoformat()
+    gpt_image_state.with_entry(p, {**entry, "started_at": stale})
+    st = gpt_image_state.read_state(p, now)
+    assert st is not None and st.status == "failed" and st.error == gpt_image_state.STALE_ERROR
+    assert p.data["gpt_image"]["status"] == "pending"
+    gpt_image_state.with_entry(p, {"status": "failed", "error": "http_400", "token": "t"})
+    st = gpt_image_state.read_state(p, now)
+    assert st is not None and st.status == "failed" and st.error == "http_400"
+    gpt_image_state.with_entry(p, {"status": "done", "token": "t", "started_at": fresh})
+    st = gpt_image_state.read_state(p, now)
+    assert st is not None and st.status == "done" and st.error is None
+    gpt_image_state.with_entry(p, {"status": "weird"})
+    assert gpt_image_state.read_state(p, now) is None
+    gpt_image_state.with_entry(p, None)
+    assert "gpt_image" not in p.data
+
+
+def test_gpt_image_unavailable_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _gpt_settings(monkeypatch)
+    assert gpt_image_state.unavailable_reason(s) is None
+    monkeypatch.setattr(s, "autopost_gpt_image_quality", "ultra")
+    reason = gpt_image_state.unavailable_reason(s)
+    assert reason is not None and "качество" in reason and "high" in reason
+    monkeypatch.setattr(s, "openai_base_url", "http://proxy.local")
+    reason = gpt_image_state.unavailable_reason(s)
+    assert reason is not None and "https://" in reason  # ключ в заголовке, только TLS
+    monkeypatch.setattr(s, "openai_api_key", "")
+    reason = gpt_image_state.unavailable_reason(s)
+    assert reason is not None and "OPENAI_API_KEY" in reason
+    monkeypatch.setattr(s, "autopost_gpt_image_enabled", False)
+    reason = gpt_image_state.unavailable_reason(s)
+    assert reason is not None and "AUTOPOST_GPT_IMAGE_ENABLED" in reason
+    # Выключено по умолчанию, автозапуск тоже; потолок 5 (владелец 08.10).
+    assert Settings.model_fields["autopost_gpt_image_enabled"].default is False
+    assert Settings.model_fields["autopost_gpt_image_auto"].default is False
+    assert Settings.model_fields["autopost_gpt_images_per_day"].default == 5
+    assert Settings.model_fields["autopost_gpt_image_quality"].default == "high"
+
+
+def test_gpt_image_job_timeout_below_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    stale = int(gpt_image_state.STALE.total_seconds())
+    monkeypatch.setattr(s, "autopost_gpt_image_timeout_sec", 120)
+    assert gpt_image_state.job_timeout_sec(s) == 300  # два запроса + запас
+    assert gpt_image_state.queue_expires_sec(s) + gpt_image_state.job_timeout_sec(s) == stale
+    monkeypatch.setattr(s, "autopost_gpt_image_timeout_sec", 600)
+    assert gpt_image_state.job_timeout_sec(s) == stale - gpt_image_state.QUEUE_WAIT_MIN_SEC
+    assert gpt_image_state.queue_expires_sec(s) >= gpt_image_state.QUEUE_WAIT_MIN_SEC
+
+
+def test_gpt_image_job_registered_with_own_timeout() -> None:
+    from app.workers import run
+    from app.workers.worker import WorkerSettings
+
+    want = gpt_image_state.job_timeout_sec(get_settings())
+    assert want < gpt_image_state.STALE.total_seconds()
+    main = {getattr(f, "name", None): f for f in WorkerSettings.functions}
+    assert main["autopost_gpt_image"].timeout_s == want  # type: ignore[union-attr]
+    media = run._media_worker()
+    assert media.functions["autopost_gpt_image"].timeout_s == want

@@ -26,10 +26,13 @@
 - `autopost_packshot` — оплаченный fashn-пэкшот вещи образа дня для Telegram-канала (без
   человека, `ref_id` = id поста; §12.1 спеки tg-autopost);
 - `autopost_stylist` — вызов Opus, собравшего образ дня (без человека, `ref_id` = id поста;
-  §13.5). Единственная фича, у которой цена — не «за раз», а по токенам: `input_tokens` /
-  `output_tokens` ниже заполнены только у неё, у остальных NULL. Строка пишется, когда провайдер
-  ответил и счёт выставлен — в том числе если ответ не прошёл проверку и образ собрался по
-  правилам.
+  §13.5). Цена — не «за раз», а по токенам: `input_tokens` / `output_tokens` ниже заполнены у
+  неё и у `autopost_gpt_image`, у остальных NULL. Строка пишется, когда провайдер ответил и
+  счёт выставлен — в том числе если ответ не прошёл проверку и образ собрался по правилам;
+- `autopost_gpt_image` — картинка образа дня от OpenAI `gpt-image-1` (без человека, `ref_id` =
+  id поста; §16.2, D-180). Токены входа/выхода из `usage` ответа (NULL, если провайдер их не
+  дал — тогда «Деньги» берут оценку по качеству). Строка пишется по факту ответа 200, даже
+  если картинка не прошла проверку или опоздала (метка запуска сменилась): счёт выставлен.
 
 `user_id` SET NULL: удаление аккаунта не должно стирать историю расхода — деньги уже потрачены.
 """
@@ -54,7 +57,7 @@ class FeatureUsage(Base, IdCreatedMixin):
     )
     calls: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     ref_id: Mapped[int | None] = mapped_column(BigInteger)
-    #: Факт токенов вызова (пока только `autopost_stylist`); NULL — фича считается «за раз».
+    #: Факт токенов вызова (`autopost_stylist`, `autopost_gpt_image`); NULL — «за раз» или оценка.
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
 

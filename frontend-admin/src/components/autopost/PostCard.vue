@@ -13,6 +13,7 @@ import {
   regeneratePost,
   rejectPost,
   removePost,
+  requestGptImage,
   retryPost,
   testSendPost,
   unapprovePost,
@@ -32,6 +33,7 @@ import {
   checkPostText,
   fmtForDate,
   fmtMsk,
+  gptImageErrorText,
   isCheckError,
   isVersionConflict,
   packshotErrorText,
@@ -106,6 +108,7 @@ type Action =
   | 'packshot'
   | 'image'
   | 'photos'
+  | 'gpt'
 const busy = ref<Action | null>(null)
 const conflict = ref(false)
 /** Несохранённая правка, которую перекрыла чужая версия: не выбрасываем молча. */
@@ -296,6 +299,52 @@ watch(customImage, (custom) => {
   if (custom && !layoutDirty.value) laying.value = false
 })
 
+// ── Картинка GPT (§16): постер по фото вещей образа встаёт как своя картинка ──────────────────
+
+const gpt = computed(() => p.value.gpt_image)
+const gptPending = computed(() => gpt.value?.status === 'pending')
+const gptFailed = computed(() => gpt.value?.status === 'failed')
+/** Своя картинка пришла от GPT, а не из загрузки руками: ручная загрузка и «Вернуть собранный»
+ *  сбрасывают `gpt_image` в null, так что непустое состояние при своей картинке — её. Это и
+ *  `done`, и `pending`/`failed` поверх прежней картинки GPT (повтор старую не снимает). */
+// Не «запись есть», а «картинка применена»: повтор GPT поверх ручной своей картинки до итога
+// держит запись `pending`/`failed`, а картинка под ней всё ещё ручная (tester §16 L-1).
+const gptBadge = computed(() => customImage.value && gpt.value?.applied === true)
+/** Почему «Нарисовать GPT» закрыта: несохранённая раскладка главнее (как у «Своя картинка»),
+ *  дальше причина бэка (выключено, нет ключа), дальше уже идущий рисунок. */
+const gptBlock = computed<string | null>(() => {
+  if (layoutDirty.value) return LAYOUT_DIRTY_HINT
+  if (p.value.gpt_image_reason) return p.value.gpt_image_reason
+  if (gptPending.value) return 'GPT уже рисует картинку'
+  return null
+})
+
+async function drawGpt(): Promise<void> {
+  if (busy.value || gptBlock.value) return
+  // Платно, и прежняя картинка (GPT или загруженная руками) заменится — спрашиваем в обоих случаях.
+  if (
+    (gpt.value?.status === 'done' || customImage.value) &&
+    !window.confirm('Нарисовать заново? Это платно, прежняя картинка заменится')
+  ) {
+    return
+  }
+  busy.value = 'gpt'
+  try {
+    const next = await requestGptImage(p.value.id, p.value.version)
+    conflict.value = false
+    emit('update', next)
+    toast.ok('GPT рисует картинку, это около минуты')
+  } catch (e) {
+    // 409 unavailable/busy и 429 quota — тостом с текстом бэка; остальные 409 — чужая версия.
+    const text = gptImageErrorText(e)
+    if (text) toast.warn(text)
+    else if (isVersionConflict(e)) conflict.value = true
+    else toast.err(e)
+  } finally {
+    busy.value = null
+  }
+}
+
 // ── Скачать фото (§15.6): ZIP с фото вещей и пэкшотами, у сделки одно фото ───────────────────
 
 async function downloadPhotos(): Promise<void> {
@@ -473,8 +522,17 @@ const titleLine = computed(() => {
       <!-- §15: своя картинка вместо собранного креатива. Бейдж виден в любом статусе, кнопки
            только там, где пост ещё можно править. -->
       <div v-if="canEdit || post.image_custom" class="post__visual-actions">
-        <span v-if="post.image_custom" class="badge rose" title="В канал уйдёт эта картинка, а не собранный креатив">
-          своя картинка
+        <!-- §16: своя картинка от GPT получает свой бейдж; «своя картинка» остаётся у ручной. -->
+        <span
+          v-if="post.image_custom"
+          class="badge rose"
+          :title="
+            gptBadge
+              ? 'В канал уйдёт картинка GPT, а не собранный креатив'
+              : 'В канал уйдёт эта картинка, а не собранный креатив'
+          "
+        >
+          {{ gptBadge ? 'картинка GPT' : 'своя картинка' }}
         </span>
         <template v-if="canEdit">
           <input
@@ -498,6 +556,18 @@ const titleLine = computed(() => {
               busy === 'image' && imageOp === 'upload' ? 'Загружаю…' : post.image_custom ? 'Заменить картинку' : 'Своя картинка'
             }}
           </button>
+          <!-- §16: постер от GPT по фото вещей образа; только у образа дня, платно, повтор с
+               подтверждением. Закрыта с подсказкой-причиной, как «Разложить». -->
+          <button
+            v-if="isLook"
+            class="btn small ghost"
+            type="button"
+            :disabled="busy !== null || gptBlock !== null"
+            :title="gptBlock ?? 'GPT нарисует постер по фото вещей образа: платно, около минуты'"
+            @click="drawGpt"
+          >
+            {{ busy === 'gpt' ? 'Запускаю…' : 'Нарисовать GPT' }}
+          </button>
           <button
             v-if="post.image_custom"
             class="btn small ghost"
@@ -510,6 +580,15 @@ const titleLine = computed(() => {
           </button>
         </template>
       </div>
+      <!-- §16: ход рисунка GPT под превью; итог приходит опросом страницы раз в 5 с, пока
+           `pending` (AutopostQueuePage, как пэкшоты). Та же кнопка выше повторяет при `failed`. -->
+      <p v-if="canEdit && isLook && gptPending" class="gpt-state" role="status">
+        <span class="spinner spinner--inline" aria-hidden="true" />GPT рисует картинку, около минуты
+      </p>
+      <p v-else-if="canEdit && isLook && gptFailed" class="issue" role="status">
+        GPT не нарисовал<template v-if="gpt?.error">: {{ gpt?.error }}</template
+        ><template v-else>, причину не сообщил.</template>
+      </p>
     </div>
 
     <div class="post__body">
@@ -765,7 +844,8 @@ const titleLine = computed(() => {
       <!-- §15: при своей картинке пэкшоты, «Разложить», «Перерисовать» и «Другой креатив» спрятаны
            за одной строкой; с несохранённой раскладкой подсказка про неё главнее. -->
       <p v-if="canEdit && post.image_custom && !layoutDirty" class="hint" :id="`publish-hint-${post.id}`">
-        <template v-if="isLook">В канал уйдёт твоя картинка, пэкшоты и раскладка не нужны.</template>
+        <template v-if="isLook && gptBadge">В канал уйдёт картинка GPT, пэкшоты и раскладка не нужны.</template>
+        <template v-else-if="isLook">В канал уйдёт твоя картинка, пэкшоты и раскладка не нужны.</template>
         <template v-else>В канал уйдёт твоя картинка, не собранный креатив.</template>
       </p>
       <p
@@ -1001,6 +1081,20 @@ const titleLine = computed(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-2);
+}
+/* §16: строка «GPT рисует…» под превью, спиннер базовый, но в размер текста. */
+.gpt-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+.spinner--inline {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+  flex: none;
 }
 /* Скрытый <input type=file>: кнопка рядом открывает выбор файла, фокус живёт на ней.
    Тот же класс, что в PromoCampaignsPage: не display:none, чтобы `.click()` работал везде. */

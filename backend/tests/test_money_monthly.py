@@ -601,6 +601,57 @@ class TestFeaturesGrid:
         )
         assert "autopost_stylist" not in {f["key"] for f in summ.forecast_features_x10}
 
+    async def test_картинки_gpt_автопостинга_по_токенам_и_оценке(
+        self, sm: async_sessionmaker
+    ) -> None:
+        """§16.2 tg-autopost: картинка OpenAI — строка журнала без человека; рубли — по факту
+        токенов (`cost_gpt_image_*`, весь вход по ставке картинок), строка без `usage` —
+        оценкой за картинку по качеству; в прогноз «×10» не идёт."""
+        from app.services import money
+
+        oct_now = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
+        async with sm() as s, s.begin():
+            for tok_in, tok_out in ((12000, 6240), (9000, 6240), (None, None)):
+                s.add(
+                    FeatureUsage(
+                        feature="autopost_gpt_image",
+                        user_id=None,
+                        calls=1,
+                        ref_id=9,
+                        input_tokens=tok_in,
+                        output_tokens=tok_out,
+                        created_at=datetime(2026, 10, 9, 9, 0, tzinfo=UTC),
+                    )
+                )
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=oct_now)
+            summ = await money_monthly.summary(s, get_settings(), RATE, now=oct_now)
+        row = _by_key(grid, "autopost_gpt_image")
+        s_ = get_settings()
+        exact = 21000 * s_.cost_gpt_image_in_usd_mtok + 12480 * s_.cost_gpt_image_out_usd_mtok
+        want = exact / 1e6 * RATE.rate + money.gpt_image_call_rub_est(s_, RATE)
+        assert row.title == "Картинки GPT автопостинга" and row.calls == [None, 3]
+        assert row.rub == [None, pytest.approx(want)]
+        assert row.no_data_before == "2026-10-08"
+        assert row.unit_rub == pytest.approx(
+            round(money.gpt_image_call_rub_est(s_, RATE), 2), abs=0.01
+        )
+        # Оценка по качеству: high ≈ 6240 выходных токенов, medium ≈ 1568, чужое — как high.
+        high = money.gpt_image_call_rub_est(s_, RATE)
+        assert high == pytest.approx(
+            (3000 * s_.cost_gpt_image_in_usd_mtok + 6240 * s_.cost_gpt_image_out_usd_mtok)
+            / 1e6
+            * RATE.rate
+        )
+        s_.autopost_gpt_image_quality = "medium"
+        try:
+            assert money.gpt_image_call_rub_est(s_, RATE) < high
+            s_.autopost_gpt_image_quality = "xhigh"
+            assert money.gpt_image_call_rub_est(s_, RATE) == pytest.approx(high)
+        finally:
+            s_.autopost_gpt_image_quality = "high"
+        assert "autopost_gpt_image" not in {f["key"] for f in summ.forecast_features_x10}
+
 
 # ── бэкфилл образа дня (миграция d5e6f7a8b9c0) ───────────────────────────────────────────────
 

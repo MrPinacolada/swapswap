@@ -67,6 +67,7 @@ from app.services import audit_service, ops_notify, outfit_service, shop_media, 
 from app.services import weather as weather_mod
 from app.services.autopost import (
     geometry,
+    gpt_image_state,
     links,
     packshot_state,
     placeholders,
@@ -471,6 +472,14 @@ async def posts_out(
         # действуют, CRM видит оба флага как `true`.
         custom = bool(p.custom_image_key)
         key = creative_key(p)
+        # §16: состояние картинки GPT (зависший `pending` читается как `failed`) и почему кнопка
+        # «Нарисовать GPT» закрыта. У сделки картинки GPT нет: причина — всегда.
+        gpt_state = gpt_image_state.read_state(p, now)
+        gpt_reason = (
+            gpt_image_state.unavailable_reason(s)
+            if p.kind == AutopostKind.DAILY_LOOK.value
+            else "Картинка GPT: только у образа дня."
+        )
         out.append(
             schemas.PostOut(
                 id=p.id,
@@ -478,7 +487,7 @@ async def posts_out(
                 status=p.status,
                 text=p.text,
                 image_url=storage.url(key) if key else None,
-                data=p.data or {},
+                data=gpt_image_state.public_data(p),
                 for_date=p.for_date,
                 deal_id=p.deal_id,
                 post_look_public_id=pl.public_id if pl else None,
@@ -501,6 +510,15 @@ async def posts_out(
                 scene=scene_out,
                 layout_ready=custom or _layout_ready(p, pl, now),
                 image_custom=custom,
+                gpt_image=schemas.PostGptImage(
+                    status=cast(schemas.GptImageStatusLit, gpt_state.status),
+                    error=gpt_state.error,
+                    started_at=gpt_state.started_at,
+                    applied=gpt_state.applied,
+                )
+                if gpt_state is not None
+                else None,
+                gpt_image_reason=gpt_reason,
             )
         )
     return out
@@ -2163,6 +2181,9 @@ async def set_custom_image(
     await storage.put(key, jpeg, "image/jpeg")
     old = p.custom_image_key
     p.custom_image_key = key
+    # §16.6: своя картинка руками снимает состояние картинки GPT целиком; поздний результат
+    # воркера выбрасывается по метке.
+    gpt_image_state.with_entry(p, None)
     _touch(p)
     _audit(session, AdminAuditAction.AUTOPOST_POST_IMAGE, p, actor_id, actor_ip, "custom")
     try:
@@ -2213,6 +2234,7 @@ async def clear_custom_image(
                     409,
                 )
     p.custom_image_key = None
+    gpt_image_state.with_entry(p, None)  # §16.6: как и своя картинка руками
     _touch(p)
     _audit(session, AdminAuditAction.AUTOPOST_POST_IMAGE, p, actor_id, actor_ip, "restore")
     await session.commit()
@@ -2250,31 +2272,52 @@ async def _photo_or_none(deps: Deps, prod: ShopProduct) -> bytes | None:
         return None
 
 
+async def look_photos(
+    session: AsyncSession, deps: Deps, p: AutopostPost
+) -> list[tuple[ShopProduct, bytes]]:
+    """Магазинные кадры вещей образа в порядке состава `PostLook.members`, как они идут в
+    рендер (`_product_photo`: наше превью или кадр магазина через SSRF-гард). Один помощник на
+    ZIP «Скачать фото» (§15.6) и картинку GPT (§16): оба должны видеть один и тот же набор
+    кадров. Пэкшоты (`packshots[pid].key`) сюда НЕ входят никогда, даже готовые (владелец
+    08.10: в чат GPT он кидал именно скачанные магазинные фото, и результат ему нравится таким);
+    ZIP кладёт их отдельными файлами сам. Вещь, фото которой не достать или это не картинка
+    (`_image_ext`, security §15 L-4), пропускается с warning; пропавший товар — тоже."""
+    pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+    ids = packshot_state.member_ids(pl.members) if pl is not None else []
+    if not ids:
+        return []
+    prods = {
+        sp.id: sp
+        for sp in await session.scalars(select(ShopProduct).where(ShopProduct.id.in_(ids)))
+    }
+    out: list[tuple[ShopProduct, bytes]] = []
+    for pid in ids:
+        prod = prods.get(pid)
+        photo = await _photo_or_none(deps, prod) if prod is not None else None
+        if prod is None or photo is None or _image_ext(photo) is None:
+            _log.warning("autopost: post #%s has no usable photo of product #%s", p.id, pid)
+            continue
+        out.append((prod, photo))
+    return out
+
+
 async def photos_zip(session: AsyncSession, deps: Deps, *, post_id: int) -> bytes:
     """§15.6: ZIP с фото поста для модератора («Скачать фото»). Образ — фото каждой вещи как они
-    идут в рендер (`_product_photo`: наше превью или кадр магазина через SSRF-гард) и готовый
-    пэкшот, если есть, в порядке состава; сделка — копия фото вещи. Любой статус поста. Фото,
-    которого не достать, пропускается (warning); нечего класть — 404 `autopost_photos_missing`.
-    В памяти, `ZIP_STORED`: до 4 фото и 4 пэкшотов, и все они уже сжаты."""
+    идут в рендер (`look_photos`) и готовый пэкшот, если есть, в порядке состава; сделка — копия
+    фото вещи. Любой статус поста. Фото, которого не достать, пропускается (warning); нечего
+    класть — 404 `autopost_photos_missing`. В памяти, `ZIP_STORED`: до 4 фото и 4 пэкшотов, и
+    все они уже сжаты."""
     p = await get_post(session, post_id)
     files: list[tuple[str, bytes]] = []
     if p.kind == AutopostKind.DAILY_LOOK.value:
         pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
         ids = packshot_state.member_ids(pl.members) if pl is not None else []
-        prods: dict[int, ShopProduct] = {}
-        if ids:
-            prods = {
-                sp.id: sp
-                for sp in await session.scalars(select(ShopProduct).where(ShopProduct.id.in_(ids)))
-            }
+        photos = {prod.id: data for prod, data in await look_photos(session, deps, p)}
         now = _now()
         for n, pid in enumerate(ids, 1):
-            prod = prods.get(pid)
-            photo = await _photo_or_none(deps, prod) if prod is not None else None
+            photo = photos.get(pid)
             ext = _image_ext(photo) if photo is not None else None
-            if photo is None or ext is None:
-                _log.warning("autopost: photos.zip #%s skips photo of product #%s", p.id, pid)
-            else:
+            if photo is not None and ext is not None:
                 files.append((f"{n}-{pid}.{ext}", photo))
             ps = packshot_state.member(p.packshots, pid, now)
             if ps.status == packshot_state.DONE and ps.key:

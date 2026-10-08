@@ -12,6 +12,7 @@ from app.schemas.shop import ShopProductCard
 
 KindLit = Literal["daily_look", "deal_done"]
 PackshotStatusLit = Literal["none", "pending", "done", "failed"]
+GptImageStatusLit = Literal["pending", "done", "failed"]
 StatusLit = Literal[
     "draft", "approved", "publishing", "published", "failed", "rejected", "expired", "removed"
 ]
@@ -170,6 +171,20 @@ class PostScene(BaseModel):
     canvas_h: int
 
 
+class PostGptImage(BaseModel):
+    """§16: картинка образа дня от GPT. `pending` — воркер рисует (CRM опрашивает карточку);
+    `done` — применена как своя картинка (`image_custom`), бейдж «картинка GPT»; `failed` —
+    причина в `error`, та же кнопка для повтора. Зависший `pending` старше 15 минут отдаётся
+    как `failed`."""
+
+    status: GptImageStatusLit
+    error: str | None = None
+    started_at: datetime | None = None
+    #: Текущая своя картинка поста нарисована GPT: бейдж «картинка GPT». Повтор (`pending`,
+    #: `failed`) поверх неё флаг не снимает; ручная загрузка снимает запись целиком.
+    applied: bool = False
+
+
 class PostOut(BaseModel):
     id: int
     kind: KindLit
@@ -209,6 +224,10 @@ class PostOut(BaseModel):
     #: `packshot_ready` и `layout_ready` отдаются `true`: в канал уйдёт она, гейты §12/§14 не
     #: действуют.
     image_custom: bool = False
+    #: §16: состояние картинки GPT (`null` — не запускали) и почему кнопка «Нарисовать GPT»
+    #: закрыта (`null` — доступна): выключено, нет ключа, чужое качество, пост не образ дня.
+    gpt_image: PostGptImage | None = None
+    gpt_image_reason: str | None = None
 
 
 class PostListOut(BaseModel):

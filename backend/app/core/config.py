@@ -173,6 +173,26 @@ class Settings(BaseSettings):
     # `shop_disabled_connectors`). Gloria Jeans: в программе Admitad запрещён трафик из
     # мессенджеров (проверено по API 07.10); у остальных одиннадцати разрешён.
     autopost_excluded_connectors: str = "admitad_gloria_jeans"
+    # §16 (владелец 08.10, D-180): картинка образа дня через OpenAI `gpt-image-1`
+    # (`images/edits`): референс пака и фото вещей на входе, постер на выходе; встаёт в пост как
+    # «своя картинка» (§15), собранный креатив остаётся под ней. Ключ и выключатель задаются И у
+    # backend (кнопка CRM проверяет доступность), И у worker (рисует он). Сбой провайдера пост
+    # не ломает: остаётся креатив шаблона, причина видна в CRM, автоповтора нет.
+    openai_api_key: str = ""  # SECRET — env only, never committed (.env.example placeholder)
+    openai_base_url: str = "https://api.openai.com"
+    autopost_gpt_image_enabled: bool = False
+    # Автозапуск только кроном образа дня (владелец 08.10); внеочередной образ и повтор — кнопкой.
+    autopost_gpt_image_auto: bool = False
+    autopost_gpt_image_model: str = "gpt-image-1"
+    # Из перечня OpenAI (`gpt_image_state.QUALITIES`); чужое значение не роняет старт, а
+    # закрывает кнопку с причиной (409 `autopost_gpt_image_unavailable`): прод-гарда здесь нет.
+    autopost_gpt_image_quality: str = "high"
+    # Суточный потолок картинок на крон и CRM разом — МОСКОВСКИЕ сутки (день образа), Valkey
+    # `rl:autopost:gpt_image`; `high` ≈ $0.25 за штуку. Сверх — 429 `autopost_quota`, крон
+    # пропускает автозапуск с записью в лог.
+    autopost_gpt_images_per_day: int = Field(5, ge=0, le=100)
+    # `gpt-image-1` рисует 30–90 с: таймаут одного запроса, один повтор на сеть и 5xx.
+    autopost_gpt_image_timeout_sec: int = Field(120, ge=10, le=600)
 
     # D-88: служебные уведомления оператора об активности ПОСЕВНЫХ аккаунтов (D-86) и о заявках
     # на вывоз. Адресаты живут в таблице `ops_notify_targets` (env-чат остаётся фолбэком, когда
@@ -958,6 +978,15 @@ class Settings(BaseSettings):
     # Строка «Стилист автопостинга» в «Деньгах» считается по ФАКТУ токенов журнала.
     cost_opus_in_usd_mtok: float = 4.0
     cost_opus_out_usd_mtok: float = 20.0
+    # §16.2 спеки tg-autopost: картинка образа дня через OpenAI `gpt-image-1`. Публичный прайс
+    # OpenAI на 08.10: токены картинок на входе $10/MTok, текст на входе $5/MTok, выход
+    # (картинка) $40/MTok. Строка «Картинки GPT автопостинга» в «Деньгах» считает ВЕСЬ вход по
+    # картиночной ставке: журнал хранит только две колонки токенов (вход/выход), разбивки входа
+    # в нём нет, а текста в запросе ~1–2 тыс. токенов против ~10–20 тыс. на картинки — разница
+    # в копейках. Текстовая ставка нужна оценке в логе воркера, где разбивка `usage` ещё есть.
+    cost_gpt_image_in_usd_mtok: float = 10.0
+    cost_gpt_image_text_in_usd_mtok: float = 5.0
+    cost_gpt_image_out_usd_mtok: float = 40.0
     # Оценка токенов на ОДИН кадр для проходов, у которых нет фактического usage (всё, что до
     # 2026-09-07). Anthropic считает картинку как ~(ширина×высота)/750; фото у нас режется до
     # 1200 по длинной стороне, типичный портрет ~900×1200 → ~1440. Держим 1400 как круглую оценку.

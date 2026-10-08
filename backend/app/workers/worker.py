@@ -20,9 +20,11 @@ from app.services.storage import make_storage
 from app.workers.autopost import (
     autopost_generate_daily,
     autopost_generate_deals,
+    autopost_gpt_image,
     autopost_packshot,
     autopost_send,
     autopost_tick,
+    gpt_image_job_timeout_sec,
     packshot_job_timeout_sec,
 )
 from app.workers.billing_reconcile import reconcile_payments
@@ -192,6 +194,8 @@ class WorkerSettings:
         # §12.1: пэкшот вещи образа. Живёт в медиа-очереди (`run.py`), здесь — на то же
         # переходное окно, что `shop_media`.
         func(autopost_packshot, timeout=packshot_job_timeout_sec(_settings)),
+        # §16: картинка образа дня через OpenAI — та же медиа-очередь, свой таймаут.
+        func(autopost_gpt_image, timeout=gpt_image_job_timeout_sec(_settings)),
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер

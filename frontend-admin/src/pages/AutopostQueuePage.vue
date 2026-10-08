@@ -16,7 +16,7 @@ import {
 import { ApiError } from '../api/client'
 import PostCard from '../components/autopost/PostCard.vue'
 import { EmptyState, PageHeader, Pager, SubNav, type SubNavItem } from '../components/ui'
-import { AUTOPOST_SUBNAV, KIND_LABEL, packshotPending } from '../lib/autopost'
+import { AUTOPOST_SUBNAV, KIND_LABEL, gptImagePending, packshotPending } from '../lib/autopost'
 import { plural } from '../lib/format'
 import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
@@ -212,12 +212,14 @@ function onUpdate(next: AutopostPost): void {
   void loadCounts()
 }
 
-// Пока какой-то пост «уходит в канал» или у образа делаются пэкшоты (§12.1), тихо обновляем
-// список: без опроса карточка так и висела бы в «Уходит в канал» / «делается…», а креатив не
-// сменился бы на перерисованный из пэкшотов. Пэкшот — десятки секунд, поэтому опрос чаще.
+// Пока какой-то пост «уходит в канал», у образа делаются пэкшоты (§12.1) или GPT рисует картинку
+// (§16), тихо обновляем список: без опроса карточка так и висела бы в «Уходит в канал» /
+// «делается…» / «GPT рисует…», а креатив не сменился бы на перерисованный из пэкшотов или на
+// картинку GPT. Пэкшот — десятки секунд, поэтому опрос чаще; GPT — около минуты, раз в 5 с.
 let poll: number | undefined
 const pollEvery = computed<number | null>(() => {
   if (posts.value.some(packshotPending)) return 4000
+  if (posts.value.some(gptImagePending)) return 5000
   if (posts.value.some((x) => x.status === 'publishing')) return 8000
   return null
 })
