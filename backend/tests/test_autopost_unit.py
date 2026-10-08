@@ -2062,3 +2062,46 @@ def test_gpt_image_footer_overlay() -> None:
         1.0,
     )
     assert len(lines) == 2 and f.size >= header.TITLE_MIN_SIZE
+
+
+def test_gpt_image_zones_adapt_to_model_layout() -> None:
+    """§16 (владелец 08.10: «наш хедер немного перекрывает креатив»): граница закраски шапки —
+    первая чистая полоса бумаги под строкой погоды модели, подвала — последняя чистая полоса над
+    её линией; подпись, начатую выше 17%, и низ вещи ниже 81,5% не режем. Нет чистой полосы —
+    прежние доли как запас."""
+    from app.services.autopost import header
+
+    paper = header.PAPER
+    im = Image.new("RGB", (1024, 1536), paper)
+    d = ImageDraw.Draw(im)
+    d.rectangle((96, 60, 480, 130), fill=(0, 0, 0))  # логотип модели
+    d.rectangle((96, 170, 900, 200), fill=(0, 0, 0))  # строка погоды модели: низ на 200
+    d.rectangle((700, 232, 980, 300), fill=(0, 0, 0))  # подпись модели начинается выше 17% (261)
+    d.rectangle((500, 900, 900, 1262), fill=(40, 40, 40))  # вещь заходит ниже 81,5% (1252)
+    d.line((96, 1278, 928, 1278), fill=header.ROSE, width=2)  # линия подвала модели
+    d.rectangle((96, 1300, 700, 1400), fill=(0, 0, 0))  # заголовок модели
+    a_bottom, c_top = header.zone_bounds(im, paper)
+    assert 200 < a_bottom <= 232
+    assert 1262 < c_top <= 1278
+    out = header.overlay(
+        _png_bytes(im), day_line="В четверг", title="Платье и сапоги", subtitle=None
+    )
+    with Image.open(io.BytesIO(out)) as res:
+        rgb = res.convert("RGB")
+        assert rgb.getpixel((850, 290)) == (0, 0, 0)  # подпись модели цела
+        assert rgb.getpixel((700, 1255)) == (40, 40, 40)  # низ вещи цел
+        assert rgb.getpixel((300, 185)) == paper  # строка погоды модели стёрта
+        assert rgb.getpixel((300, 1350)) != (0, 0, 0)  # заголовок модели стёрт (наш поверх)
+    # Чистой полосы нет (вещь до самой линии подвала и подпись сразу под погодой) — запасные доли.
+    im2 = Image.new("RGB", (1024, 1536), paper)
+    d2 = ImageDraw.Draw(im2)
+    d2.rectangle((96, 170, 900, 300), fill=(0, 0, 0))
+    d2.rectangle((500, 900, 900, 1290), fill=(40, 40, 40))
+    a2, c2 = header.zone_bounds(im2, paper)
+    assert a2 == int(1536 * header.ZONE_A) and c2 == int(1536 * header.ZONE_C_TOP)
+
+
+def _png_bytes(im: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()

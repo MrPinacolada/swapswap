@@ -37,6 +37,16 @@ BASE_W = 1024
 #: закрашиваются и рисуются заново.
 ZONE_A = 0.17
 ZONE_C_TOP = 0.815
+#: Границы закраски подстраиваются под то, что нарисовала модель (владелец 08.10: «наш хедер
+#: немного перекрывает креатив»): низ шапки — первая чистая полоса бумаги под её строкой погоды
+#: в окне [ZONE_A_MIN, ZONE_A], верх подвала — последняя чистая полоса над её линией в окне
+#: [ZONE_C_MIN, ZONE_C_MAX]. Чистой полосы нет — ZONE_A / ZONE_C_TOP как запас. Своя строка дня
+#: кончается около 0,134 высоты, поэтому ниже ZONE_A_MIN закраска не поднимается.
+ZONE_A_MIN = 0.135
+ZONE_C_MIN = 0.80
+ZONE_C_MAX = 0.835
+PAPER_RUN_ROWS = 6
+PAPER_ROW_SHARE = 0.995
 
 INK = (0x27, 0x21, 0x28)
 MUTED = (0x6B, 0x5E, 0x64)
@@ -244,13 +254,35 @@ def paper_sample(im: Image.Image) -> tuple[int, int, int]:
     return r, g, b
 
 
+def zone_bounds(im: Image.Image, sample: tuple[int, int, int]) -> tuple[int, int]:
+    """`(низ закраски шапки, верх закраски подвала)` в пикселях. Строка «бумажная», если почти
+    все её пиксели не дальше `PAPER_TOL` от пробы (плоскости за вещами тоже бумага); чистая
+    полоса — `PAPER_RUN_ROWS` таких строк подряд. Нет полосы в окне — запасная доля."""
+    arr = np.asarray(im.convert("RGB")).astype(np.int16)
+    base = np.asarray(sample, dtype=np.int16)
+    paper_row = (np.abs(arr - base).max(axis=2) <= PAPER_TOL).mean(axis=1) >= PAPER_ROW_SHARE
+    h = im.height
+    a_bottom = int(h * ZONE_A)
+    for y in range(int(h * ZONE_A_MIN), int(h * ZONE_A) - PAPER_RUN_ROWS + 1):
+        if bool(paper_row[y : y + PAPER_RUN_ROWS].all()):
+            a_bottom = y + 2
+            break
+    c_top = int(h * ZONE_C_TOP)
+    for y in range(int(h * ZONE_C_MAX), int(h * ZONE_C_MIN) + PAPER_RUN_ROWS - 1, -1):
+        if bool(paper_row[y - PAPER_RUN_ROWS : y].all()):
+            c_top = y - 2
+            break
+    return a_bottom, c_top
+
+
 def clear_zones(im: Image.Image, sample: tuple[int, int, int]) -> None:
-    """Закрасить шапку и подвал модели её же бумагой: зоны A и C целиком в цвет пробы. Модель
-    рисует их как на референсе, чтобы держать место (с пустой зоной она клала туда вещи), а наши
-    рисуются поверх."""
+    """Закрасить шапку и подвал модели её же бумагой до границ `zone_bounds`. Модель рисует их
+    как на референсе, чтобы держать место (с пустой зоной она клала туда вещи), а наши рисуются
+    поверх."""
+    a_bottom, c_top = zone_bounds(im, sample)
     d = ImageDraw.Draw(im)
-    d.rectangle((0, 0, im.width, int(im.height * ZONE_A)), fill=sample)
-    d.rectangle((0, int(im.height * ZONE_C_TOP), im.width, im.height), fill=sample)
+    d.rectangle((0, 0, im.width, a_bottom), fill=sample)
+    d.rectangle((0, c_top, im.width, im.height), fill=sample)
 
 
 def warm_paper(im: Image.Image, sample: tuple[int, int, int]) -> Image.Image:
