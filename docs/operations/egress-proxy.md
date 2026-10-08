@@ -47,9 +47,12 @@ koych `config/foreign-edge` — это **входящий** L4-passthrough (ин
 - **Не open-proxy:** два замка в `config/egress-proxy/squid.conf` — `src` только backend, `dst` только
   allowlist провайдеров, только `CONNECT :443`. Чужой не зарелеит спам/атаку через твой IP.
 - **Allowlist — это то, обо что молча упираются новые интеграции.** Сейчас в нём `api.anthropic.com`,
-  `.fashn.ai`, `api.telegram.org`. Хост не в списке → squid отвечает `403` на CONNECT, у клиента это
-  `ProxyError`, и в логах видно только имя исключения. Ровно так 27.08 умерла погода, которую по
-  ошибке пустили через туннель (она из РФ открывается напрямую — `WEATHER_VIA_PROXY=0`, это дефолт).
+  `.fashn.ai`, `api.telegram.org`, `api.openai.com` (с 08.10, картинки образа дня D-180). Хост не в
+  списке → squid отвечает `403` на CONNECT, у клиента это `ProxyError`, и в логах видно только имя
+  исключения. Ровно так 27.08 умерла погода, которую по ошибке пустили через туннель (она из РФ
+  открывается напрямую — `WEATHER_VIA_PROXY=0`, это дефолт), и так же 08.10 первая картинка GPT:
+  `autopost gpt image: request failed (transport:ProxyError)` в логе воркера — хост не был добавлен
+  на бокс, хотя в репозитории уже стоял.
   **Заводишь нового зарубежного провайдера — сначала строка здесь, потом код.**
   Хостов пушей (`fcm.googleapis.com`, `oauth2.googleapis.com`, `api.push.apple.com`) в
   allowlist нет: перед `PUSH_VIA_PROXY=true` их надо внести. Нет там и Gemini
