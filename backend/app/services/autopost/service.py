@@ -19,10 +19,12 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import random
 import secrets
 import string
+import zipfile
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -465,13 +467,17 @@ async def posts_out(
             flags = schemas.PostFlags(
                 account_deleted=bool(giver is not None and giver.deleted_at is not None)
             )
+        # §15.1: пока стоит своя картинка, в канал уйдёт она — гейты пэкшотов и раскладки не
+        # действуют, CRM видит оба флага как `true`.
+        custom = bool(p.custom_image_key)
+        key = creative_key(p)
         out.append(
             schemas.PostOut(
                 id=p.id,
                 kind=p.kind,
                 status=p.status,
                 text=p.text,
-                image_url=storage.url(p.image_key) if p.image_key else None,
+                image_url=storage.url(key) if key else None,
                 data=p.data or {},
                 for_date=p.for_date,
                 deal_id=p.deal_id,
@@ -490,10 +496,11 @@ async def posts_out(
                 deal=deal,
                 flags=flags,
                 out_of_turn=p.out_of_turn,
-                packshot_ready=_packshot_ready(p, pl, now),
+                packshot_ready=custom or _packshot_ready(p, pl, now),
                 layout=_layout_out(p),
                 scene=scene_out,
-                layout_ready=_layout_ready(p, pl, now),
+                layout_ready=custom or _layout_ready(p, pl, now),
+                image_custom=custom,
             )
         )
     return out
@@ -574,7 +581,9 @@ def _photo_url(storage: StorageProvider, prod: ShopProduct) -> str | None:
         return storage.url(str(entry["preview_key"]))
     for pic in prod.pictures or []:
         src = pic.get("src") if isinstance(pic, dict) else pic
-        if src:
+        # Только http(s): фильтр на входе фида стоит с 07.10, а строки старше него теперь
+        # впервые уходят в CRM кликабельной ссылкой (security §15 L-2).
+        if src and str(src).lower().startswith(("http://", "https://")):
             return str(src)
     return None
 
@@ -793,11 +802,12 @@ async def approve(
 ) -> AutopostPost:
     p = await _locked(session, post_id)
     _check(p, version, (AutopostStatus.DRAFT.value,))
-    if not p.image_key:
+    if not creative_key(p):
         raise AppError("autopost_no_image", "У поста нет креатива: собери его заново.", 409)
     if p.kind == AutopostKind.DEAL_DONE.value and await _giver_gone(session, p.deal_id, _now()):
         raise _account_gone()
-    if p.kind == AutopostKind.DAILY_LOOK.value:
+    # §15.1: при своей картинке гейты пэкшотов и раскладки не действуют — в канал уйдёт она.
+    if p.kind == AutopostKind.DAILY_LOOK.value and not p.custom_image_key:
         pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
         if not _packshot_ready(p, pl, _now()):
             # §12.1 (владелец): без пэкшотов всех вещей образ не публикуется.
@@ -852,12 +862,14 @@ async def unapprove(
 
 def _deal_files(p: AutopostPost) -> list[str]:
     """Файлы поста о сделке, которые уходят вместе с отказом от публикации (privacy §6.4): копия
-    фото вещи и креатив с ней. У образа дня в креативе только фото магазинов — его храним."""
+    фото вещи, креатив с ней и своя картинка модератора (§15.2: тот же жизненный цикл — её
+    выбирали под эту вещь). У образа дня в креативе только фото магазинов — его храним."""
     if p.kind != AutopostKind.DEAL_DONE.value:
         return []
-    keys = [k for k in (p.source_photo_key, p.image_key) if k]
+    keys = [k for k in (p.source_photo_key, p.image_key, p.custom_image_key) if k]
     p.source_photo_key = None
     p.image_key = None
+    p.custom_image_key = None
     return keys
 
 
@@ -905,7 +917,7 @@ async def retry(
 ) -> AutopostPost:
     p = await _locked(session, post_id)
     _check(p, None, (AutopostStatus.FAILED.value,))
-    if not p.image_key:
+    if not creative_key(p):
         raise AppError(
             "autopost_no_image",
             "Пост не собрался, отправлять нечего. Для образа дня — «Собрать заново».",
@@ -996,10 +1008,11 @@ async def test_send(
     p = await get_post(session, post_id)
     if not s.tg_bot_token or not s.tg_channel_test_chat_id:
         return schemas.TestSendOut(ok=False, error="Не задан бот или служебный чат.")
-    if not p.image_key:
+    key = creative_key(p)
+    if not key:
         return schemas.TestSendOut(ok=False, error="У поста нет креатива.")
     try:
-        image = await storage.get(p.image_key)
+        image = await storage.get(key)
     except Exception:  # noqa: BLE001
         return schemas.TestSendOut(ok=False, error="Креатив не читается из хранилища.")
     public_id = await _public_id(session, p)
@@ -2116,6 +2129,178 @@ async def set_layout(
     return p
 
 
+# ── своя картинка и фото поста (§15, CRM «Своя картинка» / «Вернуть собранный» / «Скачать») ───
+
+
+def creative_key(p: AutopostPost) -> str | None:
+    """§15.3: действующий креатив поста — своя картинка модератора, без неё собранный. Единая
+    точка для показа в CRM, одобрения, повтора, «Теста» и отправки в канал."""
+    return p.custom_image_key or p.image_key
+
+
+async def set_custom_image(
+    session: AsyncSession,
+    storage: StorageProvider,
+    *,
+    post_id: int,
+    version: int,
+    raw: bytes,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    """§15.1: картинка модератора вместо собранного креатива (draft|approved). Собранный остаётся
+    в `image_key` под ней; прежняя своя удаляется после коммита (best effort, как прочие файлы).
+    Новый файл кладётся ДО коммита, как `_render_and_store`: строка никогда не указывает на то,
+    чего нет в хранилище. 422 `autopost_image_invalid` — причина из `render.prepare_custom_image`.
+    """
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    try:
+        jpeg = await asyncio.to_thread(render.prepare_custom_image, raw)
+    except render.RenderError as e:
+        raise AppError("autopost_image_invalid", str(e), 422) from e
+    key = f"tgpost/posts/{uuid4().hex}.jpg"
+    await storage.put(key, jpeg, "image/jpeg")
+    old = p.custom_image_key
+    p.custom_image_key = key
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_IMAGE, p, actor_id, actor_ip, "custom")
+    try:
+        await session.commit()
+    except Exception:
+        await _delete_files(storage, [key])  # строка не записалась — файл не оставляем сиротой
+        raise
+    if old:
+        await _delete_files(storage, [old])
+    return p
+
+
+async def clear_custom_image(
+    session: AsyncSession,
+    storage: StorageProvider,
+    *,
+    post_id: int,
+    version: int,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    """§15.1: «Вернуть собранный» — снять свою картинку без перерисовки (draft|approved). Если
+    своей картинки нет, ничего не меняется: ни версия, ни аудит."""
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    old = p.custom_image_key
+    if not old:
+        return p
+    if p.status == AutopostStatus.APPROVED.value:
+        # В очереди пост остаётся: собранный креатив должен проходить те же проверки, что
+        # «Опубликовать» (tester §15 M-1), иначе крон унесёт в канал образ из сырых фото.
+        if not p.image_key:
+            raise AppError("autopost_no_image", "Собранного креатива нет: сними с публикации.", 409)
+        if p.kind == AutopostKind.DAILY_LOOK.value:
+            pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+            if not _packshot_ready(p, pl, _now()):
+                raise AppError(
+                    "autopost_packshot_required",
+                    "У собранного креатива нет пэкшотов всех вещей: "
+                    "сначала сними пост с публикации.",
+                    409,
+                )
+            if not _layout_ready(p, pl, _now()):
+                raise AppError(
+                    "autopost_layout_required",
+                    "Собранный креатив не перерисован из текущей раскладки: "
+                    "сначала сними пост с публикации.",
+                    409,
+                )
+    p.custom_image_key = None
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_IMAGE, p, actor_id, actor_ip, "restore")
+    await session.commit()
+    await _delete_files(storage, [old])
+    return p
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _image_ext(data: bytes) -> str | None:
+    """Расширение по байтам, а не по ключу: превью и кадры магазинов лежат под `.jpg`, а внутри
+    бывает PNG или WebP. Незнакомые байты (CDN магазина вернул не картинку) — `None`, в архив
+    такое не кладём (security §15 L-4)."""
+    if data.startswith(_PNG_MAGIC):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    return None
+
+
+async def _get_or_none(storage: StorageProvider, key: str) -> bytes | None:
+    try:
+        return await storage.get(key)
+    except Exception:  # noqa: BLE001 — файл пропал: пропускаем, ZIP не роняем
+        return None
+
+
+async def _photo_or_none(deps: Deps, prod: ShopProduct) -> bytes | None:
+    try:
+        return await _product_photo(deps, prod)
+    except Exception:  # noqa: BLE001 — CDN магазина не ответил: пропускаем
+        return None
+
+
+async def photos_zip(session: AsyncSession, deps: Deps, *, post_id: int) -> bytes:
+    """§15.6: ZIP с фото поста для модератора («Скачать фото»). Образ — фото каждой вещи как они
+    идут в рендер (`_product_photo`: наше превью или кадр магазина через SSRF-гард) и готовый
+    пэкшот, если есть, в порядке состава; сделка — копия фото вещи. Любой статус поста. Фото,
+    которого не достать, пропускается (warning); нечего класть — 404 `autopost_photos_missing`.
+    В памяти, `ZIP_STORED`: до 4 фото и 4 пэкшотов, и все они уже сжаты."""
+    p = await get_post(session, post_id)
+    files: list[tuple[str, bytes]] = []
+    if p.kind == AutopostKind.DAILY_LOOK.value:
+        pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
+        ids = packshot_state.member_ids(pl.members) if pl is not None else []
+        prods: dict[int, ShopProduct] = {}
+        if ids:
+            prods = {
+                sp.id: sp
+                for sp in await session.scalars(select(ShopProduct).where(ShopProduct.id.in_(ids)))
+            }
+        now = _now()
+        for n, pid in enumerate(ids, 1):
+            prod = prods.get(pid)
+            photo = await _photo_or_none(deps, prod) if prod is not None else None
+            ext = _image_ext(photo) if photo is not None else None
+            if photo is None or ext is None:
+                _log.warning("autopost: photos.zip #%s skips photo of product #%s", p.id, pid)
+            else:
+                files.append((f"{n}-{pid}.{ext}", photo))
+            ps = packshot_state.member(p.packshots, pid, now)
+            if ps.status == packshot_state.DONE and ps.key:
+                shot = await _get_or_none(deps.storage, ps.key)
+                if shot is None:
+                    _log.warning(
+                        "autopost: photos.zip #%s skips packshot of product #%s", p.id, pid
+                    )
+                else:
+                    files.append((f"{n}-{pid}-packshot.png", shot))
+    elif p.source_photo_key:
+        src = await _get_or_none(deps.storage, p.source_photo_key)
+        ext = _image_ext(src) if src is not None else None
+        if src is None or ext is None:
+            _log.warning("autopost: photos.zip #%s skips deal photo", p.id)
+        else:
+            files.append((f"1-deal.{ext}", src))
+    if not files:
+        raise AppError("autopost_photos_missing", "Фото поста не найдены: скачивать нечего.", 404)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for name, data in files:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
 # ── отправка (§5) ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -2219,7 +2404,7 @@ async def send_post(
             p.status = AutopostStatus.PUBLISHING.value
             p.attempts += 1
             _touch(p)
-            image_key, text, kind = p.image_key, p.text, AutopostKind(p.kind)
+            image_key, text, kind = creative_key(p), p.text, AutopostKind(p.kind)
             public_id = await _public_id(session, p)
             await session.commit()
     if gone_keys is not None:

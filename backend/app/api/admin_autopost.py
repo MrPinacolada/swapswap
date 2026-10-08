@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 
 from app.api.deps import (
     AutopostPackshotEnqueueDep,
@@ -368,6 +368,82 @@ async def reset_post_layout(
         actor_ip=_ip(request),
     )
     return await svc.post_out(session, storage, s, p)
+
+
+@router.post("/posts/{post_id}/image", response_model=PostOut)
+async def set_post_image(
+    post_id: int,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    version: Annotated[int, Form()],
+) -> PostOut:
+    """§15.1: «Своя картинка» — JPEG или PNG модератора вместо собранного креатива
+    (draft|approved). 422 `autopost_image_invalid` с причиной; больше `max_photo_bytes` — 422
+    `photo_too_large`, как у обложки анонса (`events._store_cover`)."""
+    s = get_settings()
+    # На байт больше потолка: перебор виден без чтения всего файла в память.
+    raw = await file.read(s.max_photo_bytes + 1)
+    if len(raw) > s.max_photo_bytes:
+        raise AppError(
+            "photo_too_large",
+            f"Картинка больше {s.max_photo_bytes // (1024 * 1024)} МБ: сожми её.",
+            422,
+        )
+    p = await svc.set_custom_image(
+        session,
+        storage,
+        post_id=post_id,
+        version=version,
+        raw=raw,
+        actor_id=mod.id,
+        actor_ip=_ip(request),
+    )
+    return await svc.post_out(session, storage, s, p)
+
+
+@router.post("/posts/{post_id}/image/clear", response_model=PostOut)
+async def clear_post_image(
+    post_id: int,
+    body: PostVersionIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    request: Request,
+) -> PostOut:
+    """§15.1: «Вернуть собранный» — снять свою картинку; собранный креатив под ней как был."""
+    p = await svc.clear_custom_image(
+        session,
+        storage,
+        post_id=post_id,
+        version=body.version,
+        actor_id=mod.id,
+        actor_ip=_ip(request),
+    )
+    return await svc.post_out(session, storage, get_settings(), p)
+
+
+@router.get("/posts/{post_id}/photos.zip")
+async def post_photos_zip(
+    post_id: int,
+    _: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    weather: WeatherDep,
+) -> Response:
+    """§15.6: «Скачать фото» — ZIP с фото вещей образа (как они идут в рендер) и готовыми
+    пэкшотами; у сделки — копия фото вещи. Любой статус поста; нечего класть — 404."""
+    data = await svc.photos_zip(
+        session, svc.Deps(redis=redis, storage=storage, weather=weather), post_id=post_id
+    )
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="post-{post_id}.zip"'},
+    )
 
 
 @router.post("/posts/{post_id}/test-send", response_model=TestSendOut)

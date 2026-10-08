@@ -102,12 +102,21 @@ if [ "$DO_BACKEND" = 1 ]; then
     elif ! (exec 3<>/dev/tcp/127.0.0.1/6379) 2>/dev/null; then
       skip "pytest" "Valkey на 6379 не отвечает → docker compose -f docker-compose.dev.yml up -d"
     else
-      # База под тесты создаётся один раз и переиспользуется (схему пересоздаёт сама фикстура).
-      if command -v psql >/dev/null 2>&1; then
-        psql -h localhost -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='swap_test'" 2>/dev/null \
-          | grep -q 1 || psql -h localhost -d postgres -c 'CREATE DATABASE swap_test' >/dev/null 2>&1
+      # База под тесты пересоздаётся КАЖДЫЙ прогон. Схему строит сама фикстура, но каждый тест
+      # делает TRUNCATE … RESTART IDENTITY, а это новые relfilenode у ~300 таблиц, индексов и
+      # последовательностей: системные каталоги пухнут (2026-10-08: индексы pg_class 6 МБ при
+      # куче 344 КБ, прогон 1882 с вместо ~300; на свежей базе setup теста 0.5 с вместо 1–7 с).
+      # Autovacuum чистит кучу, но не ужимает индексы, так что лечит только новая база.
+      # Чужая TEST_DATABASE_URL — чужая база, её не трогаем.
+      if [ -z "${TEST_DATABASE_URL:-}" ] && command -v psql >/dev/null 2>&1; then
+        psql -h localhost -d postgres -qc 'DROP DATABASE IF EXISTS swap_test WITH (FORCE)' >/dev/null 2>&1
+        psql -h localhost -d postgres -qc 'CREATE DATABASE swap_test' >/dev/null 2>&1
       fi
-      run "pytest (весь бэкенд)" backend env TEST_DATABASE_URL="$DB_URL" "${PY[@]}" pytest -q
+      # Тестам — своя база Valkey (9), а не dev-овская 0: там живут ключи dev-приложения, и
+      # уборка между тестами перебирала их все (см. `_clear_rate_limits` в conftest.py), а
+      # тесты роняли бы кэши живого dev-бэка. Свой REDIS_URL — своя база, не трогаем.
+      run "pytest (весь бэкенд)" backend env TEST_DATABASE_URL="$DB_URL" \
+        REDIS_URL="${REDIS_URL:-redis://localhost:6379/9}" "${PY[@]}" pytest -q
     fi
   fi
 

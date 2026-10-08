@@ -121,6 +121,11 @@ class AutopostPost(Base, IdCreatedMixin):
     )
     #: Готовый креатив, публичный бакет `tgpost/posts/`.
     image_key: Mapped[str | None] = mapped_column(String(300))
+    #: §15: своя картинка модератора (тот же префикс `tgpost/posts/`), которая уходит в канал
+    #: ВМЕСТО собранного креатива. Собранный лежит под ней в `image_key`: «Вернуть собранный»
+    #: обнуляет эту колонку без перерисовки. Действующий креатив поста: `custom_image_key or
+    #: image_key` (`service.creative_key`). Перерисовки её не трогают.
+    custom_image_key: Mapped[str | None] = mapped_column(String(300))
     #: Копия фото вещи Даром (`autopost-src/deals/`, приватный бакет): оригинал через 7 дней
     #: удаляет ретеншн, копия уходит с отказом, удалением аккаунта или через 7 дней без публикации.
     source_photo_key: Mapped[str | None] = mapped_column(String(300))

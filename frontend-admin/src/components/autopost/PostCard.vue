@@ -4,6 +4,8 @@ import { RouterLink } from 'vue-router'
 
 import {
   approvePost,
+  clearPostImage,
+  downloadPostPhotos,
   editPostText,
   getPost,
   markPostPublished,
@@ -14,6 +16,7 @@ import {
   retryPost,
   testSendPost,
   unapprovePost,
+  uploadPostImage,
   type AutopostCreativeTemplate,
   type AutopostPost,
   type AutopostTextTemplate,
@@ -101,6 +104,8 @@ type Action =
   | 'remove'
   | 'reload'
   | 'packshot'
+  | 'image'
+  | 'photos'
 const busy = ref<Action | null>(null)
 const conflict = ref(false)
 /** Несохранённая правка, которую перекрыла чужая версия: не выбрасываем молча. */
@@ -162,6 +167,8 @@ function restoreLost(): void {
 // ── Пэкшоты образа (§12.1): без них образ дня не публикуется ───────────────────────────────────
 
 const isLook = computed(() => p.value.kind === 'daily_look')
+/** §15: стоит своя картинка — в канал уйдёт она, пэкшоты и раскладка правят креатив под низом. */
+const customImage = computed(() => p.value.image_custom)
 const progress = computed(() => packshotProgress(p.value))
 /** Ни одна вещь ещё не пэкшотилась (или все упали) — главная кнопка «Пэкшотить». */
 const canPackshotAll = computed(
@@ -219,9 +226,11 @@ const laying = ref(false)
  *  (пэкшот заново, другой креатив), закрыто — иначе правки пропали бы молча. */
 const layoutDirty = ref(false)
 const LAYOUT_DIRTY_HINT = 'Сначала сохрани раскладку'
-/** Почему «Опубликовать» закрыта у образа дня: сначала пэкшоты, потом раскладка. */
+/** Почему «Опубликовать» закрыта у образа дня: сначала пэкшоты, потом раскладка. При своей
+ *  картинке (§15) гейты пэкшотов и раскладки не действуют, держат только несохранённые правки. */
 const publishBlock = computed<string | null>(() => {
   if (!isLook.value) return null
+  if (customImage.value) return layoutDirty.value ? LAYOUT_DIRTY_HINT : null
   if (!p.value.packshot_ready) return 'Сначала пэкшоты всех вещей'
   if (layoutDirty.value) return LAYOUT_DIRTY_HINT
   if (!p.value.layout_ready) return 'Сначала сохрани раскладку в «Разложить»'
@@ -249,6 +258,57 @@ function toggleLayout(): void {
 watch(canLayout, (ok) => {
   if (!ok && !layoutDirty.value) laying.value = false
 })
+
+// ── Своя картинка (§15): в канал уйдёт она, собранный креатив лежит под ней ─────────────────
+
+const fileInput = ref<HTMLInputElement | null>(null)
+/** Что именно идёт под `busy = 'image'`: у двух кнопок разные подписи занятости. */
+const imageOp = ref<'upload' | 'clear' | null>(null)
+
+/** Кнопка открывает системный выбор файла; сам `<input type=file>` спрятан, фокус живёт на кнопке. */
+function pickImage(): void {
+  if (busy.value || layoutDirty.value) return // загрузка прячет редактор — сначала сохранить
+  fileInput.value?.click()
+}
+
+async function onImageFile(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = '' // тот же файл можно выбрать ещё раз (например, после 422)
+  if (!file) return
+  imageOp.value = 'upload'
+  // 422 `autopost_image_invalid` уходит тостом с сообщением бэка как есть, 409 — плашка версии:
+  // всё это уже делает `run`.
+  await run('image', () => uploadPostImage(p.value.id, p.value.version, file), 'Картинка заменена, в канал уйдёт она')
+  imageOp.value = null
+}
+
+async function clearImage(): Promise<void> {
+  imageOp.value = 'clear'
+  await run('image', () => clearPostImage(p.value.id, p.value.version), 'Вернулся собранный креатив')
+  imageOp.value = null
+}
+
+// Своя картинка встала (загрузили здесь или подтянули чужую версию) — редактор раскладки
+// закрывается, как при смене креатива: раскладка правит креатив под низом, его в канале не будет.
+// С несохранёнными правками остаётся, чтобы не выбросить их молча.
+watch(customImage, (custom) => {
+  if (custom && !layoutDirty.value) laying.value = false
+})
+
+// ── Скачать фото (§15.6): ZIP с фото вещей и пэкшотами, у сделки одно фото ───────────────────
+
+async function downloadPhotos(): Promise<void> {
+  if (busy.value) return
+  busy.value = 'photos'
+  try {
+    await downloadPostPhotos(p.value.id)
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    busy.value = null
+  }
+}
 
 function approve(): Promise<boolean> {
   return run('approve', () => approvePost(p.value.id, p.value.version), 'Пост встал в очередь на отправку')
@@ -408,8 +468,48 @@ const titleLine = computed(() => {
     <div class="post__visual">
       <TgPostPreview :caption="canEdit ? draft : post.text" :image-url="post.image_url" :button="KIND_BUTTON[post.kind]" />
       <a v-if="post.image_url" :href="post.image_url" target="_blank" rel="noopener" class="small-link">
-        Креатив в полном размере ↗
+        {{ post.image_custom ? 'Картинка в полном размере ↗' : 'Креатив в полном размере ↗' }}
       </a>
+      <!-- §15: своя картинка вместо собранного креатива. Бейдж виден в любом статусе, кнопки
+           только там, где пост ещё можно править. -->
+      <div v-if="canEdit || post.image_custom" class="post__visual-actions">
+        <span v-if="post.image_custom" class="badge rose" title="В канал уйдёт эта картинка, а не собранный креатив">
+          своя картинка
+        </span>
+        <template v-if="canEdit">
+          <input
+            ref="fileInput"
+            class="sr-only"
+            type="file"
+            accept="image/jpeg,image/png"
+            tabindex="-1"
+            aria-label="Файл своей картинки, JPEG или PNG"
+            :disabled="busy !== null || layoutDirty"
+            @change="onImageFile"
+          />
+          <button
+            class="btn small ghost"
+            type="button"
+            :disabled="busy !== null || layoutDirty"
+            :title="layoutDirty ? LAYOUT_DIRTY_HINT : 'JPEG или PNG до 8 МБ'"
+            @click="pickImage"
+          >
+            {{
+              busy === 'image' && imageOp === 'upload' ? 'Загружаю…' : post.image_custom ? 'Заменить картинку' : 'Своя картинка'
+            }}
+          </button>
+          <button
+            v-if="post.image_custom"
+            class="btn small ghost"
+            type="button"
+            :disabled="busy !== null"
+            title="Снять свою картинку: собранный креатив лежит под ней, перерисовывать не надо"
+            @click="clearImage"
+          >
+            {{ busy === 'image' && imageOp === 'clear' ? 'Возвращаю…' : 'Вернуть собранный' }}
+          </button>
+        </template>
+      </div>
     </div>
 
     <div class="post__body">
@@ -523,15 +623,28 @@ const titleLine = computed(() => {
       <section v-if="post.look?.members.length" class="block" aria-label="Состав образа">
         <div class="block__head">
           <h3 class="cap muted">Состав образа</h3>
-          <span
-            v-if="isLook && (progress.done || progress.pending || progress.failed)"
-            class="cap progress num"
-            :class="{ 'progress--ok': post.packshot_ready }"
-            role="status"
-            aria-live="polite"
-          >
-            Пэкшоты: {{ progress.done }} из {{ progress.total }}<template v-if="progress.pending"> · делается…</template>
-          </span>
+          <div class="block__tools">
+            <!-- При своей картинке (§15) счётчик пэкшотов не нужен: в канал они не попадут. -->
+            <span
+              v-if="isLook && !post.image_custom && (progress.done || progress.pending || progress.failed)"
+              class="cap progress num"
+              :class="{ 'progress--ok': post.packshot_ready }"
+              role="status"
+              aria-live="polite"
+            >
+              Пэкшоты: {{ progress.done }} из {{ progress.total }}<template v-if="progress.pending"> · делается…</template>
+            </span>
+            <!-- §15.6: один ZIP с фото вещей и готовыми пэкшотами, в любом статусе поста. -->
+            <button
+              class="btn small ghost"
+              type="button"
+              :disabled="busy !== null"
+              title="ZIP: фото каждой вещи как в рендере и готовые пэкшоты"
+              @click="downloadPhotos"
+            >
+              {{ busy === 'photos' ? 'Готовлю…' : 'Скачать фото' }}
+            </button>
+          </div>
         </div>
         <ul class="members">
           <li v-for="m in post.look.members" :key="m.product_id" class="member">
@@ -547,7 +660,11 @@ const titleLine = computed(() => {
             <div class="member__text">
               <span class="member__title">{{ m.title ?? `Товар #${m.product_id} (нет в каталоге)` }}</span>
               <span v-if="m.store_name" class="cap muted">{{ m.store_name }}</span>
-              <span v-if="isLook && m.packshot_status !== 'none'" class="cap shot" :class="`shot--${m.packshot_status}`">
+              <span
+                v-if="isLook && !post.image_custom && m.packshot_status !== 'none'"
+                class="cap shot"
+                :class="`shot--${m.packshot_status}`"
+              >
                 <span class="shot__dot" aria-hidden="true" />{{ PACKSHOT_LABEL[m.packshot_status] }}<template
                   v-if="m.packshot_status === 'failed' && m.packshot_error"
                   >: {{ m.packshot_error }}</template
@@ -555,7 +672,12 @@ const titleLine = computed(() => {
               </span>
             </div>
             <button
-              v-if="isLook && post.status === 'draft' && (m.packshot_status === 'done' || m.packshot_status === 'failed')"
+              v-if="
+                isLook &&
+                !post.image_custom &&
+                post.status === 'draft' &&
+                (m.packshot_status === 'done' || m.packshot_status === 'failed')
+              "
               class="btn small ghost"
               type="button"
               :disabled="busy !== null || layoutDirty"
@@ -564,10 +686,29 @@ const titleLine = computed(() => {
             >
               {{ busyMember === m.product_id ? 'Запускаю…' : 'Пэкшотить заново' }}
             </button>
-            <template v-if="m.admin_url">
-              <RouterLink v-if="isInternal(m.admin_url)" :to="m.admin_url" class="cap">в CRM</RouterLink>
-              <a v-else :href="m.admin_url" target="_blank" rel="noopener" class="cap">в CRM ↗</a>
-            </template>
+            <!-- §15.6: публичные URL фото и пэкшота открываются во вкладке, сохранить можно оттуда. -->
+            <span class="member__links cap">
+              <a
+                v-if="m.photo_url"
+                :href="m.photo_url"
+                target="_blank"
+                rel="noopener"
+                :aria-label="`Фото вещи «${m.title ?? m.product_id}» в новой вкладке`"
+                >фото</a
+              >
+              <a
+                v-if="m.packshot_url"
+                :href="m.packshot_url"
+                target="_blank"
+                rel="noopener"
+                :aria-label="`Пэкшот вещи «${m.title ?? m.product_id}» в новой вкладке`"
+                >пэкшот</a
+              >
+              <template v-if="m.admin_url">
+                <RouterLink v-if="isInternal(m.admin_url)" :to="m.admin_url">в CRM</RouterLink>
+                <a v-else :href="m.admin_url" target="_blank" rel="noopener">в CRM ↗</a>
+              </template>
+            </span>
           </li>
         </ul>
         <!-- §13.8: одна фраза стилиста для модератора, почему вещи вместе. -->
@@ -576,7 +717,19 @@ const titleLine = computed(() => {
         </p>
       </section>
       <section v-else-if="post.deal" class="block" aria-label="Сделка">
-        <h3 class="cap muted">Сделка</h3>
+        <div class="block__head">
+          <h3 class="cap muted">Сделка</h3>
+          <!-- §15.6: у сделки в ZIP одно фото вещи. -->
+          <button
+            class="btn small ghost"
+            type="button"
+            :disabled="busy !== null"
+            title="ZIP с фото вещи"
+            @click="downloadPhotos"
+          >
+            {{ busy === 'photos' ? 'Готовлю…' : 'Скачать фото' }}
+          </button>
+        </div>
         <dl class="facts">
           <div v-if="post.deal.city"><dt>Город</dt><dd>{{ post.deal.city }}</dd></div>
           <div v-if="post.deal.category"><dt>Категория</dt><dd>{{ post.deal.category }}</dd></div>
@@ -609,7 +762,17 @@ const titleLine = computed(() => {
       />
 
       <!-- Действия -->
-      <p v-if="post.status === 'draft' && isLook && !post.packshot_ready" class="hint" :id="`publish-hint-${post.id}`">
+      <!-- §15: при своей картинке пэкшоты, «Разложить», «Перерисовать» и «Другой креатив» спрятаны
+           за одной строкой; с несохранённой раскладкой подсказка про неё главнее. -->
+      <p v-if="canEdit && post.image_custom && !layoutDirty" class="hint" :id="`publish-hint-${post.id}`">
+        <template v-if="isLook">В канал уйдёт твоя картинка, пэкшоты и раскладка не нужны.</template>
+        <template v-else>В канал уйдёт твоя картинка, не собранный креатив.</template>
+      </p>
+      <p
+        v-else-if="post.status === 'draft' && isLook && !post.packshot_ready"
+        class="hint"
+        :id="`publish-hint-${post.id}`"
+      >
         <template v-if="progress.pending">Пэкшоты делаются, креатив перерисуется сам. Потом можно публиковать.</template>
         <template v-else-if="canRerender && !post.fail_reason">Пэкшоты готовы, креатив перерисовывается…</template>
         <template v-else-if="canRerender">Пэкшоты готовы, а креатив из них не собрался: «Перерисовать креатив» — бесплатно.</template>
@@ -628,7 +791,7 @@ const titleLine = computed(() => {
       <p v-if="post.status === 'draft' && packshotNote" class="issue" role="alert">{{ packshotNote }}</p>
       <div v-if="post.status === 'draft'" class="actions">
         <button
-          v-if="canPackshotAll"
+          v-if="canPackshotAll && !post.image_custom"
           class="btn small"
           type="button"
           :disabled="busy !== null || layoutDirty"
@@ -648,7 +811,7 @@ const titleLine = computed(() => {
           {{ busy === 'packshot' && busyMember == null ? 'Перерисовываю…' : 'Перерисовать креатив' }}
         </button>
         <button
-          v-if="hasScene"
+          v-if="hasScene && !post.image_custom"
           class="btn small"
           type="button"
           :disabled="busy !== null || (!canLayout && !laying)"
@@ -688,7 +851,7 @@ const titleLine = computed(() => {
             </button>
           </div>
         </details>
-        <details ref="creativeMenu" class="menu">
+        <details v-if="!post.image_custom" ref="creativeMenu" class="menu">
           <summary
             class="btn small ghost"
             :class="{ disabled: busy !== null || !otherCreatives.length || layoutDirty }"
@@ -751,7 +914,7 @@ const titleLine = computed(() => {
           {{ busy === 'unapprove' ? 'Возвращаю…' : 'Вернуть в черновики' }}
         </button>
         <button
-          v-if="hasScene"
+          v-if="hasScene && !post.image_custom"
           class="btn small ghost"
           type="button"
           :disabled="busy !== null || (!canLayout && !laying)"
@@ -831,6 +994,26 @@ const titleLine = computed(() => {
 .small-link {
   font-size: var(--t-cap);
   justify-self: start;
+}
+/* §15: бейдж и кнопки своей картинки — строкой под превью, в один ряд с остальными действиями. */
+.post__visual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+/* Скрытый <input type=file>: кнопка рядом открывает выбор файла, фокус живёт на ней.
+   Тот же класс, что в PromoCampaignsPage: не display:none, чтобы `.click()` работал везде. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .post__body {
   display: grid;
@@ -972,9 +1155,30 @@ textarea[aria-invalid='true'] {
 }
 .block__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--s-2);
+}
+/* Отступ под заголовком несёт вся строка (в ней теперь кнопка), а не сам h3. */
+.block__head h3 {
+  margin-bottom: 0;
+}
+/* Справа от заголовка состава: счётчик пэкшотов и «Скачать фото» (§15.6). */
+.block__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+/* §15.6: ссылки «фото · пэкшот · в CRM» у вещи, одной группой, чтобы не разъезжались по строке. */
+.member__links {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex: none;
+  white-space: nowrap;
 }
 .progress {
   color: var(--muted);
@@ -1151,6 +1355,9 @@ textarea[aria-invalid='true'] {
   }
   .small-link {
     justify-self: center;
+  }
+  .post__visual-actions {
+    justify-content: center;
   }
 }
 </style>

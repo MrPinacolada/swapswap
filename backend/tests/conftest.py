@@ -270,7 +270,7 @@ def _clear_rate_limits() -> None:
     # rl:* rate-limit · reminder:* Sprint-6 dedup (D-26 M-1) · sms:* SMS cooldown/daily-count
     # (the consent happy-path test drives the real /auth/request-code path — clear so a fast
     # local re-run doesn't trip the 60s cooldown / 3-per-day cap).
-    for pattern in (
+    patterns = (
         "rl:*",
         "reminder:*",
         "sms:*",
@@ -321,9 +321,19 @@ def _clear_rate_limits() -> None:
         # D-0.36: лок снятия фида (`shop:sync:lock:<коннектор>`) и анти-DoS-окна Shop. Ключи
         # строятся из ключа коннектора и id юзера — и то и другое повторяется между тестами.
         "shop:*",
-    ):
-        for key in client.scan_iter(match=pattern):
-            client.delete(key)
+    )
+    # Один проход SCAN по всей базе, а не по проходу на образец (2026-10-08): на dev-базе Valkey
+    # с ~4500 ключами 34 образца × `scan_iter` с COUNT=10 по умолчанию давали ~15 000 запросов
+    # и ~380 мс на КАЖДЫЙ тест, то есть ~12 минут полного прогона уходили в эту фикстуру
+    # (замер плагином-секундомером: `_clear_rate_limits 380 ms` у чистых юнит-тестов).
+    prefixes = tuple(p[:-1] for p in patterns)
+    assert all(p.endswith("*") for p in patterns)
+    doomed: list[bytes] = []
+    for key in client.scan_iter(count=2000):
+        if key.startswith(tuple(p.encode() for p in prefixes)):
+            doomed.append(key)
+    for i in range(0, len(doomed), 500):
+        client.unlink(*doomed[i : i + 500])
     client.close()
 
 

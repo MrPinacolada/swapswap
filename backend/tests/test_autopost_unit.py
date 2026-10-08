@@ -1144,6 +1144,84 @@ def test_render_scene_template_places_scene_in_card() -> None:
         render.render(png, geo, [_jpeg((1, 1, 1))], texts, scene=scene_png)
 
 
+# ── своя картинка (§15.2) ─────────────────────────────────────────────────────────────────────
+
+
+def _exif_jpeg(size: tuple[int, int], orientation: int) -> bytes:
+    """JPEG с EXIF-ориентацией: как снимает телефон, у которого кадр лежит на боку."""
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buf = io.BytesIO()
+    Image.new("RGB", size, (200, 30, 30)).save(buf, "JPEG", exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def _gif() -> bytes:
+    buf = io.BytesIO()
+    Image.new("P", (400, 400)).save(buf, "GIF")
+    return buf.getvalue()
+
+
+def test_prepare_custom_image_exif_alpha_and_cap() -> None:
+    # EXIF-поворот применён, тег снят: кадр 400×300 «на боку» (orientation 6) → 300×400.
+    out = render.prepare_custom_image(_exif_jpeg((400, 300), 6))
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.format == "JPEG" and im.size == (300, 400)
+        assert im.getexif().get(0x0112) is None
+    # Альфа на белом: прозрачное поле стало белым, центр остался красным.
+    out = render.prepare_custom_image(_rgba((220, 20, 20), (400, 500), 100))
+    with Image.open(io.BytesIO(out)) as im:
+        rgb = im.convert("RGB")
+        r, g, b = rgb.getpixel((10, 10))  # type: ignore[misc]
+        assert min(r, g, b) > 240
+        r, g, b = rgb.getpixel((200, 250))  # type: ignore[misc]
+        assert r > 180 and g < 60 and b < 60
+    # Длинная сторона ≤ 2560 с той же пропорцией; меньшее не растягивается.
+    out = render.prepare_custom_image(_jpeg((1, 1, 1), (3000, 600)))
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.size == (2560, 512)
+    out = render.prepare_custom_image(_jpeg((1, 1, 1), (640, 480)))
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.size == (640, 480)
+    assert len(out) <= render.MAX_BYTES
+    # COM-маркер JPEG не переживает обработку (security §15 L-1).
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 400), (1, 1, 1)).save(buf, "JPEG", comment=b"SECRET-COMMENT")
+    out = render.prepare_custom_image(buf.getvalue())
+    assert b"SECRET-COMMENT" not in out
+    with Image.open(io.BytesIO(out)) as im:
+        assert "comment" not in im.info
+
+
+def _bomb_png() -> bytes:
+    """Одноцветный PNG 6000×6000 (36 Мп): сотни килобайт на диске, десятки мегабайт в памяти."""
+    buf = io.BytesIO()
+    Image.new("L", (6000, 6000), 255).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_prepare_custom_image_is_deterministic() -> None:
+    raw = _rgba((220, 20, 20), (400, 500), 100)
+    assert render.prepare_custom_image(raw) == render.prepare_custom_image(raw)
+    raw = _exif_jpeg((640, 480), 6)
+    assert render.prepare_custom_image(raw) == render.prepare_custom_image(raw)
+
+
+@pytest.mark.parametrize(
+    ("raw", "fragment"),
+    [
+        (b"definitely not a picture", "не картинка"),
+        (_gif(), "JPEG или PNG"),
+        (_jpeg((1, 1, 1), (200, 400)), "меньше 300"),
+        (_jpeg((1, 1, 1), (300, 7000)), "1:20"),
+        (_bomb_png(), "Мп"),
+    ],
+)
+def test_prepare_custom_image_refusals(raw: bytes, fragment: str) -> None:
+    with pytest.raises(render.RenderError, match=fragment):
+        render.prepare_custom_image(raw)
+
+
 # ── ссылки кнопок ─────────────────────────────────────────────────────────────────────────────
 
 

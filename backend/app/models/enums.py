@@ -666,6 +666,9 @@ class AdminAuditAction(enum.StrEnum):
     AUTOPOST_POST_PACKSHOT = "AUTOPOST_POST_PACKSHOT"
     #: §14.3: модератор разложил вещи на холсте (или сбросил к автораскладке, `reason="reset"`).
     AUTOPOST_POST_LAYOUT = "AUTOPOST_POST_LAYOUT"
+    #: §15: модератор поставил свою картинку вместо собранного креатива (`reason="custom"`) или
+    #: вернул собранный (`reason="restore"`).
+    AUTOPOST_POST_IMAGE = "AUTOPOST_POST_IMAGE"
 
 
 class AutopostKind(enum.StrEnum):

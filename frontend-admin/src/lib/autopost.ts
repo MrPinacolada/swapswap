@@ -325,12 +325,15 @@ export function packshotProgress(post: AutopostPost): { done: number; total: num
   }
 }
 
-/** Все пэкшоты образа готовы, а креатив ещё не из них (§12.4). */
+/** Все пэкшоты образа готовы, а креатив ещё не из них (§12.4). При своей картинке (§15) не
+ *  считается: в канал уйдёт она, перерисовывать собранный креатив незачем (бэк и так отдаёт
+ *  `packshot_ready: true`, проверка здесь — на случай, если флаг отстал). */
 export function packshotUnrendered(post: AutopostPost): boolean {
   const members = post.look?.members ?? []
   return (
     post.kind === 'daily_look' &&
     post.status === 'draft' &&
+    !post.image_custom &&
     !post.packshot_ready &&
     members.length > 0 &&
     members.every((m) => m.packshot_status === 'done')

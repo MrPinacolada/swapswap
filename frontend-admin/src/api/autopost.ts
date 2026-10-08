@@ -1,4 +1,5 @@
-import { api } from './client'
+import { saveBlob } from '../lib/download'
+import { api, apiBlob, apiForm } from './client'
 
 // D-175 / D-176: автопостинг в Telegram-канал. Контракт — docs/research/tg-autopost-2026-10-07
 // §11 (источник правды для CRM; бэк реализует ровно так). Типы живут здесь, а не в общем
@@ -161,6 +162,10 @@ export interface AutopostPost {
   layout: AutopostLayout | null
   scene: AutopostScene | null
   layout_ready: boolean
+  /** §15: вместо собранного креатива в канал уйдёт картинка модератора. Тогда `image_url` — она,
+   *  а `packshot_ready` и `layout_ready` приходят `true` (гейты §12 и §14 не действуют);
+   *  собранный креатив лежит под ней, «Вернуть собранный» снимает её без перерисовки. */
+  image_custom: boolean
 }
 
 export interface AutopostPostPage {
@@ -294,4 +299,28 @@ export function setPostLayout(id: number, version: number, items: AutopostLayout
 /** §14.3: «Сбросить» — к автораскладке, с перерисовкой. */
 export function resetPostLayout(id: number, version: number): Promise<AutopostPost> {
   return post<AutopostPost>(`/posts/${id}/layout/reset`, { version })
+}
+
+// ── §15: своя картинка вместо собранного креатива ─────────────────────────────────────────────
+
+/** «Своя картинка»: JPEG или PNG до 8 МБ, только `draft|approved`. 422 `autopost_image_invalid`
+ *  с человеческим `message` (не картинка, сторона меньше 300 px, пропорции больше 1:20);
+ *  409 — чужая версия или не тот статус, как у остальных действий. Повтор заменяет прежнюю. */
+export function uploadPostImage(id: number, version: number, file: File): Promise<AutopostPost> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('version', String(version))
+  return apiForm<AutopostPost>(`${BASE}/posts/${id}/image`, 'POST', form)
+}
+
+/** «Вернуть собранный»: снимает свою картинку, собранный креатив показывается снова без перерисовки. */
+export function clearPostImage(id: number, version: number): Promise<AutopostPost> {
+  return post<AutopostPost>(`/posts/${id}/image/clear`, { version })
+}
+
+/** §15.6: «Скачать фото» — один ZIP с фото вещей образа и готовыми пэкшотами (у сделки одно
+ *  фото), любой статус поста. Под сессией, как CSV «Денег»: fetch + blob + ссылка с `download`.
+ *  Пустой состав — 404 от бэка, уходит в тост. */
+export async function downloadPostPhotos(id: number): Promise<void> {
+  saveBlob(await apiBlob(`${BASE}/posts/${id}/photos.zip`), `post-${id}.zip`)
 }

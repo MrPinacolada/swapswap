@@ -205,6 +205,10 @@ class PostOut(BaseModel):
     layout: PostLayout | None = None
     scene: PostScene | None = None
     layout_ready: bool = False
+    #: §15: `image_url` — своя картинка модератора, а не собранный креатив. Пока она стоит,
+    #: `packshot_ready` и `layout_ready` отдаются `true`: в канал уйдёт она, гейты §12/§14 не
+    #: действуют.
+    image_custom: bool = False
 
 
 class PostListOut(BaseModel):

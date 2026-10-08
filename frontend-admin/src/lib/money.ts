@@ -2,6 +2,7 @@
 // чтобы «Себестоимость» и «Деньги» печатали рубли одинаково, а не каждая по-своему.
 
 import { apiBlob } from '../api/client'
+import { saveBlob } from './download'
 import { fmtDay, fmtMonth, int as fmtInt, pct as fmtPct, rub as fmtRub } from './format'
 import type { AcquisitionChannel, FixedCostPeriod, HoursActivity } from '../types'
 
@@ -136,17 +137,8 @@ export function activityLabel(key: string): string {
   return ACTIVITIES.find((a) => a.key === key)?.label ?? key
 }
 
-/** Скачать CSV под сессией (fetch + bearer + blob). Имя файла — наше: бэк отдаёт
- *  Content-Disposition, но читать его из blob-ответа лишняя работа. */
+/** Скачать CSV под сессией (fetch + bearer + blob). Сама ссылка с `download` — в `lib/download`,
+ *  её же берёт ZIP фото поста автопостинга (§15.6). */
 export async function downloadCsv(path: string, filename: string): Promise<void> {
-  const blob = await apiBlob(path)
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  // Отложенно: Safari иногда не успевает начать загрузку до revoke.
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+  saveBlob(await apiBlob(path), filename)
 }

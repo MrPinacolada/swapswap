@@ -19,6 +19,17 @@ from app.services.autopost.geometry import CANVAS, FONTS, FONTS_DIR
 
 JPEG_QUALITY = 88
 MAX_BYTES = 10 * 1024 * 1024
+#: §15.2: своя картинка модератора ужимается до этой длинной стороны. Telegram принимает фото до
+#: 10 000 по сумме сторон, 2560 хватает любому экрану и оставляет запас по байтам.
+CUSTOM_MAX_SIDE = 2560
+#: §15.2: меньше — Telegram покажет мыло, а в CRM это почти наверняка не та картинка.
+CUSTOM_MIN_SIDE = 300
+#: §15.2: Telegram отказывает фото, у которого стороны относятся больше чем 1:20.
+CUSTOM_MAX_RATIO = 20
+#: Потолок пикселей ДО декода (security §15 M-1): одноцветный PNG 9500×9500 весит 360 КБ и
+#: проходит лимит байтов, а раскрытый в RGBA плюс копии на белом и при ресайзе съедает ~1 ГБ.
+#: Ниже `images._MAX_PIXELS` (50 Мп): на выходе всё равно ≤ 2560 по стороне.
+CUSTOM_MAX_PIXELS = 30_000_000
 _ELLIPSIS = "…"
 #: Модели в кадре магазина стоят в полный рост, голова сверху: при обрезке `cover` смещаем окно
 #: чуть вверх, чтобы не резать лицо и верх вещи.
@@ -186,6 +197,12 @@ def render(
         value = texts.get(str(spec.get("key")))
         if value:
             _draw_text(canvas, spec, value)
+    return _encode_jpeg(canvas)
+
+
+def _encode_jpeg(canvas: Image.Image) -> bytes:
+    """JPEG под лимит фото Telegram (`MAX_BYTES`): качество `JPEG_QUALITY`, не влезло — ступенями
+    по 10 вниз до 50. Общий хвост у рендера креатива и у своей картинки (§15.2)."""
     quality = JPEG_QUALITY
     while True:
         buf = io.BytesIO()
@@ -194,3 +211,39 @@ def render(
         if len(out) <= MAX_BYTES or quality <= 50:
             return out
         quality -= 10
+
+
+def prepare_custom_image(raw: bytes) -> bytes:
+    """§15.2: своя картинка модератора → JPEG для канала. Тем же путём, что фото в рендере
+    (`_open_photo`: EXIF-поворот и срез, альфа на белое), длинная сторона ≤ `CUSTOM_MAX_SIDE`,
+    качество и лимит байтов как у креатива. Чистая функция: тот же вход — те же байты.
+
+    Отказы `RenderError` с причиной для CRM: не JPEG/PNG; сторона меньше `CUSTOM_MIN_SIDE`;
+    стороны относятся больше чем 1:`CUSTOM_MAX_RATIO` (такое не примет и Telegram)."""
+    try:
+        with Image.open(io.BytesIO(raw)) as probe:
+            fmt, (pw, ph) = probe.format, probe.size  # заголовок, пиксели ещё не раскрыты
+    except Exception as e:  # noqa: BLE001 — любые битые байты = не картинка
+        raise RenderError("это не картинка: нужен JPEG или PNG") from e
+    if fmt not in ("JPEG", "PNG"):
+        raise RenderError(f"формат {fmt or 'неизвестен'}: нужен JPEG или PNG")
+    if pw * ph > CUSTOM_MAX_PIXELS:
+        raise RenderError(
+            f"картинка {pw}×{ph}: больше {CUSTOM_MAX_PIXELS // 1_000_000} Мп, уменьши её"
+        )
+    try:
+        img = _open_photo(raw)
+    except RenderError as e:
+        raise RenderError("картинка не читается: нужен целый JPEG или PNG") from e
+    # COM-маркер JPEG (строка редактора или автора) Pillow переносит в выход вместе с `info`;
+    # EXIF, XMP и ICC при `convert` уже отпали (security §15 L-1).
+    img.info.pop("comment", None)
+    w, h = img.size
+    if min(w, h) < CUSTOM_MIN_SIDE:
+        raise RenderError(f"картинка {w}×{h}: сторона меньше {CUSTOM_MIN_SIDE} px")
+    if max(w, h) > CUSTOM_MAX_RATIO * min(w, h):
+        raise RenderError(f"картинка {w}×{h}: стороны относятся больше чем 1:{CUSTOM_MAX_RATIO}")
+    if max(w, h) > CUSTOM_MAX_SIDE:
+        # `ImageOps.contain` и увеличивает, поэтому только когда картинка больше потолка.
+        img = ImageOps.contain(img, (CUSTOM_MAX_SIDE, CUSTOM_MAX_SIDE), Image.Resampling.LANCZOS)
+    return _encode_jpeg(img)

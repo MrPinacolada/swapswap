@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import time
+import zipfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -3157,3 +3158,440 @@ async def test_excluded_connector_filtered_from_pool(
     assert parse_disabled(get_settings().autopost_excluded_connectors) == {key0}
     post = await _generate(sm, mem_storage, redis_client)
     assert post.status == "failed" and post.fail_reason and "не собрался" in post.fail_reason
+
+
+# ── своя картинка и фото поста (§15) ──────────────────────────────────────────────────────────
+
+
+def _custom_png() -> bytes:
+    """Картинка модератора, проходящая проверки §15.2 (сторона ≥ 300)."""
+    return _png((20, 200, 40), (400, 500))
+
+
+async def _upload(
+    api: httpx.AsyncClient,
+    h: dict[str, str],
+    pid: int,
+    version: int,
+    raw: bytes,
+    *,
+    name: str = "a.png",
+    mime: str = "image/png",
+) -> httpx.Response:
+    return await api.post(
+        f"/admin/autopost/posts/{pid}/image",
+        files={"file": (name, raw, mime)},
+        data={"version": str(version)},
+        headers=h,
+    )
+
+
+async def test_custom_image_upload_replace_clear_and_conflicts(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, mod, _ = crm
+    h = _auth(mod)
+    deal_id = await _deal(sm, tag="i1")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["image_custom"] is True and body["version"] == 2
+    key1 = body["image_url"].removeprefix("memory://")
+    assert key1.startswith("tgpost/posts/") and key1 != "tgpost/posts/x.jpg"
+    assert is_public_key(key1) and mem_storage.store[key1][:2] == b"\xff\xd8"  # стал JPEG
+    assert "tgpost/posts/x.jpg" in mem_storage.store  # собранный лежит под своей
+    r = await api.get(f"/admin/autopost/posts/{pid}", headers=h)
+    assert r.json()["image_url"] == f"memory://{key1}" and r.json()["image_custom"] is True
+
+    # Повтор заменяет прежнюю свою картинку, её файл удаляется.
+    r = await _upload(api, h, pid, 2, _jpeg((5, 5, 200)), name="b.jpg", mime="image/jpeg")
+    assert r.status_code == 200, r.text
+    key2 = r.json()["image_url"].removeprefix("memory://")
+    assert key2 != key1 and key2 in mem_storage.store and key1 not in mem_storage.store
+
+    # Чужая версия — 409, файлы не тронуты.
+    r = await _upload(api, h, pid, 2, _custom_png())
+    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
+    assert key2 in mem_storage.store
+    # Не картинка — 422 с причиной, пост не тронут.
+    r = await _upload(api, h, pid, 3, b"definitely not a picture")
+    assert r.status_code == 422 and r.json()["error"] == "autopost_image_invalid"
+    assert "картинка" in r.json()["message"]
+    # Больше потолка — 422 `photo_too_large` (потолок опущен, чтобы не гонять 8 МБ).
+    cap = get_settings().max_photo_bytes
+    monkeypatch.setattr(get_settings(), "max_photo_bytes", 100)
+    r = await _upload(api, h, pid, 3, _custom_png())
+    assert r.status_code == 422 and r.json()["error"] == "photo_too_large"
+    monkeypatch.setattr(get_settings(), "max_photo_bytes", cap)
+    assert (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()["version"] == 3
+
+    # «Вернуть собранный»: файл своей удалён, собранный на месте, без перерисовки.
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["image_custom"] is False and r.json()["version"] == 4
+    assert r.json()["image_url"] == "memory://tgpost/posts/x.jpg"
+    assert key2 not in mem_storage.store and "tgpost/posts/x.jpg" in mem_storage.store
+    # Повторный «Вернуть» без своей картинки ничего не меняет.
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 4}, headers=h)
+    assert r.status_code == 200 and r.json()["version"] == 4
+
+    # Опубликованный пост своей картинки не принимает и не снимает.
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "published"
+    r = await _upload(api, h, pid, 4, _custom_png())
+    assert r.status_code == 409 and r.json()["error"] == "autopost_bad_status"
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 4}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_bad_status"
+
+    async with sm() as s:
+        reasons = list(
+            await s.scalars(
+                select(AdminAuditLog.reason)
+                .where(AdminAuditLog.action == AdminAuditAction.AUTOPOST_POST_IMAGE)
+                .order_by(AdminAuditLog.id)
+            )
+        )
+    assert reasons == ["custom", "custom", "restore"]
+
+
+async def test_custom_image_skips_look_gates(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """§15.1: при своей картинке «Опубликовать» не ждёт пэкшотов и раскладки; без неё — как
+    раньше, 409."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    await _packshots_ready(sm, pid)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.packshots = {}  # пэкшотов нет — гейт §12.1 закрыт
+        row.for_date = scheduling.msk_date(NOW) + timedelta(days=1)
+    body = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
+    assert body["packshot_ready"] is False and body["layout_ready"] is False
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_required"
+
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["image_custom"] is True
+    assert body["packshot_ready"] is True and body["layout_ready"] is True
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/approve", json={"version": body["version"]}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "approved"
+    # В одобренном снять свою картинку нельзя, пока собранный креатив не прошёл бы
+    # «Опубликовать» (tester §15 M-1): иначе крон унёс бы в канал образ из сырых фото.
+    version = r.json()["version"]
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/image/clear", json={"version": version}, headers=h
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_required"
+    body = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
+    assert body["status"] == "approved" and body["image_custom"] is True
+    # Сняли с публикации — в черновике возврат к собранному открыт, гейты возвращаются.
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/unapprove", json={"version": version}, headers=h
+    )
+    assert r.status_code == 200 and r.json()["status"] == "draft"
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/image/clear",
+        json={"version": r.json()["version"]},
+        headers=h,
+    )
+    assert r.status_code == 200 and r.json()["status"] == "draft"
+    assert r.json()["image_custom"] is False and r.json()["packshot_ready"] is False
+
+
+async def test_reject_deletes_custom_image_of_deal(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """§15.2: у сделки своя картинка живёт как креатив — уходит вместе с отказом."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    deal_id = await _deal(sm, tag="i2")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    key = r.json()["image_url"].removeprefix("memory://")
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/reject", json={"reason": "не то", "version": 2}, headers=h
+    )
+    assert r.status_code == 200 and r.json()["image_url"] is None
+    assert key not in mem_storage.store and "tgpost/posts/x.jpg" not in mem_storage.store
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.custom_image_key is None and row.image_key is None
+
+
+async def test_custom_image_goes_to_telegram(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§15.1: в Telegram («Тест» и отправка в канал) уходит своя картинка, а не собранный."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage)
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    custom = mem_storage.store[r.json()["image_url"].removeprefix("memory://")]
+    built = mem_storage.store["tgpost/posts/x.jpg"]
+    assert custom != built
+    seen = _fake_tg(monkeypatch, _ok(5))
+
+    r = await api.post(f"/admin/autopost/posts/{pid}/test-send", headers=h)
+    assert r.status_code == 200 and r.json() == {"ok": True, "error": None}
+    assert len(seen) == 1 and custom in seen[0].content and built not in seen[0].content
+
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status, row.scheduled_for = "approved", NOW - timedelta(minutes=1)
+    out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
+    assert out == "ok" and len(seen) == 2
+    assert custom in seen[1].content and built not in seen[1].content
+
+
+async def test_photos_zip_look_and_deal(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+) -> None:
+    """§15.6: ZIP с фото вещей в порядке состава и пэкшотами; фото, которого нет, пропускается;
+    у сделки — копия фото вещи в любом статусе; пустой состав — 404."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = [int(m["product_id"]) for m in pl.members]
+    assert len(ids) == 3
+    # У второй вещи готов пэкшот; у третьей фото не достать (картинок у товара не осталось).
+    shot_key = f"tgpost/packshots/{post.id}/{ids[1]}.png"
+    await mem_storage.put(shot_key, _png(), "image/png")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, post.id)
+        assert row is not None
+        row.packshots = {str(ids[1]): {"status": "done", "key": shot_key, "attempts": 1}}
+        p3 = await s.get(ShopProduct, ids[2])
+        assert p3 is not None
+        p3.pictures = []
+    r = await api.get(f"/admin/autopost/posts/{post.id}/photos.zip", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/zip"
+    assert r.headers["content-disposition"] == f'attachment; filename="post-{post.id}.zip"'
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == [
+            f"1-{ids[0]}.jpg",
+            f"2-{ids[1]}.jpg",
+            f"2-{ids[1]}-packshot.png",
+        ]
+        assert zf.read(f"1-{ids[0]}.jpg")[:2] == b"\xff\xd8"
+        assert zf.read(f"2-{ids[1]}-packshot.png") == _png()
+
+    deal_id = await _deal(sm, tag="z1")
+    pid = await _draft(sm, mem_storage, deal_id=deal_id)
+    r = await api.get(f"/admin/autopost/posts/{pid}/photos.zip", headers=h)
+    assert r.status_code == 404 and r.json()["error"] == "autopost_photos_missing"
+    await _with_src(sm, mem_storage, pid, "rejected")  # любой статус, не только живой
+    r = await api.get(f"/admin/autopost/posts/{pid}/photos.zip", headers=h)
+    assert r.status_code == 200, r.text
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == ["1-deal.jpg"] and zf.read("1-deal.jpg") == _jpeg()
+
+
+# ── §15: перепроверка tester 08.10 (перенесено из scratch-прогона гейта) ────────────────────
+
+
+async def _set(sm: SM, pid: int, **fields: Any) -> None:
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        for k, v in fields.items():
+            setattr(row, k, v)
+
+
+async def test_clear_in_approved_deal_without_built_creative_409(
+    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Coordinator check 1a: deal, approved, custom on, image_key gone -> 409 autopost_no_image,
+    post untouched (still approved, custom still there, file still in storage)."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="qa1"))
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    key = r.json()["image_url"].removeprefix("memory://")
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 2}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    await _set(sm, pid, image_key=None)
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_no_image", r.text
+    body = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
+    assert body["status"] == "approved" and body["image_custom"] is True and body["version"] == 3
+    assert key in mem_storage.store
+
+
+async def test_clear_in_draft_without_built_creative_200(
+    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Coordinator: in draft clear has no conditions even without image_key."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="qa2"))
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    key = r.json()["image_url"].removeprefix("memory://")
+    await _set(sm, pid, image_key=None)
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 2}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "draft" and r.json()["image_custom"] is False
+    assert r.json()["image_url"] is None and key not in mem_storage.store
+
+
+async def test_clear_in_approved_look_with_ready_packshots_stays_approved(
+    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Coordinator check 1b: look with packshots+layout ready, custom on, approved -> clear 200,
+    post stays approved, built creative is back, schedule kept."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    await _packshots_ready(sm, pid)
+    await _set(sm, pid, for_date=scheduling.msk_date(NOW) + timedelta(days=1))
+    body = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
+    assert body["packshot_ready"] is True and body["layout_ready"] is True
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    key = r.json()["image_url"].removeprefix("memory://")
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 2}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    scheduled = r.json()["scheduled_for"]
+    assert scheduled is not None
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["status"] == "approved" and b["image_custom"] is False and b["version"] == 4
+    assert b["image_url"] == "memory://tgpost/posts/x.jpg"
+    assert b["packshot_ready"] is True and b["layout_ready"] is True
+    assert b["scheduled_for"] == scheduled
+    assert key not in mem_storage.store and "tgpost/posts/x.jpg" in mem_storage.store
+
+
+async def test_clear_in_approved_look_rendered_but_layout_stale_409(
+    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Гейт идёт через `_layout_ready`, а не только через пэкшоты: сцена есть, отпечатка раскладки
+    нет → 409 `autopost_layout_required` (код тот же, что у «Опубликовать»)."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    await _packshots_ready(sm, pid)
+    await _set(sm, pid, for_date=scheduling.msk_date(NOW) + timedelta(days=1))
+    r = await _upload(api, h, pid, 1, _custom_png())
+    assert r.status_code == 200, r.text
+    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 2}, headers=h)
+    assert r.status_code == 200, r.text
+    # Scene exists but no `_rendered_layout` mark -> layout_ready False while packshot_ready True.
+    await _set(
+        sm,
+        pid,
+        scene_key=f"tgpost/scenes/{pid}-abc.png",
+        layout={
+            "auto": False,
+            "items": [{"product_id": 1, "dx": 0.2, "dy": 0, "scale": 1, "deg": 0, "z": 0}],
+        },
+    )
+    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_layout_required", r.text
+
+
+async def test_photos_zip_skips_non_image_bytes(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    autopost_on: None,
+) -> None:
+    """Coordinator check 5: junk bytes behind a preview key / deal copy never land in the ZIP."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    async with sm() as s:
+        pl = await s.get(PostLook, post.post_look_id)
+        assert pl is not None
+        ids = [int(m["product_id"]) for m in pl.members]
+        prods = {
+            p.id: p
+            for p in await s.scalars(
+                __import__("sqlalchemy").select(ShopProduct).where(ShopProduct.id.in_(ids))
+            )
+        }
+    # Product 1: preview bytes are an HTML error page; product 2: packshot only, preview junk too.
+    for pid in ids[:2]:
+        entry = service._preview_entry(prods[pid])
+        assert entry is not None
+        await mem_storage.put(str(entry["preview_key"]), b"<html>503 from CDN</html>", "text/html")
+    shot_key = f"tgpost/packshots/{post.id}/{ids[1]}.png"
+    await mem_storage.put(shot_key, _png(), "image/png")
+    await _set(
+        sm, post.id, packshots={str(ids[1]): {"status": "done", "key": shot_key, "attempts": 1}}
+    )
+    r = await api.get(f"/admin/autopost/posts/{post.id}/photos.zip", headers=h)
+    assert r.status_code == 200, r.text
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == [f"2-{ids[1]}-packshot.png", f"3-{ids[2]}.jpg"]
+    # Deal: junk at the copy -> nothing to pack -> 404.
+    pid = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="qa3"))
+    await _with_src(sm, mem_storage, pid, "draft")
+    await mem_storage.put("autopost-src/deals/c.jpg", b"GIF89a-not-allowed", "image/gif")
+    r = await api.get(f"/admin/autopost/posts/{pid}/photos.zip", headers=h)
+    assert r.status_code == 404 and r.json()["error"] == "autopost_photos_missing", r.text
+
+
+def test_image_ext_by_magic() -> None:
+    assert service._image_ext(b"\xff\xd8\xff\xe0" + b"\x00" * 8) == "jpg"
+    assert service._image_ext(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8) == "png"
+    assert service._image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "webp"
+    assert service._image_ext(b"\xff\xd8\x00") is None  # truncated SOI without marker
+    assert service._image_ext(b"GIF89a") is None
+    assert service._image_ext(b"") is None
+
+
+def test_photo_url_filters_non_http() -> None:
+    class _P:
+        pictures = [
+            {"src": "javascript:alert(1)"},
+            {"src": "data:text/html;base64,PHNjcmlwdD4="},
+            {"src": "//cdn.example/x.jpg"},
+            {"src": "HTTPS://cdn.example/ok.jpg"},
+        ]
+
+    class _S:
+        def url(self, k: str) -> str:
+            return "memory://" + k
+
+    assert service._photo_url(_S(), _P()) == "HTTPS://cdn.example/ok.jpg"  # type: ignore[arg-type]
+    _P.pictures = [{"src": "ftp://x/y.jpg"}, "mailto:a@b"]
+    assert service._photo_url(_S(), _P()) is None  # type: ignore[arg-type]

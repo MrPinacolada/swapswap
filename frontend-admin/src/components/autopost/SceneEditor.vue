@@ -51,7 +51,10 @@ function membersOf(post: AutopostPost): AutopostLookMember[] {
 // Карточка монтирует редактор только при `sceneEditable` — холст у поста есть.
 const scene = ref<AutopostScene>(props.post.scene!)
 const members = ref<AutopostLookMember[]>(membersOf(props.post))
-const backdrop = ref<string | null>(props.post.image_url)
+/** §15: при своей картинке `image_url` не собранный креатив, а она; холст под ней не совпадает
+ *  с шаблоном, поэтому подложки нет (пустая сцена). Достижимо только с незакрытыми правками. */
+const backdropOf = (post: AutopostPost): string | null => (post.image_custom ? null : post.image_url)
+const backdrop = ref<string | null>(backdropOf(props.post))
 /** Пост «уехал» (пэкшот вещи заново, креатив без холста, снят с модерации): база заморожена,
  *  сохранить нельзя, пока пост снова не готов к раскладке. */
 const stale = computed(() => !sceneEditable(props.post))
@@ -93,7 +96,7 @@ watch(
     if (sceneEditable(post)) {
       scene.value = post.scene!
       members.value = membersOf(post)
-      backdrop.value = post.image_url
+      backdrop.value = backdropOf(post)
     }
     if (!dirty.value) {
       deltas.value = fromPost(post)
