@@ -3844,7 +3844,7 @@ async def test_gpt_image_job_applies_result_and_bills(
     assert [b for _n, b, _m in images[1:]] == previews  # магазинные кадры в порядке состава
     assert all(m == "image/jpeg" for _n, _b, m in images[1:])
     assert shot not in [b for _n, b, _m in images]
-    assert "SYSTEM INSTRUCTIONS" in prompt and '"day_label"' in prompt
+    assert "SYSTEM INSTRUCTIONS" in prompt and '"title"' in prompt and '"day_label"' not in prompt
     assert "Магазин" not in prompt and "2990" not in prompt
 
     body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()

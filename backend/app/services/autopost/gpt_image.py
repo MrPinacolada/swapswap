@@ -56,7 +56,7 @@ from app.models.feature_usage import FeatureUsage
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_product_features import ShopProductFeatures
 from app.services import shop_service
-from app.services.autopost import geometry, render, stylist, wording
+from app.services.autopost import geometry, header, render, stylist, wording
 from app.services.autopost import gpt_image_state as gs
 from app.services.autopost import service as svc
 from app.services.storage import StorageProvider
@@ -111,18 +111,10 @@ sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 #: Ключи payload по контракту пака `03_INPUT_CONTRACT` (§16.1). Сверх них — ничего: тест
 #: держит белый список, чтобы магазин, цена или erid не просочились в картинку.
-PAYLOAD_KEYS = frozenset(
-    {
-        "format",
-        "day_label",
-        "weather_line",
-        "title",
-        "subtitle",
-        "items",
-        "annotations",
-        "footer_line",
-    }
-)
+#: `day_label` и `weather_line` пака модели больше не отдаются: строку дня и погоды вместе с
+#: логотипом рисует `header.overlay_header` поверх пустой зоны A (владелец 08.10: модель
+#: каждый раз перерисовывала знак иначе).
+PAYLOAD_KEYS = frozenset({"format", "title", "subtitle", "items", "annotations", "footer_line"})
 #: `color` и `materials` — только когда известны (признаки товара или атрибуты фида): словами
 #: подтверждают фото, потому что модели без `input_fidelity` (gpt-image-2+) уводят оттенок
 #: (владелец 08.10: куртка хаки вышла тёмно-коричневой).
@@ -177,8 +169,6 @@ def build_payload(
     товара без вендора, магазина и латиницы (`stylist.clean_title`): ни магазина, ни цены, ни
     erid. `annotations: auto` — рукописные подписи сочиняет модель; `footer_line: null` — как у
     утверждённого референса."""
-    d = p.for_date or pl.for_date
-    weather = [part for part in (wording.temps_line(pl.temps), values.get("weather")) if part]
     items: list[dict[str, Any]] = []
     for i, prod in enumerate(products, 1):
         category = wording.product_word(prod.title, prod.category_key)
@@ -211,8 +201,6 @@ def build_payload(
         ]
     payload: dict[str, Any] = {
         "format": "portrait_2_3",
-        "day_label": _cap(wording.weekday_in(d)),
-        "weather_line": " · ".join(weather) or None,
         "title": _cap(title),
         "items": items,
         "annotations": annotations,
@@ -222,6 +210,19 @@ def build_payload(
     if mood:
         payload["subtitle"] = _cap(mood)
     return payload
+
+
+def day_line(p: AutopostPost, pl: PostLook, values: Mapping[str, str | None]) -> str:
+    """Строка шапки «В четверг · Москва +12° · Казань +12° · Питер +11° · облачно» — как `meta`
+    креатива: день с заглавной, температуры трёх городов, слово погоды. Рисуется нашим шрифтом
+    (`header.overlay_header`), не моделью."""
+    d = p.for_date or pl.for_date
+    parts = [
+        _cap(wording.weekday_in(d)),
+        wording.temps_line(pl.temps),
+        values.get("weather"),
+    ]
+    return " · ".join(part for part in parts if part)
 
 
 @lru_cache(maxsize=1)
@@ -650,7 +651,10 @@ async def run(
             sm, redis, post_id, token, f"exception:{type(exc).__name__}", notes=notes_outcome
         )
     try:
-        jpeg = await asyncio.to_thread(render.prepare_custom_image, gen.png)
+        # Шапка наша: логотип с ровно разрезанной `S`, «ОБРАЗ ДНЯ» и строка дня и погоды поверх
+        # пустой зоны A (владелец 08.10: модель каждый раз рисовала знак иначе).
+        png = await asyncio.to_thread(header.overlay_header, gen.png, day_line(p, pl, values))
+        jpeg = await asyncio.to_thread(render.prepare_custom_image, png)
     except render.RenderError as exc:
         _log.warning("autopost gpt image: result rejected #%s", post_id)
         return await _fail(

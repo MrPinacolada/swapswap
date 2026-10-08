@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
@@ -1526,8 +1526,11 @@ def test_gpt_image_payload_is_whitelisted_and_from_post_data() -> None:
     # Цвет и материал — только когда известны; у этих вещей их нет.
     assert all(set(it) == gpt_image.ITEM_KEYS - {"color", "materials"} for it in payload["items"])
     assert payload["format"] == "portrait_2_3"
-    assert payload["day_label"] == "В четверг"
-    assert payload["weather_line"] == "Москва +12° · Казань +12° · Питер +11° · облачно"
+    # Строка дня и погоды модели не отдаётся: её рисует наша шапка (`header.overlay_header`).
+    assert "day_label" not in payload and "weather_line" not in payload
+    assert gpt_image.day_line(post, pl, values) == (
+        "В четверг · Москва +12° · Казань +12° · Питер +11° · облачно"
+    )
     assert payload["title"] == "Джемпер, юбка и ботильоны"
     assert payload["subtitle"] == "Сегодня хочется тепла и уюта"
     assert payload["annotations"] == "auto" and payload["footer_line"] is None
@@ -1570,12 +1573,12 @@ def test_gpt_image_prompt_is_pack_plus_payload() -> None:
     post, pl, products, values = _gpt_post(None)
     prompt = gpt_image.build_prompt(gpt_image.build_payload(post, pl, products, values))
     assert "SYSTEM INSTRUCTIONS" in prompt and "Visual specification" in prompt
-    assert '"day_label": "В четверг"' in prompt
+    assert '"title": "Джемпер, юбка и ботильоны"' in prompt and '"day_label"' not in prompt
     assert gpt_image.PAYLOAD_SLOT not in prompt and "<!--" not in prompt
     assert (
         prompt.index("SYSTEM INSTRUCTIONS")
         < prompt.index("Per-run user prompt")
-        < prompt.index('"day_label"')
+        < prompt.index('"title"')
     )
     # Файлы пака читаются один раз на процесс.
     assert gpt_image.pack_texts() is gpt_image.pack_texts()
@@ -1904,3 +1907,78 @@ def test_gpt_image_payload_annotations_from_notes() -> None:
         "length",
     }
     assert item["id"] == 1 and item["title"] == "Джемпер" and item["category"] == "джемпер"
+
+
+def test_gpt_image_header_overlay() -> None:
+    """§16: шапка поверх картинки GPT наша: вордмарк с `S`, разрезанной по горизонтали (верх
+    чернила, низ розовый), «ОБРАЗ ДНЯ» с линией и строка дня. Детерминирована, размер не меняет,
+    масштабируется по ширине."""
+    from app.services.autopost import header
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1024, 1536), (0xF4, 0xEB, 0xEF)).save(buf, "PNG")
+    blank = buf.getvalue()
+    line = "В четверг · Москва +12° · Казань +12° · Питер +11° · облачно"
+    out = header.overlay_header(blank, line)
+    assert out == header.overlay_header(blank, line)
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.size == (1024, 1536)
+        rgb = im.convert("RGB")
+
+        def count(box: tuple[int, int, int, int], color: tuple[int, int, int]) -> int:
+            x0, y0, x1, y1 = box
+            return sum(
+                1
+                for x in range(x0, x1)
+                for y in range(y0, y1)
+                if all(abs(rgb.getpixel((x, y))[i] - color[i]) < 24 for i in range(3))  # type: ignore[index]
+            )
+
+        # `S` стоит у левого поля: верхняя половина чернилами, нижняя розовым, розового сверху нет.
+        s_box_top = (header.MARGIN, header.MARK_TOP, header.MARGIN + 80, header.MARK_TOP + 34)
+        s_box_bottom = (
+            header.MARGIN,
+            header.MARK_TOP + 40,
+            header.MARGIN + 80,
+            header.MARK_TOP + 76,
+        )
+        assert count(s_box_top, header.INK) > 100 and count(s_box_top, header.ROSE) == 0
+        assert count(s_box_bottom, header.ROSE) > 100 and count(s_box_bottom, header.INK) == 0
+        # Буквы `WAP` целиком чернилами; строка дня под вордмарком; линия у «ОБРАЗ ДНЯ» розовая.
+        assert count((300, header.MARK_TOP + 40, 600, header.MARK_TOP + 76), header.ROSE) == 0
+        assert count((header.MARGIN, header.DAY_TOP, 900, header.DAY_TOP + 36), header.INK) > 200
+        assert count((header.EYEBROW_RIGHT + 16, 98, header.RULE_RIGHT, 106), header.ROSE) > 10
+        # Ниже зоны A (17%) ничего не нарисовано.
+        assert count((0, 262, 1024, 400), header.INK) == 0
+    # Другая ширина — та же шапка в масштабе, без исключений.
+    buf2 = io.BytesIO()
+    Image.new("RGB", (512, 768), (0xF4, 0xEB, 0xEF)).save(buf2, "PNG")
+    with Image.open(io.BytesIO(header.overlay_header(buf2.getvalue(), line))) as im2:
+        assert im2.size == (512, 768)
+
+
+def test_gpt_image_paper_warmed_to_reference() -> None:
+    """§16: подложка модели холоднее референса (владелец 08.10): по пустой зоне A считается проба
+    бумаги, и бумага с плоскостями за вещами сдвигаются к эталону, вещи остаются как есть."""
+    from app.services.autopost import header
+
+    cold = (0xEC, 0xEA, 0xEE)
+    im = Image.new("RGB", (1024, 1536), cold)
+    d = ImageDraw.Draw(im)
+    d.rectangle((100, 400, 600, 900), fill=(0xF1, 0xF0, 0xF3))  # плоскость чуть светлее бумаги
+    d.rectangle((200, 500, 400, 800), fill=(0x33, 0x55, 0x22))  # вещь
+    d.rectangle((700, 1000, 900, 1200), fill=(0xF0, 0xF0, 0xF0))  # почти белая вещь
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    out = header.overlay_header(buf.getvalue(), "В четверг · облачно")
+    with Image.open(io.BytesIO(out)) as res:
+        rgb = res.convert("RGB")
+        assert rgb.getpixel((50, 1400)) == header.PAPER  # бумага вне зоны A — эталон
+        plane = rgb.getpixel((150, 450))  # плоскость сдвинута на ту же дельту, осталась светлее
+        assert tuple(int(c) for c in plane) == (0xF9, 0xF1, 0xF4)  # type: ignore[arg-type]
+        assert rgb.getpixel((300, 650)) == (0x33, 0x55, 0x22)  # вещь не тронута
+    # Бумага уже эталонная — байты не меняются, кроме шапки.
+    im2 = Image.new("RGB", (1024, 1536), header.PAPER)
+    assert header.warm_paper(im2).getpixel((10, 1000)) == header.PAPER
+    with pytest.raises(render.RenderError):
+        header.overlay_header(b"definitely not a picture", "В четверг")
