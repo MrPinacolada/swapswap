@@ -452,7 +452,16 @@ def test_stylist_payload_is_product_only() -> None:
         snow=False,
     )
     payload = stylist.build_payload(cands, weather, n=3)
-    assert set(payload) == {"date", "weather", "rules", "items"}
+    assert set(payload) == {"date", "weather", "rules", "avoid_moods", "items"}
+    assert payload["avoid_moods"] == []
+    # Прошлые фразы настроения уходят модели списком, не длиннее потолка (владелец 08.10:
+    # «один и тот же mood»); порядок как дали (свежие первыми).
+    recent = [f"Фраза номер {i}" for i in range(20)]
+    assert (
+        stylist.build_payload(cands, weather, n=3, recent_moods=recent)["avoid_moods"]
+        == (recent[: stylist.RECENT_MOODS_MAX])
+    )
+    assert "avoid_moods" in stylist.SYSTEM_PROMPT and "сегодня" in stylist.SYSTEM_PROMPT
     assert set(payload["weather"]) == {"feels_like_c", "word", "rain", "snow"}
     assert payload["weather"]["feels_like_c"] == {"Москва": 9, "Казань": 7, "Питер": 8}
     assert payload["rules"]["n"] == 3 and payload["rules"]["one_item_per_store_group"] is True

@@ -314,8 +314,20 @@ async def load_context(
     return feats, names
 
 
-def build_payload(cands: Sequence[Candidate], weather: Weather, *, n: int) -> dict[str, Any]:
-    """Пользовательское сообщение: дата, погода, правила, вещи. Ключей сверх этих нет — тест."""
+#: Сколько прежних фраз настроения показывать модели, чтобы не повторялась (владелец 08.10:
+#: «опус постоянно отдаёт один и тот же mood» — «Сегодня уютно…» день за днём).
+RECENT_MOODS_MAX = 12
+
+
+def build_payload(
+    cands: Sequence[Candidate],
+    weather: Weather,
+    *,
+    n: int,
+    recent_moods: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Пользовательское сообщение: дата, погода, правила, вещи, прежние фразы настроения (их и
+    их начало повторять нельзя). Ключей сверх этих нет — тест."""
     return {
         "date": weather.day.isoformat(),
         "weather": weather.payload(),
@@ -326,6 +338,7 @@ def build_payload(cands: Sequence[Candidate], weather: Weather, *, n: int) -> di
             "mood_max_words": MOOD_MAX_WORDS,
             "language": "ru",
         },
+        "avoid_moods": list(recent_moods)[:RECENT_MOODS_MAX],
         "items": [cnd.payload() for cnd in cands],
     }
 
@@ -397,11 +410,14 @@ SYSTEM_PROMPT = (
     "баланс объёмов: свободный верх к узкому низу и наоборот; фактуры по сезону;\n"
     "- выбирай только из списка: id не придумывай и не меняй, slot у вещи бери как указано.\n"
     "\n"
-    "mood: одна фраза о настроении дня, до 8 слов, по-русски, по-свойски, как подруге, "
-    "например: «Сегодня чувствуем себя раскрепощённо». Без восклицательных знаков, без призывов "
-    f"купить, без цен и скидок, без слова «реклама», без слов {_banned_words()}, без длинного "
-    "тире, без латиницы, ссылок, ников и хэштегов, без эмодзи и HTML. Бренды и магазины не "
-    "называй и не придумывай: их нет во входе.\n"
+    "mood: одна фраза о настроении дня, до 8 слов, по-русски, по-свойски, как подруге. Каждый "
+    "день она новая: в avoid_moods лежат фразы прошлых дней, не повторяй ни их, ни их начало, ни "
+    "их строй; не начинай со слова «сегодня» чаще, чем через раз, и не ходи по кругу «уютно, "
+    "спокойно». Отталкивайся от погоды, цвета и характера именно этих вещей: про акцент, про "
+    "слой, про настроение улицы, про повод. Без восклицательных знаков, без призывов купить, без "
+    f"цен и скидок, без слова «реклама», без слов {_banned_words()}, без длинного тире, без "
+    "латиницы, ссылок, ников и хэштегов, без эмодзи и HTML. Бренды и магазины не называй и не "
+    "придумывай: их нет во входе.\n"
     "\n"
     "why: одна короткая фраза для модератора, почему эти вещи вместе.\n"
     "\n"
@@ -622,6 +638,7 @@ async def pick_look(
     weather: Weather,
     features: Mapping[int, ShopProductFeatures],
     store_names: Mapping[int, Sequence[str]],
+    recent_moods: Sequence[str] = (),
 ) -> StylistOutcome:
     """Один запрос на образ (владелец 07.10). Никогда не бросает (tester M-1, security L-1):
     любой сбой, включая исключение, которому нет своего кода, — `ok=False` с причиной, генератор
@@ -643,6 +660,7 @@ async def pick_look(
             weather=weather,
             features=features,
             store_names=store_names,
+            recent_moods=recent_moods,
         )
     except StylistError as exc:
         _log.warning("autopost stylist: call failed (%s)", exc.reason)
@@ -663,6 +681,7 @@ async def _attempt(
     weather: Weather,
     features: Mapping[int, ShopProductFeatures],
     store_names: Mapping[int, Sequence[str]],
+    recent_moods: Sequence[str] = (),
 ) -> StylistOutcome:
     """Сама попытка: пул → потолок → запрос → разбор → проверка. Бросает только то, что ловит
     `pick_look`; `StylistError` несёт готовый код причины."""
@@ -679,7 +698,9 @@ async def _attempt(
         _log.info("autopost stylist: daily cap reached, rules fallback")
         return StylistOutcome(model, False, "daily_cap")
     body = build_request(
-        model, build_payload(cands, weather, n=n), max_tokens=s.autopost_stylist_max_tokens
+        model,
+        build_payload(cands, weather, n=n, recent_moods=recent_moods),
+        max_tokens=s.autopost_stylist_max_tokens,
     )
     data = await _post(s, body)
     usage = usage_of(data)

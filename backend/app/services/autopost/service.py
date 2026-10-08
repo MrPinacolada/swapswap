@@ -1709,7 +1709,27 @@ async def _stylist_pick(
         weather=weather,
         features=features,
         store_names=store_names,
+        recent_moods=await _recent_moods(session),
     )
+
+
+async def _recent_moods(session: AsyncSession) -> list[str]:
+    """Фразы настроения последних образов дня (любой статус, внеочередные тоже) — модели, чтобы
+    не повторялась (владелец 08.10: «один и тот же mood»). Свежие первыми, без дублей."""
+    rows = await session.scalars(
+        select(AutopostPost.data)
+        .where(AutopostPost.kind == AutopostKind.DAILY_LOOK.value)
+        .order_by(AutopostPost.id.desc())
+        .limit(stylist.RECENT_MOODS_MAX * 3)
+    )
+    out: list[str] = []
+    for data in rows:
+        mood = ((data or {}).get("values") or {}).get("mood")
+        if isinstance(mood, str) and mood and mood not in out:
+            out.append(mood)
+        if len(out) >= stylist.RECENT_MOODS_MAX:
+            break
+    return out
 
 
 async def regenerate_daily_look_members(
