@@ -111,10 +111,21 @@ sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 #: Ключи payload по контракту пака `03_INPUT_CONTRACT` (§16.1). Сверх них — ничего: тест
 #: держит белый список, чтобы магазин, цена или erid не просочились в картинку.
-#: `day_label` и `weather_line` пака модели больше не отдаются: строку дня и погоды вместе с
-#: логотипом рисует `header.overlay_header` поверх пустой зоны A (владелец 08.10: модель
-#: каждый раз перерисовывала знак иначе).
-PAYLOAD_KEYS = frozenset({"format", "title", "subtitle", "items", "annotations", "footer_line"})
+#: `day_label` и `weather_line` модель получает и рисует, но её шапку потом закрашивает и
+#: перерисовывает `header.overlay_header` (владелец 08.10: знак каждый раз выходил иначе).
+#: Отдавать их всё равно нужно: без своей шапки модель занимала зону A вещами.
+PAYLOAD_KEYS = frozenset(
+    {
+        "format",
+        "day_label",
+        "weather_line",
+        "title",
+        "subtitle",
+        "items",
+        "annotations",
+        "footer_line",
+    }
+)
 #: `color` и `materials` — только когда известны (признаки товара или атрибуты фида): словами
 #: подтверждают фото, потому что модели без `input_fidelity` (gpt-image-2+) уводят оттенок
 #: (владелец 08.10: куртка хаки вышла тёмно-коричневой).
@@ -199,8 +210,12 @@ def build_payload(
             {"item_id": item_id(i), "text": notes[int(prod.id)]}
             for i, prod in enumerate(products, 1)
         ]
+    d = p.for_date or pl.for_date
+    weather = [part for part in (wording.temps_line(pl.temps), values.get("weather")) if part]
     payload: dict[str, Any] = {
         "format": "portrait_2_3",
+        "day_label": _cap(wording.weekday_in(d)),
+        "weather_line": " · ".join(weather) or None,
         "title": _cap(title),
         "items": items,
         "annotations": annotations,

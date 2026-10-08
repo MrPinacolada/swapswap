@@ -1526,8 +1526,9 @@ def test_gpt_image_payload_is_whitelisted_and_from_post_data() -> None:
     # Цвет и материал — только когда известны; у этих вещей их нет.
     assert all(set(it) == gpt_image.ITEM_KEYS - {"color", "materials"} for it in payload["items"])
     assert payload["format"] == "portrait_2_3"
-    # Строка дня и погоды модели не отдаётся: её рисует наша шапка (`header.overlay_header`).
-    assert "day_label" not in payload and "weather_line" not in payload
+    assert payload["day_label"] == "В четверг"
+    assert payload["weather_line"] == "Москва +12° · Казань +12° · Питер +11° · облачно"
+    # Та же строка идёт в нашу шапку поверх шапки модели (`header.overlay_header`).
     assert gpt_image.day_line(post, pl, values) == (
         "В четверг · Москва +12° · Казань +12° · Питер +11° · облачно"
     )
@@ -1573,7 +1574,7 @@ def test_gpt_image_prompt_is_pack_plus_payload() -> None:
     post, pl, products, values = _gpt_post(None)
     prompt = gpt_image.build_prompt(gpt_image.build_payload(post, pl, products, values))
     assert "SYSTEM INSTRUCTIONS" in prompt and "Visual specification" in prompt
-    assert '"title": "Джемпер, юбка и ботильоны"' in prompt and '"day_label"' not in prompt
+    assert '"title": "Джемпер, юбка и ботильоны"' in prompt and '"day_label": "В четверг"' in prompt
     assert gpt_image.PAYLOAD_SLOT not in prompt and "<!--" not in prompt
     assert (
         prompt.index("SYSTEM INSTRUCTIONS")
@@ -1916,11 +1917,16 @@ def test_gpt_image_header_overlay() -> None:
     from app.services.autopost import header
 
     buf = io.BytesIO()
-    Image.new("RGB", (1024, 1536), (0xF4, 0xEB, 0xEF)).save(buf, "PNG")
+    src = Image.new("RGB", (1024, 1536), (0xF4, 0xEB, 0xEF))
+    # Шапка модели (логотип и строка погоды) закрашивается её же бумагой: чёрное в зоне A исчезает.
+    ImageDraw.Draw(src).rectangle((600, 20, 700, 40), fill=(0, 0, 0))
+    src.save(buf, "PNG")
     blank = buf.getvalue()
     line = "В четверг · Москва +12° · Казань +12° · Питер +11° · облачно"
     out = header.overlay_header(blank, line)
     assert out == header.overlay_header(blank, line)
+    with Image.open(io.BytesIO(out)) as cleared:
+        assert cleared.convert("RGB").getpixel((650, 30)) == header.PAPER
     with Image.open(io.BytesIO(out)) as im:
         assert im.size == (1024, 1536)
         rgb = im.convert("RGB")
@@ -1975,10 +1981,10 @@ def test_gpt_image_paper_warmed_to_reference() -> None:
         rgb = res.convert("RGB")
         assert rgb.getpixel((50, 1400)) == header.PAPER  # бумага вне зоны A — эталон
         plane = rgb.getpixel((150, 450))  # плоскость сдвинута на ту же дельту, осталась светлее
-        assert tuple(int(c) for c in plane) == (0xF9, 0xF1, 0xF4)  # type: ignore[arg-type]
+        assert tuple(int(c) for c in plane) == (0xF9, 0xF0, 0xF0)  # type: ignore[arg-type]
         assert rgb.getpixel((300, 650)) == (0x33, 0x55, 0x22)  # вещь не тронута
     # Бумага уже эталонная — байты не меняются, кроме шапки.
     im2 = Image.new("RGB", (1024, 1536), header.PAPER)
-    assert header.warm_paper(im2).getpixel((10, 1000)) == header.PAPER
+    assert header.warm_paper(im2, header.paper_sample(im2)).getpixel((10, 1000)) == header.PAPER
     with pytest.raises(render.RenderError):
         header.overlay_header(b"definitely not a picture", "В четверг")

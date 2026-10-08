@@ -37,8 +37,9 @@ INK = (0x27, 0x21, 0x28)
 #: Низ разрезанной `S` и линия у «ОБРАЗ ДНЯ» — розовый пака (`02_STYLE_AND_LAYOUT`), не
 #: малиновый иконки: референс владелец утвердил с этим цветом.
 ROSE = (0xA8, 0x45, 0x63)
-#: Эталон бумаги (DESIGN.md `bg`, он же фон референса).
-PAPER = (0xF4, 0xEB, 0xEF)
+#: Эталон бумаги — медиана полей референса владельца (`reference.png`, 08.10: «мой идеал»);
+#: `bg` DESIGN.md `#F4EBEF` рядом, но за образец взят именно утверждённый постер.
+PAPER = (0xF4, 0xEA, 0xEB)
 #: «Бумажный» пиксель: не дальше этого от пробы по любому каналу (плоскости за вещами на 3–8
 #: светлее бумаги — внутри); дальше `PAPER_FADE` сдвиг плавно сходит на нет, чтобы не было
 #: ступеньки на границе с вещью.
@@ -131,16 +132,31 @@ def draw_header(im: Image.Image, day_line: str) -> None:
         d.line((rule_x0, y, rule_x1, y), fill=ROSE, width=max(1, round(RULE_WIDTH * k)))
 
 
-def warm_paper(im: Image.Image) -> Image.Image:
-    """Бумага к эталону `PAPER`: проба — медиана пустой зоны A, сдвиг — только у пикселей,
-    близких к пробе (бумага, плоскости за вещами), с плавным спадом к границе вещей."""
-    arr = np.asarray(im.convert("RGB")).astype(np.int16)
+def paper_sample(im: Image.Image) -> tuple[int, int, int]:
+    """Проба цвета бумаги — медиана зоны A: текст и линия шапки модели там в меньшинстве, медиана
+    их не замечает."""
+    arr = np.asarray(im.convert("RGB"))
     zone = arr[: max(1, int(im.height * ZONE_A)), :, :].reshape(-1, 3)
-    sample = np.median(zone, axis=0)
-    delta = np.asarray(PAPER, dtype=np.int16) - sample
+    r, g, b = (int(v) for v in np.median(zone, axis=0))
+    return r, g, b
+
+
+def clear_zone_a(im: Image.Image, sample: tuple[int, int, int]) -> None:
+    """Закрасить шапку модели её же бумагой: зона A целиком в цвет пробы. Модель рисует свою
+    шапку как на референсе, чтобы держать место (с пустой зоной она клала туда вещи), а нашу
+    рисуем поверх."""
+    ImageDraw.Draw(im).rectangle((0, 0, im.width, int(im.height * ZONE_A)), fill=sample)
+
+
+def warm_paper(im: Image.Image, sample: tuple[int, int, int]) -> Image.Image:
+    """Бумага к эталону `PAPER`: сдвиг от пробы — только у пикселей, близких к пробе (бумага,
+    плоскости за вещами), с плавным спадом к границе вещей."""
+    arr = np.asarray(im.convert("RGB")).astype(np.int16)
+    base = np.asarray(sample, dtype=np.int16)
+    delta = np.asarray(PAPER, dtype=np.int16) - base
     if int(np.abs(delta).max()) < 2:
         return im
-    dist = np.abs(arr - sample).max(axis=2)
+    dist = np.abs(arr - base).max(axis=2)
     weight = np.clip(1.0 - (dist - PAPER_TOL) / PAPER_FADE, 0.0, 1.0)[..., None]
     out = np.clip(arr + delta * weight, 0, 255).astype(np.uint8)
     return Image.fromarray(out, "RGB")
@@ -154,7 +170,10 @@ def overlay_header(png: bytes, day_line: str) -> bytes:
         im.load()
     except Exception as e:  # noqa: BLE001 — любые битые байты = не картинка
         raise RenderError("это не картинка: ответ модели не читается") from e
-    rgb = warm_paper(im.convert("RGB"))
+    rgb = im.convert("RGB")
+    sample = paper_sample(rgb)
+    clear_zone_a(rgb, sample)
+    rgb = warm_paper(rgb, sample)
     draw_header(rgb, day_line)
     buf = io.BytesIO()
     rgb.save(buf, "PNG", optimize=False)
