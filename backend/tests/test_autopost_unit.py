@@ -1827,7 +1827,11 @@ def test_gpt_image_unavailable_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     # Выключено по умолчанию, автозапуск тоже; потолок 5 (владелец 08.10).
     assert Settings.model_fields["autopost_gpt_image_enabled"].default is False
     assert Settings.model_fields["autopost_gpt_image_auto"].default is False
-    assert Settings.model_fields["autopost_gpt_images_per_day"].default == 5
+    # Потолки сняты (владелец 08.10): 0 — без потолка, у всех четырёх суточных квот автопостинга.
+    assert Settings.model_fields["autopost_gpt_images_per_day"].default == 0
+    assert Settings.model_fields["autopost_stylist_per_day"].default == 0
+    assert Settings.model_fields["autopost_out_of_turn_per_day"].default == 0
+    assert Settings.model_fields["autopost_packshot_credits_per_day"].default == 0
     assert Settings.model_fields["autopost_gpt_image_quality"].default == "high"
 
 

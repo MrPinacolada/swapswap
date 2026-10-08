@@ -321,7 +321,9 @@ async def _take_global_day_amount(redis: Redis, key: str, cap: int, amount: int)
     pipe.incrby(key, amount)
     pipe.expire(key, 2 * 86_400)
     used, _ = await pipe.execute()
-    if int(used) > cap:
+    # `cap <= 0` — без потолка (владелец 08.10: «лимиты ни к чему»): счётчик дня ведём (возвраты
+    # и глаз в Valkey), но не отказываем.
+    if cap > 0 and int(used) > cap:
         await redis.decrby(key, amount)
         return max(cap - (int(used) - amount), 0)
     return None

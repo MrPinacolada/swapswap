@@ -153,8 +153,10 @@ class Settings(BaseSettings):
     # §12.4 (security M, 07.10): глобальные суточные потолки CRM на всех модераторов разом, UTC-
     # сутки. «Собрать образ вне очереди» — штук; пэкшоты — вещей, которые реально пойдут в fashn
     # (≈6 ₽ за кредит; кадр-пэкшот магазина не считается). Сверх — 429 `autopost_quota`.
-    autopost_out_of_turn_per_day: int = Field(5, ge=0, le=100)
-    autopost_packshot_credits_per_day: int = Field(40, ge=0, le=1000)
+    # Суточные потолки автопостинга: 0 — без потолка (владелец 08.10: «лимиты ни к чему», все
+    # действия и так идут через модератора в CRM). Ненулевое значение включает потолок обратно.
+    autopost_out_of_turn_per_day: int = Field(0, ge=0, le=100)
+    autopost_packshot_credits_per_day: int = Field(0, ge=0, le=1000)
     # §13 (владелец 07.10): стилист образа дня — Opus собирает образ из пула кандидатов и пишет
     # фразу настроения для подписи. Ключ — `neuro_api_key`, маршрут — тот же `/v1/messages`
     # через KZ-прокси, что у модерации. Выключен, пустой ключ, отказ модели, таймаут после
@@ -168,7 +170,7 @@ class Settings(BaseSettings):
     autopost_stylist_max_tokens: int = Field(3000, ge=256, le=32_000)
     # Суточный потолок вызовов на всю CRM и крон разом (UTC-сутки, Valkey `rl:autopost:stylist`);
     # внеочередные образы считаются. Сверх — запасной путь без оплаты.
-    autopost_stylist_per_day: int = Field(10, ge=0, le=200)
+    autopost_stylist_per_day: int = Field(0, ge=0, le=200)  # 0 — без потолка (владелец 08.10)
     # §13.6: коннекторы, чьи товары в образы канала не берутся (через запятую, как
     # `shop_disabled_connectors`). Gloria Jeans: в программе Admitad запрещён трафик из
     # мессенджеров (проверено по API 07.10); у остальных одиннадцати разрешён.
@@ -190,7 +192,7 @@ class Settings(BaseSettings):
     # Суточный потолок картинок на крон и CRM разом — МОСКОВСКИЕ сутки (день образа), Valkey
     # `rl:autopost:gpt_image`; `high` ≈ $0.25 за штуку. Сверх — 429 `autopost_quota`, крон
     # пропускает автозапуск с записью в лог.
-    autopost_gpt_images_per_day: int = Field(5, ge=0, le=100)
+    autopost_gpt_images_per_day: int = Field(0, ge=0, le=100)  # 0 — без потолка (владелец 08.10)
     # `gpt-image-1` рисует 30–90 с: таймаут одного запроса, один повтор на сеть и 5xx.
     autopost_gpt_image_timeout_sec: int = Field(120, ge=10, le=600)
 

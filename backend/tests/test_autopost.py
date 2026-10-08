@@ -4230,3 +4230,28 @@ async def test_gpt_image_notes_from_stylist(
             )
         )
         assert n == 1
+
+
+async def test_autopost_caps_zero_means_unlimited(
+    redis_client: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Владелец 08.10: суточные потолки автопостинга сняты. `0` — без потолка: счётчик дня
+    ведётся (возвраты и глаз в Valkey), но отказа нет ни у картинок GPT, ни у стилиста, ни у
+    внеочередных образов, ни у кредитов пэкшотов. Ненулевое значение включает потолок обратно."""
+    s = get_settings()
+    for name in (
+        "autopost_gpt_images_per_day",
+        "autopost_stylist_per_day",
+        "autopost_out_of_turn_per_day",
+        "autopost_packshot_credits_per_day",
+    ):
+        monkeypatch.setattr(s, name, 0)
+    for _ in range(7):
+        await ratelimit.enforce_autopost_gpt_images(redis_client, s)
+        await ratelimit.enforce_autopost_out_of_turn(redis_client, s)
+        await ratelimit.enforce_autopost_packshot_credits(redis_client, s, amount=3)
+        assert await ratelimit.take_autopost_stylist_call(redis_client, s) is True
+    assert int(await redis_client.get(ratelimit.autopost_gpt_image_key()) or 0) == 7
+    monkeypatch.setattr(s, "autopost_gpt_images_per_day", 7)
+    with pytest.raises(ratelimit.AutopostQuotaExceeded):
+        await ratelimit.enforce_autopost_gpt_images(redis_client, s)
