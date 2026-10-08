@@ -4143,3 +4143,90 @@ async def test_gpt_image_cron_auto_start(
     assert await w.autopost_generate_daily(ctx) == "draft" and calls == [7]
     assert await w.autopost_generate_daily(ctx) == "failed" and calls == [7]
     assert await w.autopost_generate_daily(ctx) == "exists" and calls == [7]
+
+
+async def test_gpt_image_notes_from_stylist(
+    gpt_crm: tuple[httpx.AsyncClient, int, list[tuple[int, str]]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    gpt_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§16 (владелец 08.10): подписи к вещам пишет наш стилист — уходят в payload готовыми
+    строками, сохраняются в `data.stylist.notes` и при перерисовке второй раз не оплачиваются;
+    за ответ стилиста — строка расхода. Стилист недоступен — `annotations: auto`."""
+    api, mod, jobs = gpt_crm
+    h = _auth(mod)
+    post = await _look_draft(sm, mem_storage, redis_client)
+    url = f"/admin/autopost/posts/{post.id}/gpt-image"
+    calls: list[dict[str, Any]] = []
+    phrases = ["Фактура и уют", "Широкий силуэт", "Светлая обувь освежает", "Тёплый слой сверху"]
+
+    async def fake_notes(_redis: Redis, _s: Settings, **kw: Any) -> stylist.NotesOutcome:
+        calls.append(kw)
+        notes = {int(it["id"]): phrases[i] for i, it in enumerate(kw["items"])}
+        return stylist.NotesOutcome(True, notes=notes, usage=stylist.Usage(80, 30))
+
+    monkeypatch.setattr(stylist, "write_notes", fake_notes)
+    fake = _FakeGpt()
+    monkeypatch.setattr(gpt_image, "generate", fake)
+    r = await api.post(url, json={"version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+    prompt = fake.calls[0][0]
+    assert '"annotations": [' in prompt and '"text": "Фактура и уют"' in prompt
+    assert '"annotations": "auto"' not in prompt
+    for it in calls[0]["items"]:
+        assert set(it) == {
+            "id",
+            "category",
+            "title",
+            "color",
+            "materials",
+            "print",
+            "silhouette",
+            "length",
+        }
+    row = await _gpt_row(sm, post.id)
+    expected = {str(int(it["id"])): phrases[i] for i, it in enumerate(calls[0]["items"])}
+    assert row.data["stylist"]["notes"] == expected
+    async with sm() as s_:
+        rows = await s_.scalars(
+            select(FeatureUsage).where(FeatureUsage.feature == stylist.USAGE_FEATURE)
+        )
+        assert [(x.ref_id, x.input_tokens, x.output_tokens) for x in rows] == [(post.id, 80, 30)]
+
+    # Перерисовка берёт подписи из поста: стилиста не зовём, строки расхода не прибавляется.
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+    assert len(calls) == 1 and '"text": "Фактура и уют"' in fake.calls[1][0]
+
+    # Стилист недоступен (и подписей в посте нет) — модель сочиняет сама, строки расхода нет.
+    async with sm() as s_, s_.begin():
+        p = await s_.get(AutopostPost, post.id)
+        assert p is not None
+        data = dict(p.data or {})
+        data["stylist"] = {k: v for k, v in dict(data.get("stylist") or {}).items() if k != "notes"}
+        p.data = data
+
+    async def no_notes(_redis: Redis, _s: Settings, **_kw: Any) -> stylist.NotesOutcome:
+        return stylist.NotesOutcome(False, "disabled")
+
+    monkeypatch.setattr(stylist, "write_notes", no_notes)
+    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
+    r = await api.post(url, json={"version": body["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["done"]
+    assert '"annotations": "auto"' in fake.calls[2][0]
+    async with sm() as s_:
+        n = len(
+            list(
+                await s_.scalars(
+                    select(FeatureUsage).where(FeatureUsage.feature == stylist.USAGE_FEATURE)
+                )
+            )
+        )
+        assert n == 1

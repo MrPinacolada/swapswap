@@ -1848,3 +1848,59 @@ def test_gpt_image_job_registered_with_own_timeout() -> None:
     assert main["autopost_gpt_image"].timeout_s == want  # type: ignore[union-attr]
     media = run._media_worker()
     assert media.functions["autopost_gpt_image"].timeout_s == want
+
+
+def test_stylist_notes_validation_and_request() -> None:
+    """§16: подписи к вещам пишет стилист: 2–5 слов, тот же линт, что у фразы настроения; ответ
+    принимается только целиком (по подписи на каждый id)."""
+    assert stylist.note_problem("Фактура и уют") is None
+    assert stylist.note_problem("Уют") == "note_too_short"
+    assert stylist.note_problem("Очень длинная подпись из шести слов") == "note_too_long"
+    assert stylist.note_problem("Фактура и уют!") == "note_exclamation"
+    assert stylist.note_problem("Look и уют") == "note_bad_chars"
+    ids = [1, 2]
+    ok = stylist.validate_notes(
+        {"notes": [{"id": 1, "text": " Фактура  и уют "}, {"id": 2, "text": "Широкий силуэт"}]},
+        ids,
+    )
+    assert ok == {1: "Фактура и уют", 2: "Широкий силуэт"}
+    one = {"notes": [{"id": 1, "text": "Фактура и уют"}]}
+    assert stylist.validate_notes(one, ids) == "n_mismatch"
+    assert (
+        stylist.validate_notes({"notes": [{"id": 9, "text": "Фактура и уют"}]}, ids) == "unknown_id"
+    )
+    twice = {"notes": [{"id": 1, "text": "Фактура и уют"}, {"id": 1, "text": "Широкий силуэт"}]}
+    assert stylist.validate_notes(twice, ids) == "duplicate_id"
+    assert stylist.validate_notes({"notes": "x"}, ids) == "bad_shape"
+    body = stylist.build_notes_request("claude-opus-5-5", {"items": []}, max_tokens=500)
+    assert body["tools"][0]["name"] == stylist.NOTES_TOOL_NAME
+    assert body["tools"][0]["strict"] is True and body["max_tokens"] == 500
+    assert "—" not in stylist.NOTES_SYSTEM_PROMPT  # tester L-1: промпт не подсказывает тире
+
+
+def test_gpt_image_payload_annotations_from_notes() -> None:
+    post, pl, products, values = _gpt_post(None)
+    notes = {1: "Фактура и уют", 2: "Широкий силуэт", 3: "Светлая обувь освежает"}
+    payload = gpt_image.build_payload(post, pl, products, values, notes=notes)
+    assert payload["annotations"] == [
+        {"item_id": "item_1", "text": "Фактура и уют"},
+        {"item_id": "item_2", "text": "Широкий силуэт"},
+        {"item_id": "item_3", "text": "Светлая обувь освежает"},
+    ]
+    # Нет подписи хотя бы к одной вещи — всё или ничего: сочиняет модель.
+    partial = gpt_image.build_payload(post, pl, products, values, notes={1: "Фактура и уют"})
+    assert partial["annotations"] == "auto"
+    assert gpt_image.build_payload(post, pl, products, values)["annotations"] == "auto"
+    # Вещь для стилиста: закрытые поля, без магазина, бренда и цены.
+    item = stylist.describe_item(products[0], None, drop=("ZARINA",))
+    assert set(item) == {
+        "id",
+        "category",
+        "title",
+        "color",
+        "materials",
+        "print",
+        "silhouette",
+        "length",
+    }
+    assert item["id"] == 1 and item["title"] == "Джемпер" and item["category"] == "джемпер"

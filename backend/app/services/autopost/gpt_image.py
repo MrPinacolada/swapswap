@@ -163,6 +163,7 @@ def build_payload(
     *,
     store_names: Mapping[int, Sequence[str]] | None = None,
     features: Mapping[int, ShopProductFeatures] | None = None,
+    notes: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
     """Payload по контракту пака из данных поста (§16.1). `products` — вещи, у которых есть фото,
     в порядке состава (`service.look_photos`): `items[i]` описывает картинку `item_{i+1}`.
@@ -200,13 +201,21 @@ def build_payload(
             item["materials"] = list(materials)
         items.append(item)
     title = values.get("items") or wording.join_items([it["category"] for it in items])
+    # Подписи — готовыми строками от нашего стилиста (владелец 08.10): модель-художник переносит
+    # их буква в букву, а сочиняет и пишет кириллицу плохо. Нет полного набора — `auto`.
+    annotations: list[dict[str, str]] | str = "auto"
+    if notes is not None and all(int(prod.id) in notes for prod in products):
+        annotations = [
+            {"item_id": item_id(i), "text": notes[int(prod.id)]}
+            for i, prod in enumerate(products, 1)
+        ]
     payload: dict[str, Any] = {
         "format": "portrait_2_3",
         "day_label": _cap(wording.weekday_in(d)),
         "weather_line": " · ".join(weather) or None,
         "title": _cap(title),
         "items": items,
-        "annotations": "auto",
+        "annotations": annotations,
         "footer_line": None,
     }
     mood = values.get("mood")
@@ -590,12 +599,25 @@ async def run(
             sm, redis, post_id, token, f"нет фото у {members - len(photos)} из вещей", refund=True
         )
     products = [prod for prod, _d in photos]
+    # Подписи к вещам — из поста или одним запросом стилисту (владелец 08.10); сбой стилиста
+    # картинку не останавливает: тогда подписи сочиняет модель (`annotations: auto`).
+    notes, notes_outcome = await _notes_for(
+        s, redis, p, pl, products, values, features=features, store_names=store_names
+    )
 
     try:
         # Сборка промпта и референса — в том же `try` (tester §16 L-5): битый ассет должен дать
         # `failed` с причиной, а не `pending` до stale.
         prompt = build_prompt(
-            build_payload(p, pl, products, values, store_names=store_names, features=features)
+            build_payload(
+                p,
+                pl,
+                products,
+                values,
+                store_names=store_names,
+                features=features,
+                notes=notes,
+            )
         )
         images: list[tuple[str, bytes, str]] = [(REFERENCE_NAME, reference_png(), "image/png")]
         for i, (_prod, data) in enumerate(photos, 1):
@@ -609,15 +631,24 @@ async def run(
             gen = await generate(s, prompt=prompt, images=images)
     except TimeoutError:
         _log.warning("autopost gpt image: overall timeout #%s", post_id)
-        return await _fail(sm, redis, post_id, token, "timeout", charged=True)
+        return await _fail(sm, redis, post_id, token, "timeout", charged=True, notes=notes_outcome)
     except GptImageError as exc:
         _log.warning("autopost gpt image: request failed #%s (%s)", post_id, exc.reason)
         return await _fail(
-            sm, redis, post_id, token, exc.reason, usage=exc.usage, charged=exc.charged
+            sm,
+            redis,
+            post_id,
+            token,
+            exc.reason,
+            usage=exc.usage,
+            charged=exc.charged,
+            notes=notes_outcome,
         )
     except Exception as exc:  # noqa: BLE001 — клиент не собрался и прочее без своего кода
         _log.warning("autopost gpt image: unexpected #%s (%s)", post_id, type(exc).__name__)
-        return await _fail(sm, redis, post_id, token, f"exception:{type(exc).__name__}")
+        return await _fail(
+            sm, redis, post_id, token, f"exception:{type(exc).__name__}", notes=notes_outcome
+        )
     try:
         jpeg = await asyncio.to_thread(render.prepare_custom_image, gen.png)
     except render.RenderError as exc:
@@ -630,6 +661,7 @@ async def run(
             f"картинка не прошла проверку: {exc}",
             usage=gen.usage,
             charged=True,
+            notes=notes_outcome,
         )
     if gen.usage is not None:
         _log.info(
@@ -639,7 +671,72 @@ async def run(
             gen.usage.output_tokens,
             estimate_usd(s, gen.usage),
         )
-    return await _done(sm, deps.storage, post_id, token, jpeg, gen.usage)
+    return await _done(sm, deps.storage, post_id, token, jpeg, gen.usage, notes=notes_outcome)
+
+
+async def _notes_for(
+    s: Settings,
+    redis: Redis,
+    p: AutopostPost,
+    pl: PostLook,
+    products: Sequence[ShopProduct],
+    values: Mapping[str, str | None],
+    *,
+    features: Mapping[int, ShopProductFeatures],
+    store_names: Mapping[int, Sequence[str]],
+) -> tuple[dict[int, str] | None, stylist.NotesOutcome | None]:
+    """Подписи к вещам: сохранённые в `data.stylist.notes`, если есть для всех вещей (перерисовка
+    второй раз не платит), иначе один запрос стилисту. `(подписи | None, исход запроса | None)`."""
+    ids = [int(prod.id) for prod in products]
+    saved = ((p.data or {}).get("stylist") or {}).get("notes")
+    if isinstance(saved, dict):
+        got = {int(k): v for k, v in saved.items() if str(k).isdigit() and isinstance(v, str)}
+        if all(pid in got for pid in ids):
+            return {pid: got[pid] for pid in ids}, None
+    items = [
+        stylist.describe_item(
+            prod, features.get(int(prod.id)), drop=store_names.get(prod.store_id, ())
+        )
+        for prod in products
+    ]
+    outcome = await stylist.write_notes(
+        redis,
+        s,
+        items=items,
+        weather_word=values.get("weather"),
+        feels_like=dict(pl.temps or {}),
+        mood=values.get("mood"),
+    )
+    return (outcome.notes if outcome.ok else None), outcome
+
+
+def _persist_notes(
+    session: AsyncSession,
+    p: AutopostPost | None,
+    post_id: int,
+    outcome: stylist.NotesOutcome | None,
+) -> None:
+    """Под локом поста: строка расхода стилиста за ответ (как у образа, §13.5) и подписи в
+    `data.stylist.notes` — чтобы перерисовка брала готовое."""
+    if outcome is None:
+        return
+    if outcome.usage is not None:
+        session.add(
+            FeatureUsage(
+                feature=stylist.USAGE_FEATURE,
+                user_id=None,
+                calls=1,
+                ref_id=post_id,
+                input_tokens=outcome.usage.input_tokens,
+                output_tokens=outcome.usage.output_tokens,
+            )
+        )
+    if p is not None and outcome.ok and outcome.notes:
+        data = dict(p.data or {})
+        st = dict(data.get("stylist") or {})
+        st["notes"] = {str(k): v for k, v in outcome.notes.items()}
+        data["stylist"] = st
+        p.data = data
 
 
 async def _done(
@@ -649,6 +746,8 @@ async def _done(
     token: str,
     jpeg: bytes,
     usage: Usage | None,
+    *,
+    notes: stylist.NotesOutcome | None = None,
 ) -> str:
     """Применить картинку под локом поста. Файл кладётся ДО коммита и только при живой метке:
     строка никогда не указывает на то, чего нет в хранилище, а опоздавший результат файла не
@@ -661,6 +760,7 @@ async def _done(
             select(AutopostPost).where(AutopostPost.id == post_id).with_for_update()
         )
         _usage(session, post_id, usage)  # ответ пришёл — счёт выставлен при любом исходе
+        _persist_notes(session, p, post_id, notes)
         if p is not None and _live(p, token, _now()):
             e = gs.entry(p) or {}
             try:
@@ -710,6 +810,7 @@ async def _fail(
     usage: Usage | None = None,
     charged: bool = False,
     refund: bool = False,
+    notes: stylist.NotesOutcome | None = None,
 ) -> str:
     if refund:
         try:
@@ -722,6 +823,7 @@ async def _fail(
         )
         if charged:
             _usage(session, post_id, usage)
+        _persist_notes(session, p, post_id, notes)
         if p is not None and _token_matches(p, token):
             e = gs.entry(p) or {}
             gs.with_entry(p, {**e, "status": gs.FAILED, "error": error[:300]})

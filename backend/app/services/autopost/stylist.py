@@ -491,16 +491,17 @@ def usage_of(data: Mapping[str, Any]) -> Usage | None:
         return None
 
 
-def parse_response(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Вход инструмента `compose_look` из ответа. Отказ модели — HTTP 200 со `stop_reason:
-    refusal`; ответ без инструмента (текст, обрезка по `max_tokens`) — тоже мимо."""
+def parse_response(data: Mapping[str, Any], *, tool_name: str = TOOL_NAME) -> dict[str, Any]:
+    """Вход инструмента (`compose_look`, для подписей `write_notes`) из ответа. Отказ модели —
+    HTTP 200 со `stop_reason: refusal`; ответ без инструмента (текст, обрезка по `max_tokens`) —
+    тоже мимо."""
     if data.get("stop_reason") == "refusal":
         raise StylistError("refusal")
     for block in data.get("content") or []:
         if (
             isinstance(block, dict)
             and block.get("type") == "tool_use"
-            and block.get("name") in (TOOL_NAME, None)
+            and block.get("name") in (tool_name, None)
             and isinstance(block.get("input"), dict)
         ):
             return dict(block["input"])
@@ -699,3 +700,216 @@ async def _attempt(
         members=checked.members,
         usage=usage,
     )
+
+
+# ── подписи к вещам для картинки GPT (§16, владелец 08.10: «вординг через нашего стилиста») ──
+#
+# Картинку рисует gpt-image, а слова на ней пишет наш стилист: модель-художник плохо сочиняет и
+# пишет кириллицу, зато переносит готовую строку буква в букву. Один запрос на образ, итог
+# хранится в `data.stylist.notes` поста и повторно не оплачивается (перерисовка берёт готовое).
+
+NOTES_TOOL_NAME = "write_notes"
+#: Подпись: 2–5 слов, одна короткая строка рукописным почерком рядом с вещью.
+NOTE_MIN_WORDS = 2
+NOTE_MAX_WORDS = 5
+NOTE_MAX_CHARS = 48
+
+NOTES_TOOL: dict[str, Any] = {
+    "name": NOTES_TOOL_NAME,
+    "description": "Короткие редакционные подписи к вещам образа дня, по одной на вещь.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "notes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "description": "id вещи из списка"},
+                        "text": {
+                            "type": "string",
+                            "description": "Подпись к этой вещи: 2–5 слов по-русски, без «!».",
+                        },
+                    },
+                    "required": ["id", "text"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["notes"],
+        "additionalProperties": False,
+    },
+}
+
+NOTES_SYSTEM_PROMPT = (
+    "Ты редактор модной рубрики «Образ дня». Тебе дают погоду, настроение дня и список вещей "
+    "образа: у каждой id, категория, название, цвет, материал, принт, силуэт, длина. Напиши к "
+    "КАЖДОЙ вещи одну рукописную редакционную подпись, как пометку карандашом на полях.\n"
+    "\n"
+    "Подпись:\n"
+    "- 2–5 слов, по-русски, именительный падеж, без точки в конце, без восклицаний;\n"
+    "- про видимое свойство именно этой вещи или её роль в образе: цвет, фактура, крой, длина, "
+    "акцент, тепло; например «Фактура и уют», «Широкий силуэт как акцент», «Светлая обувь "
+    "освежает образ»;\n"
+    "- у разных вещей разные слова: не повторяй одну мысль дважды;\n"
+    "- без цен, скидок, призывов купить, без слова «реклама», без слов "
+    f"{_banned_words()}, без длинного тире, без латиницы, ссылок, ников, хэштегов, эмодзи и HTML. "
+    "Бренды и магазины не называй и не придумывай: их нет во входе;\n"
+    "- id бери из списка, по одной подписи на каждый id, ничего не пропускай.\n"
+    "\n"
+    f"Ответь одним вызовом инструмента {NOTES_TOOL_NAME} и ничем больше."
+)
+
+
+def describe_item(
+    prod: ShopProduct, feat: ShopProductFeatures | None, *, drop: Iterable[str] = ()
+) -> dict[str, Any]:
+    """Вещь для подписи — те же закрытые поля, что у кандидата стилиста (без слота и магазина)."""
+    attrs = prod.attrs if isinstance(prod.attrs, dict) else {}
+    category = wording.product_word(prod.title, prod.category_key)
+    return {
+        "id": int(prod.id),
+        "category": category,
+        "title": clean_title(prod.title, drop=(*drop, prod.vendor or "")) or category,
+        "color": garment_color(attrs, feat),
+        "materials": list(garment_materials(attrs, feat)),
+        "print": _lower(feat.print or feat.text_print) if feat is not None else None,
+        "silhouette": _lower(feat.silhouette or feat.text_silhouette) if feat is not None else None,
+        "length": _lower(feat.length or feat.text_length) if feat is not None else None,
+    }
+
+
+def build_notes_payload(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    weather_word: str | None,
+    feels_like: Mapping[str, int | None],
+    mood: str | None,
+) -> dict[str, Any]:
+    cities = {code: label for code, _city, label in wording.LOOK_CITIES}
+    return {
+        "weather": {
+            "word": weather_word,
+            "feels_like_c": {cities.get(k, k): v for k, v in feels_like.items()},
+        },
+        "mood": mood,
+        "items": [dict(it) for it in items],
+    }
+
+
+def build_notes_request(
+    model: str, payload: Mapping[str, Any], *, max_tokens: int
+) -> dict[str, Any]:
+    return {
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": NOTES_SYSTEM_PROMPT,
+        "tools": [NOTES_TOOL],
+        "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+        "messages": [
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, sort_keys=True)}
+        ],
+    }
+
+
+def note_problem(text: str) -> str | None:
+    """Тот же линт, что у фразы настроения (`mood_problem`), плюс длина подписи: 2–5 слов."""
+    problem = mood_problem(text)
+    if problem is not None:
+        return problem.replace("mood_", "note_", 1)
+    words = len(text.split())
+    if words < NOTE_MIN_WORDS or words > NOTE_MAX_WORDS or len(text) > NOTE_MAX_CHARS:
+        return (
+            "note_too_long"
+            if words > NOTE_MAX_WORDS or len(text) > NOTE_MAX_CHARS
+            else "note_too_short"
+        )
+    return None
+
+
+def validate_notes(answer: Mapping[str, Any], ids: Sequence[int]) -> dict[int, str] | str:
+    """Подписи модели против правил: ровно по одной на каждый id, каждая проходит линт. Строка —
+    код причины. Всё или ничего: без полного набора картинка идёт с `annotations: auto`."""
+    raw = answer.get("notes")
+    if not isinstance(raw, list):
+        return "bad_shape"
+    out: dict[int, str] = {}
+    for it in raw:
+        if not isinstance(it, dict):
+            return "bad_shape"
+        pid, text_raw = it.get("id"), it.get("text")
+        if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(text_raw, str):
+            return "bad_shape"
+        if pid not in ids:
+            return "unknown_id"
+        if pid in out:
+            return "duplicate_id"
+        text = normalize_mood(text_raw)
+        if (problem := note_problem(text)) is not None:
+            return problem
+        out[pid] = text
+    if set(out) != set(ids):
+        return "n_mismatch"
+    return out
+
+
+@dataclass(frozen=True)
+class NotesOutcome:
+    ok: bool
+    reason: str | None = None
+    notes: dict[int, str] | None = None
+    #: Факт токенов — когда провайдер ответил (и выставил счёт), даже если ответ не прошёл.
+    usage: Usage | None = None
+
+
+async def write_notes(
+    redis: Redis,
+    s: Settings,
+    *,
+    items: Sequence[Mapping[str, Any]],
+    weather_word: str | None,
+    feels_like: Mapping[str, int | None],
+    mood: str | None,
+) -> NotesOutcome:
+    """Подписи к вещам одним запросом. Никогда не бросает: любой сбой — `ok=False` с причиной,
+    картинка рисуется с `annotations: auto`. Потолок дня общий со стилистом образа."""
+    if not s.autopost_stylist_enabled:
+        return NotesOutcome(False, "disabled")
+    if not s.neuro_api_key:
+        return NotesOutcome(False, "no_api_key")
+    ids = [int(it["id"]) for it in items]
+    if not ids:
+        return NotesOutcome(False, "no_items")
+    try:
+        try:
+            allowed = await take_autopost_stylist_call(redis, s)
+        except Exception as exc:  # noqa: BLE001 — RedisError и всё, что под ним
+            _log.warning("autopost notes: cap unavailable (%s)", type(exc).__name__)
+            return NotesOutcome(False, "cap_unavailable")
+        if not allowed:
+            _log.info("autopost notes: daily cap reached")
+            return NotesOutcome(False, "daily_cap")
+        body = build_notes_request(
+            s.autopost_stylist_model,
+            build_notes_payload(items, weather_word=weather_word, feels_like=feels_like, mood=mood),
+            max_tokens=s.autopost_stylist_max_tokens,
+        )
+        data = await _post(s, body)
+        usage = usage_of(data)
+        try:
+            answer = parse_response(data, tool_name=NOTES_TOOL_NAME)
+        except StylistError as exc:
+            _log.warning("autopost notes: unusable response (%s)", exc.reason)
+            return NotesOutcome(False, exc.reason, usage=usage)
+        checked = validate_notes(answer, ids)
+        if isinstance(checked, str):
+            _log.warning("autopost notes: answer rejected (%s)", checked)
+            return NotesOutcome(False, checked, usage=usage)
+        return NotesOutcome(True, notes=checked, usage=usage)
+    except StylistError as exc:
+        _log.warning("autopost notes: call failed (%s)", exc.reason)
+        return NotesOutcome(False, exc.reason)
+    except Exception as exc:  # noqa: BLE001 — запасной путь важнее точного класса
+        _log.warning("autopost notes: unexpected %s", type(exc).__name__)
+        return NotesOutcome(False, REASON_EXCEPTION)
