@@ -1523,7 +1523,8 @@ def test_gpt_image_payload_is_whitelisted_and_from_post_data() -> None:
         post, pl, products, values, store_names={30: ("Магазин Три", "МАГАЗИН ТРИ")}
     )
     assert set(payload) == gpt_image.PAYLOAD_KEYS
-    assert all(set(it) == gpt_image.ITEM_KEYS for it in payload["items"])
+    # Цвет и материал — только когда известны; у этих вещей их нет.
+    assert all(set(it) == gpt_image.ITEM_KEYS - {"color", "materials"} for it in payload["items"])
     assert payload["format"] == "portrait_2_3"
     assert payload["day_label"] == "В четверг"
     assert payload["weather_line"] == "Москва +12° · Казань +12° · Питер +11° · облачно"
@@ -1547,6 +1548,22 @@ def test_gpt_image_payload_is_whitelisted_and_from_post_data() -> None:
     payload2 = gpt_image.build_payload(post2, pl2, products2, values2)
     assert "subtitle" not in payload2
     assert set(payload2) == gpt_image.PAYLOAD_KEYS - {"subtitle"}
+
+    # Цвет и материал словами (владелец 08.10: без `input_fidelity` оттенок уплывал): признак кадра
+    # важнее атрибута фида, материалы — из атрибутов; в описание вещи они не подмешиваются.
+    products2[0].attrs = {"color": "Хаки", "materials": ["хлопок", "полиэстер"]}
+    products2[1].attrs = {"color": "Чёрный"}
+    feats = {
+        1: ShopProductFeatures(product_id=1, color_primary="Оливковый"),
+        2: ShopProductFeatures(product_id=2),
+    }
+    payload3 = gpt_image.build_payload(post2, pl2, products2, values2, features=feats)
+    assert payload3["items"][0]["color"] == "оливковый"
+    assert payload3["items"][0]["materials"] == ["хлопок", "полиэстер"]
+    assert payload3["items"][1]["color"] == "чёрный" and "materials" not in payload3["items"][1]
+    assert "color" not in payload3["items"][2]
+    assert payload3["items"][0]["garment_description"] == "Джемпер"
+    assert all(set(it) <= gpt_image.ITEM_KEYS for it in payload3["items"])
 
 
 def test_gpt_image_prompt_is_pack_plus_payload() -> None:

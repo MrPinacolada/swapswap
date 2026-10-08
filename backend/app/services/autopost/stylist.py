@@ -210,6 +210,24 @@ def _materials(attrs: Mapping[str, Any], feat: ShopProductFeatures | None) -> tu
     return tuple(out)
 
 
+def garment_color(attrs: Mapping[str, Any], feat: ShopProductFeatures | None) -> str | None:
+    """Цвет вещи словом: признак кадра, затем атрибут фида, затем цвет фида из признаков. Общее
+    для кандидата стилиста и payload картинки GPT (§16)."""
+    if feat is not None and feat.color_primary:
+        return feat.color_primary.lower()
+    if (feed_color := _clean_attr(attrs.get("color"))) is not None:
+        return feed_color
+    if feat is not None and feat.feed_color:
+        return feat.feed_color.lower()
+    return None
+
+
+def garment_materials(
+    attrs: Mapping[str, Any], feat: ShopProductFeatures | None
+) -> tuple[str, ...]:
+    return _materials(attrs, feat)
+
+
 def candidate(
     prod: ShopProduct,
     group: str,
@@ -225,13 +243,7 @@ def candidate(
     attrs = prod.attrs if isinstance(prod.attrs, dict) else {}
     category = wording.product_word(prod.title, prod.category_key)
     title = clean_title(prod.title, drop=(*drop, prod.vendor or "")) or category
-    color = None
-    if feat is not None and feat.color_primary:
-        color = feat.color_primary.lower()
-    elif (feed_color := _clean_attr(attrs.get("color"))) is not None:
-        color = feed_color
-    elif feat is not None and feat.feed_color:
-        color = feat.feed_color.lower()
+    color = garment_color(attrs, feat)
     return Candidate(
         id=int(prod.id),
         slot=slot,

@@ -54,6 +54,7 @@ from app.models.autopost import AutopostPost, PostLook
 from app.models.enums import AdminAuditAction, AutopostKind
 from app.models.feature_usage import FeatureUsage
 from app.models.shop import ShopProduct, ShopStore
+from app.models.shop_product_features import ShopProductFeatures
 from app.services import shop_service
 from app.services.autopost import geometry, render, stylist, wording
 from app.services.autopost import gpt_image_state as gs
@@ -122,7 +123,10 @@ PAYLOAD_KEYS = frozenset(
         "footer_line",
     }
 )
-ITEM_KEYS = frozenset({"id", "category", "garment_description", "photo_ref"})
+#: `color` и `materials` — только когда известны (признаки товара или атрибуты фида): словами
+#: подтверждают фото, потому что модели без `input_fidelity` (gpt-image-2+) уводят оттенок
+#: (владелец 08.10: куртка хаки вышла тёмно-коричневой).
+ITEM_KEYS = frozenset({"id", "category", "garment_description", "photo_ref", "color", "materials"})
 
 
 class GptImageError(Exception):
@@ -158,6 +162,7 @@ def build_payload(
     values: Mapping[str, str | None],
     *,
     store_names: Mapping[int, Sequence[str]] | None = None,
+    features: Mapping[int, ShopProductFeatures] | None = None,
 ) -> dict[str, Any]:
     """Payload по контракту пака из данных поста (§16.1). `products` — вещи, у которых есть фото,
     в порядке состава (`service.look_photos`): `items[i]` описывает картинку `item_{i+1}`.
@@ -177,14 +182,23 @@ def build_payload(
     for i, prod in enumerate(products, 1):
         category = wording.product_word(prod.title, prod.category_key)
         drop = (*(store_names or {}).get(prod.store_id, ()), prod.vendor or "")
-        items.append(
-            {
-                "id": item_id(i),
-                "category": category,
-                "garment_description": stylist.clean_title(prod.title, drop=drop) or category,
-                "photo_ref": item_photo_ref(i),
-            }
-        )
+        item: dict[str, Any] = {
+            "id": item_id(i),
+            "category": category,
+            "garment_description": stylist.clean_title(prod.title, drop=drop) or category,
+            "photo_ref": item_photo_ref(i),
+        }
+        # Цвет и материал словами — тот же порядок источников, что у кандидата стилиста
+        # (`stylist.candidate`): признаки кадра, затем атрибуты фида.
+        feat = (features or {}).get(int(prod.id))
+        attrs = prod.attrs if isinstance(prod.attrs, dict) else {}
+        color = stylist.garment_color(attrs, feat)
+        if color:
+            item["color"] = color
+        materials = stylist.garment_materials(attrs, feat)
+        if materials:
+            item["materials"] = list(materials)
+        items.append(item)
     title = values.get("items") or wording.join_items([it["category"] for it in items])
     payload: dict[str, Any] = {
         "format": "portrait_2_3",
@@ -492,6 +506,16 @@ def _token_matches(p: AutopostPost, token: str) -> bool:
     return e is not None and e.get("token") == token
 
 
+async def _features(session: AsyncSession, ids: Sequence[int]) -> dict[int, ShopProductFeatures]:
+    """Признаки кадров вещей (цвет, материал) — для слов в payload; нет строки — нет слов."""
+    if not ids:
+        return {}
+    rows = await session.scalars(
+        select(ShopProductFeatures).where(ShopProductFeatures.product_id.in_(list(ids)))
+    )
+    return {int(f.product_id): f for f in rows}
+
+
 async def _store_names(
     session: AsyncSession, products: Sequence[ShopProduct]
 ) -> dict[int, tuple[str, ...]]:
@@ -555,6 +579,7 @@ async def run(
                 refund=True,
             )
         store_names = await _store_names(session, [prod for prod, _d in photos])
+        features = await _features(session, [int(prod.id) for prod, _d in photos])
         members = len(pl.members)
     if len(photos) < MIN_PHOTOS:
         return await _fail(sm, redis, post_id, token, "нет фото вещей", refund=True)
@@ -569,7 +594,9 @@ async def run(
     try:
         # Сборка промпта и референса — в том же `try` (tester §16 L-5): битый ассет должен дать
         # `failed` с причиной, а не `pending` до stale.
-        prompt = build_prompt(build_payload(p, pl, products, values, store_names=store_names))
+        prompt = build_prompt(
+            build_payload(p, pl, products, values, store_names=store_names, features=features)
+        )
         images: list[tuple[str, bytes, str]] = [(REFERENCE_NAME, reference_png(), "image/png")]
         for i, (_prod, data) in enumerate(photos, 1):
             ext = svc._image_ext(data) or "jpg"
