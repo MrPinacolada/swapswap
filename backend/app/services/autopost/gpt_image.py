@@ -89,8 +89,11 @@ FIELD_N = "n"
 #: Портрет 2:3 (§16.1) из перечня `1024x1024 | 1536x1024 | 1024x1536 | auto`.
 SIZE = "1024x1536"
 OUTPUT_FORMAT = "png"
-#: Вещи должны остаться теми же (фасон, цвет, детали): `high`, не `low`.
+#: Вещи должны остаться теми же (фасон, цвет, детали): `high`, не `low`. Поле знают только
+#: `gpt-image-1` и `gpt-image-1.5` (по SDK; `-mini` — только `low`); у `gpt-image-2` и `2.5` его
+#: нет, и лишнее поле дало бы 400 — для них не отправляем.
 INPUT_FIDELITY = "high"
+INPUT_FIDELITY_MODELS = frozenset({"gpt-image-1", "gpt-image-1.5"})
 #: Имя референса в запросе; промпт пака зовёт его STYLE REFERENCE.
 REFERENCE_NAME = "style_reference.png"
 #: Меньше двух фото вещей — образа нет, рисовать нечего (деньги не тратим).
@@ -293,15 +296,17 @@ def parse_response(data: Mapping[str, Any]) -> Generated:
 
 def request_fields(s: Settings, prompt: str) -> dict[str, str]:
     """Текстовые поля multipart (без картинок) — одной функцией, чтобы тест видел ровно их."""
-    return {
+    fields = {
         FIELD_MODEL: s.autopost_gpt_image_model,
         FIELD_PROMPT: prompt,
         FIELD_SIZE: SIZE,
         FIELD_QUALITY: s.autopost_gpt_image_quality,
         FIELD_OUTPUT_FORMAT: OUTPUT_FORMAT,
-        FIELD_INPUT_FIDELITY: INPUT_FIDELITY,
         FIELD_N: "1",
     }
+    if s.autopost_gpt_image_model in INPUT_FIDELITY_MODELS:
+        fields[FIELD_INPUT_FIDELITY] = INPUT_FIDELITY
+    return fields
 
 
 async def generate(s: Settings, *, prompt: str, images: Images) -> Generated:

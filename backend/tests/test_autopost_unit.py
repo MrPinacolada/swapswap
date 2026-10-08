@@ -1653,6 +1653,12 @@ async def test_gpt_image_request_fields_and_parse(monkeypatch: pytest.MonkeyPatc
         "input_fidelity": "high",
         "n": "1",
     }
+    # `input_fidelity` знают только gpt-image-1 и 1.5; у 2 и 2.5 лишнее поле дало бы 400.
+    monkeypatch.setattr(s, "autopost_gpt_image_model", "gpt-image-1.5")
+    assert gpt_image.request_fields(s, "p")["input_fidelity"] == "high"
+    monkeypatch.setattr(s, "autopost_gpt_image_model", "gpt-image-2.5-flare")
+    assert "input_fidelity" not in gpt_image.request_fields(s, "p")
+    monkeypatch.setattr(s, "autopost_gpt_image_model", "gpt-image-1")
     assert b'name="response_format"' not in body
     names = re.findall(rb'name="image\[\]"; filename="([^"]+)"', body)
     assert names == [b"style_reference.png", b"item_1.jpg", b"item_2.png"]
