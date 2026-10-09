@@ -13,7 +13,7 @@ export type TrendOverride = 'off' | 'on' | null
 
 export type FashionSourceKey = 'wordstat' | 'dataforseo' | 'audience' | 'supply'
 
-export type FashionSourceStatus = 'ok' | 'error' | 'no_key' | 'disabled'
+export type FashionSourceStatus = 'ok' | 'error' | 'no_key' | 'disabled' | 'pending'
 
 export interface FashionGuide {
   id: number

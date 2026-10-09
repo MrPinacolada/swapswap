@@ -72,6 +72,8 @@ GUIDE_PREVIEW_CHARS = 120
 
 SOURCES = ("wordstat", "dataforseo", "audience", "supply")
 STATUS_OK, STATUS_ERROR, STATUS_NO_KEY, STATUS_DISABLED = "ok", "error", "no_key", "disabled"
+#: Флаг и ключи на месте, но источник ещё не запускался: ждёт ночного сбора.
+STATUS_PENDING = "pending"
 
 
 def _now() -> datetime:
@@ -801,7 +803,7 @@ def _source_status(s: Settings, source: str) -> str:
         return STATUS_NO_KEY
     if source == "dataforseo" and not clients.dataforseo_configured(s):
         return STATUS_NO_KEY
-    return STATUS_DISABLED
+    return STATUS_PENDING
 
 
 async def _looks(session: AsyncSession) -> list[schemas.LookOut]:

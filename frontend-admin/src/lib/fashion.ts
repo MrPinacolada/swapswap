@@ -141,6 +141,7 @@ export const SOURCE_STATUS: Record<FashionSourceStatus, { label: string; cls: st
   error: { label: 'ошибка', cls: 'danger' },
   no_key: { label: 'нет ключа', cls: 'warn' },
   disabled: { label: 'выключен', cls: 'grey' },
+  pending: { label: 'ждёт сбора', cls: 'grey' },
 }
 
 export const COUNTRIES: { code: FashionCountry; label: string }[] = [

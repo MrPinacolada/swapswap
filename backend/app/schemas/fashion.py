@@ -13,7 +13,7 @@ AxisLit = Literal["color", "print", "fit", "silhouette", "length", "material_loo
 ClsLit = Literal["up", "flat", "down"]
 ModeLit = Literal["off", "on"]
 SourceLit = Literal["wordstat", "dataforseo", "audience", "supply"]
-StatusLit = Literal["ok", "error", "no_key", "disabled"]
+StatusLit = Literal["ok", "error", "no_key", "disabled", "pending"]
 
 
 class GuideOut(BaseModel):
