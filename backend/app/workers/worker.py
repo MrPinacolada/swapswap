@@ -261,22 +261,14 @@ class WorkerSettings:
         # Страховка: просрочка образа дня (тик 20:59 UTC = 23:59 МСК), зависшие отправки,
         # одобренные посты без дошедшей отложенной задачи. Без флага делает только уборку.
         cron(autopost_tick, minute={29, 59}),
-        # §17 (D-181): мода в образе дня — сбор Wordstat/DataForSEO и сборка трендов, ночь на
-        # понедельник по Москве (вс 21:39–23:39 и пн 00:39–05:39 UTC = 00:39–08:39 МСК), раз в
-        # час: квота Wordstat 100 запросов в час. Без `FASHION_TRENDS_ENABLED` тик пустой.
+        # §17 (D-181): мода в образе дня — сбор Wordstat/DataForSEO и сборка трендов раз в час
+        # каждый день (квота Wordstat 100 запросов в час). Новая неделя начинается в понедельник
+        # 00:39 МСК; собранная неделя — тик без запросов и без пересборки, недобранное
+        # догоняется следующими часами (владелец 09.10: после ручного тика сбор встал до
+        # воскресенья). Без `FASHION_TRENDS_ENABLED` тик пустой.
         cron(
             fashion_trends_tick,
-            name="fashion_trends_tick_sun",
-            weekday=6,
-            hour={21, 22, 23},
-            minute=39,
-            timeout=FASHION_JOB_TIMEOUT_SEC,
-        ),
-        cron(
-            fashion_trends_tick,
-            name="fashion_trends_tick_mon",
-            weekday=0,
-            hour=set(range(0, 6)),
+            name="fashion_trends_tick",
             minute=39,
             timeout=FASHION_JOB_TIMEOUT_SEC,
         ),

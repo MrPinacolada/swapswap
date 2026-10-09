@@ -120,6 +120,10 @@ async def collect_wordstat(
         return "complete"
     if prog["halted"]:
         return "halted"
+    # Статус «идёт сбор» сразу: итог источника пишется только в конце прохода, а он длится
+    # минуты (DataForSEO идёт после Wordstat).
+    await service.set_run(session, "wordstat", service.STATUS_RUNNING, None, now=now)
+    await session.commit()
     done: set[str] = set(prog["done"])
     jobs = wordstat_jobs(await service._phrases(session))
     calls = failed = 0
@@ -198,6 +202,10 @@ async def collect_dataforseo(
         return "complete"
     if prog["halted"]:
         return "halted"
+    # Статус «идёт сбор» сразу: итог источника пишется только в конце прохода, а он длится
+    # минуты (DataForSEO идёт после Wordstat).
+    await service.set_run(session, "dataforseo", service.STATUS_RUNNING, None, now=now)
+    await session.commit()
     done: set[str] = set(prog["done"])
     jobs = dataforseo_jobs(
         await service._phrases(session), vocab.countries(s.fashion_global_countries)
@@ -270,6 +278,18 @@ async def tick(
         if not s.fashion_trends_enabled:
             await session.commit()
             out["build"] = "disabled"
+            return out
+        # Неделя уже собрана (или источник погашен, или без ключа) и в этот час никто не ходил
+        # наружу — пересобирать нечего: тик каждый час, а сборка недели одна.
+        idle = {"complete", "halted", "no_key", "disabled"}
+        week_row = await service.latest_trend(session, now)
+        if (
+            out["wordstat"] in idle
+            and out["dataforseo"] in idle
+            and week_row is not None
+            and week_row.week == service.current_week(now)
+        ):
+            out["build"] = "skipped"
             return out
         await service.build_week(session, s, now=now)
         await session.commit()

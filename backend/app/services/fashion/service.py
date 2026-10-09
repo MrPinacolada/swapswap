@@ -74,6 +74,8 @@ SOURCES = ("wordstat", "dataforseo", "audience", "supply")
 STATUS_OK, STATUS_ERROR, STATUS_NO_KEY, STATUS_DISABLED = "ok", "error", "no_key", "disabled"
 #: Флаг и ключи на месте, но источник ещё не запускался: ждёт ночного сбора.
 STATUS_PENDING = "pending"
+#: Источник прямо сейчас собирается (итог запишется в конце прохода).
+STATUS_RUNNING = "running"
 
 
 def _now() -> datetime:

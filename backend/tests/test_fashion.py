@@ -592,6 +592,10 @@ async def test_collect_429_resumes_next_tick(sm: SM, monkeypatch: pytest.MonkeyP
     async with sm() as s:
         run = await s.get(FashionSourceRun, "wordstat")
         assert run is not None and run.progress["complete"] is True and run.message is None
+    # Тик каждый час: собранная неделя — без запросов и без пересборки.
+    out3 = await collect.tick(sm, get_settings(), now=NOW + timedelta(hours=2))
+    assert out3 == {"wordstat": "complete", "dataforseo": "no_key", "build": "skipped"}
+    assert calls["n"] == 3 + 10
 
 
 async def test_collect_auth_error_and_disabled(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:

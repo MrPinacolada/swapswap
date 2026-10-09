@@ -43,7 +43,7 @@ from app.models.base import Base, IdCreatedMixin
 #: Оси словаря (§17.2). Модель и миграция берут одну строку CHECK.
 AXIS_CHECK = "axis IN ('color', 'print', 'fit', 'silhouette', 'length', 'material_look', 'style')"
 MODE_CHECK = "mode IN ('off', 'on')"
-STATUS_CHECK = "status IN ('ok', 'error', 'no_key', 'disabled')"
+STATUS_CHECK = "status IN ('ok', 'error', 'no_key', 'disabled', 'running')"
 
 
 class FashionGuide(Base, IdCreatedMixin):

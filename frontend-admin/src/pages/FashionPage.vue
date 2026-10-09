@@ -246,7 +246,7 @@ async function rebuild(): Promise<void> {
 
     <!-- 5. Сбор -->
     <div v-else class="page-body">
-      <Section title="Сбор сигналов" meta="раз в неделю, ночь на понедельник по Москве">
+      <Section title="Сбор сигналов" meta="новая неделя с ночи на понедельник по Москве, недобранное каждый час">
         <EmptyState v-if="!data.sources.length" text="Сбор ещё ни разу не запускался." />
         <table v-else class="table sources">
           <thead>
