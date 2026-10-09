@@ -1925,8 +1925,8 @@ def test_gpt_image_payload_annotations_from_notes() -> None:
 
 def test_gpt_image_header_overlay() -> None:
     """§16: шапка поверх картинки GPT наша: вордмарк с `S`, разрезанной по горизонтали (верх
-    чернила, низ розовый), «ОБРАЗ ДНЯ» с линией и строка дня. Детерминирована, размер не меняет,
-    масштабируется по ширине."""
+    чернила, низ розовый), «ОБРАЗ ДНЯ» с линией и строка дня. Детерминирована, холст 4:5 на всю
+    ширину пузыря Telegram (владелец 09.10), масштабируется по ширине."""
     from app.services.autopost import header
 
     buf = io.BytesIO()
@@ -1941,7 +1941,7 @@ def test_gpt_image_header_overlay() -> None:
     with Image.open(io.BytesIO(out)) as cleared:
         assert cleared.convert("RGB").getpixel((650, 30)) == header.PAPER
     with Image.open(io.BytesIO(out)) as im:
-        assert im.size == (1024, 1536)
+        assert im.size == (1024, 1280)
         rgb = im.convert("RGB")
 
         def count(box: tuple[int, int, int, int], color: tuple[int, int, int]) -> int:
@@ -1973,7 +1973,7 @@ def test_gpt_image_header_overlay() -> None:
     buf2 = io.BytesIO()
     Image.new("RGB", (512, 768), (0xF4, 0xEB, 0xEF)).save(buf2, "PNG")
     with Image.open(io.BytesIO(header.overlay_header(buf2.getvalue(), line))) as im2:
-        assert im2.size == (512, 768)
+        assert im2.size == (512, 640)
 
 
 def test_gpt_image_paper_warmed_to_reference() -> None:
@@ -1992,10 +1992,11 @@ def test_gpt_image_paper_warmed_to_reference() -> None:
     out = header.overlay_header(buf.getvalue(), "В четверг · облачно")
     with Image.open(io.BytesIO(out)) as res:
         rgb = res.convert("RGB")
-        assert rgb.getpixel((50, 1400)) == header.PAPER  # бумага вне зоны A — эталон
-        plane = rgb.getpixel((150, 450))  # плоскость сдвинута на ту же дельту, осталась светлее
-        assert tuple(int(c) for c in plane) == (0xF9, 0xF0, 0xF0)  # type: ignore[arg-type]
-        assert rgb.getpixel((300, 650)) == (0x33, 0x55, 0x22)  # вещь не тронута
+        colors = {c for _n, c in rgb.getcolors(1 << 20) or []}
+        assert rgb.getpixel((50, 1000)) == header.PAPER  # бумага холста — эталон
+        # Плоскость у вещи сдвинута на ту же дельту и осталась светлее; вещь не тронута.
+        assert (0xF9, 0xF0, 0xF0) in colors
+        assert (0x33, 0x55, 0x22) in colors
     # Бумага уже эталонная — байты не меняются, кроме шапки.
     im2 = Image.new("RGB", (1024, 1536), header.PAPER)
     assert header.warm_paper(im2, header.paper_sample(im2)).getpixel((10, 1000)) == header.PAPER
@@ -2037,24 +2038,22 @@ def test_gpt_image_footer_overlay() -> None:
                 if all(abs(rgb.getpixel((x, y))[i] - color[i]) < 24 for i in range(3))  # type: ignore[index]
             )
 
-        # Чёрное модели у левого края стёрто; в левом поле (до 96 px) ниже линии ничего нет.
-        assert count((0, int(1536 * header.ZONE_C_TOP), header.MARGIN, 1536), header.INK) == 0
-        assert count((0, int(1536 * header.ZONE_C_TOP), 1024, 1536), (0, 0, 0)) == 0
+        assert im.size == (1024, 1280)
+        dy = 1280 - 1536  # подвал референса прижат к низу холста 4:5
+        # Чёрное модели у левого края не перенесено; в левом поле ниже линии ничего нет.
+        y = header.FOOTER_RULE_Y + dy
+        assert count((0, y, header.MARGIN, 1280), header.INK) == 0
+        assert count((0, 0, 1024, 1280), (0, 0, 0)) == 0
         # Линия розовая между полями, за полями её нет.
-        y = header.FOOTER_RULE_Y
         assert count((header.MARGIN, y - 2, 1024 - header.MARGIN, y + 3), header.ROSE) > 600
         assert count((0, y - 2, header.MARGIN - 2, y + 3), header.ROSE) == 0
         # Заголовок начинается ровно от поля и занимает две строки, подпись под ним приглушённая.
-        assert (
-            count(
-                (header.MARGIN, header.TITLE_TOP, header.MARGIN + 120, header.TITLE_TOP + 150),
-                header.INK,
-            )
-            > 200
-        )
-        assert count((header.MARGIN, 1440, 1024 - header.MARGIN, 1500), header.MUTED) > 100
+        top = header.TITLE_TOP + dy
+        assert count((header.MARGIN, top, header.MARGIN + 120, top + 150), header.INK) > 200
+        sub = (header.MARGIN, 1440 + dy, 1024 - header.MARGIN, 1500 + dy)
+        assert count(sub, header.MUTED) > 100
         # Ниже нижнего поля пусто.
-        assert count((0, header.FOOTER_BOTTOM + 4, 1024, 1536), header.INK) == 0
+        assert count((0, header.FOOTER_BOTTOM + dy + 4, 1024, 1280), header.INK) == 0
     # Длинный заголовок ужимается до двух строк, а не ломает подвал.
     f, lines = header.title_lines(
         "Очень длинное платье-жакет с поясом, куртка с меховым воротником, брюки и ботильоны",
@@ -2069,6 +2068,8 @@ def test_gpt_image_zones_adapt_to_model_layout() -> None:
     первая чистая полоса бумаги под строкой погоды модели, подвала — последняя чистая полоса над
     её линией; подпись, начатую выше 17%, и низ вещи ниже 81,5% не режем. Нет чистой полосы —
     прежние доли как запас."""
+    import numpy as np
+
     from app.services.autopost import header
 
     paper = header.PAPER
@@ -2076,7 +2077,7 @@ def test_gpt_image_zones_adapt_to_model_layout() -> None:
     d = ImageDraw.Draw(im)
     d.rectangle((96, 60, 480, 130), fill=(0, 0, 0))  # логотип модели
     d.rectangle((96, 170, 900, 200), fill=(0, 0, 0))  # строка погоды модели: низ на 200
-    d.rectangle((700, 232, 980, 300), fill=(0, 0, 0))  # подпись модели начинается выше 17% (261)
+    d.rectangle((700, 232, 980, 300), fill=(0, 0, 120))  # подпись модели начинается выше 17% (261)
     d.rectangle((500, 900, 900, 1262), fill=(40, 40, 40))  # вещь заходит ниже 81,5% (1252)
     d.line((96, 1278, 928, 1278), fill=header.ROSE, width=2)  # линия подвала модели
     d.rectangle((96, 1300, 700, 1400), fill=(0, 0, 0))  # заголовок модели
@@ -2088,10 +2089,17 @@ def test_gpt_image_zones_adapt_to_model_layout() -> None:
     )
     with Image.open(io.BytesIO(out)) as res:
         rgb = res.convert("RGB")
-        assert rgb.getpixel((850, 290)) == (0, 0, 0)  # подпись модели цела
-        assert rgb.getpixel((700, 1255)) == (40, 40, 40)  # низ вещи цел
-        assert rgb.getpixel((300, 185)) == paper  # строка погоды модели стёрта
-        assert rgb.getpixel((300, 1350)) != (0, 0, 0)  # заголовок модели стёрт (наш поверх)
+        assert res.size == (1024, 1280)
+        colors = dict((c, n) for n, c in rgb.getcolors(1 << 20) or [])
+        # Подпись (синяя) и вещь целиком в коллаже; шапка и подвал модели (чёрные) не перенесены.
+        assert colors.get((0, 0, 120), 0) > 5000
+        assert colors.get((40, 40, 40), 0) > 50000
+        assert (0, 0, 0) not in colors
+        # Коллаж в окне между нашей шапкой и подвалом, по центру.
+        x0, y0, x1, y1 = header.body_box(rgb)
+        dark = (np.asarray(rgb) == (40, 40, 40)).all(axis=2)
+        ys, xs = np.nonzero(dark)
+        assert y0 <= ys.min() and ys.max() < y1 and x0 <= xs.min() and xs.max() < x1
     # Чистой полосы нет (вещь до самой линии подвала и подпись сразу под погодой) — запасные доли.
     im2 = Image.new("RGB", (1024, 1536), paper)
     d2 = ImageDraw.Draw(im2)

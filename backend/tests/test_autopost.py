@@ -3854,7 +3854,7 @@ async def test_gpt_image_job_applies_result_and_bills(
     assert key1.startswith("tgpost/posts/") and key1 != post.image_key and is_public_key(key1)
     assert mem_storage.store[key1][:2] == b"\xff\xd8"  # PNG модели стал JPEG для канала
     with Image.open(io.BytesIO(mem_storage.store[key1])) as im:
-        assert im.size == (1024, 1536)
+        assert im.size == (1024, 1280)  # 4:5 на всю ширину пузыря Telegram
     assert post.image_key in mem_storage.store  # собранный креатив лежит под низом
     assert body["packshot_ready"] is True and body["layout_ready"] is True
     assert await _gpt_usage(sm) == [(post.id, None, 12000, 6240)]

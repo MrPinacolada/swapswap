@@ -19,6 +19,11 @@
 
 Геометрия задана на холсте 1024×1536 референса и масштабируется по ширине. Чистые функции без
 сети и базы; детерминированы (Pillow и numpy без случайности).
+
+Выход — 4:5, не 2:3 (владелец 09.10): Telegram растягивает фото на всю ширину пузыря, только
+если оно не уже 4:5, а 2:3 показывает узкой полосой с размытыми боками. Модель по-прежнему
+рисует 2:3 по референсу; коллаж между её шапкой и подвалом обрезается по вещам и подписям и
+вписывается в середину холста 4:5 между нашей шапкой и подвалом, края растворяются в бумагу.
 """
 
 from __future__ import annotations
@@ -95,6 +100,18 @@ TITLE_MAX_LINES = 2
 SUBTITLE_SIZE = 30
 SUBTITLE_GAP = 14
 FOOTER_BOTTOM = 1536 - 40
+
+#: Холст поста 4:5 (на ширине 1024 — 1280 в высоту). Шапка стоит как на референсе, подвал
+#: прижат к низу (сдвиг `BUBBLE_H - BASE_H`), коллаж — в окне между ними: сверху под строкой
+#: дня, снизу над линией подвала, по бокам `BODY_SIDE` (подписи модели у краёв, поэтому уже
+#: полей текста). Коллаж только уменьшается, края растворяются в бумагу на `BODY_FEATHER`.
+BASE_H = 1536
+BUBBLE_W, BUBBLE_H = 4, 5
+BODY_TOP = 222
+BODY_BOTTOM_GAP = 18
+BODY_SIDE = 36
+BODY_PAD = 20
+BODY_FEATHER = 16  # не шире `BODY_PAD`: растворяется бумага вокруг вещей, не сами вещи
 
 
 def _font(name: str, size: int, *, variation: str | None = None) -> ImageFont.FreeTypeFont:
@@ -222,14 +239,20 @@ def title_lines(title: str, width: int, k: float) -> tuple[ImageFont.FreeTypeFon
     return f, lines
 
 
+def footer_shift(im: Image.Image) -> int:
+    """Сдвиг подвала по вертикали: подвал референса прижат к низу холста любой высоты."""
+    return im.height - round(BASE_H * im.width / BASE_W)
+
+
 def draw_footer(im: Image.Image, title: str, subtitle: str | None) -> None:
-    """Подвал на месте: розовая линия между полями, заголовок антиквой, подпись курсивом."""
+    """Подвал у низа холста: розовая линия между полями, заголовок антиквой, подпись курсивом."""
     k = im.width / BASE_W
+    dy = footer_shift(im)
     d = ImageDraw.Draw(im)
     x0, x1 = round(MARGIN * k), im.width - round(MARGIN * k)
-    y = round(FOOTER_RULE_Y * k)
+    y = round(FOOTER_RULE_Y * k) + dy
     d.line((x0, y, x1, y), fill=ROSE, width=max(1, round(RULE_WIDTH * k)))
-    top = round(TITLE_TOP * k)
+    top = round(TITLE_TOP * k) + dy
     if title:
         f, lines = title_lines(title, x1 - x0, k)
         # Интерлиньяж от кегля, не от метрик: у Playfair ascent+descent ≈ 1,33 em, и две
@@ -241,7 +264,7 @@ def draw_footer(im: Image.Image, title: str, subtitle: str | None) -> None:
     if subtitle:
         f_sub = _font(SERIF_ITALIC_FONT, max(1, round(SUBTITLE_SIZE * k)))
         asc, desc = f_sub.getmetrics()
-        if top + asc + desc <= round(FOOTER_BOTTOM * k):
+        if top + asc + desc <= round(FOOTER_BOTTOM * k) + dy:
             _text(d, (x0, top), subtitle, f_sub, MUTED)
 
 
@@ -275,16 +298,6 @@ def zone_bounds(im: Image.Image, sample: tuple[int, int, int]) -> tuple[int, int
     return a_bottom, c_top
 
 
-def clear_zones(im: Image.Image, sample: tuple[int, int, int]) -> None:
-    """Закрасить шапку и подвал модели её же бумагой до границ `zone_bounds`. Модель рисует их
-    как на референсе, чтобы держать место (с пустой зоной она клала туда вещи), а наши рисуются
-    поверх."""
-    a_bottom, c_top = zone_bounds(im, sample)
-    d = ImageDraw.Draw(im)
-    d.rectangle((0, 0, im.width, a_bottom), fill=sample)
-    d.rectangle((0, c_top, im.width, im.height), fill=sample)
-
-
 def warm_paper(im: Image.Image, sample: tuple[int, int, int]) -> Image.Image:
     """Бумага к эталону `PAPER`: сдвиг от пробы — только у пикселей, близких к пробе (бумага,
     плоскости за вещами), с плавным спадом к границе вещей."""
@@ -299,9 +312,53 @@ def warm_paper(im: Image.Image, sample: tuple[int, int, int]) -> Image.Image:
     return Image.fromarray(out, "RGB")
 
 
+def body_box(canvas: Image.Image) -> tuple[int, int, int, int]:
+    """Окно коллажа на холсте поста: под строкой дня, над линией подвала, с боковыми полями."""
+    k = canvas.width / BASE_W
+    side = round(BODY_SIDE * k)
+    top = round(BODY_TOP * k)
+    bottom = round(FOOTER_RULE_Y * k) + footer_shift(canvas) - round(BODY_BOTTOM_GAP * k)
+    return side, top, canvas.width - side, bottom
+
+
+def place_body(canvas: Image.Image, band: Image.Image) -> None:
+    """Коллаж модели (полоса между её шапкой и подвалом, бумага уже эталонная) — в окно
+    `body_box`: обрезка по вещам и подписям (строки и столбцы, где не меньше трёх «небумажных»
+    пикселей: одиночное зерно рамку не раздувает), только уменьшение, по центру окна, края
+    растворяются в бумагу. Плоскости за вещами — бумага по допуску, их края не дают ступеньку
+    благодаря растворению."""
+    k = canvas.width / BASE_W
+    arr = np.asarray(band).astype(np.int16)
+    ink = np.abs(arr - np.asarray(PAPER, dtype=np.int16)).max(axis=2) > PAPER_TOL
+    rows = np.nonzero(ink.sum(axis=1) >= 3)[0]
+    cols = np.nonzero(ink.sum(axis=0) >= 3)[0]
+    if rows.size == 0 or cols.size == 0:
+        return
+    pad = round(BODY_PAD * k)
+    x0, x1 = max(0, int(cols[0]) - pad), min(band.width, int(cols[-1]) + 1 + pad)
+    y0, y1 = max(0, int(rows[0]) - pad), min(band.height, int(rows[-1]) + 1 + pad)
+    body = band.crop((x0, y0, x1, y1))
+    bx0, by0, bx1, by1 = body_box(canvas)
+    scale = min(1.0, (bx1 - bx0) / body.width, (by1 - by0) / body.height)
+    if scale < 1.0:
+        size = (max(1, round(body.width * scale)), max(1, round(body.height * scale)))
+        body = body.resize(size, Image.Resampling.LANCZOS)
+    feather = max(1, round(BODY_FEATHER * k))
+    yy = np.arange(body.height)[:, None]
+    xx = np.arange(body.width)[None, :]
+    edge = np.minimum(np.minimum(yy, body.height - 1 - yy), np.minimum(xx, body.width - 1 - xx))
+    mask = Image.fromarray((np.clip(edge / feather, 0.0, 1.0) * 255).astype(np.uint8), "L")
+    x = bx0 + (bx1 - bx0 - body.width) // 2
+    y = by0 + (by1 - by0 - body.height) // 2
+    canvas.paste(body, (x, y), mask)
+
+
 def overlay(png: bytes, *, day_line: str, title: str, subtitle: str | None) -> bytes:
-    """PNG картинки GPT → PNG с бумагой эталонного тона, нашей шапкой и нашим подвалом. Тот же
-    вход — те же байты. Нечитаемые байты — `RenderError`, как у `render.prepare_custom_image`."""
+    """PNG картинки GPT (2:3) → PNG поста 4:5: бумага эталонного тона, наша шапка, коллаж модели
+    в середине, наш подвал внизу. Шапку и подвал модели не берём: она рисует их как на
+    референсе, чтобы держать место (с пустой зоной она клала туда вещи), а граница коллажа —
+    `zone_bounds`. Тот же вход — те же байты. Нечитаемые байты — `RenderError`, как у
+    `render.prepare_custom_image`."""
     try:
         im = Image.open(io.BytesIO(png))
         im.load()
@@ -309,12 +366,14 @@ def overlay(png: bytes, *, day_line: str, title: str, subtitle: str | None) -> b
         raise RenderError("это не картинка: ответ модели не читается") from e
     rgb = im.convert("RGB")
     sample = paper_sample(rgb)
-    clear_zones(rgb, sample)
-    rgb = warm_paper(rgb, sample)
-    draw_header(rgb, day_line)
-    draw_footer(rgb, title, subtitle)
+    a_bottom, c_top = zone_bounds(rgb, sample)
+    band = warm_paper(rgb, sample).crop((0, a_bottom, rgb.width, max(a_bottom + 1, c_top)))
+    canvas = Image.new("RGB", (rgb.width, round(rgb.width * BUBBLE_H / BUBBLE_W)), PAPER)
+    place_body(canvas, band)
+    draw_header(canvas, day_line)
+    draw_footer(canvas, title, subtitle)
     buf = io.BytesIO()
-    rgb.save(buf, "PNG", optimize=False)
+    canvas.save(buf, "PNG", optimize=False)
     return buf.getvalue()
 
 
