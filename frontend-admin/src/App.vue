@@ -90,6 +90,8 @@ function logout(): void {
       >
         Автопостинг
       </RouterLink>
+      <!-- §17: мода в образе дня, рядом с автопостингом. -->
+      <RouterLink class="nav-link" to="/fashion">Мода</RouterLink>
       <RouterLink class="nav-link" to="/users">Люди</RouterLink>
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>

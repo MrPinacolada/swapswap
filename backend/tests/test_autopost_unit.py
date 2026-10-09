@@ -465,6 +465,8 @@ def test_stylist_payload_is_product_only() -> None:
     assert set(payload["weather"]) == {"feels_like_c", "word", "rain", "snow"}
     assert payload["weather"]["feels_like_c"] == {"Москва": 9, "Казань": 7, "Питер": 8}
     assert payload["rules"]["n"] == 3 and payload["rules"]["one_item_per_store_group"] is True
+    # §17.1: посадка, стили, вид материала и тепло — только непустые (у вещи 1 есть вид
+    # материала, у остальных признаков нет — и ключей нет).
     assert {k for it in payload["items"] for k in it} == {
         "id",
         "slot",
@@ -476,7 +478,9 @@ def test_stylist_payload_is_product_only() -> None:
         "print",
         "silhouette",
         "length",
+        "material_look",
     }
+    assert "trends" not in payload and "recent_accents" not in payload
     raw = json.dumps(payload, ensure_ascii=False).lower()
     for word in (
         "zarina",
@@ -497,6 +501,7 @@ def test_stylist_payload_is_product_only() -> None:
     assert by_id[1]["title"] == "Джемпер" and by_id[1]["category"] == "джемпер"
     assert by_id[1]["color"] == "beige" and by_id[1]["print"] == "solid"
     assert by_id[1]["materials"] == ["шерсть", "акрил"]
+    assert by_id[1]["material_look"] == "knit" and "material_look" not in by_id[2]
     assert by_id[2]["title"] == "Юбка миди" and by_id[2]["color"] == "red"
     assert by_id[2]["length"] == "midi" and by_id[2]["materials"] == []
     assert by_id[3]["title"] == "Ботильоны кожаные"
@@ -549,6 +554,7 @@ def test_stylist_request_shape() -> None:
         "items",
         "mood",
         "why",
+        "accents",
     }
     assert schema["properties"]["items"]["items"]["properties"]["slot"]["enum"] == list(
         stylist.SLOT_NAMES

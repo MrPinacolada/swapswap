@@ -2873,6 +2873,95 @@ async def test_stylist_picks_look_and_mood(
     assert out.data["stylist"]["ok"] is True
 
 
+async def test_stylist_gets_trends_guide_and_accents_are_filtered(
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    redis_client: Redis,
+    stylist_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§17.1 (D-181): гайд из CRM — в системном промпте вместе со справочником (длинное тире
+    гайда заменено); блок `trends` недели — в payload, в нём только значения, у которых в
+    каталоге есть вещи; из `accents` ответа сервер оставляет только то, что есть в тренде И у
+    выбранных вещей, и пишет в `data.stylist.accents`."""
+    from app.models.fashion import FashionGuide, FashionTrend
+    from app.models.shop_product_features import ShopProductFeatures
+    from app.services.fashion import service as fashion_service
+
+    monkeypatch.setattr(get_settings(), "fashion_trends_enabled", True)
+    await _templates(sm, mem_storage)
+    await _mood_templates_only(sm)
+    product_ids = await _shop(sm, mem_storage)
+    async with sm() as s, s.begin():
+        top = await s.get(ShopProduct, product_ids[0])
+        assert top is not None
+        s.add(
+            ShopProductFeatures(
+                product_id=top.id,
+                store_id=top.store_id,
+                source="sonnet",
+                color_primary="RED",
+                attrs_confidence=0.9,
+                fit="OVERSIZE",
+                style_tags=["CASUAL"],
+                warmth="WARM",
+            )
+        )
+        s.add(FashionGuide(text="Бордовый — главный цвет", is_active=True))
+        s.add(
+            FashionTrend(
+                week=fashion_service.current_week(_day()),
+                items=[
+                    {
+                        "axis": "color",
+                        "value": "RED",
+                        "z": {"ru": 0.8},
+                        "score": 0.8,
+                        "categories": [],
+                        "catalog": {"TOPS_SWEATERS": 1},
+                    },
+                    {
+                        "axis": "print",
+                        "value": "FLORAL",
+                        "z": {"ru": 0.9},
+                        "score": 0.9,
+                        "categories": [],
+                        "catalog": {},
+                    },
+                ],
+            )
+        )
+    box: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        box["body"] = json.loads(req.content)
+        payload = _stylist_payload(req)
+        box["payload"] = payload
+        data = _tool_reply(
+            _pick_by_slot(payload, ["TOP", "BOTTOM", "FOOTWEAR"]), "бордовый держит весь день"
+        ).json()
+        data["content"][1]["input"]["accents"] = [
+            {"axis": "color", "value": "red"},
+            {"axis": "print", "value": "floral"},  # не в тренде (нет в каталоге)
+            {"axis": "color", "value": "red"},  # дубль
+        ]
+        return httpx.Response(200, json=data)
+
+    _fake_stylist(monkeypatch, handler)
+    post = await _generate(sm, mem_storage, redis_client)
+    assert post.status == "draft", post.fail_reason
+    system = box["body"]["system"]
+    assert "Справочник стилиста" in system and "Бордовый - главный цвет" in system
+    assert placeholders.EM_DASH not in system
+    payload = box["payload"]
+    assert payload["trends"]["in"] == [{"axis": "color", "value": "red", "weight": 0.8}]
+    assert payload["recent_accents"] == []
+    top_item = next(i for i in payload["items"] if i["id"] == product_ids[0])
+    assert top_item["fit"] == "oversize" and top_item["style_tags"] == ["casual"]
+    assert top_item["warmth"] == "warm"
+    assert post.data["stylist"]["accents"] == [{"axis": "color", "value": "RED"}]
+
+
 @pytest.mark.parametrize(
     "case", ["unknown_id", "duplicate_store", "season", "mood_banned_word", "mood_too_long"]
 )

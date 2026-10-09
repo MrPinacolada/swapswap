@@ -33,6 +33,7 @@ from uuid import uuid4
 
 from redis.asyncio import Redis
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import true as sa_true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import ColumnElement
@@ -60,6 +61,7 @@ from app.models.enums import (
 from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
+from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas import autopost as schemas
@@ -78,6 +80,8 @@ from app.services.autopost import (
     telegram,
     wording,
 )
+from app.services.fashion import service as fashion
+from app.services.fashion import vocab as fashion_vocab
 from app.services.shop_frames import ordered_pictures, wardrobe_frame
 from app.services.storage import StorageProvider
 from app.services.weather import WeatherProvider, WeatherSnapshot
@@ -93,6 +97,8 @@ LOOK_GROUPS = ("TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "FOOTWEAR")
 SCENE_COUNTS = (4, 3, 2)
 #: Сколько популярных товаров на группу даём подборщику.
 POOL_PER_GROUP = 12
+#: §17.5: сколько трендовых товаров добирать в группу сверх популярных.
+TREND_PER_GROUP = 4
 #: Окно популярности (сохранения за 30 дней) и карантин товара после поста.
 POPULARITY_DAYS = 30
 REPEAT_QUARANTINE_DAYS = 14
@@ -1297,21 +1303,7 @@ async def _look_pool(
 
     §13.6: `excluded_connectors` — магазины, чьи товары в образы канала не берутся (у программы
     Admitad запрещён трафик из мессенджеров); в ленте приложения они остаются."""
-    recent_rows = await session.scalars(
-        select(PostLook.members).where(
-            PostLook.for_date >= scheduling.msk_date(now) - timedelta(days=REPEAT_QUARANTINE_DAYS)
-        )
-    )
-    recent = {int(m["product_id"]) for members in recent_rows for m in members}
-    favs = (
-        select(ShopFavorite.product_id, func.count(ShopFavorite.id).label("n"))
-        .where(ShopFavorite.created_at >= now - timedelta(days=POPULARITY_DAYS))
-        .group_by(ShopFavorite.product_id)
-        .subquery()
-    )
-    excluded: list[ColumnElement[bool]] = []
-    if excluded_connectors:
-        excluded.append(ShopStore.connector_key.not_in(sorted(excluded_connectors)))
+    recent, favs, excluded = await _pool_filters(session, now, excluded_connectors)
     out: Pool = {}
     boxed: set[int] = set()
     for group in LOOK_GROUPS:
@@ -1348,6 +1340,92 @@ async def _look_pool(
                 without_box += 1
             out[int(prod.id)] = (prod, group)
     return out, boxed
+
+
+async def _pool_filters(
+    session: AsyncSession, now: datetime, excluded_connectors: frozenset[str]
+) -> tuple[set[int], Any, list[ColumnElement[bool]]]:
+    """Общее у пула и добора (§17.5): товары постов 14 дней, сохранения за 30 дней,
+    исключённые магазины."""
+    recent_rows = await session.scalars(
+        select(PostLook.members).where(
+            PostLook.for_date >= scheduling.msk_date(now) - timedelta(days=REPEAT_QUARANTINE_DAYS)
+        )
+    )
+    recent = {int(m["product_id"]) for members in recent_rows for m in members}
+    favs = (
+        select(ShopFavorite.product_id, func.count(ShopFavorite.id).label("n"))
+        .where(ShopFavorite.created_at >= now - timedelta(days=POPULARITY_DAYS))
+        .group_by(ShopFavorite.product_id)
+        .subquery()
+    )
+    excluded: list[ColumnElement[bool]] = []
+    if excluded_connectors:
+        excluded.append(ShopStore.connector_key.not_in(sorted(excluded_connectors)))
+    return recent, favs, excluded
+
+
+async def _trend_pool_extra(
+    session: AsyncSession,
+    now: datetime,
+    pool: Pool,
+    boxed: set[int],
+    entries: Sequence[tuple[str, str, list[str]]],
+    cond: Conditions | None,
+    *,
+    excluded_connectors: frozenset[str] = frozenset(),
+) -> int:
+    """§17.5: добор в пул. В каждую группу до `TREND_PER_GROUP` товаров, у которых значение оси
+    совпадает с `trends.in` недели (и категория с категориями тренда, если они есть): те же
+    фильтры, что у пула (видимость, наличие, превью, 14 дней без повторов, исключённые
+    магазины), сезон по погоде, порядок «сохранения, потом свежесть». Уже попавшие в пул не
+    дублируются. Пишет в `pool`/`boxed` на месте, возвращает число добавленных."""
+    if not entries:
+        return 0
+    recent, favs, excluded = await _pool_filters(session, now, excluded_connectors)
+    match = or_(
+        *(
+            and_(
+                fashion_vocab.matches_sql(axis, value),
+                ShopProduct.category_key.in_(cats) if cats else sa_true(),
+            )
+            for axis, value, cats in entries
+        )
+    )
+    added = 0
+    for group in LOOK_GROUPS:
+        rows = await session.scalars(
+            select(ShopProduct)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .join(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
+            .outerjoin(favs, favs.c.product_id == ShopProduct.id)
+            .where(
+                Category.group_key == group,
+                *shop_service._visible_where("main"),
+                ShopProduct.id.not_in(list(recent | set(pool)) or [0]),
+                match,
+                *excluded,
+            )
+            .order_by(
+                func.coalesce(favs.c.n, 0).desc(),
+                ShopProduct.first_seen_at.desc(),
+                ShopProduct.id.desc(),
+            )
+            .limit(TREND_PER_GROUP * 6)
+        )
+        taken = 0
+        for prod in rows:
+            if taken >= TREND_PER_GROUP:
+                break
+            if _preview_entry(prod) is None or not season_ok(prod.category_key, cond):
+                continue
+            pool[int(prod.id)] = (prod, group)
+            if has_box(prod):
+                boxed.add(int(prod.id))
+            taken += 1
+        added += taken
+    return added
 
 
 def look_stages(pool: Pool, boxed: set[int]) -> list[Pool]:
@@ -1539,6 +1617,32 @@ async def generate_daily_look(
                 if creatives
                 else ({}, set())
             )
+            # §17: тренды недели (флаг, выключатели, погода) и добор трендовых вещей в пул.
+            # Сбой здесь образ не роняет: без трендов собирается как раньше.
+            trends_block: dict[str, Any] | None = None
+            if creatives:
+                pool_before, boxed_before = dict(pool), set(boxed)
+                try:
+                    # Точка сохранения: ошибка SQL здесь не оставляет транзакцию образа прерванной
+                    # (tester L2).
+                    async with session.begin_nested():
+                        trends_block = await fashion.trends_for_look(session, s, cond, now=now)
+                        await _trend_pool_extra(
+                            session,
+                            now,
+                            pool,
+                            boxed,
+                            fashion.in_entries(trends_block),
+                            cond,
+                            excluded_connectors=parse_disabled(s.autopost_excluded_connectors),
+                        )
+                except Exception as exc:  # noqa: BLE001 — мода не роняет образ дня
+                    _log.warning("autopost: fashion trends failed %s", type(exc).__name__)
+                    trends_block = None
+                    pool.clear()
+                    pool.update(pool_before)
+                    boxed.clear()
+                    boxed.update(boxed_before)
             # §12.1: сначала образ из товаров с рамкой вещи (пэкшот режется по ней), остальные —
             # только если иначе не собирается.
             stage_used: Pool = {}
@@ -1573,6 +1677,7 @@ async def generate_daily_look(
                         snaps=snaps,
                         temps=temps,
                         d=d,
+                        trends=trends_block,
                     )
                 except Exception as exc:  # noqa: BLE001 — стилист не роняет образ дня (M-1)
                     _log.warning("autopost: stylist raised %s, rules fallback", type(exc).__name__)
@@ -1693,9 +1798,11 @@ async def _stylist_pick(
     snaps: list[WeatherSnapshot],
     temps: dict[str, int | None],
     d: date,
+    trends: dict[str, Any] | None = None,
 ) -> stylist.StylistOutcome:
     """§13: один вызов стилиста на образ. Признаки товаров и имена магазинов (чтобы вырезать их
-    из названий) читаются здесь; сам запрос — в `stylist.pick_look`."""
+    из названий) читаются здесь; сам запрос — в `stylist.pick_look`. §17: сезонный гайд из CRM
+    (всегда, если есть), блок `trends` недели и акценты последних образов (когда тренды есть)."""
     features, store_names = await stylist.load_context(session, pool)
     weather = stylist.Weather.build(
         day=d, temps=temps, conditions=[x.condition for x in snaps], c=cond
@@ -1710,6 +1817,9 @@ async def _stylist_pick(
         features=features,
         store_names=store_names,
         recent_moods=await _recent_moods(session),
+        trends=trends,
+        recent_accents=await fashion.recent_accents(session) if trends else (),
+        guide=await fashion.active_guide_text(session),
     )
 
 

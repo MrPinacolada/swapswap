@@ -64,6 +64,9 @@ export const router = createRouter({
     { path: '/autopost/text-templates/new', component: () => import('./pages/AutopostTextTemplateFormPage.vue') },
     { path: '/autopost/text-templates/:id(\\d+)', component: () => import('./pages/AutopostTextTemplateFormPage.vue') },
     { path: '/autopost/creatives', component: () => import('./pages/AutopostCreativesPage.vue') },
+    // §17 «Мода в образе дня»: гайд стилиста, тренды недели, словарь фраз. Смотрят модераторы,
+    // правит супер-админ (бэк 403). Вкладка — в `?tab=`.
+    { path: '/fashion', component: () => import('./pages/FashionPage.vue') },
     // D-0.36: раздел «Магазины» (08-ui-final §3) — магазины-партнёры и очередь узлов категорий.
     { path: '/shop', redirect: '/shop/stores' },
     { path: '/shop/stores', component: () => import('./pages/ShopStoresPage.vue') },

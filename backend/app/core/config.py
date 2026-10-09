@@ -195,6 +195,21 @@ class Settings(BaseSettings):
     autopost_gpt_images_per_day: int = Field(0, ge=0, le=100)  # 0 — без потолка (владелец 08.10)
     # `gpt-image-1` рисует 30–90 с: таймаут одного запроса, один повтор на сеть и 5xx.
     autopost_gpt_image_timeout_sec: int = Field(120, ge=10, le=600)
+    # §17 (владелец 09.10, D-181): мода в образе дня. Флаг гасит сбор сигналов (крон в ночь на
+    # понедельник МСК), блок `trends` в payload стилиста и добор трендовых вещей в пул; выключен —
+    # образ собирается как раньше. Справочник стилиста и сезонный гайд из CRM действуют всегда.
+    # Задаётся И у backend (кнопка «Пересобрать», кнопка образа дня), И у worker (крон).
+    fashion_trends_enabled: bool = False
+    # Wordstat (Yandex Search API v2, AI Studio): ключ сервисного аккаунта и каталог. Ходит
+    # напрямую, не через KZ-прокси. SECRET — env only, в логи не пишется.
+    yandex_wordstat_api_key: str = ""
+    yandex_cloud_folder_id: str = ""
+    # DataForSEO (Google Trends): Basic auth, через KZ-прокси (`foreign_client`). Пусто — сигнала
+    # «Европа» нет, остальное собирается. SECRET — env only.
+    dataforseo_login: str = ""
+    dataforseo_password: str = ""
+    # Страны глобального сигнала через запятую (ISO-коды, переводы фраз — в словаре CRM).
+    fashion_global_countries: str = "GB,DE,FR,IT,ES"
 
     # D-88: служебные уведомления оператора об активности ПОСЕВНЫХ аккаунтов (D-86) и о заявках
     # на вывоз. Адресаты живут в таблице `ops_notify_targets` (env-чат остаётся фолбэком, когда

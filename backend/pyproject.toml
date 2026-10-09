@@ -69,6 +69,7 @@ select = ["E", "F", "I", "B", "UP", "ASYNC", "S"]
 "tests/*" = ["S101", "S105", "S106"]  # asserts + hardcoded test secrets are fine in tests
 "alembic/**" = ["E501", "I001", "S608"]  # migrations: Alembic formatting; S608 — data-migration SQL built from frozen slug constants only (no user input; confirmed by security audit)
 "app/dev_seed.py" = ["E501"]  # dev-only seed data: long fixture rows are readable as-is
+"app/services/fashion/seed.py" = ["E501"]  # §17 словарь фраз: строка = пара + пять переводов
 "scripts/feed_sim/report.py" = ["E501"]  # HTML-шаблон офлайн-отчёта: строки разметки читаются целиком
 
 [tool.ruff.lint.flake8-bugbear]

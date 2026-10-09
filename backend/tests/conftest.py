@@ -138,6 +138,21 @@ def _stylist_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fashion_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§17 tg-autopost (D-181): мода выключена и без ключей — Wordstat и DataForSEO платные, а
+    личный `.env` может нести живые ключи. Тесты моды включают флаг и ставят подставные ключи
+    сами (`tests/test_fashion.py`)."""
+    from app.core.config import get_settings
+
+    s = get_settings()
+    monkeypatch.setattr(s, "fashion_trends_enabled", False)
+    monkeypatch.setattr(s, "yandex_wordstat_api_key", "")
+    monkeypatch.setattr(s, "yandex_cloud_folder_id", "")
+    monkeypatch.setattr(s, "dataforseo_login", "")
+    monkeypatch.setattr(s, "dataforseo_password", "")
+
+
+@pytest.fixture(autouse=True)
 def _all_shop_connectors_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """Набор выключенных коннекторов тесты задают сами, а не берут из `backend/.env`.
 

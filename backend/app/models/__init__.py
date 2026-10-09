@@ -108,6 +108,17 @@ from app.models.autopost import (
     PostLook,
 )
 
+# isort: split
+# §17 tg-autopost, D-181: мода в образе дня.
+from app.models.fashion import (
+    FashionGuide,
+    FashionPhrase,
+    FashionSignalPoint,
+    FashionSourceRun,
+    FashionTrend,
+    FashionTrendOverride,
+)
+
 __all__ = [
     "AcquisitionClick",
     "AcquisitionDaily",
@@ -209,4 +220,11 @@ __all__ = [
     "AutopostPost",
     "AutopostTextTemplate",
     "PostLook",
+    # D-181
+    "FashionGuide",
+    "FashionPhrase",
+    "FashionSignalPoint",
+    "FashionSourceRun",
+    "FashionTrend",
+    "FashionTrendOverride",
 ]

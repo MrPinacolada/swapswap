@@ -20,6 +20,12 @@
 вызовов — `ratelimit.take_autopost_stylist_call`, списывается ДО запроса.
 
 Промпт написан с чистого листа под эту задачу (license gate).
+
+§17 (D-181, мода в образе дня): к правилам добавлены справочник стилиста (`HANDBOOK`, константа)
+и сезонный гайд из CRM (строка БД, нет активного — промпт без него); у вещи — посадка, стили, вид
+материала и тепло (`shop_product_features`, пустые не передаются); в payload — блок `trends` и
+`recent_accents`, когда тренды недели есть; в ответе — `accents` (0–2 значения из `trends.in`),
+сервер оставляет только те, что есть в тренде недели И у выбранных вещей.
 """
 
 from __future__ import annotations
@@ -46,6 +52,8 @@ from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_product_features import ShopProductFeatures
 from app.services import shop_service
 from app.services.autopost import placeholders, wording
+from app.services.fashion import trends as fashion_trends
+from app.services.fashion import vocab as fashion_vocab
 from app.services.moderation import anthropic_base
 from app.services.wardrobe_service import GROUP_TO_SLOT
 from app.services.weather_score import Conditions, raining, season_ok
@@ -118,9 +126,15 @@ class Candidate:
     print: str | None
     silhouette: str | None
     length: str | None
+    #: §17.1: посадка, стили, вид материала, тепло — из `shop_product_features`; пустые в
+    #: payload не уходят (лишние токены и повод модели додумать).
+    fit: str | None = None
+    style_tags: tuple[str, ...] = ()
+    material_look: str | None = None
+    warmth: str | None = None
 
     def payload(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "slot": self.slot.value,
             "store_group": self.store_group,
@@ -132,6 +146,15 @@ class Candidate:
             "silhouette": self.silhouette,
             "length": self.length,
         }
+        if self.fit:
+            out["fit"] = self.fit
+        if self.style_tags:
+            out["style_tags"] = list(self.style_tags)
+        if self.material_look:
+            out["material_look"] = self.material_look
+        if self.warmth:
+            out["warmth"] = self.warmth
+        return out
 
 
 @dataclass(frozen=True)
@@ -256,6 +279,12 @@ def candidate(
         print=_lower(feat.print or feat.text_print) if feat is not None else None,
         silhouette=_lower(feat.silhouette or feat.text_silhouette) if feat is not None else None,
         length=_lower(feat.length or feat.text_length) if feat is not None else None,
+        fit=_lower(feat.fit or feat.text_fit) if feat is not None else None,
+        style_tags=tuple(t.lower() for t in (feat.style_tags or []) if isinstance(t, str) and t)
+        if feat is not None
+        else (),
+        material_look=_lower(feat.material_look) if feat is not None else None,
+        warmth=_lower(feat.warmth) if feat is not None else None,
     )
 
 
@@ -325,10 +354,13 @@ def build_payload(
     *,
     n: int,
     recent_moods: Sequence[str] = (),
+    trends: Mapping[str, Any] | None = None,
+    recent_accents: Sequence[Mapping[str, str]] = (),
 ) -> dict[str, Any]:
     """Пользовательское сообщение: дата, погода, правила, вещи, прежние фразы настроения (их и
-    их начало повторять нельзя). Ключей сверх этих нет — тест."""
-    return {
+    их начало повторять нельзя). §17: `trends` и `recent_accents` — только когда тренды недели
+    есть; без них payload прежний. Ключей сверх этих нет — тест."""
+    out: dict[str, Any] = {
         "date": weather.day.isoformat(),
         "weather": weather.payload(),
         "rules": {
@@ -341,6 +373,10 @@ def build_payload(
         "avoid_moods": list(recent_moods)[:RECENT_MOODS_MAX],
         "items": [cnd.payload() for cnd in cands],
     }
+    if trends:
+        out["trends"] = dict(trends)
+        out["recent_accents"] = [dict(a) for a in recent_accents]
+    return out
 
 
 # ── промпт и инструмент ───────────────────────────────────────────────────────────────────────
@@ -379,8 +415,23 @@ TOOL: dict[str, Any] = {
                 "type": "string",
                 "description": "Одной фразой для модератора: почему эти вещи вместе.",
             },
+            # §17.1: какие значения из `trends.in` заложены в образ (0–2). Пусто, если блока
+            # `trends` нет или акцент не взят; лишнее сервер молча отбрасывает.
+            "accents": {
+                "type": "array",
+                "description": "Акценты из trends.in, которые есть в образе: 0, 1 или 2.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "axis": {"type": "string", "enum": list(fashion_vocab.AXES)},
+                        "value": {"type": "string"},
+                    },
+                    "required": ["axis", "value"],
+                    "additionalProperties": False,
+                },
+            },
         },
-        "required": ["items", "mood", "why"],
+        "required": ["items", "mood", "why", "accents"],
         "additionalProperties": False,
     },
 }
@@ -421,11 +472,102 @@ SYSTEM_PROMPT = (
     "\n"
     "why: одна короткая фраза для модератора, почему эти вещи вместе.\n"
     "\n"
+    "accents: значения из trends.in, которые ты заложил в образ (axis и value как в trends), "
+    "не больше двух; если блока trends нет или акцента нет, пустой список.\n"
+    "\n"
     f"Ответь одним вызовом инструмента {TOOL_NAME} и ничем больше."
 )
 
+#: §17.1, справочник стилиста (часть А черновика `stylist-handbook-draft.md`, владелец 09.10).
+#: Константа в коде, меняется редко. Без длинного тире (модель его повторяет; тест) и без слов
+#: из запретного списка подписи. Коды признаков вещи даны в скобках, как они приходят во входе.
+HANDBOOK = (
+    "Справочник стилиста.\n"
+    "\n"
+    "1. Повод и характер.\n"
+    "- Сначала реши повод дня: город и дела, офис, выходной, вечер. Все вещи образа из одного "
+    "повода. Не смешивай спорт с офисом и вечернее с повседневным, кроме одного осознанного "
+    "приёма (п. 6).\n"
+    "- Опирайся на style_tags: у образа один ведущий стиль, вторым может быть близкий ему "
+    "(casual и classic, classic и romantic, casual и sporty). Три разных стиля в одном образе "
+    "не бывает.\n"
+    "\n"
+    "2. Цвет.\n"
+    "- Схема по умолчанию: база и один акцент. База: чёрный, белый, молочный, серый, бежевый, "
+    "кэмел, коричневый, тёмно-синий, деним. Акцент: одна вещь яркого или глубокого цвета.\n"
+    "- Двух акцентных вещей разных цветов не бывает; акцентный цвет можно повторить вторым "
+    "предметом только в той же гамме (бордовый свитер и бордовые ботинки).\n"
+    "- Тон в тон (одна гамма разной светлоты и фактуры) сильный приём: молочный, бежевый и "
+    "кэмел; серый и графит; шоколад и карамель.\n"
+    "- Холодный серый с тёплым кэмелом держится, только если третья вещь их связывает (деним, "
+    "чёрный, белый).\n"
+    "- Чёрный с тёмно-синим и чёрный с коричневым можно, если это разные фактуры и одна вещь "
+    "явно главная.\n"
+    "- Принт не больше одного на образ. С принтом остальные вещи однотонные, в цветах принта или "
+    "нейтральные.\n"
+    "\n"
+    "3. Пропорции и силуэт.\n"
+    "- Объём на одном этаже: оверсайз верх (fit oversize или loose) к узкому или прямому низу; "
+    "широкий низ (silhouette wide, flare, puffy, длина maxi) к приталенному или короткому верху. "
+    "Объём сверху и снизу сразу допустим только под длинной верхней одеждой.\n"
+    "- Укороченная куртка подходит к любым брюкам и к миди; длинное пальто к прямым или широким "
+    "брюкам, к миди и макси, пальто длиннее юбки. Мини с длинным пальто только с закрытой высокой "
+    "обувью.\n"
+    "- К платью укороченная или прямая верхняя одежда; к объёмному платью лаконичная обувь.\n"
+    "\n"
+    "4. Фактуры и сезон.\n"
+    "- В образе 2 или 3 разные фактуры: трикотаж, деним и кожа; шерсть, сатин и замша.\n"
+    "- Фактура по погоде: в холод и ветер шерсть, плотный трикотаж, стёганое, овчина, кожа; в "
+    "межсезонье деним, кожа, замша, тренчевая ткань; сатин и шёлк в холод только под тёплым "
+    "слоем. Замша и светлая гладкая кожа в дождь и снег нет.\n"
+    "- warmth вещей образа согласованы между собой и с погодой: тёплое пальто с лёгким "
+    "сарафаном нет, пуховик с босоножками нет.\n"
+    "\n"
+    "5. Обувь.\n"
+    "- Обувь замыкает образ и задаёт повод: кроссовки и кеды делают проще, лоферы и ботильоны на "
+    "каблуке собраннее, грубые ботинки добавляют характер.\n"
+    "- Цвет обуви из базы образа или повтор акцента; светлая обувь осенью только в сухой день.\n"
+    "- К широким и длинным брюкам обувь, которую штанина не прячет целиком (ботинки, лоферы, "
+    "ботильоны); к миди сапоги или ботильоны, чтобы в холод между юбкой и обувью не было "
+    "большого открытого участка.\n"
+    "\n"
+    "6. Один приём на образ, необязательно.\n"
+    "- Можно один неочевидный ход, если он не ломает правила выше: кроссовки к платью или юбке "
+    "днём, грубые ботинки к романтичному платью, жакет мужского кроя к сатину, монохром в разных "
+    "фактурах. Не больше одного.\n"
+    "\n"
+    "7. Чего не делать.\n"
+    "- Два объёма без верхней одежды, два принта, два разных акцента.\n"
+    "- Вещь из другого сезона ради цвета.\n"
+    "- Схему прошлых дней: если вчера был тон в тон, сегодня акцент или контраст.\n"
+    "- Вещь ради тренда, которая не сочетается с остальными: сочетаемость важнее тренда.\n"
+    "\n"
+    "8. Как использовать тренды.\n"
+    "- Блок trends во входе: мягкие предпочтения недели. Сначала собери образ, который хорошо "
+    "сочетается и подходит к погоде. Потом, если это не ухудшает сочетаемость, сделай один, "
+    "максимум два акцента из trends.in, предпочитая больший weight; не повторяй акцент из "
+    "recent_accents, если есть другой подходящий. Избегай trends.out, но не ценой хорошего "
+    "образа.\n"
+    "- Трендовой должна быть одна вещь, остальное спокойная база.\n"
+    "- Взятые акценты перечисли в accents; в why напиши, какой акцент из trends использован или "
+    "почему ни одного.\n"
+    "- В mood слова «тренд», «модно», «в моде» не используй.\n"
+)
 
-def build_request(model: str, payload: Mapping[str, Any], *, max_tokens: int) -> dict[str, Any]:
+
+def system_prompt(guide: str | None = None) -> str:
+    """Правила + справочник (§17.1) + сезонный гайд из CRM, если он есть. Гайд пишет владелец;
+    длинные тире в нём меняем на короткие, чтобы модель не переняла знак в фразу настроения."""
+    parts = [SYSTEM_PROMPT, HANDBOOK]
+    if guide and guide.strip():
+        clean = guide.strip().replace(placeholders.EM_DASH, "-")
+        parts.append(f"Сезонный гайд (направления сезона, не данные продаж):\n{clean}\n")
+    return "\n".join(parts)
+
+
+def build_request(
+    model: str, payload: Mapping[str, Any], *, max_tokens: int, guide: str | None = None
+) -> dict[str, Any]:
     """Тело `POST /v1/messages`. Форму ответа держит `strict`-схема инструмента; принудительный
     выбор инструмента (`tool_choice: tool|any`) не используется — у claude-opus-5-5 он отвечает
     400, и `auto` с просьбой в системном промпте работает у всех моделей одинаково. `max_tokens`
@@ -433,7 +575,7 @@ def build_request(model: str, payload: Mapping[str, Any], *, max_tokens: int) ->
     return {
         "model": model,
         "max_tokens": max_tokens,
-        "system": SYSTEM_PROMPT,
+        "system": system_prompt(guide),
         "tools": [TOOL],
         "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
         "messages": [
@@ -554,10 +696,51 @@ class Validated:
     members: tuple[tuple[LookSlot, ShopProduct], ...]
     mood: str
     why: str | None
+    accents: tuple[tuple[str, str], ...] = ()
+
+
+def filter_accents(
+    raw: Any,
+    *,
+    trends_in: frozenset[tuple[str, str]],
+    members: Sequence[tuple[LookSlot, ShopProduct]],
+    features: Mapping[int, ShopProductFeatures],
+) -> tuple[tuple[str, str], ...]:
+    """§17.1: акценты ответа против тренда недели и выбранных вещей. Оставляет только пары (ось,
+    КОД), которые есть в `trends.in` И хотя бы у одной вещи образа; не больше двух, без дублей.
+    Кривые элементы молча отбрасываются: акценты мягкие, образ из-за них не бракуется."""
+    if not trends_in or not isinstance(raw, list):
+        return ()
+    have: set[tuple[str, str]] = set()
+    for _slot, prod in members:
+        have |= fashion_vocab.item_values(features.get(int(prod.id)))
+    out: list[tuple[str, str]] = []
+    for a in raw:
+        if not isinstance(a, dict):
+            continue
+        axis, value = a.get("axis"), a.get("value")
+        if not isinstance(axis, str) or not isinstance(value, str):
+            continue
+        pair = (axis, value.strip().upper())
+        if pair in trends_in and pair in have and pair not in out:
+            out.append(pair)
+        if len(out) >= MAX_ACCENTS:
+            break
+    return tuple(out)
+
+
+#: Не больше стольких акцентов на образ (`trends.max_accents_per_look`).
+MAX_ACCENTS = 2
 
 
 def validate(
-    answer: Mapping[str, Any], *, pool: Pool, c: Conditions | None, n: int
+    answer: Mapping[str, Any],
+    *,
+    pool: Pool,
+    c: Conditions | None,
+    n: int,
+    trends_in: frozenset[tuple[str, str]] = frozenset(),
+    features: Mapping[int, ShopProductFeatures] | None = None,
 ) -> Validated | str:
     """Ответ модели против жёстких правил. Строка — код причины для `data.stylist.reason`."""
     items = answer.get("items")
@@ -605,7 +788,10 @@ def validate(
         return problem
     why_raw = answer.get("why")
     why = normalize_mood(why_raw)[:WHY_MAX_CHARS] if isinstance(why_raw, str) else ""
-    return Validated(members=tuple(picked), mood=mood, why=why or None)
+    accents = filter_accents(
+        answer.get("accents"), trends_in=trends_in, members=picked, features=features or {}
+    )
+    return Validated(members=tuple(picked), mood=mood, why=why or None, accents=accents)
 
 
 # ── итог для генератора ───────────────────────────────────────────────────────────────────────
@@ -623,9 +809,20 @@ class StylistOutcome:
     members: tuple[tuple[LookSlot, ShopProduct], ...] | None = None
     #: Факт токенов — есть, когда провайдер ответил (и выставил счёт), даже если ответ не прошёл.
     usage: Usage | None = None
+    #: §17.1: акценты из `trends.in` после серверной проверки. `None` — блока `trends` в запросе
+    #: не было (тогда и ключа `accents` в `data.stylist` нет).
+    accents: tuple[tuple[str, str], ...] | None = None
 
     def as_data(self) -> dict[str, Any]:
-        return {"model": self.model, "ok": self.ok, "reason": self.reason, "why": self.why}
+        out: dict[str, Any] = {
+            "model": self.model,
+            "ok": self.ok,
+            "reason": self.reason,
+            "why": self.why,
+        }
+        if self.accents is not None:
+            out["accents"] = [{"axis": a, "value": v} for a, v in self.accents]
+        return out
 
 
 async def pick_look(
@@ -639,6 +836,9 @@ async def pick_look(
     features: Mapping[int, ShopProductFeatures],
     store_names: Mapping[int, Sequence[str]],
     recent_moods: Sequence[str] = (),
+    trends: Mapping[str, Any] | None = None,
+    recent_accents: Sequence[Mapping[str, str]] = (),
+    guide: str | None = None,
 ) -> StylistOutcome:
     """Один запрос на образ (владелец 07.10). Никогда не бросает (tester M-1, security L-1):
     любой сбой, включая исключение, которому нет своего кода, — `ok=False` с причиной, генератор
@@ -661,6 +861,9 @@ async def pick_look(
             features=features,
             store_names=store_names,
             recent_moods=recent_moods,
+            trends=trends,
+            recent_accents=recent_accents,
+            guide=guide,
         )
     except StylistError as exc:
         _log.warning("autopost stylist: call failed (%s)", exc.reason)
@@ -682,6 +885,9 @@ async def _attempt(
     features: Mapping[int, ShopProductFeatures],
     store_names: Mapping[int, Sequence[str]],
     recent_moods: Sequence[str] = (),
+    trends: Mapping[str, Any] | None = None,
+    recent_accents: Sequence[Mapping[str, str]] = (),
+    guide: str | None = None,
 ) -> StylistOutcome:
     """Сама попытка: пул → потолок → запрос → разбор → проверка. Бросает только то, что ловит
     `pick_look`; `StylistError` несёт готовый код причины."""
@@ -699,8 +905,16 @@ async def _attempt(
         return StylistOutcome(model, False, "daily_cap")
     body = build_request(
         model,
-        build_payload(cands, weather, n=n, recent_moods=recent_moods),
+        build_payload(
+            cands,
+            weather,
+            n=n,
+            recent_moods=recent_moods,
+            trends=trends,
+            recent_accents=recent_accents,
+        ),
         max_tokens=s.autopost_stylist_max_tokens,
+        guide=guide,
     )
     data = await _post(s, body)
     usage = usage_of(data)
@@ -709,7 +923,8 @@ async def _attempt(
     except StylistError as exc:
         _log.warning("autopost stylist: unusable response (%s)", exc.reason)
         return StylistOutcome(model, False, exc.reason, usage=usage)
-    checked = validate(answer, pool=pool, c=c, n=n)
+    trends_in = fashion_trends.in_pairs(trends)
+    checked = validate(answer, pool=pool, c=c, n=n, trends_in=trends_in, features=features)
     if isinstance(checked, str):
         _log.warning("autopost stylist: answer rejected (%s)", checked)
         return StylistOutcome(model, False, checked, usage=usage)
@@ -720,6 +935,7 @@ async def _attempt(
         mood=checked.mood,
         members=checked.members,
         usage=usage,
+        accents=checked.accents if trends else None,
     )
 
 

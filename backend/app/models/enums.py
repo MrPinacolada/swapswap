@@ -669,6 +669,13 @@ class AdminAuditAction(enum.StrEnum):
     #: §15: модератор поставил свою картинку вместо собранного креатива (`reason="custom"`) или
     #: вернул собранный (`reason="restore"`).
     AUTOPOST_POST_IMAGE = "AUTOPOST_POST_IMAGE"
+    #: §17 (D-181), страница CRM «Мода»: новая версия сезонного гайда, выключатель тренда
+    #: (`reason` = `<axis>:<value>:<mode>`), правка словаря фраз, пересборка трендов кнопкой.
+    FASHION_GUIDE_UPDATE = "FASHION_GUIDE_UPDATE"
+    FASHION_OVERRIDE = "FASHION_OVERRIDE"
+    FASHION_PHRASE_CREATE = "FASHION_PHRASE_CREATE"
+    FASHION_PHRASE_UPDATE = "FASHION_PHRASE_UPDATE"
+    FASHION_REBUILD = "FASHION_REBUILD"
 
 
 class AutopostKind(enum.StrEnum):
