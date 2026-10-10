@@ -609,6 +609,7 @@ async def run(
             )
         store_names = await _store_names(session, [prod for prod, _d in photos])
         features = await _features(session, [int(prod.id) for prod, _d in photos])
+        recent = await svc.recent_notes(session)
         members = len(pl.members)
     if len(photos) < MIN_PHOTOS:
         return await _fail(sm, redis, post_id, token, "нет фото вещей", refund=True)
@@ -622,7 +623,15 @@ async def run(
     # Подписи к вещам — из поста или одним запросом стилисту (владелец 08.10); сбой стилиста
     # картинку не останавливает: тогда подписи сочиняет модель (`annotations: auto`).
     notes, notes_outcome = await _notes_for(
-        s, redis, p, pl, products, values, features=features, store_names=store_names
+        s,
+        redis,
+        p,
+        pl,
+        products,
+        values,
+        features=features,
+        store_names=store_names,
+        recent_notes=recent,
     )
 
     try:
@@ -715,6 +724,7 @@ async def _notes_for(
     *,
     features: Mapping[int, ShopProductFeatures],
     store_names: Mapping[int, Sequence[str]],
+    recent_notes: Sequence[str] = (),
 ) -> tuple[dict[int, str] | None, stylist.NotesOutcome | None]:
     """Подписи к вещам: сохранённые в `data.stylist.notes`, если есть для всех вещей (перерисовка
     второй раз не платит), иначе один запрос стилисту. `(подписи | None, исход запроса | None)`."""
@@ -737,6 +747,7 @@ async def _notes_for(
         weather_word=values.get("weather"),
         feels_like=dict(pl.temps or {}),
         mood=values.get("mood"),
+        recent_notes=recent_notes,
     )
     return (outcome.notes if outcome.ok else None), outcome
 

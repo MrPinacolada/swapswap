@@ -285,6 +285,35 @@ async def test_one_live_daily_look_per_day(sm: SM) -> None:
         s.add(AutopostPost(kind="daily_look", status="draft", for_date=d))
 
 
+async def test_recent_notes_for_stylist(sm: SM) -> None:
+    """Владелец 10.10: подписи последних образов идут стилисту в `avoid_notes`: свежие первыми,
+    без дублей, посты без подписей пропускаются."""
+    async with sm() as s, s.begin():
+        s.add(
+            AutopostPost(
+                kind="daily_look",
+                status="published",
+                for_date=date(2026, 10, 8),
+                data={"stylist": {"notes": {"1": "Стёганое тепло с мехом", "2": "Широкий силуэт"}}},
+            )
+        )
+        s.add(AutopostPost(kind="daily_look", status="rejected", for_date=date(2026, 10, 9)))
+        s.add(
+            AutopostPost(
+                kind="daily_look",
+                status="draft",
+                for_date=date(2026, 10, 10),
+                data={"stylist": {"notes": {"3": "Стёганое тепло с мехом", "4": "Мягкий велюр"}}},
+            )
+        )
+    async with sm() as s:
+        assert await service.recent_notes(s) == [
+            "Стёганое тепло с мехом",
+            "Мягкий велюр",
+            "Широкий силуэт",
+        ]
+
+
 async def test_deal_never_posted_twice_even_after_reject(sm: SM) -> None:
     deal_id = await _deal(sm, tag="u1")
     async with sm() as s, s.begin():

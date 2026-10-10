@@ -1862,6 +1862,26 @@ async def _recent_moods(session: AsyncSession) -> list[str]:
     return out
 
 
+async def recent_notes(session: AsyncSession) -> list[str]:
+    """Подписи к вещам последних образов дня (`data.stylist.notes`) — стилисту, чтобы не писал
+    каждый день «стёганое тепло с мехом» (владелец 10.10). Свежие первыми, без дублей."""
+    rows = await session.scalars(
+        select(AutopostPost.data)
+        .where(AutopostPost.kind == AutopostKind.DAILY_LOOK.value)
+        .order_by(AutopostPost.id.desc())
+        .limit(stylist.RECENT_NOTES_POSTS)
+    )
+    out: list[str] = []
+    for data in rows:
+        notes = ((data or {}).get("stylist") or {}).get("notes")
+        if not isinstance(notes, dict):
+            continue
+        for text in notes.values():
+            if isinstance(text, str) and text and text not in out:
+                out.append(text)
+    return out[: stylist.RECENT_NOTES_MAX]
+
+
 async def regenerate_daily_look_members(
     session: AsyncSession, deps: Deps, pl: PostLook, packshots: dict[str, Any] | None = None
 ) -> tuple[list[bytes], bool]:

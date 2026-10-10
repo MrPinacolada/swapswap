@@ -63,11 +63,12 @@ class Placeholder:
 
 REGISTRY: dict[AutopostKind, tuple[Placeholder, ...]] = {
     AutopostKind.DAILY_LOOK: (
+        # Владелец 10.10: температуры есть на постере, в подписи они не обязательны.
         Placeholder(
             "temps",
             "Температуры трёх городов",
             "Москва, Казань и Питер, целые градусы",
-            True,
+            False,
             "Москва +9° · Казань +7° · Питер +8°",
         ),
         Placeholder(
@@ -80,7 +81,14 @@ REGISTRY: dict[AutopostKind, tuple[Placeholder, ...]] = {
         Placeholder("temp_msk", "Москва", "Температура в Москве", False, "+9°"),
         Placeholder("temp_kzn", "Казань", "Температура в Казани", False, "+7°"),
         Placeholder("temp_spb", "Питер", "Температура в Санкт-Петербурге", False, "+8°"),
-        Placeholder("weather", "Погода словом", "Средние условия трёх городов", False, "облачно"),
+        Placeholder(
+            "weather",
+            "Погода словом",
+            "Одно слово, если в трёх городах одинаково; иначе по городам: «в Москве и Питере "
+            "облачно, в Казани ясно»",
+            False,
+            "облачно",
+        ),
         Placeholder("weekday", "День недели", "С предлогом", False, "в четверг"),
         Placeholder("date", "Дата", "Число и месяц", False, "9 октября"),
         Placeholder(

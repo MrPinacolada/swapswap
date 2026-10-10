@@ -486,8 +486,13 @@ SYSTEM_PROMPT = (
     "как подруга пишет утром в чате: какой день и почему этот образ. Прямо и по делу: погода или "
     "повод плюс одна вещь или приём образа. Обычные слова, которые говорят вслух. Без метафор и "
     "олицетворений (вещи не «выходят гулять», осень не «шепчет»), без поэзии и загадок, без "
-    "оценок вроде «идеально» и «must have». Если во входе есть weather.word_by_city, погода в "
-    "городах разная: не пиши про погоду одного города как про общую, лучше про вещь или приём.\n"
+    "оценок вроде «идеально» и «must have».\n"
+    # Владелец 10.10: «mood говорит про дождь в Москве, когда в Казани +17 и ясно». Один пост
+    # на три города: при разной погоде фраза про небо и осадки верна лишь для одного из них.
+    "Пост один на три города. Если во входе есть weather.word_by_city, погода в городах разная: "
+    "тогда в mood ни слова о небе и осадках (дождь, морось, снег, ясно, солнце, пасмурно, сыро), "
+    "пиши про вещи, приём образа или повод; про температуру только то, что верно для всех трёх "
+    "городов.\n"
     "Так хорошо: «Сыро и холодно, поэтому слой и закрытые сапоги»; «Тепло для октября, пуховик ещё "
     "подождёт»; «Широкие брюки и короткий жакет, просто и удобно»; «Серо за окном, поэтому "
     "зелёный жакет».\n"
@@ -591,7 +596,13 @@ def system_prompt(guide: str | None = None) -> str:
     parts = [SYSTEM_PROMPT, HANDBOOK]
     if guide and guide.strip():
         clean = guide.strip().replace(placeholders.EM_DASH, "-")
-        parts.append(f"Сезонный гайд (направления сезона, не данные продаж):\n{clean}\n")
+        # Владелец 10.10: «выходит не очень модно» — гайд не справка, а ориентир вкуса.
+        parts.append(
+            "Сезонный гайд (направления сезона, не данные продаж). Это главный ориентир вкуса: "
+            "из нескольких подходящих по погоде и сочетаемости вариантов выбирай тот, что ближе "
+            "к гайду; хотя бы одна вещь образа должна отвечать гайду, если такая есть в списке; "
+            f"в why напиши, что из гайда взято.\n{clean}\n"
+        )
     return "\n".join(parts)
 
 
@@ -704,6 +715,18 @@ def normalize_mood(raw: str) -> str:
     return _WS_RE.sub(" ", raw).strip()
 
 
+#: Небо и осадки в mood при разной погоде в городах (владелец 10.10): такая фраза верна лишь
+#: для одного города. Температурные слова («прохладно») не ловим: «Прохладно с утра» при +9 и
+#: +17 владелец счёл нормой.
+MOOD_SKY_RE = re.compile(
+    r"дожд|морос|ливн|снег|снеж|слякот|\bясн|солн|пасмур|облач|туман|гроз|\bсыро\b|сыр(?:ой|ая|ые)\b|мокр"
+)
+
+
+def mood_mentions_sky(text: str) -> bool:
+    return MOOD_SKY_RE.search(text.lower()) is not None
+
+
 def mood_problem(text: str) -> str | None:
     """Код причины, почему фраза не годится, или `None`. Тот же линт, что у подписи поста
     (запрещённые слова, тире, разметка, плейсхолдеры, пустота), плюс: без латиницы и ссылок
@@ -724,7 +747,9 @@ def mood_problem(text: str) -> str | None:
 @dataclass(frozen=True)
 class Validated:
     members: tuple[tuple[LookSlot, ShopProduct], ...]
-    mood: str
+    #: `None` — фраза отброшена мягким стражем (небо при разной погоде): вещи остаются, подпись
+    #: берётся из шаблона без `{{mood}}`.
+    mood: str | None
     why: str | None
     accents: tuple[tuple[str, str], ...] = ()
 
@@ -771,8 +796,10 @@ def validate(
     n: int,
     trends_in: frozenset[tuple[str, str]] = frozenset(),
     features: Mapping[int, ShopProductFeatures] | None = None,
+    weather_split: bool = False,
 ) -> Validated | str:
-    """Ответ модели против жёстких правил. Строка — код причины для `data.stylist.reason`."""
+    """Ответ модели против жёстких правил. Строка — код причины для `data.stylist.reason`.
+    `weather_split` — погода в городах разная: mood про небо и осадки отбрасывается мягко."""
     items = answer.get("items")
     if not isinstance(items, list):
         return "bad_shape"
@@ -813,9 +840,13 @@ def validate(
     mood_raw = answer.get("mood")
     if not isinstance(mood_raw, str):
         return "mood_bad_shape"
-    mood = normalize_mood(mood_raw)
-    if (problem := mood_problem(mood)) is not None:
+    mood: str | None = normalize_mood(mood_raw)
+    if mood is not None and (problem := mood_problem(mood)) is not None:
         return problem
+    if mood is not None and weather_split and mood_mentions_sky(mood):
+        # Мягко: образ стилиста остаётся, без фразы (ответ оплачен, вещи подобраны верно).
+        _log.info("autopost stylist: mood dropped, sky words with split weather")
+        mood = None
     why_raw = answer.get("why")
     why = normalize_mood(why_raw)[:WHY_MAX_CHARS] if isinstance(why_raw, str) else ""
     accents = filter_accents(
@@ -954,7 +985,15 @@ async def _attempt(
         _log.warning("autopost stylist: unusable response (%s)", exc.reason)
         return StylistOutcome(model, False, exc.reason, usage=usage)
     trends_in = fashion_trends.in_pairs(trends)
-    checked = validate(answer, pool=pool, c=c, n=n, trends_in=trends_in, features=features)
+    checked = validate(
+        answer,
+        pool=pool,
+        c=c,
+        n=n,
+        trends_in=trends_in,
+        features=features,
+        weather_split=bool(weather.by_city),
+    )
     if isinstance(checked, str):
         _log.warning("autopost stylist: answer rejected (%s)", checked)
         return StylistOutcome(model, False, checked, usage=usage)
@@ -1019,7 +1058,13 @@ NOTES_SYSTEM_PROMPT = (
     "- про видимое свойство именно этой вещи или её роль в образе: цвет, фактура, крой, длина, "
     "акцент, тепло; например «Фактура и уют», «Широкий силуэт как акцент», «Светлая обувь "
     "освежает образ»;\n"
-    "- у разных вещей разные слова: не повторяй одну мысль дважды;\n"
+    "- у разных вещей разные слова: не повторяй одну мысль дважды; на постере подписи разные "
+    "по мысли: одна про цвет, другая про фактуру, третья про крой или длину, четвёртая про роль "
+    "в образе;\n"
+    # Владелец 10.10: «постоянно вижу „Стёганое тепло с мехом“ для курток».
+    "- в avoid_notes подписи прошлых дней: не повторяй ни их, ни их строй; для похожих вещей "
+    "(куртка, пуховик, ботинки) каждый день другой угол: не всегда тепло и мех, а крой, длина, "
+    "цвет, деталь, фактура или повод;\n"
     "- без цен, скидок, призывов купить, без слова «реклама», без слов "
     f"{_banned_words()}, без длинного тире, без латиницы, ссылок, ников, хэштегов, эмодзи и HTML. "
     "Бренды и магазины не называй и не придумывай: их нет во входе;\n"
@@ -1047,12 +1092,19 @@ def describe_item(
     }
 
 
+#: Подписи последних образов — модели в `avoid_notes` (владелец 10.10: одни и те же слова у
+#: курток). Постов назад и строк в списке.
+RECENT_NOTES_POSTS = 10
+RECENT_NOTES_MAX = 30
+
+
 def build_notes_payload(
     items: Sequence[Mapping[str, Any]],
     *,
     weather_word: str | None,
     feels_like: Mapping[str, int | None],
     mood: str | None,
+    recent_notes: Sequence[str] = (),
 ) -> dict[str, Any]:
     cities = {code: label for code, _city, label in wording.LOOK_CITIES}
     return {
@@ -1061,6 +1113,7 @@ def build_notes_payload(
             "feels_like_c": {cities.get(k, k): v for k, v in feels_like.items()},
         },
         "mood": mood,
+        "avoid_notes": list(recent_notes)[:RECENT_NOTES_MAX],
         "items": [dict(it) for it in items],
     }
 
@@ -1138,6 +1191,7 @@ async def write_notes(
     weather_word: str | None,
     feels_like: Mapping[str, int | None],
     mood: str | None,
+    recent_notes: Sequence[str] = (),
 ) -> NotesOutcome:
     """Подписи к вещам одним запросом. Никогда не бросает: любой сбой — `ok=False` с причиной,
     картинка рисуется с `annotations: auto`. Потолок дня общий со стилистом образа."""
@@ -1159,7 +1213,13 @@ async def write_notes(
             return NotesOutcome(False, "daily_cap")
         body = build_notes_request(
             s.autopost_stylist_model,
-            build_notes_payload(items, weather_word=weather_word, feels_like=feels_like, mood=mood),
+            build_notes_payload(
+                items,
+                weather_word=weather_word,
+                feels_like=feels_like,
+                mood=mood,
+                recent_notes=recent_notes,
+            ),
             max_tokens=s.autopost_stylist_max_tokens,
         )
         data = await _post(s, body)

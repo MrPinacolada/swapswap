@@ -129,9 +129,9 @@ FOOTER_BOTTOM = 1536 - 40
 #: полей текста). Коллаж только уменьшается, края растворяются в бумагу на `BODY_FEATHER`.
 BASE_H = 1536
 BUBBLE_W, BUBBLE_H = 4, 5
-BODY_TOP = 222
-BODY_BOTTOM_GAP = 18
-BODY_SIDE = 36
+BODY_TOP = 216
+BODY_BOTTOM_GAP = 12
+BODY_SIDE = 24
 BODY_PAD = 20
 BODY_FEATHER = 16  # не шире `BODY_PAD`: растворяется бумага вокруг вещей, не сами вещи
 

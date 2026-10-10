@@ -15,7 +15,7 @@ from app.models.enums import AutopostKind
 
 _UTM = {"utm_source": "telegram", "utm_medium": "channel"}
 
-LOOK_BUTTON = "Смотреть образ"
+LOOK_BUTTON = "Примерить образ"  # владелец 10.10
 DEAL_BUTTON = "Отдать или забрать вещь"
 
 

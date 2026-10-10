@@ -22,7 +22,7 @@ export const KIND_LABEL: Record<AutopostKind, string> = {
 
 /** Подпись кнопки под постом в канале (§5): в превью показываем ту же. */
 export const KIND_BUTTON: Record<AutopostKind, string> = {
-  daily_look: 'Смотреть образ',
+  daily_look: 'Примерить образ',
   deal_done: 'Отдать или забрать вещь',
 }
 

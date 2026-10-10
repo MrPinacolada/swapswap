@@ -374,6 +374,28 @@ def _daily_templates() -> list[AutopostTextTemplate]:
     ]
 
 
+def test_daily_look_templates_without_temps_pass_checks() -> None:
+    """Владелец 10.10: температуры есть на постере, в подписи `{{temps}}` не обязателен; кнопка
+    под постом «Примерить образ». Шаблоны по образцу его правленого поста он заводит в CRM сам."""
+    bodies = (
+        "Доброе утро 🤍\n{{mood}}.\n\nОбраз дня: {{items}}.",
+        "Что надеть {{weekday}}: {{items}}.\n{{mood}}.",
+        "{{mood}}.\n\nВ образе: {{items}}.",
+        "Образ дня 🤍 {{items}}.\n\n{{mood}}.",
+    )
+    vals = {
+        "mood": "прохладно с утра, поэтому бомбер",
+        "items": "блузка и кеды",
+        "weekday": "в субботу",
+    }
+    for body in bodies:
+        assert placeholders.check_template(AutopostKind.DAILY_LOOK, body) == [], body
+    assert placeholders.substitute(bodies[0], vals).startswith(
+        "Доброе утро 🤍\nПрохладно с утра, поэтому бомбер.\n"
+    )
+    assert links.LOOK_BUTTON == "Примерить образ"
+
+
 def test_pick_text_skips_mood_templates_without_mood() -> None:
     """§13.4: сид — шаблоны 2 и 5 начинаются с `{{mood}}`; без настроения (образ по правилам)
     они не берутся, даже если стоят первыми в очереди; с настроением — берутся и ставят фразу
@@ -704,6 +726,25 @@ def test_stylist_validate_normalizes_text() -> None:
     assert out.why is not None and len(out.why) <= stylist.WHY_MAX_CHARS
     no_why = stylist.validate({**_answer([1, 2, 3]), "why": ""}, pool=_stylist_pool(), c=_COLD, n=3)
     assert isinstance(no_why, stylist.Validated) and no_why.why is None
+
+
+def test_stylist_mood_sky_words_dropped_when_weather_differs() -> None:
+    """Владелец 10.10: «mood говорит про дождь в Москве, когда в Казани ясно». При разной погоде
+    в городах фраза про небо и осадки отбрасывается мягко: вещи стилиста остаются, mood None;
+    при одинаковой погоде та же фраза проходит; «прохладно» не ловится."""
+    sky = _answer([1, 2, 3], mood="Дождь с утра, поэтому закрытые сапоги")
+    out = stylist.validate(sky, pool=_stylist_pool(), c=_COLD, n=3, weather_split=True)
+    assert isinstance(out, stylist.Validated) and out.mood is None and len(out.members) == 3
+    same = stylist.validate(sky, pool=_stylist_pool(), c=_COLD, n=3)
+    assert isinstance(same, stylist.Validated) and same.mood is not None
+    cool = _answer([1, 2, 3], mood="Прохладно с утра, поэтому тёплый бомбер к юбке")
+    kept = stylist.validate(cool, pool=_stylist_pool(), c=_COLD, n=3, weather_split=True)
+    assert isinstance(kept, stylist.Validated) and kept.mood is not None
+    assert stylist.mood_mentions_sky("Ясно и солнечно") and not stylist.mood_mentions_sky("Сырный")
+    assert "word_by_city" in stylist.SYSTEM_PROMPT and "ни слова о небе" in stylist.SYSTEM_PROMPT
+    # Гайд — ориентир вкуса, не справка (владелец 10.10: «выходит не очень модно»).
+    assert "главный ориентир вкуса" in stylist.system_prompt("Бордо и замша")
+    assert "главный ориентир" not in stylist.system_prompt(None)
 
 
 def test_stylist_parse_response_and_usage() -> None:
@@ -1938,6 +1979,20 @@ def test_stylist_notes_validation_and_request() -> None:
     assert body["tools"][0]["name"] == stylist.NOTES_TOOL_NAME
     assert body["tools"][0]["strict"] is True and body["max_tokens"] == 500
     assert "—" not in stylist.NOTES_SYSTEM_PROMPT  # tester L-1: промпт не подсказывает тире
+    # Владелец 10.10: подписи прошлых дней уходят модели, чтобы не повторяла «тепло с мехом».
+    payload = stylist.build_notes_payload(
+        [{"id": 1}],
+        weather_word="облачно",
+        feels_like={"msk": 5},
+        mood=None,
+        recent_notes=["Стёганое тепло с мехом"] * 2 + ["Широкий силуэт"],
+    )
+    assert payload["avoid_notes"] == [
+        "Стёганое тепло с мехом",
+        "Стёганое тепло с мехом",
+        "Широкий силуэт",
+    ]
+    assert "avoid_notes" in stylist.NOTES_SYSTEM_PROMPT
 
 
 def test_gpt_image_payload_annotations_from_notes() -> None:

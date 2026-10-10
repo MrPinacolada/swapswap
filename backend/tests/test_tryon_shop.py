@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import time
 from typing import Any
 
 import httpx
@@ -537,6 +538,11 @@ async def test_product_tryon_attempts_are_capped_before_the_store_cdn(
     from app.core import ratelimit
 
     monkeypatch.setattr(ratelimit, "TRYON_TARGET_PER_MIN", 2)
+    # Окно фиксированное по сетке минут: без замороженных часов четыре вызова на стыке двух
+    # минут считаются 1, 2, 1, 2 и потолок не срабатывает (префлайт 10.10, один раз из многих).
+    # Середина будущей минуты, как в `test_feed_read_rate_limit`: прошлое EXPIREAT гасит ключ.
+    fixed = (time.time() // 60 + 1) * 60 + 30
+    monkeypatch.setattr(ratelimit, "_clock", lambda: fixed)
     uid = await _user(sm, "+79995551013")
     store_id = await _store(sm)
     pid = await _product(sm, store_id, [_src(0)])
