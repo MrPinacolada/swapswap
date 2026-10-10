@@ -29,6 +29,7 @@
 | `post_tinder_zaberem.py` | Пост ТГ+ВК+инста 4:5: тиндер-стек + «заберём» + сторы с офиц. знаками → в `vk/`.                             |
 | `post_referral.py`    | Пост-анонс рефералки «Позови подругу»: макет владельца в наших токенах, 4:5 → в `vk/`.                          |
 | `leaflet_qr_swap.py`  | Листовка из ChatGPT: выдуманный QR → настоящий на `/get` с UTM листовки → в `print/`.                           |
+| `poster_qr_swap.py`   | Постеры из ChatGPT: выдуманные QR → соцсети и `/get` с UTM постера → в `print/`.                                |
 | `post_tinder_two_phones.py` | Пост «Тиндер для твоего гардероба»: лента + гардероб в двух телефонах, 4:5 → `vk/`.                       |
 | `wordstat.py`         | Семантика под Директ: затравки → длинный хвост через Wordstat API, стоп-лист, минус-фразы → в `keywords/`.       |
 | `keywords/`           | Готовые к вставке списки фраз. Собираются прогоном, руками не правятся — см. `keywords/README.md`.               |
@@ -52,6 +53,7 @@ cd marketing && ../backend/.venv/bin/python vk_ads_zero.py
 cd marketing && ../backend/.venv/bin/python post_tinder_zaberem.py
 cd marketing && ../backend/.venv/bin/python post_referral.py
 cd marketing && ../backend/.venv/bin/python leaflet_qr_swap.py  # нужен qrcode
+cd marketing && ../backend/.venv/bin/python poster_qr_swap.py   # нужен qrcode
 cd marketing && ../backend/.venv/bin/python post_tinder_two_phones.py
 cd marketing && ../backend/.venv/bin/python booklet.py     # нужен qrcode: cd backend && uv pip install qrcode
 cd marketing && ../backend/.venv/bin/python wordstat.py expand

@@ -35,7 +35,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -166,27 +166,45 @@ class Weather:
     word: str | None
     rain: bool
     snow: bool
+    #: Слово погоды по городам, когда она в городах разная (владелец 10.10: «облачно» по
+    #: большинству, а в Казани ясно): стилист и подписи не пишут про морось всем трём.
+    by_city: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def build(
-        cls, *, day: date, temps: Mapping[str, int | None], conditions: Sequence[str], c: Conditions
+        cls,
+        *,
+        day: date,
+        temps: Mapping[str, int | None],
+        conditions: Mapping[str, str] | Sequence[str],
+        c: Conditions,
     ) -> Weather:
+        if isinstance(conditions, Mapping):
+            word = wording.weather_word(list(conditions.values()))
+            by_city = wording.split_weather(conditions) or {}
+        else:
+            word = wording.weather_word(list(conditions))
+            by_city = {}
         return cls(
             day=day,
             feels_like=dict(temps),
-            word=wording.weather_word(list(conditions)),
+            word=word,
             rain=raining(c),
             snow=c.snow,
+            by_city=by_city,
         )
 
     def payload(self) -> dict[str, Any]:
         cities = {code: label for code, _city, label in wording.LOOK_CITIES}
-        return {
+        out: dict[str, Any] = {
             "feels_like_c": {cities.get(k, k): v for k, v in self.feels_like.items()},
             "word": self.word,
             "rain": self.rain,
             "snow": self.snow,
         }
+        if self.by_city:
+            out["word_by_city"] = {cities.get(k, k): v for k, v in self.by_city.items()}
+        return out
 
 
 def clean_title(title: str | None, *, drop: Iterable[str] = ()) -> str:
@@ -461,11 +479,23 @@ SYSTEM_PROMPT = (
     "баланс объёмов: свободный верх к узкому низу и наоборот; фактуры по сезону;\n"
     "- выбирай только из списка: id не придумывай и не меняй, slot у вещи бери как указано.\n"
     "\n"
-    "mood: одна фраза о настроении дня, до 8 слов, по-русски, по-свойски, как подруге. Каждый "
-    "день она новая: в avoid_moods лежат фразы прошлых дней, не повторяй ни их, ни их начало, ни "
-    "их строй; не начинай со слова «сегодня» чаще, чем через раз, и не ходи по кругу «уютно, "
-    "спокойно». Отталкивайся от погоды, цвета и характера именно этих вещей: про акцент, про "
-    "слой, про настроение улицы, про повод. Без восклицательных знаков, без призывов купить, без "
+    # Владелец 10.10: mood «чаще всего супер странный» («Вельвет цвета мха выходит гулять под
+    # морось»): требование каждый день нового строя толкало модель в метафоры. Теперь просто и
+    # по делу, с примерами; новизна только против дословных повторов.
+    "mood: подпись под заголовком постера и первая строка поста. Одна простая фраза до 8 слов, "
+    "как подруга пишет утром в чате: какой день и почему этот образ. Прямо и по делу: погода или "
+    "повод плюс одна вещь или приём образа. Обычные слова, которые говорят вслух. Без метафор и "
+    "олицетворений (вещи не «выходят гулять», осень не «шепчет»), без поэзии и загадок, без "
+    "оценок вроде «идеально» и «must have». Если во входе есть weather.word_by_city, погода в "
+    "городах разная: не пиши про погоду одного города как про общую, лучше про вещь или приём.\n"
+    "Так хорошо: «Сыро и холодно, поэтому слой и закрытые сапоги»; «Тепло для октября, пуховик ещё "
+    "подождёт»; «Широкие брюки и короткий жакет, просто и удобно»; «Серо за окном, поэтому "
+    "зелёный жакет».\n"
+    "Так плохо: «Вельвет цвета мха выходит гулять под морось» (олицетворение); «Осень шепчет о "
+    "бархате» (поэзия); «Сегодня уютно, спокойно и никуда не спешим» (ни о чём, без вещей).\n"
+    "Примеры не повторяй дословно. В avoid_moods лежат фразы прошлых дней: не повторяй их и не "
+    "начинай так же, как вчерашняя. Без цифр (температуры есть в строке погоды), без "
+    "восклицательных знаков, без призывов купить, без "
     f"цен и скидок, без слова «реклама», без слов {_banned_words()}, без длинного тире, без "
     "латиницы, ссылок, ников и хэштегов, без эмодзи и HTML. Бренды и магазины не называй и не "
     "придумывай: их нет во входе.\n"

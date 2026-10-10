@@ -230,7 +230,11 @@ def build_payload(
 def day_line(p: AutopostPost, pl: PostLook, values: Mapping[str, str | None]) -> str:
     """Строка шапки «В четверг · Москва +12° · Казань +12° · Питер +11° · облачно» — как `meta`
     креатива: день с заглавной, температуры трёх городов, слово погоды. Рисуется нашим шрифтом
-    (`header.overlay_header`), не моделью."""
+    (`header.overlay_header`), не моделью. Есть `meta` образа — берём её: там погода по городам,
+    когда она разная (владелец 10.10); у старых постов без неё — как раньше."""
+    meta = values.get("meta")
+    if meta:
+        return _cap(meta)
     d = p.for_date or pl.for_date
     parts = [
         _cap(wording.weekday_in(d)),

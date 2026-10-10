@@ -25,7 +25,7 @@ import random
 import secrets
 import string
 import zipfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -1267,16 +1267,21 @@ def _avg_snapshot(snaps: list[WeatherSnapshot]) -> WeatherSnapshot:
     )
 
 
-async def _weather3(deps: Deps, s: Settings) -> tuple[dict[str, int | None], list[WeatherSnapshot]]:
+async def _weather3(
+    deps: Deps, s: Settings
+) -> tuple[dict[str, int | None], list[WeatherSnapshot], dict[str, str]]:
+    """Температуры, снимки и состояние неба по городам подписи (код города → `condition`)."""
     temps: dict[str, int | None] = {}
     snaps: list[WeatherSnapshot] = []
+    conds: dict[str, str] = {}
     for code, city, _label in wording.LOOK_CITIES:
         snap = await weather_mod.get(deps.redis, deps.weather, s, city)
         # «Ощущается как» (владелец 07.10): одеваются по ощущению, а не по термометру.
         temps[code] = round(snap.feels_like_c) if snap is not None else None
         if snap is not None:
             snaps.append(snap)
-    return temps, snaps
+            conds[code] = snap.condition
+    return temps, snaps, conds
 
 
 def has_box(prod: ShopProduct) -> bool:
@@ -1505,14 +1510,24 @@ async def _product_photo(deps: Deps, prod: ShopProduct) -> bytes | None:
 
 def look_values(
     temps: dict[str, int | None],
-    conditions: list[str],
+    conditions: Mapping[str, str] | Sequence[str],
     words: list[str],
     d: date,
     *,
     mood: str | None = None,
 ) -> dict[str, str | None]:
     """Значения плейсхолдеров образа — ТОЛЬКО ключи реестра `daily_look`. `mood` (§13.4) — фраза
-    стилиста; `None`, когда образ собран по правилам: шаблон с `{{mood}}` тогда не берётся."""
+    стилиста; `None`, когда образ собран по правилам: шаблон с `{{mood}}` тогда не берётся.
+
+    `conditions` по городам (код → состояние): погода в городах разная — `weather` фразой «в
+    Москве и Питере облачно, в Казани ясно», а в `meta` слово у каждого города (владелец 10.10).
+    Список без городов — прежнее одно слово по большинству."""
+    if isinstance(conditions, Mapping):
+        weather = wording.weather_phrase(conditions)
+        split = wording.split_weather(conditions)
+    else:
+        weather = wording.weather_word(list(conditions))
+        split = None
     return {
         "temps": wording.temps_line(temps),
         "items": wording.join_items(words),
@@ -1520,7 +1535,7 @@ def look_values(
         "temp_msk": wording.temp_text(temps.get("msk")),
         "temp_kzn": wording.temp_text(temps.get("kzn")),
         "temp_spb": wording.temp_text(temps.get("spb")),
-        "weather": wording.weather_word(conditions),
+        "weather": weather,
         "weekday": wording.weekday_in(d),
         "date": wording.date_text(d),
         # Одна тихая строка под заголовком креатива (владелец 07.10: «каша из текста» из четырёх
@@ -1530,8 +1545,8 @@ def look_values(
             part
             for part in (
                 wording.weekday_in(d),
-                wording.temps_line(temps),
-                wording.weather_word(conditions),
+                wording.temps_line(temps, split),
+                None if split else weather,
             )
             if part
         ),
@@ -1587,7 +1602,7 @@ async def generate_daily_look(
             else:
                 return None
 
-        temps, snaps = await _weather3(deps, s)
+        temps, snaps, conds = await _weather3(deps, s)
         values: dict[str, str | None] = {}
         reason: str | None = None
         members: list[tuple[LookSlot, ShopProduct]] | None = None
@@ -1675,6 +1690,7 @@ async def generate_daily_look(
                         cond=cond,
                         n=len(members),
                         snaps=snaps,
+                        conds=conds,
                         temps=temps,
                         d=d,
                         trends=trends_block,
@@ -1688,7 +1704,7 @@ async def generate_daily_look(
                     members = list(outcome.members)
                     mood = outcome.mood
                 words = [wording.product_word(p.title, p.category_key) for _s, p in members]
-                values = look_values(temps, [x.condition for x in snaps], words, d, mood=mood)
+                values = look_values(temps, conds, words, d, mood=mood)
                 chosen = _pick_text(
                     _shuffled_without(
                         await _active_text_templates(session, AutopostKind.DAILY_LOOK),
@@ -1799,13 +1815,17 @@ async def _stylist_pick(
     temps: dict[str, int | None],
     d: date,
     trends: dict[str, Any] | None = None,
+    conds: Mapping[str, str] | None = None,
 ) -> stylist.StylistOutcome:
     """§13: один вызов стилиста на образ. Признаки товаров и имена магазинов (чтобы вырезать их
     из названий) читаются здесь; сам запрос — в `stylist.pick_look`. §17: сезонный гайд из CRM
     (всегда, если есть), блок `trends` недели и акценты последних образов (когда тренды есть)."""
     features, store_names = await stylist.load_context(session, pool)
     weather = stylist.Weather.build(
-        day=d, temps=temps, conditions=[x.condition for x in snaps], c=cond
+        day=d,
+        temps=temps,
+        conditions=conds if conds is not None else [x.condition for x in snaps],
+        c=cond,
     )
     return await stylist.pick_look(
         deps.redis,

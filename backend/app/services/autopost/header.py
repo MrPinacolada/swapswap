@@ -48,10 +48,31 @@ ZONE_C_TOP = 0.815
 #: [ZONE_C_MIN, ZONE_C_MAX]. Чистой полосы нет — ZONE_A / ZONE_C_TOP как запас. Своя строка дня
 #: кончается около 0,134 высоты, поэтому ниже ZONE_A_MIN закраска не поднимается.
 ZONE_A_MIN = 0.135
+#: Чистой полосы под строкой погоды модели нет (подложки за вещами другого тона сливаются со
+#: строкой) — режем здесь, а не по `ZONE_A`: строка погоды модели во всех разобранных
+#: генерациях кончается на 0,134 высоты, а вещи бывают и выше 0,17 (10.10: срезало верх куртки).
+ZONE_A_FALLBACK = 0.138
 ZONE_C_MIN = 0.80
 ZONE_C_MAX = 0.835
 PAPER_RUN_ROWS = 6
 PAPER_ROW_SHARE = 0.995
+#: Верх подвала модели (владелец 10.10: подвал срезал сапоги). Модель часто ставит вещи до
+#: 84–86% высоты, а свой подвал (линию или заголовок) — на 83–92%; окно [ZONE_C_MIN, ZONE_C_MAX]
+#: такие вещи резало. Подвал модели узнаём по виду: после пустой полосы (`FOOTER_GAP_ROWS`
+#: строк почти без чернил в средней части) идёт широкая строка (`FOOTER_ROW_SHARE` средней
+#: части), и её блок начинается у левого поля (`FOOTER_LEFT` ширины) — так стоят линия и
+#: заголовок, а подписи к вещам начинаются правее.
+FOOTER_SEARCH_BOTTOM = 0.95
+FOOTER_GAP_ROWS = 6
+FOOTER_GAP_SHARE = 0.065
+FOOTER_ROW_SHARE = 0.2
+FOOTER_LEFT = 0.12
+FOOTER_BLOCK_ROWS = 24
+#: Выносные элементы букв заголовка (Й, б, д) торчат над его широкой строкой (до ~6% средней
+#: части, поэтому порог «пустой» полосы не ноль): начало блока поднимаем по строкам с
+#: чернилами не выше этого.
+FOOTER_ASCENT_ROWS = 14
+FOOTER_ASCENT_SHARE = 0.004
 
 INK = (0x27, 0x21, 0x28)
 MUTED = (0x6B, 0x5E, 0x64)
@@ -79,6 +100,7 @@ MARK_TOP = 52
 MARK_SIZE = 100
 DAY_TOP = 168
 DAY_SIZE = 31
+DAY_MIN_SIZE = 22
 EYEBROW = "ОБРАЗ ДНЯ"
 EYEBROW_SIZE = 22
 EYEBROW_TRACKING = 0.22  # em
@@ -191,7 +213,14 @@ def draw_header(im: Image.Image, day_line: str) -> None:
     d = ImageDraw.Draw(im)
     draw_mark(im, round(MARGIN * k), round(MARK_TOP * k), max(1, round(MARK_SIZE * k)))
     if day_line:
-        f_day = _font(SERIF_FONT, max(1, round(DAY_SIZE * k)))
+        # С погодой по городам строка длиннее: кегль ужимается до `DAY_MIN_SIZE`, чтобы строка
+        # уместилась между полями (верх строки на месте, низ только поднимается).
+        width = im.width - 2 * round(MARGIN * k)
+        size = DAY_SIZE
+        f_day = _font(SERIF_FONT, max(1, round(size * k)))
+        while f_day.getlength(day_line) > width and size > DAY_MIN_SIZE:
+            size -= 1
+            f_day = _font(SERIF_FONT, max(1, round(size * k)))
         _text(d, (round(MARGIN * k), round(DAY_TOP * k)), day_line, f_day, INK)
     f_eye = _font(SERIF_FONT, max(1, round(EYEBROW_SIZE * k)), variation="Medium")
     left = _draw_tracked_right(
@@ -277,6 +306,29 @@ def paper_sample(im: Image.Image) -> tuple[int, int, int]:
     return r, g, b
 
 
+def footer_top(im: Image.Image, sample: tuple[int, int, int]) -> int | None:
+    """Верх подвала модели (её линии или заголовка) в пикселях или `None`, если не узнан.
+    Ищется от `ZONE_C_MIN` вниз до `FOOTER_SEARCH_BOTTOM` (см. `FOOTER_*`)."""
+    arr = np.asarray(im.convert("RGB")).astype(np.int16)
+    ink = np.abs(arr - np.asarray(sample, dtype=np.int16)).max(axis=2) > PAPER_TOL
+    w, h = im.width, im.height
+    share = ink[:, int(w * 0.12) : int(w * 0.88)].mean(axis=1)
+    lo = max(int(h * ZONE_C_MIN), FOOTER_GAP_ROWS)
+    for y in range(lo, int(h * FOOTER_SEARCH_BOTTOM)):
+        if share[y] < FOOTER_ROW_SHARE:
+            continue
+        if not bool((share[y - FOOTER_GAP_ROWS : y] <= FOOTER_GAP_SHARE).all()):
+            continue
+        cols = np.nonzero(ink[y : y + FOOTER_BLOCK_ROWS].sum(axis=0) >= 2)[0]
+        if not cols.size or cols[0] > w * FOOTER_LEFT:
+            continue
+        top = y
+        while top > lo and y - top < FOOTER_ASCENT_ROWS and share[top - 1] > FOOTER_ASCENT_SHARE:
+            top -= 1
+        return top
+    return None
+
+
 def zone_bounds(im: Image.Image, sample: tuple[int, int, int]) -> tuple[int, int]:
     """`(низ закраски шапки, верх закраски подвала)` в пикселях. Строка «бумажная», если почти
     все её пиксели не дальше `PAPER_TOL` от пробы (плоскости за вещами тоже бумага); чистая
@@ -285,11 +337,14 @@ def zone_bounds(im: Image.Image, sample: tuple[int, int, int]) -> tuple[int, int
     base = np.asarray(sample, dtype=np.int16)
     paper_row = (np.abs(arr - base).max(axis=2) <= PAPER_TOL).mean(axis=1) >= PAPER_ROW_SHARE
     h = im.height
-    a_bottom = int(h * ZONE_A)
+    a_bottom = int(h * ZONE_A_FALLBACK)
     for y in range(int(h * ZONE_A_MIN), int(h * ZONE_A) - PAPER_RUN_ROWS + 1):
         if bool(paper_row[y : y + PAPER_RUN_ROWS].all()):
             a_bottom = y + 2
             break
+    footer = footer_top(im, sample)
+    if footer is not None:
+        return a_bottom, footer - 2
     c_top = int(h * ZONE_C_TOP)
     for y in range(int(h * ZONE_C_MAX), int(h * ZONE_C_MIN) + PAPER_RUN_ROWS - 1, -1):
         if bool(paper_row[y - PAPER_RUN_ROWS : y].all()):

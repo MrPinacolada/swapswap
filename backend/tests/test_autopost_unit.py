@@ -307,6 +307,26 @@ def test_temps_and_weather_words() -> None:
     assert wording.temps_line({"msk": None, "kzn": 7, "spb": None}) == "Казань +7°"
     assert wording.weather_word(["clouds", "rain", "clouds"]) == "облачно"
     assert wording.weather_word(["clear", "rain", "snow"]) == "снег"  # равенство → заметнее
+    # Владелец 10.10: «пишет облачно, а в Казани ясно» — погода по городам, когда она разная.
+    mixed = {"msk": "clouds", "kzn": "clear", "spb": "clouds"}
+    assert wording.weather_phrase(mixed) == "в Москве и Питере облачно, в Казани ясно"
+    assert wording.weather_phrase({"msk": "rain", "kzn": "clear", "spb": "clouds"}) == (
+        "в Москве дождь, в Казани ясно, в Питере облачно"
+    )
+    assert wording.weather_phrase({"msk": "clouds", "spb": "clouds"}) == "облачно"
+    assert wording.split_weather({"msk": "clouds", "kzn": "clouds"}) is None
+    assert wording.temps_line({"msk": 5, "kzn": 15, "spb": 6}, wording.split_weather(mixed)) == (
+        "Москва +5° облачно · Казань +15° ясно · Питер +6° облачно"
+    )
+    vals = look_values({"msk": 5, "kzn": 15, "spb": 6}, mixed, ["футболка"], date(2026, 10, 10))
+    assert vals["weather"] == "в Москве и Питере облачно, в Казани ясно"
+    assert vals["meta"] == "в субботу · Москва +5° облачно · Казань +15° ясно · Питер +6° облачно"
+    same = look_values(
+        {"msk": 5, "kzn": 6}, {"msk": "rain", "kzn": "rain"}, ["футболка"], date(2026, 10, 10)
+    )
+    assert (
+        same["weather"] == "дождь" and same["meta"] == "в субботу · Москва +5° · Казань +6° · дождь"
+    )
     assert wording.product_word("Джемпер флисовый", "TOPS_SWEATERS") == "джемпер"
     assert wording.product_word("ZARINA basic", "BOTTOMS_SKIRTS") == "юбка"  # бренд не попадает
 
@@ -461,8 +481,27 @@ def test_stylist_payload_is_product_only() -> None:
         stylist.build_payload(cands, weather, n=3, recent_moods=recent)["avoid_moods"]
         == (recent[: stylist.RECENT_MOODS_MAX])
     )
-    assert "avoid_moods" in stylist.SYSTEM_PROMPT and "сегодня" in stylist.SYSTEM_PROMPT
+    assert "avoid_moods" in stylist.SYSTEM_PROMPT
+    # Владелец 10.10: mood просто и по делу, без метафор; примеры проходят серверный линт.
+    assert "олицетворений" in stylist.SYSTEM_PROMPT and "word_by_city" in stylist.SYSTEM_PROMPT
+    for good in (
+        "Сыро и холодно, поэтому слой и закрытые сапоги",
+        "Серо за окном, поэтому зелёный жакет",
+    ):
+        assert good in stylist.SYSTEM_PROMPT and stylist.mood_problem(good) is None
     assert set(payload["weather"]) == {"feels_like_c", "word", "rain", "snow"}
+    # Погода в городах разная — стилист видит слово у каждого города.
+    split = stylist.Weather.build(
+        day=weather.day,
+        temps={"msk": 5, "kzn": 15, "spb": 6},
+        conditions={"msk": "clouds", "kzn": "clear", "spb": "clouds"},
+        c=_COLD,
+    )
+    assert split.payload()["word_by_city"] == {
+        "Москва": "облачно",
+        "Казань": "ясно",
+        "Питер": "облачно",
+    }
     assert payload["weather"]["feels_like_c"] == {"Москва": 9, "Казань": 7, "Питер": 8}
     assert payload["rules"]["n"] == 3 and payload["rules"]["one_item_per_store_group"] is True
     # §17.1: посадка, стили, вид материала и тепло — только непустые (у вещи 1 есть вид
@@ -2112,7 +2151,19 @@ def test_gpt_image_zones_adapt_to_model_layout() -> None:
     d2.rectangle((96, 170, 900, 300), fill=(0, 0, 0))
     d2.rectangle((500, 900, 900, 1290), fill=(40, 40, 40))
     a2, c2 = header.zone_bounds(im2, paper)
-    assert a2 == int(1536 * header.ZONE_A) and c2 == int(1536 * header.ZONE_C_TOP)
+    assert a2 == int(1536 * header.ZONE_A_FALLBACK) and c2 == int(1536 * header.ZONE_C_TOP)
+    # Владелец 10.10 («футер обрезал сапоги»): вещи модели до 86% высоты, её подвал (линия и
+    # заголовок у левого поля) на 89% — режем над подвалом модели, вещь целиком; подпись к вещи
+    # под ней (правее левого поля) подвалом не считается.
+    im3 = Image.new("RGB", (1024, 1536), paper)
+    d3 = ImageDraw.Draw(im3)
+    d3.rectangle((560, 900, 900, 1320), fill=(40, 40, 40))  # сапоги до 86%
+    d3.rectangle((620, 1328, 820, 1340), fill=(60, 60, 60))  # подпись под сапогами
+    d3.line((96, 1367, 928, 1367), fill=header.ROSE, width=2)  # линия подвала модели
+    d3.rectangle((96, 1390, 700, 1440), fill=(0, 0, 0))  # заголовок модели
+    assert header.footer_top(im3, paper) == 1367
+    _a3, c3 = header.zone_bounds(im3, paper)
+    assert 1340 < c3 < 1367
 
 
 def _png_bytes(im: Image.Image) -> bytes:

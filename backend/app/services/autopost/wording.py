@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date
 from typing import Final
 
@@ -54,6 +55,8 @@ LOOK_CITIES: Final[tuple[tuple[str, str, str], ...]] = (
     ("kzn", "Казань", "Казань"),
     ("spb", "Санкт-Петербург", "Питер"),
 )
+#: «В Москве и Питере облачно, в Казани ясно» — город подписи с предлогом.
+LOOK_CITY_IN: Final[dict[str, str]] = {"msk": "в Москве", "kzn": "в Казани", "spb": "в Питере"}
 
 _WEEKDAY_IN: Final = (
     "в понедельник",
@@ -176,14 +179,61 @@ def temp_text(t: float | int | None) -> str | None:
     return "0°"
 
 
-def temps_line(temps: dict[str, int | None]) -> str | None:
-    """«Москва +9° · Казань +7° · Питер +8°»; город без погоды пропускается."""
+def temps_line(
+    temps: Mapping[str, int | None], words: Mapping[str, str] | None = None
+) -> str | None:
+    """«Москва +9° · Казань +7° · Питер +8°»; город без погоды пропускается. С `words` (погода
+    в городах разная) — слово у каждого города: «Москва +5° облачно · Казань +15° ясно»."""
     parts = [
-        f"{label} {temp_text(temps.get(code))}"
+        " ".join(x for x in (label, temp_text(temps.get(code)), (words or {}).get(code)) if x)
         for code, _city, label in LOOK_CITIES
         if temps.get(code) is not None
     ]
     return " · ".join(parts) or None
+
+
+def condition_word(condition: str | None) -> str | None:
+    """Состояние одного города словом; незнакомое — «облачно», как у `weather_word`."""
+    code = (condition or "").strip().lower()
+    if not code:
+        return None
+    return dict(_WEATHER_ORDER).get(code, "облачно")
+
+
+def city_words(conditions: Mapping[str, str]) -> dict[str, str]:
+    """{код города: слово погоды} для городов подписи, у которых погода есть."""
+    out: dict[str, str] = {}
+    for code, _city, _label in LOOK_CITIES:
+        word = condition_word(conditions.get(code))
+        if word:
+            out[code] = word
+    return out
+
+
+def split_weather(conditions: Mapping[str, str]) -> dict[str, str] | None:
+    """Слова по городам, если погода в них разная (владелец 10.10: «пишет облачно, а в Казани
+    ясно»); одинаковая или один город — `None`, хватает одного слова."""
+    words = city_words(conditions)
+    return words if len(set(words.values())) > 1 else None
+
+
+def weather_phrase(conditions: Mapping[str, str]) -> str | None:
+    """`{{weather}}` с погодой по городам: одинаковая — одно слово («облачно»), разная —
+    «в Москве и Питере облачно, в Казани ясно» (города с одной погодой вместе, порядок подписи).
+    Ложится в те же шаблоны: «По прогнозу {{weather}}, так что…»."""
+    words = city_words(conditions)
+    if not words:
+        return None
+    if len(set(words.values())) == 1:
+        return next(iter(words.values()))
+    groups: dict[str, list[str]] = {}
+    for code, word in words.items():
+        groups.setdefault(word, []).append(LOOK_CITY_IN[code])
+    parts = []
+    for word, cities in groups.items():
+        where = cities[0] if len(cities) == 1 else ", ".join(cities[:-1]) + " и " + cities[-1][2:]
+        parts.append(f"{where} {word}")
+    return ", ".join(parts)
 
 
 def weather_word(conditions: list[str]) -> str | None:
