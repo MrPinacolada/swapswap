@@ -10,6 +10,8 @@ import HomeFooter from './components/home/HomeFooter.vue'
 // Остальные страницы, включая прежнюю главную на /darom, — с общими, как были.
 const route = useRoute()
 const zine = computed(() => route.meta.chrome === 'zine')
+// Сфокусированные потоки (анкета /mood): шапка общая, подвала нет, реквизиты внутри страницы.
+const focus = computed(() => route.meta.chrome === 'focus')
 </script>
 
 <template>
@@ -20,7 +22,7 @@ const zine = computed(() => route.meta.chrome === 'zine')
     <RouterView />
   </main>
   <HomeFooter v-if="zine" />
-  <SiteFooter v-else />
+  <SiteFooter v-else-if="!focus" />
 </template>
 
 <style scoped>

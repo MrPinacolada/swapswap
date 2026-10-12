@@ -319,6 +319,17 @@ class Settings(BaseSettings):
     pickup_dedup_hours: int = 24  # повторная заявка с того же номера → тихий 201
     pickup_request_retention_days: int = Field(90, ge=1)
 
+    # Анкета «Твой мудборд» на лендинге (D-182, спека docs/research/mood-2026-10-10). Выключено
+    # по умолчанию: при `false` все ручки `/moodboard/*` отвечают 404, кроме `/moodboard/status`.
+    # Ретеншн бежит и при выключенном флаге — данные уже собранных анкет срок не продлевает.
+    # CRM-ручки `/admin/moodboard/*` флагом не закрываются: выключенный набор не прячет уже
+    # собранные анкеты. Сроки, версия согласия и лимиты — константы в коде (владелец 10.10):
+    # `services/moodboard_service.py` и `core/ratelimit.py`.
+    moodboard_enabled: bool = False
+    # `Secure` у куки черновика. Выключать только в деве на http://localhost — иначе браузер куку
+    # не сохранит, и анкета не переживёт перезагрузку.
+    moodboard_cookie_secure: bool = True
+
     # Реферальная регистрация (D-132). Привязка идёт к НОМЕРУ до установки, а не к устройству
     # после неё: детерминированной атрибуции установки на iOS не существует.
     #
@@ -2073,6 +2084,39 @@ class Settings(BaseSettings):
                 warnings.warn(
                     "CAPTCHA_ENABLED=true but SMARTCAPTCHA_SERVER_KEY is empty: every token is "
                     "accepted without validation (D-77). Set the key or turn the flag off.",
+                    stacklevel=2,
+                )
+            # D-182, security L-2: кука черновика анкеты без `Secure` в проде уезжает по http, а
+            # она — единственный ключ к ответам и фото человека. Набор открыт — не взлетаем:
+            # поднять флаг обратно дешевле, чем раздать куки открытым текстом. Набор закрыт —
+            # только громко: публичные ручки отвечают 404 и куку не ставят, ронять из-за неё
+            # бэк (а с ним вход и сделки) незачем — прецедент крэш-лупа биллинга 02–09.08.
+            if not self.moodboard_cookie_secure:
+                if self.moodboard_enabled:
+                    raise ValueError(
+                        "MOODBOARD_COOKIE_SECURE must be true in prod while MOODBOARD_ENABLED "
+                        "is on: the draft cookie is the only key to answers and photos (D-182)."
+                    )
+                import warnings
+
+                warnings.warn(
+                    "MOODBOARD_COOKIE_SECURE=false in production: the moodboard draft cookie "
+                    "would travel without Secure once MOODBOARD_ENABLED is on (D-182). Set it "
+                    "to true.",
+                    stacklevel=2,
+                )
+            # D-182, security L-5: открытый набор без капчи держится только на honeypot, тайминге
+            # и квотах по подсети — а форма без авторизации и с заливкой фото. Громко, не фатально:
+            # как у D-77 выше, базовый слой продолжает держать форму.
+            if self.moodboard_enabled and not (
+                self.captcha_enabled and self.smartcaptcha_server_key
+            ):
+                import warnings
+
+                warnings.warn(
+                    "MOODBOARD_ENABLED=true but the captcha is off (CAPTCHA_ENABLED=false or "
+                    "SMARTCAPTCHA_SERVER_KEY empty): the public moodboard form runs on honeypot, "
+                    "timing and per-subnet quotas only (D-182).",
                     stacklevel=2,
                 )
             # B-55: the geo-obfuscation secret guards users' real pickup points — a leaked/default

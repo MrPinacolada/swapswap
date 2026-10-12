@@ -821,6 +821,8 @@ async def test_run_retention_actually_invokes_every_pass(
         "purge_orphan_tryon_composites": "tryon_composite_orphans",
         "purge_feedback": "feedback",
         "purge_pickup_requests": "pickup_requests",
+        "purge_moodboard": "moodboard",  # D-182
+        "purge_orphan_moodboard_photos": "moodboard_photo_orphans",
         "purge_admin_audit": "admin_audit",
         "purge_deleted_user_wardrobes": "wardrobes",
         "purge_deleted_user_signals": "deleted_user_signals",

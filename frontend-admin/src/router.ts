@@ -41,6 +41,10 @@ export const router = createRouter({
     { path: '/user-reports', component: () => import('./pages/UserReportsPage.vue') },
     { path: '/feedback', component: () => import('./pages/FeedbackPage.vue') },
     { path: '/pickup-requests', component: () => import('./pages/PickupRequestsPage.vue') },
+    // «Твой мудборд» (mood-2026-10-10 README §6): анкеты с лендинга /mood, только чтение. Смотрят
+    // модераторы; имя, ник, почту и фото бэк отдаёт только супер-админу. Вкладка в `?tab=`.
+    { path: '/moodboard', component: () => import('./pages/MoodboardPage.vue') },
+    { path: '/moodboard/:id(\\d+)', component: () => import('./pages/MoodboardApplicationPage.vue') },
     // D-151: промокоды на баллы. Видят все модераторы; создавать/отзывать — только владелец (бэк 403).
     { path: '/promo-codes', component: () => import('./pages/PromoCodesPage.vue') },
     // D-166: промокоды для листовок — вкладка того же раздела, только владелец.

@@ -4,7 +4,8 @@ in tests). TWO buckets, routed by KEY PREFIX (private-by-default):
 - PUBLIC bucket (`items/`, `events/`, `models/`) — card photos, event covers, готовые фигуры для
   примерки. Bucket-level public-read → served by a direct, stable URL (no presigning). Not PD
   (things / venues / наш сток), EXIF-stripped, moderation rejects people-photos, keys are opaque.
-- PRIVATE bucket (everything else: `avatars/`, `tryon/`, `tryon-src/`, `chat/`, `wardrobe/`) — faces
+- PRIVATE bucket (everything else: `avatars/`, `tryon/`, `tryon-src/`, `chat/`, `wardrobe/`,
+  `moodboard/` — фото лица и фигуры из анкеты мудборда, D-182) — faces
   / body photos / private chat / personal wardrobe (own-garment photos may include home interiors,
   D-66). Read ONLY through a short-TTL presigned GET URL.
 
@@ -68,12 +69,31 @@ def is_public_key(key: str) -> bool:
     return key.startswith(_PUBLIC_PREFIXES)
 
 
+# Security L-3 (D-182): фото лица и фигуры из анкеты мудборда смотрит только супер-админ по
+# 10-минутной ссылке, и через 30 дней они удаляются. Годовой immutable-кэш оставлял бы копию в
+# кэше браузера CRM на год после удаления — здесь `no-store`.
+_NO_STORE_PREFIXES: tuple[str, ...] = ("moodboard/",)
+
+
+def cache_control_for(key: str) -> str:
+    """Заголовок `Cache-Control` объекта, задаётся при заливке. Ключи неизменяемые (opaque UUID,
+    новая версия = новый ключ) → агрессивный immutable-кэш: клиент скачивает фото ровно один раз
+    за всю жизнь установки (D-64 perf). private — для presigned-объектов (аватары/чат): шаред-кэшам
+    хранить нельзя, диску клиента можно. Исключение — `_NO_STORE_PREFIXES`."""
+    if key.startswith(_NO_STORE_PREFIXES):
+        return "private, no-store"
+    scope = "public" if is_public_key(key) else "private"
+    return f"{scope}, max-age=31536000, immutable"
+
+
 class StorageProvider(Protocol):
     async def put(self, key: str, data: bytes, content_type: str) -> None: ...
     async def get(self, key: str) -> bytes: ...
     async def delete(self, key: str) -> None: ...
     async def copy(self, src: str, dst: str) -> None: ...
-    def url(self, key: str) -> str: ...
+    # `ttl_sec` — свой срок presigned-ссылки вместо `presigned_url_ttl_sec` (D-182: фото анкеты
+    # мудборда в CRM живут 10 минут). На публичные ключи не влияет.
+    def url(self, key: str, *, ttl_sec: int | None = None) -> str: ...
     async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]: ...
 
 
@@ -121,7 +141,7 @@ class MemoryStorageProvider:
         self.store[dst] = self.store[src]
         self.put_at[dst] = datetime.now(UTC)
 
-    def url(self, key: str) -> str:
+    def url(self, key: str, *, ttl_sec: int | None = None) -> str:
         return key if key.startswith("http") else f"memory://{key}"
 
     async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]:
@@ -172,18 +192,13 @@ class S3StorageProvider:
         return self._public_bucket if is_public_key(key) else self._private_bucket
 
     async def put(self, key: str, data: bytes, content_type: str) -> None:
-        # Ключи неизменяемые (opaque UUID, новая версия = новый ключ) → агрессивный immutable-кэш:
-        # клиент скачивает фото ровно один раз за всю жизнь установки (D-64 perf). private —
-        # для presigned-объектов (аватары/чат): шаред-кэшам хранить нельзя, диску клиента можно.
-        scope = "public" if is_public_key(key) else "private"
-        cache = f"{scope}, max-age=31536000, immutable"
         await asyncio.to_thread(
             self._client.put_object,
             Bucket=self._bucket(key),
             Key=key,
             Body=data,
             ContentType=content_type,
-            CacheControl=cache,
+            CacheControl=cache_control_for(key),  # immutable на год, кроме `moodboard/`
         )
 
     async def get(self, key: str) -> bytes:
@@ -227,7 +242,7 @@ class S3StorageProvider:
 
         return await asyncio.to_thread(_list)
 
-    def url(self, key: str) -> str:
+    def url(self, key: str, *, ttl_sec: int | None = None) -> str:
         if key.startswith("http"):  # already a full URL (e.g. dev-seeded) — pass through
             return key
         if is_public_key(key):  # bucket-level public → stable direct URL, no presigning
@@ -236,7 +251,7 @@ class S3StorageProvider:
             self._client.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": self._private_bucket, "Key": key},
-                ExpiresIn=self._ttl,
+                ExpiresIn=ttl_sec or self._ttl,
             )
         )
         # D-64 фаза 2: клиенту отдаём наш гео-ведомый хост (VPN-юзеры едут через релей);

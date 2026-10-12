@@ -20,7 +20,8 @@ from __future__ import annotations
 import ipaddress
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -652,6 +653,175 @@ async def enforce_pickup_no_captcha_quota(redis: Redis, settings: Settings, *, i
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
     await pipe.execute()
+
+
+# --- Анкета «Твой мудборд» (D-182) ------------------------------------------------------------
+# Тот же стек, что у вывоза (D-78): бурст и сутки по адресу плюс глобальный дневной потолок на
+# создание, отдельное узкое окно на путь «капча не загрузилась». Ключи свои (`rl:moodboard:*`),
+# как у реферальной формы: две публичные формы не должны есть квоту друг друга. Сверху —
+# анти-DoS на саму заявку (ключ — id заявки): сохранения, фото и отправка.
+#
+# Security M-1 / tester M2 (10.10), исправлено по tester N1 (10.10):
+#   - узкие окна (бурст и сутки) — по адресу (`_ip_key`: сам адрес IPv4, подсеть /64 для IPv6,
+#     где отдельный адрес не единица измерения), а сверху широкое суточное окно на подсеть
+#     `ip_bucket` (/24, /64), как у рефералки. Одни подсетевые окна с узкими числами били по
+#     живым людям: за мобильным CGNAT подписчицы одного оператора в городе выходят из одной /24,
+#     и третья за 5 минут после ссылки в чате получала «Слишком часто»;
+#   - общий дневной потолок проверяется до капчи, а списывается только ПОСЛЕ неё
+#     (`spend_moodboard_global_quota`): иначе 200 запросов с мусорным токеном с ротацией адресов
+#     закрывали форму на сутки для всех, не пройдя ни одной проверки.
+#
+# Числа — константы, не env (владелец 10.10: анкета — разовый тест, тюнить лимиты окружением
+# незачем). Тесты меняют их monkeypatch'ем атрибута модуля.
+
+# Бурст 2 за 5 минут, а не 1, как у вывоза: дедупа здесь нет, и повторный тап «Дальше» на шаге
+# заявки должен создать вторую заявку (её черновик тихо умрёт через 3 дня), а не упасть в 429.
+MOODBOARD_IP_BURST = 2
+MOODBOARD_IP_BURST_WINDOW_SEC = 300
+# 5 в сутки на адрес: две-три подруги за одним домашним Wi-Fi пройдут, скрипт с одного адреса
+# или одной /64 — нет.
+MOODBOARD_IP_PER_DAY = 5
+# Широкое окно на подсеть /24 (/64), как `referral_subnet_per_day`: CGNAT оператора не упирается,
+# аренда /24 ради 256 отдельных квот не окупается.
+MOODBOARD_SUBNET_PER_DAY = 120
+# Потолок ущерба при ботнете с ротацией IP — как `pickup_global_per_day`. Тест на десяток людей
+# до него не дойдёт никогда.
+MOODBOARD_GLOBAL_PER_DAY = 200
+# Путь «капча не загрузилась», отдельно на создании и на отправке: честному человеку нужно по
+# одному разу на каждом шаге, перебору — сотни.
+MOODBOARD_IP_PER_HOUR_NO_CAPTCHA = 1
+MOODBOARD_SUBNET_PER_HOUR_NO_CAPTCHA = 10
+MOODBOARD_GLOBAL_PER_DAY_NO_CAPTCHA = 20
+# Анти-DoS на заявку. Ответ сохраняется сразу после нажатия (до ~100 сохранений за анкету), так
+# что 120 в минуту человек не наберёт и в спешке. Фото — тяжёлая обработка Pillow: пять слотов с
+# заменами укладываются в 30 в час с большим запасом. Отправка — платная проверка капчи у Яндекса.
+MOODBOARD_PATCH_PER_MINUTE = 120
+MOODBOARD_PHOTO_PER_HOUR = 30
+MOODBOARD_SUBMIT_PER_HOUR = 10
+# Security H-1 / tester M1: одна загрузка фото на заявку за раз. Лок снимается в `finally`;
+# срок — страховка на случай, если процесс умрёт посреди заливки: честная загрузка (Pillow на
+# кадре ≤ 2048 и S3) укладывается в секунды.
+MOODBOARD_UPLOAD_LOCK_SEC = 30
+
+
+def _day_key(prefix: str) -> str:
+    day = int(time.time() // 86_400)  # UTC day index — тот же приём, что у пикапа
+    return f"{prefix}:{day}"
+
+
+async def _enforce_global_day(redis: Redis, key: str, limit: int) -> None:
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= limit:
+        raise RateLimited(_seconds_to_utc_midnight())
+
+
+async def _count_global_day(redis: Redis, key: str) -> None:
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()
+
+
+def _moodboard_global_key() -> str:
+    return _day_key("rl:moodboard:global")
+
+
+def _ip_key(ip: str) -> str:
+    """Узкие окна анкеты: сам адрес для IPv4 (CGNAT делит /24 на многих живых людей), подсеть
+    /64 для IPv6 (провайдер выдаёт её целиком, «отдельный адрес» там бесплатен). Tester N1."""
+    return ip_bucket(ip) if ":" in ip else ip
+
+
+async def enforce_moodboard_quota(redis: Redis, *, ip: str) -> None:
+    """Создание заявки, шаг ДО капчи: общий дневной потолок ещё не выбран (только проверка, без
+    списания) и окна по подсети адреса (списываются сразу: мусорный токен тратит бюджет своей
+    подсети, не общий). Списание общего потолка — `spend_moodboard_global_quota` после капчи
+    (security M-1)."""
+    await _enforce_global_day(redis, _moodboard_global_key(), MOODBOARD_GLOBAL_PER_DAY)
+    addr, net = _ip_key(ip), ip_bucket(ip)
+    await enforce(
+        redis,
+        [
+            Window(f"rl:moodboard:ip:{addr}", MOODBOARD_IP_BURST, MOODBOARD_IP_BURST_WINDOW_SEC),
+            Window(f"rl:moodboard:ip:day:{addr}", MOODBOARD_IP_PER_DAY, 86_400),
+            Window(f"rl:moodboard:net:day:{net}", MOODBOARD_SUBNET_PER_DAY, 86_400),
+        ],
+    )
+
+
+async def spend_moodboard_global_quota(redis: Redis) -> None:
+    """Списать единицу общего дневного потолка: капча пройдена (или выключена), либо принято
+    решение «капча недоступна» и пройден её отдельный потолок. Security M-1 / tester M2."""
+    await _count_global_day(redis, _moodboard_global_key())
+
+
+async def enforce_moodboard_no_captcha_quota(redis: Redis, *, ip: str, stage: str) -> None:
+    """Путь «капча не загрузилась» (флаг клиента, спуфится за секунду) — как у вывоза: узкое окно
+    по подсети адреса и глобальный дневной потолок. `stage` (`create` / `submit`) разводит окна:
+    капча на анкете дважды, и честный человек с незагрузившимся виджетом проходит оба шага."""
+    key = _day_key(f"rl:moodboard:nocaptcha:{stage}:global")
+    await _enforce_global_day(redis, key, MOODBOARD_GLOBAL_PER_DAY_NO_CAPTCHA)
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:moodboard:nocaptcha:{stage}:{_ip_key(ip)}",
+                MOODBOARD_IP_PER_HOUR_NO_CAPTCHA,
+                3_600,
+            ),
+            Window(
+                f"rl:moodboard:nocaptcha:{stage}:net:{ip_bucket(ip)}",
+                MOODBOARD_SUBNET_PER_HOUR_NO_CAPTCHA,
+                3_600,
+            ),
+        ],
+    )
+    await _count_global_day(redis, key)
+
+
+async def enforce_moodboard_application_quota(
+    redis: Redis, *, application_id: int, action: str
+) -> None:
+    """Анти-DoS на одну заявку: `patch` (сохранения и удаление фото), `photo` (загрузка — Pillow на
+    кадре до 8 МБ), `submit` (отправка — платная проверка капчи у Яндекса)."""
+    limit, window = {
+        "patch": (MOODBOARD_PATCH_PER_MINUTE, 60),
+        "photo": (MOODBOARD_PHOTO_PER_HOUR, 3_600),
+        "submit": (MOODBOARD_SUBMIT_PER_HOUR, 3_600),
+    }[action]
+    await enforce(redis, [Window(f"rl:moodboard:app:{action}:{application_id}", limit, window)])
+
+
+class MoodboardUploadBusy(RateLimited):
+    """Занят лок загрузки фото этой заявки: свой код, чтобы лендинг тихо повторил загрузку, а на
+    часовом лимите фото (`rate_limit_exceeded`) не крутил повторы впустую (tester N3)."""
+
+    def __init__(self, retry_after: int):
+        super().__init__(retry_after)
+        self.error = "moodboard_upload_busy"
+        self.message = "Догружаем предыдущее фото, сейчас продолжим."
+
+
+#: Снять лок, только если он ещё наш (security N-1): загрузка, пережившая срок лока, иначе
+#: снимала бы лок следующей.
+_UNLOCK_IF_OWNER = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+)
+
+
+@asynccontextmanager
+async def moodboard_upload_slot(redis: Redis, *, application_id: int) -> AsyncIterator[None]:
+    """Security H-1 / tester M1: одна загрузка фото на заявку за раз (`SET NX EX` со случайным
+    значением). Занято — 429 `moodboard_upload_busy`: параллельные загрузки с одной кукой
+    умножали бы Pillow на одном черновике. Лок снимается в `finally`, только если он ещё наш."""
+    key = f"rl:moodboard:upl:{application_id}"
+    token = secrets.token_hex(8)
+    if not await redis.set(key, token, nx=True, ex=MOODBOARD_UPLOAD_LOCK_SEC):
+        raise MoodboardUploadBusy(MOODBOARD_UPLOAD_LOCK_SEC)
+    try:
+        yield
+    finally:
+        await cast("Awaitable[int]", redis.eval(_UNLOCK_IF_OWNER, 1, key, token))
 
 
 # --- Wardrobe cost-guards (D-66; security review 2026-08-19, H-4 / MED-3; D-142) ------------
