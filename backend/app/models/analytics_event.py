@@ -7,8 +7,9 @@ Item.activated_at/terminal_at), not from this table.
 D-183 (аналитика v2): строка может нести человека — `actor_id` = HMAC(`ANALYTICS_ACTOR_KEY`,
 user_id)[:24], считает только сервер (`analytics.emit(actor=…)`). Это псевдоним с ключом у
 оператора, то есть ПД: в строке с человеком нет `session_id`, `product_id` и `store_id`, через
-180 дней `actor_id` и `episode_id` обнуляются (`actor_kv` = 0 — «привязку сняли»), через 365
-строка удаляется; удаление аккаунта снимает привязку сразу (`account_service`).
+180 дней `actor_id`, `episode_id`, `launch_id` и `client_at` обнуляются (`actor_kv` = 0 —
+«привязку сняли»), через 365 строка удаляется; удаление аккаунта снимает привязку сразу
+(`account_service`), смена ключа — в ближайшую ночь ретеншна.
 """
 
 from __future__ import annotations
@@ -39,9 +40,13 @@ class AnalyticsEvent(Base, IdCreatedMixin):
     # Версия ключа (`analytics.ACTOR_KV`); 0 — привязку сняли (180 дней / удаление аккаунта), а
     # строка ещё ждёт 12-месячной чистки.
     actor_kv: Mapped[int | None] = mapped_column(SmallInteger)
-    # Заход (выход на передний план → уход в фон) и холодный старт приложения — от клиента,
-    # формат `^[A-Za-z0-9_-]{8,64}$`; пишутся только в строку с человеком.
+    # Заход (выход на передний план → уход в фон) — от клиента, формат `^[A-Za-z0-9_-]{8,64}$`;
+    # пишется только в строку с человеком.
     episode_id: Mapped[str | None] = mapped_column(String(64))
+    # Холодный старт — НЕ сам `launch_id` клиента, а его ссылка `analytics.launch_ref` (HMAC на
+    # ключе привязки, 16 hex; security 12.10 H-1): открытый запуск лежит в props строк без
+    # ключей рядом со старой партнёрской меткой. Только в строке с человеком; обнуляется вместе
+    # с ним (180 дней, удаление аккаунта, смена ключа).
     launch_id: Mapped[str | None] = mapped_column(String(64))
     # Версия контракта батча (`schema_version`, 1..9); NULL — старый клиент или сервер.
     schema_version: Mapped[int | None] = mapped_column(SmallInteger)

@@ -16,15 +16,14 @@
 Только чтение: транзакция `READ ONLY`, запись база отобьёт сама. Сводка словами уходит в stderr,
 JSON — в stdout.
 
-КОГО СЧИТАЕМ — как `traction_dump.py`: без учёток CRM (`admin:%`), своих номеров команды и
-посевных (`is_seed`), если не задан SEED=1. Удалённые аккаунты: их прошлые действия в активности
-остаются, в «живых людях» их нет.
-
-ЧТО ТАКОЕ «АКТИВНЫЙ» ЗДЕСЬ. В отличие от DAU в CRM (`admin_analytics._activity`), здесь есть лента
-Shop: решения по карточкам (`shop_interactions`: сердечко, пропуск, снятие сердечка, в шкаф,
-поиск) и уходы в магазин (`shop_out_intents`). Плюс Даром (лайк, смахивание, загрузка вещи,
-заявка, принятие, чат), гардероб, образы, примерки. Чистый просмотр без единого действия сюда не
-попадает: у клиентских событий нет user_id (D-60), их считаем отдельно — по анонимным запускам.
+КОГО СЧИТАЕМ И ЧТО ТАКОЕ «АКТИВНЫЙ» — `app/services/activity.py` (D-183): одно определение с CRM
+(главная «Аналитики» и «Окупаемость»), тест сверки в `tests/test_analytics_v2.py`. Действия —
+решения в лентах Shop и Даром, уходы в магазин, поиск, заявки и чат, вещи, гардероб, свои образы,
+примерки; без учёток CRM (`admin:%`), номеров команды (`activity.TEAM_PHONES`) и посевных
+(`is_seed`), если не задан SEED=1. День по Москве, «за 7 / 30 дней» — скользящие 7 и 30
+московских дней, включая сегодня. Удалённые аккаунты: их прошлые действия в активности остаются,
+в «живых людях» их нет. Чистый просмотр без единого действия сюда не попадает: клиентские события
+считаем отдельно — по запускам и заходам.
 
 СМЫСЛ ЦИФР (12.10, после ошибок второго аналитика). Каждое действие, экран, нажатие и событие
 несёт `label` и `what` прямо в выгрузке (словари ACTION_WHAT, SCREENS, TAPS, CLIENT_EVENTS,
@@ -48,70 +47,30 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-#: Свои аккаунты команды — те же, что в funnel_dump.py и traction_dump.py.
-EXCLUDE_PHONES = ("+79179187957", "+79656086813")
-TZ = "Europe/Moscow"
+# Определение активности — одно на CRM и скрипты (D-183, tester 12.10 HIGH №1). Имена ниже —
+# прежний интерфейс модуля: `core_users_dump.py` импортирует их отсюда.
+from app.services.activity import (  # noqa: E402
+    ACTION_GROUP,
+    ACTION_WHAT,
+    ACTIONS,
+    MAU_DAYS,
+    SWIPE_KEYS,
+    TZ,
+    actions_sql,
+    active_by_day_sql,
+    counted_where,
+    day_start_sql,
+    in_window_sql,
+    raw_union_sql,
+)
+from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
+
+__all__ = ["ACTIONS", "EXCLUDE_PHONES", "SWIPE_KEYS", "TZ"]
+
 #: «Сессия» клиентских событий. До D-183 — `session_id` (жизнь access-токена); в строках с
 #: человеком его нет по построению, там заход (`episode_id`), у старых клиентов — запуск
 #: (`launch_id`). Без `coalesce` счёт сессий обнулился бы в день включения ключей.
 SESSION_KEY = "coalesce(session_id, episode_id, launch_id)"
-
-#: Действия: (ключ, подпись, SQL с колонками uid, at). Порядок — как в отчёте.
-ACTIONS: tuple[tuple[str, str, str], ...] = (
-    (
-        "shop_heart",
-        "Shop: сердечко",
-        "SELECT user_id, created_at FROM shop_interactions WHERE outcome::text = 'HEART'",
-    ),
-    (
-        "shop_skip",
-        "Shop: пропуск",
-        "SELECT user_id, created_at FROM shop_interactions WHERE outcome::text = 'SKIP'",
-    ),
-    (
-        "shop_unheart",
-        "Shop: снять сердечко",
-        "SELECT user_id, created_at FROM shop_interactions WHERE outcome::text = 'UNHEART'",
-    ),
-    (
-        "shop_wardrobe",
-        "Shop: в шкаф",
-        "SELECT user_id, created_at FROM shop_interactions WHERE outcome::text = 'WARDROBE'",
-    ),
-    (
-        "shop_search",
-        "Shop: поиск",
-        "SELECT user_id, created_at FROM shop_interactions WHERE outcome::text = 'SEARCH'",
-    ),
-    ("shop_out", "Shop: уход в магазин", "SELECT user_id, created_at FROM shop_out_intents"),
-    ("darom_like", "Даром: сердечко", "SELECT user_id, created_at FROM favorites"),
-    ("darom_skip", "Даром: смахнуть", "SELECT user_id, created_at FROM swipe_lefts"),
-    ("item_upload", "Даром: выложить вещь", "SELECT owner_id, created_at FROM items"),
-    ("deal_request", "Даром: «Хочу забрать»", "SELECT receiver_id, created_at FROM deals"),
-    (
-        "deal_accept",
-        "Даром: принять заявку",
-        "SELECT giver_id, accepted_at FROM deals WHERE accepted_at IS NOT NULL",
-    ),
-    (
-        "chat",
-        "Чат сделки",
-        "SELECT sender_id, created_at FROM chat_messages WHERE sender_id IS NOT NULL",
-    ),
-    ("wardrobe_add", "Гардероб: добавить вещь", "SELECT user_id, created_at FROM wardrobe_items"),
-    # Только собранные самим человеком: строки с daily_on — показы автоподбора «образ дня», не действие.
-    (
-        "look_create",
-        "Собрать образ",
-        "SELECT user_id, created_at FROM looks WHERE daily_on IS NULL",
-    ),
-    (
-        "tryon",
-        "Примерка",
-        "SELECT user_id, created_at FROM tryon_credits WHERE type::text = 'SPEND'",
-    ),
-)
-SWIPE_KEYS = ("shop_heart", "shop_skip", "darom_like", "darom_skip")
 
 #: Шаг воронки: (ключ, подпись, что значит, источник, SQL с колонками n и, если есть, u / s).
 Step = tuple[str, str, str, str, str]
@@ -119,41 +78,8 @@ Step = tuple[str, str, str, str, str]
 # ── Словарь: что значит каждая цифра ───────────────────────────────────────────────────────────
 # Владелец 12.10: второй аналитик читал выгрузку и путал смысл («детское — самый кликаемый
 # элемент», «Избранное — экран Shop», «лента Shop кончается»). Поэтому каждая строка отчёта несёт
-# `label` и `what` прямо в данных, а не в голове того, кто её писал. Источник правды для подписей
-# здесь; дашборд и любые выгрузки берут их отсюда.
-
-ACTION_GROUP: dict[str, str] = {
-    **dict.fromkeys(
-        ("shop_heart", "shop_skip", "shop_unheart", "shop_wardrobe", "shop_search", "shop_out"),
-        "Shop",
-    ),
-    **dict.fromkeys(
-        ("darom_like", "darom_skip", "item_upload", "deal_request", "deal_accept", "chat"), "Даром"
-    ),
-    **dict.fromkeys(("wardrobe_add", "look_create", "tryon"), "Гардероб и образы"),
-}
-
-ACTION_WHAT: dict[str, str] = {
-    "shop_heart": "Свайп вправо или сердечко на товаре в ленте Shop: товар ушёл в сохранённое.",
-    "shop_skip": "Свайп влево в ленте Shop: товар пропущен.",
-    "shop_unheart": "Сердечко снято (в ленте или в Избранном): товар убран из сохранённого.",
-    "shop_wardrobe": "Товар Shop добавлен в свой гардероб («В шкаф»).",
-    "shop_search": "Поисковый запрос в ленте Shop.",
-    "shop_out": "Нажатие «В магазин»: открылся сайт магазина по партнёрской ссылке. Покупка и "
-    "её факт на сайте магазина, у нас их нет.",
-    "darom_like": "Сердечко на вещи в ленте Даром: закладка, баллы не замораживаются.",
-    "darom_skip": "Свайп влево в Даром. Хранится несколько дней (context.swipe_left_retention_days, "
-    "на проде 3), старше удаляет ретеншн: за 30 и за 7 дней их одинаково, а на графике по "
-    "дням смахивания видны только за последние дни. Это срок хранения, не рост.",
-    "item_upload": "Вещь выложена в Даром (любой итог модерации).",
-    "deal_request": "«Хочу забрать»: заявка на вещь Даром.",
-    "deal_accept": "Отдающая приняла заявку (здесь замораживаются баллы получателя).",
-    "chat": "Сообщение в чате сделки Даром.",
-    "wardrobe_add": "Вещь добавлена в свой гардероб (своё фото, из Shop или из Даром).",
-    "look_create": "Собран и сохранён свой образ в гардеробе (образы дня от автоподбора не считаются).",
-    "tryon": "Списана примерка (вещь, товар или целый образ): фото отправлено в примерку. "
-    "Неудачные возвращаются отдельной строкой, см. воронку примерки.",
-}
+# `label` и `what` прямо в данных, а не в голове того, кто её писал. Подписи действий
+# (`ACTION_WHAT`, `ACTION_GROUP`) — в `app/services/activity.py`, экранов и событий — здесь.
 
 #: Экраны (`client:screen_view.props.screen`): имя маршрута → (подпись, что это).
 SCREENS: dict[str, tuple[str, str]] = {
@@ -377,22 +303,14 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
 
     with_seed = os.environ.get("SEED") == "1"
     days = max(14, min(int(os.environ.get("DAYS", "60")), 180))
-    phones = ", ".join(f"'{p}'" for p in EXCLUDE_PHONES)
-    counted = f"u.phone NOT LIKE 'admin:%' AND u.phone NOT IN ({phones})" + (
-        "" if with_seed else " AND u.is_seed = false"
-    )
+    counted = counted_where(with_seed=with_seed)
     live = f"{counted} AND u.deleted_at IS NULL"
     people = f"SELECT u.id FROM users u WHERE {counted}"
-    union = " UNION ALL ".join(
-        f"SELECT '{key}' AS kind, t.uid, t.at FROM ({sql}) AS t(uid, at)"
-        for key, _l, sql in ACTIONS
-    )
-    # Все действия людей «в счёте» за окно, с днём по Москве.
-    acts = (
-        f"WITH people AS ({people}), raw AS ({union}) "
-        f"SELECT r.kind, r.uid, r.at, (r.at AT TIME ZONE '{TZ}')::date AS day FROM raw r "
-        f"JOIN people p ON p.id = r.uid WHERE r.at >= now() - interval '{days} days'"
-    )
+    # Все действия всех аккаунтов без нижней границы — для давности последнего действия.
+    union = raw_union_sql()
+    # Действия людей «в счёте» с днём по Москве: не короче окна рядов и не короче 30 дней (окна
+    # «за 7 / 30 дней» ниже — скользящие московские дни, `in_window_sql`).
+    acts = actions_sql(with_seed=with_seed, since=day_start_sql(max(days, MAU_DAYS) - 1))
     now = datetime.now(UTC)
     out: dict[str, object] = {
         "generated_at": now.isoformat(),
@@ -443,18 +361,8 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             )
         ]
 
-        # ── активные по дням: DAU, WAU и MAU скользящие ──────────────────────────────────
-        daily = await rows(
-            f"WITH a AS ({acts}), days AS (SELECT generate_series("
-            f"(now() AT TIME ZONE '{TZ}')::date - {days - 1}, (now() AT TIME ZONE '{TZ}')::date, "
-            "interval '1 day')::date AS d) "
-            "SELECT d.d AS day, "
-            "(SELECT count(DISTINCT uid) FROM a WHERE a.day = d.d) AS dau, "
-            "(SELECT count(DISTINCT uid) FROM a WHERE a.day BETWEEN d.d - 6 AND d.d) AS wau, "
-            "(SELECT count(DISTINCT uid) FROM a WHERE a.day BETWEEN d.d - 29 AND d.d) AS mau, "
-            "(SELECT count(*) FROM a WHERE a.day = d.d) AS actions "
-            "FROM days d ORDER BY d.d"
-        )
+        # ── активные по дням: DAU, WAU и MAU скользящие — тот же SQL, что у CRM ──────────
+        daily = await rows(active_by_day_sql(days=days, with_seed=with_seed))
         out["active_by_day"] = [
             {
                 "day": str(r.day),
@@ -471,14 +379,14 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             return (
                 f"WITH a AS ({acts}) SELECT kind, count(*) AS events, count(DISTINCT uid) AS users, "
                 f"count(DISTINCT (uid, day)) AS user_days FROM a "
-                f"WHERE a.at >= now() - interval '{window} days' GROUP BY kind"
+                f"WHERE {in_window_sql(window, col='a.day')} GROUP BY kind"
             )
 
         for window in (7, 30):
             got = {r.kind: r for r in await rows(breakdown_sql(window))}  # type: ignore[attr-defined]
             total = await one(
                 f"WITH a AS ({acts}) SELECT count(DISTINCT uid) AS users FROM a "
-                f"WHERE a.at >= now() - interval '{window} days'"
+                f"WHERE {in_window_sql(window, col='a.day')}"
             )
             out[f"actions_{window}d"] = {
                 "active_users": int(total.users),  # type: ignore[attr-defined]
@@ -495,6 +403,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
 
         # ── свайпы ──────────────────────────────────────────────────────────────────────
         kinds = ", ".join(f"'{k}'" for k in SWIPE_KEYS)
+        win30 = in_window_sql(MAU_DAYS, col="a.day")
         out["swipes_by_day"] = [
             {
                 "day": str(r.day),
@@ -507,12 +416,12 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                 "count(*) FILTER (WHERE kind IN ('shop_heart','shop_skip')) AS shop, "
                 "count(*) FILTER (WHERE kind IN ('darom_like','darom_skip')) AS darom, "
                 f"count(DISTINCT uid) FILTER (WHERE kind IN ({kinds})) AS swipers "
-                "FROM a GROUP BY day ORDER BY day"
+                f"FROM a WHERE {in_window_sql(days, col='a.day')} GROUP BY day ORDER BY day"
             )
         ]
         per = await one(
             f"WITH a AS ({acts}), d AS (SELECT uid, day, count(*) AS n FROM a "
-            f"WHERE kind IN ({kinds}) AND a.at >= now() - interval '30 days' GROUP BY uid, day) "
+            f"WHERE kind IN ({kinds}) AND {win30} GROUP BY uid, day) "
             "SELECT count(*) AS swiper_days, "
             "coalesce(avg(n), 0) AS avg, "
             "coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY n), 0) AS p50, "
@@ -530,7 +439,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         }
         freq = await one(
             f"WITH a AS ({acts}), d AS (SELECT uid, count(DISTINCT day) AS days FROM a "
-            f"WHERE kind IN ({kinds}) AND a.at >= now() - interval '30 days' GROUP BY uid) "
+            f"WHERE kind IN ({kinds}) AND {win30} GROUP BY uid) "
             "SELECT count(*) AS swipers, "
             "count(*) FILTER (WHERE days = 1) AS d1, "
             "count(*) FILTER (WHERE days BETWEEN 2 AND 3) AS d2_3, "
@@ -542,7 +451,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             {"hour": int(r.h), "count": int(r.n)}  # type: ignore[attr-defined]
             for r in await rows(
                 f"WITH a AS ({acts}) SELECT extract(hour FROM a.at AT TIME ZONE '{TZ}')::int AS h, "
-                f"count(*) AS n FROM a WHERE kind IN ({kinds}) AND a.at >= now() - interval '30 days' "
+                f"count(*) AS n FROM a WHERE kind IN ({kinds}) AND {win30} "
                 "GROUP BY 1 ORDER BY 1"
             )
         ]
@@ -644,6 +553,8 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             "shop_launch": "2026-09-28",
             "who": "Люди без посевных, учёток CRM и номеров команды. Клиентские события "
             "(экраны, нажатия, client:*) без человека: в них команда и посевные не отделяются.",
+            "windows": "День по Москве; «за 7 / 30 дней» — скользящие 7 и 30 московских дней, "
+            "включая сегодня. Определение активности одно с CRM (app/services/activity.py).",
         }
         try:
             from app.core.config import get_settings
@@ -653,7 +564,8 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                 billing_enabled=st.billing_enabled,
                 tryon_welcome_credits=st.tryon_welcome_credits,
                 wardrobe_tryon_free_looks=st.wardrobe_tryon_free_looks,
-                swipe_left_retention_days=st.swipe_left_retention_days,
+                # Решения обеих лент (darom_* и shop_*) живут столько — старше дни пустеют.
+                interaction_retention_days=st.interaction_retention_days,
                 shop_intent_retention_days=st.shop_intent_retention_days,
             )
         except Exception:  # noqa: BLE001 — вне контейнера настроек нет, отчёт всё равно нужен
@@ -692,7 +604,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         def people_q(window: int, kinds: str) -> str:
             return (
                 f"WITH a AS ({acts}) SELECT count(*) AS n, count(DISTINCT uid) AS u FROM a "
-                f"WHERE kind IN ({kinds}) AND a.at >= now() - interval '{window} days'"
+                f"WHERE kind IN ({kinds}) AND {in_window_sql(window, col='a.day')}"
             )
 
         def server_q(window: int, etype: str) -> str:
@@ -1003,7 +915,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         async def concentration(feed: str, kinds: str) -> dict[str, object]:
             r = await one(
                 f"WITH a AS ({acts}), per AS (SELECT uid, count(*) AS n FROM a WHERE kind IN ({kinds}) "
-                "AND a.at >= now() - interval '7 days' GROUP BY uid), "
+                f"AND {in_window_sql(7, col='a.day')} GROUP BY uid), "
                 "ranked AS (SELECT n, row_number() OVER (ORDER BY n DESC) AS rk FROM per) "
                 "SELECT count(*) AS swipers, coalesce(sum(n), 0) AS swipes, "
                 "coalesce(sum(n) FILTER (WHERE rk = 1), 0) AS top1, "

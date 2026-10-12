@@ -887,7 +887,11 @@ export interface PaybackPack {
 
 export interface PaybackFacts {
   days: number
+  /** Открывали приложение (D-183: исторически «активные» калькулятора); то же, что `app_openers`. */
   mau: number
+  app_openers: number
+  /** Активные по D-183: хотя бы одно действие за окно. */
+  active_users: number
   new_users: number
   shop_out_clicks: number
   shop_click_sessions: number

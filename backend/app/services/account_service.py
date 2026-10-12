@@ -204,16 +204,18 @@ async def delete_account(
         await session.execute(delete(UserFeatureTaste).where(UserFeatureTaste.user_id == user_id))
         # D-183 (security 12.10, legal 12.10): события аналитики, привязанные к человеку, —
         # отвязываются СРАЗУ, в этой же транзакции. Строки остаются (агрегатные счёты не
-        # проседают задним числом), но ни `actor_id`, ни заходы их больше с ним не связывают;
-        # `actor_kv` = 0 держит их в 12-месячной чистке. Ключа нет, а строки с людьми в таблице
-        # есть (ключ сняли из env) — найти строки человека нечем: громко в лог, удаление аккаунта
-        # это не останавливает. До включения привязки строк с людьми нет, и молчим.
+        # проседают задним числом), но ни `actor_id`, ни заходы, ни ссылка на запуск, ни время
+        # устройства их больше с ним не связывают (`analytics.DETACH_VALUES`, L-1); `actor_kv` = 0
+        # держит их в 12-месячной чистке. Ключа нет, а строки с людьми в таблице есть (ключ сняли
+        # из env) — найти строки человека нечем: громко в лог, удаление аккаунта это не
+        # останавливает. До включения привязки строк с людьми нет, и молчим. Строки под прежним
+        # ключом (его сменили) здесь не находятся — их отвязывает ближайшая ночь ретеншна (M-2).
         actor_id = analytics.actor_id_for(user_id)
         if actor_id is not None:
             await session.execute(
                 update(AnalyticsEvent)
                 .where(AnalyticsEvent.actor_id == actor_id)
-                .values(actor_id=None, actor_kv=analytics.ACTOR_KV_DETACHED, episode_id=None)
+                .values(**analytics.DETACH_VALUES)
             )
         elif await session.scalar(select(exists().where(AnalyticsEvent.actor_id.is_not(None)))):
             _log.error(

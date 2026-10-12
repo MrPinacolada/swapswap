@@ -374,7 +374,8 @@ function people(v: number): string {
           </Section>
 
           <p class="factline muted">
-            Факт за {{ facts.data.days }} дней: {{ int(facts.data.mau) }} активных,
+            Факт за {{ facts.data.days }} дней: {{ int(facts.data.active_users) }} активных (сделали
+            действие), {{ int(facts.data.app_openers) }} открывали приложение,
             {{ int(facts.data.new_users) }} новых, {{ int(facts.data.shop_out_clicks) }} переходов в
             магазин, {{ int(facts.data.tryons) }} примерок,
             {{ plural(facts.data.looks_rendered, 'образ', 'образа', 'образов') }}, оплат на

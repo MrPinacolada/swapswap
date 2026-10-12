@@ -6,10 +6,10 @@
 несколько раз в день, «сегодня» должно быть московским). Это СОЗНАТЕЛЬНОЕ расхождение с
 liquidity_cohort_sql (UTC): метрика №1 — стабильная когорта, её бакет не трогаем.
 
-DAU/WAU считаются по ОПЕРАЦИОННЫМ таблицам с реальным user_id (favorites/swipe_lefts/items/
-chat_messages/deals, с D-183 — и решения Shop, и уходы в магазин), НЕ по session_id из анонимного
-потока: session_id ротируется с 30-мин access-токеном и фрагментирует день одного юзера на
-несколько псевдонимов (BA-gate).
+DAU/WAU/«активные» считаются по ОПЕРАЦИОННЫМ таблицам с реальным user_id, НЕ по session_id из
+анонимного потока: session_id ротируется с 30-мин access-токеном и фрагментирует день одного юзера
+на несколько псевдонимов (BA-gate). С D-183 определение одно на CRM и скрипты —
+`services/activity.py` (источники действий, кого считаем, скользящие московские окна).
 
 D-183: строки с человеком (`actor_id`, `episode_id`, `client_at`) наружу не отдаются ни одной
 ручкой этого модуля — путь человека будет только у супер-админа, с причиной и аудитом (волна 3).
@@ -21,33 +21,26 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter
-from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, union_all
+from sqlalchemy import and_, func, or_, select, text, true
 
 from app.api.deps import ModeratorUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.models.acquisition_click import AcquisitionClick
 from app.models.acquisition_spend import AcquisitionSpend
 from app.models.analytics_event import AnalyticsEvent
-from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.enums import (
     CreditWallet,
     ItemStatus,
     PaymentStatus,
-    ShopInteractionOutcome,
     ShopProductStatus,
     TryonCreditType,
 )
-from app.models.favorite import Favorite
 from app.models.item import Item
-from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.payment import Payment
 from app.models.shop import ShopOutClick, ShopProduct
-from app.models.shop_interaction import ShopInteraction
-from app.models.shop_out_intent import ShopOutIntent
-from app.models.swipe_left import SwipeLeft
 from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
 from app.models.user import ADMIN_PHONE_PREFIX, User
@@ -80,7 +73,7 @@ from app.schemas.admin_analytics import (
     TelegramConnectedOut,
     TimeseriesRow,
 )
-from app.services import acquisition_service, fx, money, money_tables, paid_analytics
+from app.services import acquisition_service, activity, fx, money, money_tables, paid_analytics
 from app.services.admin_user_service import telegram_stats
 from app.services.analytics import liquidity_cohort_sql
 from app.services.quota_hits import msk_today
@@ -91,15 +84,8 @@ _TZ = "Europe/Moscow"
 # P2.5: усечение среза «топ фраз». У одной кампании Директа 40 фраз с расходом > 0 и десятки
 # без него — без потолка таблица становится не отчётом, а выгрузкой.
 _TERMS_TOP_N = 30
-# D-183: решения в ленте Shop, которые делают человека активным. Список явный, а не «все исходы
-# журнала»: новый исход (например, показ) не должен молча стать действием.
-_SHOP_ACTION_OUTCOMES = (
-    ShopInteractionOutcome.HEART,
-    ShopInteractionOutcome.SKIP,
-    ShopInteractionOutcome.UNHEART,
-    ShopInteractionOutcome.WARDROBE,
-    ShopInteractionOutcome.SEARCH,
-)
+# Ряд DAU на главной CRM (спарклайн).
+_DAU_SERIES_DAYS = 14
 
 
 def _msk_day(col: Any) -> Any:
@@ -146,60 +132,6 @@ def _not_seed_actor(col: Any, include_seed: bool) -> Any:
     return col.notin_(select(User.id).where(User.is_seed.is_(True)))
 
 
-def _activity(include_seed: bool = False) -> CompoundSelect[tuple[int, datetime]]:
-    """Union активности с реальным user_id — сырьё DAU/WAU.
-
-    Посевные аккаунты по умолчанию исключены: иначе владелец, заливающий партию вещей, сам себе
-    рисует DAU, и «сколько людей сегодня пользовалось» перестаёт значить что-либо.
-    """
-
-    def ok(col: Any) -> Any:
-        return _not_seed_actor(col, include_seed)
-
-    # Владелец-баг 2026-08-27 («числа врут»): union покрывал только ленту/сделки/чат, и юзер,
-    # который каждый день возится в гардеробе, собирает образы или гоняет примерки, в DAU не
-    # существовал. Добора четыре: гардероб, образы, траты примерок, принятие заявки гивером
-    # (его «Договорились» — действие, а строку Deal создаёт получательница). Честная оговорка
-    # остаётся: чистый браузинг без действий в DAU не виден — анонимный поток user_id не несёт.
-    #
-    # D-183 (определения §3 спеки аналитики v2, одни на CRM, скрипты и отчёты):
-    # - Shop — действие: решения по карточкам (`shop_interactions`: сердечко, пропуск, снятие
-    #   сердечка, в шкаф, поиск) и уходы в магазин (`shop_out_intents`). До этого человек,
-    #   который жил только в ленте Shop — а это основная линия с 28.09, — в DAU не существовал.
-    #   У намерения время огрублено до суток UTC (M-1), то есть уход между 00:00 и 03:00 МСК
-    #   засчитывается предыдущему московскому дню — цена той защиты, не ошибка.
-    # - Даром-решения — ещё и из `item_interactions` (90 дней): `swipe_lefts` на проде живёт 3
-    #   дня, и смахивания старше просто выпадали из рядов DAU за 14 дней.
-    # - Образ дня (`looks.daily_on`) — автоподбор системы, не действие человека: такие строки
-    #   больше не делают его активным (раньше один показ образа дня рисовал человеку DAU).
-    return union_all(
-        select(Favorite.user_id.label("uid"), Favorite.created_at.label("at")).where(
-            ok(Favorite.user_id)
-        ),
-        select(SwipeLeft.user_id, SwipeLeft.created_at).where(ok(SwipeLeft.user_id)),
-        select(ItemInteraction.user_id, ItemInteraction.created_at).where(
-            ok(ItemInteraction.user_id)
-        ),
-        select(Item.owner_id, Item.created_at).where(ok(Item.owner_id)),
-        select(ChatMessage.sender_id, ChatMessage.created_at).where(
-            ChatMessage.sender_id.is_not(None), ok(ChatMessage.sender_id)
-        ),
-        select(Deal.receiver_id, Deal.created_at).where(ok(Deal.receiver_id)),
-        select(Deal.giver_id, Deal.accepted_at).where(
-            Deal.accepted_at.is_not(None), ok(Deal.giver_id)
-        ),
-        select(WardrobeItem.user_id, WardrobeItem.created_at).where(ok(WardrobeItem.user_id)),
-        select(Look.user_id, Look.created_at).where(Look.daily_on.is_(None), ok(Look.user_id)),
-        select(TryonCredit.user_id, TryonCredit.created_at).where(
-            TryonCredit.type == TryonCreditType.SPEND, ok(TryonCredit.user_id)
-        ),
-        select(ShopInteraction.user_id, ShopInteraction.created_at).where(
-            ShopInteraction.outcome.in_(_SHOP_ACTION_OUTCOMES), ok(ShopInteraction.user_id)
-        ),
-        select(ShopOutIntent.user_id, ShopOutIntent.created_at).where(ok(ShopOutIntent.user_id)),
-    )
-
-
 async def _event_count(
     session: SessionDep,
     event_type: str,
@@ -236,29 +168,13 @@ async def summary(
     now = datetime.now(UTC)
     since_7d, since_14d = now - timedelta(days=7), now - timedelta(days=14)
 
-    act = _activity(include_seed).subquery()
-    day = func.date(func.timezone(_TZ, act.c.at))
-    dau_rows = (
-        await session.execute(
-            select(day.label("day"), func.count(func.distinct(act.c.uid)))
-            .where(act.c.at >= since_14d)
-            .group_by(day)
-            .order_by(day)
-        )
-    ).all()
-    dau_by_day = {str(d): int(c) for d, c in dau_rows}
-    today = str((await session.scalar(select(func.date(func.timezone(_TZ, func.now()))))) or "")
-    yesterday = str(
-        (
-            await session.scalar(
-                select(func.date(func.timezone(_TZ, func.now() - text("interval '1 day'"))))
-            )
-        )
-        or ""
-    )
-    wau = await session.scalar(
-        select(func.count(func.distinct(act.c.uid))).where(act.c.at >= since_7d)
-    )
+    # D-183 (tester 12.10, HIGH №1): DAU/WAU — `services/activity.py`, одно определение с
+    # `liveness_dump.py`: Shop и Даром из журналов решений, без учёток CRM и номеров команды, а
+    # «за 7 дней» — скользящие 7 московских дней (раньше — 7×24 часа от «сейчас»). Ряд — все 14
+    # дней подряд, нулевые дни тоже: пропуск в спарклайне выглядел как «данных нет».
+    series = await activity.active_by_day(session, days=_DAU_SERIES_DAYS, with_seed=include_seed)
+    today_row = series[-1]
+    yesterday_row = series[-2]
 
     # Владелец-баг 2026-08-27 («числа врут»): счёт по строкам favorites УСЫХАЛ задним числом —
     # анфаворит удаляет строку физически, и заявка «Хочу забрать» авто-удаляет её же. Карточка
@@ -297,10 +213,10 @@ async def summary(
 
     return SummaryOut(
         tz=_TZ,
-        dau_today=dau_by_day.get(today, 0),
-        dau_yesterday=dau_by_day.get(yesterday, 0),
-        wau_7d=int(wau or 0),
-        dau_series=[DayCount(day=str(d), count=int(c)) for d, c in dau_rows],
+        dau_today=today_row.dau,
+        dau_yesterday=yesterday_row.dau,
+        wau_7d=today_row.wau,
+        dau_series=[DayCount(day=str(r.day), count=r.dau) for r in series],
         swipes_7d_take=swipes_take,
         swipes_7d_skip=swipes_skip,
         deals_7d_requested=await _event_count(
@@ -684,13 +600,15 @@ async def funnels(
     # ничем: между «поставила» и «ввела номер» у нас не было ни одного события, а на дешёвом
     # install-трафике теряется там больше всего.
     #
-    # Уникальные `session_id`, а не строки: он равен sha256(launch_id)[:16], то есть считает
-    # ЗАПУСКИ, а не события. Повторный screen_view того же экрана в том же запуске — это не
-    # второй человек.
+    # Уникальные `session_id`, а не строки: он равен sha256(launch_id)[:16] (с ключами D-183 —
+    # `analytics.launch_ref`), то есть считает ЗАПУСКИ, а не события. Повторный screen_view того
+    # же экрана в том же запуске — это не второй человек.
     #
     # D-183: pre-auth строки запуска, где человек вошёл по коду, связываются с ним — у них
-    # `session_id` NULL, а запуск лежит в `launch_id`. Без `coalesce` воронка входа потеряла бы
-    # ровно тех, кто вошёл, и показывала бы одних отвалившихся.
+    # `session_id` NULL, а ссылка на запуск лежит в `launch_id`. Без `coalesce` воронка входа
+    # потеряла бы ровно тех, кто вошёл, и показывала бы одних отвалившихся. Ссылка в колонке и
+    # `session_id` несвязанных строк — один и тот же хэш, поэтому запуск, у которого часть строк
+    # связалась, а часть доехала позже, считается один раз (tester 12.10, №8).
     launch_key = func.coalesce(AnalyticsEvent.session_id, AnalyticsEvent.launch_id)
 
     async def screen(key: str, label: str, name: str) -> FunnelStage:
@@ -1148,9 +1066,13 @@ async def payback_facts(
     async def scalar(q: Any) -> Any:
         return (await session.execute(q)).scalar()
 
-    mau = await scalar(
+    # «Открывали приложение» (`last_app_seen_on`, дата последнего батча телеметрии) — НЕ
+    # «активные»: активный сделал действие (`services/activity.py`, D-183). Отдаются оба числа под
+    # честными именами; `mau` — прежнее имя первого, его читает калькулятор CRM.
+    app_openers = await scalar(
         select(func.count()).select_from(User).where(people, User.last_app_seen_on >= since_day)
     )
+    active_users = await activity.active_users(session, days=days)
     new_users = await scalar(
         select(func.count()).select_from(User).where(people, User.created_at >= since)
     )
@@ -1210,7 +1132,9 @@ async def payback_facts(
     )
     return PaybackFactsOut(
         days=days,
-        mau=int(mau or 0),
+        mau=int(app_openers or 0),
+        app_openers=int(app_openers or 0),
+        active_users=active_users,
         new_users=int(new_users or 0),
         shop_out_clicks=int(clicks or 0),
         shop_click_sessions=int(sessions or 0),

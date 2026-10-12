@@ -36,7 +36,9 @@ export const OTA_DECIDE_MS = 2_500;
 /** Полоска прогресса не появляется, если всё уложилось в это время: иначе она бы мигала. */
 export const OTA_BAR_DELAY_MS = 600;
 
-/** Две неудачи подряд на одном бандле, потом пауза: иначе плохая сеть даёт цикл «экран, сбой». */
+/** Две неудачи подряд на одном бандле, потом пауза: иначе плохая сеть даёт цикл «экран, сбой».
+ *  Неудача — и отказ, и ТАЙМАУТ скачивания (tester №5, 12.10): на медленной сети именно таймаут
+ *  и повторяется, и без счёта каждый холодный старт стоил бы до `OTA_COLD_LIMIT_MS` экрана. */
 export const OTA_FAIL_LIMIT = 2;
 export const OTA_FAIL_PAUSE_MS = 24 * 60 * 60 * 1000;
 
@@ -146,6 +148,62 @@ export function parseOtaFail(raw: string | null): OtaFail | null {
       return null;
     }
     return { updateId: v.updateId, count: v.count, at: v.at };
+  } catch {
+    return null;
+  }
+}
+
+/** Исход ожидания бандла, который уже качает нативный модуль (`waitPending` в хосте). */
+export type PendingWait = 'ready' | 'failed' | 'timeout';
+
+/**
+ * Один шаг этого ожидания; `null` — ждём дальше.
+ *
+ * Упавшее нативное скачивание — конец ожидания СРАЗУ, а не по потолку (tester №5, 12.10): бандл
+ * уже не придёт, и держать человека на экране обновления до восьми секунд не за чем. Считается
+ * только ошибка, появившаяся ПОСЛЕ начала ожидания: висевшая раньше — про прошлое скачивание.
+ */
+export function pendingWaitStep(s: {
+  pending: boolean;
+  error: unknown;
+  errorAtStart: unknown;
+  now: number;
+  until: number;
+}): PendingWait | null {
+  if (s.pending) return 'ready';
+  if (s.error != null && s.error !== s.errorAtStart) return 'failed';
+  if (s.now >= s.until) return 'timeout';
+  return null;
+}
+
+/**
+ * Отметка «перезапуск ушёл» (`OTA_APPLIED_KEY`), пишется перед `reloadAsync`. Читает её уже
+ * СЛЕДУЮЩИЙ бандл: успешный перезапуск уносит с собой очередь телеметрии, поэтому всё, что должно
+ * доехать, едет здесь. `shown` — id и время события показа экрана: оно ушло в очередь, но до флаша
+ * почти никогда не доживает, и новый бандл шлёт его повторно с тем же id (дубль гасит сервер).
+ */
+export interface OtaApplied {
+  /** С какого бандла уходили; совпал с текущим — перезапуск бандл не сменил. */
+  from: string | null;
+  cold: boolean;
+  ms: number;
+  shown: { id: string; ms: number } | null;
+}
+
+/** Разбор отметки: мусор — `null`, недостающие поля — нейтральные значения. */
+export function parseOtaApplied(raw: string | null): OtaApplied | null {
+  if (raw == null) return null;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown> | null;
+    if (v == null || typeof v !== 'object') return null;
+    const s = v.shown as Record<string, unknown> | null | undefined;
+    return {
+      from: typeof v.from === 'string' ? v.from : null,
+      cold: v.cold === true,
+      ms: typeof v.ms === 'number' ? v.ms : 0,
+      shown:
+        s != null && typeof s.id === 'string' && typeof s.ms === 'number' ? { id: s.id, ms: s.ms } : null,
+    };
   } catch {
     return null;
   }

@@ -33,6 +33,7 @@ import {
 import { paywallSession } from '../../lib/paywallTelemetry';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { tryonSlotLabel } from '../../lib/wardrobe';
+import { holdReload } from '../../store/fullScreen';
 import { color, font, radius, space } from '../../theme';
 import type { LookSlot, LookTryOnAccepted } from '../../types/wardrobe';
 import { onWsMessage } from '../../ws/socket';
@@ -105,6 +106,12 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     const [billing, setBilling] = useState<BillingConfig | null>(null);
     const [pack, setPack] = useState<string | null>(null);
     const [buying, setBuying] = useState(false);
+    // Человек ушёл отсюда в браузер ЮKassa. Возврат из оплаты выглядит как обычное возвращение
+    // из фона, и жёсткое OTA (`lib/otaReload.ts`) перезапустило бы приложение ровно на нём: шторка
+    // с кассой пропала бы, а досинхрон баланса ниже не случился бы (tester №6, 12.10). Снимается
+    // только закрытием шторки — как в `TryOnSheet`, по той же причине (см. `buy`).
+    const [externalPending, setExternalPending] = useState(false);
+    useEffect(() => (externalPending ? holdReload('tryon') : undefined), [externalPending]);
     // D-160: касса глазами приложения (`client:paywall`) — одна сессия на открытие шторки.
     const [paywall] = useState(() => paywallSession('look'));
 
@@ -143,6 +150,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           setBody(null);
           setProgress(null);
           setNoCredits(false);
+          setExternalPending(false);
           paywall.reset();
           if (restore != null) {
             setStage('done');
@@ -281,10 +289,14 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
       if (!pack) return;
       paywall.payTapped(); // «Оплатить» пишет сервер; здесь — чтобы закрытие не считалось уходом
       setBuying(true);
+      // ДО ухода в браузер, и снимается НЕ на возвращении из фона: решение о перезапуске
+      // принимается на том же событии AppState, и порядок двух слушателей ничем не гарантирован.
+      setExternalPending(true);
       try {
         await startPurchase(pack); // внешний браузер ЮKassa; зачисление придёт по WS/боту
         setNoCredits(false);
       } catch (e) {
+        setExternalPending(false); // браузер так и не открылся — ждать оттуда некого
         setError(
           e instanceof ApiClientError && e.message ? e.message : 'Не получилось открыть оплату.',
         );
@@ -345,6 +357,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
         // D-160: ушла со стены, не нажав «Оплатить».
         onDismiss={() => {
           if (noCredits) paywall.closed();
+          setExternalPending(false);
         }}
         backdropComponent={renderBackdrop}
         handleIndicatorStyle={styles.indicator}

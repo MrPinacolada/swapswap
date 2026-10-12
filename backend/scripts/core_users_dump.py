@@ -3,7 +3,7 @@
 """Ядро: самые возвращающиеся люди за 30 дней, по объекту на человека (запрос владельца 12.10,
 «что делает ядро»). Отбор тот же, что у корзины «4–9 дней» дашборда «Пульс»: дней со свайпами в
 любой ленте за 30 дней не меньше MIN_DAYS (4), день по Москве, свайп — сердечко или пропуск Shop,
-сердечко или смахивание Даром (`liveness_dump.ACTIONS` / `SWIPE_KEYS`).
+сердечко или смахивание Даром (`app/services/activity.py`: `ACTIONS` / `SWIPE_KEYS`).
 
 ЗАПУСК В КОНТЕЙНЕРЕ (Coolify → терминал ресурса backend, рядом должен лежать liveness_dump.py):
 
@@ -43,7 +43,11 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from liveness_dump import ACTIONS, EXCLUDE_PHONES, SWIPE_KEYS, TZ, _resolve_url  # noqa: E402
+from liveness_dump import _resolve_url  # noqa: E402
+
+# Действия и номера команды — одно определение с CRM и liveness_dump (D-183).
+from app.services.activity import ACTIONS, SWIPE_KEYS, TZ, raw_union_sql  # noqa: E402
+from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
 
 WINDOW = 30
 LABEL = {key: label for key, label, _s in ACTIONS}
@@ -95,14 +99,11 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
 
         st = get_settings()
         secret = st.jwt_secret.encode()
-        retention = st.swipe_left_retention_days
+        retention = st.interaction_retention_days
     except Exception:  # noqa: BLE001, S110 — вне контейнера: хэш на случайном ключе, срок неизвестен
         pass
 
-    union = " UNION ALL ".join(
-        f"SELECT '{key}' AS kind, t.uid, t.at FROM ({sql}) AS t(uid, at)"
-        for key, _l, sql in ACTIONS
-    )
+    union = raw_union_sql(since=f"now() - interval '{WINDOW} days'")
     acts = (
         f"WITH raw AS ({union}) SELECT r.kind, r.uid, r.at, (r.at AT TIME ZONE '{TZ}')::date AS day, "
         f"extract(hour FROM r.at AT TIME ZONE '{TZ}')::int AS hr FROM raw r "
@@ -433,9 +434,9 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         "count_dashboard_like": len(dashboard),
         "note_dashboard": "в дашборде команда и посевные исключены, удалённые аккаунты в счёт входят; "
         "здесь все помечены в profile.is_team и profile.deleted",
-        "swipe_left_retention_days": retention,
+        "interaction_retention_days": retention,
         "caveats": [
-            "Смахивания Даром хранятся swipe_left_retention_days дней: старые дни Даром видны только по сердечкам.",
+            "Решения в лентах (сердечки и смахивания Shop и Даром) хранятся interaction_retention_days дней (90): окно 30 дней они покрывают целиком.",
             "Образы дня (looks.daily_on) — это показы автоподбора, не сборка; looks_created считает только собранные самим человеком.",
             "id — HMAC от user_id на секрете бэка: стабилен между прогонами, пересылать можно.",
         ],

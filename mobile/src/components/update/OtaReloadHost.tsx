@@ -30,13 +30,17 @@ import {
   isOpening,
   nextOtaFail,
   otaPaused,
+  parseOtaApplied,
   parseOtaFail,
+  pendingWaitStep,
   shouldCheckForOtaUpdate,
   shouldForceUpdate,
+  type OtaApplied,
   type OtaOpenKind,
   type OtaStage,
+  type PendingWait,
 } from '../../lib/otaReload';
-import { track } from '../../lib/telemetry';
+import { trackWithId } from '../../lib/telemetry';
 import { isNewer } from '../../lib/version';
 import { holdReloadOverlay, reloadBusy } from '../../store/fullScreen';
 import { color, dur, easeOut, font, space } from '../../theme';
@@ -73,6 +77,8 @@ const manifestId = (m: unknown): string | null => {
   return typeof id === 'string' ? id : null;
 };
 
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 /**
  * Жёсткое OTA-обновление (владелец 12.10, спека docs/research/analytics-v2-2026-10-12 §8).
  *
@@ -99,12 +105,14 @@ const manifestId = (m: unknown): string | null => {
  * (церемонии, анонсы, согласие). Absolute-слой соседа-навигатора их не перекроет.
  *
  * СБОИ. Молча пускаем на старом коде (ни тоста, ни «не получилось»: человек обновления не просил и
- * ничего не потерял). Две неудачи подряд на одном бандле — пауза на сутки (`otaPaused`). В
- * телеметрию уезжает только стадия (`client:ota_update`), подробность — в лог клиента.
+ * ничего не потерял). Две неудачи подряд на одном бандле — пауза на сутки (`otaPaused`); таймаут
+ * скачивания — тоже неудача (`giveUp`). В телеметрию уезжает только стадия (`client:ota_update`),
+ * подробность — в лог клиента.
  */
 export function OtaReloadHost() {
   const reduceMotion = useReducedMotion();
-  const { isUpdatePending, isDownloading, downloadedUpdate } = Updates.useUpdates();
+  const { isUpdatePending, isDownloading, downloadedUpdate, availableUpdate, downloadError } =
+    Updates.useUpdates();
   const [visible, setVisible] = useState(false);
   const [barVisible, setBarVisible] = useState(false);
   const [fade] = useState(() => new Animated.Value(0));
@@ -114,11 +122,19 @@ export function OtaReloadHost() {
   const pending = useRef(isUpdatePending);
   const downloading = useRef(isDownloading);
   const pendingId = useRef<string | null>(downloadedUpdate?.updateId ?? null);
+  /** Бандл, который нашла проверка (и нативная на старте): пока он ещё качается, память о
+   *  неудачах ведётся по этому id — иначе на медленной сети, где холодный старт и застаёт
+   *  скачивание в процессе, пауза не включилась бы никогда. */
+  const availableId = useRef<string | null>(availableUpdate?.updateId ?? null);
+  /** Последняя ошибка скачивания (нативного или нашего): появилась, пока ждём, — ждать нечего. */
+  const downloadErr = useRef<Error | undefined>(downloadError);
   useEffect(() => {
     pending.current = isUpdatePending;
     downloading.current = isDownloading;
     pendingId.current = downloadedUpdate?.updateId ?? null;
-  }, [isUpdatePending, isDownloading, downloadedUpdate]);
+    availableId.current = availableUpdate?.updateId ?? null;
+    downloadErr.current = downloadError;
+  }, [isUpdatePending, isDownloading, downloadedUpdate, availableUpdate, downloadError]);
 
   /** Момент ухода в фон. `null` — приложение с монтирования не уходило. */
   const awaySince = useRef<number | null>(null);
@@ -130,10 +146,15 @@ export function OtaReloadHost() {
   /** Снятие метки занятости в `store/fullScreen.ts`; `null` — экрана нет. */
   const release = useRef<(() => void) | null>(null);
   const barTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Событие показа экрана этой попытки: едет в отметку перезапуска (см. `OtaApplied.shown`). */
+  const shown = useRef<OtaApplied['shown']>(null);
 
-  const report = useCallback((stage: OtaStage, cold: boolean, startedAt: number) => {
-    track('client:ota_update', { stage, cold, ms: Date.now() - startedAt });
-  }, []);
+  /** Возвращает id события — показ его запоминает для повтора из следующего бандла. */
+  const report = useCallback(
+    (stage: OtaStage, cold: boolean, startedAt: number) =>
+      trackWithId('client:ota_update', { stage, cold, ms: Date.now() - startedAt }),
+    [],
+  );
 
   const rememberFail = useCallback(async (updateId: string | null) => {
     if (updateId == null) return;
@@ -189,48 +210,90 @@ export function OtaReloadHost() {
     }
   }, [fade, reduceMotion]);
 
-  /** Перезапуск. Отметка «ушёл» пишется ДО вызова: после успеха писать её будет некому, а событие
-   *  `applied` отправит уже новый бандл при следующем старте. */
-  const restart = useCallback(
-    async (kind: OtaOpenKind, startedAt: number, updateId: string | null) => {
-      if (cancelled.current) return hide('cancelled');
-      try {
-        await AsyncStorage.setItem(
-          OTA_APPLIED_KEY,
-          JSON.stringify({ from: Updates.updateId ?? null, cold: kind === 'cold', ms: Date.now() - startedAt }),
-        );
-      } catch {
-        // без отметки потеряется только событие `applied`, сам перезапуск важнее
-      }
-      if (cancelled.current) return hide('cancelled');
-      // ПРЕДОХРАНИТЕЛЬ №1 — сторож, независимый от промиса. При УСПЕХЕ `reloadAsync()` не
-      // резолвится никогда: рантайм умирает вместе с промисом. «Мы всё ещё живы через три
-      // секунды» — единственный надёжный признак проигрыша.
-      const watchdog = setTimeout(() => {
-        hide('watchdog');
-        report('failed', kind === 'cold', startedAt);
-        void rememberFail(updateId);
-      }, OTA_WATCHDOG_MS);
-      // ПРЕДОХРАНИТЕЛЬ №2 — честный отказ промиса (обновление отозвано, нативный модуль
-      // недоступен). Приходит быстрее сторожа.
-      Updates.reloadAsync().catch((e: unknown) => {
-        clearTimeout(watchdog);
-        hide('rejected', e instanceof Error ? e.message : String(e));
-        report('failed', kind === 'cold', startedAt);
-        void rememberFail(updateId);
-      });
+  /** Сдаёмся: гасим экран, пишем стадию и запоминаем неудачу этого бандла. Таймаут — тоже
+   *  неудача (tester №5, 12.10): иначе на медленной сети каждый холодный старт стоил бы до восьми
+   *  секунд экрана без суточной паузы. Один раз на попытку: сторож и отказ промиса могут прийти
+   *  оба, а двойной счёт ставил бы бандл на паузу после первой же неудачи. */
+  const giveUp = useCallback(
+    (
+      reason: 'timeout' | 'watchdog' | 'rejected',
+      cold: boolean,
+      startedAt: number,
+      updateId: string | null,
+      detail?: string,
+    ) => {
+      if (release.current == null) return; // экран уже погашен — эта попытка уже посчитана
+      hide(reason, detail);
+      report(reason === 'timeout' ? 'timeout' : 'failed', cold, startedAt);
+      void rememberFail(updateId);
     },
     [hide, rememberFail, report],
   );
 
-  /** Ждём, пока уже идущее скачивание (нативная проверка на старте) положит бандл в слот. */
+  /** Перезапуск. Отметка «ушёл» пишется ДО вызова: после успеха писать её будет некому, а события
+   *  `applied` и повтор `shown` отправит уже новый бандл при следующем старте. */
+  const restart = useCallback(
+    async (kind: OtaOpenKind, startedAt: number, updateId: string | null) => {
+      if (cancelled.current) return hide('cancelled');
+      const cold = kind === 'cold';
+      // Перезапуска не было — отметка соврала бы следующему старту (`applied` с чужим временем).
+      const forgetMark = () => void AsyncStorage.removeItem(OTA_APPLIED_KEY).catch(() => undefined);
+      // ПРЕДОХРАНИТЕЛЬ №1 — сторож, независимый от промиса. При УСПЕХЕ `reloadAsync()` не
+      // резолвится никогда: рантайм умирает вместе с промисом. «Мы всё ещё живы через три
+      // секунды» — единственный надёжный признак проигрыша. Взводится ДО записи отметки
+      // (security L-4, 12.10): зависни запись хранилища, экран без сторожа не закрыл бы никто.
+      let lost = false;
+      const watchdog = setTimeout(() => {
+        lost = true;
+        giveUp('watchdog', cold, startedAt, updateId);
+        forgetMark();
+      }, OTA_WATCHDOG_MS);
+      const mark: OtaApplied = {
+        from: Updates.updateId ?? null,
+        cold,
+        ms: Date.now() - startedAt,
+        shown: shown.current,
+      };
+      try {
+        await AsyncStorage.setItem(OTA_APPLIED_KEY, JSON.stringify(mark));
+      } catch {
+        // без отметки потеряются только `applied` и повтор `shown`, сам перезапуск важнее
+      }
+      // Сторож сдался, пока писали: экран погашен, неудача посчитана. Перезапуск поверх живого
+      // приложения, в котором человек уже что-то делает, — ровно то, от чего всё это строилось.
+      if (lost) return;
+      if (cancelled.current) {
+        clearTimeout(watchdog);
+        forgetMark();
+        return hide('cancelled');
+      }
+      // ПРЕДОХРАНИТЕЛЬ №2 — честный отказ промиса (обновление отозвано, нативный модуль
+      // недоступен). Приходит быстрее сторожа.
+      Updates.reloadAsync().catch((e: unknown) => {
+        clearTimeout(watchdog);
+        giveUp('rejected', cold, startedAt, updateId, errText(e));
+        forgetMark();
+      });
+    },
+    [giveUp, hide],
+  );
+
+  /** Ждём, пока уже идущее скачивание (нативная проверка на старте) положит бандл в слот. Упало
+   *  оно, пока ждём, — выходим сразу (`pendingWaitStep`), а не через весь потолок. */
   const waitPending = useCallback(
     (ms: number) =>
-      new Promise<boolean>((resolve) => {
+      new Promise<PendingWait>((resolve) => {
         const until = Date.now() + ms;
+        const errorAtStart = downloadErr.current;
         const tick = () => {
-          if (pending.current) return resolve(true);
-          if (Date.now() >= until) return resolve(false);
+          const verdict = pendingWaitStep({
+            pending: pending.current,
+            error: downloadErr.current,
+            errorAtStart,
+            now: Date.now(),
+            until,
+          });
+          if (verdict != null) return resolve(verdict);
           setTimeout(tick, 200);
         };
         tick();
@@ -243,7 +306,8 @@ export function OtaReloadHost() {
     async (kind: OtaOpenKind, awayMs: number) => {
       const startedAt = Date.now();
       const cold = kind === 'cold';
-      let updateId = pendingId.current;
+      // Скачивание идёт с нативного старта — бандл ещё не в слоте, его id знает только проверка.
+      let updateId = pendingId.current ?? availableId.current;
       let mustFetch = false;
       if (!pending.current && !downloading.current) {
         let check: Awaited<ReturnType<typeof Updates.checkForUpdateAsync>> | null = null;
@@ -278,7 +342,8 @@ export function OtaReloadHost() {
       }
       show();
       AccessibilityInfo.announceForAccessibility(OTA_OVERLAY_TEXT);
-      report('shown', cold, startedAt);
+      const shownMs = Date.now() - startedAt;
+      shown.current = { id: report('shown', cold, startedAt), ms: shownMs };
       const limit = (cold ? OTA_COLD_LIMIT_MS : OTA_WARM_LIMIT_MS) - (Date.now() - startedAt);
       if (mustFetch) {
         let fetched: Awaited<ReturnType<typeof Updates.fetchUpdateAsync>> | null = null;
@@ -292,23 +357,22 @@ export function OtaReloadHost() {
           // Отказ бывает и не сбоем: нативная проверка на старте уже качает тот же бандл, и второе
           // скачивание отбивается. Тогда дожидаемся её результата в том же потолке.
           const rest = (cold ? OTA_COLD_LIMIT_MS : OTA_WARM_LIMIT_MS) - (Date.now() - startedAt);
-          if (!(await waitPending(rest))) {
-            hide('rejected', fetchError instanceof Error ? fetchError.message : String(fetchError));
-            report('failed', cold, startedAt);
-            return void rememberFail(updateId);
+          if ((await waitPending(rest)) !== 'ready') {
+            return giveUp('rejected', cold, startedAt, updateId, errText(fetchError));
           }
           updateId = pendingId.current ?? updateId;
         } else if (fetched == null) {
-          hide('timeout');
-          return report('timeout', cold, startedAt);
+          // Докачка идёт в фоне и применится при следующем открытии, но попытка — неудачная.
+          return giveUp('timeout', cold, startedAt, updateId);
         } else if (!fetched.isNew) {
           return hide('cancelled'); // отозвали или уже стоит — тихо отпускаем
         }
       } else if (!pending.current) {
         // Скачивание шло с нативного старта: ждём его в том же потолке.
-        if (!(await waitPending(limit))) {
-          hide('timeout');
-          return report('timeout', cold, startedAt);
+        const waited = await waitPending(limit);
+        if (waited === 'timeout') return giveUp('timeout', cold, startedAt, updateId);
+        if (waited === 'failed') {
+          return giveUp('rejected', cold, startedAt, updateId, errText(downloadErr.current));
         }
         updateId = pendingId.current ?? updateId;
       } else {
@@ -321,25 +385,37 @@ export function OtaReloadHost() {
       }
       await restart(kind, startedAt, updateId);
     },
-    [hide, reduceMotion, rememberFail, report, restart, show, waitPending],
+    [giveUp, hide, reduceMotion, report, restart, show, waitPending],
   );
 
-  /** Холодный старт: событие `applied` от прошлого перезапуска и первое открытие. */
+  /** Холодный старт: события от прошлого перезапуска и первое открытие. */
   useEffect(() => {
     if (!Updates.isEnabled) return; // дев-клиент: обновлений нет
     void (async () => {
       try {
         const raw = await AsyncStorage.getItem(OTA_APPLIED_KEY);
         if (raw != null) {
-          await AsyncStorage.removeItem(OTA_APPLIED_KEY);
-          const v = JSON.parse(raw) as { from?: string | null; cold?: boolean; ms?: number };
-          // Отметка от перезапуска, который реально сменил бандл, — иначе это был откат.
-          if (v.from !== (Updates.updateId ?? null)) {
-            track('client:ota_update', { stage: 'applied', cold: v.cold === true, ms: v.ms ?? 0 });
+          const mark = parseOtaApplied(raw);
+          // Показ экрана прошлой попытки: до флаша очереди он почти никогда не доживал, рантайм
+          // умирал раньше. Тот же id — если всё же доехал, дубль погасит сервер.
+          if (mark?.shown != null) {
+            trackWithId(
+              'client:ota_update',
+              { stage: 'shown', cold: mark.cold, ms: mark.shown.ms },
+              mark.shown.id,
+            );
           }
+          // Отметка от перезапуска, который реально сменил бандл, — иначе это был откат.
+          if (mark != null && mark.from !== (Updates.updateId ?? null)) {
+            trackWithId('client:ota_update', { stage: 'applied', cold: mark.cold, ms: mark.ms });
+          }
+          // Стираем только ПОСЛЕ постановки в очередь (tester №2, 12.10): токена на холодном
+          // старте ещё нет, и события ждут исхода восстановления сессии в телеметрии, а не
+          // выбрасываются. Сотри раньше — и умерший в эту секунду процесс унёс бы их без следа.
+          await AsyncStorage.removeItem(OTA_APPLIED_KEY);
         }
       } catch {
-        // битая отметка — просто без события
+        // хранилище недоступно — просто без события
       }
       await openUpdate('cold', 0);
     })();

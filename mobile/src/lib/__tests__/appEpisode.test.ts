@@ -3,7 +3,7 @@
  * (шторка пунктов управления, звонок, баннер) не должен начинать новый эпизод: иначе
  * `session_seq` ленты рвётся, а счётчики свайпов обнуляются, не уехав в `client:session_end`.
  */
-import { EPISODE_ID_RE, EpisodeBoundary, episodeStartFate } from '../appEpisode';
+import { EPISODE_ID_RE, EpisodeBoundary, authedEventFate } from '../appEpisode';
 
 describe('EpisodeBoundary', () => {
   it('процесс поднят в фоне (iOS prewarm): первый выход на экран — начало захода', () => {
@@ -47,23 +47,23 @@ describe('EpisodeBoundary', () => {
   });
 });
 
-describe('episodeStartFate (аналитика v2)', () => {
+describe('authedEventFate (аналитика v2)', () => {
   it('токен на руках — шлём', () => {
-    expect(episodeStartFate({ token: true, hydrated: true, signedIn: true })).toBe('send');
+    expect(authedEventFate({ token: true, hydrated: true, signedIn: true })).toBe('send');
     // dev-автологин: токен есть с первого кадра, гидрации ждать незачем
-    expect(episodeStartFate({ token: true, hydrated: false, signedIn: true })).toBe('send');
+    expect(authedEventFate({ token: true, hydrated: false, signedIn: true })).toBe('send');
   });
 
   it('холодный старт: сессия ещё восстанавливается — ждём, а не теряем', () => {
-    expect(episodeStartFate({ token: false, hydrated: false, signedIn: false })).toBe('wait');
+    expect(authedEventFate({ token: false, hydrated: false, signedIn: false })).toBe('wait');
   });
 
   it('сессия восстановлена без сети: токен приедет с первым рефрешем — ждём', () => {
-    expect(episodeStartFate({ token: false, hydrated: true, signedIn: true })).toBe('wait');
+    expect(authedEventFate({ token: false, hydrated: true, signedIn: true })).toBe('wait');
   });
 
   it('сессии нет — выбрасываем: вход по коду позже заход без человека не воскрешает', () => {
-    expect(episodeStartFate({ token: false, hydrated: true, signedIn: false })).toBe('drop');
+    expect(authedEventFate({ token: false, hydrated: true, signedIn: false })).toBe('drop');
   });
 });
 

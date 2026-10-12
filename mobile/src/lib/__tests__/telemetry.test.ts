@@ -6,7 +6,13 @@
  * оказался приписан конкретному аккаунту (серверный `session_id = sha256(token)`). На общем
  * телефоне или после logout это приписка чужого поведения — то, ради чего в `flush()` стоит гард.
  * Поэтому под замком обе стороны границы: что pre-auth событие НЕ попадает в авторизованную
- * очередь, и что накопленный хвост выбрасывается, а не досылается, как только появился токен.
+ * очередь ни при каком исходе, а накопленный хвост в момент появления токена либо уезжает
+ * публичным каналом (вход по коду: без экрана кода сервер не свяжет вход с человеком), либо
+ * выбрасывается (восстановление сессии: `app_open` меряет вход, а не каждый старт).
+ *
+ * Отдельно — события, случившиеся, пока сессия восстанавливается: они ждут её исхода, а не
+ * теряются (tester №2, 12.10), и выход из аккаунта рвёт всё, что принадлежит прежнему человеку
+ * (security L-2, 12.10).
  *
  * Второй замок — `launch_id` персистированного `client:session_end` (§3.4): он досылается на
  * СЛЕДУЮЩЕМ холодном старте, и штамп текущим `launchId` молча смешивал два эпизода.
@@ -16,7 +22,7 @@
  */
 const store = new Map<string, string>();
 let token: string | null = null;
-/** Остальное состояние входа, которое читает телеметрия (`episodeStartFate`). */
+/** Остальное состояние входа, которое читает телеметрия (`authedEventFate`). */
 let hydrated = true;
 let signedIn = false;
 interface AuthSnap {
@@ -37,8 +43,12 @@ function setAuth(next: Partial<AuthSnap>): void {
   const state = authSnap();
   authListeners.forEach((l) => l(state, prev));
 }
-const authed: { path: string; body: Record<string, unknown> }[] = [];
+/** `token` — с каким JWT батч реально ушёл (снимок в момент вызова `api`). */
+const authed: { path: string; body: Record<string, unknown>; token: string | null }[] = [];
 const published: { path: string; body: Record<string, unknown> }[] = [];
+/** Ответ публичной ручки. По умолчанию мгновенный; тест может придержать его, чтобы проверить,
+ * что авторизованный батч ждёт публичный в полёте. */
+let publicReply: Promise<void> | null = null;
 /** Обработчики AppState, повешенные модулем: тест дёргает их сам (I2). */
 const appStateHandlers: ((s: string) => void)[] = [];
 const resetSeq = jest.fn();
@@ -96,12 +106,12 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 jest.mock('../../api/client', () => ({
   __esModule: true,
   api: (path: string, init: { body: string }) => {
-    authed.push({ path, body: JSON.parse(init.body) as Record<string, unknown> });
+    authed.push({ path, body: JSON.parse(init.body) as Record<string, unknown>, token });
     return Promise.resolve(undefined);
   },
   postNoAuth: (path: string, body: Record<string, unknown>) => {
     published.push({ path, body });
-    return Promise.resolve(undefined);
+    return publicReply ?? Promise.resolve(undefined);
   },
 }));
 
@@ -189,6 +199,7 @@ beforeEach(() => {
   authListeners.length = 0;
   authed.length = 0;
   published.length = 0;
+  publicReply = null;
   appStateHandlers.length = 0;
   resetSeq.mockClear();
   jest.useFakeTimers();
@@ -214,7 +225,7 @@ describe('pre-auth очередь', () => {
     expect(b.launch_id).toEqual(expect.any(String));
   });
 
-  it('появился токен — хвост выброшен, а не досланен под чужим JWT', async () => {
+  it('токен появился не входом по коду (восстановление) — хвост выброшен, а не досланен под JWT', async () => {
     const t = await load();
     t.trackAppOpen();
     t.trackScreen('Phone');
@@ -484,6 +495,244 @@ describe('аналитика v2: заходы', () => {
     const ev = batch(published[0]!.body).events[0]!;
     expect(ev).not.toHaveProperty('episode_id');
     expect(ev).not.toHaveProperty('at');
+  });
+});
+
+describe('восстановление сессии: события ждут исхода, а не теряются (tester №2, 12.10)', () => {
+  const fire = (state: string): void => appStateHandlers.forEach((h) => h(state));
+  const ota = (): BatchEvent | undefined =>
+    sentEvents().find((e) => e.type === 'client:ota_update');
+
+  it('событие до подъёма токена уезжает с ним — со своим заходом и своим временем', async () => {
+    hydrated = false; // холодный старт: сессия из хранилища ещё поднимается
+    const t = await load();
+    t.installTelemetry();
+    const happenedAt = new Date().toISOString();
+    t.track('client:ota_update', { stage: 'applied', cold: true, ms: 900 });
+    await jest.advanceTimersByTimeAsync(3_000); // /auth/refresh на плохой сети
+    expect(authed).toHaveLength(0);
+    expect(published).toHaveLength(0); // в публичный канал оно не едет: его нет в allowlist
+
+    setAuth({ accessToken: 'jwt', signedIn: true, hydrated: true });
+    await jest.runAllTimersAsync();
+
+    expect(sentEvents().map((e) => e.type)).toEqual(['client:episode_start', 'client:ota_update']);
+    expect(ota()!.at).toBe(happenedAt);
+    expect(ota()!.episode_id).toBe(starts()[0]!.episode_id);
+    expect(authed[0]!.token).toBe('jwt');
+  });
+
+  it('сессия поднята без сети (вошла, токена нет): ждём рефреша, а не выбрасываем', async () => {
+    signedIn = true; // сплэш отпустил по таймауту, токен приедет с первым рефрешем
+    const t = await load();
+    t.track('client:ota_update', { stage: 'shown', cold: true, ms: 10 });
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(authed).toHaveLength(0);
+
+    t.installTelemetry();
+    setAuth({ accessToken: 'jwt' });
+    await jest.runAllTimersAsync();
+    expect(ota()?.props).toEqual({ stage: 'shown', cold: true, ms: 10 });
+  });
+
+  it('восстановление кончилось без сессии — ждущее выброшено, вход по коду его не воскрешает', async () => {
+    hydrated = false;
+    const t = await load();
+    t.installTelemetry();
+    t.track('client:ota_update', { stage: 'applied', cold: true, ms: 1 });
+    setAuth({ hydrated: true, signedIn: false }); // refresh отвергнут
+    setAuth({ accessToken: 'jwt-b', signedIn: true }); // кто-то вошёл по коду
+    t.track('client:tap', { target: 'b' });
+    await jest.runAllTimersAsync();
+
+    expect(sentEvents().map((e) => e.type)).toEqual(['client:tap']);
+  });
+
+  it('заход кончился до подъёма токена: итог ждёт в памяти и не персистится', async () => {
+    hydrated = false;
+    const t = await load();
+    t.installTelemetry();
+    t.countSwipe('take');
+    fire('background');
+    await jest.advanceTimersByTimeAsync(0);
+    // Персист отдал бы его на следующем старте под токен того, кто войдёт тогда.
+    expect(store.has('telemetry:pending_session_end')).toBe(false);
+
+    setAuth({ accessToken: 'jwt', signedIn: true, hydrated: true });
+    await jest.runAllTimersAsync();
+    const end = sentEvents().find((e) => e.type === 'client:session_end');
+    expect(end?.props).toMatchObject({ swipes_take: 1 });
+    expect(end!.episode_id).toBe(starts()[0]!.episode_id);
+  });
+
+  it('отложенный итог прошлого запуска уезжает, как только сессия поднялась', async () => {
+    store.set(
+      'telemetry:pending_session_end',
+      JSON.stringify({
+        launch_id: 'launch-of-yesterday',
+        event: { type: 'client:session_end', client_event_id: 'e-yesterday', episode_id: 'ep-yesterday' },
+      }),
+    );
+    hydrated = false;
+    const t = await load();
+    t.installTelemetry();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(authed).toHaveLength(0);
+
+    // Не ждём следующего выхода на экран: досылка — на подъёме токена.
+    setAuth({ accessToken: 'jwt' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sessionEndBatch().launch_id).toBe('launch-of-yesterday');
+    expect(store.has('telemetry:pending_session_end')).toBe(false);
+  });
+
+  it('сессии нет на старте — отложенный итог прошлого запуска стёрт, вошедшему он не уедет', async () => {
+    store.set(
+      'telemetry:pending_session_end',
+      JSON.stringify({
+        launch_id: 'launch-of-a',
+        event: { type: 'client:session_end', client_event_id: 'e-of-a', episode_id: 'ep-of-a' },
+      }),
+    );
+    hydrated = false;
+    const t = await load();
+    t.installTelemetry();
+    setAuth({ hydrated: true, signedIn: false }); // сессия A мертва
+    await jest.advanceTimersByTimeAsync(0);
+    expect(store.has('telemetry:pending_session_end')).toBe(false);
+
+    setAuth({ accessToken: 'jwt-b', signedIn: true }); // B по коду
+    await jest.runAllTimersAsync();
+    expect(sentEvents().some((e) => e.type === 'client:session_end')).toBe(false);
+  });
+});
+
+describe('вход по коду: экраны входа доезжают до сервера (tester №3, 12.10)', () => {
+  it('код быстрее 10 с — хвост уезжает публичным каналом в момент входа', async () => {
+    const t = await load(); // вход выяснен, сессии нет
+    t.installTelemetry();
+    t.trackAppOpen();
+    t.trackScreen('Phone');
+    t.trackScreen('Code');
+    await jest.advanceTimersByTimeAsync(4_000); // флаш pre-auth ещё не наступил
+    expect(published).toHaveLength(0);
+
+    setAuth({ accessToken: 'jwt', signedIn: true });
+    expect(published).toHaveLength(1); // сразу, а не на таймере
+    const pre = batch(published[0]!.body);
+    expect(published[0]!.path).toBe('/analytics/public-batch');
+    expect(pre.events.map((e) => e.props?.screen ?? e.type)).toEqual([
+      'client:app_open',
+      'Phone',
+      'Code',
+    ]);
+
+    t.track('client:tap', { target: 'feed_card' });
+    await jest.runAllTimersAsync();
+    // В авторизованный канал из экранов входа не уехало ничего: связывает только сервер.
+    expect(sentEvents().map((e) => e.type)).toEqual(['client:tap']);
+    // Связывание сервер делает по запуску: оба батча — одного.
+    expect(batch(authed[0]!.body).launch_id).toBe(pre.launch_id);
+    expect(published).toHaveLength(1); // таймер pre-auth не дослал ничего второй раз
+  });
+
+  it('первый авторизованный батч ждёт публичный в полёте: экран кода ложится раньше', async () => {
+    let answer: () => void = () => undefined;
+    publicReply = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const t = await load();
+    t.installTelemetry();
+    t.trackScreen('Code');
+    setAuth({ accessToken: 'jwt', signedIn: true });
+    t.track('client:tap', { target: 'feed_card' });
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(published).toHaveLength(1);
+    expect(authed).toHaveLength(0); // публичный ещё не ответил
+
+    answer();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(authed).toHaveLength(1);
+  });
+
+  it('восстановление сессии хвост не досылает: app_open меряет вход, а не каждый старт', async () => {
+    hydrated = false;
+    const t = await load();
+    t.installTelemetry();
+    t.trackAppOpen();
+    t.trackScreen('Splash');
+    setAuth({ accessToken: 'jwt' }); // refresh ответил
+    setAuth({ signedIn: true, hydrated: true });
+    await jest.runAllTimersAsync();
+    expect(published).toHaveLength(0);
+  });
+});
+
+describe('выход из аккаунта: прежний человек не уезжает под токеном следующего (security L-2)', () => {
+  const fire = (state: string): void => appStateHandlers.forEach((h) => h(state));
+
+  it('новый запуск, очередь и отложенный итог прежнего — выброшены', async () => {
+    token = 'jwt-a';
+    signedIn = true;
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    const launchOfA = batch(authed[0]!.body).launch_id;
+
+    t.track('client:tap', { target: 'a' }); // в очереди, флаш ещё не наступил
+    store.set(
+      'telemetry:pending_session_end',
+      JSON.stringify({ launch_id: launchOfA, event: { type: 'client:session_end', client_event_id: 'end-of-a' } }),
+    );
+    setAuth({ accessToken: null, signedIn: false }); // выход
+    await jest.advanceTimersByTimeAsync(0);
+    expect(store.has('telemetry:pending_session_end')).toBe(false);
+
+    setAuth({ accessToken: 'jwt-b', signedIn: true }); // другой номер по коду
+    t.track('client:tap', { target: 'b' });
+    fire('background');
+    fire('active'); // и досылка отложенного на возврате тоже пуста
+    await jest.runAllTimersAsync();
+
+    expect(tapOf('a')).toBeUndefined();
+    const underB = authed.filter((c) => c.token === 'jwt-b');
+    expect(underB.length).toBeGreaterThan(0);
+    for (const c of underB) {
+      expect(batch(c.body).launch_id).not.toBe(launchOfA);
+      expect(batch(c.body).events.map((e) => e.client_event_id)).not.toContain('end-of-a');
+    }
+    expect(tapOf('b')).toBeDefined();
+  });
+
+  it('итог захода, который писался в момент выхода, не остаётся отложенным', async () => {
+    token = 'jwt-a';
+    signedIn = true;
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    authed.length = 0;
+
+    fire('background'); // итог собран, запись в хранилище в полёте
+    setAuth({ accessToken: null, signedIn: false }); // выход раньше, чем запись завершилась
+    await jest.runAllTimersAsync();
+
+    expect(store.has('telemetry:pending_session_end')).toBe(false);
+    expect(authed).toHaveLength(0); // и без токена его никто не отправил
+  });
+});
+
+describe('trackWithId: повтор события из следующего запуска', () => {
+  it('свой id едет как есть — сервер погасит дубль; кривой заменяется новым', async () => {
+    token = 'jwt';
+    const t = await load();
+    const kept = t.trackWithId('client:ota_update', { stage: 'shown', cold: true, ms: 5 }, 'shown-0001');
+    const fresh = t.trackWithId('client:ota_update', { stage: 'shown', cold: true, ms: 5 }, 'x y');
+    jest.advanceTimersByTime(10_000);
+
+    const ids = sentEvents().map((e) => e.client_event_id);
+    expect(kept).toBe('shown-0001');
+    expect(fresh).not.toBe('x y');
+    expect(ids).toEqual([kept, fresh]);
   });
 });
 

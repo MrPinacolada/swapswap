@@ -45,8 +45,9 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 #: Свои аккаунты команды — исключаются из всех чисел. Префикс, а не точное совпадение: так
-#: вырезается и весь тестовый диапазон, если он понадобится.
-EXCLUDE_PHONES = ("+79179187957", "+79656086813")
+#: вырезается и весь тестовый диапазон, если он понадобится. Список один на CRM и все скрипты
+#: (`app/services/activity.py`, D-183).
+from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
 
 #: Группировка размеров одежды под вопрос «42-44 / 46-48 / 50+». Обувь и детские ростовки в эти
 #: корзины не ложатся и идут отдельной строкой — смешивать их значило бы получить число, которое
@@ -107,9 +108,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as s:
         # ── кого считаем ──────────────────────────────────────────────────────────────────
-        users = (
-            await s.execute(select(User.id, User.phone, User.is_seed, User.created_at))
-        ).all()
+        users = (await s.execute(select(User.id, User.phone, User.is_seed, User.created_at))).all()
         excluded_ids: set[int] = set()
         seed_ids: set[int] = set()
         for u in users:
@@ -386,9 +385,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             ).scalar()
             or 0
         )
-        fav_with_deal = {
-            (int(d.receiver_id), int(d.item_id)) for d in ours
-        }
+        fav_with_deal = {(int(d.receiver_id), int(d.item_id)) for d in ours}
         fav_pairs = {
             (int(uid), int(iid))
             for uid, iid in (

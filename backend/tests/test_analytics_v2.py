@@ -17,10 +17,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib
+import json
 import logging
+import sys
 import warnings
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -33,19 +38,28 @@ from app.core.security import create_access_token
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import (
+    CreditWallet,
+    InteractionOutcome,
     ItemCondition,
     ItemStatus,
     ShopInteractionOutcome,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
+    TryonCreditType,
+    WardrobeSourceType,
 )
 from app.models.item import Item
+from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.shop import ShopOutClick, ShopProduct, ShopStore
 from app.models.shop_interaction import ShopInteraction
+from app.models.shop_out_intent import ShopOutIntent
+from app.models.tryon_credit import TryonCredit
 from app.models.user import User
-from app.services import account_service, analytics
+from app.models.wardrobe_item import WardrobeItem
+from app.services import account_service, activity, analytics
+from app.services.quota_hits import msk_today
 from app.services.storage import MemoryStorageProvider
 from app.workers.retention import purge_session_analytics
 
@@ -120,23 +134,38 @@ def _ev(n: int, type_: str = "client:feed_opened", **kw: Any) -> dict[str, Any]:
     return {"type": type_, "client_event_id": f"evt-v2-{n:06d}", **kw}
 
 
-async def _assert_nothing_shared(sm: SM) -> None:
+async def _assert_nothing_shared(
+    sm: SM, *, launches: tuple[str, ...] = (), preauth_shared: tuple[str, ...] = ()
+) -> None:
     """Тест-замок security 12.10: строка без человека не делит с его строками ни session, ни
-    launch, ни episode — ни в открытом виде, ни голым sha256 запуска."""
+    launch, ни episode — ни в колонках, ни в props, ни голым sha256.
+
+    `launches` — открытые запуски теста: в строке человека их нет ни в каком виде (H-1, в колонке
+    только `launch_ref`). `preauth_shared` — запуски, чьи НЕсвязанные pre-auth строки делят с его
+    строками ссылку на запуск намеренно (tester 12.10, №8: один запуск — один ключ в воронке
+    входа); только они и только `session_id = launch_ref` своего запуска."""
     rows = await _rows(sm)
     mine = [r for r in rows if r.actor_id is not None or r.actor_kv is not None]
     others = [r for r in rows if r.actor_id is None and r.actor_kv is None]
     ids = {r.launch_id for r in mine} | {r.episode_id for r in mine}
     ids.discard(None)
     derived = {analytics.launch_hash(x) for x in ids if x}
+    allowed = {analytics.launch_ref(x) for x in preauth_shared}
     for r in mine:
         assert r.session_id is None, r.event_type
+        for raw in launches:
+            assert raw not in (r.launch_id, r.episode_id), (r.event_type, raw)
+            assert analytics.launch_hash(raw) != r.launch_id, r.event_type
+            assert raw not in (r.props or {}).values(), (r.event_type, r.props)
     for r in others:
-        assert r.session_id not in ids | derived, (r.event_type, r.session_id)
+        preauth_ok = (
+            r.event_type in analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST and r.session_id in allowed
+        )
+        if not preauth_ok:
+            assert r.session_id not in ids | derived, (r.event_type, r.session_id)
         assert r.launch_id is None and r.episode_id is None, r.event_type
-        props = r.props or {}
-        assert props.get("launch_id") not in ids, (r.event_type, props)
-        assert props.get("episode_id") not in ids, (r.event_type, props)
+        values = {v for v in (r.props or {}).values() if isinstance(v, str)}
+        assert not values & ids, (r.event_type, r.props)
 
 
 async def _seed_shop(sm: SM) -> tuple[int, int, int]:
@@ -221,11 +250,10 @@ async def test_actor_comes_only_from_the_server(
     )
     assert row.actor_kv == analytics.ACTOR_KV
     assert row.session_id is None
-    assert (row.launch_id, row.episode_id, row.schema_version) == (
-        "launch-v2-act-01",
-        "episode-act-01",
-        2,
-    )
+    # Запуск — ссылкой (H-1): первые 16 hex HMAC-SHA256(ключ, "launch:v1:" + launch_id).
+    ref = hmac.new(ACTOR_KEY.encode(), b"launch:v1:launch-v2-act-01", hashlib.sha256).hexdigest()
+    assert analytics.launch_ref("launch-v2-act-01") == ref[:16]
+    assert (row.launch_id, row.episode_id, row.schema_version) == (ref[:16], "episode-act-01", 2)
     assert "launch_id" not in (row.props or {})
     assert (row.props or {}).get("platform") == "android"
 
@@ -372,25 +400,36 @@ async def test_actor_props_must_be_flat_short_scalars(
     api: httpx.AsyncClient, sm: SM, keys_on: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     uid = await _user(sm, "+79995583040")
+    letters = "abcdefghijklm"
     bad = [
         {"nested": {"a": 1}},
         {"list": [1, 2]},
         {"long": "x" * 65},
         {"big": 10_000_001},
-        {f"k{i}": i for i in range(13)},
+        {f"k_{letters[i]}": i for i in range(13)},
+        # M-1: имя ключа — только `[a-z_]{1,40}`: в самом имени уезжали бы данные.
+        {"k1": 1},
+        {"Upper": 1},
+        {"ключ": 1},
+        {"a-b": 1},
+        {"a b": 1},
+        {"x" * 41: 1},
+        {"": 1},
     ]
     good = [
         {"s": "x" * 64, "n": -10_000_000, "f": 1.5, "b": True, "none": None},
-        {f"k{i}": i for i in range(12)},
+        {f"k_{letters[i]}": i for i in range(12)},
+        {"x" * 40: 1, "_": 2, "items_bucket": "3-5"},
     ]
     events = [_ev(100 + i, "client:undo", props=p) for i, p in enumerate(bad)]
     events += [_ev(200 + i, "client:feed_opened", props=p) for i, p in enumerate(good)]
     with caplog.at_level(logging.WARNING, logger="swap.client"):
         await _batch(api, uid, "launch-v2-shape-1", events)
     assert await _rows(sm, AnalyticsEvent.event_type == "client:undo") == []
-    assert len(await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")) == 2
+    assert len(await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")) == len(good)
     drops = [r.getMessage() for r in caplog.records if "drop client:undo" in r.getMessage()]
     assert len(drops) == len(bad), drops
+    assert sum("props_bad_key" in d for d in drops) == 7, drops
     actor = analytics.actor_id_for(uid)
     assert actor and actor not in caplog.text  # псевдоним в логи не уходит
 
@@ -481,7 +520,8 @@ async def test_old_batch_without_episode_or_schema_is_accepted(
     for r in rows:
         assert r.episode_id is None and r.schema_version is None
         if mode == "keys_on":
-            assert r.actor_id is not None and r.launch_id == "launch-v2-old-001"
+            assert r.actor_id is not None
+            assert r.launch_id == analytics.launch_ref("launch-v2-old-001")
         else:
             assert r.actor_id is None and (r.props or {}).get("launch_id") == "launch-v2-old-001"
 
@@ -587,9 +627,11 @@ async def test_preauth_rows_link_after_code_login(
     await _public(api, launch, ["Splash", "Phone", "Code"], 1000)
     pre = await _rows(sm, AnalyticsEvent.event_type.in_(("client:app_open", "client:screen_view")))
     assert len(pre) == 4
-    # До входа: без человека, сессия — HMAC запуска (не голый sha256), запуска в props нет.
+    # До входа: без человека, сессия — ссылка на запуск (HMAC, не голый sha256), запуска в props
+    # нет.
+    ref = analytics.launch_ref(launch)
     for r in pre:
-        assert r.actor_id is None and r.session_id == analytics.preauth_session_id(launch)
+        assert r.actor_id is None and r.session_id == analytics.preauth_session_id(launch) == ref
         assert r.session_id != analytics.launch_hash(launch)
         assert "launch_id" not in (r.props or {})
 
@@ -601,27 +643,174 @@ async def test_preauth_rows_link_after_code_login(
     assert len(linked) == 4
     for r in linked:
         assert r.actor_id == analytics.actor_id_for(uid) and r.actor_kv == analytics.ACTOR_KV
-        assert r.session_id is None and r.launch_id == launch
-    # Второй авторизованный батч того же запуска ничего больше не связывает (идемпотентно).
+        assert r.session_id is None and r.launch_id == ref
+    # После успешной привязки запуск больше не связывается (один раз на запуск).
     await _public(api, launch, ["Code"], 1100)
     await _batch(api, uid, launch, [_ev(801, episode_id="episode-pre-01")], schema_version=2)
     late = await _rows(sm, AnalyticsEvent.actor_id.is_(None))
     assert [r.event_type for r in late] == ["client:app_open", "client:screen_view"]
-    await _assert_nothing_shared(sm)
+    # Запоздавшие несвязанные строки делят с его строками только ссылку на запуск — намеренно
+    # (tester №8), и больше ничего.
+    assert {r.session_id for r in late} == {ref}
+    await _assert_nothing_shared(sm, launches=(launch,), preauth_shared=(launch,))
 
 
 async def test_preauth_rows_stay_unlinked_without_code_screen(
     api: httpx.AsyncClient, sm: SM, keys_on: None
 ) -> None:
-    """Экрана кода в этом запуске не было — это мог быть другой человек: не связываем, и с
-    его строками непривязанные pre-auth строки ничего не делят."""
+    """Экрана кода в этом запуске не было — это мог быть другой человек: не связываем. С его
+    строками непривязанные pre-auth строки делят только ссылку на запуск (`launch_ref`, один
+    ключ запуска в воронке входа — tester 12.10 №8): ни человека, ни токена, ни открытого
+    запуска."""
     launch = "launch-v2-pre-002"
     await _public(api, launch, ["Splash", "Phone"], 2000)
     uid = await _user(sm, "+79995583110")
     await _batch(api, uid, launch, [_ev(810, episode_id="episode-pre-02")], schema_version=2)
     pre = await _rows(sm, AnalyticsEvent.event_type.in_(("client:app_open", "client:screen_view")))
     assert len(pre) == 3 and all(r.actor_id is None for r in pre)
-    await _assert_nothing_shared(sm)
+    await _assert_nothing_shared(sm, launches=(launch,), preauth_shared=(launch,))
+
+
+@pytest.mark.parametrize("code_screen", [False, True])
+async def test_keys_switched_on_mid_launch_share_nothing(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch, code_screen: bool
+) -> None:
+    """Security 12.10 H-1 / tester №4: без ключей запуск лежит открытым в props рядом с
+    `session_id` = sha256(токена) = прежний `subid`. Ключи включили посреди ТОГО ЖЕ запуска —
+    строки человека не делят ни с одной строкой без человека ни `session_id`, ни `launch_id`, ни
+    значений props: в колонке у них только ссылка на запуск, посчитать которую без ключа нельзя.
+    С экраном кода старые pre-auth строки связываются и сами становятся строками человека."""
+    s = get_settings()
+    monkeypatch.setattr(s, "analytics_actor_key", "")
+    monkeypatch.setattr(s, "subid_key", "")
+    launch = "launch-v2-switch-1"
+    uid = await _user(sm, "+79995583170")
+    token = _token(uid)
+    old_subid = analytics.subid(token)
+    assert old_subid == analytics.session_hash(token)
+    await _public(api, launch, ["Splash", "Phone", *(["Code"] if code_screen else [])], 4000)
+    await _batch(api, uid, launch, [_ev(980), _ev(981, "client:undo")], token=token)
+    before = await _rows(sm)
+    assert {(r.props or {}).get("launch_id") for r in before} == {launch}
+    assert old_subid in {r.session_id for r in before}
+
+    monkeypatch.setattr(s, "analytics_actor_key", ACTOR_KEY)
+    monkeypatch.setattr(s, "subid_key", SUBID_KEY)
+    await _batch(
+        api,
+        uid,
+        launch,
+        [_ev(982, episode_id="episode-switch-1"), _ev(983, "client:undo")],
+        token=token,
+        schema_version=2,
+    )
+    async with sm() as ss, ss.begin():
+        analytics.emit(ss, "swipe_right", item_id=5, actor=uid, launch_id=launch)
+
+    rows = await _rows(sm)
+    mine = [r for r in rows if r.actor_id is not None or r.actor_kv is not None]
+    others = [r for r in rows if r.actor_id is None and r.actor_kv is None]
+    assert len(mine) == 3 + (4 if code_screen else 0) and others
+    if code_screen:
+        # Связанные строки сняли и сессию (sha256 запуска), и открытый запуск из props.
+        linked = [r for r in mine if r.event_type in analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST]
+        assert len(linked) == 4
+        assert all(r.session_id is None and "launch_id" not in (r.props or {}) for r in linked)
+    ref = analytics.launch_ref(launch)
+    assert {r.launch_id for r in mine} == {ref}
+    assert ref not in {launch, analytics.launch_hash(launch), old_subid}
+
+    def idents(r: AnalyticsEvent) -> set[str]:
+        """Всё, чем строку можно связать с другой: колонки и строковые props (кроме имени экрана
+        и платформы — это словари, а не идентификаторы)."""
+        props = r.props or {}
+        vals = {r.session_id, r.launch_id, r.episode_id}
+        vals |= {
+            v for k, v in props.items() if isinstance(v, str) and k not in ("screen", "platform")
+        }
+        return {v for v in vals if v is not None}
+
+    theirs = set().union(*(idents(r) for r in others))
+    for r in mine:
+        assert not idents(r) & theirs, (r.event_type, idents(r) & theirs)
+    await _assert_nothing_shared(sm, launches=(launch,))
+
+
+async def test_late_preauth_rows_still_link(api: httpx.AsyncClient, sm: SM, keys_on: None) -> None:
+    """Tester №3: экран кода доехал публичным каналом ПОЗЖЕ первого авторизованного батча
+    запуска. Ключ «связали» больше не ставится на входе — следующий батч связывает."""
+    launch = "launch-v2-late-01"
+    await _public(api, launch, ["Splash", "Phone"], 5000)
+    uid = await _user(sm, "+79995583180")
+    await _batch(api, uid, launch, [_ev(990, episode_id="episode-late-1")], schema_version=2)
+    assert (
+        await _rows(
+            sm, AnalyticsEvent.event_type == "client:app_open", AnalyticsEvent.actor_id.is_not(None)
+        )
+        == []
+    )
+    await _public(api, launch, ["Code"], 5100)
+    await _batch(api, uid, launch, [_ev(991, episode_id="episode-late-1")], schema_version=2)
+    pre = await _rows(sm, AnalyticsEvent.event_type.in_(analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST))
+    assert len(pre) == 5
+    assert all(r.actor_id == analytics.actor_id_for(uid) for r in pre), [
+        (r.event_type, r.actor_id) for r in pre
+    ]
+    # Связали — запуск закрыт: новые pre-auth строки этого запуска уже не связываются.
+    await _public(api, launch, ["Code"], 5200)
+    await _batch(api, uid, launch, [_ev(992, episode_id="episode-late-1")], schema_version=2)
+    assert len(await _rows(sm, AnalyticsEvent.actor_id.is_(None))) == 2
+
+
+async def test_preauth_link_gives_up_after_the_launch_window(
+    api: httpx.AsyncClient, sm: SM, keys_on: None
+) -> None:
+    """Окно запуска — 30 минут с его первого авторизованного батча: после него ключ «закончено»
+    ставится и без привязки, и выборка по запуску больше не делается."""
+    from redis.asyncio import Redis
+
+    launch = "launch-v2-late-02"
+    await _public(api, launch, ["Splash", "Phone"], 6000)
+    uid = await _user(sm, "+79995583181")
+    await _batch(api, uid, launch, [_ev(993)], schema_version=2)
+    key = f"analytics:prelink:{analytics.launch_hash(launch)}"
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        first = float(await client.get(key) or 0)
+        assert first > 0  # время первого батча, не «закончено»
+        await client.set(key, str(first - 31 * 60))
+        await _public(api, launch, ["Code"], 6100)
+        await _batch(api, uid, launch, [_ev(994)], schema_version=2)
+        assert await client.get(key) == "done"
+    finally:
+        await client.aclose()
+    pre = await _rows(sm, AnalyticsEvent.event_type.in_(analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST))
+    assert len(pre) == 5 and all(r.actor_id is None for r in pre)
+
+
+async def test_crm_account_never_becomes_a_person(
+    api: httpx.AsyncClient, sm: SM, keys_on: None
+) -> None:
+    """Security 12.10, L-3: учётка CRM (`admin:%`) человеком в строке не становится. Структурно
+    её не пускают на ручки приложения (403 вне /admin), а `emit` проверяет загруженный в сессию
+    `User` без запроса в базу."""
+    crm = await _user(sm, "admin:anya-v2", is_moderator=True)
+    human = await _user(sm, "+79995583190")
+    r = await api.post("/swipes/right", json={"item_id": 1}, headers=_auth(crm))
+    assert r.status_code == 403
+    async with sm() as s, s.begin():
+        # Ссылки держим, как держит их `CurrentUser` на время запроса: карта сессии слабая.
+        loaded = (await s.get(User, crm), await s.get(User, human))
+        assert all(u is not None for u in loaded)
+        analytics.emit(s, "item_withdrawn", item_id=1, actor=crm)
+        analytics.emit(s, "item_withdrawn", item_id=2, actor=human)
+    async with sm() as s, s.begin():
+        # Не загружен в сессию — проверять нечем (структурный замок выше), запроса нет.
+        analytics.emit(s, "item_withdrawn", item_id=3, actor=human)
+    rows = {r.item_id: r for r in await _rows(sm)}
+    assert rows[1].actor_id is None and rows[1].actor_kv is None
+    assert rows[2].actor_id == analytics.actor_id_for(human)
+    assert rows[3].actor_id == analytics.actor_id_for(human)
 
 
 async def test_preauth_link_window_is_30_minutes_and_10_rows(
@@ -662,7 +851,9 @@ async def test_preauth_link_window_is_30_minutes_and_10_rows(
         )
     await _batch(api, uid, launch, [_ev(821)], schema_version=2)
     rows = await _rows(
-        sm, AnalyticsEvent.launch_id == launch, AnalyticsEvent.event_type == "client:screen_view"
+        sm,
+        AnalyticsEvent.launch_id == analytics.launch_ref(launch),
+        AnalyticsEvent.event_type == "client:screen_view",
     )
     assert len(rows) == 10
     assert len(await _rows(sm, AnalyticsEvent.session_id == sid)) == 2
@@ -671,11 +862,25 @@ async def test_preauth_link_window_is_30_minutes_and_10_rows(
 # ── Ретеншн и удаление аккаунта ─────────────────────────────────────────────────────────────
 
 
+def _person_row_kw(n: int) -> dict[str, Any]:
+    """Всё, что связывает строку с путём человека (снимается вместе с ним, L-1)."""
+    return {
+        "episode_id": f"episode-ret-{n}",
+        "launch_id": f"launch-ret-{n:04d}",
+        "client_at": datetime.now(UTC) - timedelta(minutes=n),
+    }
+
+
+def _assert_detached(row: AnalyticsEvent) -> None:
+    assert (row.actor_id, row.actor_kv) == (None, analytics.ACTOR_KV_DETACHED)
+    assert (row.episode_id, row.launch_id, row.client_at) == (None, None, None)
+
+
 async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: None) -> None:
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=1, actor=1, episode_id="episode-ret-1")
-        analytics.emit(s, "swipe_right", item_id=2, actor=1, episode_id="episode-ret-2")
-        analytics.emit(s, "swipe_right", item_id=3, actor=1, episode_id="episode-ret-3")
+        analytics.emit(s, "swipe_right", item_id=1, actor=1, **_person_row_kw(1))
+        analytics.emit(s, "swipe_right", item_id=2, actor=1, **_person_row_kw(2))
+        analytics.emit(s, "swipe_right", item_id=3, actor=1, **_person_row_kw(3))
         analytics.emit(s, "client:undo", session_id="c" * 16)
         analytics.emit(s, "item_uploaded", item_id=4)
     ages = {1: 400, 2: 200, 3: 10, None: 400}
@@ -699,12 +904,10 @@ async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: Non
     await purge_session_analytics(sm, days=365, actor_days=180)
     left = {r.item_id: r for r in await _rows(sm)}
     assert set(left) == {2, 3, 4}  # 400-дневные с человеком и с сессией удалены, агрегат жив
-    assert (left[2].actor_id, left[2].actor_kv, left[2].episode_id) == (
-        None,
-        analytics.ACTOR_KV_DETACHED,
-        None,
-    )
+    _assert_detached(left[2])
     assert left[3].actor_id is not None and left[3].episode_id == "episode-ret-3"
+    assert left[3].launch_id == analytics.launch_ref("launch-ret-0003")
+    assert left[3].client_at is not None
     # Строка, с которой привязку сняли, не становится вечной: через год её всё равно удалят.
     async with sm() as s, s.begin():
         await s.execute(
@@ -716,23 +919,61 @@ async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: Non
     assert {r.item_id for r in await _rows(sm)} == {3, 4}
 
 
+async def test_key_rotation_detaches_rows_of_the_old_version(
+    sm: SM, keys_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 12.10, M-2: подняли `ACTOR_KV` и сменили ключ — первая же ночь отвязывает
+    строки прежней версии любого возраста; строки текущей версии и уже отвязанные не трогает."""
+    async with sm() as s, s.begin():
+        analytics.emit(s, "swipe_right", item_id=1, actor=1, **_person_row_kw(1))
+        analytics.emit(s, "swipe_right", item_id=2, actor=1, **_person_row_kw(2))
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(AnalyticsEvent)
+            .where(AnalyticsEvent.item_id == 2)
+            .values(**analytics.DETACH_VALUES)
+        )
+    monkeypatch.setattr(analytics, "ACTOR_KV", analytics.ACTOR_KV + 1)
+    monkeypatch.setattr(get_settings(), "analytics_actor_key", "rotated-actor-key-" + "c" * 32)
+    async with sm() as s, s.begin():
+        analytics.emit(s, "swipe_right", item_id=3, actor=1, **_person_row_kw(3))
+    await purge_session_analytics(sm, days=365, actor_days=180)
+    rows = {r.item_id: r for r in await _rows(sm)}
+    _assert_detached(rows[1])  # свежая, но под старым ключом
+    _assert_detached(rows[2])  # уже была отвязана — так и осталась
+    assert rows[3].actor_kv == analytics.ACTOR_KV and rows[3].actor_id is not None
+    assert rows[3].actor_id == analytics.actor_id_for(1)
+
+
 async def test_account_deletion_unbinds_the_person(
     api: httpx.AsyncClient, sm: SM, keys_on: None
 ) -> None:
     uid = await _user(sm, "+79995583130")
     other = await _user(sm, "+79995583131")
-    await _batch(api, uid, "launch-v2-del-001", [_ev(900, episode_id="episode-del-01")])
+    at = datetime.now(UTC).isoformat()
+    await _batch(
+        api,
+        uid,
+        "launch-v2-del-001",
+        [_ev(900, episode_id="episode-del-01", at=at)],
+        schema_version=2,
+    )
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=1, actor=uid)
-        analytics.emit(s, "swipe_right", item_id=2, actor=other)
+        analytics.emit(s, "swipe_right", item_id=1, actor=uid, **_person_row_kw(1))
+        analytics.emit(s, "swipe_right", item_id=2, actor=other, **_person_row_kw(2))
+    mine = await _rows(sm, AnalyticsEvent.actor_id == analytics.actor_id_for(uid))
+    assert len(mine) == 2 and all(r.launch_id and r.client_at for r in mine)
     await account_service.delete_account(sm, user_id=uid, storage=MemoryStorageProvider())
     rows = await _rows(sm)
     gone = analytics.actor_id_for(uid)
     assert all(r.actor_id != gone for r in rows)
     unbound = [r for r in rows if r.actor_kv == analytics.ACTOR_KV_DETACHED]
     assert len(unbound) == 2
-    assert all(r.actor_id is None and r.episode_id is None for r in unbound)
-    assert [r.actor_id for r in rows if r.item_id == 2] == [analytics.actor_id_for(other)]
+    for r in unbound:
+        _assert_detached(r)
+    kept = [r for r in rows if r.item_id == 2]
+    assert [r.actor_id for r in kept] == [analytics.actor_id_for(other)]
+    assert kept[0].launch_id is not None and kept[0].client_at is not None
 
 
 # ── Ключи и старт ────────────────────────────────────────────────────────────────────────────
@@ -866,6 +1107,130 @@ async def test_crm_activity_counts_shop_and_ignores_daily_looks(
     assert (audience["looks_total"], audience["look_users"]) == (1, 1)
 
 
+def _msk(day: date, hh: int, mm: int) -> datetime:
+    return datetime.combine(day, time(hh, mm), tzinfo=ZoneInfo(activity.TZ))
+
+
+def _load_script(name: str) -> Any:
+    """Скрипт из backend/scripts как модуль (рядом лежат его соседи: core → liveness)."""
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    return importlib.import_module(name)
+
+
+async def test_active_people_one_definition_everywhere(
+    api: httpx.AsyncClient,
+    sm: SM,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Tester 12.10, HIGH №1: активные за день / 7 / 30 дней — одно число в CRM (главная и
+    «Окупаемость»), в `services/activity.py` и в SQL `liveness_dump.py`. Окна — скользящие
+    московские дни (не 7×24 часа от «сейчас»); Даром — из журнала решений; без посевных, учёток
+    CRM, номеров команды и автоподбора образа дня."""
+    today = msk_today()
+    a = await _user(sm, "+79995583201")  # Shop сегодня → день, 7, 30
+    b = await _user(sm, "+79995583202")  # смахнула Даром в D−6, 00:01 МСК → 7, 30
+    c = await _user(sm, "+79995583203")  # свой образ в D−7, 23:59 МСК → только 30
+    e = await _user(sm, "+79995583204")  # вещь в шкаф в D−29, 00:01 МСК → только 30
+    f = await _user(sm, "+79995583205")  # примерка в D−30, 23:59 МСК → никуда
+    daily = await _user(sm, "+79995583206")  # только образ дня сегодня → никуда
+    seed = await _user(sm, "seed:v2-activity", is_seed=True)  # посев сегодня → только с SEED
+    crm = await _user(sm, "admin:v2-activity", is_moderator=True)  # учётка CRM → никуда
+    team = await _user(sm, activity.TEAM_PHONES[0])  # номер команды → никуда
+    mod = await _user(sm, "+79995583209", is_moderator=True)
+    now_msk = _msk(today, 0, 1)
+    async with sm() as s, s.begin():
+        s.add(ShopInteraction(user_id=a, outcome=ShopInteractionOutcome.HEART, lane="ADULT"))
+        s.add(
+            ItemInteraction(
+                user_id=b,
+                category_key="TOPS",
+                group_key="TOPS",
+                outcome=InteractionOutcome.SKIP,
+                created_at=_msk(today - timedelta(days=6), 0, 1),
+            )
+        )
+        s.add(Look(user_id=c, title="Свой", created_at=_msk(today - timedelta(days=7), 23, 59)))
+        s.add(
+            WardrobeItem(
+                user_id=e,
+                source_type=WardrobeSourceType.OWN,
+                original_photo_key="w/e.jpg",
+                created_at=_msk(today - timedelta(days=29), 0, 1),
+            )
+        )
+        s.add(
+            TryonCredit(
+                user_id=f,
+                wallet=CreditWallet.TRYON,
+                type=TryonCreditType.SPEND,
+                amount=-1,
+                idempotency_key="v2-activity-spend",
+                created_at=_msk(today - timedelta(days=30), 23, 59),
+            )
+        )
+        s.add(Look(user_id=daily, title="Образ дня", daily_on=today, created_at=now_msk))
+        s.add(ShopInteraction(user_id=seed, outcome=ShopInteractionOutcome.SKIP, lane="ADULT"))
+        s.add(ShopOutIntent(user_id=crm))
+        s.add(
+            ItemInteraction(
+                user_id=team,
+                category_key="TOPS",
+                group_key="TOPS",
+                outcome=InteractionOutcome.FAVORITE,
+            )
+        )
+    want = (1, 2, 4)  # день, 7 дней, 30 дней
+
+    # 1. Модуль.
+    async with sm() as s:
+        last = (await activity.active_by_day(s, days=1))[-1]
+        assert (last.day, last.dau, last.wau, last.mau) == (today, *want)
+        assert await activity.active_users(s, days=7) == want[1]
+        assert await activity.active_users(s, days=30) == want[2]
+        with_seed = (await activity.active_by_day(s, days=1, with_seed=True))[-1]
+        assert (with_seed.dau, with_seed.wau, with_seed.mau) == (2, 3, 5)
+
+    # 2. CRM: главная (день, 7 дней) и «Окупаемость» (7 и 30 дней действиями).
+    h = _auth(mod)
+    summary = (await api.get("/admin/analytics/summary", headers=h)).json()
+    assert (summary["dau_today"], summary["wau_7d"]) == want[:2]
+    assert summary["dau_series"][-1] == {"day": str(today), "count": want[0]}
+    assert len(summary["dau_series"]) == 14
+    seeded = (await api.get("/admin/analytics/summary?include_seed=true", headers=h)).json()
+    assert (seeded["dau_today"], seeded["wau_7d"]) == (2, 3)
+    for days, n in ((7, want[1]), (30, want[2])):
+        pay = (await api.get(f"/admin/analytics/payback?days={days}", headers=h)).json()
+        assert pay["active_users"] == n, days
+        # «Открывали приложение» — отдельное число под честным именем; `mau` — его старое имя.
+        assert pay["mau"] == pay["app_openers"]
+
+    # 3. Скрипт: тот же SQL исполняется в терминале контейнера.
+    url = sm.kw["bind"].url.render_as_string(hide_password=False)
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.delenv("SEED", raising=False)
+    monkeypatch.setenv("DAYS", "14")
+    liveness = _load_script("liveness_dump")
+    capsys.readouterr()
+    assert await liveness.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    day = out["active_by_day"][-1]
+    assert (day["day"], day["dau"], day["wau"], day["mau"]) == (str(today), *want)
+    assert out["actions_7d"]["active_users"] == want[1]
+    assert out["actions_30d"]["active_users"] == want[2]
+    kinds = {k["key"]: k["events"] for k in out["actions_30d"]["by_kind"]}
+    assert (kinds["shop_heart"], kinds["darom_skip"], kinds["look_create"]) == (1, 1, 1)
+
+    # core_users_dump берёт те же действия: смоук, что его SQL жив после переезда.
+    monkeypatch.setenv("MIN_DAYS", "1")
+    core = _load_script("core_users_dump")
+    assert await core.main() == 0
+    people = json.loads(capsys.readouterr().out)
+    assert people["meta"]["count_total"] >= 2
+
+
 async def test_crm_entry_funnel_keeps_linked_launches(
     api: httpx.AsyncClient, sm: SM, keys_on: None
 ) -> None:
@@ -876,6 +1241,13 @@ async def test_crm_entry_funnel_keeps_linked_launches(
     uid = await _user(sm, "+79995583160")
     mod = await _user(sm, "+79995583161", is_moderator=True)
     await _batch(api, uid, "launch-v2-fun-001", [_ev(960)], schema_version=2)
+    funnels = (await api.get("/admin/analytics/funnels", headers=_auth(mod))).json()
+    stages = {st["key"]: st["count"] for st in funnels["app_entry"]}
+    assert stages == {"app_open": 2, "screen_phone": 2, "screen_code": 1}
+    # Tester №8: после привязки доехали ещё pre-auth строки того же запуска (повторный запуск
+    # экрана кода, ретрай очереди). Они без человека, но тот же запуск — и считаются им же, а не
+    # вторым: ссылка в колонке связанных и `session_id` несвязанных — один хэш.
+    await _public(api, "launch-v2-fun-001", ["Phone", "Code"], 3200)
     funnels = (await api.get("/admin/analytics/funnels", headers=_auth(mod))).json()
     stages = {st["key"]: st["count"] for st in funnels["app_entry"]}
     assert stages == {"app_open": 2, "screen_phone": 2, "screen_code": 1}

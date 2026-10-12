@@ -41,8 +41,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-#: Свои аккаунты команды — те же, что в funnel_dump.py.
-EXCLUDE_PHONES = ("+79179187957", "+79656086813")
+#: Свои аккаунты команды — один список на CRM и все скрипты (`app/services/activity.py`, D-183).
+from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
 
 WEEKS = 10
 

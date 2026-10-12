@@ -12,8 +12,17 @@
  *
  * P3 (code-fixes.md §3.3, гейт business-analyst FR-A3): до логина работает ВТОРАЯ, отдельная
  * очередь `preQueue` → POST /analytics/public-batch без JWT. Две очереди не сообщаются между
- * собой ни в одну сторону: гард в `flush()` ниже остаётся дословно, а `preQueue` очищается в
- * момент появления токена и не персистится.
+ * собой ни в одну сторону: гард в `flush()` ниже остаётся дословно, а `preQueue` не персистится.
+ * В момент появления токена она либо уезжает публичным каналом (вход по коду — иначе экран кода
+ * не доедет до сервера и привязка §4 п.6 не сработает), либо выбрасывается (сессия восстановилась
+ * из хранилища — `client:app_open` меряет ВХОД, а не каждый холодный старт).
+ *
+ * Третья очередь — `held`: события авторизованного канала, случившиеся, пока сессия
+ * восстанавливается (`authedEventFate` → `wait`). Ждут исхода в памяти: поднялся токен — уезжают
+ * со своим заходом и временем, сессии нет — выбрасываются (tester №2, 12.10).
+ *
+ * Выход из аккаунта рвёт всё, что принадлежит прежнему человеку: новый `launch_id` и заход,
+ * пустые очереди, стёртый отложенный `client:session_end` (security L-2, 12.10).
  *
  * Аналитика v2, волна 1 (`docs/research/analytics-v2-2026-10-12`, §3 и §4 п.8): у каждого
  * события авторизованного канала есть `episode_id` — заход, в котором оно СЛУЧИЛОСЬ (штамп в
@@ -27,7 +36,7 @@ import * as Updates from 'expo-updates';
 import { AppState, Platform } from 'react-native';
 
 import { api, postNoAuth } from '../api/client';
-import { EpisodeBoundary, episodeStartFate } from './appEpisode';
+import { EPISODE_ID_RE, EpisodeBoundary, authedEventFate } from './appEpisode';
 import { resetFeedSessionSeq } from './feedSignals';
 import { mediaCounters, resetMediaCounters } from './mediaErrors';
 import { useAuth } from '../store/auth';
@@ -85,14 +94,17 @@ function uuid(): string {
   });
 }
 
-const launchId = uuid();
+/** Запуск. Новый на холодном старте и на выходе из аккаунта: строки следующего вошедшего не
+ * должны делить запуск со строками прежнего (security L-2, 12.10). */
+let launchId = uuid();
 /** Текущий заход (§3): новый на холодном старте и на каждом возвращении из фона (`beginEpisode`).
  * uuid v4 укладывается в серверный формат `EPISODE_ID_RE`. */
 let episodeId = uuid();
 /** Был ли уже заход в этом запуске: первый — холодный (`cold: true` у `client:episode_start`). */
 let episodeBegun = false;
-/** `client:episode_start`, ждущий сессии (см. `episodeStartFate`). Несёт id СВОЕГО захода. */
-let pendingStart: { episode_id: string; cold: boolean } | null = null;
+/** Поколение входа: растёт на каждом выходе из аккаунта. Асинхронная цепочка, начатая при одном
+ * человеке, сверяет его после каждого `await` и не шлёт его события под токеном следующего. */
+let authGen = 0;
 let episodeStartedAt = Date.now();
 let swipesTake = 0;
 let swipesSkip = 0;
@@ -108,6 +120,15 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
  * трёх экранах входа, а не для точного счёта. */
 const preQueue: ClientEvent[] = [];
 let preFlushTimer: ReturnType<typeof setTimeout> | null = null;
+/** Публичный батч в полёте. Авторизованный ждёт его: сервер связывает pre-auth строки запуска с
+ * человеком на ПЕРВОМ авторизованном батче (§4 п.6), и экран кода к этому моменту обязан уже
+ * лежать в базе — иначе связывать нечего, а второго шанса у запуска нет. */
+let preInflight: Promise<void> | null = null;
+
+/** События авторизованного канала, пока сессия восстанавливается (`authedEventFate` → `wait`).
+ * Уже со штампом захода и времени — того, в котором случились. Только память: персист отдал бы их
+ * на следующем старте под токен того, кто войдёт тогда. */
+const held: ClientEvent[] = [];
 
 /** D-161: на какой сборке и каком OTA сидит человек. Едет рядом с `platform` в каждом
  * авторизованном батче, бэк пишет в `users` только при смене. В дев-клиенте и Expo Go
@@ -142,6 +163,11 @@ function readBuild(): BuildFields {
  * два эпизода (P3, code-fixes.md §3.4). */
 async function post(events: ClientEvent[], batchLaunchId: string = launchId): Promise<void> {
   if (!events.length) return;
+  if (preInflight) {
+    const gen = authGen;
+    await preInflight; // экран кода — раньше первого авторизованного батча (см. `preInflight`)
+    if (gen !== authGen) return; // пока ждали, человек вышел: его события под чужим токеном не шлём
+  }
   await api('/analytics/batch', {
     method: 'POST',
     body: JSON.stringify({
@@ -180,64 +206,121 @@ function flush(): void {
  */
 function flushPre(): void {
   preFlushTimer = null;
-  // Токен появился, пока копилось (обычный случай: восстановление сессии на сплэше). Хвост
-  // выбрасываем целиком, а не досылаем: под JWT серверный session_id = sha256(token) приписал бы
-  // анонимный эпизод этому аккаунту - на общем телефоне это приписка чужого поведения.
+  // Токен появился, пока копилось, и это НЕ вход по коду (тот досылает хвост сам, в момент входа,
+  // `sendPre` из подписки ниже), а восстановление сессии на сплэше. Хвост выбрасываем целиком:
+  // `client:app_open` меряет ВХОД (доля дошедших до экрана номера), и вернувшийся с живой сессией
+  // в этот ряд попадать не должен — иначе первая ступень воронки входа раздуется всеми стартами.
   if (useAuth.getState().accessToken) {
     preQueue.length = 0;
     return;
   }
+  sendPre();
+}
+
+/** Отправить накопленную pre-auth очередь публичным каналом, прямо сейчас. */
+function sendPre(): void {
+  if (preFlushTimer != null) clearTimeout(preFlushTimer);
+  preFlushTimer = null;
   const events = preQueue.splice(0, PRE_MAX_BATCH);
   if (!events.length) return;
-  postNoAuth('/analytics/public-batch', {
+  const sent: Promise<void> = postNoAuth('/analytics/public-batch', {
     events,
     launch_id: launchId,
     platform: Platform.OS,
-  }).catch(() => undefined); // телеметрия не имеет права шуметь
+  }).then(
+    () => undefined,
+    () => undefined, // телеметрия не имеет права шуметь
+  );
+  preInflight = sent;
+  void sent.then(() => {
+    if (preInflight === sent) preInflight = null;
+  });
 }
 
 /** Обычное событие: очередь → батч раз в ~10s. Fire-and-forget, потеря при офлайне допустима. */
 export function track(type: string, props?: Props): void {
-  const event: ClientEvent = { type, client_event_id: uuid(), ...(props ? { props } : {}) };
-  if (!useAuth.getState().accessToken) {
-    // До логина событие либо едет публичным каналом, либо не едет вовсе. В `queue` оно не
-    // попадает даже на время: логин в пределах окна флаша утащил бы его под чужой JWT.
-    // Захода и времени у него нет: форма публичного канала прежняя (см. шапку).
-    if (!isPreAuthEvent(type, props)) return;
+  trackWithId(type, props);
+}
+
+/**
+ * То же, что `track`, но с известным id события — для события, которое, возможно, придётся
+ * отправить ещё раз из СЛЕДУЮЩЕГО запуска (`client:ota_update {shown}`: успешный перезапуск
+ * уносит очередь вместе с рантаймом, `OtaReloadHost`). Повтор с тем же id сервер гасит dedup'ом.
+ * `clientEventId` не того формата — берётся новый: кривой id из хранилища не должен ронять батч.
+ * Возвращает id события.
+ */
+export function trackWithId(type: string, props?: Props, clientEventId?: string): string {
+  const id = clientEventId != null && EPISODE_ID_RE.test(clientEventId) ? clientEventId : uuid();
+  const event: ClientEvent = { type, client_event_id: id, ...(props ? { props } : {}) };
+  if (!useAuth.getState().accessToken && isPreAuthEvent(type, props)) {
+    // До логина событие экранов входа едет публичным каналом. В `queue` оно не попадает даже на
+    // время: логин в пределах окна флаша утащил бы его под чужой JWT. Захода и времени у него
+    // нет: форма публичного канала прежняя (см. шапку).
     preQueue.push(event);
     if (preQueue.length > PRE_MAX_BATCH) preQueue.splice(0, preQueue.length - PRE_MAX_BATCH);
     preFlushTimer ??= setTimeout(flushPre, FLUSH_MS);
-    return;
+    return id;
   }
-  enqueue(event, episodeId);
+  route(event);
+  return id;
 }
 
-/** В авторизованную очередь, со штампом захода `episode` и временем — СЕЙЧАС, а не на флаше. */
-function enqueue(event: ClientEvent, episode: string): void {
-  queue.push({ ...event, at: new Date().toISOString(), episode_id: episode });
-  if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
-  flushTimer ??= setTimeout(flush, FLUSH_MS);
+/** Штамп захода `episode` и времени — СЕЙЧАС, в момент события, а не на флаше. */
+function stamp(event: ClientEvent, episode: string): ClientEvent {
+  return { ...event, at: new Date().toISOString(), episode_id: episode };
 }
 
-/** Дослать или выбросить ждущий `client:episode_start` (см. `episodeStartFate`). Зовётся на
- * старте захода и на каждой смене состояния входа, пока событие ждёт. */
-function settleEpisodeStart(): void {
-  const start = pendingStart;
-  if (!start) return;
+function sessionFate(): ReturnType<typeof authedEventFate> {
   const auth = useAuth.getState();
-  const fate = episodeStartFate({
+  return authedEventFate({
     token: auth.accessToken != null,
     hydrated: auth.hydrated,
     signedIn: auth.signedIn,
   });
+}
+
+/** Событие авторизованного канала текущего захода: в очередь, в ожидание сессии или никуда. */
+function route(event: ClientEvent): void {
+  const fate = sessionFate();
+  if (fate === 'send') enqueue(stamp(event, episodeId));
+  else if (fate === 'wait') hold(stamp(event, episodeId));
+}
+
+/** В авторизованную очередь; событие уже со штампом. */
+function enqueue(event: ClientEvent): void {
+  queue.push(event);
+  if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
+  flushTimer ??= setTimeout(flush, FLUSH_MS);
+}
+
+function hold(event: ClientEvent): void {
+  held.push(event);
+  if (held.length > MAX_QUEUE) held.splice(0, held.length - MAX_QUEUE);
+}
+
+/** Исход восстановления сессии для ждущих событий. Зовётся на каждой смене состояния входа. */
+function settleHeld(): void {
+  if (!held.length) return;
+  const fate = sessionFate();
   if (fate === 'wait') return;
-  pendingStart = null;
-  if (fate === 'send') {
-    enqueue(
-      { type: 'client:episode_start', client_event_id: uuid(), props: { cold: start.cold } },
-      start.episode_id,
-    );
-  }
+  const waiting = held.splice(0);
+  if (fate === 'drop') return; // сессии нет: случившееся без человека к вошедшему потом не едет
+  // В голову очереди: случились раньше всего, что встало туда после появления токена.
+  queue.unshift(...waiting);
+  if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
+  flushTimer ??= setTimeout(flush, FLUSH_MS);
+}
+
+/** Выход из аккаунта: всё, что принадлежит прежнему человеку и ещё не уехало, — выбрасываем.
+ * Дослать до сброса токена не выйдет: подписка видит состояние уже без него. */
+function forgetSignedOut(): void {
+  authGen += 1;
+  launchId = uuid();
+  queue.length = 0;
+  held.length = 0;
+  void AsyncStorage.removeItem(PENDING_KEY).catch(() => undefined);
+  // Новый заход без `client:episode_start` — см. `beginEpisode`.
+  beginEpisode({ announce: false, reset: true });
 }
 
 /**
@@ -248,7 +331,6 @@ function settleEpisodeStart(): void {
  */
 function beginEpisode({ announce, reset }: { announce: boolean; reset: boolean }): void {
   episodeId = uuid();
-  pendingStart = null;
   if (reset) {
     // Счётчики per-foreground (owner: «сколько свайпнул до закрытия»).
     episodeStartedAt = Date.now();
@@ -261,9 +343,10 @@ function beginEpisode({ announce, reset }: { announce: boolean; reset: boolean }
     resetFeedSessionSeq();
   }
   if (!announce) return;
-  pendingStart = { episode_id: episodeId, cold: !episodeBegun };
+  const cold = !episodeBegun;
   episodeBegun = true;
-  settleEpisodeStart();
+  // До восстановления сессии старт ждёт её в `held` вместе с остальными событиями захода.
+  route({ type: 'client:episode_start', client_event_id: uuid(), props: { cold } });
 }
 
 /** Факт запуска эпизода - один раз на холодный старт, из App.tsx рядом с `installTelemetry()`.
@@ -292,7 +375,6 @@ export function trackScreen(name: string): void {
 }
 
 async function sendSessionEnd(): Promise<void> {
-  if (!useAuth.getState().accessToken) return; // pre-auth эпизод — не персистим и не шлём
   // Собирается синхронно, до первого `await`: заход в штампе — тот, что кончается. Возврат на
   // передний план, пока пишется AsyncStorage, уже начнёт новый, и штамп обязан это пережить.
   const event: ClientEvent = {
@@ -312,12 +394,25 @@ async function sendSessionEnd(): Promise<void> {
       ...mediaCounters(),
     },
   };
+  if (!useAuth.getState().accessToken) {
+    // Сессия ещё восстанавливается — итог ждёт её в памяти, как прочие события захода (персист
+    // тут нельзя: досылка на следующем старте ушла бы под токен того, кто войдёт тогда). Сессии
+    // нет — pre-auth заход не шлём вовсе.
+    if (sessionFate() === 'wait') hold(event);
+    return;
+  }
+  const gen = authGen;
   // Персист ДО попытки отправки: если сеть/процесс умрут в фоне — доставим на следующем старте
   // (тот же client_event_id → серверный dedup гасит возможный дубль). Вместе с событием кладём
   // `launch_id` ТЕКУЩЕГО эпизода: досылка случается уже в другом запуске (P3, §3.4). Заход
   // (`episode_id`) едет внутри самого события.
   const pending: PendingSessionEnd = { launch_id: launchId, event };
   await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(pending)).catch(() => undefined);
+  if (gen !== authGen) {
+    // Человек вышел, пока писалось: стирание на выходе могло прийти раньше этой записи.
+    await AsyncStorage.removeItem(PENDING_KEY).catch(() => undefined);
+    return;
+  }
   try {
     await post([...queue.splice(0, MAX_BATCH - 1), event]);
     await AsyncStorage.removeItem(PENDING_KEY);
@@ -328,8 +423,9 @@ async function sendSessionEnd(): Promise<void> {
 
 async function retryPending(): Promise<void> {
   if (!useAuth.getState().accessToken) return; // дождёмся сессии — pending переживёт
+  const gen = authGen;
   const raw = await AsyncStorage.getItem(PENDING_KEY).catch(() => null);
-  if (!raw) return;
+  if (!raw || gen !== authGen) return; // вышел, пока читали: запись уже стёрта на выходе
   try {
     const parsed = JSON.parse(raw) as PendingSessionEnd | ClientEvent;
     // Старая запись (APK/бандл до P3) - голое событие без launch_id. Восстановить настоящий уже
@@ -354,8 +450,8 @@ export function installTelemetry(): void {
   AppState.addEventListener('change', (state) => {
     const edge = boundary.onChange(state);
     if (edge === 'end') {
+      // Заход, кончившийся до восстановления сессии, ждёт её целиком (`held`): и старт, и итог.
       void sendSessionEnd();
-      pendingStart = null; // заход кончился, так и не дождавшись сессии: его начало не шлём
     } else if (edge === 'start') {
       beginEpisode({ announce: true, reset: true });
       void retryPending();
@@ -363,11 +459,20 @@ export function installTelemetry(): void {
   });
   useAuth.subscribe((state, prev) => {
     // Выход из аккаунта посреди захода: дальше заход идёт без человека, а следующий вошедший
-    // не должен делить `episode_id` со строками прежнего (на общем телефоне это склейка двух
-    // людей). Новый заход без `client:episode_start` — см. `beginEpisode`.
-    if (prev.accessToken != null && state.accessToken == null) {
-      beginEpisode({ announce: false, reset: true });
+    // не должен делить с прежним ни заход, ни запуск, ни очередь (на общем телефоне это склейка
+    // двух людей). Новый заход без `client:episode_start` — см. `beginEpisode`.
+    if (prev.accessToken != null && state.accessToken == null) forgetSignedOut();
+    if (prev.accessToken == null && state.accessToken != null) {
+      // Вход по коду (до него вход был выяснен и сессии не было): экраны входа — публичным каналом
+      // СЕЙЧАС, раньше первого авторизованного батча, а не выбросом на флаше (tester №3, 12.10).
+      // Иначе код, введённый быстрее 10 с, оставлял сервер без экрана кода, и привязка §4 п.6
+      // не срабатывала. Восстановление сессии сюда не попадает — см. `flushPre`.
+      if (prev.hydrated && !prev.signedIn) sendPre();
+      void retryPending(); // итог прошлого запуска ждал сессии — она поднялась
     }
-    settleEpisodeStart(); // токен восстановился из хранилища — ждущий старт захода уезжает
+    settleHeld(); // исход восстановления: ждущие события уезжают или выбрасываются
+    // Сессии нет (не восстановилась или её не было): отложенный итог прошлого запуска — того, чья
+    // сессия кончилась. Следующий вошедший по коду не должен получить его под своим токеном.
+    if (sessionFate() === 'drop') void AsyncStorage.removeItem(PENDING_KEY).catch(() => undefined);
   });
 }

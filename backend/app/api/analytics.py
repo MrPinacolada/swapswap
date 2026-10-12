@@ -13,8 +13,9 @@
 - item_id/deal_id от клиента НЕ принимаются (вектор подмены entity-ref в анонимном потоке).
 - session_id считает СЕРВЕР из bearer (sha256[:16], закрывает carry-over S9+); launch_id (uuid
   на cold start) приходит от клиента как граница «эпизода приложения» — не ПД.
-- D-183 (оба ключа заданы): строка несёт человека (`actor_id` из JWT, только сервер), `launch_id`
-  и `episode_id` — в колонках, `session_id` NULL, props — плоские скаляры (≤ 12 ключей), у новых
+- D-183 (оба ключа заданы): строка несёт человека (`actor_id` из JWT, только сервер), ссылку на
+  запуск (`launch_ref`, не сам `launch_id`) и `episode_id` — в колонках, `session_id` NULL, props —
+  плоские скаляры с именами ключей `[a-z_]` (≤ 12 ключей), у новых
   типов схема закрыта; суточные потолки на человека; pre-auth строки запуска связываются с ним
   только после входа по коду. Без ключей всё как раньше; старые клиенты (без `episode_id` и
   `schema_version`) принимаются в обоих режимах.
@@ -181,6 +182,9 @@ _LINK_WINDOW = timedelta(minutes=30)
 _LINK_MAX_ROWS = 10
 _LINK_TTL = 2 * 86_400
 _CAP_TTL = 2 * 86_400
+#: Значение ключа запуска «связывание закончено» (связали или вышло окно); до того в ключе лежит
+#: время первого авторизованного батча запуска.
+_LINK_DONE = "done"
 
 
 def _actor_mode(user: User) -> bool:
@@ -188,25 +192,54 @@ def _actor_mode(user: User) -> bool:
     return analytics.actor_enabled() and not (user.phone or "").startswith(ADMIN_PHONE_PREFIX)
 
 
+def _link_key(launch_id: str) -> str:
+    return f"analytics:prelink:{analytics.launch_hash(launch_id)}"
+
+
+async def _mark_linked(redis: Redis, launch_id: str) -> None:
+    await redis.set(_link_key(launch_id), _LINK_DONE, ex=_LINK_TTL)
+
+
 async def _link_preauth(session: AsyncSession, redis: Redis, *, launch_id: str, actor: int) -> int:
     """Pre-auth связывание (security 12.10): строки публичного канала ЭТОГО запуска получают
-    человека — но только на первом авторизованном батче запуска (ключ в Valkey), только если в
-    этом запуске был вход по коду (`screen_view` экрана `Code` среди строк), не старше 30 минут
-    и не больше 10 самых свежих. Связанная строка теряет `session_id` и `launch_id` из props и
-    получает колонки человека — то есть становится обычной строкой с человеком.
+    человека — один раз на запуск, только если в этом запуске был вход по коду (`screen_view`
+    экрана `Code` среди строк), не старше 30 минут и не больше 10 самых свежих. Связанная строка
+    теряет `session_id` и `launch_id` из props и получает колонки человека — то есть становится
+    обычной строкой с человеком; запуск в ней — ссылка `analytics.launch_ref`, не открытый.
 
     Почему так узко: на общем телефоне или после выхода из аккаунта до входа по коду мог дойти
     другой человек; экран кода в этом же запуске — единственное, что говорит «это был он».
-    Остальные pre-auth строки запуска остаются без человека, и с его строками их ничего не
-    связывает: их `session_id` — HMAC запуска (`analytics.preauth_session_id`), а не sha256.
+
+    Ключ запуска в Valkey (tester 12.10, №3): «связывание закончено» ставится ТОЛЬКО после
+    успешной привязки (вызывающий, после коммита — `_mark_linked`) или когда у запуска вышло
+    окно — 30 минут с его первого авторизованного батча. Раньше ключ ставился на первом же батче,
+    и pre-auth события, доехавшие ПОЗЖЕ него (публичная очередь флашится своим таймером, ретраи),
+    не связывались уже никогда. До того в ключе лежит время первого батча; цена — один GET в
+    Valkey на батч и выборка по индексу (тип, время) за 30 минут, пока окно открыто.
 
     Возвращает число связанных строк.
     """
-    key = f"analytics:prelink:{analytics.launch_hash(launch_id)}"
-    if not await redis.set(key, "1", ex=_LINK_TTL, nx=True):
+    key = _link_key(launch_id)
+    state = await redis.get(key)
+    if state == _LINK_DONE:
         return 0
+    now = datetime.now(UTC).timestamp()
+    if state is None:
+        # Первый авторизованный батч запуска: запоминаем, с какого момента считать окно.
+        await redis.set(key, str(now), ex=_LINK_TTL, nx=True)
+        first = now
+    else:
+        try:
+            first = float(state)
+        except ValueError:
+            first = now
     actor_id = analytics.actor_id_for(actor)
-    if actor_id is None:
+    ref = analytics.launch_ref(launch_id)
+    if actor_id is None or ref is None:
+        return 0
+    if now - first > _LINK_WINDOW.total_seconds():
+        # Окно запуска вышло: строк моложе 30 минут, связанных с его входом, уже не будет.
+        await redis.set(key, _LINK_DONE, ex=_LINK_TTL)
         return 0
     # Обе формы: строки, записанные до включения ключа, несут голый sha256 запуска.
     sids = {analytics.preauth_session_id(launch_id), analytics.launch_hash(launch_id)}
@@ -228,19 +261,23 @@ async def _link_preauth(session: AsyncSession, redis: Redis, *, launch_id: str, 
     )
     if not code_seen:
         return 0
-    await session.execute(
+    result = await session.execute(
         update(AnalyticsEvent)
-        .where(AnalyticsEvent.id.in_([r[0] for r in rows]))
+        # `actor_id IS NULL` и в UPDATE: два параллельных батча запуска выбрали одни и те же
+        # строки, второй (READ COMMITTED перепроверит условие на свежей версии) их не тронет.
+        .where(AnalyticsEvent.id.in_([r[0] for r in rows]), AnalyticsEvent.actor_id.is_(None))
         .values(
             actor_id=actor_id,
             actor_kv=analytics.ACTOR_KV,
-            launch_id=launch_id,
+            launch_id=ref,
             session_id=None,
             # Сырой запуск в props был только у строк до включения ключа; у остальных — no-op.
             props=AnalyticsEvent.props.op("-", return_type=JSONB)(literal("launch_id", String)),
         )
     )
-    return len(rows)
+    # «Связали» в Valkey ставит вызывающий ПОСЛЕ коммита (`_mark_linked`): упади коммит — строки
+    # остались без человека, и следующий батч запуска попробует снова.
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def _actor_caps(
@@ -374,6 +411,8 @@ async def ingest_batch(
                     ev.type,
                     props=props or None,
                     actor=user.id,
+                    # В колонку ляжет `launch_ref` (emit считает его сам), не открытый запуск:
+                    # тот лежит в props строк без ключей рядом со старым `subid` (H-1).
                     launch_id=body.launch_id,
                     episode_id=ev.episode_id,
                     schema_version=body.schema_version,
@@ -393,6 +432,8 @@ async def ingest_batch(
         # user_changed без единого принятого события — тоже коммит: иначе смена платформы или
         # версии тихо терялась бы на батче, целиком отсеянном allowlist'ом старого APK.
         await session.commit()
+    if linked:
+        await _mark_linked(redis, body.launch_id)  # только после коммита (tester 12.10, №3)
     return Response(status_code=204)
 
 
@@ -552,10 +593,10 @@ async def ingest_public_batch(
     стабильного, IP в строку не пишется - он проходит только через rate-limit, как у
     `/analytics/acquisition` (A3-FR-03).
 
-    `session_id = sha256(launch_id)[:16]`, а не NULL: строки с `session_id` чистятся по
-    365-дневной политике, а агрегатные без него живут вечно - вечный анонимный поток был бы
-    лишним вопросом к legal. Плюс события одного запуска склеиваются между собой без нового
-    идентификатора.
+    `session_id = sha256(launch_id)[:16]` (с D-183 при включённой привязке — `launch_ref`), а не
+    NULL: строки с `session_id` чистятся по 365-дневной политике, а агрегатные без него живут
+    вечно - вечный анонимный поток был бы лишним вопросом к legal. Плюс события одного запуска
+    склеиваются между собой без нового идентификатора.
     """
     settings = get_settings()
     ip = client_ip(request, settings)
@@ -587,9 +628,12 @@ async def ingest_public_batch(
     if (int(spent) if spent is not None else 0) >= settings.public_analytics_global_per_day:
         _log.warning("[analytics public] drop batch: global_daily_cap")
         return Response(status_code=204)
-    # D-183: с включённой привязкой — HMAC запуска, а сам запуск в props не кладётся. Строки
-    # человека несут `launch_id` в открытом виде; голый sha256 и сырой запуск здесь сводили бы с
-    # ними непривязанные pre-auth-строки любым читателем базы (тест-замок security 12.10).
+    # D-183: с включённой привязкой `session_id` — `launch_ref` (HMAC запуска), а сам запуск в
+    # props не кладётся. Тот же хэш лежит в колонке `launch_id` строк человека этого запуска —
+    # намеренно (tester 12.10, №8): связанные и запоздавшие несвязанные строки одного запуска
+    # воронка входа считает ОДНИМ запуском. Обе стороны — только pre-auth экраны входа; ни токена,
+    # ни метки магазина в них нет, а из открытого запуска (props старых строк) ссылку без ключа
+    # не посчитать (security 12.10, H-1).
     actor_on = analytics.actor_enabled()
     sid = analytics.preauth_session_id(body.launch_id)
     platform = body.platform if body.platform in ("android", "ios") else None

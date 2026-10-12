@@ -18,14 +18,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
+from app.models.user import User, is_admin_phone
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
 _FORBIDDEN_PROP_KEYS = frozenset(
@@ -93,7 +96,18 @@ ACTOR_KV = 1
 ACTOR_KV_DETACHED = 0
 _ACTOR_DOMAIN = "actor:v1:"
 _SUBID_DOMAIN = "subid:"
-_PREAUTH_DOMAIN = "preauth:v1:"
+_LAUNCH_DOMAIN = "launch:v1:"
+#: Что снимается со строки вместе с человеком (180 дней, удаление аккаунта, смена ключа): всё,
+#: что связывает строку с его путём. `launch_id` и `client_at` тоже (security 12.10, L-1): по
+#: ссылке на запуск и точному времени устройства отвязанные строки одного запуска снова
+#: собирались бы в путь, только без подписи. Одно место для ретеншна и `account_service`.
+DETACH_VALUES: dict[str, Any] = {
+    "actor_id": None,
+    "actor_kv": ACTOR_KV_DETACHED,
+    "episode_id": None,
+    "launch_id": None,
+    "client_at": None,
+}
 #: Что вырезается из props строки с человеком (security 12.10): товар и магазин рядом с
 #: человеком и временем — это тот же уход в магазин, что лежит в `shop_out_clicks` с меткой
 #: партнёра. Даромовский `item_id` остаётся: у Даром нет партнёрской цепочки.
@@ -136,19 +150,35 @@ def subid(token: str | None) -> str:
     return hashlib.sha256(token.encode()).hexdigest()[:16]
 
 
+def launch_ref(launch_id: str) -> str | None:
+    """Ссылка на запуск в строке с человеком: HMAC(`ANALYTICS_ACTOR_KEY`, "launch:v1:" +
+    launch_id)[:16]; None без ключа. Открытый `launch_id` в строку человека не пишется НИКОГДА.
+
+    Почему (security 12.10, H-1; tester 12.10, №4): до включения ключей — и в старых строках, и в
+    режиме без ключей — открытый запуск лежит в props рядом с `session_id` = sha256(токена), то
+    есть рядом со старой партнёрской меткой `subid`. Тот же запуск открытым текстом в колонке
+    строки человека давал цепочку «метка магазина → строка без человека → запуск → человек»
+    одним джойном. Без ключа ссылку из открытого запуска не посчитать.
+
+    Тот же хэш — `session_id` строк публичного pre-auth канала при включённой привязке
+    (`preauth_session_id`): связанные строки запуска (колонка `launch_id`) и несвязанные
+    (`session_id`) склеиваются в CRM как ОДИН запуск (`coalesce(session_id, launch_id)`,
+    tester 12.10 №8)."""
+    key = get_settings().analytics_actor_key
+    if not key:
+        return None
+    return _hmac_hex(key, f"{_LAUNCH_DOMAIN}{launch_id}")[:16]
+
+
 def preauth_session_id(launch_id: str) -> str:
     """`session_id` строк публичного pre-auth канала (P3) для запуска `launch_id`.
 
-    С включённой привязкой — HMAC(`ANALYTICS_ACTOR_KEY`, launch_id): строки человека несут
-    `launch_id` в открытом виде, и голый sha256 от него сводил бы их с непривязанными
-    pre-auth-строками того же запуска (выход из аккаунта, вход без экрана кода, строки старше
-    окна связывания) любым читателем базы — тест-замок security 12.10 «строка без человека не
-    делит с его строками ни session, ни launch, ни episode». Без ключа — прежний `launch_hash`.
+    С включённой привязкой — `launch_ref` (HMAC запуска), а не голый sha256: открытый запуск
+    лежит в props старых строк, и sha256 от него посчитает любой читатель базы. Без привязки —
+    прежний `launch_hash`.
     """
-    key = get_settings().analytics_actor_key
-    if key and actor_enabled():
-        return _hmac_hex(key, f"{_PREAUTH_DOMAIN}{launch_id}")[:16]
-    return launch_hash(launch_id)
+    ref = launch_ref(launch_id) if actor_enabled() else None
+    return ref if ref is not None else launch_hash(launch_id)
 
 
 #: Окно, в котором принимается время устройства (`at`): батч доезжает до 48 ч (досылка
@@ -183,6 +213,22 @@ def _strip_for_actor(props: dict[str, Any] | None) -> dict[str, Any] | None:
     return kept or None
 
 
+def _crm_account_in_session(session: AsyncSession, user_id: int) -> bool:
+    """Security 12.10, L-3: учётка CRM (`admin:%`, D-138) человеком в строке не становится — как
+    и в батче (`api/analytics._actor_mode`). Без запроса в базу: смотрим только объект `User`,
+    УЖЕ загруженный в эту сессию (на HTTP-путях это `CurrentUser` — он и сессия общие), и только
+    его загруженные поля (`state.dict`: истёкший атрибут не догружается, иначе async-сессия
+    упала бы на ленивой загрузке). Не загружен — проверять нечем, и не нужно: основной замок
+    структурный — `get_current_user` не пускает учётку CRM ни на одну ручку вне `/admin` (403),
+    а пути CRM пишут события без человека."""
+    key = sa_inspect(User).identity_key_from_primary_key((user_id,))
+    obj = getattr(session, "sync_session", session).identity_map.get(key)
+    if obj is None:
+        return False
+    phone = sa_inspect(obj).dict.get("phone")
+    return isinstance(phone, str) and is_admin_phone(phone)
+
+
 def emit(
     session: AsyncSession,
     event_type: str,
@@ -202,14 +248,20 @@ def emit(
     D-183: `actor` — user_id того, кто совершил действие. При включённой привязке строка
     получает `actor_id`/`actor_kv`, `session_id` в ней NULL, из props вырезаны `product_id` и
     `store_id`; `launch_id` / `episode_id` / `schema_version` / `client_at` пишутся ТОЛЬКО в
-    строку с человеком (в строке без него эпизод связал бы её с его строками). Привязка
-    выключена — `actor` игнорируется, и строка ровно та же, что до D-183.
+    строку с человеком (в строке без него эпизод связал бы её с его строками). `launch_id`
+    передаётся открытым, а в колонку ложится его ссылка `launch_ref` — открытый запуск в строку
+    человека не попадает ни одним путём (H-1). Привязка выключена — `actor` игнорируется, и
+    строка ровно та же, что до D-183. Учётка CRM человеком не становится (L-3).
     """
     if props:
         leaked = sorted(k for k in props if _prop_key_forbidden(k))
         if leaked:
             raise ValueError(f"analytics props must not contain PD keys: {leaked}")
-    actor_col = actor_id_for(actor) if actor is not None and actor_enabled() else None
+    actor_col = (
+        actor_id_for(actor)
+        if actor is not None and actor_enabled() and not _crm_account_in_session(session, actor)
+        else None
+    )
     if actor_col is not None:
         session.add(
             AnalyticsEvent(
@@ -220,7 +272,7 @@ def emit(
                 props=_strip_for_actor(props),
                 actor_id=actor_col,
                 actor_kv=ACTOR_KV,
-                launch_id=launch_id,
+                launch_id=launch_ref(launch_id) if launch_id else None,
                 episode_id=episode_id,
                 schema_version=schema_version,
                 client_at=client_at,
@@ -508,6 +560,11 @@ CLIENT_RESERVED_PROP_KEYS = frozenset(
 ACTOR_PROPS_MAX_KEYS = 12
 ACTOR_PROPS_MAX_STR = 64
 ACTOR_PROPS_MAX_ABS = 10_000_000
+#: Имя ключа props строки с человеком (security 12.10, M-1): только строчные латинские буквы и
+#: подчёркивание. Значения ограничены формой, а имя ключа — нет: в нём самом уезжали бы данные
+#: (`{"ivanova_moskva": true}`, id в имени, кириллица в обход денилиста по подстрокам).
+#: Все ключи нынешних клиентов в набор укладываются (`schema_v` снимается до проверки).
+_ACTOR_PROP_KEY_RE = re.compile(r"[a-z_]{1,40}")
 
 
 def actor_props_violation(props: dict[str, Any]) -> str | None:
@@ -515,6 +572,8 @@ def actor_props_violation(props: dict[str, Any]) -> str | None:
     это «поля нет», а не данные (старые клиенты так шлют необязательные поля)."""
     if len(props) > ACTOR_PROPS_MAX_KEYS:
         return "props_too_many_keys"
+    if not all(isinstance(k, str) and _ACTOR_PROP_KEY_RE.fullmatch(k) for k in props):
+        return "props_bad_key"
     for value in props.values():
         if value is None or isinstance(value, bool):
             continue

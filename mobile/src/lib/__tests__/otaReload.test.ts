@@ -24,7 +24,9 @@ import {
   isOpening,
   nextOtaFail,
   otaPaused,
+  parseOtaApplied,
   parseOtaFail,
+  pendingWaitStep,
   shouldCheckForOtaUpdate,
   shouldForceUpdate,
   tryOnBlocksReload,
@@ -126,6 +128,34 @@ describe('память о неудачах: две подряд на одном 
   });
 });
 
+describe('отметка перезапуска: что новый бандл досылает за старый', () => {
+  it('полная отметка — со стадией показа для повтора', () => {
+    const raw = JSON.stringify({ from: 'a', cold: true, ms: 1200, shown: { id: 'shown-0001', ms: 40 } });
+    expect(parseOtaApplied(raw)).toEqual({
+      from: 'a',
+      cold: true,
+      ms: 1200,
+      shown: { id: 'shown-0001', ms: 40 },
+    });
+  });
+
+  it('отметка без показа (бандл до этой правки) — повторять нечего, applied едет как раньше', () => {
+    expect(parseOtaApplied('{"from":null,"cold":false,"ms":5}')).toEqual({
+      from: null,
+      cold: false,
+      ms: 5,
+      shown: null,
+    });
+  });
+
+  it('мусор — без событий; кривой показ — без повтора', () => {
+    expect(parseOtaApplied(null)).toBeNull();
+    expect(parseOtaApplied('{')).toBeNull();
+    expect(parseOtaApplied('null')).toBeNull();
+    expect(parseOtaApplied('{"shown":{"id":1,"ms":2}}')?.shown).toBeNull();
+  });
+});
+
 describe('потолки ожидания (UX-гейт 12.10)', () => {
   it('холодный старт 8 с, возврат 5 с, решение 2,5 с, полоска не раньше 600 мс', () => {
     expect(OTA_COLD_LIMIT_MS).toBe(8_000);
@@ -138,8 +168,66 @@ describe('потолки ожидания (UX-гейт 12.10)', () => {
     const text = host();
     expect(text).toMatch(/within\(Updates\.checkForUpdateAsync\(\), OTA_DECIDE_MS\)/);
     expect(text).toMatch(/within\(Updates\.fetchUpdateAsync\(\), limit\)/);
-    expect(text).toContain("hide('timeout')");
-    expect(text).toContain("report('timeout'");
+    expect(text).toContain("giveUp('timeout'");
+    expect(text).toContain("report(reason === 'timeout' ? 'timeout' : 'failed'");
+  });
+});
+
+describe('таймаут — тоже неудача (tester №5, 12.10)', () => {
+  it('каждый таймаут идёт через `giveUp`, а `giveUp` запоминает неудачу бандла', () => {
+    // Иначе на медленной сети каждый холодный старт стоил бы до 8 с экрана без суточной паузы.
+    const text = host();
+    expect(text).not.toContain("hide('timeout')"); // мимо `giveUp` таймаут не гасят
+    const body = /const giveUp = useCallback\(([\s\S]*?)\n {2}\);/.exec(text)?.[1] ?? '';
+    expect(body).toContain('hide(reason, detail)');
+    expect(body).toContain('void rememberFail(updateId)');
+    // Скачивание шло с нативного старта и не уложилось — тот же путь.
+    expect(text).toMatch(/waited === 'timeout'\) return giveUp\('timeout'/);
+  });
+
+  it('пока бандл качает нативный модуль, неудача пишется по id из проверки', () => {
+    // На медленной сети холодный старт застаёт именно это скачивание. Без id `rememberFail(null)`
+    // ничего не пишет, и пауза не включилась бы никогда.
+    expect(host()).toContain('let updateId = pendingId.current ?? availableId.current');
+  });
+
+  it('две неудачи подряд — сутки без экрана, даже если обе были таймаутами', () => {
+    const now = 1_000_000;
+    const twice = nextOtaFail(nextOtaFail(null, 'slow', now), 'slow', now + 1);
+    expect(otaPaused(twice, 'slow', now + 2)).toBe(true);
+  });
+});
+
+describe('pendingWaitStep: ожидание нативного скачивания', () => {
+  const base = { pending: false, error: undefined, errorAtStart: undefined, now: 0, until: 5_000 };
+
+  it('бандл в слоте — готово', () => {
+    expect(pendingWaitStep({ ...base, pending: true })).toBe('ready');
+    // Даже если рядом висит ошибка: бандл важнее.
+    expect(pendingWaitStep({ ...base, pending: true, error: new Error('x') })).toBe('ready');
+  });
+
+  it('скачивание упало ПОСЛЕ начала ожидания — выходим сразу, а не по потолку', () => {
+    expect(pendingWaitStep({ ...base, error: new Error('network'), now: 300 })).toBe('failed');
+  });
+
+  it('ошибка, висевшая до начала ожидания, — про прошлое скачивание: ждём дальше', () => {
+    const old = new Error('old');
+    expect(pendingWaitStep({ ...base, error: old, errorAtStart: old, now: 300 })).toBeNull();
+    // А новая ошибка поверх старой — уже про это скачивание.
+    expect(pendingWaitStep({ ...base, error: new Error('new'), errorAtStart: old })).toBe('failed');
+  });
+
+  it('потолок вышел — таймаут; до него — ждём', () => {
+    expect(pendingWaitStep({ ...base, now: 4_999 })).toBeNull();
+    expect(pendingWaitStep({ ...base, now: 5_000 })).toBe('timeout');
+  });
+
+  it('хост спрашивает этот шаг и сверяет ошибку со снимком на старте ожидания', () => {
+    const text = host();
+    expect(text).toContain('const errorAtStart = downloadErr.current');
+    expect(text).toMatch(/pendingWaitStep\(\{[\s\S]{0,160}error: downloadErr\.current/);
+    expect(text).toMatch(/downloadErr\.current = downloadError/);
   });
 });
 
@@ -189,19 +277,49 @@ describe('tryOnBlocksReload — примерка держит перезагру
     // Возврат из внешней активности отмечается в обоих местах, откуда из шторки можно уйти.
     expect(sheet).toMatch(/setExternalPending\(true\)/);
   });
+
+  it('шторка примерки ОБРАЗА держит перезагрузку, пока человек в браузере ЮKassa (tester №6)', () => {
+    const sheet = src('src/components/wardrobe/LookTryOnSheet.tsx');
+    expect(sheet).toMatch(/externalPending \? holdReload\('tryon'\) : undefined/);
+    // Метка встаёт ДО ухода в браузер: после `await` было бы поздно — возврат уже случился.
+    const buy = /const buy = useCallback\(([\s\S]*?)\n {4}\}, \[/.exec(sheet)?.[1] ?? '';
+    const mark = buy.indexOf('setExternalPending(true)');
+    const purchase = buy.indexOf('await startPurchase(');
+    expect(mark).toBeGreaterThan(-1);
+    expect(purchase).toBeGreaterThan(mark);
+    // Снимается закрытием шторки, а не возвращением из фона (порядок слушателей AppState не
+    // гарантирован, и снятие на нём проигрывало бы гонку с решением о перезапуске).
+    expect(sheet).toMatch(/onDismiss=\{\(\) => \{[\s\S]{0,120}setExternalPending\(false\)/);
+    const appStateHandler = /AppState\.addEventListener\('change', \(next\) => \{([\s\S]*?)\}\);/.exec(sheet)?.[1] ?? '';
+    expect(appStateHandler).not.toBe('');
+    expect(appStateHandler).not.toContain('setExternalPending');
+  });
 });
 
 describe('экран: предохранители перезапуска', () => {
-  it('сторож взводится ДО вызова и не зависит от промиса', () => {
-    // При УСПЕХЕ `reloadAsync()` не резолвится никогда — рантайм умирает вместе с промисом.
+  it('сторож взводится ДО записи отметки и ДО вызова и не зависит от промиса', () => {
+    // При УСПЕХЕ `reloadAsync()` не резолвится никогда — рантайм умирает вместе с промисом. А
+    // зависшая запись хранилища без сторожа держала бы экран вечно (security L-4, 12.10).
     const text = host();
     const watchdog = text.indexOf('const watchdog = setTimeout(');
+    const write = text.indexOf('await AsyncStorage.setItem(OTA_APPLIED_KEY');
     const reload = text.indexOf('Updates.reloadAsync()');
     expect(watchdog).toBeGreaterThan(-1);
-    expect(reload).toBeGreaterThan(-1);
-    expect(watchdog).toBeLessThan(reload);
+    expect(write).toBeGreaterThan(watchdog);
+    expect(reload).toBeGreaterThan(write);
     expect(text).toContain('OTA_WATCHDOG_MS');
     expect(OTA_WATCHDOG_MS).toBe(3_000);
+  });
+
+  it('сторож сдался, пока писалась отметка, — перезапуска поверх живого приложения нет', () => {
+    const text = host();
+    const write = text.indexOf('await AsyncStorage.setItem(OTA_APPLIED_KEY');
+    const giveUpGuard = text.indexOf('if (lost) return;', write);
+    const reload = text.indexOf('Updates.reloadAsync()');
+    expect(giveUpGuard).toBeGreaterThan(write);
+    expect(giveUpGuard).toBeLessThan(reload);
+    // Неудача считается один раз на попытку: сторож и отказ промиса могут прийти оба.
+    expect(text).toMatch(/const giveUp = useCallback\(\s*\([\s\S]{0,260}if \(release\.current == null\) return;/);
   });
 
   it('второй предохранитель — отказ промиса, и ветки успеха у него нет', () => {
@@ -235,8 +353,26 @@ describe('экран: предохранители перезапуска', () =
     const lib = src('src/lib/otaReload.ts');
     expect(lib).toMatch(/export type OtaStage = 'shown' \| 'applied' \| 'timeout' \| 'failed' \| 'cancelled'/);
     const text = host();
-    expect(text).toContain("track('client:ota_update', { stage, cold, ms: Date.now() - startedAt })");
-    expect(text).not.toMatch(/track\([^)]*message/);
+    expect(text).toContain(
+      "trackWithId('client:ota_update', { stage, cold, ms: Date.now() - startedAt })",
+    );
+    expect(text).not.toMatch(/track(WithId)?\([^)]*message/);
+  });
+
+  it('события прошлого перезапуска ставятся в очередь, и только ПОТОМ стирается отметка', () => {
+    // tester №2, 12.10: на холодном старте токена ещё нет, события ждут восстановления сессии в
+    // телеметрии. Стёртая раньше отметка при смерти процесса в эту секунду уносила их без следа.
+    const text = host();
+    const effect = text.slice(text.indexOf('Холодный старт: события от прошлого перезапуска'));
+    const shownAgain = effect.indexOf("stage: 'shown'");
+    const applied = effect.indexOf("stage: 'applied'");
+    const erase = effect.indexOf('await AsyncStorage.removeItem(OTA_APPLIED_KEY)');
+    expect(shownAgain).toBeGreaterThan(-1);
+    expect(applied).toBeGreaterThan(-1);
+    expect(erase).toBeGreaterThan(applied);
+    expect(erase).toBeGreaterThan(shownAgain);
+    // Показ повторяется с ТЕМ ЖЕ id: доехавший до перезапуска дубль гасит серверный dedup.
+    expect(effect).toMatch(/mark\.shown\.id,?\s*\)/);
   });
 
   it('прогресс неопределённый: ни процентов, ни спиннера, ни хаптики', () => {
@@ -301,8 +437,9 @@ describe('реестр занятости', () => {
     expect(text).toMatch(/holdingReload\(OTA_OVERLAY\)/);
   });
 
-  it('метки ставят все четыре места, которые перезагрузка обнуляет', () => {
+  it('метки ставят все места, которые перезагрузка обнуляет', () => {
     expect(src('src/components/feed/TryOnSheet.tsx')).toContain("holdReload('tryon')");
+    expect(src('src/components/wardrobe/LookTryOnSheet.tsx')).toContain("holdReload('tryon')");
     expect(src('src/screens/deal/DealChatScreen.tsx')).toContain("holdReload('chat-draft')");
     expect(src('src/screens/upload/UploadItemScreen.tsx')).toContain("holdReload('item-form')");
     // Аплоады метку не ставят — их считает сам транспорт, чтобы список call-site'ов не разъезжался.

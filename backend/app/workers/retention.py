@@ -538,11 +538,18 @@ async def purge_session_analytics(
     (session_id IS NULL) остаются вечными by design (D-34): в них нечего деанонимизировать.
 
     D-183: строки С ЧЕЛОВЕКОМ — тот же потолок 12 месяцев (`days`), а раньше, через
-    `actor_days` (180), с них снимается привязка: `actor_id` и `episode_id` обнуляются,
-    `actor_kv` = 0 («была привязана»). Метка нужна ровно для удаления: строка без человека и без
-    сессии иначе выглядела бы агрегатной и жила бы вечно, вопреки обещанию «не более 12
-    месяцев». Порядок — сначала удаление, потом снятие привязки: наоборот строки старше года
-    успели бы потерять человека раньше, чем их удалят, и это было бы то же самое, только дольше.
+    `actor_days` (180), с них снимается привязка: `actor_id`, `episode_id`, ссылка на запуск и
+    время устройства обнуляются (`analytics.DETACH_VALUES`, security 12.10 L-1), `actor_kv` = 0
+    («была привязана»). Метка нужна ровно для удаления: строка без человека и без сессии иначе
+    выглядела бы агрегатной и жила бы вечно, вопреки обещанию «не более 12 месяцев». Порядок —
+    сначала удаление, потом снятие привязки: наоборот строки старше года успели бы потерять
+    человека раньше, чем их удалят, и это было бы то же самое, только дольше.
+
+    Смена ключа (security 12.10, M-2): привязка снимается и со строк ЛЮБОГО возраста, у которых
+    `actor_kv` не текущая версия (`analytics.ACTOR_KV`). Ключ сменили — новые строки человека
+    пишутся под новой версией, старые под новым ключом уже не находятся ни удалением аккаунта, ни
+    путём человека, и держать их привязанными незачем; первая же ночь после выката их отвязывает.
+    Процедура — в D-183 («Смена ключа»).
     """
     cutoff = datetime.now(UTC) - timedelta(days=days)
     async with sm() as session, session.begin():
@@ -557,21 +564,19 @@ async def purge_session_analytics(
             )
         )
         removed = cast("CursorResult[Any]", result).rowcount or 0
+        # У строки с человеком `actor_kv` ≥ 1 всегда (0 бывает только у отвязанных, а у них
+        # `actor_id` уже NULL), поэтому «не текущая версия» здесь и значит «не 0 и не текущая».
+        # `is_distinct_from` — чтобы и NULL (строки быть не должно) не держал привязку вечно.
+        stale = AnalyticsEvent.actor_kv.is_distinct_from(analytics.ACTOR_KV)
         if actor_days is not None:
             actor_cutoff = datetime.now(UTC) - timedelta(days=actor_days)
-            detached = await session.execute(
-                update(AnalyticsEvent)
-                .where(
-                    AnalyticsEvent.actor_id.is_not(None),
-                    AnalyticsEvent.created_at < actor_cutoff,
-                )
-                .values(
-                    actor_id=None,
-                    actor_kv=analytics.ACTOR_KV_DETACHED,
-                    episode_id=None,
-                )
-            )
-            removed += cast("CursorResult[Any]", detached).rowcount or 0
+            stale = or_(stale, AnalyticsEvent.created_at < actor_cutoff)
+        detached = await session.execute(
+            update(AnalyticsEvent)
+            .where(AnalyticsEvent.actor_id.is_not(None), stale)
+            .values(**analytics.DETACH_VALUES)
+        )
+        removed += cast("CursorResult[Any]", detached).rowcount or 0
         # Security 21.09 (M-4): `shop_out_clicks.subid` — тот же session-псевдоним, тот же
         # потолок. Строка остаётся для сверки с кабинетом сети, псевдоним обнуляется.
         clicks = await session.execute(
