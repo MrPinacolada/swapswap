@@ -80,7 +80,7 @@ const blocked = (role: 'me' | 'wish', slug: string) =>
       >
         <div class="ag__media">
           <MbImage
-            :src="`/mood/animal-${a.slug}.jpg`"
+            :src="`/mood-img/animal-${a.slug}.jpg`"
             :alt="a.name"
             ratio="1 / 1"
             @missing="noImage[a.slug] = true"

@@ -1,6 +1,6 @@
 # Источники картинок анкеты «Твой мудборд»
 
-Все файлы лежат в `frontend-landing/public/mood/`. Источник — только unsplash.com под Unsplash License
+Все файлы лежат в `frontend-landing/public/mood-img/`. Источник — только unsplash.com под Unsplash License
 (https://unsplash.com/license): бесплатно, коммерческое использование разрешено, указание автора не обязательно.
 Unsplash+ не использовался: такие фото отдают 403 на бесплатной ссылке скачивания, и все они отсеяны на этом шаге.
 

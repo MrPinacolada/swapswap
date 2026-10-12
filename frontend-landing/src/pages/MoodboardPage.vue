@@ -604,7 +604,7 @@ onBeforeUnmount(() => {
           <template v-else-if="screen.kind === 'dir' && dirOf(screen)">
             <MbImage
               :key="`img-${screen.id}`"
-              :src="`/mood/dir-${dirOf(screen)!.n}.jpg`"
+              :src="`/mood-img/dir-${dirOf(screen)!.n}.jpg`"
               :alt="dirOf(screen)!.title"
               ratio="4 / 3"
               eager
@@ -654,7 +654,7 @@ onBeforeUnmount(() => {
           <template v-else-if="screen.kind === 'plant' && plantOf(screen)">
             <MbImage
               :key="`img-${screen.id}`"
-              :src="`/mood/plant-${plantOf(screen)!.slug}.jpg`"
+              :src="`/mood-img/plant-${plantOf(screen)!.slug}.jpg`"
               :alt="plantOf(screen)!.name"
               ratio="4 / 3"
               eager

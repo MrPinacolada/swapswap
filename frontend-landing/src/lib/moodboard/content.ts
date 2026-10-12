@@ -582,7 +582,7 @@ export interface PhotoSlot {
   kind: PhotoKind
   title: string
   line: string
-  /** Есть пара картинок-примеров `public/mood/photo-{kind}-{good|bad}.jpg`. */
+  /** Есть пара картинок-примеров `public/mood-img/photo-{kind}-{good|bad}.jpg`. */
   examples: boolean
 }
 

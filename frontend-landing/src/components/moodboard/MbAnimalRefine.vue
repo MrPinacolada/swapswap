@@ -58,7 +58,7 @@ function setNote(e: Event) {
         />
         <span class="ar__catBox" aria-hidden="true"></span>
         <MbImage
-          :src="`/mood/cat-${c.value}.jpg`"
+          :src="`/mood-img/cat-${c.value}.jpg`"
           alt=""
           ratio="1 / 1"
           class="ar__catImg"

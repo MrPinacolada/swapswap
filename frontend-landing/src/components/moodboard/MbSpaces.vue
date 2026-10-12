@@ -52,7 +52,7 @@ function toggle(slug: SpaceSlug) {
           @click="toggle(sp.slug)"
         >
           <MbImage
-            :src="`/mood/space-${sp.slug}.jpg`"
+            :src="`/mood-img/space-${sp.slug}.jpg`"
             alt=""
             ratio="4 / 3"
             class="sp__img"

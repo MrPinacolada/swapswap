@@ -17,7 +17,7 @@ const store = useMood()
 
 /** Какие картинки-примеры не загрузились: пара прячется, только если нет обеих. */
 const missing = reactive<Record<string, boolean>>({})
-const exampleSrc = (kind: string, which: 'good' | 'bad') => `/mood/photo-${kind}-${which}.jpg`
+const exampleSrc = (kind: string, which: 'good' | 'bad') => `/mood-img/photo-${kind}-${which}.jpg`
 const pairVisible = (kind: string) => !(missing[`${kind}-good`] && missing[`${kind}-bad`])
 
 const showFav2 = computed(() => !!store.state.photos.fav1 || !!store.state.photos.fav2)
