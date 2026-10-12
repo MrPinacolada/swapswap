@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.user import User, is_admin_phone
+from app.services import push_copy
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
 _FORBIDDEN_PROP_KEYS = frozenset(
@@ -929,8 +930,6 @@ _COUNT = _Int(0, 10_000_000)
 _MS = _Int(0, _MS_MAX)
 #: Номер шага, цикла, показа в сессии — малые целые.
 _SMALL = _Int(0, 1000)
-#: Открытое множество служебных имён (значение задаёт код, не человек): только `[a-z0-9_]`.
-_TOKEN = re.compile(r"[a-z0-9_]{1,40}")
 _WARDROBE_BUCKETS = frozenset({"0", "1-2", "3-5", "6-11", "12+"})
 _PUSH_TRIGGERS = frozenset(
     {"first_item", "first_request", "second_chance", "banner", "shop_heart", "unknown"}
@@ -983,9 +982,11 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
             "duration_sec": _MS,
             "media_retry": _COUNT,
             "media_fail": _COUNT,
-            "sw_shop": _Int(0, 10_000),
-            "sw_kids": _Int(0, 10_000),
-            "sw_free": _Int(0, 10_000),
+            # Потолок как у прочих счётчиков: при прежних 10 000 марафонский заход терял ВСЁ
+            # событие (вне диапазона = дроп), а с ним длительность и экраны.
+            "sw_shop": _COUNT,
+            "sw_kids": _COUNT,
+            "sw_free": _COUNT,
         }
     ),
     "client:screen_view": PropSchema({"screen": CLIENT_SCREENS}, frozenset({"screen"})),
@@ -1037,8 +1038,10 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
     "client:push_settings_open": PropSchema(
         {"trigger": _PUSH_TRIGGERS, "step": _SMALL, "cycle": _SMALL, "via": _PUSH_VIA}
     ),
-    # Тип пуша из payload (`deal:requested`, `shop:price_drop`, …): задаёт сервер, не человек.
-    "client:push_opened": PropSchema({"event_type": re.compile(r"[a-z_]{1,24}(:[a-z_]{1,32})?")}),
+    # Тип пуша из payload: только те, что сервер шлёт (каталог текстов `push_copy`, там же
+    # трёхчастные `item:moderated:*`, которые прежний шаблон ронял). Новый пуш без строки в
+    # каталоге получил бы запасной текст, так что каталог — полный список.
+    "client:push_opened": PropSchema({"event_type": push_copy.known_event_types()}),
     "client:push_registered": PropSchema({"platform": frozenset({"android", "ios"})}),
     "client:claim_stub": PropSchema(
         {
@@ -1059,7 +1062,7 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
             "first": _BOOL,
             "shown_ms": _MS,
             "reason": frozenset({"timeout", "keep", "swipe", "close", "nav", "reset"}),
-            "mode": _TOKEN,  # старые бандлы: поля больше нет, вид один
+            # `mode` нет: вид один, а у старых бандлов поле вырезается как незнакомое.
         }
     ),
     "client:banner_shown": PropSchema(

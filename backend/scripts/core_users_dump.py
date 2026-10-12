@@ -35,6 +35,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -42,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
+from zoneinfo import ZoneInfo
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
@@ -134,6 +136,11 @@ def _hid(secret: bytes, uid: int) -> str:
 
 def _iso(v: Any) -> str | None:
     return v.isoformat() if v is not None else None
+
+
+def _day(v: datetime | None) -> str | None:
+    """Только дата по МСК: точное время регистрации по `users.created_at` однозначно даёт `id`."""
+    return v.astimezone(ZoneInfo(TZ)).date().isoformat() if v is not None else None
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -464,7 +471,10 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         uid_of = {a: uid for uid in ids if (a := actor_of(uid)) is not None}
         ev = ActorEvents(on=bool(uid_of) and len(uid_of) == len(ids))
         if ev.on:
+            # Перемешан: в логе запросов с параметрами порядок `actors` рядом с порядком `ids`
+            # соседнего запроса дал бы соответствие человек ↔ псевдоним.
             actors = list(uid_of)
+            random.shuffle(actors)
             first = await q(
                 "SELECT min(created_at) FILTER (WHERE event_type LIKE 'client:%') AS since, "
                 f"min(created_at) FILTER (WHERE event_type IN ({_in(WAVE2_TYPES)})) AS w2 "
@@ -559,7 +569,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "profile": {
                 "is_team": who,
                 "deleted": p.get("deleted_at") is not None,
-                "registered_at": _iso(p.get("created_at")),
+                "registered_at": _day(p.get("created_at")),
                 "platform": p.get("last_platform"),
                 "city": p.get("city"),
                 "acquisition_source": acq,

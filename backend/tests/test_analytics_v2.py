@@ -1365,6 +1365,8 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
             "sw_free": 10,
         },
     ),
+    # Марафонский заход: свайпов больше 10 000 — событие живёт (tester 12.10, LOW-2).
+    ("client:session_end", {"duration_sec": 9000, "sw_shop": 12_000}),
     ("client:session_end", {"swipes_take": 0, "swipes_skip": 0, "feed_mode": "kids"}),
     ("client:screen_view", {"screen": "ShopProduct"}),
     ("client:feed_opened", None),
@@ -1389,6 +1391,8 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ),
     ("client:push_opened", {"event_type": "deal:requested"}),
     ("client:push_opened", {"event_type": "shop:price_drop"}),
+    # Трёхчастный тип: прежний шаблон его ронял.
+    ("client:push_opened", {"event_type": "item:moderated:rejected"}),
     ("client:push_registered", {"platform": "ios"}),
     ("client:claim_stub", {"event": "shown", "first": True, "shown_ms": 0}),
     (
@@ -1597,11 +1601,13 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
         _ev(2100, "client:tap", props={"target": "tryon_open", "item_title": "x"}),
         _ev(2101, "client:shop_view", props={"position": "main", "source": "open", "a": 1, "b": 2}),
         _ev(2102, "client:tap", props={"target": "wardrobe_add_photo", "source": "scanner"}),
-        _ev(2103, "client:session_end", props={"duration_sec": 10, "sw_shop": 10_001}),
+        _ev(2103, "client:session_end", props={"duration_sec": 10, "sw_shop": -1}),
         _ev(2104, "client:session_end", props={"duration_sec": "10"}),
         _ev(2105, "client:paywall", props={"wallet": "tryon", "event": "shown", "cassa": 1}),
         _ev(2106, "client:daily_seen", props={"state": "ready", "count": 2, "phone_hint": 1}),
         _ev(2107, "client:shop_card_tap", props={"source": "feed"}),
+        _ev(2108, "client:push_opened", props={"event_type": "shop:unknown_kind"}),
+        _ev(2109, "client:claim_stub", props={"event": "shown", "first": True, "mode": "full"}),
     ]
     with caplog.at_level(logging.WARNING, logger="swap.client"):
         await _batch(api, uid, f"launch-v2-strip-{mode}", events)
@@ -1618,19 +1624,29 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
             "client:session_end",
             "client:paywall",
             "client:shop_card_tap",
+            "client:push_opened",
+            "client:claim_stub",
         }
         assert not any("strip" in m for m in msgs)
         return
-    assert set(rows) == {"client:tap", "client:shop_view", "client:shop_card_tap"}
+    assert set(rows) == {
+        "client:tap",
+        "client:shop_view",
+        "client:shop_card_tap",
+        "client:claim_stub",
+    }
+    stub = rows["client:claim_stub"].props
+    assert stub == {"event": "shown", "first": True, "platform": "android"}
     assert rows["client:tap"].props == {"target": "tryon_open", "platform": "android"}
     assert rows["client:shop_view"].props == {
         "position": "main",
         "source": "open",
         "platform": "android",
     }
-    assert sum("schema_bad_value" in m for m in msgs) == 4, msgs
+    assert sum("schema_bad_value" in m for m in msgs) == 5, msgs
     assert any("strip client:tap: unknown_prop_keys x1" in m for m in msgs), msgs
     assert any("strip client:shop_view: unknown_prop_keys x2" in m for m in msgs), msgs
+    assert any("strip client:claim_stub: unknown_prop_keys x1" in m for m in msgs), msgs
     # В лог — только счёт, не имена вырезанных ключей.
     assert "item_title" not in caplog.text
 
