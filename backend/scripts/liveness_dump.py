@@ -267,8 +267,9 @@ CLIENT_EVENTS: dict[str, tuple[str, str]] = {
     "client:tryon_viewed": ("Результат примерки показан", "Человек увидел готовую примерку."),
     "client:paywall": (
         "Примерки закончились",
-        "Экран нуля примерок; props.event: shown и т. д., props.wallet: tryon или look. Касса "
-        "выключена, купить нельзя (см. context.billing_enabled).",
+        "Экран нуля примерок; props.event: shown и т. д., props.wallet: tryon или look, "
+        "props.cassa: показаны ли пакеты. На Android и в вебе с него покупают пакет, на iOS "
+        "кассы нет (Apple 3.1.1), там только бот. Включена ли касса — context.billing_enabled.",
     ),
     "client:kids_mode_toggled": ("Kids вкл/выкл", "Человек реально переключил ленту Kids."),
     "client:feed_opened": ("Лента Даром открыта", "Показ ленты Даром."),
@@ -872,6 +873,27 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                     "Кредит LOOK вернулся.",
                     "people",
                     credit_q(w, "LOOK", "SPEND_REVERT"),
+                ),
+                (
+                    "bought",
+                    "Купили пакет примерок",
+                    "Оплаченный пакет TRYON начислен (PURCHASE, после подтверждения ЮKassa).",
+                    "people",
+                    credit_q(w, "TRYON", "PURCHASE"),
+                ),
+                (
+                    "look_bought",
+                    "Купили пакет образов",
+                    "Оплаченный пакет LOOK начислен (PURCHASE).",
+                    "people",
+                    credit_q(w, "LOOK", "PURCHASE"),
+                ),
+                (
+                    "bot_bonus",
+                    "Бонус за бота",
+                    "Бесплатные примерки за привязку Telegram-бота (BOT_BONUS).",
+                    "people",
+                    credit_q(w, "TRYON", "BOT_BONUS"),
                 ),
             ]
 
