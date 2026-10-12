@@ -590,6 +590,37 @@ async def test_ota_reload_failed_is_accepted(
     assert len(rows) == 1
 
 
+async def test_ota_update_stage_is_accepted(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    """Жёсткое OTA (12.10): стадии экрана обновления — метрика здоровья выката. Дроп здесь означал
+    бы, что доля таймаутов и сбоев невидима ровно тогда, когда она нужна."""
+    uid = await _user(sm, "+79990000802")
+    r = await api.post(
+        "/analytics/batch",
+        json={
+            "launch_id": "launch-ota-0002",
+            "events": [
+                {
+                    "type": "client:ota_update",
+                    "client_event_id": "evt-ota-00002",
+                    "props": {"stage": "timeout", "cold": True, "ms": 8000},
+                }
+            ],
+        },
+        headers=_auth(uid),
+    )
+    assert r.status_code == 204
+    async with sm() as s:
+        rows = list(
+            (
+                await s.scalars(
+                    select(AnalyticsEvent).where(AnalyticsEvent.event_type == "client:ota_update")
+                )
+            ).all()
+        )
+    assert len(rows) == 1
+    assert rows[0].props is not None and rows[0].props.get("stage") == "timeout"
+
+
 # ── P5.1: агрегат кликов ─────────────────────────────────────────────────────────────────────
 
 

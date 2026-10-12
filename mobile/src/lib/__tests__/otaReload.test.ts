@@ -1,40 +1,45 @@
 /**
- * Автоприменение скачанного OTA-обновления.
+ * Жёсткое OTA-обновление (владелец 12.10, спека docs/research/analytics-v2-2026-10-12 §8).
  *
- * ПОЧЕМУ ЭТО ВООБЩЕ ТЕСТИРУЕТСЯ ТАК ПОДРОБНО. Ошибка здесь стоит не «моргнуло»: применение убивает
- * рантайм, а вместе с ним всё, что не доехало до сервера. Результат примерки живёт в модульной
- * переменной и оплачен деньгами; черновик чата и наполовину заполненная форма отдачи не сохраняются
- * нигде. Ни одна из этих потерь не даёт ошибки на экране — человек просто видит пустое поле и не
- * связывает это ни с чем. Поэтому «не применять» проверяется по каждому условию отдельно.
- *
- * Что заперто по ИСХОДНИКУ, а не вызовом: этот jest компонентов не рендерит (см. `jest.config.js`),
- * а два свойства оверлея пережить правку обязаны — сторож, независимый от промиса (при успехе
- * `reloadAsync()` не резолвится НИКОГДА), и единственная строка на экране.
+ * ПОЧЕМУ ЭТО ТЕСТИРУЕТСЯ ТАК ПОДРОБНО. Перезапуск убивает рантайм, а вместе с ним всё, что не
+ * доехало до сервера: результат примерки живёт в модульной переменной и оплачен деньгами; черновик
+ * чата и наполовину заполненная форма отдачи не сохраняются нигде. Поэтому «не перезапускать»
+ * проверяется по каждому условию отдельно, а свойства экрана, которые обязаны пережить правку,
+ * заперты по ИСХОДНИКУ (этот jest компонентов не рендерит, см. `jest.config.js`).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  OTA_BAR_DELAY_MS,
   OTA_CHECK_INTERVAL_MS,
-  shouldCheckForOtaUpdate,
-  OTA_MIN_AWAY_MS,
-  OTA_MIN_INTERVAL_MS,
+  OTA_COLD_LIMIT_MS,
+  OTA_DECIDE_MS,
+  OTA_FAIL_LIMIT,
+  OTA_FAIL_PAUSE_MS,
+  OTA_OPEN_AWAY_MS,
   OTA_OVERLAY_TEXT,
+  OTA_WARM_LIMIT_MS,
   OTA_WATCHDOG_MS,
-  shouldApplyOtaUpdate,
+  isOpening,
+  nextOtaFail,
+  otaPaused,
+  parseOtaFail,
+  shouldCheckForOtaUpdate,
+  shouldForceUpdate,
   tryOnBlocksReload,
 } from '../otaReload';
-import type { OtaGate, TryOnSnapshot } from '../otaReload';
+import type { OtaForceGate, TryOnSnapshot } from '../otaReload';
 
-const OK: OtaGate = {
-  updatePending: true,
-  foreground: true,
-  awayMs: 5 * 60_000,
+const COLD: OtaForceGate = {
+  kind: 'cold',
+  awayMs: 0,
   busy: false,
   textFieldFocused: false,
-  msSinceLastReload: null,
   attempted: false,
+  paused: false,
 };
+const WARM: OtaForceGate = { ...COLD, kind: 'warm', awayMs: OTA_OPEN_AWAY_MS };
 
 const src = (rel: string): string => {
   // Промах по пути (файл переименовали/убрали) обязан упасть, а не тихо пройти пустой строкой.
@@ -42,51 +47,99 @@ const src = (rel: string): string => {
   expect(text.length).toBeGreaterThan(0);
   return text;
 };
+const host = () => src('src/components/update/OtaReloadHost.tsx');
 
-describe('shouldApplyOtaUpdate — применять или нет', () => {
-  it('всё сошлось: обновление скачано, человека не было минуту, ничего не занято', () => {
-    expect(shouldApplyOtaUpdate(OK)).toBe(true);
+describe('shouldForceUpdate — поднимать экран обновления или нет', () => {
+  it('холодный старт — всегда открытие', () => {
+    expect(shouldForceUpdate(COLD)).toBe(true);
   });
 
-  it('качать нечего — перезагружаться незачем', () => {
-    expect(shouldApplyOtaUpdate({ ...OK, updatePending: false })).toBe(false);
+  it('возвращение после долгого отсутствия — открытие', () => {
+    expect(shouldForceUpdate(WARM)).toBe(true);
   });
 
-  it('пауза короче минуты — это «отвлёкся», а не «пришёл заново»', () => {
-    // Ровно та граница, ради которой триггер вообще привязан к возвращению из фона: лента
-    // формально свободна почти всегда, и перезагрузка посреди листания читается как падение.
-    expect(shouldApplyOtaUpdate({ ...OK, awayMs: OTA_MIN_AWAY_MS - 1 })).toBe(false);
-    expect(shouldApplyOtaUpdate({ ...OK, awayMs: OTA_MIN_AWAY_MS })).toBe(true);
-  });
-
-  it('приложение не на переднем плане — перезагрузка ушла бы в чёрный экран', () => {
-    // Человек вернулся бы на холодный старт вообще без объяснения: ни поля, ни строки он не видел.
-    expect(shouldApplyOtaUpdate({ ...OK, foreground: false })).toBe(false);
+  it('короткий выход и обратно — не открытие: посреди дела не перезапускаем', () => {
+    // Минутный выход за кодом из СМС или картой (UX-гейт 12.10).
+    expect(shouldForceUpdate({ ...WARM, awayMs: OTA_OPEN_AWAY_MS - 1 })).toBe(false);
+    expect(OTA_OPEN_AWAY_MS).toBe(5 * 60_000);
   });
 
   it('занято — молчим (чужой полноэкранный, примерка, черновик, летящий аплоад)', () => {
-    expect(shouldApplyOtaUpdate({ ...OK, busy: true })).toBe(false);
+    expect(shouldForceUpdate({ ...WARM, busy: true })).toBe(false);
+    expect(shouldForceUpdate({ ...COLD, busy: true })).toBe(false);
   });
 
   it('сфокусировано текстовое поле — человек на середине ввода', () => {
-    // Даже если в поле пусто и черновик занятостью не считается: клавиатура на экране означает,
-    // что печатать собираются прямо сейчас.
-    expect(shouldApplyOtaUpdate({ ...OK, textFieldFocused: true })).toBe(false);
+    expect(shouldForceUpdate({ ...WARM, textFieldFocused: true })).toBe(false);
   });
 
-  it('потолок шесть часов: несколько выкатов схлопываются в ОДНУ перезагрузку', () => {
-    expect(shouldApplyOtaUpdate({ ...OK, msSinceLastReload: 0 })).toBe(false);
-    expect(
-      shouldApplyOtaUpdate({ ...OK, msSinceLastReload: OTA_MIN_INTERVAL_MS - 1 }),
-    ).toBe(false);
-    expect(shouldApplyOtaUpdate({ ...OK, msSinceLastReload: OTA_MIN_INTERVAL_MS })).toBe(true);
-    expect(OTA_MIN_INTERVAL_MS).toBe(6 * 60 * 60 * 1000);
+  it('экран в этом запуске уже поднимался — второй раз не пробуем', () => {
+    expect(shouldForceUpdate({ ...WARM, attempted: true })).toBe(false);
   });
 
-  it('попытка в этом запуске израсходована — второй раз не пробуем', () => {
-    // Отказ `reloadAsync` систематический (нет разрешения, обновление отозвано) — без этой
-    // отметки поле поднималось бы на каждом возвращении из фона весь день.
-    expect(shouldApplyOtaUpdate({ ...OK, attempted: true })).toBe(false);
+  it('бандл на паузе после двух неудач — не мигаем экраном', () => {
+    expect(shouldForceUpdate({ ...COLD, paused: true })).toBe(false);
+  });
+
+  it('потолка «раз в 6 часов» больше нет: обновление жёсткое', () => {
+    const lib = src('src/lib/otaReload.ts');
+    expect(lib).not.toContain('OTA_MIN_INTERVAL_MS');
+    expect(lib).not.toContain('msSinceLastReload');
+  });
+});
+
+describe('isOpening', () => {
+  it('холодный старт открытие при любой паузе, возврат — только после порога', () => {
+    expect(isOpening('cold', 0)).toBe(true);
+    expect(isOpening('warm', OTA_OPEN_AWAY_MS)).toBe(true);
+    expect(isOpening('warm', OTA_OPEN_AWAY_MS - 1)).toBe(false);
+  });
+});
+
+describe('память о неудачах: две подряд на одном бандле — пауза на сутки', () => {
+  const now = 1_000_000_000;
+
+  it('счётчик копится на одном бандле и сбрасывается на новом', () => {
+    const one = nextOtaFail(null, 'a', now);
+    expect(one).toEqual({ updateId: 'a', count: 1, at: now });
+    const two = nextOtaFail(one, 'a', now + 1);
+    expect(two.count).toBe(2);
+    expect(nextOtaFail(two, 'b', now + 2).count).toBe(1);
+  });
+
+  it('пауза только для того же бандла и только сутки', () => {
+    const two = { updateId: 'a', count: OTA_FAIL_LIMIT, at: now };
+    expect(otaPaused(two, 'a', now + 1)).toBe(true);
+    expect(otaPaused(two, 'a', now + OTA_FAIL_PAUSE_MS)).toBe(false);
+    expect(otaPaused(two, 'b', now + 1)).toBe(false);
+    expect(otaPaused({ ...two, count: OTA_FAIL_LIMIT - 1 }, 'a', now + 1)).toBe(false);
+    expect(otaPaused(two, null, now + 1)).toBe(false);
+    expect(OTA_FAIL_LIMIT).toBe(2);
+    expect(OTA_FAIL_PAUSE_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it('битая память — как будто неудач не было', () => {
+    expect(parseOtaFail(null)).toBeNull();
+    expect(parseOtaFail('{')).toBeNull();
+    expect(parseOtaFail('{"updateId":1}')).toBeNull();
+    expect(parseOtaFail('{"updateId":"a","count":2,"at":5}')).toEqual({ updateId: 'a', count: 2, at: 5 });
+  });
+});
+
+describe('потолки ожидания (UX-гейт 12.10)', () => {
+  it('холодный старт 8 с, возврат 5 с, решение 2,5 с, полоска не раньше 600 мс', () => {
+    expect(OTA_COLD_LIMIT_MS).toBe(8_000);
+    expect(OTA_WARM_LIMIT_MS).toBe(5_000);
+    expect(OTA_DECIDE_MS).toBe(2_500);
+    expect(OTA_BAR_DELAY_MS).toBe(600);
+  });
+
+  it('проверка и скачивание идут с потолком, а по таймауту пускаем на старом коде', () => {
+    const text = host();
+    expect(text).toMatch(/within\(Updates\.checkForUpdateAsync\(\), OTA_DECIDE_MS\)/);
+    expect(text).toMatch(/within\(Updates\.fetchUpdateAsync\(\), limit\)/);
+    expect(text).toContain("hide('timeout')");
+    expect(text).toContain("report('timeout'");
   });
 });
 
@@ -138,15 +191,11 @@ describe('tryOnBlocksReload — примерка держит перезагру
   });
 });
 
-describe('оверлей: оба предохранителя', () => {
-  const host = () => src('src/components/update/OtaReloadHost.tsx');
-
+describe('экран: предохранители перезапуска', () => {
   it('сторож взводится ДО вызова и не зависит от промиса', () => {
-    // Главный предохранитель: при УСПЕХЕ `reloadAsync()` не резолвится никогда — рантайм умирает
-    // вместе с промисом. Значит, «мы всё ещё живы через три секунды» — единственный надёжный
-    // признак проигрыша, и таймер обязан стоять раньше самого вызова.
+    // При УСПЕХЕ `reloadAsync()` не резолвится никогда — рантайм умирает вместе с промисом.
     const text = host();
-    const watchdog = text.indexOf('setTimeout(() => hide(');
+    const watchdog = text.indexOf('const watchdog = setTimeout(');
     const reload = text.indexOf('Updates.reloadAsync()');
     expect(watchdog).toBeGreaterThan(-1);
     expect(reload).toBeGreaterThan(-1);
@@ -155,69 +204,59 @@ describe('оверлей: оба предохранителя', () => {
     expect(OTA_WATCHDOG_MS).toBe(3_000);
   });
 
-  it('второй предохранитель — отказ промиса, и он НЕ единственный', () => {
+  it('второй предохранитель — отказ промиса, и ветки успеха у него нет', () => {
     const text = host();
-    expect(text).toMatch(/Updates\.reloadAsync\(\)\s*\.catch\(/);
-    // Ветки успеха у промиса нет и быть не может: `.then` после reloadAsync означал бы код,
-    // который никогда не выполнится, и молчаливую надежду на резолв.
+    expect(text).toMatch(/Updates\.reloadAsync\(\)\.catch\(/);
     expect(text).not.toMatch(/Updates\.reloadAsync\(\)\s*\.then\(/);
   });
 
-  it('при отказе оверлей гаснет, а попытка остаётся израсходованной', () => {
+  it('при отказе экран гаснет молча, попытка израсходована, отказ в логе', () => {
     const text = host();
-    // Гашение — обратный кроссфейд к нулю, под ним тот же живой экран.
     expect(text).toMatch(/toValue: 0[\s\S]{0,120}dur\.d2/);
-    // Отметка ставится ДО показа, а не после успеха: после успеха ставить её некому.
     const attempted = text.indexOf('attempted.current = true');
     const shown = text.indexOf('setVisible(true)');
     expect(attempted).toBeGreaterThan(-1);
     expect(attempted).toBeLessThan(shown);
-    // Молчим: ни тоста, ни диалога — человек обновления не просил и ничего не потерял.
     expect(text).not.toContain('useToast');
     expect(text).not.toContain('notifyDialog');
-    // Но в лог отказ уходит: систематически падающий reloadAsync иначе не виден вовсе.
     expect(text).toContain('reportClient');
+    expect(text).toContain('rememberFail(updateId)');
   });
 
-  it('третий предохранитель: ушли в фон, пока держали поле — применение отменяется', () => {
+  it('ушли в фон, пока держали экран, — перезапуск отменяется', () => {
     expect(host()).toContain('cancelled.current = true');
   });
 
   it('пауза считается от ПЕРВОГО ухода из active', () => {
-    // iOS шлёт `inactive` не только по дороге в фон, но и по дороге обратно (шторка уведомлений,
-    // переключатель приложений). Безусловная запись обнуляла бы паузу ровно перед тем кадром, где
-    // её надо измерить, и порог в минуту не проходил бы там никогда.
     expect(host()).toContain('awaySince.current ??= Date.now()');
   });
 
-  it('в телеметрию уезжает перечислимая причина, а не текст ошибки', () => {
-    // D-60/legal-gate: свободный текст в аналитику не возят. Подробность отказа нужна в логах.
+  it('в телеметрию уезжает стадия-перечисление, а не текст ошибки', () => {
+    const lib = src('src/lib/otaReload.ts');
+    expect(lib).toMatch(/export type OtaStage = 'shown' \| 'applied' \| 'timeout' \| 'failed' \| 'cancelled'/);
     const text = host();
-    expect(text).toMatch(/reason: 'cancelled' \| 'watchdog' \| 'rejected'/);
-    expect(text).toContain("track('client:ota_reload_failed', { reason })");
+    expect(text).toContain("track('client:ota_update', { stage, cold, ms: Date.now() - startedAt })");
+    expect(text).not.toMatch(/track\([^)]*message/);
   });
 
-  it('ни спиннера, ни прогресс-бара, ни хаптики', () => {
-    // Хаптики нет по грамматике `lib/haptics.ts`: все пять глаголов отвечают на ДЕЙСТВИЕ
-    // человека, а перезагрузка — не его действие (прецедент — `OfflineChip`, отказ по той же
-    // причине). Спиннер сказал бы «сломалось» и разрушил бы шов с нативным сплэшем.
+  it('прогресс неопределённый: ни процентов, ни спиннера, ни хаптики', () => {
     const text = host();
+    expect(text).not.toContain('downloadProgress');
     expect(text).not.toContain('ActivityIndicator');
-    expect(text).not.toContain('ProgressBar');
     expect(text).not.toMatch(/^import .*haptics/m);
-    expect(text).not.toMatch(/haptics\.\w+\(/);
+    expect(text).toContain('OTA_BAR_DELAY_MS');
+    // Reduced motion: полоска стоит.
+    expect(text).toMatch(/!barVisible \|\| reduceMotion/);
   });
 });
 
-describe('оверлей: шов с нативным сплэшем', () => {
+describe('экран: строка и шов с нативным сплэшем', () => {
   it('строка одна и под замком', () => {
-    expect(OTA_OVERLAY_TEXT).toBe('Секунду, обновляем');
-    const text = src('src/components/update/OtaReloadHost.tsx');
-    // Рисуется КОНСТАНТА: ту же строку объявляет скринридеру `announceForAccessibility`, и
-    // разъехаться этим двум нельзя.
+    expect(OTA_OVERLAY_TEXT).toBe('Обновляем приложение. Это займёт несколько секунд');
+    const text = host();
     expect(text).toContain('{OTA_OVERLAY_TEXT}');
     expect(text).toContain('announceForAccessibility(OTA_OVERLAY_TEXT)');
-    expect(text).not.toContain('Секунду, обновляем'); // литерала в компоненте нет
+    expect(text).not.toContain('Обновляем приложение'); // литерала в компоненте нет
   });
 
   it('марка — тот же файл и та же ширина, что у нативного сплэша', () => {
@@ -335,52 +374,32 @@ describe('фон оверлея совпадает с нативным сплэ�
   });
 });
 
-describe('когда спрашивать сервер про обновление', () => {
+describe('тихая проверка на коротком возвращении', () => {
   const base = { updatePending: false, awayMs: 120_000, msSinceLastCheck: null };
 
-  it('спрашивает на возвращении после долгого отсутствия', () => {
+  it('спрашивает на возвращении после отсутствия', () => {
     expect(shouldCheckForOtaUpdate(base)).toBe(true);
   });
 
-  it('не спрашивает, если обновление уже скачано: искать нечего', () => {
+  it('не спрашивает, если обновление уже скачано', () => {
     expect(shouldCheckForOtaUpdate({ ...base, updatePending: true })).toBe(false);
   });
 
-  it('не спрашивает на коротком переключении между приложениями', () => {
-    // Свернул глянуть номер телефона и вернулся — это не «человек ушёл».
+  it('не спрашивает на мгновенном переключении между приложениями', () => {
     expect(shouldCheckForOtaUpdate({ ...base, awayMs: 5_000 })).toBe(false);
   });
 
-  it('держит интервал: десятки возвращений за день не превращаются в десятки запросов', () => {
+  it('держит интервал', () => {
     expect(shouldCheckForOtaUpdate({ ...base, msSinceLastCheck: 60_000 })).toBe(false);
-    expect(shouldCheckForOtaUpdate({ ...base, msSinceLastCheck: OTA_CHECK_INTERVAL_MS + 1 })).toBe(
-      true,
-    );
+    expect(shouldCheckForOtaUpdate({ ...base, msSinceLastCheck: OTA_CHECK_INTERVAL_MS + 1 })).toBe(true);
   });
 
-  it('проверка НЕ смотрит на занятость и потолок применения', () => {
-    // Отдельный гейт сознательно: фоновый запрос ничего не показывает и ничего не прерывает.
-    // Свяжи его с занятостью — и приложение перестанет узнавать про обновления, пока открыта
-    // шторка, теряя проверки без всякой причины.
-    const src = readFileSync(join(__dirname, '../otaReload.ts'), 'utf8');
-    const fn = /export function shouldCheckForOtaUpdate[\s\S]*?\n}/.exec(src)?.[0] ?? '';
-    expect(fn).not.toMatch(/busy|textFieldFocused|attempted|msSinceLastReload/);
-  });
-});
-
-describe('проверка вписана в возвращение из фона', () => {
-  const HOST = readFileSync(join(__dirname, '../../components/update/OtaReloadHost.tsx'), 'utf8');
-
-  it('качает обновление, но применяет его НЕ в этом же возвращении', () => {
-    expect(HOST).toMatch(/shouldCheckForOtaUpdate\(\{/);
-    expect(HOST).toMatch(/checkForUpdateAsync\(\)/);
-    expect(HOST).toMatch(/fetchUpdateAsync\(\)/);
-    // Никакого reloadAsync внутри цепочки скачивания: применение остаётся на следующий раз.
-    const chain = /Updates\.checkForUpdateAsync\(\)[\s\S]*?catch\(\(\) => undefined\);/.exec(HOST)?.[0] ?? '';
+  it('на коротком возвращении только качает, без перезапуска', () => {
+    const chain =
+      /Updates\.checkForUpdateAsync\(\)\s*\.then\(\(r\) => \(r\.isAvailable \? Updates\.fetchUpdateAsync\(\) : undefined\)\)[\s\S]*?catch\(\(\) => undefined\);/.exec(
+        host(),
+      )?.[0] ?? '';
+    expect(chain).not.toBe('');
     expect(chain).not.toMatch(/reloadAsync/);
-  });
-
-  it('падение проверки не роняет приложение: дев-клиент бросает штатно', () => {
-    expect(HOST).toMatch(/catch\(\(\) => undefined\)/);
   });
 });

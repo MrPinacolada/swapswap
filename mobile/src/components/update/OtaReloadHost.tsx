@@ -17,13 +17,24 @@ import { useReducedMotion } from 'react-native-reanimated';
 
 import { reportClient } from '../../lib/clientLog';
 import {
+  OTA_APPLIED_KEY,
+  OTA_BAR_DELAY_MS,
+  OTA_COLD_LIMIT_MS,
+  OTA_DECIDE_MS,
+  OTA_FAIL_KEY,
   OTA_HOLD_MS,
   OTA_HOLD_REDUCED_MS,
-  OTA_LAST_RELOAD_KEY,
   OTA_OVERLAY_TEXT,
+  OTA_WARM_LIMIT_MS,
   OTA_WATCHDOG_MS,
-  shouldApplyOtaUpdate,
+  isOpening,
+  nextOtaFail,
+  otaPaused,
+  parseOtaFail,
   shouldCheckForOtaUpdate,
+  shouldForceUpdate,
+  type OtaOpenKind,
+  type OtaStage,
 } from '../../lib/otaReload';
 import { track } from '../../lib/telemetry';
 import { isNewer } from '../../lib/version';
@@ -39,150 +50,325 @@ const MARK = require('../../../assets/splash-icon.png');
 const LEGACY_SPLASH =
   Updates.runtimeVersion != null && !isNewer(Updates.runtimeVersion, '0.1.1');
 
+/** Промис с потолком: `null`, если не уложился. Исходный промис не отменяется и дорабатывает
+ *  в фоне — для скачивания это и нужно (докачка применится при следующем открытии). */
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => resolve(null), Math.max(0, ms));
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e: unknown) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+const manifestId = (m: unknown): string | null => {
+  const id = (m as { id?: unknown } | undefined)?.id;
+  return typeof id === 'string' ? id : null;
+};
+
 /**
- * Применение скачанного OTA-обновления, пока человека не было.
+ * Жёсткое OTA-обновление (владелец 12.10, спека docs/research/analytics-v2-2026-10-12 §8).
  *
- * ЧТО ЗДЕСЬ ПРОИСХОДИТ. `checkAutomatically: ON_LOAD` качает новый бандл в фоне на холодном
- * старте, но применяет его только на СЛЕДУЮЩЕМ холодном старте. Кто заходит раз в три дня и не
- * смахивает приложение из списка задач, живёт на старом коде трое суток. Этот хост ловит
- * возвращение из фона, где человека не было хотя бы минуту, и переигрывает старт сам.
+ * ГДЕ. Ровно в двух точках, когда человек и так ВХОДИТ в приложение: холодный старт и возвращение
+ * из фона после `OTA_OPEN_AWAY_MS`. Есть новый бандл — поднимаем экран, качаем, перезапускаем.
+ * Короткий выход и обратно — не открытие: там обновление тихо качается и ждёт следующего
+ * открытия. Посреди использования приложение не перезапускается никогда.
  *
- * ОВЕРЛЕЙ — КОПИЯ НАТИВНОГО СПЛЭША И ОТЛИЧАЕТСЯ РОВНО ОДНОЙ СТРОКОЙ. Тот же файл марки, та же
- * ширина 160, тот же `contain`, тот же абсолютный центр — значит, на границе перезагрузки не
- * меняется ничего, кроме исчезающего текста, и шва не видно. Позиция марки поэтому
- * неприкосновенна: сдвинь её на пиксель — и появится прыжок, который читается как сбой.
+ * ПОТОЛОК. Ответ «есть ли обновление» ждём `OTA_DECIDE_MS`; позже экран не поднимаем, человек уже
+ * листает. Скачивание ждём до `OTA_COLD_LIMIT_MS` / `OTA_WARM_LIMIT_MS`, дальше молча пускаем на
+ * старом коде, а докачка идёт в фоне и применится при следующем открытии. Вечный экран загрузки
+ * хуже старого кода.
  *
- * ⚠️ ФОН — `color.splashBg`, а НЕ `color.bg` (owner 2026-09-02: «на том же фоне и всё такое, как
- * оно на сплеше уже сейчас»). Смысл всей затеи в том, чтобы на стыке перезагрузки не менялось
- * ничего, кроме исчезающей строки. Возьми мы `bg` — на этом самом стыке поле дёрнулось бы из
- * тёплого в холодный, то есть ровно там, где мы шов и убираем. Токен зеркалит `app.json` и
- * обязан меняться вместе с ним; `app.json` отсюда трогать нельзя, фон сплэша впекается в сборку.
+ * ОВЕРЛЕЙ — КОПИЯ НАТИВНОГО СПЛЭША. Тот же файл марки, та же ширина 160, тот же `contain`, тот же
+ * абсолютный центр — на границе перезагрузки не меняется ничего, кроме строки и полоски. Позиция
+ * марки поэтому неприкосновенна: сдвинь её на пиксель — и появится прыжок, который читается как
+ * сбой. Фон — `color.splashBg`, а НЕ `color.bg` (owner 2026-09-02).
  *
- * ⚠️ Второй шов этим НЕ закрывается: дальше по цепочке идёт JS-сплэш на `color.bg`, и там
- * тёплый-к-холодному переход остаётся. Лечится не здесь, а выравниванием фона нативного сплэша
- * в ближайшей нативной сборке — тогда `splashBg` станет равен `bg` и цепочка станет одноцветной.
+ * ПОЛОСКА — неопределённая, без процентов (UX-гейт 12.10): честный на вид, но застрявший процент
+ * хуже. Появляется только если ожидание дольше `OTA_BAR_DELAY_MS`, иначе мигала бы. Reduced
+ * motion — статичная. Спиннера и хаптики нет: перезапуск — не действие человека.
  *
  * ПОЧЕМУ `<Modal>`, А НЕ ABSOLUTE-СЛОЙ. Полноэкранных нативных модалок в приложении семь
- * (церемонии, анонсы, согласие). Absolute-слой соседа-навигатора их не перекроет, и перезагрузка
- * ушла бы из-под чужой модалки без всякого объяснения. Ровно тот же приём, что у
- * `SignatureMomentHost`.
+ * (церемонии, анонсы, согласие). Absolute-слой соседа-навигатора их не перекроет.
  *
- * ЧЕГО НА ЭКРАНЕ НЕТ И НЕ ДОЛЖНО БЫТЬ: спиннера, прогресс-бара, «пожалуйста, подождите» и
- * хаптики. В `lib/haptics.ts` все пять глаголов отвечают на ДЕЙСТВИЕ человека, а перезагрузка —
- * не его действие; телефон, дёрнувшийся сам по себе, пугает (прецедент — `OfflineChip`, отказ по
- * той же причине).
+ * СБОИ. Молча пускаем на старом коде (ни тоста, ни «не получилось»: человек обновления не просил и
+ * ничего не потерял). Две неудачи подряд на одном бандле — пауза на сутки (`otaPaused`). В
+ * телеметрию уезжает только стадия (`client:ota_update`), подробность — в лог клиента.
  */
 export function OtaReloadHost() {
   const reduceMotion = useReducedMotion();
-  const { isUpdatePending } = Updates.useUpdates();
+  const { isUpdatePending, isDownloading, downloadedUpdate } = Updates.useUpdates();
   const [visible, setVisible] = useState(false);
+  const [barVisible, setBarVisible] = useState(false);
   const [fade] = useState(() => new Animated.Value(0));
+  const [run] = useState(() => new Animated.Value(0));
 
-  /** Момент ухода в фон. `null` — приложение с монтирования не уходило, значит и «возвращения»
-   *  не было: первый же `active` после холодного старта перезагружать нечего. */
-  const awaySince = useRef<number | null>(null);
-  /** Отметка прошлой перезагрузки из хранилища. `undefined` — ещё не прочитали (тогда молчим:
-   *  соврать «не перезагружались» значит проигнорировать потолок в шесть часов). */
-  const lastCheckAt = useRef<number | null>(null);
-  const lastReloadAt = useRef<number | null | undefined>(undefined);
-  /** Попытка в этом запуске израсходована. Модульного флага не надо: перезагрузка уносит с собой
-   *  весь рантайм, а без перезагрузки хост живёт ровно столько же, сколько приложение. */
-  const attempted = useRef(false);
-  /** Применение отменено (человек снова ушёл в фон, пока держали поле). */
-  const cancelled = useRef(false);
-  /** Снятие метки занятости в `store/fullScreen.ts`. */
-  const release = useRef<(() => void) | null>(null);
-
+  // Свежие значения хука для асинхронных цепочек (замыкание эффекта видело бы снимок старта).
+  const pending = useRef(isUpdatePending);
+  const downloading = useRef(isDownloading);
+  const pendingId = useRef<string | null>(downloadedUpdate?.updateId ?? null);
   useEffect(() => {
-    let alive = true;
-    void AsyncStorage.getItem(OTA_LAST_RELOAD_KEY)
-      .then((raw) => {
-        if (!alive) return;
-        const parsed = raw != null ? Number(raw) : NaN;
-        lastReloadAt.current = Number.isFinite(parsed) ? parsed : null;
-      })
-      .catch(() => {
-        if (alive) lastReloadAt.current = null; // хранилище недоступно — считаем, что не перезагружались
-      });
-    return () => {
-      alive = false;
-    };
+    pending.current = isUpdatePending;
+    downloading.current = isDownloading;
+    pendingId.current = downloadedUpdate?.updateId ?? null;
+  }, [isUpdatePending, isDownloading, downloadedUpdate]);
+
+  /** Момент ухода в фон. `null` — приложение с монтирования не уходило. */
+  const awaySince = useRef<number | null>(null);
+  const lastCheckAt = useRef<number | null>(null);
+  /** Экран в этом запуске уже поднимался: второй раз не пробуем даже после отказа. */
+  const attempted = useRef(false);
+  /** Человек снова ушёл в фон, пока держали экран, — перезапуск отменяется. */
+  const cancelled = useRef(false);
+  /** Снятие метки занятости в `store/fullScreen.ts`; `null` — экрана нет. */
+  const release = useRef<(() => void) | null>(null);
+  const barTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const report = useCallback((stage: OtaStage, cold: boolean, startedAt: number) => {
+    track('client:ota_update', { stage, cold, ms: Date.now() - startedAt });
   }, []);
 
-  /** Гасим оверлей: обратный кроссфейд, под ним тот же экран в том же состоянии (навигатор под
-   *  модалкой всё это время жив). МОЛЧА — ни тоста, ни «не удалось обновить»: человек обновления
-   *  не просил и ничего не потерял, объяснять ему нечего. */
+  const rememberFail = useCallback(async (updateId: string | null) => {
+    if (updateId == null) return;
+    try {
+      const prev = parseOtaFail(await AsyncStorage.getItem(OTA_FAIL_KEY));
+      await AsyncStorage.setItem(OTA_FAIL_KEY, JSON.stringify(nextOtaFail(prev, updateId, Date.now())));
+    } catch {
+      // хранилище недоступно — без памяти о неудачах, но приложение живёт дальше
+    }
+  }, []);
+
+  /** Гасим экран: обратный кроссфейд, под ним тот же живой экран. МОЛЧА — ни тоста, ни диалога. */
   const hide = useCallback(
-    (reason: 'cancelled' | 'watchdog' | 'rejected', detail?: string) => {
+    (reason: 'cancelled' | 'timeout' | 'watchdog' | 'rejected', detail?: string) => {
       if (release.current == null) return; // уже погашено (сторож и `catch` могут прийти оба)
       release.current();
       release.current = null;
+      if (barTimer.current != null) clearTimeout(barTimer.current);
       if (reason !== 'cancelled') {
-        // Молчим на экране, но не в логах: систематически падающий `reloadAsync` — это молча
-        // застрявшая на старом коде база, и узнать об этом больше неоткуда. В телеметрию уезжает
-        // ТОЛЬКО перечислимая причина: свободный текст туда не возят (D-60, legal-gate), а
-        // подробность нужна человеку в логах, не в KPI.
-        reportClient('warn', `ota reload failed: ${reason}${detail ? `: ${detail}` : ''}`);
-        track('client:ota_reload_failed', { reason });
+        // Молчим на экране, но не в логах: систематически падающий перезапуск — это молча
+        // застрявшая на старом коде база, и узнать об этом больше неоткуда.
+        reportClient('warn', `ota update ${reason}${detail ? `: ${detail}` : ''}`);
       }
       Animated.timing(fade, {
         toValue: 0,
         duration: dur.d2,
         easing: Easing.bezier(...easeOut),
         useNativeDriver: true,
-      }).start(() => setVisible(false));
+      }).start(() => {
+        setVisible(false);
+        setBarVisible(false);
+      });
     },
     [fade],
   );
 
-  const apply = useCallback(() => {
-    if (cancelled.current) return hide('cancelled');
-    // Отметку ставим ДО перезагрузки: после неё поставить её будет некому (рантайм уже мёртв), а
-    // без неё потолок в шесть часов не переживёт то самое событие, которое считает.
-    void AsyncStorage.setItem(OTA_LAST_RELOAD_KEY, String(Date.now()))
-      .catch(() => undefined)
-      .then(() => {
-        if (cancelled.current) return hide('cancelled');
-        // ПРЕДОХРАНИТЕЛЬ №1 — сторож, независимый от промиса. При УСПЕХЕ `reloadAsync()` не
-        // резолвится никогда: рантайм умирает вместе с промисом. Значит, «мы всё ещё живы через
-        // три секунды» — единственный надёжный признак проигрыша.
-        const watchdog = setTimeout(() => hide('watchdog'), OTA_WATCHDOG_MS);
-        // ПРЕДОХРАНИТЕЛЬ №2 — честный отказ промиса (нет разрешения, обновление отозвано,
-        // нативный модуль недоступен). Приходит быстрее сторожа, поэтому он и первый на экране.
-        Updates.reloadAsync().catch((e: unknown) => {
-          clearTimeout(watchdog);
-          hide('rejected', e instanceof Error ? e.message : String(e));
-        });
-      });
-  }, [hide]);
+  /** Поднять экран. Метка занятости ставится ДО первого кадра: пока экран на месте, он и есть
+   *  полноэкранный экран приложения, и чужая модалка поверх него легла бы зря. */
+  const show = useCallback(() => {
+    attempted.current = true;
+    cancelled.current = false;
+    release.current = holdReloadOverlay();
+    fade.setValue(reduceMotion ? 1 : 0);
+    setVisible(true);
+    barTimer.current = setTimeout(() => setBarVisible(true), OTA_BAR_DELAY_MS);
+    if (!reduceMotion) {
+      Animated.timing(fade, {
+        toValue: 1,
+        duration: dur.d1,
+        easing: Easing.bezier(...easeOut),
+        useNativeDriver: true, // только opacity — кадры считает нативный поток
+      }).start();
+    }
+  }, [fade, reduceMotion]);
 
-  /** Возвращение из фона: единственная точка, где решается «пора или нет». */
+  /** Перезапуск. Отметка «ушёл» пишется ДО вызова: после успеха писать её будет некому, а событие
+   *  `applied` отправит уже новый бандл при следующем старте. */
+  const restart = useCallback(
+    async (kind: OtaOpenKind, startedAt: number, updateId: string | null) => {
+      if (cancelled.current) return hide('cancelled');
+      try {
+        await AsyncStorage.setItem(
+          OTA_APPLIED_KEY,
+          JSON.stringify({ from: Updates.updateId ?? null, cold: kind === 'cold', ms: Date.now() - startedAt }),
+        );
+      } catch {
+        // без отметки потеряется только событие `applied`, сам перезапуск важнее
+      }
+      if (cancelled.current) return hide('cancelled');
+      // ПРЕДОХРАНИТЕЛЬ №1 — сторож, независимый от промиса. При УСПЕХЕ `reloadAsync()` не
+      // резолвится никогда: рантайм умирает вместе с промисом. «Мы всё ещё живы через три
+      // секунды» — единственный надёжный признак проигрыша.
+      const watchdog = setTimeout(() => {
+        hide('watchdog');
+        report('failed', kind === 'cold', startedAt);
+        void rememberFail(updateId);
+      }, OTA_WATCHDOG_MS);
+      // ПРЕДОХРАНИТЕЛЬ №2 — честный отказ промиса (обновление отозвано, нативный модуль
+      // недоступен). Приходит быстрее сторожа.
+      Updates.reloadAsync().catch((e: unknown) => {
+        clearTimeout(watchdog);
+        hide('rejected', e instanceof Error ? e.message : String(e));
+        report('failed', kind === 'cold', startedAt);
+        void rememberFail(updateId);
+      });
+    },
+    [hide, rememberFail, report],
+  );
+
+  /** Ждём, пока уже идущее скачивание (нативная проверка на старте) положит бандл в слот. */
+  const waitPending = useCallback(
+    (ms: number) =>
+      new Promise<boolean>((resolve) => {
+        const until = Date.now() + ms;
+        const tick = () => {
+          if (pending.current) return resolve(true);
+          if (Date.now() >= until) return resolve(false);
+          setTimeout(tick, 200);
+        };
+        tick();
+      }),
+    [],
+  );
+
+  /** Одно открытие: решить, показать экран, скачать, перезапустить. */
+  const openUpdate = useCallback(
+    async (kind: OtaOpenKind, awayMs: number) => {
+      const startedAt = Date.now();
+      const cold = kind === 'cold';
+      let updateId = pendingId.current;
+      let mustFetch = false;
+      if (!pending.current && !downloading.current) {
+        let check: Awaited<ReturnType<typeof Updates.checkForUpdateAsync>> | null = null;
+        try {
+          check = await within(Updates.checkForUpdateAsync(), OTA_DECIDE_MS);
+        } catch {
+          return; // дев-клиент, нет сети — норма: проверим при следующем открытии
+        }
+        if (check == null || !check.isAvailable) return;
+        updateId = manifestId(check.manifest);
+        mustFetch = true;
+      }
+      let failMemory = null;
+      try {
+        failMemory = parseOtaFail(await AsyncStorage.getItem(OTA_FAIL_KEY));
+      } catch {
+        failMemory = null;
+      }
+      const ok = shouldForceUpdate({
+        kind,
+        awayMs,
+        busy: reloadBusy(),
+        // Клавиатура на экране = человек на середине ввода, даже если поле формально пустое.
+        textFieldFocused: TextInput.State.currentlyFocusedInput() != null,
+        attempted: attempted.current,
+        paused: otaPaused(failMemory, updateId, Date.now()),
+      });
+      if (!ok) {
+        // Экран не поднимаем, но бандл пусть лежит к следующему открытию.
+        if (mustFetch) void Updates.fetchUpdateAsync().catch(() => undefined);
+        return;
+      }
+      show();
+      AccessibilityInfo.announceForAccessibility(OTA_OVERLAY_TEXT);
+      report('shown', cold, startedAt);
+      const limit = (cold ? OTA_COLD_LIMIT_MS : OTA_WARM_LIMIT_MS) - (Date.now() - startedAt);
+      if (mustFetch) {
+        let fetched: Awaited<ReturnType<typeof Updates.fetchUpdateAsync>> | null = null;
+        let fetchError: unknown = null;
+        try {
+          fetched = await within(Updates.fetchUpdateAsync(), limit);
+        } catch (e: unknown) {
+          fetchError = e;
+        }
+        if (fetchError != null) {
+          // Отказ бывает и не сбоем: нативная проверка на старте уже качает тот же бандл, и второе
+          // скачивание отбивается. Тогда дожидаемся её результата в том же потолке.
+          const rest = (cold ? OTA_COLD_LIMIT_MS : OTA_WARM_LIMIT_MS) - (Date.now() - startedAt);
+          if (!(await waitPending(rest))) {
+            hide('rejected', fetchError instanceof Error ? fetchError.message : String(fetchError));
+            report('failed', cold, startedAt);
+            return void rememberFail(updateId);
+          }
+          updateId = pendingId.current ?? updateId;
+        } else if (fetched == null) {
+          hide('timeout');
+          return report('timeout', cold, startedAt);
+        } else if (!fetched.isNew) {
+          return hide('cancelled'); // отозвали или уже стоит — тихо отпускаем
+        }
+      } else if (!pending.current) {
+        // Скачивание шло с нативного старта: ждём его в том же потолке.
+        if (!(await waitPending(limit))) {
+          hide('timeout');
+          return report('timeout', cold, startedAt);
+        }
+        updateId = pendingId.current ?? updateId;
+      } else {
+        // Бандл уже лежал в слоте: качать нечего, только дать прочитать строку.
+        await new Promise((r) => setTimeout(r, reduceMotion ? OTA_HOLD_REDUCED_MS : dur.d1 + OTA_HOLD_MS));
+      }
+      if (cancelled.current) {
+        hide('cancelled');
+        return report('cancelled', cold, startedAt);
+      }
+      await restart(kind, startedAt, updateId);
+    },
+    [hide, reduceMotion, rememberFail, report, restart, show, waitPending],
+  );
+
+  /** Холодный старт: событие `applied` от прошлого перезапуска и первое открытие. */
+  useEffect(() => {
+    if (!Updates.isEnabled) return; // дев-клиент: обновлений нет
+    void (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(OTA_APPLIED_KEY);
+        if (raw != null) {
+          await AsyncStorage.removeItem(OTA_APPLIED_KEY);
+          const v = JSON.parse(raw) as { from?: string | null; cold?: boolean; ms?: number };
+          // Отметка от перезапуска, который реально сменил бандл, — иначе это был откат.
+          if (v.from !== (Updates.updateId ?? null)) {
+            track('client:ota_update', { stage: 'applied', cold: v.cold === true, ms: v.ms ?? 0 });
+          }
+        }
+      } catch {
+        // битая отметка — просто без события
+      }
+      await openUpdate('cold', 0);
+    })();
+    // Один раз на запуск: перезапуск уносит с собой весь рантайм вместе с этим эффектом.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Возвращение из фона: открытие (поднимаем экран) или короткий выход (тихо качаем). */
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
       if (next !== 'active') {
-        // ПРЕДОХРАНИТЕЛЬ №3: ушли из `active`, пока держали поле, — применение отменяем.
-        // Перезагрузка против чёрного экрана даёт холодный старт вообще без объяснения: человек
-        // вернётся на «пустое» приложение и не свяжет это ни с чем.
+        // ПРЕДОХРАНИТЕЛЬ №3: ушли из `active`, пока держали экран, — перезапуск отменяем.
         if (release.current != null) cancelled.current = true;
-        // Запоминаем ПЕРВЫЙ уход из `active` и больше не трогаем. Безусловная запись здесь была бы
-        // тихой поломкой на iOS: там `inactive` приходит не только по дороге в фон, но и по дороге
-        // обратно (шторка уведомлений, переключатель приложений), то есть пауза обнулялась бы ровно
-        // перед тем кадром, где её надо измерить, и порог в минуту не проходил бы никогда.
+        // Запоминаем ПЕРВЫЙ уход из `active`: на iOS `inactive` приходит и по дороге обратно
+        // (шторка уведомлений), безусловная запись обнуляла бы паузу перед самым замером.
         awaySince.current ??= Date.now();
         return;
       }
       const away = awaySince.current;
       awaySince.current = null; // окно отсутствия закрыто — считаем его ровно один раз
-      if (release.current != null) return; // оверлей уже на экране
+      if (release.current != null || !Updates.isEnabled) return;
       const awayMs = away == null ? 0 : Date.now() - away;
-      // Спрашиваем сервер про обновление ДО гейта применения и независимо от него: applied-гейт
-      // смотрит на занятость и потолок в шесть часов, а фоновому запросу это всё безразлично.
-      // Скачанное применится не сейчас, а на СЛЕДУЮЩЕМ подходящем возвращении — качать и тут же
-      // перезагружать значило бы ждать сеть неизвестно сколько и показать поле в непредсказуемый
-      // момент, возможно посреди действия.
+      if (isOpening('warm', awayMs)) {
+        void openUpdate('warm', awayMs);
+        return;
+      }
       if (
         shouldCheckForOtaUpdate({
-          updatePending: isUpdatePending,
+          updatePending: pending.current,
           awayMs,
           msSinceLastCheck: lastCheckAt.current == null ? null : Date.now() - lastCheckAt.current,
         })
@@ -190,66 +376,32 @@ export function OtaReloadHost() {
         lastCheckAt.current = Date.now();
         void Updates.checkForUpdateAsync()
           .then((r) => (r.isAvailable ? Updates.fetchUpdateAsync() : undefined))
-          // В дев-клиенте и Expo Go обновления выключены, и обе ручки бросают. Это норма, а не
-          // сбой: молчим, как молчит `checkAppUpdate` на любой сетевой ошибке.
+          // В дев-клиенте обе ручки бросают. Это норма, а не сбой.
           .catch(() => undefined);
       }
-      const last = lastReloadAt.current;
-      if (last === undefined) return; // хранилище ещё не ответило — потолок непроверяем
-      const ok = shouldApplyOtaUpdate({
-        updatePending: isUpdatePending,
-        foreground: true,
-        awayMs,
-        busy: reloadBusy(),
-        // Клавиатура на экране = человек на середине ввода, даже если поле формально пустое и
-        // черновик занятостью не считается.
-        textFieldFocused: TextInput.State.currentlyFocusedInput() != null,
-        msSinceLastReload: last == null ? null : Date.now() - last,
-        attempted: attempted.current,
-      });
-      if (!ok) return;
-      // Попытка считается израсходованной УЖЕ ЗДЕСЬ, а не по итогу. Отказ `reloadAsync`
-      // систематический (нет разрешения, обновление отозвано, эмердженси-лонч), и без отметки
-      // поле поднималось бы на каждом возвращении из фона весь день. Отменённая попытка (человек
-      // ушёл в фон, пока держали поле) тоже сгорает — сознательно: следующего повода придётся
-      // подождать до следующего запуска, зато мигать полем приложение не начнёт ни при каких
-      // условиях.
-      attempted.current = true;
-      cancelled.current = false;
-      // Метка ставится ДО первого кадра: пока оверлей на экране, он и есть полноэкранный экран
-      // приложения (см. `store/fullScreen.ts`), и чужая модалка поверх него легла бы зря.
-      release.current = holdReloadOverlay();
-      fade.setValue(reduceMotion ? 1 : 0);
-      setVisible(true);
     });
     return () => sub.remove();
-  }, [fade, isUpdatePending, reduceMotion]);
+  }, [openUpdate]);
 
-  /** Тайминг. `reloadAsync` вызывается ИЗ ЦЕПОЧКИ анимации, а не по таймеру от монтирования:
-   *  иначе в момент смерти рантайма непрозрачность может быть ещё не 1, и из-под оверлея
-   *  подсветит тёмное фото примерки. Reduced motion: проявления нет, поле встаёт мгновенно, а всё
-   *  время (700мс вместо 180+520) отдаётся чтению строки. */
+  /** Бегущий блик полоски; при reduced motion полоска стоит. */
   useEffect(() => {
-    if (!visible) return;
-    AccessibilityInfo.announceForAccessibility(OTA_OVERLAY_TEXT);
-    const run = reduceMotion
-      ? Animated.delay(OTA_HOLD_REDUCED_MS)
-      : Animated.sequence([
-          Animated.timing(fade, {
-            toValue: 1,
-            duration: dur.d1,
-            easing: Easing.bezier(...easeOut),
-            useNativeDriver: true, // только opacity — кадры считает нативный поток
-          }),
-          Animated.delay(OTA_HOLD_MS),
-        ]);
-    run.start(({ finished }) => {
-      if (finished) apply();
-    });
-    return () => run.stop();
-  }, [visible, reduceMotion, fade, apply]);
+    if (!barVisible || reduceMotion) return;
+    run.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(run, {
+        toValue: 1,
+        duration: 1_200,
+        easing: Easing.inOut(Easing.quad),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [barVisible, reduceMotion, run]);
 
   if (!visible) return null;
+
+  const runner = run.interpolate({ inputRange: [0, 1], outputRange: [-BAR_RUNNER, BAR_WIDTH] });
 
   return (
     <Modal transparent statusBarTranslucent animationType="none" visible onRequestClose={() => undefined}>
@@ -269,10 +421,22 @@ export function OtaReloadHost() {
           />
         </View>
         {/* Блок текста — АБСОЛЮТНЫЙ, с фиксированным верхним якорем: если строка уедет в две
-            строки (крупный системный шрифт), марка не должна сдвинуться ни на пиксель, иначе шов
-            перестанет сходиться. */}
+            строки (крупный системный шрифт), марка не сдвинется ни на пиксель. */}
         <View style={styles.lineWrap} pointerEvents="none">
-          <Text style={styles.line}>{OTA_OVERLAY_TEXT}</Text>
+          <Text style={styles.line} accessibilityLiveRegion="polite">
+            {OTA_OVERLAY_TEXT}
+          </Text>
+          <View
+            style={[styles.track, !barVisible && styles.trackHidden]}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            {reduceMotion ? (
+              <View style={[styles.runner, styles.runnerStill]} />
+            ) : (
+              <Animated.View style={[styles.runner, { transform: [{ translateX: runner }] }]} />
+            )}
+          </View>
         </View>
       </Animated.View>
     </Modal>
@@ -282,6 +446,9 @@ export function OtaReloadHost() {
 /** Ширина марки — та же, что у нативного сплэша (`expo-splash-screen`, `imageWidth: 160`).
  *  Файл тоже тот же. Меняется только вместе с `app.json`, и только новой сборкой. */
 const MARK_SIZE = 160;
+/** Полоска: не шире марки, чтобы читалась частью той же композиции, а не системным индикатором. */
+const BAR_WIDTH = 120;
+const BAR_RUNNER = 40;
 
 const styles = StyleSheet.create({
   field: { flex: 1, backgroundColor: color.splashBg }, // см. шапку: совпадение со сплэшем — суть приёма
@@ -317,4 +484,16 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     maxWidth: 320,
   },
+  // Полоска резервирует место всегда (прозрачная до `OTA_BAR_DELAY_MS`): появление не сдвигает строку.
+  track: {
+    width: BAR_WIDTH,
+    height: 3,
+    marginTop: space.md,
+    borderRadius: 2,
+    overflow: 'hidden',
+    backgroundColor: color.line,
+  },
+  trackHidden: { opacity: 0 },
+  runner: { width: BAR_RUNNER, height: '100%', borderRadius: 2, backgroundColor: color.primary },
+  runnerStill: { width: BAR_WIDTH, opacity: 0.45 },
 });
