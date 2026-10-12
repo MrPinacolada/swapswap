@@ -504,13 +504,17 @@ def test_stylist_payload_is_product_only() -> None:
         == (recent[: stylist.RECENT_MOODS_MAX])
     )
     assert "avoid_moods" in stylist.SYSTEM_PROMPT
-    # Владелец 10.10: mood просто и по делу, без метафор; примеры проходят серверный линт.
-    assert "олицетворений" in stylist.SYSTEM_PROMPT and "word_by_city" in stylist.SYSTEM_PROMPT
+    # Владелец 12.10: mood — тёплый мини-комплимент про неё в образе, не про погоду; примеры
+    # проходят серверный линт и сито неба.
+    assert "мини-комплимент" in stylist.SYSTEM_PROMPT and "олицетворений" in stylist.SYSTEM_PROMPT
+    assert "ни слова о погоде" in stylist.SYSTEM_PROMPT
     for good in (
-        "Сыро и холодно, поэтому слой и закрытые сапоги",
-        "Серо за окном, поэтому зелёный жакет",
+        "В этом жакете ты выглядишь собранно и легко",
+        "Бордовый тебе к лицу, носи его смело",
+        "Выглядишь дорого и совсем без усилий",
     ):
         assert good in stylist.SYSTEM_PROMPT and stylist.mood_problem(good) is None
+        assert not stylist.mood_mentions_sky(good)
     assert set(payload["weather"]) == {"feels_like_c", "word", "rain", "snow"}
     # Погода в городах разная — стилист видит слово у каждого города.
     split = stylist.Weather.build(
@@ -741,7 +745,6 @@ def test_stylist_mood_sky_words_dropped_when_weather_differs() -> None:
     kept = stylist.validate(cool, pool=_stylist_pool(), c=_COLD, n=3, weather_split=True)
     assert isinstance(kept, stylist.Validated) and kept.mood is not None
     assert stylist.mood_mentions_sky("Ясно и солнечно") and not stylist.mood_mentions_sky("Сырный")
-    assert "word_by_city" in stylist.SYSTEM_PROMPT and "ни слова о небе" in stylist.SYSTEM_PROMPT
     # Гайд — ориентир вкуса, не справка (владелец 10.10: «выходит не очень модно»).
     assert "главный ориентир вкуса" in stylist.system_prompt("Бордо и замша")
     assert "главный ориентир" not in stylist.system_prompt(None)
@@ -1647,6 +1650,15 @@ def test_gpt_image_payload_is_whitelisted_and_from_post_data() -> None:
     payload2 = gpt_image.build_payload(post2, pl2, products2, values2)
     assert "subtitle" not in payload2
     assert set(payload2) == gpt_image.PAYLOAD_KEYS - {"subtitle"}
+
+    # Владелец 12.10: подпись под вещами — отдельное поле поста. Правка модератора уходит в
+    # картинку вместо фразы стилиста; пустая правка — строки нет; без правки — фраза стилиста.
+    post3, pl3, products3, values3 = _gpt_post("сегодня хочется тепла и уюта")
+    post3.data = {**(post3.data or {}), "image_subtitle": "Тебе к лицу бордовый"}
+    payload3 = gpt_image.build_payload(post3, pl3, products3, values3)
+    assert payload3["subtitle"] == "Тебе к лицу бордовый"
+    post3.data = {**post3.data, "image_subtitle": ""}
+    assert "subtitle" not in gpt_image.build_payload(post3, pl3, products3, values3)
 
     # Цвет и материал словами (владелец 08.10: без `input_fidelity` оттенок уплывал): признак кадра
     # важнее атрибута фида, материалы — из атрибутов; в описание вещи они не подмешиваются.

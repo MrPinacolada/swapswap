@@ -22,6 +22,7 @@ import asyncio
 import io
 import logging
 import random
+import re
 import secrets
 import string
 import zipfile
@@ -525,6 +526,11 @@ async def posts_out(
                 if gpt_state is not None
                 else None,
                 gpt_image_reason=gpt_reason,
+                image_subtitle=gpt_image_state.image_subtitle(p)
+                if p.kind == AutopostKind.DAILY_LOOK.value
+                else None,
+                image_subtitle_edited=p.kind == AutopostKind.DAILY_LOOK.value
+                and gpt_image_state.subtitle_edited(p),
             )
         )
     return out
@@ -702,6 +708,53 @@ async def edit_text(
     _check(p, version, _EDITABLE)
     placeholders.raise_first(placeholders.check_post_text(text))
     p.text = text
+    _touch(p)
+    _audit(session, AdminAuditAction.AUTOPOST_POST_EDIT, p, actor_id, actor_ip)
+    await session.commit()
+    return p
+
+
+_SUBTITLE_BAD_CHARS = re.compile(r"[<>\n\r\t]")
+
+
+async def edit_image_subtitle(
+    session: AsyncSession,
+    *,
+    post_id: int,
+    subtitle: str,
+    reset: bool,
+    version: int,
+    actor_id: int,
+    actor_ip: str | None,
+) -> AutopostPost:
+    """Подпись под вещами для картинки GPT (владелец 12.10: правка текста поста в картинку не
+    попадала). Действует на следующий запуск «Нарисовать GPT»; уже нарисованную не меняет.
+    Пустая — строки на картинке нет; `reset` — снова фраза стилиста."""
+    p = await _locked(session, post_id)
+    _check(p, version, _EDITABLE)
+    if p.kind != AutopostKind.DAILY_LOOK.value:
+        raise AppError("autopost_not_look", "Подпись картинки есть только у образа дня.", 409)
+    data = dict(p.data or {})
+    if reset:
+        data.pop(gpt_image_state.SUBTITLE_KEY, None)
+    else:
+        text = " ".join(subtitle.split())
+        if _SUBTITLE_BAD_CHARS.search(subtitle.strip()):
+            raise AppError(
+                "autopost_subtitle_bad",
+                "Подпись на картинке: одна строка, без разметки.",
+                422,
+            )
+        if len(text) > gpt_image_state.SUBTITLE_MAX_CHARS:
+            raise AppError(
+                "autopost_subtitle_long",
+                f"Подпись на картинке: не длиннее {gpt_image_state.SUBTITLE_MAX_CHARS} символов.",
+                422,
+            )
+        if text:
+            placeholders.raise_first(placeholders.check_post_text(text))
+        data[gpt_image_state.SUBTITLE_KEY] = text
+    p.data = data
     _touch(p)
     _audit(session, AdminAuditAction.AUTOPOST_POST_EDIT, p, actor_id, actor_ip)
     await session.commit()

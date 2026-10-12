@@ -34,6 +34,7 @@ from app.schemas.autopost import (
     KindLit,
     PlaceholderOut,
     PostEditIn,
+    PostImageSubtitleIn,
     PostLayoutIn,
     PostListOut,
     PostMarkPublishedIn,
@@ -201,6 +202,28 @@ async def edit_post(
         session,
         post_id=post_id,
         text=body.text,
+        version=body.version,
+        actor_id=mod.id,
+        actor_ip=_ip(request),
+    )
+    return await svc.post_out(session, storage, get_settings(), p)
+
+
+@router.put("/posts/{post_id}/image-subtitle", response_model=PostOut)
+async def edit_post_image_subtitle(
+    post_id: int,
+    body: PostImageSubtitleIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    request: Request,
+) -> PostOut:
+    """Подпись под вещами для картинки GPT (владелец 12.10): уходит в следующую генерацию."""
+    p = await svc.edit_image_subtitle(
+        session,
+        post_id=post_id,
+        subtitle=body.subtitle,
+        reset=body.reset,
         version=body.version,
         actor_id=mod.id,
         actor_ip=_ip(request),

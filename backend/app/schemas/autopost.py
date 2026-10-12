@@ -228,6 +228,11 @@ class PostOut(BaseModel):
     #: закрыта (`null` — доступна): выключено, нет ключа, чужое качество, пост не образ дня.
     gpt_image: PostGptImage | None = None
     gpt_image_reason: str | None = None
+    #: Подпись под вещами для картинки GPT (владелец 12.10): правка модератора или фраза
+    #: стилиста; `null` — строки на картинке не будет. Только у образа дня.
+    image_subtitle: str | None = None
+    #: Подпись правили руками (иначе это фраза стилиста как есть).
+    image_subtitle_edited: bool = False
 
 
 class PostListOut(BaseModel):
@@ -237,6 +242,15 @@ class PostListOut(BaseModel):
 
 class PostEditIn(BaseModel):
     text: str = Field(max_length=4096)
+    version: int
+
+
+class PostImageSubtitleIn(BaseModel):
+    """Подпись под вещами для картинки GPT. Пустая строка — без подписи; `reset` — вернуть фразу
+    стилиста (тогда `subtitle` не смотрится)."""
+
+    subtitle: str = Field(default="", max_length=400)
+    reset: bool = False
     version: int
 
 

@@ -751,6 +751,63 @@ async def test_template_edit_needs_superadmin(
     assert (await api.get("/admin/autopost/posts", headers=_auth(user))).status_code == 403
 
 
+async def test_image_subtitle_edit(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Владелец 12.10: правка текста поста в картинку не попадала. Подпись под вещами — своё
+    поле: по умолчанию фраза стилиста с заглавной, правка модератора, пустая — без строки,
+    сброс — снова фраза стилиста. Одна строка, без разметки, тот же линт, что у текста поста."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    pid = await _draft(sm, mem_storage, kind="daily_look")
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.data = {"values": {"mood": "выглядишь дорого и без усилий"}}
+    post = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
+    assert post["image_subtitle"] == "Выглядишь дорого и без усилий"
+    assert post["image_subtitle_edited"] is False
+
+    url = f"/admin/autopost/posts/{pid}/image-subtitle"
+    r = await api.put(url, json={"subtitle": "  Тебе к лицу   бордовый ", "version": 1}, headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["image_subtitle"] == "Тебе к лицу бордовый" and body["image_subtitle_edited"]
+    assert body["version"] == 2
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and gpt_image_state.image_subtitle(row) == "Тебе к лицу бордовый"
+
+    r = await api.put(url, json={"subtitle": "", "version": 2}, headers=h)
+    assert r.status_code == 200 and r.json()["image_subtitle"] is None
+    r = await api.put(url, json={"reset": True, "version": 3}, headers=h)
+    assert r.json()["image_subtitle"] == "Выглядишь дорого и без усилий"
+    assert r.json()["image_subtitle_edited"] is False
+
+    for bad, code in (
+        ("две\nстроки", "autopost_subtitle_bad"),
+        ("<b>жирно</b>", "autopost_subtitle_bad"),
+        ("а" * 91, "autopost_subtitle_long"),
+        ("вещь — ушла", "autopost_banned_word"),
+    ):
+        r = await api.put(url, json={"subtitle": bad, "version": 4}, headers=h)
+        assert r.status_code == 422 and r.json()["error"] == code, (bad, r.text)
+    r = await api.put(url, json={"subtitle": "ок", "version": 1}, headers=h)
+    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
+
+    deal = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="sub1"))
+    deal_post = (await api.get(f"/admin/autopost/posts/{deal}", headers=h)).json()
+    assert deal_post["image_subtitle"] is None
+    r = await api.put(
+        f"/admin/autopost/posts/{deal}/image-subtitle",
+        json={"subtitle": "x", "version": 1},
+        headers=h,
+    )
+    assert r.status_code == 409 and r.json()["error"] == "autopost_not_look"
+
+
 async def test_post_flow_approve_version_reject(
     crm: tuple[httpx.AsyncClient, int, list[Any]],
     sm: SM,

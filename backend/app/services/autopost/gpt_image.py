@@ -175,7 +175,8 @@ def build_payload(
 
     `day_label` — «В четверг» (`wording.weekday_in` с заглавной); `weather_line` — температуры
     трёх городов и слово погоды, без дня (как `meta` креатива); `title` — строка вещей `items`;
-    `subtitle` — фраза стилиста, без неё ключа нет; `category` — слово вещи так же, как его
+    `subtitle` — подпись под вещами (`gpt_image_state.image_subtitle`: правка модератора, иначе
+    фраза стилиста), без неё ключа нет; `category` — слово вещи так же, как его
     берёт строка `items` подписи (`wording.product_word`); `garment_description` — название
     товара без вендора, магазина и латиницы (`stylist.clean_title`): ни магазина, ни цены, ни
     erid. `annotations: auto` — рукописные подписи сочиняет модель; `footer_line: null` — как у
@@ -221,9 +222,11 @@ def build_payload(
         "annotations": annotations,
         "footer_line": None,
     }
-    mood = values.get("mood")
-    if mood:
-        payload["subtitle"] = _cap(mood)
+    # Подпись под вещами — отдельное поле поста (владелец 12.10): правка модератора в CRM, иначе
+    # фраза стилиста. `values` здесь те же `data.values`, что читает `image_subtitle`.
+    subtitle = gs.image_subtitle(p)
+    if subtitle:
+        payload["subtitle"] = subtitle
     return payload
 
 

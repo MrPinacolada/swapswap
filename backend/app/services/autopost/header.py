@@ -120,6 +120,8 @@ TITLE_MIN_SIZE = 44
 TITLE_LINE_HEIGHT = 1.1
 TITLE_MAX_LINES = 2
 SUBTITLE_SIZE = 30
+#: Подпись правит модератор (владелец 12.10): длинная ужимается до этого кегля, дальше многоточие.
+SUBTITLE_MIN_SIZE = 22
 SUBTITLE_GAP = 14
 FOOTER_BOTTOM = 1536 - 40
 
@@ -291,10 +293,20 @@ def draw_footer(im: Image.Image, title: str, subtitle: str | None) -> None:
             _text(d, (x0, top + i * line_h), line, f, INK)
         top += line_h * len(lines) + round(SUBTITLE_GAP * k)
     if subtitle:
-        f_sub = _font(SERIF_ITALIC_FONT, max(1, round(SUBTITLE_SIZE * k)))
+        width = x1 - x0
+        size = SUBTITLE_SIZE
+        f_sub = _font(SERIF_ITALIC_FONT, max(1, round(size * k)))
+        while f_sub.getlength(subtitle) > width and size > SUBTITLE_MIN_SIZE:
+            size -= 1
+            f_sub = _font(SERIF_ITALIC_FONT, max(1, round(size * k)))
+        line = subtitle
+        while line and f_sub.getlength(line + "…") > width and f_sub.getlength(line) > width:
+            line = line[:-1]
+        if line != subtitle:
+            line = line.rstrip() + "…"
         asc, desc = f_sub.getmetrics()
         if top + asc + desc <= round(FOOTER_BOTTOM * k) + dy:
-            _text(d, (x0, top), subtitle, f_sub, MUTED)
+            _text(d, (x0, top), line, f_sub, MUTED)
 
 
 def paper_sample(im: Image.Image) -> tuple[int, int, int]:

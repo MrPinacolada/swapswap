@@ -7,6 +7,7 @@ import {
   clearPostImage,
   downloadPostPhotos,
   editPostText,
+  setPostImageSubtitle,
   getPost,
   markPostPublished,
   packshotPost,
@@ -91,6 +92,39 @@ function resetText(): void {
   serverError.value = null
 }
 
+// ── Подпись на картинке ─────────────────────────────────────────────────────────────────────────
+// Владелец 12.10: правка текста поста в картинку не попадала, туда уходила фраза стилиста. Это
+// отдельное поле: что окажется строкой под вещами в следующей генерации «Нарисовать GPT».
+
+const SUBTITLE_MAX = 90
+const subDraft = ref(p.value.image_subtitle ?? '')
+const subSaved = computed(() => p.value.image_subtitle ?? '')
+const subDirty = computed(() => subDraft.value !== subSaved.value)
+const subtitleId = computed(() => `post-subtitle-${p.value.id}`)
+watch(subSaved, (t) => {
+  if (!subDirty.value || subDraft.value === t) subDraft.value = t
+})
+
+async function saveSubtitle(): Promise<void> {
+  if (!subDirty.value) return
+  const text = subDraft.value
+  const done = await run(
+    'subtitle',
+    () => setPostImageSubtitle(p.value.id, { subtitle: text, version: p.value.version }),
+    text.trim() ? 'Подпись на картинке сохранена' : 'Картинка будет без подписи',
+  )
+  if (done) subDraft.value = p.value.image_subtitle ?? ''
+}
+
+async function resetSubtitle(): Promise<void> {
+  const done = await run(
+    'subtitle',
+    () => setPostImageSubtitle(p.value.id, { reset: true, version: p.value.version }),
+    'Вернул фразу стилиста',
+  )
+  if (done) subDraft.value = p.value.image_subtitle ?? ''
+}
+
 // ── Действия ────────────────────────────────────────────────────────────────────────────────────
 
 type Action =
@@ -109,6 +143,7 @@ type Action =
   | 'image'
   | 'photos'
   | 'gpt'
+  | 'subtitle'
 const busy = ref<Action | null>(null)
 const conflict = ref(false)
 /** Несохранённая правка, которую перекрыла чужая версия: не выбрасываем молча. */
@@ -694,6 +729,58 @@ const titleLine = computed(() => {
           </button>
           <button class="btn small ghost" type="button" :disabled="busy !== null" @click="resetText">
             Вернуть как было
+          </button>
+        </div>
+      </div>
+
+      <!-- Подпись на картинке (владелец 12.10) -->
+      <div v-if="canEdit && isLook" class="field text-field">
+        <div class="label-row">
+          <label :for="subtitleId">Подпись на картинке</label>
+          <span class="counter num" :class="{ over: subDraft.length > SUBTITLE_MAX }" aria-live="polite">
+            {{ subDraft.length }} / {{ SUBTITLE_MAX }}
+          </span>
+        </div>
+        <input
+          :id="subtitleId"
+          v-model="subDraft"
+          type="text"
+          :maxlength="SUBTITLE_MAX"
+          placeholder="Без подписи"
+          @keydown.enter.prevent="saveSubtitle"
+        />
+        <span class="hint">
+          Строка под вещами на картинке GPT, уйдёт в следующую генерацию «Нарисовать GPT». Уже нарисованную
+          картинку не меняет. Пусто — картинка без подписи.
+          <template v-if="!post.image_subtitle_edited"> Сейчас здесь фраза стилиста.</template>
+        </span>
+        <div v-if="subDirty || post.image_subtitle_edited" class="row">
+          <button
+            v-if="subDirty"
+            class="btn small"
+            type="button"
+            :disabled="busy !== null"
+            @click="saveSubtitle"
+          >
+            {{ busy === 'subtitle' ? 'Сохраняю…' : 'Сохранить подпись' }}
+          </button>
+          <button
+            v-if="subDirty"
+            class="btn small ghost"
+            type="button"
+            :disabled="busy !== null"
+            @click="subDraft = subSaved"
+          >
+            Вернуть как было
+          </button>
+          <button
+            v-if="!subDirty && post.image_subtitle_edited"
+            class="btn small ghost"
+            type="button"
+            :disabled="busy !== null"
+            @click="resetSubtitle"
+          >
+            Вернуть фразу стилиста
           </button>
         </div>
       </div>

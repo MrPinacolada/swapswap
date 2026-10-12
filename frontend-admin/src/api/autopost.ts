@@ -185,6 +185,11 @@ export interface AutopostPost {
   gpt_image: AutopostGptImage | null
   /** §16.6: почему «Нарисовать GPT» недоступна (выключено, нет ключа); null — доступна. */
   gpt_image_reason: string | null
+  /** Подпись под вещами для картинки GPT (владелец 12.10): правка модератора или фраза стилиста;
+   *  null — строки на картинке не будет. Только у образа дня. */
+  image_subtitle: string | null
+  /** Подпись правили руками (иначе это фраза стилиста как есть). */
+  image_subtitle_edited: boolean
 }
 
 export interface AutopostPostPage {
@@ -262,6 +267,14 @@ export function getPost(id: number): Promise<AutopostPost> {
 
 export function editPostText(id: number, text: string, version: number): Promise<AutopostPost> {
   return api<AutopostPost>(`${BASE}/posts/${id}`, { method: 'PATCH', body: JSON.stringify({ text, version }) })
+}
+
+/** Подпись под вещами для следующей генерации GPT. `reset` — вернуть фразу стилиста. */
+export function setPostImageSubtitle(
+  id: number,
+  body: { subtitle?: string; reset?: boolean; version: number },
+): Promise<AutopostPost> {
+  return api<AutopostPost>(`${BASE}/posts/${id}/image-subtitle`, { method: 'PUT', body: JSON.stringify(body) })
 }
 
 export function regeneratePost(

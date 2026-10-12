@@ -152,3 +152,34 @@ def unavailable_reason(s: Settings) -> str | None:
             f"(AUTOPOST_GPT_IMAGE_QUALITY): нужно одно из {', '.join(sorted(QUALITIES))}."
         )
     return None
+
+
+# ── подпись под вещами на картинке ───────────────────────────────────────────────────────────
+#
+# Владелец 12.10: правка текста поста в CRM в картинку не попадала, на неё уходила фраза
+# стилиста как есть. Теперь подпись картинки — отдельное поле поста: пока его не трогали, это
+# фраза стилиста с заглавной; модератор может переписать её или стереть (тогда строки на
+# картинке нет) до запуска GPT.
+
+#: Ключ в `AutopostPost.data`: строка (пустая — «без подписи»); нет ключа — фраза стилиста.
+SUBTITLE_KEY = "image_subtitle"
+#: Одна строка курсивом под заголовком постера; длиннее подпись ужимается кеглем, ещё длиннее не
+#: влезет в ширину холста.
+SUBTITLE_MAX_CHARS = 90
+
+
+def image_subtitle(p: AutopostPost) -> str | None:
+    """Подпись под вещами, которая уйдёт в картинку GPT: правка модератора, иначе фраза
+    стилиста (`data.values.mood`) с заглавной. `None` — строки на картинке не будет."""
+    data = p.data or {}
+    if SUBTITLE_KEY in data:
+        edited = data.get(SUBTITLE_KEY)
+        return edited if isinstance(edited, str) and edited else None
+    mood = (data.get("values") or {}).get("mood")
+    if not isinstance(mood, str) or not mood:
+        return None
+    return mood[:1].upper() + mood[1:]
+
+
+def subtitle_edited(p: AutopostPost) -> bool:
+    return SUBTITLE_KEY in (p.data or {})
