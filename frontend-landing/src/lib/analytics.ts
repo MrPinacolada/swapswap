@@ -87,6 +87,15 @@ export type Goal =
   | 'pickup_form_start'
   /** То же, но с посадочной /zaberem. Шлётся ВМЕСТО `pickup_form_start`. */
   | 'pickup_form_start_zaberem'
+  // ── анкета «Твой мудборд» (/mood, docs/research/mood-2026-10-10 §7) ─────────────────────
+  /** Нажата «Начать» на интро. */
+  | 'moodboard_start'
+  /** Пройден шаг N анкеты (1 заявка … 8 среда). По одной на шаг, без дублей при возврате:
+   *  отправленные помнит localStorage (`lib/moodboard/store.ts`, `reachMoodGoal`). Ни одна не
+   *  содержит другую подстрокой, кроме пары step_1 ⊂ step_1x, а шагов больше 9 нет. */
+  | `moodboard_step_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`
+  /** Анкета отправлена, и сервер её принял. */
+  | 'moodboard_done'
 
 export function reachGoal(goal: Goal): void {
   window._tmr?.push({ id: TMR_ID, type: 'reachGoal', goal })

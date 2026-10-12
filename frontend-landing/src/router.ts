@@ -41,6 +41,8 @@ function routeDescription(to: RouteLocationNormalized): string {
     return 'Пакеты виртуальных примерок SWAPSWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
   if (to.path === '/zaberem')
     return 'Бесплатно приедем и заберём ненужную одежду в Казани. Сами сфотографируем и отдадим тем, кому она нужна. Оставь заявку, перезвоним и договоримся о времени.'
+  if (to.path === '/mood')
+    return 'Анкета «Твой мудборд»: фото, цвета у лица, направления и образы, по которым мы вручную соберём коллаж и список вещей.'
   return DEFAULT_DESCRIPTION
 }
 
@@ -123,6 +125,15 @@ const router = createRouter({
       path: '/zaberem',
       component: () => import('./pages/PickupLandingPage.vue'),
       meta: { title: 'Заберём вещи' satisfies MetaTitle },
+    },
+    // Анкета «Твой мудборд» (docs/research/mood-2026-10-10): разовый тест фичи, ссылка
+    // раздаётся руками в чаты, индексировать нечего. Отдельный чанк, как /zaberem.
+    // `chrome: 'focus'` — App.vue убирает общий подвал: длинная форма с панелью «Дальше» внизу,
+    // соцсети и вордмарк под ней только отвлекают (реквизиты страница ставит сама, тихо).
+    {
+      path: '/mood',
+      component: () => import('./pages/MoodboardPage.vue'),
+      meta: { title: 'Твой мудборд' satisfies MetaTitle, robots: 'noindex, nofollow', chrome: 'focus' },
     },
     // Приземление реферальной ссылки (D-132). ⚠️ ОБЯЗАТЕЛЬНО ВЫШЕ catch-all: он редиректит всё
     // неизвестное на главную, и без этого маршрута ссылка из мессенджера молча роняла бы

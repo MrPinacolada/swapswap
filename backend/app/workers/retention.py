@@ -19,6 +19,9 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - purge_referral_claims: D-132 — заявки приглашений, у которых вышло 30-дневное окно на
   установку: не дожили до входа приглашённого → хэш чужого номера без цели.
+- purge_moodboard / purge_orphan_moodboard_photos: D-182 — анкета мудборда: отправленная
+  обезличивается через 30 дней (фото из S3, контакты, IP согласия), черновик без сохранений
+  удаляется через 3 дня; плюс свип сирот `moodboard/`.
 - cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window; число
   «мимо» при этом сворачивается в неперсональный `Item.left_count_archived`, иначе штраф за
   отказы таял каждые семь суток при вечно растущих `impressions` (аудит прод-логов 2026-09-01).
@@ -43,12 +46,19 @@ from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import DealStatus, FeedbackStatus, ItemStatus, PickupRequestStatus
+from app.models.enums import (
+    DealStatus,
+    FeedbackStatus,
+    ItemStatus,
+    MoodboardStatus,
+    PickupRequestStatus,
+)
 from app.models.favorite import Favorite
 from app.models.feedback import Feedback
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
+from app.models.moodboard import MoodboardApplication
 from app.models.pickup_request import PickupRequest
 from app.models.shop import ShopFavorite, ShopOutClick, ShopSwipeLeft
 from app.models.shop_interaction import POSITION_COLUMNS as SHOP_POSITION_COLUMNS
@@ -61,7 +71,7 @@ from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import acquisition_service, referral_service
+from app.services import acquisition_service, moodboard_service, referral_service
 from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
@@ -912,6 +922,108 @@ async def purge_pickup_requests(
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_moodboard(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    *,
+    retention_days: int = moodboard_service.RETENTION_DAYS,
+    draft_ttl_days: int = moodboard_service.DRAFT_TTL_DAYS,
+    batch: int = 500,
+) -> int:
+    """D-182, анкета «Твой мудборд» (спека §5). Флагом `MOODBOARD_ENABLED` не гасится: срок
+    обещан в тексте согласия и от выключения набора не продлевается.
+
+    1. `SUBMITTED` старше 30 дней с отправки → фото из S3, контакты, имя, IP согласия и
+       идентификаторы визита (ClientID Метрики, клик-идентификатор) обнуляются, у слотов фото
+       обнуляется ключ, ставится `anonymized_at`. Ответы и события остаются: по ним решаем,
+       переносить ли анкету в приложение.
+    2. `DRAFT` без сохранений дольше 3 дней → удаляется целиком вместе с фото.
+
+    Фото удаляются ДО строки: не удалилось — ключ всё равно уходит из строки, объект становится
+    сиротой и уходит свипом `purge_orphan_moodboard_photos`.
+    """
+    now = datetime.now(UTC)
+    anon_cutoff = now - timedelta(days=retention_days)
+    draft_cutoff = now - timedelta(days=draft_ttl_days)
+    done = 0
+    for _ in range(_MAX_BATCHES):
+        async with sm() as session:
+            rows = (
+                await session.execute(
+                    select(MoodboardApplication.id, MoodboardApplication.photos)
+                    .where(
+                        or_(
+                            and_(
+                                MoodboardApplication.status == MoodboardStatus.SUBMITTED.value,
+                                MoodboardApplication.anonymized_at.is_(None),
+                                MoodboardApplication.submitted_at < anon_cutoff,
+                            ),
+                            and_(
+                                MoodboardApplication.status == MoodboardStatus.DRAFT.value,
+                                MoodboardApplication.updated_at < draft_cutoff,
+                            ),
+                        )
+                    )
+                    .order_by(MoodboardApplication.id)
+                    .limit(batch)
+                )
+            ).all()
+        if not rows:
+            break
+        for app_id, photos in rows:
+            keys = [str(p["key"]) for p in photos if p.get("key")]
+            await moodboard_service.delete_keys(storage, keys)
+            async with sm() as session, session.begin():
+                app = await session.get(MoodboardApplication, app_id, with_for_update=True)
+                if app is None:
+                    continue
+                if app.status == MoodboardStatus.DRAFT.value:
+                    if app.updated_at >= draft_cutoff:  # сохранили, пока мы удаляли фото
+                        continue
+                    await session.delete(app)
+                else:
+                    app.telegram = app.email = app.name = app.consent_ip = None
+                    app.ym_client_id = app.click_id = app.click_id_kind = None
+                    app.photos = [{**p, "key": None} for p in app.photos]
+                    app.anonymized_at = now
+                done += 1
+        if len(rows) < batch:
+            break
+    return done
+
+
+async def purge_orphan_moodboard_photos(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    *,
+    hours: int = moodboard_service.PHOTO_ORPHAN_HOURS,
+) -> int:
+    """D-182: объекты под `moodboard/`, на которые не ссылается ни одна заявка (упал коммит после
+    заливки, не удалился прошлый кадр слота или фото при ретеншне). Фото лица — ПД, вечной сироты
+    в бакете быть не должно. Моложе `hours` не трогаем: залито, но ещё не закоммичено."""
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    listed = [
+        key
+        for key, modified in await storage.list_keys(moodboard_service.PHOTO_PREFIX)
+        if modified < cutoff
+    ]
+    if not listed:
+        return 0
+    async with sm() as session:
+        photo_lists = (await session.scalars(select(MoodboardApplication.photos))).all()
+    referenced = {str(p["key"]) for photos in photo_lists for p in photos if p.get("key")}
+    purged = 0
+    for key in listed:
+        if key in referenced:
+            continue
+        try:
+            await storage.delete(key)
+            purged += 1
+        except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
+            _log.warning("retention: failed to purge orphan moodboard photo %s", key)
+    return purged
+
+
 async def purge_referral_claims(sm: async_sessionmaker[AsyncSession]) -> int:
     """D-132: физически снести заявки приглашений с вышедшим окном (`referral_claim_ttl_days`).
 
@@ -1083,6 +1195,12 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         ),
     )
     referral_claims = await _pass("referral_claims", purge_referral_claims(SessionFactory))
+    # D-182: анкеты мудборда — ДО свипа сирот: проход унесёт ключи из строк, и не удалившиеся
+    # объекты свип подберёт на следующем прогоне (сирота моложе суток не трогается).
+    moodboard_rows = await _pass("moodboard", purge_moodboard(SessionFactory, storage))
+    moodboard_orphans = await _pass(
+        "moodboard_photo_orphans", purge_orphan_moodboard_photos(SessionFactory, storage)
+    )
     # Сырьё/агрегат вкуса и закладки ушедших. Grace — тот же, что у гардероба и телефона: пока
     # `/auth/reactivate` может вернуть аккаунт, его ленту трогать нельзя.
     #
@@ -1141,6 +1259,8 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "tryon_composite_orphans": tryon_composites,
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
+        "moodboard": moodboard_rows,
+        "moodboard_photo_orphans": moodboard_orphans,
         "referral_claims": referral_claims,
         "wardrobes": wardrobes,
         "deleted_user_signals": signal_rows,

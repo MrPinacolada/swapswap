@@ -119,6 +119,10 @@ from app.models.fashion import (
     FashionTrendOverride,
 )
 
+# isort: split
+# D-182: анкета «Твой мудборд» с лендинга.
+from app.models.moodboard import MoodboardApplication
+
 __all__ = [
     "AcquisitionClick",
     "AcquisitionDaily",
@@ -227,4 +231,6 @@ __all__ = [
     "FashionSourceRun",
     "FashionTrend",
     "FashionTrendOverride",
+    # D-182
+    "MoodboardApplication",
 ]

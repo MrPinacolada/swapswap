@@ -23,6 +23,7 @@ from app.api import admin_autopost as admin_autopost_api
 from app.api import admin_fashion as admin_fashion_api
 from app.api import admin_money as admin_money_api
 from app.api import admin_money_report as admin_money_report_api
+from app.api import admin_moodboard as admin_moodboard_api
 from app.api import admin_promo as admin_promo_api
 from app.api import admin_promo_campaigns as admin_promo_campaigns_api
 from app.api import admin_shop as admin_shop_api
@@ -39,6 +40,7 @@ from app.api import feedback as feedback_api
 from app.api import geo as geo_api
 from app.api import items as items_api
 from app.api import legal as legal_api
+from app.api import moodboard as moodboard_api
 from app.api import ops as ops_api
 from app.api import pickup as pickup_api
 from app.api import points as points_api
@@ -251,6 +253,11 @@ app = FastAPI(
     openapi_url=_docs["openapi_url"],
 )
 
+# D-182, security M-2: потолок тела `POST /moodboard/application/photos` до разбора multipart.
+# Добавляется ПЕРВЫМ, то есть оказывается самым внутренним из своих: снаружи у него проверка
+# Host и CORS — лендинг на другом origin прочитает 413, а не немой сетевой отказ.
+app.add_middleware(moodboard_api.PhotoBodyLimitMiddleware)
+
 # QS-L2 (B-65): Host-header allowlist. ["*"] (dev default) is a no-op; prod sets real hosts.
 if settings.trusted_hosts != ["*"]:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
@@ -302,6 +309,8 @@ app.include_router(admin_promo_api.router)  # D-151: промокоды на б�
 app.include_router(admin_promo_campaigns_api.router)  # D-166: промокоды для листовок
 app.include_router(admin_autopost_api.router)  # D-175/D-176: автопостинг в Telegram-канал
 app.include_router(admin_fashion_api.router)  # D-181: мода в образе дня (§17)
+app.include_router(moodboard_api.router)  # D-182: анкета «Твой мудборд» (без auth, кука swap_mb)
+app.include_router(admin_moodboard_api.router)  # D-182: CRM «Мудборд» → «Анкеты» (только чтение)
 app.include_router(post_looks_api.router)  # D-175: образ из канала для приложения
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)

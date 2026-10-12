@@ -676,6 +676,11 @@ class AdminAuditAction(enum.StrEnum):
     FASHION_PHRASE_CREATE = "FASHION_PHRASE_CREATE"
     FASHION_PHRASE_UPDATE = "FASHION_PHRASE_UPDATE"
     FASHION_REBUILD = "FASHION_REBUILD"
+    #: D-182, анкета «Твой мудборд»: супер-админ открыл карточку с фото лица и фигуры. Просмотр,
+    #: и по правилу выше сюда бы не попал, но журнал просмотров фото — условие юр-гейта 10.10:
+    #: пока фото смотрит только человек, это не биометрия, и кто смотрел, должно быть видно. В
+    #: `reason` — только слоты (`front,profile,full`), без контактов.
+    MOODBOARD_PHOTO_VIEW = "MOODBOARD_PHOTO_VIEW"
 
 
 class AutopostKind(enum.StrEnum):
@@ -921,3 +926,14 @@ class ShopCategoryMapStatus(enum.StrEnum):
     MANUAL = "MANUAL"
     IGNORED = "IGNORED"
     PENDING = "PENDING"
+
+
+class MoodboardStatus(enum.StrEnum):
+    """D-182, анкета «Твой мудборд»: черновик или отправлена.
+
+    Других статусов нет намеренно (владелец 10.10): только собираем и храним, полей оператора и
+    статусов работы нет. Переход один, вперёд, при отправке анкеты (`submitted_at`).
+    """
+
+    DRAFT = "DRAFT"
+    SUBMITTED = "SUBMITTED"
