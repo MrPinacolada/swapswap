@@ -52,6 +52,7 @@ import { deckEndEdge, feedName, feedSwitchProps } from '../../lib/feedEvents';
 import type { FeedSwitchVia } from '../../lib/feedEvents';
 import { MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { newInteractionId, nextFeedSessionSeq, recordPagePositions } from '../../lib/feedSignals';
+import { shopDeckOpenSource } from '../../lib/funnelEvents';
 import { noteShopHeart } from '../../lib/pushPrimer';
 import { runPrimerAllow } from '../../lib/pushPrimerFlow';
 import { pushNativeAvailable } from '../../lib/pushNative';
@@ -83,7 +84,7 @@ import {
   searchEndCopy,
   withoutChip,
 } from '../../lib/shopSearch';
-import { track } from '../../lib/telemetry';
+import { countShopSwipe, track } from '../../lib/telemetry';
 import { bannerFeedFocus, bannerSwipe } from '../../store/bannerReveal';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
@@ -590,6 +591,9 @@ export function ShopFeedScreen() {
     (product: ShopProductCard, dir: ShopSwipeDirection, collected: ShopCardSignals | null) => {
       swiped.current.add(product.id);
       swipeCount.current += 1;
+      // Счётчик захода для `client:session_end` (аналитика v2, волна 2): `sw_shop` / `sw_kids`.
+      // Только карточки товаров: вставки колоды (дуэль, образ, просьба) шлют свои события.
+      countShopSwipe(kids ? 'kids' : 'shop');
       lastSwipedAt.current = productsRef.current?.findIndex((p) => p.id === product.id) ?? -1;
       const swipeAt = Date.now();
       if (swipeAt - insertSession.current.last > INSERT_SESSION_GAP_MS) {
@@ -798,15 +802,18 @@ export function ShopFeedScreen() {
     return out;
   }, [askInsert, duelInsert, lookInsert]);
 
+  // Тап по карточке → экран товара. `client:product_open` шлёт сам экран (аналитика v2, волна 2;
+  // прежний `shop_card_tap` новый бандл не шлёт: два события на одно открытие задвоили бы
+  // воронку). Источник — лента или поиск: результаты поиска живут в этой же колоде.
   const onPress = useCallback(
     (product: ShopProductCard) => {
-      track('client:shop_card_tap', { source: 'feed' });
-      rootNav.navigate('ShopProduct', { id: product.id, from: 'feed' });
+      const source = shopDeckOpenSource({ kids, searched: filtered });
+      rootNav.navigate('ShopProduct', { id: product.id, from: 'feed', source });
     },
-    [rootNav],
+    [rootNav, kids, filtered],
   );
   // Чип магазина на карточке → экран магазина (кадр 14). Своего события в allowlist'е
-  // `analytics.py` нет; воронка магазина видна по `shop_card_tap {source: 'store'}` из сетки.
+  // `analytics.py` нет; воронка магазина видна по `product_open {source: 'store'}` из сетки.
   const onStorePress = useCallback(
     (product: ShopProductCard) => rootNav.navigate('ShopStore', { id: product.store.id }),
     [rootNav],

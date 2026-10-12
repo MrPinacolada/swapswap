@@ -152,8 +152,8 @@ function PushLookScreen() {
       // Пока образ уносится в шкаф, `replace` подменит этот экран конструктором: товар поверх
       // него «назад» привёл бы в уже запущенную примерку.
       if (inFlight.current) return;
-      track('client:shop_card_tap', { source: 'look' });
-      nav.navigate('ShopProduct', { id: product.id, saved: kind === 'saved' });
+      // `client:product_open` шлёт сам экран товара (аналитика v2, волна 2).
+      nav.navigate('ShopProduct', { id: product.id, saved: kind === 'saved', source: 'look' });
     },
     [nav],
   );
@@ -320,8 +320,7 @@ function PostLookScreen({ publicId, source }: { publicId: string; source: PostLo
   const openProduct = useCallback(
     (product: ShopProductCard) => {
       if (inFlight.current) return;
-      track('client:shop_card_tap', { source: 'look' });
-      nav.navigate('ShopProduct', { id: product.id });
+      nav.navigate('ShopProduct', { id: product.id, source: 'look' });
     },
     [nav],
   );

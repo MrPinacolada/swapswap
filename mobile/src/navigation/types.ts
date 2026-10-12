@@ -1,5 +1,6 @@
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
+import type { ProductOpenSource } from '../lib/funnelEvents';
 import type { Deal } from '../types/deal';
 import type { LegalSlug } from '../types/legal';
 import type { PostLookSource, ShopWardrobeEntry } from '../types/shopApi';
@@ -87,7 +88,15 @@ export type RootStackParamList = {
   // избранного. `saved` — знает ли открывший, что товар уже в сохранённых (ручка карточки этого
   // не отдаёт): из колоды нет, из избранного да. Имена роутов = серверный allowlist экранов.
   // `from` — откуда экран открыт; уезжает с «В гардероб» как `entry` (D-0.47, хвост 23.09).
-  ShopProduct: { id: number; saved?: boolean; from?: ShopWardrobeEntry };
+  // `source` — откуда открыт, для `client:product_open` (аналитика v2, волна 2). Обязателен:
+  // переход без него тайпчек не пропустит. Словарь шире `from` (пуш, образ, поиск, Kids), а
+  // `entry` бэк проверяет по своему, поэтому это два параметра, а не один.
+  ShopProduct: {
+    id: number;
+    saved?: boolean;
+    from?: ShopWardrobeEntry;
+    source: ProductOpenSource;
+  };
   // D-0.36: экран магазина (кадр 14) в грамматике публичного профиля (D-0.23).
   ShopStore: { id: number };
   // Образ из пуша «Новый образ» (владелец 07.10, холст кадр 11); образ сервер собирает заново.

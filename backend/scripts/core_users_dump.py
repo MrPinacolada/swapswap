@@ -18,9 +18,14 @@
 user_id на jwt_secret: стабилен между прогонами, без секрета не обращается. Текста поисковых
 запросов в базе нет (legal 02.10), выгружаются только оси поиска.
 
-ЧЕГО НЕТ. Все события приложения (`client:*`: экраны, нажатия, заходы, примерка-шторка, конец
-ленты) хранятся без человека (D-60), поэтому всё, что из них, у человека — null, причина в
-`meta.no_data`. Только чтение: транзакция READ ONLY.
+СОБЫТИЯ ПРИЛОЖЕНИЯ (`client:*`: заходы, экраны, нажатия, открытия товара, примерка, конец ленты).
+С D-183 строка события несёт человека псевдонимом `actor_id` = HMAC(`ANALYTICS_ACTOR_KEY`,
+user_id). Ключ задан — скрипт считает `actor_id` каждого человека ТЕМ ЖЕ кодом, что бэк
+(`app.services.analytics.actor_id_for`), и заполняет поля из его строк (`ACTOR_FIELDS`); сам
+`actor_id` в выгрузку не попадает. Строк с человеком нет раньше выката D-183 (а событий волны 2 —
+раньше её OTA): окно таких полей начинается с первой такой строки, причина — в `meta.no_data`.
+Ключа нет (или скрипт запущен вне контейнера) — поля null, причина в `meta.no_data`, как до D-183.
+Только чтение: транзакция READ ONLY.
 """
 
 from __future__ import annotations
@@ -32,9 +37,11 @@ import json
 import os
 import sys
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
@@ -52,25 +59,73 @@ from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
 WINDOW = 30
 LABEL = {key: label for key, label, _s in ACTIONS}
 
-#: Поля, которых у человека нет в данных, и почему (запрос: «не выдумывать, написать нет данных»).
-NO_DATA: dict[str, str] = {
-    "sessions": "заходы — client:session_end без user_id (D-60)",
-    "session_median_sec": "длина захода — client:session_end без user_id (D-60)",
-    "session_max_sec": "длина захода — client:session_end без user_id (D-60)",
-    "start_feed_share": "с какой ленты начинался заход — client:shop_view и client:feed_opened без user_id (D-60); есть только последняя лента (last_feed): по умолчанию у всех Shop, приложение открывает ту ленту, на которой человек был в прошлый раз",
-    "product_opens": "открытия карточки товара — client:shop_card_tap и screen_view ShopProduct без user_id (D-60); есть card_info_opened — второй экран карточки в ленте",
-    "shop_search_text": "текст запроса не хранится (legal 02.10), есть только оси поиска (search_axes)",
-    "shop_filters": "какие фильтры — client:shop_filter_applied без user_id (D-60); есть decisions_under_filter — сколько решений принято под активным фильтром",
-    "kids_toggled": "переключения Kids — client:kids_mode_toggled без user_id (D-60); есть kids_decisions — решений в ленте Kids",
-    "deck_end_count": "конец ленты Даром — client:deck_exhausted без user_id (D-60)",
-    "daily_look_opened": "открытия образа дня — client:tap daily_look_open без user_id (D-60)",
-    "daily_look_added": "добавление из образа дня — client:tap daily_add без user_id (D-60)",
-    "wardrobe_opens": "открытия гардероба — client:wardrobe_home без user_id (D-60)",
-    "tryon_opens": "открытия шторки примерки — client:tap tryon_open без user_id (D-60)",
-    "tryon_photo_selected": "события «выбрала фото для примерки» нет вовсе",
-    "tryon_viewed": "результат показан — client:tryon_viewed без user_id (D-60); есть tryon_succeeded — готовые примерки на бэке",
-    "top_screens": "экраны — client:screen_view без user_id (D-60)",
+#: Поля из событий приложения, которые считаются по человеку (D-183), — и откуда каждое.
+ACTOR_FIELDS: dict[str, str] = {
+    "sessions": "заходы: число разных episode_id в строках человека",
+    "session_median_sec": "медиана длины захода: client:session_end.duration_sec",
+    "session_max_sec": "самый длинный заход: client:session_end.duration_sec",
+    "start_feed_share": "с какой ленты начинался заход: первое в заходе из client:shop_view (position), client:feed_opened (Даром), client:feed_switch (from), client:deck_end (feed); заход без них — unknown (тёплый возврат на тот же экран ленту заново не показывает)",
+    "product_opens": "открытия товара по источнику: client:product_open ∪ client:shop_card_tap (старые бандлы), props.source",
+    "shop_filters": "применений фильтров Shop: client:shop_filter_applied",
+    "kids_toggled": "Kids: client:feed_switch в Kids (to_kids) и из Kids (from_kids), чип Kids в Даром (client:tap kids_chip)",
+    "deck_end_count": "конец колоды по лентам: client:deck_end.feed; Даром у старых бандлов — client:deck_exhausted без захода",
+    "daily_look_opened": "открытия образа дня: client:tap daily_look_open",
+    "daily_look_added": "добавления из образа дня: client:tap daily_add",
+    "wardrobe_opens": "показы главного экрана гардероба: client:wardrobe_home",
+    "tryon_opens": "открытия шторки примерки: client:tap tryon_open",
+    "tryon_photo_picked": "фото для примерки выбрано: client:tryon_photo_picked по source и subject",
+    "tryon_viewed": "результат примерки показан: client:tryon_viewed",
+    "look_tryon_viewed": "результат примерки образа показан: client:look_tryon_result_viewed",
+    "top_screens": "частые экраны: client:screen_view.screen",
 }
+#: Поля, которые целиком или частью стоят на событиях волны 2 (OTA после волны 1).
+WAVE2_FIELDS = ("product_opens", "kids_toggled", "tryon_photo_picked", "look_tryon_viewed")
+WAVE2_TYPES = (
+    "client:product_open",
+    "client:tryon_photo_picked",
+    "client:look_tryon_result_viewed",
+    "client:chat_open",
+)
+#: Чего нет ни при каких ключах.
+NO_DATA_ALWAYS: dict[str, str] = {
+    "shop_search_text": "текст запроса не хранится (legal 02.10), есть только оси поиска (search_axes)",
+}
+#: Без ключа: всё, что из событий приложения, у человека null (запрос: «не выдумывать, написать
+#: нет данных»).
+NO_DATA: dict[str, str] = {
+    **{
+        k: f"{what} — без ANALYTICS_ACTOR_KEY события приложения хранятся без человека (D-60, D-183)"
+        for k, what in ACTOR_FIELDS.items()
+    },
+    **NO_DATA_ALWAYS,
+}
+
+
+def no_data_with_actor(
+    *, window_start: datetime, actor_since: datetime | None, wave2_since: datetime | None
+) -> dict[str, str]:
+    """`meta.no_data` при заданном ключе: чего нет и за какую часть окна (до выката D-183 строк с
+    человеком нет, до OTA волны 2 — её событий)."""
+    out = dict(NO_DATA_ALWAYS)
+    if actor_since is None:
+        for k in ACTOR_FIELDS:
+            out[k] = "ключ задан, но строк приложения с человеком нет: до выката D-183 событий нет"
+        return out
+    if actor_since > window_start:
+        day = actor_since.date().isoformat()
+        for k in ACTOR_FIELDS:
+            out[k] = f"до выката D-183 ({day}) событий с человеком нет: поле считается с {day}"
+    for k in WAVE2_FIELDS:
+        if wave2_since is None:
+            out[k] = (
+                "событий волны 2 D-183 ещё нет: product_opens и kids_toggled — только по старым событиям (shop_card_tap, feed_switch), без чипа и входов из сохранённых"
+            )
+        elif wave2_since > window_start:
+            day = wave2_since.date().isoformat()
+            out[k] = (
+                f"до выката волны 2 D-183 ({day}) её событий нет: поле в этой части — только по старым событиям"
+            )
+    return out
 
 
 def _hid(secret: bytes, uid: int) -> str:
@@ -79,6 +134,113 @@ def _hid(secret: bytes, uid: int) -> str:
 
 def _iso(v: Any) -> str | None:
     return v.isoformat() if v is not None else None
+
+
+def _in(values: tuple[str, ...]) -> str:
+    """Список SQL-литералов из констант модуля (ввода извне нет)."""
+    return ", ".join(f"'{v}'" for v in values)
+
+
+def _counters() -> defaultdict[int, Counter[str]]:
+    return defaultdict(Counter)
+
+
+@dataclass
+class ActorEvents:
+    """События приложения по людям за окно (D-183): счётчики по `uid`. `on` — ключ задан."""
+
+    TYPES: ClassVar[tuple[str, ...]] = (
+        "client:product_open",
+        "client:shop_card_tap",
+        "client:screen_view",
+        "client:tap",
+        "client:feed_switch",
+        "client:deck_end",
+        "client:deck_exhausted",
+        "client:tryon_photo_picked",
+        "client:tryon_viewed",
+        "client:look_tryon_result_viewed",
+        "client:wardrobe_home",
+        "client:shop_filter_applied",
+    )
+    FEEDS: ClassVar[tuple[str, ...]] = ("shop", "kids", "free")
+
+    on: bool
+    since: datetime | None = None
+    wave2_since: datetime | None = None
+    episodes: dict[int, int] = field(default_factory=dict)
+    duration: dict[int, tuple[float, float]] = field(default_factory=dict)
+    start_feed: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    by_type: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    opens: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    taps: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    screens: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    kids: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    deck_end: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    picked_source: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+    picked_subject: defaultdict[int, Counter[str]] = field(default_factory=_counters)
+
+    def add(self, uid: int, r: dict[str, Any]) -> None:
+        t, n = r["t"], int(r["n"])
+        self.by_type[uid][t] += n
+        if t in ("client:product_open", "client:shop_card_tap"):
+            # Одно открытие — одно событие: новый бандл шлёт только product_open, старые — только
+            # shop_card_tap (у него `feed` — лента Shop или Kids).
+            self.opens[uid][r["source"] or "?"] += n
+        elif t == "client:screen_view" and r["screen"]:
+            self.screens[uid][r["screen"]] += n
+        elif t == "client:tap" and r["target"]:
+            self.taps[uid][r["target"]] += n
+        elif t == "client:feed_switch":
+            self.kids[uid]["to_kids"] += n if r["f_to"] == "kids" else 0
+            self.kids[uid]["from_kids"] += n if r["f_from"] == "kids" else 0
+        elif t == "client:deck_end" and r["feed"]:
+            self.deck_end[uid][r["feed"]] += n
+        elif t == "client:deck_exhausted" and r["no_ep"]:
+            # Старый бандл (до OTA волны 1): захода нет, `deck_end` он не шлёт. Новый шлёт оба
+            # события с заходом — его `deck_exhausted` не считаем, иначе Даром задвоится.
+            self.deck_end[uid]["free"] += n
+        elif t == "client:tryon_photo_picked":
+            self.picked_source[uid][r["source"] or "?"] += n
+            self.picked_subject[uid][r["subject"] or "?"] += n
+
+    def fields(self, uid: int) -> dict[str, Any]:
+        """Поля `ACTOR_FIELDS` человека; без ключа или без единой строки с человеком — None."""
+        if not self.on or self.since is None:
+            return dict.fromkeys(ACTOR_FIELDS)
+        c, taps, sf = self.by_type[uid], self.taps[uid], self.start_feed[uid]
+        dur = self.duration.get(uid)
+        known = sum(sf[f] for f in self.FEEDS)
+        return {
+            "sessions": self.episodes.get(uid, 0),
+            "session_median_sec": round(dur[0], 1) if dur else None,
+            "session_max_sec": round(dur[1], 1) if dur else None,
+            "start_feed_share": {
+                **{f: (round(sf[f] / known, 2) if known else None) for f in self.FEEDS},
+                "known_episodes": known,
+                "unknown_episodes": sf["unknown"],
+            },
+            "product_opens": dict(self.opens[uid].most_common()),
+            "shop_filters": c["client:shop_filter_applied"],
+            "kids_toggled": {
+                "to_kids": self.kids[uid]["to_kids"],
+                "from_kids": self.kids[uid]["from_kids"],
+                "kids_chip": taps["kids_chip"],
+            },
+            "deck_end_count": {f: self.deck_end[uid][f] for f in self.FEEDS},
+            "daily_look_opened": taps["daily_look_open"],
+            "daily_look_added": taps["daily_add"],
+            "wardrobe_opens": c["client:wardrobe_home"],
+            "tryon_opens": taps["tryon_open"],
+            "tryon_photo_picked": {
+                "n": c["client:tryon_photo_picked"],
+                "source": dict(self.picked_source[uid]),
+                "subject": dict(self.picked_subject[uid]),
+            },
+            "tryon_viewed": c["client:tryon_viewed"],
+            "look_tryon_viewed": c["client:look_tryon_result_viewed"],
+            "top_screens": [{"screen": sc, "n": n} for sc, n in self.screens[uid].most_common(5)],
+        }
 
 
 async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный отчёт, дробить нечего
@@ -94,12 +256,17 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     show_ids = os.environ.get("SHOW_IDS") == "1"
     secret = os.urandom(32)
     retention: int | None = None
+    actor_of: Callable[[int], str | None] = lambda _uid: None  # noqa: E731 — без ключа
+    actor_kv = 0
     try:
         from app.core.config import get_settings
+        from app.services.analytics import ACTOR_KV, actor_id_for
 
         st = get_settings()
         secret = st.jwt_secret.encode()
         retention = st.interaction_retention_days
+        # D-183: псевдоним человека тем же кодом, что пишет бэк; без ключа — None.
+        actor_of, actor_kv = actor_id_for, ACTOR_KV
     except Exception:  # noqa: BLE001, S110 — вне контейнера: хэш на случайном ключе, срок неизвестен
         pass
 
@@ -292,6 +459,67 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         ):
             succeeded[r["uid"]][r["feature"]] = int(r["n"])
 
+        # События приложения по человеку (D-183): только при заданном ключе. `actor_id` живёт
+        # только внутри скрипта — в выгрузку уходит `uid` → поля, псевдоним не печатается.
+        uid_of = {a: uid for uid in ids if (a := actor_of(uid)) is not None}
+        ev = ActorEvents(on=bool(uid_of) and len(uid_of) == len(ids))
+        if ev.on:
+            actors = list(uid_of)
+            first = await q(
+                "SELECT min(created_at) FILTER (WHERE event_type LIKE 'client:%') AS since, "
+                f"min(created_at) FILTER (WHERE event_type IN ({_in(WAVE2_TYPES)})) AS w2 "
+                "FROM analytics_events WHERE actor_id IS NOT NULL AND actor_kv = :kv",
+                kv=actor_kv,
+            )
+            ev.since, ev.wave2_since = first[0]["since"], first[0]["w2"]
+            base = f"actor_id = ANY(:actors) AND created_at >= {win}"
+            for r in await q(
+                "SELECT actor_id AS a, event_type AS t, props->>'source' AS source, "
+                "props->>'target' AS target, props->>'screen' AS screen, props->>'feed' AS feed, "
+                "props->>'from' AS f_from, props->>'to' AS f_to, props->>'subject' AS subject, "
+                "(episode_id IS NULL) AS no_ep, count(*) AS n "
+                f"FROM analytics_events WHERE {base} AND event_type IN ({_in(ActorEvents.TYPES)}) "
+                "GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
+                actors=actors,
+            ):
+                ev.add(uid_of[r["a"]], r)
+            for r in await q(
+                "SELECT actor_id AS a, count(DISTINCT episode_id) AS n FROM analytics_events "
+                f"WHERE {base} AND episode_id IS NOT NULL GROUP BY 1",
+                actors=actors,
+            ):
+                ev.episodes[uid_of[r["a"]]] = int(r["n"])
+            for r in await q(
+                "WITH d AS (SELECT actor_id AS a, (props->>'duration_sec')::numeric AS sec "
+                f"FROM analytics_events WHERE {base} AND event_type = 'client:session_end' "
+                "AND props->>'duration_sec' ~ '^[0-9]+(\\.[0-9]+)?$') "
+                "SELECT a, percentile_cont(0.5) WITHIN GROUP (ORDER BY sec) AS p50, "
+                "max(sec) AS mx FROM d GROUP BY a",
+                actors=actors,
+            ):
+                ev.duration[uid_of[r["a"]]] = (float(r["p50"]), float(r["mx"]))
+            # С какой ленты начался заход: первое по времени устройства событие ленты в заходе.
+            for r in await q(
+                "WITH e AS (SELECT DISTINCT actor_id, episode_id FROM analytics_events "
+                f"WHERE {base} AND episode_id IS NOT NULL), "
+                "f AS (SELECT actor_id, episode_id, CASE event_type "
+                "WHEN 'client:shop_view' THEN CASE props->>'position' WHEN 'kids' THEN 'kids' "
+                "ELSE 'shop' END "
+                "WHEN 'client:feed_opened' THEN 'free' "
+                "WHEN 'client:feed_switch' THEN props->>'from' "
+                "ELSE props->>'feed' END AS feed, "
+                "row_number() OVER (PARTITION BY actor_id, episode_id "
+                "ORDER BY coalesce(client_at, created_at), id) AS rn "
+                f"FROM analytics_events WHERE {base} AND episode_id IS NOT NULL "
+                "AND event_type IN ('client:shop_view', 'client:feed_opened', "
+                "'client:feed_switch', 'client:deck_end')) "
+                "SELECT e.actor_id AS a, coalesce(f.feed, 'unknown') AS feed, count(*) AS n "
+                "FROM e LEFT JOIN f ON f.actor_id = e.actor_id AND f.episode_id = e.episode_id "
+                "AND f.rn = 1 GROUP BY 1, 2",
+                actors=actors,
+            ):
+                ev.start_feed[uid_of[r["a"]]][r["feed"]] += int(r["n"])
+
     await engine.dispose()
 
     def nz(v: int | None) -> int:
@@ -324,6 +552,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         lk = looks.get(uid, {})
         wd = wardrobe[uid]
         h = [hr for hr, _n in hours[uid].most_common(2)]
+        af = ev.fields(uid)  # D-183: из событий приложения, без ключа — None
         person: dict[str, Any] = {
             "id": _hid(secret, uid),
             **({"user_id": uid} if show_ids else {}),
@@ -343,15 +572,15 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "activity_30d": {
                 "active_days": len(days[uid]),
                 "swipe_days": len(sdays[uid]),
-                "sessions": None,
-                "session_median_sec": None,
-                "session_max_sec": None,
+                "sessions": af["sessions"],
+                "session_median_sec": af["session_median_sec"],
+                "session_max_sec": af["session_max_sec"],
                 "last_seen_on": _iso(p.get("last_app_seen_on")),
                 "last_action_at": _iso(last_at.get(uid)),
                 "last_feed": {"main": "Shop", "kids": "Kids", "free": "Даром"}.get(
                     p.get("feed_position") or "", p.get("feed_position")
                 ),
-                "start_feed_share": None,
+                "start_feed_share": af["start_feed_share"],
                 "top_action_hours_msk": h or None,
             },
             "shop": {
@@ -359,16 +588,16 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "shop_hearts": nz(k["shop_heart"]),
                 "shop_unhearts": nz(k["shop_unheart"]),
                 "shop_saved_now": saved.get(uid, 0),
-                "product_opens": None,
+                "product_opens": af["product_opens"],
                 "card_info_opened": s["info"],
                 "shop_out": sum(outs[uid].values()),
                 "shop_out_stores": outs[uid] or None,
                 "shop_search": nz(k["shop_search"]),
                 "shop_search_text": None,
                 "search_axes": {a: sorted(v) for a, v in s["axes"].items()} or None,
-                "shop_filters": None,
+                "shop_filters": af["shop_filters"],
                 "decisions_under_filter": s["filtered"],
-                "kids_toggled": None,
+                "kids_toggled": af["kids_toggled"],
                 "kids_decisions": s["kids"],
                 "shop_to_wardrobe": nz(k["shop_wardrobe"]),
             },
@@ -382,7 +611,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "items_uploaded": cnt[uid]["items_uploaded"],
                 "items_active_now": cnt[uid]["items_active_now"],
                 "items_rejected": cnt[uid]["items_rejected"],
-                "deck_end_count": None,
+                "deck_end_count": af["deck_end_count"],
                 "chat_messages": cnt[uid]["chat_messages"],
             },
             "wardrobe": {
@@ -393,18 +622,19 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "looks_created_30d": nz(lk.get("own_30d")),
                 "looks_total": nz(lk.get("own_total")),
                 "daily_look_seen_days": nz(lk.get("daily_days")),
-                "daily_look_opened": None,
-                "daily_look_added": None,
-                "wardrobe_opens": None,
+                "daily_look_opened": af["daily_look_opened"],
+                "daily_look_added": af["daily_look_added"],
+                "wardrobe_opens": af["wardrobe_opens"],
             },
             "tryon": {
-                "tryon_opens": None,
-                "tryon_photo_selected": None,
+                "tryon_opens": af["tryon_opens"],
+                "tryon_photo_picked": af["tryon_photo_picked"],
                 "tryon_started": c["spend_30d"],
                 "tryon_succeeded": succeeded[uid]["tryon_feed"],
                 "look_tryon_started": c["look_spend_30d"],
                 "look_tryon_succeeded": succeeded[uid]["tryon_look_credits"],
-                "tryon_viewed": None,
+                "tryon_viewed": af["tryon_viewed"],
+                "look_tryon_viewed": af["look_tryon_viewed"],
                 "wallet_balance_now": dict(c["bal"]) or None,
                 "credits_granted": dict(c["granted"]) or None,
                 "credits_spent_total": c["spend"] - c["revert"],
@@ -413,7 +643,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 else ("готовая фигура" if str(model).startswith("models/") else "своё фото"),
             },
             "top_actions": [{"action": LABEL[a], "n": n} for a, n in k.most_common(3)] or None,
-            "top_screens": None,
+            "top_screens": af["top_screens"],
             "one_line": None,
         }
         people.append(person)
@@ -440,7 +670,19 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "Образы дня (looks.daily_on) — это показы автоподбора, не сборка; looks_created считает только собранные самим человеком.",
             "id — HMAC от user_id на секрете бэка: стабилен между прогонами, пересылать можно.",
         ],
-        "no_data": NO_DATA,
+        "actor_events": {
+            "on": ev.on,
+            "since": _iso(ev.since),
+            "wave2_since": _iso(ev.wave2_since),
+            "what": ACTOR_FIELDS,
+        },
+        "no_data": no_data_with_actor(
+            window_start=datetime.now(UTC) - timedelta(days=WINDOW),
+            actor_since=ev.since,
+            wave2_since=ev.wave2_since,
+        )
+        if ev.on
+        else NO_DATA,
     }
     summary = [
         {

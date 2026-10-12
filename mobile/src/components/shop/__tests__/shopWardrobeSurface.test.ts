@@ -98,7 +98,9 @@ describe('шторка вещи: у товара магазина нет «От�
   });
 
   it('ссылка ведёт на НАШ экран товара: пометка рекламы и erid живут там', () => {
-    expect(SHEET).toMatch(/nav\.navigate\('ShopProduct', \{ id: productId, from: 'wardrobe' \}\)/);
+    expect(SHEET).toMatch(
+      /nav\.navigate\('ShopProduct', \{ id: productId, from: 'wardrobe', source: 'wardrobe' \}\)/,
+    );
     // Партнёрскую ссылку выдаёт только `POST /shop/…/out`, и открывать браузер отсюда нельзя.
     expect(SHEET).not.toMatch(/Linking\.openURL|productOut/);
   });
@@ -135,9 +137,13 @@ describe('сетка магазина: метка «уже в шкафу» та 
 
 describe('«В гардероб» знает, откуда открыт экран товара (`entry`)', () => {
   it('каждый вход на экран товара подписывает себя параметром `from`', () => {
-    expect(FEED).toMatch(/navigate\('ShopProduct', \{ id: product\.id, from: 'feed' \}\)/);
-    expect(STORE).toMatch(/navigate\('ShopProduct', \{ id: product\.id, from: 'store' \}\)/);
-    expect(TRAY).toMatch(/navigate\('ShopProduct', \{ id: product\.id, saved: true, from: 'favorites' \}\)/);
+    expect(FEED).toMatch(/navigate\('ShopProduct', \{ id: product\.id, from: 'feed', source \}\)/);
+    expect(STORE).toMatch(
+      /navigate\('ShopProduct', \{ id: product\.id, from: 'store', source: 'store' \}\)/,
+    );
+    expect(TRAY).toMatch(
+      /navigate\('ShopProduct', \{\s*id: product\.id,\s*saved: true,\s*from: 'favorites',/,
+    );
   });
 
   it('экран передаёт `entry` в ручку добавления и только в неё', () => {

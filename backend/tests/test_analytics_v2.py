@@ -11,6 +11,15 @@
 - форма props, закрытые схемы новых событий, суточные потолки;
 - без ключей всё как раньше, и старт не падает;
 - CRM не отдаёт ни `actor_id`, ни `episode_id`, ни `client_at`.
+
+Волна 2:
+- новые события (`product_open`, `tryon_photo_picked`, `look_tryon_result_viewed`, `chat_open`,
+  таргет `kids_chip`, свайпы по лентам в `session_end`) — закрытые схемы;
+- схема есть у КАЖДОГО клиентского типа; реальные props мобилки проходят её без потерь;
+  незнакомый ключ в строке человека вырезается (счёт в drop-логе), неверный тип или значение вне
+  перечисления — дроп; старый `shop_card_tap` принимается;
+- выборка pre-auth строк — только при отметке публичного канала об экране Code;
+- платёжные события несут человека; `core_users_dump.py` с ключом заполняет поля по человеку.
 """
 
 from __future__ import annotations
@@ -32,6 +41,7 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api import analytics as analytics_api
 from app.core.config import Settings, get_settings
 from app.core.logging_setup import _log_analytics_keys
 from app.core.security import create_access_token
@@ -438,9 +448,10 @@ async def test_actor_props_must_be_flat_short_scalars(
 async def test_new_events_have_closed_schemas(
     api: httpx.AsyncClient, sm: SM, mode: str, request: pytest.FixtureRequest
 ) -> None:
-    """`feed_switch` (с `via = cta` из контракта мобилки 12.10), `deck_end`, `episode_start`,
-    `ota_update`: лишний или пропущенный ключ, значение вне перечисления — дроп; при любом
-    режиме привязки."""
+    """Типы, заведённые с D-183 (`feed_switch` с `via = cta`, `deck_end`, `episode_start`,
+    `ota_update` и волна 2: `product_open`, `tryon_photo_picked`, `look_tryon_result_viewed`,
+    `chat_open`): пропущенный ключ или значение вне перечисления — дроп, лишний ключ вырезается
+    (волна 2: событие с новым полем не теряется); при любом режиме привязки."""
     request.getfixturevalue(mode)
     uid = await _user(sm, "+79995583050")
     ok: list[tuple[str, dict[str, Any]]] = [
@@ -451,12 +462,26 @@ async def test_new_events_have_closed_schemas(
         ("client:episode_start", {"cold": True}),
         ("client:ota_update", {"stage": "timeout", "cold": False, "ms": 8000}),
         ("client:ota_update", {"stage": "cancelled", "cold": True, "ms": 0}),
+        *(("client:product_open", {"source": s}) for s in sorted(analytics.PRODUCT_OPEN_SOURCES)),
+        ("client:tryon_photo_picked", {"source": "camera", "subject": "item"}),
+        ("client:tryon_photo_picked", {"source": "saved", "subject": "look"}),
+        ("client:look_tryon_result_viewed", {"partial": True}),
+        ("client:chat_open", {"role": "giver"}),
+        ("client:chat_open", {"role": "receiver"}),
+    ]
+    # Лишний ключ вырезается, событие остаётся.
+    extra: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
+        (
+            "client:feed_switch",
+            {"from": "shop", "to": "free", "via": "chip", "x": 1},
+            {"from": "shop", "to": "free", "via": "chip"},
+        ),
+        ("client:product_open", {"source": "push", "rank": 3}, {"source": "push"}),
     ]
     bad: list[tuple[str, dict[str, Any]]] = [
         ("client:feed_switch", {"from": "shop", "to": "free", "via": "swipe"}),
         ("client:feed_switch", {"from": "shop", "to": "darom", "via": "header"}),
         ("client:feed_switch", {"from": "shop", "to": "free"}),
-        ("client:feed_switch", {"from": "shop", "to": "free", "via": "chip", "x": 1}),
         ("client:deck_end", {"feed": "all"}),
         ("client:deck_end", {}),
         ("client:episode_start", {"cold": "yes"}),
@@ -464,23 +489,30 @@ async def test_new_events_have_closed_schemas(
         ("client:ota_update", {"stage": "shown", "cold": True, "ms": -1}),
         ("client:ota_update", {"stage": "shown", "cold": True, "ms": True}),
         ("client:ota_update", {"stage": "shown", "cold": 1, "ms": 5}),
+        ("client:product_open", {"source": "grid"}),  # `grid` — только у старого shop_card_tap
+        ("client:product_open", {"source": "Платье в горошек"}),
+        ("client:product_open", {}),
+        ("client:tryon_photo_picked", {"source": "camera"}),
+        ("client:tryon_photo_picked", {"source": "files", "subject": "item"}),
+        ("client:look_tryon_result_viewed", {"partial": "no"}),
+        ("client:chat_open", {"role": "admin"}),
+        ("client:chat_open", {"role": None}),
     ]
     events = [
-        _ev(300 + i, t, props=p, episode_id="episode-sch-001") for i, (t, p) in enumerate(ok + bad)
+        _ev(300 + i, t, props=p, episode_id="episode-sch-001")
+        for i, (t, p) in enumerate([*ok, *((t, p) for t, p, _ in extra), *bad])
     ]
     await _batch(api, uid, f"launch-v2-{mode}", events, schema_version=2)
     got = sorted(
         (r.event_type, tuple(sorted((r.props or {}).items())))
         for r in await _rows(sm, AnalyticsEvent.event_type.like("client:%"))
     )
+    server = {"platform": "android"}
+    if mode == "keys_off":
+        server["launch_id"] = f"launch-v2-{mode}"
     want = sorted(
-        (t, tuple(sorted({**p, "platform": "android"}.items())))
-        if mode == "keys_on"
-        else (
-            t,
-            tuple(sorted({**p, "platform": "android", "launch_id": f"launch-v2-{mode}"}.items())),
-        )
-        for t, p in ok
+        (t, tuple(sorted({**p, **server}.items())))
+        for t, p in [*ok, *((t, kept) for t, _, kept in extra)]
     )
     assert got == want
 
@@ -813,6 +845,19 @@ async def test_crm_account_never_becomes_a_person(
     assert rows[3].actor_id == analytics.actor_id_for(human)
 
 
+async def _mark_code(launch: str) -> None:
+    """Отметка «у запуска есть строка экрана Code» — как её ставит публичный канал (волна 2):
+    строки ниже пишутся мимо него, прямо в базу."""
+    from redis.asyncio import Redis
+
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        key = analytics_api._code_mark_key(analytics.preauth_session_id(launch))
+        await client.set(key, "1", ex=analytics_api._CODE_MARK_TTL)
+    finally:
+        await client.aclose()
+
+
 async def test_preauth_link_window_is_30_minutes_and_10_rows(
     api: httpx.AsyncClient, sm: SM, keys_on: None
 ) -> None:
@@ -825,12 +870,14 @@ async def test_preauth_link_window_is_30_minutes_and_10_rows(
         await s.execute(
             update(AnalyticsEvent).values(created_at=datetime.now(UTC) - timedelta(minutes=31))
         )
+    await _mark_code(launch)
     uid = await _user(sm, "+79995583120")
     await _batch(api, uid, launch, [_ev(820)], schema_version=2)
     assert all(r.actor_id is None for r in await _rows(sm, AnalyticsEvent.session_id == sid))
 
     launch = "launch-v2-pre-004"
     sid = analytics.preauth_session_id(launch)
+    await _mark_code(launch)
     async with sm() as s, s.begin():
         analytics.emit(s, "client:screen_view", session_id=sid, props={"screen": "Code"})
         for _ in range(11):
@@ -1296,3 +1343,514 @@ def test_server_actor_events_match_the_code() -> None:
     banned = ("sms_", "tg_", "bot_", "push_send", "shop_out", "acquisition", "account_")
     leaked = sorted(n for n in with_actor if n.startswith(banned) or "consent" in n)
     assert not leaked, f"событие с человеком из запрещённого класса: {leaked}"
+
+
+# ── Волна 2: схемы всех клиентских типов ─────────────────────────────────────────────────────
+
+#: Props, которые мобилка шлёт сегодня (сверка с `track(...)` в mobile/src 12.10), плюс контракт
+#: волны 2 и старые бандлы. Каждый обязан пройти схему без потерь и без вырезания.
+MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
+    (
+        "client:session_end",
+        {
+            "swipes_take": 3,
+            "swipes_skip": 7,
+            "feed_mode": "all",
+            "screens_visited_count": 4,
+            "duration_sec": 61,
+            "media_retry": 0,
+            "media_fail": 1,
+            "sw_shop": 12,
+            "sw_kids": 0,
+            "sw_free": 10,
+        },
+    ),
+    ("client:session_end", {"swipes_take": 0, "swipes_skip": 0, "feed_mode": "kids"}),
+    ("client:screen_view", {"screen": "ShopProduct"}),
+    ("client:feed_opened", None),
+    ("client:deck_exhausted", None),
+    ("client:kids_mode_toggled", {"on": True}),
+    ("client:tryon_viewed", None),
+    ("client:undo", None),
+    ("client:app_open", None),
+    ("client:daily_seen", {"state": "rotation_exhausted", "count": 0, "own": 2}),
+    ("client:daily_seen", {"state": "absent", "count": 0, "own": 0}),
+    ("client:push_primer_shown", {"trigger": "first_item"}),
+    ("client:push_primer_shown", {"trigger": "shop_heart", "kind": "ask", "step": 1, "cycle": 0}),
+    ("client:push_permission", {"granted": False, "trigger": "banner"}),
+    (
+        "client:push_permission",
+        {"trigger": "shop_heart", "step": 0, "cycle": 1, "via": "swipe", "granted": True},
+    ),
+    ("client:push_ask_decline", {"step": 2, "cycle": 0, "via": "button"}),
+    (
+        "client:push_settings_open",
+        {"trigger": "shop_heart", "step": 1, "cycle": 0, "via": "button"},
+    ),
+    ("client:push_opened", {"event_type": "deal:requested"}),
+    ("client:push_opened", {"event_type": "shop:price_drop"}),
+    ("client:push_registered", {"platform": "ios"}),
+    ("client:claim_stub", {"event": "shown", "first": True, "shown_ms": 0}),
+    (
+        "client:claim_stub",
+        {"event": "dismissed", "first": False, "shown_ms": 8000, "reason": "nav"},
+    ),
+    ("client:banner_shown", {"banner": "push", "action": "settings"}),
+    ("client:banner_shown", {"banner": "update"}),
+    ("client:ota_reload_failed", {"reason": "watchdog"}),
+    ("client:ota_update", {"stage": "applied", "cold": True, "ms": 2300}),
+    (
+        "client:wardrobe_home",
+        {
+            "state": "seed",
+            "items_bucket": "1-2",
+            "own_bucket": "1-2",
+            "shop_bucket": "0",
+            "variant": "b",
+            "segment": "items",
+            "looks_bucket": "12+",
+        },
+    ),
+    ("client:wardrobe_sort", {"event": "opened", "deck_size": 14}),
+    ("client:wardrobe_sort", {"event": "give", "position": 3}),
+    (
+        "client:wardrobe_sort",
+        {
+            "event": "ended",
+            "reason": "filled",
+            "seen": 9,
+            "kept": 6,
+            "given": 3,
+            "undos": 1,
+            "exhausted": False,
+            "pile": 3,
+            "duration_sec": 140,
+        },
+    ),
+    ("client:wardrobe_add_camera", {"own": True, "outcome": "denied_camera"}),
+    ("client:wardrobe_add_camera", {"own": False, "outcome": "to_gallery"}),
+    ("client:shop_card_tap", {"source": "look"}),
+    ("client:shop_swipe_left", {}),
+    (
+        "client:shop_filter_applied",
+        {
+            "categories": 2,
+            "sizes": 1,
+            "price_max": 3000,
+            "stores": 0,
+            "colors": 1,
+            "details": 2,
+            "q": 0,
+        },
+    ),
+    ("client:shop_view", {"position": "kids", "source": "switcher"}),
+    ("client:shop_duel_shown", {"slot": 2}),
+    ("client:shop_duel_pick", {"side": "left", "cheaper": True, "via": "photo"}),
+    ("client:shop_duel_both", {}),
+    ("client:shop_duel_skip", {"dir": "right"}),
+    ("client:shop_duel_next", {"dir": "left"}),
+    ("client:shop_duel_undo", {}),
+    ("client:shop_look_card_shown", {"own_items": 1, "saved_items": 2, "shop_items": 1}),
+    ("client:shop_look_card_tryon", {"saved_items_added": 1}),
+    ("client:shop_look_card_skip", {}),
+    ("client:post_look_open", {"source": "deferred"}),
+    ("client:post_look_tryon", None),
+    (
+        "client:paywall",
+        {"wallet": "tryon", "event": "shown", "trigger": "open_zero", "cassa": True},
+    ),
+    ("client:paywall", {"wallet": "look", "event": "pack_selected", "pack": "look_5"}),
+    ("client:paywall", {"wallet": "tryon", "event": "closed"}),
+    ("client:episode_start", {"cold": False}),
+    ("client:feed_switch", {"from": "free", "to": "kids", "via": "sheet"}),
+    ("client:deck_end", {"feed": "shop"}),
+    ("client:product_open", {"source": "favorites"}),
+    ("client:tryon_photo_picked", {"source": "gallery", "subject": "product"}),
+    ("client:look_tryon_result_viewed", {"partial": False}),
+    ("client:chat_open", {"role": "receiver"}),
+    # Таргеты нажатий: со своими полями и без.
+    ("client:tap", {"target": "wardrobe_add_photo", "source": "gallery_single"}),
+    ("client:tap", {"target": "wardrobe_item_open", "source": "deck"}),
+    ("client:tap", {"target": "daily_compose", "source": "header"}),
+    ("client:tap", {"target": "daily_own_open", "source": "looks_grid"}),
+    ("client:tap", {"target": "look_build_from_item", "source": "looks_empty"}),
+    ("client:tap", {"target": "wardrobe_segment", "from": "looks", "to": "items", "looks": 2}),
+    ("client:tap", {"target": "kids_chip"}),
+    ("client:tap", {"target": "kids_chip", "on": True}),
+    *(
+        ("client:tap", {"target": t})
+        for t in (
+            "upload_start",
+            "filter_open",
+            "search_open",
+            "refine_open",
+            "search_divider_more",
+            "tryon_open",
+            "look_tryon_open",
+            "profile_open",
+            "kids_layer_open",
+            "wardrobe_add_open",
+            "daily_look_open",
+            "daily_add",
+            "daily_pick_model",
+            "daily_empty_compose",
+            "daily_retry",
+            "daily_look_promo_add",
+            "push_banner",
+            "update_banner",
+            "wardrobe_sort_open",
+            "wardrobe_sort_give",
+            "chat_open",
+        )
+    ),
+]
+
+
+def test_every_client_type_has_a_schema() -> None:
+    """Security M-1 (волна 2): схема props есть у каждого типа allowlist'а, и ни у одного нет
+    свободной строки — только перечисления, узкие шаблоны и числа в пределах."""
+    assert set(analytics.CLIENT_PROP_SCHEMAS) == analytics.CLIENT_EVENT_ALLOWLIST
+    assert set(analytics.CLIENT_TAP_PROPS) <= analytics.CLIENT_TAP_TARGETS
+    assert analytics.CLIENT_CLOSED_TYPES <= set(analytics.CLIENT_PROP_SCHEMAS)
+    for etype in analytics.CLIENT_CLOSED_TYPES:
+        schema = analytics.CLIENT_PROP_SCHEMAS[etype]
+        assert schema.required == frozenset(schema.keys), etype
+    rules = [r for s in analytics.CLIENT_PROP_SCHEMAS.values() for r in s.keys.values()]
+    rules += [r for extra in analytics.CLIENT_TAP_PROPS.values() for r in extra.values()]
+    for rule in rules:
+        if isinstance(rule, frozenset):
+            assert all(len(v) <= analytics.ACTOR_PROPS_MAX_STR for v in rule)
+        elif hasattr(rule, "pattern"):
+            # Шаблон-«токен», не свободный текст: ни пробела, ни кириллицы.
+            assert rule.fullmatch("Платье в горошек") is None and rule.fullmatch("a b") is None
+        else:
+            assert rule == "bool" or type(rule).__name__ in ("_Int", "_Num"), rule
+    keys = {k for s in analytics.CLIENT_PROP_SCHEMAS.values() for k in s.keys}
+    keys |= {k for extra in analytics.CLIENT_TAP_PROPS.values() for k in extra}
+    for key in keys:
+        assert not analytics.prop_key_forbidden(key), key
+        assert analytics.actor_props_violation({key: 1}) is None, key
+    # Всё, что шлёт мобилка, покрыто списком выше.
+    assert {t for t, _ in MOBILE_PAYLOADS} == analytics.CLIENT_EVENT_ALLOWLIST
+
+
+@pytest.mark.parametrize(("etype", "props"), MOBILE_PAYLOADS)
+def test_mobile_payloads_pass_their_schema(etype: str, props: dict[str, Any] | None) -> None:
+    assert analytics.check_client_props(etype, dict(props or {})) == (dict(props or {}), 0, None)
+
+
+async def test_mobile_payloads_land_whole_in_person_rows(
+    api: httpx.AsyncClient, sm: SM, keys_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Реальные props мобилки ложатся в строку человека целиком: ни дропа, ни вырезания. Плюс
+    `dwell_ms` у смахивания Shop снимается до схемы (гейт 25.09), а не роняет событие."""
+    uid = await _user(sm, "+79995583310")
+    events = []
+    for i, (etype, props) in enumerate(MOBILE_PAYLOADS):
+        if etype == "client:shop_swipe_left":
+            props = {"dwell_ms": 1200}
+        events.append(
+            _ev(
+                2000 + i, etype, episode_id="episode-mob-001", **({"props": props} if props else {})
+            )
+        )
+    with caplog.at_level(logging.WARNING, logger="swap.client"):
+        for start in range(0, len(events), 50):
+            await _batch(
+                api, uid, "launch-v2-mob-001", events[start : start + 50], schema_version=2
+            )
+    assert "drop" not in caplog.text and "strip" not in caplog.text, caplog.text
+    got = sorted(
+        (r.event_type, json.dumps(r.props, sort_keys=True))
+        for r in await _rows(sm, AnalyticsEvent.event_type.like("client:%"))
+    )
+    want = sorted(
+        (
+            etype,
+            json.dumps(
+                {
+                    **({} if etype == "client:shop_swipe_left" else props or {}),
+                    "platform": "android",
+                },
+                sort_keys=True,
+            ),
+        )
+        for etype, props in MOBILE_PAYLOADS
+    )
+    assert got == want
+
+
+@pytest.mark.parametrize("mode", ["keys_on", "keys_off"])
+async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mode: str,
+    request: pytest.FixtureRequest,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Строка с человеком: незнакомый ключ вырезается (счёт — в drop-логе батча), неверный тип
+    или значение вне перечисления роняют событие, ПД-ключ роняет событие и тогда, когда схема его
+    вырезала бы. Старый `shop_card_tap` принимается. Без ключей прежние типы — как до D-183."""
+    request.getfixturevalue(mode)
+    uid = await _user(sm, "+79995583320")
+    events = [
+        _ev(2100, "client:tap", props={"target": "tryon_open", "item_title": "x"}),
+        _ev(2101, "client:shop_view", props={"position": "main", "source": "open", "a": 1, "b": 2}),
+        _ev(2102, "client:tap", props={"target": "wardrobe_add_photo", "source": "scanner"}),
+        _ev(2103, "client:session_end", props={"duration_sec": 10, "sw_shop": 10_001}),
+        _ev(2104, "client:session_end", props={"duration_sec": "10"}),
+        _ev(2105, "client:paywall", props={"wallet": "tryon", "event": "shown", "cassa": 1}),
+        _ev(2106, "client:daily_seen", props={"state": "ready", "count": 2, "phone_hint": 1}),
+        _ev(2107, "client:shop_card_tap", props={"source": "feed"}),
+    ]
+    with caplog.at_level(logging.WARNING, logger="swap.client"):
+        await _batch(api, uid, f"launch-v2-strip-{mode}", events)
+    rows = {r.event_type: r for r in await _rows(sm, AnalyticsEvent.event_type.like("client:%"))}
+    msgs = [r.getMessage() for r in caplog.records]
+    assert sum("pd_key_in_props" in m for m in msgs) == 1
+    assert rows["client:shop_card_tap"].props is not None
+    assert rows["client:shop_card_tap"].props["source"] == "feed"
+    if mode == "keys_off":
+        # Прежние типы без ключей схемой не проверяются: всё, кроме ПД-ключа, как до D-183.
+        assert set(rows) == {
+            "client:tap",
+            "client:shop_view",
+            "client:session_end",
+            "client:paywall",
+            "client:shop_card_tap",
+        }
+        assert not any("strip" in m for m in msgs)
+        return
+    assert set(rows) == {"client:tap", "client:shop_view", "client:shop_card_tap"}
+    assert rows["client:tap"].props == {"target": "tryon_open", "platform": "android"}
+    assert rows["client:shop_view"].props == {
+        "position": "main",
+        "source": "open",
+        "platform": "android",
+    }
+    assert sum("schema_bad_value" in m for m in msgs) == 4, msgs
+    assert any("strip client:tap: unknown_prop_keys x1" in m for m in msgs), msgs
+    assert any("strip client:shop_view: unknown_prop_keys x2" in m for m in msgs), msgs
+    # В лог — только счёт, не имена вырезанных ключей.
+    assert "item_title" not in caplog.text
+
+
+# ── Волна 2: pre-auth выборка только по отметке экрана Code ─────────────────────────────────
+
+
+async def test_preauth_lookup_runs_only_after_the_code_mark(
+    api: httpx.AsyncClient, sm: SM, keys_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester 12.10, LOW: публичный канал, записав строку экрана Code, ставит в Valkey отметку
+    по `launch_ref` запуска (TTL 30 минут); авторизованный батч без отметки в базу за pre-auth
+    строками не ходит вовсе."""
+    from redis.asyncio import Redis
+
+    calls: list[list[str]] = []
+    real = analytics_api._preauth_rows
+
+    async def spy(session: AsyncSession, sids: list[str]) -> list[Any]:
+        calls.append(sids)
+        return await real(session, sids)
+
+    monkeypatch.setattr(analytics_api, "_preauth_rows", spy)
+    launch = "launch-v2-mark-001"
+    key = f"analytics:precode:{analytics.launch_ref(launch)}"
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await _public(api, launch, ["Splash", "Phone"], 7000)
+        assert not await client.exists(key)
+        uid = await _user(sm, "+79995583330")
+        for n in (2200, 2201):
+            await _batch(api, uid, launch, [_ev(n, episode_id="episode-mark-1")], schema_version=2)
+        assert calls == []  # ни одной выборки: экрана кода у запуска не было
+
+        await _public(api, launch, ["Code"], 7100)
+        ttl = await client.ttl(key)
+        assert 0 < ttl <= 30 * 60
+        await _batch(api, uid, launch, [_ev(2202, episode_id="episode-mark-1")], schema_version=2)
+        assert len(calls) == 1
+        pre = await _rows(
+            sm, AnalyticsEvent.event_type.in_(analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST)
+        )
+        assert len(pre) == 5 and all(r.actor_id == analytics.actor_id_for(uid) for r in pre)
+        # Связали — запуск закрыт, выборок больше нет, даже при живой отметке.
+        await _batch(api, uid, launch, [_ev(2203, episode_id="episode-mark-1")], schema_version=2)
+        assert len(calls) == 1
+    finally:
+        await client.aclose()
+
+
+# ── Волна 2: платёжные события несут человека ───────────────────────────────────────────────
+
+
+async def test_payment_events_carry_the_person(
+    api: httpx.AsyncClient, sm: SM, keys_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Покупка пакета начата (`tryon_purchase_initiated`, ручка) и оплачена
+    (`tryon_purchase_completed`, вебхук ЮKassa) — строки с человеком, как сделки и примерки:
+    без сессии, props — канал и ключ пакета, без сумм и реквизитов."""
+    from app.models.payment import Payment
+    from app.services import billing_service
+
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+    monkeypatch.setattr(s, "yookassa_secret_key", "sk-test")
+    monkeypatch.setattr(s, "billing_webhook_path_secret", "whsec-test-0123456789")
+
+    async def fake_create(_s: Any, idem_key: str, _body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": f"yk-{idem_key[:8]}",
+            "confirmation": {"confirmation_url": "https://yoomoney.ru/checkout/x"},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_create", fake_create)
+    uid = await _user(sm, "+79995583340")
+    r = await api.post(
+        "/billing/payments", json={"product_key": "look_5", "channel": "app"}, headers=_auth(uid)
+    )
+    assert r.status_code == 200, r.text
+    async with sm() as ss:
+        payment = await ss.get(Payment, r.json()["payment_id"])
+    assert payment is not None
+
+    async def fake_fetch(_s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
+        rub = f"{payment.amount_rub}.00"
+        return {"id": yk_id, "status": "succeeded", "amount": {"value": rub, "currency": "RUB"}}
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
+    hook = {"event": "payment.succeeded", "object": {"id": payment.yookassa_id}}
+    r = await api.post("/billing/webhook/whsec-test-0123456789", json=hook)
+    assert r.status_code == 200
+    rows = await _rows(
+        sm,
+        AnalyticsEvent.event_type.in_(("tryon_purchase_initiated", "tryon_purchase_completed")),
+    )
+    assert sorted(r.event_type for r in rows) == [
+        "tryon_purchase_completed",
+        "tryon_purchase_initiated",
+    ]
+    for row in rows:
+        assert row.actor_id == analytics.actor_id_for(uid) and row.actor_kv == analytics.ACTOR_KV
+        assert row.session_id is None
+        assert row.props == {"channel": "app", "product_key": "look_5"}
+    assert {"tryon_purchase_initiated", "tryon_purchase_completed"} <= (
+        analytics.SERVER_ACTOR_EVENTS
+    )
+
+
+# ── Волна 2: core_users_dump считает поля по человеку ───────────────────────────────────────
+
+
+async def test_core_users_dump_fills_person_fields_with_keys(
+    api: httpx.AsyncClient,
+    sm: SM,
+    keys_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """С ключом скрипт считает `actor_id` человека тем же кодом, что бэк, и заполняет поля из
+    событий приложения; псевдоним в выгрузку не уходит. Без ключа — null и причина."""
+    uid = await _user(sm, "+79995583350")
+    async with sm() as s, s.begin():
+        s.add(ShopInteraction(user_id=uid, outcome=ShopInteractionOutcome.HEART, lane="ADULT"))
+    now = datetime.now(UTC)
+
+    def at(sec: int) -> str:
+        return (now - timedelta(minutes=30) + timedelta(seconds=sec)).isoformat()
+
+    ep1, ep2, ep3 = "episode-core-001", "episode-core-002", "episode-core-003"
+    plan: list[tuple[str, str, dict[str, Any] | None]] = [
+        # Заход 1: начался с ленты Shop, ушёл в Kids.
+        (ep1, "client:episode_start", {"cold": True}),
+        (ep1, "client:shop_view", {"position": "main", "source": "open"}),
+        (ep1, "client:product_open", {"source": "feed"}),
+        (ep1, "client:product_open", {"source": "favorites"}),
+        (ep1, "client:shop_card_tap", {"source": "store"}),
+        (ep1, "client:feed_switch", {"from": "shop", "to": "kids", "via": "header"}),
+        (ep1, "client:deck_end", {"feed": "kids"}),
+        (ep1, "client:shop_filter_applied", {"categories": 1}),
+        (ep1, "client:screen_view", {"screen": "ShopProduct"}),
+        (ep1, "client:tap", {"target": "tryon_open"}),
+        (ep1, "client:tryon_photo_picked", {"source": "camera", "subject": "product"}),
+        (ep1, "client:tryon_viewed", None),
+        (ep1, "client:session_end", {"duration_sec": 60}),
+        # Заход 2: с Даром, чип Kids, конец колоды (новый бандл шлёт оба события).
+        (ep2, "client:feed_opened", None),
+        (ep2, "client:tap", {"target": "kids_chip", "on": True}),
+        (ep2, "client:deck_exhausted", None),
+        (ep2, "client:deck_end", {"feed": "free"}),
+        (ep2, "client:feed_switch", {"from": "kids", "to": "free", "via": "chip"}),
+        (ep2, "client:session_end", {"duration_sec": 180}),
+        # Заход 3: только гардероб — лента не показана.
+        (ep3, "client:wardrobe_home", {"state": "seed"}),
+        (ep3, "client:tap", {"target": "daily_look_open"}),
+        (ep3, "client:tap", {"target": "daily_add"}),
+        (ep3, "client:screen_view", {"screen": "Wardrobe"}),
+        (ep3, "client:screen_view", {"screen": "Wardrobe"}),
+        (ep3, "client:look_tryon_result_viewed", {"partial": True}),
+    ]
+    events = [
+        {
+            "type": t,
+            "client_event_id": f"evt-core-{i:06d}",
+            "episode_id": ep,
+            "at": at(i),
+            **({"props": p} if p else {}),
+        }
+        for i, (ep, t, p) in enumerate(plan)
+    ]
+    await _batch(api, uid, "launch-v2-core-001", events, schema_version=2)
+    # Старый бандл: конец колоды Даром без захода — считается в Даром.
+    await _batch(api, uid, "launch-v2-core-002", [_ev(2300, "client:deck_exhausted")])
+
+    url = sm.kw["bind"].url.render_as_string(hide_password=False)
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("MIN_DAYS", "1")
+    monkeypatch.setenv("SHOW_IDS", "1")
+    core = _load_script("core_users_dump")
+    capsys.readouterr()
+    assert await core.main() == 0
+    raw = capsys.readouterr().out
+    out = json.loads(raw)
+    actor = analytics.actor_id_for(uid)
+    assert actor and actor not in raw  # псевдоним наружу не уходит
+    person = next(p for p in out["people"] if p.get("user_id") == uid)
+    act, shop, darom = person["activity_30d"], person["shop"], person["darom"]
+    assert act["sessions"] == 3
+    assert (act["session_median_sec"], act["session_max_sec"]) == (120.0, 180.0)
+    assert act["start_feed_share"] == {
+        "shop": 0.5,
+        "kids": 0.0,
+        "free": 0.5,
+        "known_episodes": 2,
+        "unknown_episodes": 1,
+    }
+    assert shop["product_opens"] == {"feed": 1, "favorites": 1, "store": 1}
+    assert shop["shop_filters"] == 1
+    assert shop["kids_toggled"] == {"to_kids": 1, "from_kids": 1, "kids_chip": 1}
+    assert darom["deck_end_count"] == {"shop": 0, "kids": 1, "free": 2}
+    wd, tr = person["wardrobe"], person["tryon"]
+    assert (wd["wardrobe_opens"], wd["daily_look_opened"], wd["daily_look_added"]) == (1, 1, 1)
+    assert tr["tryon_opens"] == 1 and tr["tryon_viewed"] == 1 and tr["look_tryon_viewed"] == 1
+    assert tr["tryon_photo_picked"] == {
+        "n": 1,
+        "source": {"camera": 1},
+        "subject": {"product": 1},
+    }
+    assert person["top_screens"][0] == {"screen": "Wardrobe", "n": 2}
+    meta = out["meta"]
+    assert meta["actor_events"]["on"] is True and meta["actor_events"]["since"]
+    # Строки с человеком появились сегодня — раньше в окне их нет, и это сказано словами.
+    assert "до выката D-183" in meta["no_data"]["sessions"]
+    assert "shop_search_text" in meta["no_data"]
+
+    # Без ключа — как до D-183: null и причина.
+    monkeypatch.setattr(get_settings(), "analytics_actor_key", "")
+    assert await core.main() == 0
+    off = json.loads(capsys.readouterr().out)
+    person = next(p for p in off["people"] if p.get("user_id") == uid)
+    assert person["activity_30d"]["sessions"] is None and person["top_screens"] is None
+    assert off["meta"]["actor_events"]["on"] is False
+    assert "без ANALYTICS_ACTOR_KEY" in off["meta"]["no_data"]["product_opens"]

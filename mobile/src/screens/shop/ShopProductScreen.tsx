@@ -38,6 +38,7 @@ import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { reportAppMetricaEvent } from '../../lib/appMetrica';
+import { OnceLatch, openKey, productOpenProps } from '../../lib/funnelEvents';
 import { blurCacheKey } from '../../lib/glassBand';
 import { haptics } from '../../lib/haptics';
 import { productBlurhashes, productPhotoCount, productRecyclingKey } from '../../lib/shopCard';
@@ -56,6 +57,7 @@ import {
   shopWardrobeRemoveError,
   shopWardrobeRowState,
 } from '../../lib/shopWardrobe';
+import { track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useShop } from '../../store/shop';
@@ -67,6 +69,10 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'ShopProduct'>;
 
 /** Кнопка «В магазин» (спек §2.3): 56 pt графитом. */
 const CTA_H = 56;
+
+/** `client:product_open` — один раз на маршрут и товар (см. `OnceLatch`). На модуле, а не в ref:
+ * переживает и повторный монтаж того же маршрута. */
+const productOpens = new OnceLatch();
 
 /**
  * Экран товара (кадр 12): галерея с чёрточками, «‹» и сердце поверх фото, название, цена крупно
@@ -84,11 +90,9 @@ const CTA_H = 56;
  */
 export function ShopProductScreen() {
   const nav = useNavigation<Nav>();
-  const {
-    id,
-    saved: savedParam,
-    from: entry,
-  } = useRoute<RouteProp<RootStackParamList, 'ShopProduct'>>().params;
+  const route = useRoute<RouteProp<RootStackParamList, 'ShopProduct'>>();
+  const { id, saved: savedParam, from: entry, source } = route.params;
+  const routeKey = route.key;
   const showToast = useToast((s) => s.show);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -130,6 +134,17 @@ export function ShopProductScreen() {
       });
   }, [id]);
   useEffect(fetchProduct, [fetchProduct]);
+
+  // Аналитика v2, волна 2: открытие товара с источником — одно на открытие, здесь, а не у
+  // каждого, кто ведёт на экран (так ни один путь не забудет его прислать). Возврат «назад» с
+  // магазина событие не повторяет; переход на этот же маршрут с другим товаром (пуш поверх
+  // открытого товара обновляет параметры, а не кладёт экран заново) — новое открытие.
+  // Источника нет — `deeplink`. Ни id товара, ни магазина в props нет: строка несёт человека.
+  useEffect(() => {
+    if (productOpens.take(openKey(routeKey, id))) {
+      track('client:product_open', productOpenProps(source));
+    }
+  }, [routeKey, id, source]);
 
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {

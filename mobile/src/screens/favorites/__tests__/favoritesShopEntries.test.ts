@@ -79,7 +79,9 @@ describe('строка товара', () => {
 
   it('«Смотреть» и тап по карточке ведут на экран товара с saved: true', () => {
     const code = stripComments(TRAY);
-    expect(code).toMatch(/nav\.navigate\('ShopProduct', \{ id: product\.id, saved: true, from: 'favorites' \}\)/);
+    expect(code).toMatch(
+      /nav\.navigate\('ShopProduct', \{\s*id: product\.id,\s*saved: true,\s*from: 'favorites',\s*source: 'favorites',\s*\}\)/,
+    );
     // Ручка товара = тот же onPress: заявок, баллов и шторок у товара нет (§0).
     expect(stripComments(CARD)).toMatch(
       /const act = \(\): void =>\s*props\.kind === 'product' \? props\.onPress\(props\.product\) : props\.onRequest\(props\.item\);/,
@@ -182,12 +184,13 @@ describe('телеметрия Shop (пробел §8: отправителя с
     for (const name of sent) expect(allowlist).toContain(`"${name}"`);
   });
 
-  it('allowlist Shop бэка не опередил мобилку молча (все четыре имени кто-то шлёт)', () => {
+  it('allowlist Shop бэка не опередил мобилку молча (все три имени кто-то шлёт)', () => {
+    // `client:shop_card_tap` новый бандл не шлёт (аналитика v2, волна 2: его место занял
+    // `client:product_open`); в allowlist он остаётся ради старых бандлов, и замок о нём молчит.
     const declared = [...allowlist.matchAll(/"(client:shop_[a-z_]+)"/g)].map((m) => m[1] as string);
     expect(declared).toEqual(
       expect.arrayContaining([
         'client:shop_view',
-        'client:shop_card_tap',
         'client:shop_swipe_left',
         'client:shop_filter_applied',
       ]),

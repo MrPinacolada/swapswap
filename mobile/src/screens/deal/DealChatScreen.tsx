@@ -66,8 +66,10 @@ import {
   statusChip,
 } from '../../lib/deal';
 import { trustLine } from '../../lib/format';
+import { chatOpenProps, OnceLatch, openKey } from '../../lib/funnelEvents';
 import { haptics } from '../../lib/haptics';
 import { pickChatPhotos } from '../../lib/pickChatPhoto';
+import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { useDeals } from '../../store/deals';
@@ -91,6 +93,9 @@ const INPUT_MIN_H = INPUT_LINE_H;
 const INPUT_MAX_H = INPUT_LINE_H * INPUT_MAX_LINES;
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'DealChat'>;
+
+/** `client:chat_open` — один раз на маршрут и сделку (`funnelEvents.OnceLatch`). */
+const chatOpens = new OnceLatch();
 
 /** Merge a message newest-first, de-duplicated by id (WS echo + POST response converge). */
 function mergeNewest(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
@@ -118,7 +123,9 @@ function optimisticPhoto(uri: string, tempId: number): ChatMessage {
 
 export function DealChatScreen() {
   const nav = useNavigation<Nav>();
-  const { deal: initialDeal } = useRoute<RouteProp<RootStackParamList, 'DealChat'>>().params;
+  const route = useRoute<RouteProp<RootStackParamList, 'DealChat'>>();
+  const { deal: initialDeal } = route.params;
+  const routeKey = route.key;
   const insets = useSafeAreaInsets();
 
   // Высота клавиатуры на Android (edge-to-edge: окно не ужимается, KAV там пустышка) — см. хук.
@@ -175,6 +182,16 @@ export function DealChatScreen() {
 
   const role = dealRole(deal, userId);
   const writable = isChatWritable(deal.status);
+
+  // Аналитика v2, волна 2: открытие чата сделки со стороной — одно на открытие экрана; возврат
+  // с профиля собеседника или из фото не повторяет его. Роли нет, пока профиль не загрузился, —
+  // ждём её, а не шлём событие без роли (бэк его уронил бы). Ни id сделки, ни текста в props нет.
+  useEffect(() => {
+    const props = chatOpenProps(role);
+    if (props != null && chatOpens.take(openKey(routeKey, deal.id))) {
+      track('client:chat_open', props);
+    }
+  }, [role, routeKey, deal.id]);
   // Список перевёрнут: [0] — самое новое. Пока лента не пришла, считаем, что исход назовёт
   // системное сообщение: короткая строка не мигнёт длинной на каждом открытии.
   const closedLine = closedChatLine({

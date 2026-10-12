@@ -393,11 +393,12 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         _row("... подешевели с момента сохранения", moved.cheaper, _pct(moved.cheaper, fav.n))
         _row("... подорожали", moved.pricier, _pct(moved.pricier, fav.n))
         _row("... распроданы или сняты", moved.gone, _pct(moved.gone, fav.n))
-        # Цепочка до магазина. Кнопка «В магазин» живёт только на экране товара, а попасть на него
-        # можно тапом по карточке в ленте или сетке магазина (`client:shop_card_tap`) либо из
-        # сохранённых (своего события нет, виден только общий `screen_view ShopProduct`). Поэтому
-        # «экран товара» минус «тапы» = входы из сохранённых и шкафа. «Сохранённые» — экран
-        # общий с Даром, это верхняя граница.
+        # Цепочка до магазина. Кнопка «В магазин» живёт только на экране товара. Открытие товара —
+        # объединение `client:product_open` (новый бандл, волна 2 D-183, 12.10: с ЛЮБОГО входа,
+        # источник в `props.source`) и `client:shop_card_tap` (старые бандлы: только тап в ленте,
+        # магазине и образе) — одно открытие даёт ровно одно из двух. У старых бандлов «экран
+        # товара» минус «открытия» = входы из сохранённых и шкафа (своего события там нет); у
+        # нового бандла разница уходит в ноль, и вход из сохранённых виден по `source`.
         #
         # D-183 (12.10): уходов в магазин в потоке событий больше нет — колонка «уходов» берётся
         # из журнала `shop_out_clicks` по неделям (там вся сверка с Admitad). Сессия: до D-183 —
@@ -412,9 +413,10 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             f"  {'':<8}{'сессий':>8}{'сердечек':>10}{'сохран.':>9}{'экран':>8}"
             f"{'из них':>8}{'уходов':>8}"
         )
-        print(f"  {'':<8}{'ленты':>8}{'':>10}{'открыт':>9}{'товара':>8}{'тапом':>8}{'':>8}")
+        print(f"  {'':<8}{'ленты':>8}{'':>10}{'открыт':>9}{'товара':>8}{'открыт.':>8}{'':>8}")
         chain_types = (
-            "'shop_feed_loaded', 'shop_favorite_add', 'client:screen_view', 'client:shop_card_tap'"
+            "'shop_feed_loaded', 'shop_favorite_add', 'client:screen_view', "
+            "'client:product_open', 'client:shop_card_tap'"
         )
         week = "date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow')"
         since_weeks = f"date_trunc('week', now()) - interval '{WEEKS - 1} weeks'"
@@ -434,7 +436,8 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "AND props->>'screen' = 'Favorites') AS favs, "
             "count(*) FILTER (WHERE event_type = 'client:screen_view' "
             "AND props->>'screen' = 'ShopProduct') AS views, "
-            "count(*) FILTER (WHERE event_type = 'client:shop_card_tap') AS taps "
+            "count(*) FILTER (WHERE event_type IN ('client:product_open', "
+            "'client:shop_card_tap')) AS taps "
             "FROM analytics_events "
             f"WHERE event_type IN ({chain_types}) AND created_at >= {since_weeks} "
             f"GROUP BY {week}, 1 ORDER BY {week}"

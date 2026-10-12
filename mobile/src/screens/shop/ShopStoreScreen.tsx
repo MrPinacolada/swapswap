@@ -13,7 +13,6 @@ import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { SHOP_COPY, storeInitial } from '../../lib/shopScreen';
-import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
 import { color, font, space } from '../../theme';
 import type { ShopProductCard, ShopStoreRead } from '../../types/shopApi';
@@ -86,8 +85,8 @@ export function ShopStoreScreen() {
 
   const openProduct = useCallback(
     (product: ShopProductCard) => {
-      track('client:shop_card_tap', { source: 'store' });
-      nav.navigate('ShopProduct', { id: product.id, from: 'store' });
+      // `client:product_open` шлёт сам экран товара (аналитика v2, волна 2).
+      nav.navigate('ShopProduct', { id: product.id, from: 'store', source: 'store' });
     },
     [nav],
   );

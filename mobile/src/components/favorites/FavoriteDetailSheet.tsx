@@ -23,10 +23,12 @@ import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
 import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import { pointsLabel } from '../../lib/format';
+import { tryOnPhotoPickedProps } from '../../lib/funnelEvents';
 import { conditionLabel, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { photoRecyclingKey } from '../../lib/photoPager';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { track } from '../../lib/telemetry';
 import { canTryOnGroup } from '../../lib/tryon';
 import { canImportFavorite, WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
@@ -155,6 +157,8 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
         setStage(resultUri ? 'done' : 'idle');
         return;
       }
+      // Аналитика v2, волна 2: «выбрала фото» воронки примерки (§5), вещь Даром из сохранённых.
+      track('client:tryon_photo_picked', tryOnPhotoPickedProps('gallery', 'item'));
       setStage('busy');
       try {
         // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.

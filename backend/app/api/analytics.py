@@ -15,9 +15,11 @@
   на cold start) приходит от клиента как граница «эпизода приложения» — не ПД.
 - D-183 (оба ключа заданы): строка несёт человека (`actor_id` из JWT, только сервер), ссылку на
   запуск (`launch_ref`, не сам `launch_id`) и `episode_id` — в колонках, `session_id` NULL, props —
-  плоские скаляры с именами ключей `[a-z_]` (≤ 12 ключей), у новых
-  типов схема закрыта; суточные потолки на человека; pre-auth строки запуска связываются с ним
-  только после входа по коду. Без ключей всё как раньше; старые клиенты (без `episode_id` и
+  плоские скаляры с именами ключей `[a-z_]` (≤ 12 ключей) и по схеме своего типа
+  (`analytics.CLIENT_PROP_SCHEMAS`, волна 2: незнакомый ключ вырезается со счётом в drop-логе,
+  неверный тип или значение вне перечисления роняют событие); суточные потолки на человека;
+  pre-auth строки запуска связываются с ним только после входа по коду. Без ключей всё как
+  раньше, кроме схем типов, заведённых с D-183; старые клиенты (без `episode_id` и
   `schema_version`) принимаются в обоих режимах.
 
 Плюс две ПУБЛИЧНЫЕ ручки без JWT, живущие по тем же правилам ответа (204, тихий дроп):
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -173,8 +176,11 @@ def _validate_event(ev: ClientEventIn) -> str | None:
     # иначе в выгрузке рядом с настоящими колонками лежали бы их подделки.
     if analytics.CLIENT_RESERVED_PROP_KEYS & set(props):
         return "reserved_prop_key"
-    # D-183: у новых типов схема props закрытая — при любом режиме привязки.
-    return analytics.closed_schema_violation(ev.type, props)
+    # ПД-ключ роняет событие ДО схемы (волна 2): схема вырезает незнакомые ключи, и без этой
+    # проверки ПД-ключ вырезался бы молча, а событие от кривого клиента принималось бы.
+    if any(analytics.prop_key_forbidden(k) for k in props):
+        return "pd_key_in_props"
+    return None
 
 
 # ── D-183: строки с человеком ────────────────────────────────────────────────────────────────
@@ -196,8 +202,36 @@ def _link_key(launch_id: str) -> str:
     return f"analytics:prelink:{analytics.launch_hash(launch_id)}"
 
 
+def _code_mark_key(preauth_sid: str) -> str:
+    """Отметка «у запуска есть pre-auth строка экрана `Code`» (tester 12.10, LOW). Ключ — тот же
+    хэш, что `session_id` pre-auth строк запуска: `launch_ref` при включённой привязке, голый
+    sha256 запуска — до включения ключа (так строки, записанные до смены режима посреди запуска,
+    связываются, как и раньше)."""
+    return f"analytics:precode:{preauth_sid}"
+
+
+#: Отметка живёт столько же, сколько строка годится для связывания (30 минут).
+_CODE_MARK_TTL = int(_LINK_WINDOW.total_seconds())
+
+
 async def _mark_linked(redis: Redis, launch_id: str) -> None:
     await redis.set(_link_key(launch_id), _LINK_DONE, ex=_LINK_TTL)
+
+
+async def _preauth_rows(session: AsyncSession, sids: list[str]) -> list[Any]:
+    """Не больше 10 самых свежих несвязанных pre-auth строк запуска не старше 30 минут."""
+    result = await session.execute(
+        select(AnalyticsEvent.id, AnalyticsEvent.event_type, AnalyticsEvent.props)
+        .where(
+            AnalyticsEvent.event_type.in_(analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST),
+            AnalyticsEvent.session_id.in_(sids),
+            AnalyticsEvent.actor_id.is_(None),
+            AnalyticsEvent.created_at >= func.now() - _LINK_WINDOW,
+        )
+        .order_by(AnalyticsEvent.created_at.desc(), AnalyticsEvent.id.desc())
+        .limit(_LINK_MAX_ROWS)
+    )
+    return list(result.all())
 
 
 async def _link_preauth(session: AsyncSession, redis: Redis, *, launch_id: str, actor: int) -> int:
@@ -214,13 +248,22 @@ async def _link_preauth(session: AsyncSession, redis: Redis, *, launch_id: str, 
     успешной привязки (вызывающий, после коммита — `_mark_linked`) или когда у запуска вышло
     окно — 30 минут с его первого авторизованного батча. Раньше ключ ставился на первом же батче,
     и pre-auth события, доехавшие ПОЗЖЕ него (публичная очередь флашится своим таймером, ретраи),
-    не связывались уже никогда. До того в ключе лежит время первого батча; цена — один GET в
-    Valkey на батч и выборка по индексу (тип, время) за 30 минут, пока окно открыто.
+    не связывались уже никогда. До того в ключе лежит время первого батча.
+
+    Выборка из базы — только при отметке публичного канала «у запуска есть строка экрана `Code`»
+    (`_code_mark_key`, волна 2, tester 12.10 LOW): без неё выборка шла на каждом авторизованном
+    батче каждого запуска, пока открыто окно, хотя у вернувшегося с живой сессией экрана кода нет
+    и быть не может. Цена теперь — один поход в Valkey (GET + EXISTS одним конвейером) на батч.
 
     Возвращает число связанных строк.
     """
     key = _link_key(launch_id)
-    state = await redis.get(key)
+    # Обе формы: строки, записанные до включения ключа, несут голый sha256 запуска.
+    sids = sorted({analytics.preauth_session_id(launch_id), analytics.launch_hash(launch_id)})
+    pipe = redis.pipeline(transaction=False)
+    pipe.get(key)
+    pipe.exists(*(_code_mark_key(sid) for sid in sids))
+    state, marked = await pipe.execute()
     if state == _LINK_DONE:
         return 0
     now = datetime.now(UTC).timestamp()
@@ -241,21 +284,11 @@ async def _link_preauth(session: AsyncSession, redis: Redis, *, launch_id: str, 
         # Окно запуска вышло: строк моложе 30 минут, связанных с его входом, уже не будет.
         await redis.set(key, _LINK_DONE, ex=_LINK_TTL)
         return 0
-    # Обе формы: строки, записанные до включения ключа, несут голый sha256 запуска.
-    sids = {analytics.preauth_session_id(launch_id), analytics.launch_hash(launch_id)}
-    rows = (
-        await session.execute(
-            select(AnalyticsEvent.id, AnalyticsEvent.event_type, AnalyticsEvent.props)
-            .where(
-                AnalyticsEvent.event_type.in_(analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST),
-                AnalyticsEvent.session_id.in_(sids),
-                AnalyticsEvent.actor_id.is_(None),
-                AnalyticsEvent.created_at >= func.now() - _LINK_WINDOW,
-            )
-            .order_by(AnalyticsEvent.created_at.desc(), AnalyticsEvent.id.desc())
-            .limit(_LINK_MAX_ROWS)
-        )
-    ).all()
+    if not marked:
+        # Экрана кода у запуска не было (или его строке больше 30 минут): связывать нечего, в
+        # базу не ходим. Экран кода, доехавший позже, поставит отметку — следующий батч свяжет.
+        return 0
+    rows = await _preauth_rows(session, sids)
     code_seen = any(
         t == "client:screen_view" and (p or {}).get("screen") == "Code" for _id, t, p in rows
     )
@@ -365,15 +398,29 @@ async def ingest_batch(
             redis, actor_id=actor_id, episodes=episodes, events=len(body.events)
         )
     accepted = 0
+    stripped: Counter[str] = Counter()
     for ev in body.events:
+        props: dict[str, Any] = {k: v for k, v in (ev.props or {}).items() if k != "schema_v"}
+        if ev.type == "client:shop_swipe_left":
+            # Гейт 25.09 (S-LOG × D-60): тот же `dwell_ms` до миллисекунды лежит в
+            # `shop_interactions` рядом с `user_id`, а здесь рядом с `session_id` = `subid`.
+            # Совпадение значений — ключ джойна псевдоним → человек. Режем при любом клиенте и
+            # ДО схемы: значение, которое не ляжет в строку, не повод ронять событие.
+            props.pop("dwell_ms", None)
         reason = _validate_event(ev)
         if reason is None and actor_on:
-            reason = _validate_actor_event(ev, allowed_episodes)
+            # Форма — первым эшелоном: кривое имя ключа или вложенная структура роняют событие.
+            reason = analytics.actor_props_violation(props)
+        if reason is None and (actor_on or ev.type in analytics.CLIENT_CLOSED_TYPES):
+            # Волна 2: схема типа. Незнакомый ключ вырезается (счёт — в drop-логе ниже), неверный
+            # тип или значение вне перечисления роняют событие.
+            props, cut, reason = analytics.check_client_props(ev.type, props)
+            if cut and reason is None:
+                stripped[ev.type] += cut
+        if reason is None and actor_on:
+            reason = _actor_caps_violation(ev, allowed_episodes, budget)
             if reason is None:
-                if budget <= 0:
-                    reason = "actor_daily_events_cap"
-                else:
-                    budget -= 1
+                budget -= 1
         if reason is not None:
             # Печатаем и САМО отвергнутое значение, иначе дроп неотлаживаем: «unknown_screen»
             # без имени экрана жил незамеченным, пока список не разъехался с навигацией по
@@ -393,17 +440,11 @@ async def ingest_batch(
         )
         if not fresh:
             continue
-        props: dict[str, Any] = {k: v for k, v in (ev.props or {}).items() if k != "schema_v"}
         if not actor_on:
             # До D-183 (и без ключей): запуск — в props, как было.
             props["launch_id"] = body.launch_id
         if platform:
             props["platform"] = platform
-        if ev.type == "client:shop_swipe_left":
-            # Гейт 25.09 (S-LOG × D-60): тот же `dwell_ms` до миллисекунды лежит в
-            # `shop_interactions` рядом с `user_id`, а здесь рядом с `session_id` = `subid`.
-            # Совпадение значений — ключ джойна псевдоним → человек. Режем при любом клиенте.
-            props.pop("dwell_ms", None)
         try:
             if actor_on:
                 analytics.emit(
@@ -428,6 +469,10 @@ async def ingest_batch(
             _log.warning("[analytics user=%s] drop %s: pd_key_in_props", user.id, ev.type)
             continue
         accepted += 1
+    for etype, n in sorted(stripped.items()):
+        # Счётчик, а не имена: имя ключа пришло от клиента и само могло бы нести данные (M-1).
+        # Регулярный счёт по типу — сигнал, что клиент шлёт поле, о котором схема не знает.
+        _log.warning("[analytics user=%s] strip %s: unknown_prop_keys x%d", user.id, etype, n)
     if accepted or user_changed or linked:
         # user_changed без единого принятого события — тоже коммит: иначе смена платформы или
         # версии тихо терялась бы на батче, целиком отсеянном allowlist'ом старого APK.
@@ -437,18 +482,13 @@ async def ingest_batch(
     return Response(status_code=204)
 
 
-def _validate_actor_event(ev: ClientEventIn, allowed_episodes: set[str]) -> str | None:
-    """D-183: что дополнительно требуется от события, которое ляжет строкой с человеком.
-
-    Форма props (только плоские скаляры, короткие строки, ограниченные числа, ≤ 12 ключей) и
-    суточный потолок эпизодов. Нарушение — дроп события в общий drop-лог, батч остаётся 204.
-    """
-    props = {k: v for k, v in (ev.props or {}).items() if k != "schema_v"}
-    reason = analytics.actor_props_violation(props)
-    if reason is not None:
-        return reason
+def _actor_caps_violation(ev: ClientEventIn, allowed_episodes: set[str], budget: int) -> str | None:
+    """D-183: суточные потолки человека — заход сверх потолка заходов, событие сверх бюджета.
+    Нарушение — дроп события в общий drop-лог, батч остаётся 204."""
     if ev.episode_id is not None and ev.episode_id not in allowed_episodes:
         return "actor_daily_episodes_cap"
+    if budget <= 0:
+        return "actor_daily_events_cap"
     return None
 
 
@@ -638,6 +678,7 @@ async def ingest_public_batch(
     sid = analytics.preauth_session_id(body.launch_id)
     platform = body.platform if body.platform in ("android", "ios") else None
     accepted = 0
+    code_written = False
     for ev in body.events:
         reason = _validate_public_event(ev)
         if reason is not None:
@@ -702,6 +743,9 @@ async def ingest_public_batch(
             await redis.delete(dedup_key)
             continue
         accepted += 1
+        code_written = code_written or (
+            ev.type == "client:screen_view" and props.get("screen") == "Code"
+        )
     if accepted:
         # Общий бюджет списывается ровно на принятые события — отбитые allowlist'ом и дедупом
         # строк не создают, значит и бюджета не стоят. TTL с запасом на сутки: ключ дневной.
@@ -710,4 +754,10 @@ async def ingest_public_batch(
         pipe.expire(global_key, 2 * 86_400)
         await pipe.execute()
         await session.commit()
+    if code_written:
+        # Волна 2 (tester 12.10, LOW): «у запуска есть строка экрана Code» — только по ней
+        # авторизованный батч ходит в базу за pre-auth строками (`_link_preauth`). После коммита:
+        # отметка без строки стоила бы лишней выборки, строка без отметки — потерянной привязки.
+        # Отметка ничего не связывает сама: связывает сервер, по строкам, после входа по коду.
+        await redis.set(_code_mark_key(sid), "1", ex=_CODE_MARK_TTL)
     return Response(status_code=204)

@@ -37,7 +37,9 @@ import { AppState, Platform } from 'react-native';
 
 import { api, postNoAuth } from '../api/client';
 import { EPISODE_ID_RE, EpisodeBoundary, authedEventFate } from './appEpisode';
+import type { FeedName } from './feedEvents';
 import { resetFeedSessionSeq } from './feedSignals';
+import { emptyFeedSwipes, feedSwipeProps } from './funnelEvents';
 import { mediaCounters, resetMediaCounters } from './mediaErrors';
 import { useAuth } from '../store/auth';
 import { useFeedMode } from '../store/feedMode';
@@ -108,6 +110,8 @@ let authGen = 0;
 let episodeStartedAt = Date.now();
 let swipesTake = 0;
 let swipesSkip = 0;
+/** Свайпы захода по лентам (аналитика v2, волна 2): `sw_shop`, `sw_kids`, `sw_free`. */
+let feedSwipes = emptyFeedSwipes();
 const screensVisited = new Set<string>();
 
 const queue: ClientEvent[] = [];
@@ -336,6 +340,7 @@ function beginEpisode({ announce, reset }: { announce: boolean; reset: boolean }
     episodeStartedAt = Date.now();
     swipesTake = 0;
     swipesSkip = 0;
+    feedSwipes = emptyFeedSwipes();
     screensVisited.clear();
     resetMediaCounters();
     // §12.1: session_seq сигналов ленты живёт на ТЕХ ЖЕ границах, что эпизод D-60 —
@@ -362,10 +367,21 @@ export function trackAppOpen(): void {
 }
 
 /** Счётчики свайпов текущего эпизода — уезжают одним client:session_end при уходе в фон
- * (дешевле по трафику/rate-limit, чем событие на каждый свайп; PM-gate). */
-export function countSwipe(dir: 'take' | 'skip'): void {
+ * (дешевле по трафику/rate-limit, чем событие на каждый свайп; PM-gate).
+ *
+ * Свайп колоды Даром (`FeedScreen`): прежние `swipes_take` / `swipes_skip` и счётчик его ленты.
+ * `feed` — `funnelEvents.freeDeckFeed` от позиции. */
+export function countSwipe(dir: 'take' | 'skip', feed: FeedName): void {
   if (dir === 'take') swipesTake += 1;
   else swipesSkip += 1;
+  feedSwipes[feed] += 1;
+}
+
+/** Свайп колоды Shop / Kids (`ShopFeedScreen`, аналитика v2, волна 2): только счётчик ленты.
+ * В `swipes_take` / `swipes_skip` не идёт: эти ряды отчётов всегда были рядами Даром, и выкат
+ * не должен рывком менять их смысл. Свайпы всех лент — сумма `sw_*`. */
+export function countShopSwipe(feed: FeedName): void {
+  feedSwipes[feed] += 1;
 }
 
 /** Экран из навигации (route.name — совпадает с серверным enum'ом; чужое сервер дропнет). */
@@ -385,6 +401,8 @@ async function sendSessionEnd(): Promise<void> {
     props: {
       swipes_take: swipesTake,
       swipes_skip: swipesSkip,
+      // Аналитика v2, волна 2: свайпы захода по каждой ленте, целыми.
+      ...feedSwipeProps(feedSwipes),
       feed_mode: useFeedMode.getState().kids ? 'kids' : 'all',
       screens_visited_count: screensVisited.size,
       duration_sec: Math.round((Date.now() - episodeStartedAt) / 1000),

@@ -480,9 +480,15 @@ export function FavoritesTray() {
   );
 
   // Карточка товара и ручка «Смотреть» ведут в одно место — экран товара (12), `saved: true`.
+  // `source` — для `client:product_open`, его шлёт сам экран (аналитика v2, волна 2).
   const openProduct = useCallback(
     (product: FavoriteProduct) =>
-      nav.navigate('ShopProduct', { id: product.id, saved: true, from: 'favorites' }),
+      nav.navigate('ShopProduct', {
+        id: product.id,
+        saved: true,
+        from: 'favorites',
+        source: 'favorites',
+      }),
     [nav],
   );
 

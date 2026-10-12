@@ -212,7 +212,8 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
     if (productId == null) return;
     haptics.tick();
     sheet.current?.dismiss();
-    nav.navigate('ShopProduct', { id: productId, from: 'wardrobe' });
+    // `source` — для `client:product_open`, его шлёт сам экран товара (аналитика v2, волна 2).
+    nav.navigate('ShopProduct', { id: productId, from: 'wardrobe', source: 'wardrobe' });
   }, [item, nav]);
 
   /** D-142: увести чинить ОТКЛОНЁННУЮ публикацию. Тот же экран правки, что из «Моих вещей», —

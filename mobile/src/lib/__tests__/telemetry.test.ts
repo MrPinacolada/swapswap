@@ -552,7 +552,7 @@ describe('восстановление сессии: события ждут и�
     hydrated = false;
     const t = await load();
     t.installTelemetry();
-    t.countSwipe('take');
+    t.countSwipe('take', 'free');
     fire('background');
     await jest.advanceTimersByTimeAsync(0);
     // Персист отдал бы его на следующем старте под токен того, кто войдёт тогда.
@@ -745,7 +745,7 @@ describe('I2: граница эпизода на iOS', () => {
     t.installTelemetry();
     await jest.runAllTimersAsync();
     authed.length = 0;
-    t.countSwipe('take');
+    t.countSwipe('take', 'free');
     fire('inactive');
     fire('active');
     await jest.runAllTimersAsync();
@@ -761,10 +761,10 @@ describe('I2: граница эпизода на iOS', () => {
     t.installTelemetry();
     await jest.runAllTimersAsync();
     authed.length = 0;
-    t.countSwipe('take');
+    t.countSwipe('take', 'free');
     fire('inactive'); // до фона свайпы эпизода не обнулились
     fire('active');
-    t.countSwipe('skip');
+    t.countSwipe('skip', 'free');
     fire('inactive');
     fire('background');
     await jest.runAllTimersAsync();
@@ -774,6 +774,69 @@ describe('I2: граница эпизода на iOS', () => {
     expect(end?.props).toMatchObject({ swipes_take: 1, swipes_skip: 1 });
     fire('active');
     expect(resetSeq).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('аналитика v2, волна 2: свайпы всех лент в client:session_end', () => {
+  const fire = (state: string): void => appStateHandlers.forEach((h) => h(state));
+  const ends = (): BatchEvent[] => sentEvents().filter((e) => e.type === 'client:session_end');
+
+  it('sw_shop / sw_kids / sw_free целыми рядом с прежними полями; прежние — только Даром', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    t.countSwipe('take', 'free');
+    t.countSwipe('skip', 'free');
+    t.countSwipe('skip', 'kids'); // Даром в режиме Kids (без живого Shop)
+    t.countShopSwipe('shop');
+    t.countShopSwipe('shop');
+    t.countShopSwipe('kids');
+    fire('background');
+    await jest.runAllTimersAsync();
+
+    const props = ends()[0]!.props!;
+    expect(props).toMatchObject({
+      swipes_take: 1,
+      swipes_skip: 2,
+      sw_shop: 2,
+      sw_kids: 2,
+      sw_free: 2,
+      feed_mode: 'all',
+    });
+    for (const k of ['sw_shop', 'sw_kids', 'sw_free']) expect(Number.isInteger(props[k])).toBe(true);
+    // Серверный потолок формы props строки с человеком — 12 ключей (ACTOR_PROPS_MAX_KEYS), имена
+    // только из строчных латинских букв и подчёркиваний.
+    expect(Object.keys(props).length).toBeLessThanOrEqual(12);
+    for (const k of Object.keys(props)) expect(k).toMatch(/^[a-z_]{1,40}$/);
+  });
+
+  it('заход без свайпов шлёт нули, а не пропускает ключи', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    fire('background');
+    await jest.runAllTimersAsync();
+    expect(ends()[0]!.props).toMatchObject({ sw_shop: 0, sw_kids: 0, sw_free: 0 });
+  });
+
+  it('счётчики лент — на заход: новый заход начинает с нуля', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    t.countShopSwipe('shop');
+    fire('background');
+    await jest.runAllTimersAsync();
+    fire('active');
+    t.countShopSwipe('kids');
+    fire('background');
+    await jest.runAllTimersAsync();
+
+    const [first, second] = ends();
+    expect(first!.props).toMatchObject({ sw_shop: 1, sw_kids: 0, sw_free: 0 });
+    expect(second!.props).toMatchObject({ sw_shop: 0, sw_kids: 1, sw_free: 0 });
   });
 });
 

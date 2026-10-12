@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -63,6 +64,11 @@ def _prop_key_forbidden(key: str) -> bool:
     if k in _PROP_KEY_EXCEPTIONS:
         return False
     return k in _FORBIDDEN_PROP_KEYS or any(s in k for s in _FORBIDDEN_PROP_SUBSTRINGS)
+
+
+#: Тот же денилист для клиентского канала: ingest проверяет props ДО вырезания незнакомых ключей
+#: схемой (волна 2), иначе ПД-ключ вырезался бы молча, а событие с ним принималось бы.
+prop_key_forbidden = _prop_key_forbidden
 
 
 def session_hash(token: str | None) -> str | None:
@@ -294,6 +300,8 @@ def emit(
 # Сервер-валидируемые allowlist'ы (BA/legal-gate): event_type только из этого набора, screen и
 # tap.target — только из enum'ов ниже. Неизвестное значение = тихий дроп события (не 422 на
 # батч): мобилка живёт отдельным релизным циклом, старый APK не должен ронять весь батч.
+# С волны 2 D-183 у каждого типа есть и схема props (`CLIENT_PROP_SCHEMAS` ниже); пометки
+# «серверного enum'а нет» в комментариях этого списка верны только для строк без человека.
 CLIENT_EVENT_ALLOWLIST = frozenset(
     {
         "client:session_end",
@@ -423,7 +431,9 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # `wardrobe_add_open` и `push_banner`). Серверная половина воронки — `shop_feed_loaded`,
         # `shop_favorite_add/remove` (см. SERVER_SHOP_EVENTS ниже); уходы в магазин с D-183 —
         # только `shop_out_clicks` и `shop_out_intents`.
-        #   client:shop_card_tap       — открытие карточки товара из колоды/сетки; props: {source}
+        #   client:shop_card_tap       — открытие карточки товара из колоды/сетки; props: {source}.
+        #                                С волны 2 D-183 — только старые бандлы, новый шлёт
+        #                                `client:product_open` (отчёты считают объединение)
         #   client:shop_swipe_left     — скрытие товара; props: {} (гейт 25.09: `dwell_ms`
         #                                ingest вырезает — точное значение лежит и в
         #                                `shop_interactions` с `user_id`, совпадение связало бы
@@ -496,55 +506,23 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         "client:episode_start",
         "client:feed_switch",
         "client:deck_end",
+        # ── D-183, волна 2 (§4 спеки): события, которых не хватало. Схемы — ниже, закрытые ──────
+        #   client:product_open  — открыт полный экран товара Shop; props: {source}. Заменяет
+        #                          `shop_card_tap`: новый бандл шлёт только его, старые бандлы —
+        #                          только `shop_card_tap` (принимается как раньше), поэтому отчёты
+        #                          считают объединение: одно открытие — одно событие
+        #   client:tryon_photo_picked — выбрано фото для примерки; props: {source, subject}
+        #   client:look_tryon_result_viewed — человек увидел результат примерки образа;
+        #                          props: {partial} (часть вещей не легла)
+        #   client:chat_open     — открыт чат сделки; props: {role} (кем человек в этой сделке)
+        # Плюс таргет `kids_chip` у `client:tap` (чип Kids в ленте Даром — до волны 2 он прятался в
+        # `kids_mode_toggled`) и счётчики свайпов по лентам в `client:session_end`.
+        "client:product_open",
+        "client:tryon_photo_picked",
+        "client:look_tryon_result_viewed",
+        "client:chat_open",
     }
 )
-
-# ── D-183: закрытые схемы props (security 12.10) ─────────────────────────────────────────────
-# Для перечисленных типов props — это ровно этот словарь: каждый ключ обязателен, лишних нет,
-# значение проверяется правилом. Остальные типы авторизованного канала в строке с человеком
-# ограничены формой (`ACTOR_PROPS_*` ниже), а не словарём: их полсотни и они живут релизным
-# циклом мобилки; новые типы заводятся сразу закрытыми.
-_FEEDS = frozenset({"shop", "kids", "free"})
-_BOOL = "bool"
-_MS_MAX = 10_000_000
-CLIENT_CLOSED_SCHEMAS: dict[str, dict[str, frozenset[str] | str]] = {
-    "client:episode_start": {"cold": _BOOL},
-    "client:feed_switch": {
-        "from": _FEEDS,
-        "to": _FEEDS,
-        # `cta` — кнопки «Открыть SWAP Даром» в конце колоды Shop и «Выйти из SWAP Kids» в
-        # пустой детской ленте (контракт мобильной линии 12.10).
-        "via": frozenset({"header", "sheet", "chip", "cta"}),
-    },
-    "client:deck_end": {"feed": _FEEDS},
-    "client:ota_update": {
-        "stage": frozenset({"shown", "applied", "timeout", "failed", "cancelled"}),
-        "cold": _BOOL,
-        "ms": "ms",
-    },
-}
-
-
-def closed_schema_violation(event_type: str, props: dict[str, Any]) -> str | None:
-    """Причина дропа по закрытой схеме или None. `schema_v` в счёт не идёт: его снимает ingest."""
-    schema = CLIENT_CLOSED_SCHEMAS.get(event_type)
-    if schema is None:
-        return None
-    keys = set(props) - {"schema_v"}
-    if keys != set(schema):
-        return "closed_schema_keys"
-    for key, rule in schema.items():
-        value = props[key]
-        if rule == _BOOL:
-            ok = isinstance(value, bool)
-        elif rule == "ms":
-            ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MS_MAX
-        else:
-            ok = isinstance(value, str) and value in rule
-        if not ok:
-            return "closed_schema_value"
-    return None
-
 
 # Имена колонок строки, которые клиент НЕ может прислать в props ни при каком режиме: человека и
 # его заходы считает только сервер (security 12.10), а подделка рядом с настоящей колонкой
@@ -569,7 +547,10 @@ _ACTOR_PROP_KEY_RE = re.compile(r"[a-z_]{1,40}")
 
 def actor_props_violation(props: dict[str, Any]) -> str | None:
     """Причина дропа по форме props строки с человеком или None. `None` как значение допустим:
-    это «поля нет», а не данные (старые клиенты так шлют необязательные поля)."""
+    это «поля нет», а не данные (старые клиенты так шлют необязательные поля).
+
+    Первый эшелон, до схемы типа (`check_client_props`): кривое имя ключа или вложенная
+    структура роняют событие, а не вырезаются — такой клиент шлёт не то, что мы знаем."""
     if len(props) > ACTOR_PROPS_MAX_KEYS:
         return "props_too_many_keys"
     if not all(isinstance(k, str) and _ACTOR_PROP_KEY_RE.fullmatch(k) for k in props):
@@ -882,10 +863,381 @@ CLIENT_TAP_TARGETS = frozenset(
         # нового экрана шлют уже известные таргеты с полем `source` (`daily_compose` / header,
         # `daily_own_open` / looks_grid, `look_build_from_item` / looks_empty).
         "wardrobe_segment",
+        # ── D-183, волна 2: чип Kids в ленте Даром. До волны 2 его нажатие уезжало только в
+        # `kids_mode_toggled` вместе со сменой режима, и чип от переключения ленты было не
+        # отличить. Смена самой ленты — `client:feed_switch`.
+        "kids_chip",
     }
 )
 # Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.
 CLIENT_SCHEMA_V_SUPPORTED = frozenset({1})
+
+# ── D-183: схемы props ВСЕХ клиентских типов (security 12.10 M-1, волна 2) ─────────────────────
+# У каждого типа авторизованного канала props — словарь «ключ → правило». Для строки с человеком
+# (`check_client_props`):
+#   - незнакомый ключ ВЫРЕЗАЕТСЯ (событие остаётся, вырезанное считается в drop-логе батча):
+#     новый бандл с лишним полем не теряет событие, а поле, о котором сервер не знает, в строку
+#     человека не попадает;
+#   - значение не того типа или вне перечисления — событие ДРОПАЕТСЯ: значит, клиент шлёт не то,
+#     что мы думаем, и молча принять его — завести ряд, которому нельзя верить;
+#   - обязательного ключа нет — дроп (обязательные есть только у типов, заведённых закрытыми).
+# Строка без человека (ключи не заданы) проверяется так только у `CLIENT_CLOSED_TYPES` — типов,
+# заведённых с D-183; у прежних всё как до D-183 (денилист ПД, `screen` и `tap.target`).
+#
+# Правила выведены из вызовов `track(...)` в mobile/src (сверка 12.10) и из прежних комментариев
+# allowlist'а выше. Строки — только перечисления или узкие шаблоны-«токены» (`[a-z0-9_]`, ≤ 40):
+# свободного текста ни в одном ключе нет. Числа — целые в пределах, кроме `price_max`.
+_BOOL = "bool"
+_MS_MAX = 10_000_000
+
+
+@dataclass(frozen=True)
+class _Int:
+    """Целое (не bool) в [lo, hi]."""
+
+    lo: int
+    hi: int
+
+
+@dataclass(frozen=True)
+class _Num:
+    """Число (int или float, не bool, не NaN) в [lo, hi]."""
+
+    lo: float
+    hi: float
+
+
+_Rule = frozenset[str] | str | _Int | _Num | re.Pattern[str]
+
+
+@dataclass(frozen=True)
+class PropSchema:
+    """Ключи props типа события и их правила; `required` — ключи, без которых событие дропается."""
+
+    keys: dict[str, _Rule]
+    required: frozenset[str] = frozenset()
+
+
+def _closed(keys: dict[str, _Rule]) -> PropSchema:
+    """Схема типа, заведённого закрытым: все ключи обязательны."""
+    return PropSchema(keys, frozenset(keys))
+
+
+_FEEDS = frozenset({"shop", "kids", "free"})
+#: Счётчики (свайпы, вещи, карточки): целые от нуля, потолок — тот же, что у формы props.
+_COUNT = _Int(0, 10_000_000)
+_MS = _Int(0, _MS_MAX)
+#: Номер шага, цикла, показа в сессии — малые целые.
+_SMALL = _Int(0, 1000)
+#: Открытое множество служебных имён (значение задаёт код, не человек): только `[a-z0-9_]`.
+_TOKEN = re.compile(r"[a-z0-9_]{1,40}")
+_WARDROBE_BUCKETS = frozenset({"0", "1-2", "3-5", "6-11", "12+"})
+_PUSH_TRIGGERS = frozenset(
+    {"first_item", "first_request", "second_chance", "banner", "shop_heart", "unknown"}
+)
+_PUSH_VIA = frozenset({"button", "swipe"})
+#: Откуда открыт полный экран товара Shop (контракт мобильной линии 12.10).
+PRODUCT_OPEN_SOURCES = frozenset(
+    {
+        "feed",
+        "kids",
+        "favorites",
+        "wardrobe",
+        "push",
+        "look",
+        "search",
+        "store",
+        "duel",
+        "deeplink",
+    }
+)
+
+#: Таргеты `client:tap` со своими полями (кроме `target`). У остальных таргетов полей нет.
+CLIENT_TAP_PROPS: dict[str, dict[str, _Rule]] = {
+    # D-115: камера, одна из галереи, пачка из галереи.
+    "wardrobe_add_photo": {"source": frozenset({"camera", "gallery_single", "batch"})},
+    # D-137: сетка, полоса, колода разбора.
+    "wardrobe_item_open": {"source": frozenset({"grid", "strip", "deck"})},
+    # D-170: входы нового экрана гардероба шлют известные таргеты с полем источника.
+    "daily_compose": {"source": frozenset({"header"})},
+    "daily_own_open": {"source": frozenset({"looks_grid"})},
+    "look_build_from_item": {"source": frozenset({"looks_empty"})},
+    "wardrobe_segment": {
+        "from": frozenset({"looks", "items"}),
+        "to": frozenset({"looks", "items"}),
+        "looks": _COUNT,
+    },
+    # Волна 2: чип Kids в ленте Даром; `on` — необязательный (включила или сняла).
+    "kids_chip": {"on": _BOOL},
+}
+
+CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
+    # Единственное событие, кормящее KPI: счётчики захода. `sw_*` — свайпы по лентам (волна 2):
+    # прежние `swipes_take` / `swipes_skip` считают только Даром, и старые бандлы шлют только их.
+    "client:session_end": PropSchema(
+        {
+            "swipes_take": _COUNT,
+            "swipes_skip": _COUNT,
+            "feed_mode": frozenset({"all", "kids"}),
+            "screens_visited_count": _COUNT,
+            "duration_sec": _MS,
+            "media_retry": _COUNT,
+            "media_fail": _COUNT,
+            "sw_shop": _Int(0, 10_000),
+            "sw_kids": _Int(0, 10_000),
+            "sw_free": _Int(0, 10_000),
+        }
+    ),
+    "client:screen_view": PropSchema({"screen": CLIENT_SCREENS}, frozenset({"screen"})),
+    "client:feed_opened": PropSchema({}),
+    "client:deck_exhausted": PropSchema({}),
+    "client:kids_mode_toggled": PropSchema({"on": _BOOL}),
+    # Поля сверх `target` — по таргету, `CLIENT_TAP_PROPS`.
+    "client:tap": PropSchema({"target": CLIENT_TAP_TARGETS}, frozenset({"target"})),
+    "client:tryon_viewed": PropSchema({}),
+    "client:undo": PropSchema({}),  # старые бандлы: кнопки «Вернуть» нет с 14.08
+    "client:daily_seen": PropSchema(
+        {
+            "state": frozenset(
+                {
+                    "ready",
+                    "deficit",
+                    "variety",
+                    "rotation_exhausted",
+                    "hidden",
+                    "weather_exhausted",
+                    "no_weather",
+                    "unavailable",
+                    "blocked",
+                    "absent",
+                }
+            ),
+            "count": _COUNT,
+            "own": _COUNT,
+        }
+    ),
+    "client:push_primer_shown": PropSchema(
+        {
+            "trigger": _PUSH_TRIGGERS,
+            "kind": frozenset({"ask", "settings"}),
+            "step": _SMALL,
+            "cycle": _SMALL,
+        }
+    ),
+    "client:push_permission": PropSchema(
+        {
+            "granted": _BOOL,
+            "trigger": _PUSH_TRIGGERS,
+            "step": _SMALL,
+            "cycle": _SMALL,
+            "via": _PUSH_VIA,
+        }
+    ),
+    "client:push_ask_decline": PropSchema({"step": _SMALL, "cycle": _SMALL, "via": _PUSH_VIA}),
+    "client:push_settings_open": PropSchema(
+        {"trigger": _PUSH_TRIGGERS, "step": _SMALL, "cycle": _SMALL, "via": _PUSH_VIA}
+    ),
+    # Тип пуша из payload (`deal:requested`, `shop:price_drop`, …): задаёт сервер, не человек.
+    "client:push_opened": PropSchema({"event_type": re.compile(r"[a-z_]{1,24}(:[a-z_]{1,32})?")}),
+    "client:push_registered": PropSchema({"platform": frozenset({"android", "ios"})}),
+    "client:claim_stub": PropSchema(
+        {
+            "event": frozenset(
+                {
+                    "shown",
+                    "claimed",
+                    "dismissed",
+                    "replaced",
+                    "taken",
+                    "already_sent",
+                    "insufficient",
+                    "name_required",
+                    "error",
+                    "cancelled",
+                }
+            ),
+            "first": _BOOL,
+            "shown_ms": _MS,
+            "reason": frozenset({"timeout", "keep", "swipe", "close", "nav", "reset"}),
+            "mode": _TOKEN,  # старые бандлы: поля больше нет, вид один
+        }
+    ),
+    "client:banner_shown": PropSchema(
+        {"banner": frozenset({"push", "update"}), "action": frozenset({"primer", "settings"})}
+    ),
+    # Старые бандлы (до жёсткого OTA 12.10).
+    "client:ota_reload_failed": PropSchema(
+        {"reason": frozenset({"cancelled", "watchdog", "rejected"})}
+    ),
+    "client:ota_update": _closed(
+        {
+            "stage": frozenset({"shown", "applied", "timeout", "failed", "cancelled"}),
+            "cold": _BOOL,
+            "ms": _MS,
+        }
+    ),
+    "client:app_open": PropSchema({}),
+    "client:wardrobe_home": PropSchema(
+        {
+            "state": frozenset({"empty", "seed", "filled"}),
+            "items_bucket": _WARDROBE_BUCKETS,
+            "own_bucket": _WARDROBE_BUCKETS,
+            "shop_bucket": _WARDROBE_BUCKETS,
+            "looks_bucket": _WARDROBE_BUCKETS,
+            "variant": frozenset({"a", "b"}),
+            "segment": frozenset({"looks", "items"}),
+        }
+    ),
+    "client:wardrobe_sort": PropSchema(
+        {
+            "event": frozenset({"opened", "give", "ended"}),
+            "deck_size": _COUNT,
+            "own_total": _COUNT,
+            "position": _COUNT,
+            "reason": frozenset({"finished", "closed", "filled"}),
+            "seen": _COUNT,
+            "kept": _COUNT,
+            "given": _COUNT,
+            "undos": _COUNT,
+            "exhausted": _BOOL,
+            "pile": _COUNT,
+            "duration_sec": _MS,
+        }
+    ),
+    "client:wardrobe_add_camera": PropSchema(
+        {
+            "own": _BOOL,
+            # `denied_<что>` — какое разрешение не дали (имя задаёт код камеры).
+            "outcome": re.compile(
+                r"shot|failed|to_gallery|canceled|too_big|unreadable|denied_[a-z_]{1,24}"
+            ),
+        }
+    ),
+    # Старые бандлы; `grid` — сетка магазина до D-0.36 финала.
+    "client:shop_card_tap": PropSchema({"source": PRODUCT_OPEN_SOURCES | {"grid"}}),
+    # `dwell_ms` ingest снимает ДО проверки (гейт 25.09), поэтому его здесь нет.
+    "client:shop_swipe_left": PropSchema({}),
+    "client:shop_filter_applied": PropSchema(
+        {
+            "categories": _COUNT,
+            "sizes": _COUNT,
+            "price_max": _Num(0, 10_000_000),
+            "stores": _COUNT,
+            "colors": _COUNT,
+            "details": _COUNT,
+            "q": _COUNT,  # число слов остатка запроса, не текст (legal 02.10)
+        }
+    ),
+    "client:shop_view": PropSchema(
+        {"position": frozenset({"main", "kids"}), "source": frozenset({"open", "switcher"})}
+    ),
+    "client:shop_duel_shown": PropSchema({"slot": _Int(1, 1000)}),
+    "client:shop_duel_pick": PropSchema(
+        {
+            "side": frozenset({"left", "right"}),
+            "cheaper": _BOOL,
+            "via": frozenset({"photo", "label"}),
+        }
+    ),
+    "client:shop_duel_both": PropSchema({}),
+    "client:shop_duel_skip": PropSchema({"dir": frozenset({"left", "right"})}),
+    "client:shop_duel_next": PropSchema({"dir": frozenset({"left", "right"})}),
+    "client:shop_duel_undo": PropSchema({}),
+    "client:shop_look_card_shown": PropSchema(
+        {"own_items": _COUNT, "saved_items": _COUNT, "shop_items": _COUNT}
+    ),
+    "client:shop_look_card_tryon": PropSchema({"saved_items_added": _COUNT}),
+    "client:shop_look_card_skip": PropSchema({}),
+    "client:post_look_open": PropSchema({"source": frozenset({"link", "deferred", "latest"})}),
+    "client:post_look_tryon": PropSchema({}),
+    "client:paywall": PropSchema(
+        {
+            "wallet": frozenset({"tryon", "look"}),
+            "event": frozenset({"shown", "pack_selected", "closed"}),
+            "trigger": frozenset({"open_zero", "after_last", "api_402"}),
+            "cassa": _BOOL,
+            "pack": re.compile(r"(tryon|look)_[0-9]{1,3}"),  # ключ пакета из `billing_products`
+        }
+    ),
+    "client:episode_start": _closed({"cold": _BOOL}),
+    "client:feed_switch": _closed(
+        {
+            "from": _FEEDS,
+            "to": _FEEDS,
+            # `cta` — кнопки «Открыть SWAP Даром» в конце колоды Shop и «Выйти из SWAP Kids» в
+            # пустой детской ленте (контракт мобильной линии 12.10).
+            "via": frozenset({"header", "sheet", "chip", "cta"}),
+        }
+    ),
+    "client:deck_end": _closed({"feed": _FEEDS}),
+    # Волна 2 (контракт мобильной линии 12.10). Id товара, магазина, вещи и сделки — нет нигде.
+    "client:product_open": _closed({"source": PRODUCT_OPEN_SOURCES}),
+    "client:tryon_photo_picked": _closed(
+        {
+            "source": frozenset({"camera", "gallery", "saved"}),
+            "subject": frozenset({"item", "product", "look"}),
+        }
+    ),
+    "client:look_tryon_result_viewed": _closed({"partial": _BOOL}),
+    "client:chat_open": _closed({"role": frozenset({"giver", "receiver"})}),
+}
+#: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых
+#: клиентов, которых она могла бы сломать).
+CLIENT_CLOSED_TYPES = frozenset(
+    {
+        "client:episode_start",
+        "client:feed_switch",
+        "client:deck_end",
+        "client:ota_update",
+        "client:product_open",
+        "client:tryon_photo_picked",
+        "client:look_tryon_result_viewed",
+        "client:chat_open",
+    }
+)
+
+
+def _rule_ok(rule: _Rule, value: Any) -> bool:
+    if rule == _BOOL:
+        return isinstance(value, bool)
+    if isinstance(value, bool):
+        return False  # bool — подкласс int, числом он не считается
+    if isinstance(rule, _Int):
+        return isinstance(value, int) and rule.lo <= value <= rule.hi
+    if isinstance(rule, _Num):
+        # NaN не проходит сравнение.
+        return isinstance(value, int | float) and rule.lo <= value <= rule.hi
+    if isinstance(rule, re.Pattern):
+        return isinstance(value, str) and rule.fullmatch(value) is not None
+    return isinstance(value, str) and value in rule
+
+
+def check_client_props(
+    event_type: str, props: dict[str, Any]
+) -> tuple[dict[str, Any], int, str | None]:
+    """Props клиентского события по его схеме: (props без незнакомых ключей, сколько вырезано,
+    причина дропа или None). `schema_v` сюда не доезжает — его снимает ingest.
+
+    `None` у необязательного ключа — «поля нет», а не данные (старые клиенты так шлют): остаётся.
+    Тип без схемы (такого в allowlist нет — тест сверяет) пропускается как есть."""
+    schema = CLIENT_PROP_SCHEMAS.get(event_type)
+    if schema is None:
+        return props, 0, None
+    rules = schema.keys
+    if event_type == "client:tap":
+        target = props.get("target")
+        extra = CLIENT_TAP_PROPS.get(target) if isinstance(target, str) else None
+        if extra:
+            rules = {**rules, **extra}
+    kept = {k: v for k, v in props.items() if k in rules}
+    stripped = len(props) - len(kept)
+    for key in schema.required:
+        if kept.get(key) is None:
+            return kept, stripped, "schema_missing_key"
+    for key, value in kept.items():
+        if value is not None and not _rule_ok(rules[key], value):
+            return kept, stripped, "schema_bad_value"
+    return kept, stripped, None
 
 
 # 72h-liquidity cohort by city + activation-day (D-34). Read-only; run against the prod DB.

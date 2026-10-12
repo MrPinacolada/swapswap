@@ -110,6 +110,35 @@ OTA обновляется на следующем открытии. Юр-рис
 `shop_card_tap`; `tryon_photo_picked {source}`; `look_tryon_result_viewed`; `chat_open {role}`;
 разделение `kids_mode_toggled` на `feed_switch` и чип; свайпы всех лент в `session_end`.
 
+**Бэкенд построен 12.10** (клиент — мобильная линия, едет OTA после выката бэка):
+
+- [x] Allowlist и закрытые схемы: `client:product_open {source ∈ feed | kids | favorites |
+  wardrobe | push | look | search | store | duel | deeplink}`, `client:tryon_photo_picked {source ∈
+  camera | gallery | saved, subject ∈ item | product | look}`, `client:look_tryon_result_viewed
+  {partial}`, `client:chat_open {role ∈ giver | receiver}`, таргет `kids_chip` у `client:tap`
+  (`on` необязательный), `sw_shop` / `sw_kids` / `sw_free` (0..10000) в `client:session_end`.
+  Старый `client:shop_card_tap` принимается как раньше.
+- [x] Схема props у КАЖДОГО клиентского типа (follow-up security M-1): `CLIENT_PROP_SCHEMAS` и
+  `CLIENT_TAP_PROPS` в `services/analytics.py`, ключи и перечисления — по вызовам `track(...)` в
+  mobile/src. В строке с человеком незнакомый ключ вырезается (счёт `strip … unknown_prop_keys xN`
+  в drop-логе), неверный тип или значение вне перечисления роняют событие (`schema_bad_value`),
+  ПД-ключ роняет событие до схемы. Свободного текста нет ни в одном ключе: строки — перечисления
+  или узкие шаблоны (`[a-z0-9_]`). Без ключей схема действует только у типов, заведённых с D-183;
+  прежние — как до D-183.
+- [x] Отчёты считают открытие товара объединением `product_open ∪ shop_card_tap`
+  (`liveness_dump.py`: шаги `card_*` воронки Shop плюс `card_saved` / `card_other`, шаги
+  `photo_picked` и `look_viewed` воронки примерки; `traction_dump.py`: колонка открытий).
+- [x] Платёжные события (`tryon_purchase_initiated` из ручки и бота, `tryon_purchase_completed` из
+  вебхука и сверки) несли человека уже с волны 1; закреплено тестом. Возврат
+  (`tryon_purchase_refunded`) — действие оператора, без человека.
+- [x] Pre-auth связывание без выборки на каждом батче (tester LOW): публичный канал, записав строку
+  экрана `Code`, ставит в Valkey `analytics:precode:{launch_ref}` на 30 минут; авторизованный
+  батч ходит в базу только при этой отметке.
+- [x] `core_users_dump.py` с `ANALYTICS_ACTOR_KEY` заполняет по человеку заходы и их длину,
+  ленту начала захода, открытия товара по источнику, Kids, конец колоды по лентам, примерку
+  (шторка, фото, результат, результат образа), гардероб, образ дня, частые экраны; окно таких полей
+  начинается с первой строки с человеком (`meta.no_data` говорит это словами).
+
 ### Волна 3. CRM
 
 Активные, когорты и воронки на новых событиях; карточка человека с лентой событий (супер-админ,

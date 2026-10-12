@@ -23,6 +23,7 @@ import { ApiClientError } from '../../api/client';
 import { favoriteProduct, getShopProduct, productOut } from '../../api/shop';
 import { runProductTryOn, runTryOn } from '../../api/tryon';
 import { reportAppMetricaEvent } from '../../lib/appMetrica';
+import { tryOnPhotoPickedProps } from '../../lib/funnelEvents';
 import { haptics } from '../../lib/haptics';
 import {
   fetchBalances,
@@ -311,6 +312,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       setStage(resultUri ? 'done' : 'idle');
       return;
     }
+    // Аналитика v2, волна 2: ступень «выбрала фото» воронки примерки (§5). Фото здесь только из
+    // галереи; вещь Даром и товар Shop различает `subject`.
+    track('client:tryon_photo_picked', tryOnPhotoPickedProps('gallery', subject.kind));
     setStage('busy');
     setError(null);
     try {

@@ -21,6 +21,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import type { PhotoFile } from '../../api/items';
 import { tryOnLook } from '../../api/wardrobe';
+import { lookTryOnResultProps, tryOnPhotoPickedProps } from '../../lib/funnelEvents';
 import { haptics } from '../../lib/haptics';
 import {
   fetchBalances,
@@ -32,6 +33,7 @@ import {
 } from '../../lib/payments';
 import { paywallSession } from '../../lib/paywallTelemetry';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { track } from '../../lib/telemetry';
 import { tryonSlotLabel } from '../../lib/wardrobe';
 import { holdReload } from '../../store/fullScreen';
 import { color, font, radius, space } from '../../theme';
@@ -125,6 +127,12 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     useEffect(() => {
       acceptedRef.current = accepted;
     }, [accepted]);
+    // `client:look_tryon_result_viewed` — один раз на результат: номер запуска цепочки и номер
+    // запуска, чей результат уже отмечен. Повторный финальный ивент того же запуска (реконнект
+    // сокета) второго события не даёт; прошлый результат, показанный на повторном открытии
+    // шторки, — не новый и не отмечается вовсе.
+    const runSeq = useRef(0);
+    const viewedRun = useRef(0);
 
     useImperativeHandle(
       ref,
@@ -228,6 +236,15 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           setStage('done');
           haptics.arrive();
           sheet.current?.present(); // шторку закрыли — результат сам её откроет
+          // Аналитика v2, волна 2: ступень «увидела результат» воронки примерки (§5). Шторка
+          // открывается результатом сама, поэтому показ — здесь, а не на тапе.
+          if (viewedRun.current !== runSeq.current) {
+            viewedRun.current = runSeq.current;
+            track(
+              'client:look_tryon_result_viewed',
+              lookTryOnResultProps({ type: String(msg.type), failedSlot: failed }),
+            );
+          }
         } else if (msg.type === 'look:tryon_failed') {
           setError('Не получилось примерить образ. Попытка не потратилась.');
           setStage('failed');
@@ -244,6 +261,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     const startRun = useCallback(
       async (file: PhotoFile) => {
         if (lookId == null) return;
+        runSeq.current += 1; // новый запуск — его результат ещё не отмечен
         setStage('busy');
         setError(null);
         setProgress(null);
@@ -324,6 +342,8 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
       // (owner 2026-07-30, тот же баг что в одиночной примерке). present() идемпотентен.
       sheet.current?.present();
       if (res.canceled || !res.assets[0]) return;
+      // Аналитика v2, волна 2: «выбрала фото» воронки примерки образа (§5).
+      track('client:tryon_photo_picked', tryOnPhotoPickedProps('gallery', 'look'));
       try {
         // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.
         const file = await assetToJpegFile(res.assets[0]);
@@ -335,8 +355,12 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     }, [startRun]);
 
     const retry = useCallback(async () => {
-      if (body != null) await startRun(body);
-      else await pickAndRun();
+      if (body != null) {
+        // Повтор с уже выбранным кадром: ступень «выбрала фото» у этого запуска тоже есть, но
+        // фото не новое — `saved`, чтобы отчёт не путал повторы с новыми выборами.
+        track('client:tryon_photo_picked', tryOnPhotoPickedProps('saved', 'look'));
+        await startRun(body);
+      } else await pickAndRun();
     }, [body, startRun, pickAndRun]);
 
     const steps: string[] = accepted?.steps ?? previewSlots;

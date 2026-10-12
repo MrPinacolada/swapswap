@@ -80,6 +80,7 @@ import {
   mergeFeedPage,
   shouldReplace,
 } from '../../lib/feedPaging';
+import { freeDeckFeed } from '../../lib/funnelEvents';
 import { haptics } from '../../lib/haptics';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { feedHeader, SHOP_FEED } from '../../lib/shopFeed';
@@ -1028,7 +1029,9 @@ function FreeFeedScreen() {
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip', collected: CardSignals | null) => {
       // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
-      countSwipe(dir); // D-60: счётчик эпизода, уедет одним client:session_end при уходе в фон
+      // D-60: счётчик эпизода, уедет одним client:session_end при уходе в фон. Лента — по позиции
+      // в момент свайпа (аналитика v2, волна 2: `sw_free` / `sw_kids`).
+      countSwipe(dir, freeDeckFeed(useFeedMode.getState().feedPosition));
       bannerSwipe(); // D-172: первый свайп заводит отсчёт до въезда плашек
       // §4.1: довесок сигналов — шлём всегда (при выключенном серверном сборе он молча
       // игнорируется). Клэмпы дублируют серверные границы: заведомо невалидное (скачок часов)

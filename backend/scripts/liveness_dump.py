@@ -160,6 +160,11 @@ TAPS: dict[str, tuple[str, str]] = {
     "daily_empty_compose": ("Образ дня при пустом шкафе", "Собрать образ дня без своих вещей."),
     "daily_pick_model": ("Образ дня: модель", "Выбрать фигуру для образа дня."),
     "daily_retry": ("Образ дня: повторить", "Пересобрать образ дня."),
+    "kids_chip": (
+        "Чип Kids в Даром",
+        "Чип «Детское» в ленте Даром (с волны 2 D-183, 12.10). Смена самой ленты — "
+        "client:feed_switch.",
+    ),
 }
 
 #: Клиентские события (`analytics_events.event_type`): тип → (подпись, что это). У них нет
@@ -175,13 +180,21 @@ CLIENT_EVENTS: dict[str, tuple[str, str]] = {
     "client:tap": ("Нажатие", "Нажатие на отслеживаемую кнопку; какую — props.target."),
     "client:deck_exhausted": (
         "Лента Даром кончилась",
-        "Колода ленты ДАРОМ досмотрена до конца. В Shop конец ленты не отслеживается вовсе.",
+        "Колода ленты ДАРОМ досмотрена до конца. Конец любой ленты, Shop и Kids тоже, с 12.10 — "
+        "client:deck_end.",
     ),
     "client:claim_stub": ("Корешок «Хочу забрать»", "Корешок заявки после свайпа вправо в Даром."),
     "client:shop_card_tap": (
+        "Открыть товар (старые бандлы)",
+        "Тап по товару Shop, открывает карточку; props.source: feed (лента Shop или Kids), store "
+        "(магазин), look (образ). С волны 2 D-183 новый бандл шлёт client:product_open, а это "
+        "событие — только старые; открытия товара считаются объединением двух.",
+    ),
+    "client:product_open": (
         "Открыть товар",
-        "Тап по товару Shop, открывает карточку; props.source: feed (лента), store (магазин), "
-        "look (образ).",
+        "Открыт полный экран товара Shop (с волны 2 D-183, 12.10); props.source: feed, kids, "
+        "favorites, wardrobe, push, look, search, store, duel, deeplink. Заменяет "
+        "client:shop_card_tap.",
     ),
     "client:shop_view": (
         "Показ ленты Shop",
@@ -201,6 +214,31 @@ CLIENT_EVENTS: dict[str, tuple[str, str]] = {
     "client:post_look_open": ("Образ из поста", "Открыт образ дня из Telegram-поста."),
     "client:post_look_tryon": ("Образ из поста: примерить", "Примерка образа из поста."),
     "client:tryon_viewed": ("Результат примерки показан", "Человек увидел готовую примерку."),
+    "client:tryon_photo_picked": (
+        "Фото для примерки выбрано",
+        "Выбрано своё фото для примерки (с волны 2 D-183); props.source: camera, gallery, saved; "
+        "props.subject: item, product, look.",
+    ),
+    "client:look_tryon_result_viewed": (
+        "Результат примерки образа показан",
+        "Человек увидел примерку образа (с волны 2 D-183); props.partial — легли не все вещи.",
+    ),
+    "client:chat_open": (
+        "Открыт чат сделки",
+        "Чат сделки Даром открыт (с волны 2 D-183); props.role: giver или receiver.",
+    ),
+    "client:feed_switch": (
+        "Смена ленты",
+        "Переключение между Shop, Kids и Даром (с 12.10, D-183); props.from, props.to, props.via.",
+    ),
+    "client:deck_end": (
+        "Лента кончилась",
+        "Колода любой ленты досмотрена до конца (с 12.10, D-183); props.feed: shop, kids, free.",
+    ),
+    "client:episode_start": (
+        "Заход",
+        "Приложение вышло на передний план (с 12.10, D-183); props.cold — холодный старт.",
+    ),
     "client:paywall": (
         "Примерки закончились",
         "Экран нуля примерок; props.event: shown и т. д., props.wallet: tryon или look, "
@@ -594,12 +632,23 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         # ── воронки: шаг, что он значит, откуда число ───────────────────────────────────────
         # source: people — действия людей (без команды и посева); client — события приложения по
         # сессиям (без человека); all — журнал без человека, включая команду.
-        def client_q(window: int, etype: str, cond: str = "") -> str:
+        def client_q(window: int, etype: str | tuple[str, ...], cond: str = "") -> str:
+            types = (etype,) if isinstance(etype, str) else etype
+            listed = ", ".join(f"'{t}'" for t in types)
             return (
                 f"SELECT count(*) AS n, count(DISTINCT {SESSION_KEY}) AS s FROM analytics_events "
-                f"WHERE lower(event_type) = '{etype}' "
+                f"WHERE lower(event_type) IN ({listed}) "
                 f"AND created_at >= now() - interval '{window} days'{cond}"
             )
+
+        # Открытие товара (D-183, волна 2): новый бандл шлёт `client:product_open`, старые —
+        # `client:shop_card_tap`, и одно открытие даёт ровно одно из двух. Источник у обоих в
+        # `props.source`; `feed` у старого события — лента Shop или Kids, у нового Kids — `kids`.
+        card = ("client:product_open", "client:shop_card_tap")
+
+        def card_q(w: int, *sources: str) -> str:
+            listed = ", ".join(f"'{x}'" for x in sources)
+            return client_q(w, card, f" AND props->>'source' IN ({listed})")
 
         def people_q(window: int, kinds: str) -> str:
             return (
@@ -621,7 +670,6 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             )
 
         def shop_steps(w: int) -> list[Step]:
-            card = "client:shop_card_tap"
             return [
                 (
                     "view_shop",
@@ -659,31 +707,55 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                     people_q(w, "'shop_unheart'"),
                 ),
                 (
+                    "card_all",
+                    "Открыли товар",
+                    "Все открытия полного экрана товара: client:product_open (новый бандл) и "
+                    "client:shop_card_tap (старые), одно открытие — одно событие.",
+                    "client",
+                    client_q(w, card),
+                ),
+                (
                     "card_feed",
                     "Открыли товар из ленты",
-                    "Тап по товару в ленте Shop.",
+                    "Тап по товару в ленте Shop или Kids.",
                     "client",
-                    client_q(w, card, " AND props->>'source' = 'feed'"),
+                    card_q(w, "feed", "kids"),
                 ),
                 (
                     "card_store",
                     "Открыли товар в магазине",
                     "Тап по товару на странице магазина.",
                     "client",
-                    client_q(w, card, " AND props->>'source' = 'store'"),
+                    card_q(w, "store"),
                 ),
                 (
                     "card_look",
                     "Открыли товар из образа",
                     "Тап по товару в подборке-образе.",
                     "client",
-                    client_q(w, card, " AND props->>'source' = 'look'"),
+                    card_q(w, "look"),
+                ),
+                (
+                    "card_saved",
+                    "Открыли товар из Избранного или шкафа",
+                    "Только client:product_open (волна 2 D-183): у старых бандлов эти входы "
+                    "события не слали.",
+                    "client",
+                    card_q(w, "favorites", "wardrobe"),
+                ),
+                (
+                    "card_other",
+                    "Открыли товар из пуша, поиска, дуэли или ссылки",
+                    "Только client:product_open (волна 2 D-183).",
+                    "client",
+                    card_q(w, "push", "search", "duel", "deeplink"),
                 ),
                 (
                     "product_screen",
                     "Карточка товара",
                     "Показы полного экрана товара: из ленты, "
-                    "магазина, образа и из Избранного (отдельно Избранное не отслеживается).",
+                    "магазина, образа и из Избранного (по экрану источник не виден, он — в "
+                    "client:product_open).",
                     "client",
                     client_q(w, "client:screen_view", " AND props->>'screen' = 'ShopProduct'"),
                 ),
@@ -750,6 +822,13 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                     client_q(w, "client:post_look_tryon"),
                 ),
                 (
+                    "photo_picked",
+                    "Выбрали фото для примерки",
+                    CLIENT_EVENTS["client:tryon_photo_picked"][1],
+                    "client",
+                    client_q(w, "client:tryon_photo_picked"),
+                ),
+                (
                     "paywall",
                     "Упёрлись в ноль примерок",
                     CLIENT_EVENTS["client:paywall"][1],
@@ -805,6 +884,13 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                     "Кредит LOOK вернулся.",
                     "people",
                     credit_q(w, "LOOK", "SPEND_REVERT"),
+                ),
+                (
+                    "look_viewed",
+                    "Увидели примерку образа",
+                    CLIENT_EVENTS["client:look_tryon_result_viewed"][1],
+                    "client",
+                    client_q(w, "client:look_tryon_result_viewed"),
                 ),
                 (
                     "bought",

@@ -165,7 +165,8 @@ function applyRoute(route: PushRoute): void {
       navigationRef.navigate('ShopLook');
       break;
     case 'shopProduct':
-      navigationRef.navigate('ShopProduct', { id: route.productId });
+      // `source` — для `client:product_open`, его шлёт сам экран товара (аналитика v2, волна 2).
+      navigationRef.navigate('ShopProduct', { id: route.productId, source: 'push' });
       break;
     case 'feed':
       navigationRef.navigate('Tabs', { screen: 'Feed' });

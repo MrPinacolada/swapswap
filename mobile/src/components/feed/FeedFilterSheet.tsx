@@ -23,6 +23,7 @@ import type { FeedCategoryRow } from '../../lib/feedCategoryRows';
 import { conditionOptions } from '../../lib/itemText';
 import { rangesFromSizes } from '../../lib/kidsSizes';
 import { windowFit } from '../../lib/narrowLayout';
+import { track } from '../../lib/telemetry';
 import { wornFilterState } from '../../lib/wornFilter';
 import { color, font, radius, space } from '../../theme';
 import type { Category, CategoryGroup, SizeOption } from '../../types/category';
@@ -152,6 +153,11 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
 
   const pickKids = (next: boolean): void => {
     if (next === kidsDraft) return;
+    // Аналитика v2, волна 2: нажатие чипа Kids само по себе. `kids_mode_toggled` (на применении)
+    // смешивает его со сменой ленты, а `feed_switch` видит только смену позиции; чип с живым Shop —
+    // фильтр Даром, и без этого события его было бы не видно вовсе. Только включение: «Вся лента»
+    // — выход, не интерес к детскому.
+    if (next) track('client:tap', { target: 'kids_chip' });
     setKidsDraft(next);
     setCats([]); // категории/размеры режимов несовместимы (взрослые ↔ рост) — чистим драфт
     setSizeSel([]);
