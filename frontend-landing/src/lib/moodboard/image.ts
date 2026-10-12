@@ -62,3 +62,23 @@ export async function compressImage(file: Blob): Promise<{ blob: Blob; width: nu
   if (!blob) throw new ImageDecodeError()
   return { blob, width, height }
 }
+
+/**
+ * Подгрузить картинку заранее (следующая доска направления), если сеть не экономная: на
+ * «экономии трафика» и 2G человек платит за то, что может и не увидеть. Ждём простоя, чтобы не
+ * отнимать канал у текущей доски.
+ */
+export function preloadImage(src: string): void {
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } })
+    .connection
+  if (conn?.saveData || /2g/.test(conn?.effectiveType ?? '')) return
+  const run = () => {
+    const img = new Image()
+    img.decoding = 'async'
+    img.src = src
+  }
+  // Вызов через `window.`: оторванный от window requestIdleCallback в Chrome бросает Illegal
+  // invocation. В Safari его нет, там таймер.
+  if ('requestIdleCallback' in window) window.requestIdleCallback(run)
+  else setTimeout(run, 400)
+}

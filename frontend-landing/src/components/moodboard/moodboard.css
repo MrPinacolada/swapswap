@@ -346,3 +346,8 @@ textarea.mb-input {
     transition: none;
   }
 }
+
+/* Доска направления открыта крупно: страница под ней не прокручивается (MbBoard). */
+html.mb-noscroll {
+  overflow: hidden;
+}

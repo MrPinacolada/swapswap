@@ -8,7 +8,8 @@ Unsplash+ не использовался: такие фото отдают 403 
 написание имени смотрите на странице фото. Файлы обрезаны по центру до 1:1 (800×800) или 4:3 (1200×900),
 JPEG q82 progressive.
 
-Нет файла `dir-12.jpg` (Y2K feminine): подходящего фото на Unsplash не нашлось, его генерирует владелец.
+Направления (12.10): фото `dir-*.jpg` с Unsplash сняты, их место заняли доски-мудборды владельца
+`board-1.webp … board-14.webp` (сгенерированы владельцем, 1024 × 1536, WebP q80), спека §3б.
 
 | Файл | Страница на Unsplash | Автор | Лицензия | Скачано |
 | --- | --- | --- | --- | --- |
@@ -46,16 +47,3 @@ JPEG q82 progressive.
 | `space-open.jpg` | https://unsplash.com/photos/QpsdqGTLd18 | Igor Karimov | Unsplash License | 2026-10-10 |
 | `space-city.jpg` | https://unsplash.com/photos/w-MOOrToNEE | Olena Mariia Priamukhina | Unsplash License | 2026-10-10 |
 | `space-home.jpg` | https://unsplash.com/photos/TalkML4fkwg | Clay Banks | Unsplash License | 2026-10-10 |
-| `dir-1.jpg` | https://unsplash.com/photos/61G2j_WYUoE | Shyngyskhan Tatubayev | Unsplash License | 2026-10-10 |
-| `dir-2.jpg` | https://unsplash.com/photos/28mrtNI5v3A | Lhon Karwan | Unsplash License | 2026-10-10 |
-| `dir-3.jpg` | https://unsplash.com/photos/KwxaTQSlxL4 | Lucrezia Carnelos | Unsplash License | 2026-10-10 |
-| `dir-4.jpg` | https://unsplash.com/photos/3xEFj2Uldn4 | Erfan Aghashahi | Unsplash License | 2026-10-10 |
-| `dir-5.jpg` | https://unsplash.com/photos/PRM2tcVeB5w | Mrtiger | Unsplash License | 2026-10-10 |
-| `dir-6.jpg` | https://unsplash.com/photos/bQ9Mmmohx-U | Manito Silk | Unsplash License | 2026-10-10 |
-| `dir-7.jpg` | https://unsplash.com/photos/i2-jjMgXULo | Paniz Gm | Unsplash License | 2026-10-10 |
-| `dir-8.jpg` | https://unsplash.com/photos/XpV5tkNNq2Y | Julia Butsykina | Unsplash License | 2026-10-10 |
-| `dir-9.jpg` | https://unsplash.com/photos/4K-EszOpjS4 | Vitaliy Zalishchyker | Unsplash License | 2026-10-10 |
-| `dir-10.jpg` | https://unsplash.com/photos/buA5_3PDBXw | Omar Lopez | Unsplash License | 2026-10-10 |
-| `dir-11.jpg` | https://unsplash.com/photos/rz3sw-8VNCw | Manito Silk | Unsplash License | 2026-10-10 |
-| `dir-13.jpg` | https://unsplash.com/photos/qzutf5TlnNw | Erik Chistov | Unsplash License | 2026-10-10 |
-| `dir-14.jpg` | https://unsplash.com/photos/ZdogOUbSPoc | Brian Wangenheim | Unsplash License | 2026-10-10 |

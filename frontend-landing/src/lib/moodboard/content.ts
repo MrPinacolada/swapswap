@@ -172,7 +172,19 @@ export const MARKS: { value: Mark; label: string; icon: 'heart' | 'minus' | 'x' 
   { value: 'no', label: 'Не моё', icon: 'x' },
 ]
 
-export const RATE = {
+export interface RateTexts {
+  legend: string
+  /** Строка над кнопками оценки (у досок направлений). */
+  prompt?: string
+  commentLabel: string
+  hintRequired: string
+  hintOptional: string
+  placeholder: string
+  textLabel: string
+  error: string
+}
+
+export const RATE: RateTexts = {
   legend: 'Как тебе?',
   commentLabel: 'Что именно да, что нет',
   hintRequired: 'Отметь слова из описания или напиши своими. Хватит чего-то одного.',
@@ -205,6 +217,38 @@ export const DIRECTIONS: Direction[] = [
   { n: 13, title: 'Скандинавская', desc: 'практичность, многослойность, объёмный трикотаж, свободный крой, функциональность и выразительные детали.' },
   { n: 14, title: 'Rock feminine', desc: 'чёрный, кожа, металлическая фурнитура, рок-детали, облегающие или контрастные женственные силуэты.' },
 ]
+
+/**
+ * Направление показывается доской владельца (12.10): одна вертикальная картинка с названием,
+ * коллажем, палитрой, ключевыми вещами и настроением. Доска вбирает в себя то, что раньше давали
+ * описание и чипы из него, поэтому у направлений чипов нет: оценка и свободный текст.
+ * Название и описание из DIRECTIONS остаются для скринридера и на случай, если доска не
+ * загрузилась.
+ */
+export const boardSrc = (n: number) => `/mood-img/board-${n}.webp`
+
+/** Пропорция доски до загрузки (доски 2:3, 1024 × 1536 из генератора): заглушка того же роста,
+ *  чтобы оценка под доской не прыгала, когда картинка придёт. */
+export const BOARD_RATIO = '2 / 3'
+
+export const BOARD = {
+  zoom: 'Увеличить',
+  close: 'Закрыть',
+  zoomLabel: (title: string) => `Мудборд «${title}» крупно`,
+  alt: (d: Direction) => `Мудборд «${d.title}»: ${d.desc}`,
+  failed: 'Доска не загрузилась. Оценить можно и по описанию.',
+  retry: 'Повторить',
+}
+
+/** Тексты оценки под доской: те же, что у RATE, кроме подсказок про чипы. */
+export const RATE_BOARD: RateTexts = {
+  ...RATE,
+  prompt: 'Посмотрела? Оцени направление',
+  hintRequired: 'Что зацепило или не подошло: цвета, вещи, настроение? Хватит пары слов.',
+  hintOptional: 'Необязательно. Если что-то всё же откликается, напиши.',
+  placeholder: 'Например: цвета мои, а вещи слишком открытые',
+  error: 'Напиши пару слов: что именно да, что нет.',
+}
 
 export interface Plant {
   slug: string

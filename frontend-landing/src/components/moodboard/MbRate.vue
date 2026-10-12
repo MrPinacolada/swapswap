@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import PhIcon from '../home/PhIcon.vue'
-import { MARKS, RATE, type Mark } from '../../lib/moodboard/content'
+import { MARKS, RATE, type Mark, type RateTexts } from '../../lib/moodboard/content'
 import { TEXT_MAX, type RateAnswer } from '../../lib/moodboard/model'
 
 /**
@@ -15,18 +15,26 @@ import { TEXT_MAX, type RateAnswer } from '../../lib/moodboard/model'
  *
  * `change(value, typing)`: `typing` — человек набирает текст; родитель сохраняет с задержкой,
  * чтобы не слать PATCH на каждую букву. Клик по оценке и чипу уходит сразу.
+ *
+ * Без чипов (доски направлений, владелец 12.10) остаётся только текст: подпись и подсказка
+ * встают прямо над полем, тексты приходят в `texts`.
  */
-const props = defineProps<{
-  name: string
-  chips: string[]
-  modelValue: RateAnswer
-  /** Показать ошибку «нужен чип или текст» (после попытки пройти дальше). */
-  showError?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    name: string
+    chips?: string[]
+    modelValue: RateAnswer
+    /** Показать ошибку «нужен чип или текст» (после попытки пройти дальше). */
+    showError?: boolean
+    texts?: RateTexts
+  }>(),
+  { chips: () => [], showError: false, texts: () => RATE },
+)
 const emit = defineEmits<{ change: [value: RateAnswer, typing: boolean] }>()
 
 const required = computed(() => props.modelValue.mark === 'love' || props.modelValue.mark === 'meh')
 const helpId = computed(() => `${props.name}-help`)
+const hint = computed(() => (required.value ? props.texts.hintRequired : props.texts.hintOptional))
 
 function setMark(mark: Mark) {
   emit('change', { ...props.modelValue, mark }, false)
@@ -49,8 +57,9 @@ const iconOf = (m: (typeof MARKS)[number], on: boolean) =>
 
 <template>
   <div class="rate">
+    <p v-if="texts.prompt" class="rate__prompt" aria-hidden="true">{{ texts.prompt }}</p>
     <fieldset class="rate__marks">
-      <legend class="mb-sr">{{ RATE.legend }}</legend>
+      <legend class="mb-sr">{{ texts.prompt ?? texts.legend }}</legend>
       <label v-for="m in MARKS" :key="m.value" class="rate__mark">
         <input
           type="radio"
@@ -68,11 +77,9 @@ const iconOf = (m: (typeof MARKS)[number], on: boolean) =>
 
     <Transition name="rate-reveal">
       <div v-if="modelValue.mark" class="rate__comment">
-        <fieldset class="mb-field">
-          <legend class="mb-label">{{ RATE.commentLabel }}</legend>
-          <p :id="helpId" class="mb-help">
-            {{ required ? RATE.hintRequired : RATE.hintOptional }}
-          </p>
+        <fieldset v-if="chips.length" class="mb-field">
+          <legend class="mb-label">{{ texts.commentLabel }}</legend>
+          <p :id="helpId" class="mb-help">{{ hint }}</p>
           <ul class="mb-chips rate__chips">
             <li v-for="c in chips" :key="c" class="mb-chip">
               <input
@@ -85,14 +92,18 @@ const iconOf = (m: (typeof MARKS)[number], on: boolean) =>
           </ul>
         </fieldset>
         <label class="mb-field">
-          <span class="mb-sr">{{ RATE.textLabel }}</span>
+          <span v-if="chips.length" class="mb-sr">{{ texts.textLabel }}</span>
+          <template v-else>
+            <span class="mb-label">{{ texts.commentLabel }}</span>
+            <span class="mb-help">{{ hint }}</span>
+          </template>
           <textarea
             class="mb-input"
             rows="3"
             :maxlength="TEXT_MAX"
             :value="modelValue.text"
-            :placeholder="RATE.placeholder"
-            :aria-describedby="helpId"
+            :placeholder="texts.placeholder"
+            :aria-describedby="chips.length ? helpId : undefined"
             :aria-invalid="showError && required ? 'true' : undefined"
             @input="setText(($event.target as HTMLTextAreaElement).value)"
           />
@@ -100,7 +111,7 @@ const iconOf = (m: (typeof MARKS)[number], on: boolean) =>
             {{ modelValue.text.length }} / {{ TEXT_MAX }}
           </span>
         </label>
-        <p v-if="showError && required" class="mb-error" role="alert">{{ RATE.error }}</p>
+        <p v-if="showError && required" class="mb-error" role="alert">{{ texts.error }}</p>
       </div>
     </Transition>
   </div>
@@ -110,6 +121,12 @@ const iconOf = (m: (typeof MARKS)[number], on: boolean) =>
 .rate {
   display: grid;
   gap: 1.1rem;
+}
+
+.rate__prompt {
+  margin-bottom: -0.35rem;
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .rate__marks {

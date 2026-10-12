@@ -6,6 +6,7 @@ import MbAnimalReason from '../components/moodboard/MbAnimalReason.vue'
 import MbAnimalRefine from '../components/moodboard/MbAnimalRefine.vue'
 import MbAnimals from '../components/moodboard/MbAnimals.vue'
 import MbApply from '../components/moodboard/MbApply.vue'
+import MbBoard from '../components/moodboard/MbBoard.vue'
 import MbImage from '../components/moodboard/MbImage.vue'
 import MbIntro from '../components/moodboard/MbIntro.vue'
 import MbOptions from '../components/moodboard/MbOptions.vue'
@@ -23,6 +24,7 @@ import { getApplication, getStatus, type Draft } from '../lib/moodboard/api'
 import {
   ATMOSPHERES,
   BLOCK_HINT,
+  BOARD,
   DIRECTIONS,
   DRAPE_HINT,
   DRAPING,
@@ -34,9 +36,11 @@ import {
   PLANT_ASPIRATION,
   QUESTIONS,
   QUESTION_HINT,
+  RATE_BOARD,
   RESUME,
   REQUIRED_PHOTOS,
   SAVE_STRIP,
+  boardSrc,
   chipsOf,
   spaceBySlug,
   stepTitle,
@@ -54,6 +58,7 @@ import {
   spaceValid,
   type RateAnswer,
 } from '../lib/moodboard/model'
+import { preloadImage } from '../lib/moodboard/image'
 import { buildScreens, minutesLeftLabel, type Screen } from '../lib/moodboard/screens'
 import {
   MOOD_STORE,
@@ -180,6 +185,9 @@ watch(store.confirmed, (ok) => {
 
 function onEnter(sc: Screen) {
   if (sc.id === 'submit') returnToSubmit.value = false
+  // Первая доска направлений грузится, пока человек заполняет заявку: дальше её подгружает сама
+  // доска, по одной вперёд.
+  if (sc.kind === 'apply') preloadImage(boardSrc(1))
   store.event('enter', sc.id)
   if (store.active.value && sc.step >= 2) {
     // Цель шага N уходит, когда человек впервые попал на шаг N + 1 (или на отправку после 8-го).
@@ -602,21 +610,17 @@ onBeforeUnmount(() => {
           />
 
           <template v-else-if="screen.kind === 'dir' && dirOf(screen)">
-            <MbImage
-              :key="`img-${screen.id}`"
-              :src="`/mood-img/dir-${dirOf(screen)!.n}.jpg`"
-              :alt="dirOf(screen)!.title"
-              ratio="4 / 3"
-              eager
-              class="mbp__hero"
+            <MbBoard
+              :key="`board-${screen.id}`"
+              :src="boardSrc(dirOf(screen)!.n)"
+              :next="dirOf(screen)!.n < DIRECTIONS.length ? boardSrc(dirOf(screen)!.n + 1) : undefined"
+              :title="dirOf(screen)!.title"
+              :desc="dirOf(screen)!.desc"
+              :alt="BOARD.alt(dirOf(screen)!)"
             />
-            <div class="mbp__titled">
-              <h2 class="mb-h mb-focus" tabindex="-1">{{ dirOf(screen)!.title }}</h2>
-              <p class="mb-desc">{{ dirOf(screen)!.desc }}</p>
-            </div>
             <MbRate
               :name="screen.id"
-              :chips="chipsOf(dirOf(screen)!.desc)"
+              :texts="RATE_BOARD"
               :model-value="s.dirs[dirOf(screen)!.n] ?? emptyRate()"
               :show-error="tried"
               @change="(v, typing) => onDir(dirOf(screen)!.n, v, typing)"

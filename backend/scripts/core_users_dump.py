@@ -53,7 +53,7 @@ NO_DATA: dict[str, str] = {
     "sessions": "заходы — client:session_end без user_id (D-60)",
     "session_median_sec": "длина захода — client:session_end без user_id (D-60)",
     "session_max_sec": "длина захода — client:session_end без user_id (D-60)",
-    "start_feed_share": "с какой ленты начинался заход — client:shop_view и client:feed_opened без user_id (D-60); есть только лента по умолчанию сейчас (default_feed)",
+    "start_feed_share": "с какой ленты начинался заход — client:shop_view и client:feed_opened без user_id (D-60); есть только последняя лента (last_feed): по умолчанию у всех Shop, приложение открывает ту ленту, на которой человек был в прошлый раз",
     "product_opens": "открытия карточки товара — client:shop_card_tap и screen_view ShopProduct без user_id (D-60); есть card_info_opened — второй экран карточки в ленте",
     "shop_search_text": "текст запроса не хранится (legal 02.10), есть только оси поиска (search_axes)",
     "shop_filters": "какие фильтры — client:shop_filter_applied без user_id (D-60); есть decisions_under_filter — сколько решений принято под активным фильтром",
@@ -347,7 +347,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "session_max_sec": None,
                 "last_seen_on": _iso(p.get("last_app_seen_on")),
                 "last_action_at": _iso(last_at.get(uid)),
-                "default_feed": {"main": "Shop", "kids": "Kids", "free": "Даром"}.get(
+                "last_feed": {"main": "Shop", "kids": "Kids", "free": "Даром"}.get(
                     p.get("feed_position") or "", p.get("feed_position")
                 ),
                 "start_feed_share": None,
