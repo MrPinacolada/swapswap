@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.user import User, is_admin_phone
-from app.services import push_copy
+from app.services import activity, push_copy
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
 _FORBIDDEN_PROP_KEYS = frozenset(
@@ -1244,7 +1244,21 @@ def check_client_props(
 
 
 # 72h-liquidity cohort by city + activation-day (D-34). Read-only; run against the prod DB.
-liquidity_cohort_sql = """
+#
+# Чьи вещи считаем — `activity.counted_where` (D-183, шаг 3а), то же правило, что у карточки
+# ликвидности на «Обзоре» CRM и у «активных» везде:
+# - D-86: посев не входит в метрику №1. Вещи, собранные владельцем на выездном расхламлении, он же
+#   и раздаёт, поэтому вместе с органикой они мерили бы его самого: в первые дни ликвидность была
+#   бы под сотню процентов, а с приходом живых вещей «упала» бы втрое, хотя ничего не сломалось
+#   (PM-гейт);
+# - D-138, security R-58: учётки CRM — не пользователи;
+# - решение владельца 12.10 (№4): модераторы пользователями не считаются нигде. Это отменяет
+#   прежнее исключение (ревью 14 W-1 / прод-линия 16 M-1), по которому вещи личного аккаунта
+#   владельца с флагом модератора входили в метрику; вместе с ним выпадают номера команды и
+#   демо-аккаунт ревью сторов.
+# Функция, а не константа: демо-номер приходит из настроек.
+def liquidity_cohort_sql() -> str:
+    return f"""
 SELECT
     u.city,
     date(i.activated_at AT TIME ZONE 'UTC') AS cohort_day,
@@ -1263,18 +1277,10 @@ FROM items i
 JOIN users u ON u.id = i.owner_id
 WHERE i.activated_at IS NOT NULL
   AND i.activated_at >= now() - interval '14 days'
-  -- D-86: посев не входит в метрику №1. Вещи, собранные владельцем на выездном расхламлении,
-  -- он же и раздаёт, поэтому вместе с органикой они мерили бы его самого: в первые дни
-  -- ликвидность была бы под сотню процентов, а с приходом живых вещей «упала» бы втрое —
-  -- при том что ничего не сломалось. Смотреть надо органику (PM-гейт).
-  AND u.is_seed = false
-  -- D-138, security R-58: учётки CRM — не пользователи. Критерий — префикс `admin:` в телефоне,
-  -- НЕ флаг `is_moderator`: флаг стоит и на личном аккаунте владельца, который раздаёт вещи, и
-  -- по флагу его вещи выпадали бы из главной метрики MVP (ревью 14 W-1 / прод-линия 16 M-1).
-  AND u.phone NOT LIKE 'admin:%'
+  AND {activity.counted_where(alias="u")}
 GROUP BY u.city, cohort_day
 ORDER BY cohort_day DESC, liquidity_pct DESC NULLS LAST;
-"""
+"""  # noqa: S608 — предикат из `activity` (константы и проверенный демо-номер), ввода нет
 
 
 # ── D-125: окупился ли полноэкранный анонс образа дня ────────────────────────────────────────

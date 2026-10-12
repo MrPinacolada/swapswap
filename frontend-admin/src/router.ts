@@ -12,6 +12,7 @@ export const ROUTE = {
   enroll: 'enroll-passkey',
   admins: 'admins',
   seedSession: 'seed-session',
+  analyticsEvents: 'analytics-events',
 } as const
 
 export const router = createRouter({
@@ -56,7 +57,12 @@ export const router = createRouter({
     // правилам — токен приходит во фрагменте адреса, а не из сессии админки (см. SeedSessionPage).
     { path: '/seed-session/:id', name: ROUTE.seedSession, component: () => import('./pages/SeedSessionPage.vue') },
     { path: '/analytics', component: () => import('./pages/AnalyticsPage.vue') },
-    { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
+    // Шаг 3а аналитики v2: сырые события только супер-админу (гард ниже, бэк 403 сам).
+    {
+      path: '/analytics/events',
+      name: ROUTE.analyticsEvents,
+      component: () => import('./pages/AnalyticsEventsPage.vue'),
+    },
     { path: '/analytics/looks', component: () => import('./pages/AnalyticsLooksPage.vue') },
     { path: '/analytics/money', component: () => import('./pages/AnalyticsMoneyPage.vue') },
     { path: '/analytics/paid', component: () => import('./pages/AnalyticsPaidPage.vue') },
@@ -108,5 +114,7 @@ router.beforeEach(async (to) => {
 
   // R-41: «Админы» — только супер-админ. Это удобство, не защита: бэк отвечает 403 сам.
   if (to.name === ROUTE.admins && auth.me && !auth.isSuperadmin) return { path: '/events' }
+  // Шаг 3а аналитики v2: сырые события (`session_id`, props) — тоже только супер-админ.
+  if (to.name === ROUTE.analyticsEvents && auth.me && !auth.isSuperadmin) return { path: '/analytics' }
   return true
 })

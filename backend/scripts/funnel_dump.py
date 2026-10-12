@@ -12,8 +12,9 @@
     PYTHONPATH=/app python /tmp/funnel_dump.py
 
 ЧТО ИСКЛЮЧЕНО ИЗ СЧЁТА (печатается в шапке отчёта, чтобы цифра не выглядела «всей базой»):
-номера из `EXCLUDE_PHONES` — свои аккаунты команды — и посевные (`users.is_seed`), если не задан
-SEED=1. Исключение сквозное: человек не попадает ни в один счётчик, а сделка не считается, если
+по `activity.counted_where` (одно правило с CRM, D-183, шаг 3а) — учётки CRM, модераторы, свои
+номера команды, демо-аккаунт ревью сторов и посевные (`users.is_seed`), если не задан SEED=1.
+Исключение сквозное: человек не попадает ни в один счётчик, а сделка не считается, если
 хоть одна её сторона исключена. Иначе «без нашего учёта» означало бы разное в разных строках.
 
 ЧЕГО ЗДЕСЬ НЕТ, И ЭТО НАДО ЧИТАТЬ ДО ВЫВОДОВ:
@@ -44,10 +45,9 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-#: Свои аккаунты команды — исключаются из всех чисел. Префикс, а не точное совпадение: так
-#: вырезается и весь тестовый диапазон, если он понадобится. Список один на CRM и все скрипты
-#: (`app/services/activity.py`, D-183).
-from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
+#: «Кого считаем» — одно правило на CRM и все скрипты (`app/services/activity.py`, D-183, шаг 3а):
+#: без учёток CRM, модераторов, номеров команды, демо-аккаунта и (без SEED=1) посевных.
+from app.services.activity import counted_ids_sql  # noqa: E402
 
 #: Группировка размеров одежды под вопрос «42-44 / 46-48 / 50+». Обувь и детские ростовки в эти
 #: корзины не ложатся и идут отдельной строкой — смешивать их значило бы получить число, которое
@@ -89,7 +89,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         print("не нашёл адрес базы: ни DATABASE_URL, ни настроек приложения", file=sys.stderr)
         return 2
 
-    from sqlalchemy import func, select
+    from sqlalchemy import func, select, text
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from app.models.deal import Deal
@@ -108,22 +108,25 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as s:
         # ── кого считаем ──────────────────────────────────────────────────────────────────
-        users = (await s.execute(select(User.id, User.phone, User.is_seed, User.created_at))).all()
-        excluded_ids: set[int] = set()
-        seed_ids: set[int] = set()
-        for u in users:
-            if any((u.phone or "").startswith(p) for p in EXCLUDE_PHONES):
-                excluded_ids.add(u.id)
-            elif u.is_seed and not with_seed:
-                seed_ids.add(u.id)
-        skip = excluded_ids | seed_ids
-        known = {u.id for u in users if u.id not in skip}
+        users = (await s.execute(select(User.id, User.created_at))).all()
+
+        async def ids(sql: str) -> set[int]:
+            return {int(x) for x in (await s.execute(text(sql))).scalars().all()}
+
+        # Без посева решает `SEED`; всё остальное (учётки CRM, модераторы, команда, демо) — всегда.
+        people_any_seed = await ids(counted_ids_sql(with_seed=True))
+        known = await ids(counted_ids_sql(with_seed=with_seed))
+        excluded_ids = {u.id for u in users} - people_any_seed
+        seed_ids = people_any_seed - known
         new_in_window = {u.id for u in users if u.id in known and u.created_at >= since}
 
         print()
         print(f"ВОРОНКА ЗА {days} ДНЕЙ  ·  срез на {now:%d.%m.%Y %H:%M} UTC")
         print("=" * 78)
-        print(f"  исключены свои номера: {', '.join(EXCLUDE_PHONES)} — найдено {len(excluded_ids)}")
+        print(
+            "  исключены учётки CRM, модераторы, номера команды и демо-аккаунт — "
+            f"найдено {len(excluded_ids)}"
+        )
         seed_note = "ВКЛЮЧЕНЫ (SEED=1)" if with_seed else f"исключены, {len(seed_ids)}"
         print(f"  посевные аккаунты: {seed_note}")
         print(f"  в счёте людей: {len(known)}")

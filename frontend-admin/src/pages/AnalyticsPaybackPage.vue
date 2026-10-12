@@ -67,6 +67,20 @@ const packs = computed(() => ({
 const res = computed(() => (inputs.value ? computePayback(inputs.value, packs.value, days.value) : null))
 const per = computed(() => periodLabel(days.value))
 
+// M-3 (приёмка шага 3а): решения в лентах пишутся с 25.09 (журнал колоды) и хранятся 90 дней.
+// Окно, которое выходит за эти границы, теряет людей, которые только свайпали: активные занижены.
+const SWIPES_SINCE = '2026-09-25'
+const SWIPES_KEEP_DAYS = 90
+/** Первый день окна по Москве (D−(days−1)), как считает бэк: окно включает сегодня. */
+function windowStartMsk(d: number): string {
+  const msk = new Date(Date.now() + 3 * 3600_000)
+  msk.setUTCDate(msk.getUTCDate() - (d - 1))
+  return msk.toISOString().slice(0, 10)
+}
+const activeUndercounted = computed(
+  () => days.value > SWIPES_KEEP_DAYS || windowStartMsk(days.value) < SWIPES_SINCE,
+)
+
 type NumKey = Exclude<keyof PaybackInputs, 'tryPack' | 'lookPack'>
 interface Field {
   key: NumKey
@@ -80,21 +94,36 @@ interface Group {
   /** Выбор типичного пакета — у примерок и образов. */
   pack?: { key: 'tryPack' | 'lookPack'; list: () => PaybackPack[]; one: string; few: string; many: string }
   fields: Field[]
+  /** Справочные строки под полями: в расчёт не идут. */
+  notes?: () => string[]
 }
 
 const f = computed(() => facts.data)
 const GROUPS = computed<Group[]>(() => [
   {
     title: 'Аудитория',
+    // Шаг 3а (решение владельца 12.10): считаем от активных по действиям. «Открывали приложение»
+    // раньше стояло здесь под именем «активных» (`mau`); теперь это отдельная строка рядом.
     fields: [
       {
-        key: 'mau',
+        key: 'active',
         label: `Активных ${per.value}`,
         unit: 'чел',
         step: 10,
-        fact: () => (f.value ? `факт: ${int(f.value.mau)} открывали приложение` : null),
+        fact: () => (f.value ? `факт: ${int(f.value.active_users)} сделали хотя бы одно действие` : null),
       },
     ],
+    notes: () => {
+      if (!f.value) return []
+      const out = [
+        `Открывали приложение ${per.value}: ${int(f.value.app_openers)}. Это не активные: открыть приложение не действие, в расчёт не идёт.`,
+      ]
+      if (activeUndercounted.value)
+        out.push(
+          'Активные за это окно занижены: свайпы в лентах хранятся 90 дней и пишутся с 25.09. Кто в начале окна только свайпал, в счёт не попал.',
+        )
+      return out
+    },
   },
   {
     title: 'Касса — общая у примерок и образов',
@@ -214,13 +243,13 @@ const scaleRows = computed(() => {
   const i = inputs.value
   if (!i) return []
   return SCALE.map((k) => {
-    const mau = Math.round(i.mau * k)
-    const r = computePayback({ ...i, mau }, packs.value, days.value)
-    return { k, mau, income: r.income, costs: r.costs.total, profit: r.profit }
+    const active = Math.round(i.active * k)
+    const r = computePayback({ ...i, active }, packs.value, days.value)
+    return { k, active, income: r.income, costs: r.costs.total, profit: r.profit }
   })
 })
 const SCALE_COLS: Column[] = [
-  { key: 'mau', label: 'Активных', align: 'right' },
+  { key: 'active', label: 'Активных', align: 'right' },
   { key: 'income', label: 'Доход', align: 'right', format: 'rub' },
   { key: 'costs', label: 'Расходы', align: 'right', format: 'rub' },
   { key: 'profit', label: 'Итог', align: 'right' },
@@ -284,6 +313,7 @@ function people(v: number): string {
                 </span>
                 <span v-if="fd.fact?.()" class="fld__fact">{{ fd.fact?.() }}</span>
               </label>
+              <p v-for="n in g.notes?.() ?? []" :key="n" class="fld__fact">{{ n }}</p>
             </fieldset>
           </div>
         </Section>
@@ -317,9 +347,9 @@ function people(v: number): string {
             <ul class="needs">
               <li>
                 <b>Аудитория.</b>
-                <template v-if="res.breakEvenMau != null">
-                  При тех же долях — {{ people(res.breakEvenMau) }} активных {{ per }}
-                  <span class="muted">(сейчас {{ int(inputs.mau) }})</span>.
+                <template v-if="res.breakEvenActive != null">
+                  При тех же долях нужно {{ people(res.breakEvenActive) }} активных {{ per }}
+                  <span class="muted">(сейчас {{ int(inputs.active) }})</span>.
                 </template>
                 <template v-else>
                   Доход с человека не покрывает его переменные расходы: рост аудитории сам по себе
@@ -364,8 +394,8 @@ function people(v: number): string {
 
           <Section title="Если активных станет больше" meta="те же доли, постоянные не растут">
             <DataTable :columns="SCALE_COLS" :rows="scaleRows" row-key="k">
-              <template #cell-mau="{ row }">
-                {{ int(row.mau) }} <span class="muted">×{{ row.k }}</span>
+              <template #cell-active="{ row }">
+                {{ int(row.active) }} <span class="muted">×{{ row.k }}</span>
               </template>
               <template #cell-profit="{ row }">
                 <strong :class="row.profit >= 0 ? 'good' : 'bad'">{{ rub(row.profit) }}</strong>
@@ -375,11 +405,11 @@ function people(v: number): string {
 
           <p class="factline muted">
             Факт за {{ facts.data.days }} дней: {{ int(facts.data.active_users) }} активных (сделали
-            действие), {{ int(facts.data.app_openers) }} открывали приложение,
-            {{ int(facts.data.new_users) }} новых, {{ int(facts.data.shop_out_clicks) }} переходов в
-            магазин, {{ int(facts.data.tryons) }} примерок,
-            {{ plural(facts.data.looks_rendered, 'образ', 'образа', 'образов') }}, оплат на
-            {{ rub(facts.data.tryon_payments_rub + facts.data.look_payments_rub) }}.
+            хотя бы одно действие), {{ int(facts.data.new_users) }} новых,
+            {{ int(facts.data.shop_out_clicks) }} переходов в магазин, {{ int(facts.data.tryons) }}
+            примерок, {{ plural(facts.data.looks_rendered, 'образ', 'образа', 'образов') }}, оплат на
+            {{ rub(facts.data.tryon_payments_rub + facts.data.look_payments_rub) }}. Отдельно:
+            {{ int(facts.data.app_openers) }} открывали приложение, это не активные.
           </p>
         </div>
       </div>

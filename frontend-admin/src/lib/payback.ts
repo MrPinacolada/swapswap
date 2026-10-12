@@ -23,8 +23,9 @@ export function periodLabel(days: number): string {
 }
 
 export interface PaybackInputs {
-  /** Активных за период. */
-  mau: number
+  /** Активных за период: сделали хотя бы одно действие (`PaybackFacts.active_users`, шаг 3а
+   *  аналитики v2). Не «открывали приложение»: открыть приложение не действие. */
+  active: number
   // ── Касса: общая у примерок и образов ──────────────────────────────────────────────────────
   /** Комиссия кассы (ЮKassa), %. */
   feePct: number
@@ -97,7 +98,7 @@ export interface PaybackResult {
   /** Чистый доход на активного (все линии). */
   arpu: number
   /** Сколько активных нужно для нуля при тех же долях; null — не окупается ни при каком росте. */
-  breakEvenMau: number | null
+  breakEvenActive: number | null
   /** Только магазином: сколько заказов за период нужно (при тех же платных функциях). */
   needOrders: number
   needClicks: number | null
@@ -109,7 +110,13 @@ export interface PaybackResult {
   needLookPct: number | null
 }
 
-const KEY = (days: number) => `payback:inputs:v2:${days}`
+// v3 (шаг 3а аналитики v2): база калькулятора — активные по действиям (`active_users`), а не
+// «открывали приложение» (`mau`). В v2 лежат `mau` и доли, посчитанные от него: их не переносим,
+// иначе сохранённый сценарий молча считал бы от старой базы. Остальные правки переезжают как есть.
+const KEY = (days: number) => `payback:inputs:v3:${days}`
+const KEY_V2 = (days: number) => `payback:inputs:v2:${days}`
+/** Поля v2, посчитанные от «открывали приложение»: при переезде берутся из факта заново. */
+const PER_OPENER_V2 = ['mau', 'tryBuyPct', 'lookBuyPct', 'clicksPerUser', 'varPerUser'] as const
 
 function round(v: number, step = 1): number {
   return Math.round(v / step) * step
@@ -117,23 +124,23 @@ function round(v: number, step = 1): number {
 
 /** Стартовые значения: факт там, где он есть, и честная заглушка там, где факта ещё нет. */
 export function defaultsFromFacts(f: PaybackFacts): PaybackInputs {
-  const mau = Math.max(f.mau, 1)
+  const active = Math.max(f.active_users, 1)
   const tryPack = f.tryon_packs.find((p) => p.key === 'tryon_10') ?? f.tryon_packs[0]
   const lookPack = f.look_packs.find((p) => p.key === 'look_5') ?? f.look_packs[0]
   return {
-    mau: f.mau || 100,
+    active: f.active_users || 100,
     feePct: 3.5,
     taxPct: 4,
-    tryBuyPct: f.tryon_payers > 0 ? round((f.tryon_payers / mau) * 100, 0.1) : 2,
+    tryBuyPct: f.tryon_payers > 0 ? round((f.tryon_payers / active) * 100, 0.1) : 2,
     tryPack: tryPack?.key ?? '',
     tryBuysPerBuyer: 1,
     tryUsePct: 70,
-    lookBuyPct: f.look_payers > 0 ? round((f.look_payers / mau) * 100, 0.1) : 1,
+    lookBuyPct: f.look_payers > 0 ? round((f.look_payers / active) * 100, 0.1) : 1,
     lookPack: lookPack?.key ?? '',
     lookBuysPerBuyer: 1,
     lookUsePct: 70,
     lookCalls: f.looks_rendered > 0 ? round(f.look_fashn_calls / f.looks_rendered, 0.1) : 3,
-    clicksPerUser: f.shop_out_clicks > 0 ? round(f.shop_out_clicks / mau, 0.1) : 1,
+    clicksPerUser: f.shop_out_clicks > 0 ? round(f.shop_out_clicks / active, 0.1) : 1,
     crPct: 2,
     order: f.shop_price_median_rub ?? 3000,
     commissionPct: 7,
@@ -142,7 +149,7 @@ export function defaultsFromFacts(f: PaybackFacts): PaybackInputs {
     shopTaxPct: 6,
     infraMonthly: Math.round(f.infra_monthly_rub),
     ads: f.ads_spend_rub,
-    varPerUser: round(f.variable_spend_rub / mau, 0.1),
+    varPerUser: round(f.variable_spend_rub / active, 0.1),
     fashnCall: f.fashn_call_rub,
   }
 }
@@ -151,7 +158,14 @@ export function defaultsFromFacts(f: PaybackFacts): PaybackInputs {
 export function loadInputs(days: number): Partial<PaybackInputs> | null {
   try {
     const raw = localStorage.getItem(KEY(days))
-    return raw ? (JSON.parse(raw) as Partial<PaybackInputs>) : null
+    if (raw) return JSON.parse(raw) as Partial<PaybackInputs>
+    const old = localStorage.getItem(KEY_V2(days))
+    if (!old) return null
+    // Переезд v2 → v3: страница сразу сохранит сценарий под новым ключом, старый не нужен.
+    localStorage.removeItem(KEY_V2(days))
+    const v2 = JSON.parse(old) as Record<string, unknown>
+    for (const k of PER_OPENER_V2) delete v2[k]
+    return v2 as Partial<PaybackInputs>
   } catch {
     return null
   }
@@ -168,6 +182,7 @@ export function saveInputs(days: number, v: PaybackInputs): void {
 export function clearInputs(days: number): void {
   try {
     localStorage.removeItem(KEY(days))
+    localStorage.removeItem(KEY_V2(days))
   } catch {
     // нечего чистить
   }
@@ -180,7 +195,7 @@ function n(v: number): number {
 /** Платная линия (примерки или образы): деньги покупателей за вычетом кассы и налога, минус
  *  fashn за реально потраченные единицы. */
 function paidLine(
-  mau: number,
+  active: number,
   buyPct: number,
   buysPerBuyer: number,
   usePct: number,
@@ -189,7 +204,7 @@ function paidLine(
   keep: number,
   fashnCall: number,
 ): PaidLine {
-  const buyers = (mau * n(buyPct)) / 100
+  const buyers = (active * n(buyPct)) / 100
   const per = Math.max(n(buysPerBuyer), 0)
   const perBuyerRevenue = per * pack.price_rub
   const perBuyerCogs = per * pack.credits * (n(usePct) / 100) * n(callsPerUnit) * n(fashnCall)
@@ -206,14 +221,14 @@ export function computePayback(
   packs: { tryon: PaybackPack[]; look: PaybackPack[] },
   days: number,
 ): PaybackResult {
-  const mau = Math.max(n(i.mau), 0)
+  const active = Math.max(n(i.active), 0)
   const keep = 1 - (n(i.feePct) + n(i.taxPct)) / 100
 
-  const tryL = paidLine(mau, i.tryBuyPct, i.tryBuysPerBuyer, i.tryUsePct, 1, pick(packs.tryon, i.tryPack), keep, i.fashnCall)
-  const lookL = paidLine(mau, i.lookBuyPct, i.lookBuysPerBuyer, i.lookUsePct, i.lookCalls, pick(packs.look, i.lookPack), keep, i.fashnCall)
+  const tryL = paidLine(active, i.tryBuyPct, i.tryBuysPerBuyer, i.tryUsePct, 1, pick(packs.tryon, i.tryPack), keep, i.fashnCall)
+  const lookL = paidLine(active, i.lookBuyPct, i.lookBuysPerBuyer, i.lookUsePct, i.lookCalls, pick(packs.look, i.lookPack), keep, i.fashnCall)
 
   // Магазины: комиссия только с подтверждённых заказов, оплата за клик — со всех переходов.
-  const clicks = mau * Math.max(n(i.clicksPerUser), 0)
+  const clicks = active * Math.max(n(i.clicksPerUser), 0)
   const orders = (clicks * n(i.crPct)) / 100
   const paidOrders = (orders * n(i.approvePct)) / 100
   const shopKeep = 1 - n(i.shopTaxPct) / 100
@@ -226,26 +241,26 @@ export function computePayback(
 
   const infra = (n(i.infraMonthly) * days) / 30
   const fixed = infra + n(i.ads)
-  const variable = mau * n(i.varPerUser)
+  const variable = active * n(i.varPerUser)
   const total = fixed + variable
   const income = tryL.net + lookL.net + shopNet
   const profit = income - total
 
-  const arpu = mau > 0 ? income / mau : 0
+  const arpu = active > 0 ? income / active : 0
   const margin = arpu - n(i.varPerUser)
-  const breakEvenMau = margin > 0 ? Math.ceil(fixed / margin) : null
+  const breakEvenActive = margin > 0 ? Math.ceil(fixed / margin) : null
 
   // «Только магазином»: недостающее закрывают заказы при тех же платных функциях и оплате за клик.
   const gapShop = Math.max(total - tryL.net - lookL.net - clicks * n(i.cpc) * shopKeep, 0)
   const needOrders = netPerOrder > 0 ? Math.ceil(gapShop / netPerOrder) : Infinity
   const needClicks =
     n(i.crPct) > 0 && Number.isFinite(needOrders) ? Math.ceil(needOrders / (n(i.crPct) / 100)) : null
-  const needBuyersShopPct = mau > 0 && Number.isFinite(needOrders) ? (needOrders / mau) * 100 : Infinity
+  const needBuyersShopPct = active > 0 && Number.isFinite(needOrders) ? (needOrders / active) * 100 : Infinity
 
   // «Только примерками» / «только образами»: остальные линии — как есть.
   const need = (line: PaidLine, others: number) => {
     const buyers = line.netPerBuyer > 0 ? Math.ceil(Math.max(total - others, 0) / line.netPerBuyer) : null
-    return { buyers, pct: buyers != null && mau > 0 ? (buyers / mau) * 100 : null }
+    return { buyers, pct: buyers != null && active > 0 ? (buyers / active) * 100 : null }
   }
   const nt = need(tryL, lookL.net + shopNet)
   const nl = need(lookL, tryL.net + shopNet)
@@ -258,7 +273,7 @@ export function computePayback(
     income,
     profit,
     arpu,
-    breakEvenMau,
+    breakEvenActive,
     needOrders,
     needClicks,
     needBuyersShopPct,

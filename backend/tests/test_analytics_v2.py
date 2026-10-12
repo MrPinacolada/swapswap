@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import analytics as analytics_api
@@ -1105,10 +1105,11 @@ def test_startup_line_without_keys(keys_off: None, caplog: pytest.LogCaptureFixt
 
 
 async def test_crm_events_never_show_the_person(
-    api: httpx.AsyncClient, sm: SM, keys_on: None
+    api: httpx.AsyncClient, sm: SM, keys_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     uid = await _user(sm, "+79995583140")
     mod = await _user(sm, "+79995583141", is_moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # сырой поток — супер-админу
     await _batch(
         api,
         uid,
@@ -1133,11 +1134,28 @@ async def test_crm_events_never_show_the_person(
     assert actor and actor not in r.text and "episode-crm-01" not in r.text
 
 
+async def test_crm_raw_events_are_for_the_super_admin_only(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Шаг 3а, п. 6: в сыром потоке `session_id` и props — его видит только супер-админ.
+    Модератор (и приглашённая учётка CRM) получает 403; остальные ручки раздела ему открыты."""
+    owner = await _user(sm, "+79995583142", is_moderator=True)
+    mod = await _user(sm, "+79995583143", is_moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", owner)
+    r = await api.get("/admin/analytics/events", headers=_auth(mod))
+    assert r.status_code == 403 and r.json()["error"] == "forbidden"
+    assert (await api.get("/admin/analytics/events", headers=_auth(owner))).status_code == 200
+    for path in ("summary", "audience", "paid", "payback", "money", "funnels"):
+        got = await api.get(f"/admin/analytics/{path}", headers=_auth(mod))
+        assert got.status_code == 200, (path, got.text)
+
+
 async def test_crm_activity_counts_shop_and_ignores_daily_looks(
     api: httpx.AsyncClient, sm: SM
 ) -> None:
     """DAU видит человека, который жил только в ленте Shop, и не видит того, у кого был лишь
-    автоподбор образа дня; «образов собрано» — только свои; смахивания за 7 дней — по событию."""
+    автоподбор образа дня; «образов собрано» — только свои; свайпы за 7 дней — по журналам
+    решений, Даром и Shop отдельно (шаг 3а): анонимные события `swipe_*` больше не источник."""
     shopper = await _user(sm, "+79995583150")
     daily = await _user(sm, "+79995583151")
     mod = await _user(sm, "+79995583152", is_moderator=True)
@@ -1145,11 +1163,22 @@ async def test_crm_activity_counts_shop_and_ignores_daily_looks(
         s.add(ShopInteraction(user_id=shopper, outcome=ShopInteractionOutcome.HEART, lane="ADULT"))
         s.add(Look(user_id=daily, title="Образ дня", daily_on=date.today()))
         s.add(Look(user_id=shopper, title="Свой"))
+        for _ in range(2):
+            s.add(
+                ItemInteraction(
+                    user_id=shopper,
+                    category_key="TOPS",
+                    group_key="TOPS",
+                    outcome=InteractionOutcome.SKIP,
+                )
+            )
+        # Анонимные события свайпов в счёт не идут (тот же день, другой источник).
         analytics.emit(s, "swipe_left", item_id=777)
-        analytics.emit(s, "swipe_left", item_id=778)
+        analytics.emit(s, "swipe_right", item_id=778)
     summary = (await api.get("/admin/analytics/summary", headers=_auth(mod))).json()
     assert summary["dau_today"] == 1
-    assert summary["swipes_7d_skip"] == 2
+    assert (summary["swipes_7d_take"], summary["swipes_7d_skip"]) == (0, 2)
+    assert (summary["shop_swipes_7d_heart"], summary["shop_swipes_7d_skip"]) == (1, 0)
     audience = (await api.get("/admin/analytics/audience", headers=_auth(mod))).json()
     assert (audience["looks_total"], audience["look_users"]) == (1, 1)
 
@@ -1276,6 +1305,458 @@ async def test_active_people_one_definition_everywhere(
     assert await core.main() == 0
     people = json.loads(capsys.readouterr().out)
     assert people["meta"]["count_total"] >= 2
+
+
+# ── Шаг 3а: одно правило «кого считаем» во всех ручках, `money` и скриптах ─────────────────────
+
+_DEMO_PHONE = "+79995583299"
+
+
+async def test_one_rule_who_counts_everywhere(
+    api: httpx.AsyncClient,
+    sm: SM,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Шаг 3а, п. 7: один набор людей → одни и те же активные за 1 / 7 / 30 дней в `/summary`,
+    `/payback`, `/money`, `activity` и `liveness_dump.py` (и за текущий месяц в «Деньгах»,
+    `/admin/money/features`); `/audience` и `/paid` не считают
+    исключённых. Вне счёта: посевной, учётка CRM, модератор с обычным номером, демо-аккаунт
+    ревью сторов, номер команды; автоподбор образа дня — не действие. Удалённый: его прошлые
+    действия в активности есть, во «всего людей сейчас» — нет."""
+    monkeypatch.setattr(get_settings(), "demo_login_phone", _DEMO_PHONE)
+    today = msk_today()
+    now = datetime.now(UTC)
+    normal = await _user(sm, "+79995583290")  # примерка сегодня → день, 7, 30
+    shopper = await _user(sm, "+79995583291")  # сердечко Shop 5 дней назад → 7, 30
+    gone = await _user(sm, "+79995583292", deleted_at=now)  # сердечко Shop 10 дней назад → 30
+    daily = await _user(sm, "+79995583293")  # только образ дня сегодня → никуда
+    excluded = {
+        "посевной": await _user(sm, "seed:v2-one-rule", is_seed=True),
+        "учётка CRM": await _user(sm, "admin:v2-one-rule", is_moderator=True),
+        "модератор": await _user(sm, "+79995583298", is_moderator=True),
+        "демо-аккаунт": await _user(sm, _DEMO_PHONE),
+        "команда": await _user(sm, activity.TEAM_PHONES[1]),
+    }
+    mod = await _user(sm, "+79995583297", is_moderator=True)  # смотрит CRM, сам ничего не делает
+
+    def heart(uid: int, at: datetime) -> ShopInteraction:
+        return ShopInteraction(
+            user_id=uid, outcome=ShopInteractionOutcome.HEART, lane="ADULT", created_at=at
+        )
+
+    def credit(uid: int, type_: TryonCreditType, amount: int) -> TryonCredit:
+        return TryonCredit(
+            user_id=uid,
+            wallet=CreditWallet.TRYON,
+            type=type_,
+            amount=amount,
+            idempotency_key=f"one-rule-{type_.value}-{uid}",
+        )
+
+    async with sm() as s, s.begin():
+        for uid in (normal, *excluded.values()):
+            s.add(credit(uid, TryonCreditType.WELCOME_GRANT, 3))
+            s.add(credit(uid, TryonCreditType.SPEND, -1))
+        for uid in excluded.values():
+            s.add(heart(uid, now))
+        s.add(heart(shopper, now - timedelta(days=5)))
+        s.add(heart(gone, now - timedelta(days=10)))
+        s.add(Look(user_id=daily, title="Образ дня", daily_on=today, created_at=now))
+    want = (1, 2, 3)  # день, 7 дней, 30 дней: normal; + shopper; + gone
+
+    # 1. Модуль.
+    async with sm() as s:
+        last = (await activity.active_by_day(s, days=1))[-1]
+        assert (last.dau, last.wau, last.mau) == want
+        got = [await activity.active_users(s, days=d) for d in (1, 7, 30)]
+        assert tuple(got) == want
+        seeded = (await activity.active_by_day(s, days=1, with_seed=True))[-1]
+        assert (seeded.dau, seeded.wau, seeded.mau) == (2, 3, 4)  # посевной — только с SEED
+
+    h = _auth(mod)
+    # 2. «Обзор»: активные и свайпы — те же люди.
+    summary = (await api.get("/admin/analytics/summary", headers=h)).json()
+    assert (summary["dau_today"], summary["wau_7d"]) == want[:2]
+    assert (summary["shop_swipes_7d_heart"], summary["shop_swipes_7d_skip"]) == (1, 0)
+
+    # 3. «Окупаемость» и «Себестоимость».
+    for days, n in ((7, want[1]), (30, want[2])):
+        pay = (await api.get(f"/admin/analytics/payback?days={days}", headers=h)).json()
+        assert pay["active_users"] == n, days
+        # Пришедшие за окно — люди в счёте с живым аккаунтом: normal, shopper, daily.
+        assert pay["new_users"] == 3, days
+    money_out = (await api.get("/admin/analytics/money", headers=h)).json()
+    assert money_out["active_users_30d"] == want[2]
+    # «Деньги» по месяцам: те же люди, окно — текущий календарный месяц по Москве. Кто в него
+    # попал, зависит от сегодняшней даты (5 и 10 дней назад могут быть прошлым месяцем).
+    month_key = today.strftime("%Y-%m")
+    in_month = [
+        at
+        for at in (now, now - timedelta(days=5), now - timedelta(days=10))
+        if at.astimezone(ZoneInfo(activity.TZ)).strftime("%Y-%m") == month_key
+    ]
+    features = (await api.get("/admin/money/features?months=1", headers=h)).json()
+    assert features["months"] == [month_key] == [features["current_month"]]
+    assert features["active_users"] == [len(in_month)]
+
+    # 4. «Люди»: всего сейчас — без исключённых и без удалённого; примерка — только normal.
+    audience = (await api.get("/admin/analytics/audience", headers=h)).json()
+    assert audience["users_total"] == 3
+    assert (audience["tryon_item_users"], audience["tryon_item_total"]) == (1, 1)
+    versions = audience["version_breakdown"]
+    assert sum(r["users_total"] for r in versions) == 3
+    assert sum(r["active_7d"] for r in versions) == 2  # normal и shopper
+
+    # 5. «Платные»: бесплатное, траты и плательщики — только normal.
+    paid = (await api.get("/admin/analytics/paid", headers=h)).json()
+    tryon = next(w for w in paid["wallets"] if w["key"] == "tryon")
+    everyone = next(p for p in tryon["people"] if p["platform"] == "all")
+    assert (everyone["granted_free"], everyone["used_free"]) == (1, 1)
+    assert [(w["spends"], w["spenders"]) for w in tryon["windows"]] == [(1, 1)] * 3
+
+    # 6. Скрипт: тот же SQL в терминале контейнера, тот же демо-номер из настроек.
+    url = sm.kw["bind"].url.render_as_string(hide_password=False)
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.delenv("SEED", raising=False)
+    monkeypatch.setenv("DAYS", "14")
+    liveness = _load_script("liveness_dump")
+    capsys.readouterr()
+    assert await liveness.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    day = out["active_by_day"][-1]
+    assert (day["dau"], day["wau"], day["mau"]) == want
+    assert (out["actions_7d"]["active_users"], out["actions_30d"]["active_users"]) == want[1:]
+
+
+def _own_people_filters(path: Path, *, only: str | None = None) -> list[str]:
+    """Свои условия «кого считаем» в исходнике: флаги и телефон пользователя в ORM, префикс
+    учёток CRM, номера команды, демо-номер, те же слова в строках SQL. Докстринги и комментарии
+    не в счёт (в них правило объясняется словами). `only` — только эта функция модуля."""
+    import ast
+
+    tree: ast.AST = ast.parse(path.read_text())
+    if only is not None:
+        tree = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == only)
+    docs: set[int] = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+            if isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+                docs.add(id(body[0].value))
+    bad: list[str] = []
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", "?")
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "User"
+            and node.attr in {"is_seed", "is_moderator", "phone"}
+        ):
+            bad.append(f"{line}: User.{node.attr}")
+        elif isinstance(node, ast.Attribute) and node.attr == "demo_login_phone":
+            bad.append(f"{line}: demo_login_phone")
+        elif isinstance(node, ast.Name) and node.id in {"ADMIN_PHONE_PREFIX", "TEAM_PHONES"}:
+            bad.append(f"{line}: {node.id}")
+        elif isinstance(node, ast.alias) and node.name in {"ADMIN_PHONE_PREFIX", "TEAM_PHONES"}:
+            bad.append(f"{line}: import {node.name}")
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docs
+            and any(w in node.value for w in ("is_seed", "is_moderator", "admin:"))
+        ):
+            bad.append(f"{line}: {node.value[:40]!r}")
+    return bad
+
+
+def test_crm_has_no_own_who_counts_filters() -> None:
+    """Шаг 3а, п. 7 (замок): в ручках аналитики CRM и в «Платных» нет своих фильтров людей —
+    только `activity` (`counted_user_ids`, `seed_user_ids`). Свои копии и разъехались до 12.10."""
+    app_dir = Path(__file__).resolve().parents[1] / "app"
+    for rel in ("api/admin_analytics.py", "services/paid_analytics.py"):
+        assert _own_people_filters(app_dir / rel) == [], rel
+    # Страница «Ликвидность» (метрика №1): SQL живёт в `services/analytics.py` (tester M-1).
+    liquidity = _own_people_filters(app_dir / "services/analytics.py", only="liquidity_cohort_sql")
+    assert liquidity == []
+
+
+def test_demo_phone_goes_into_sql_only_if_it_is_a_phone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Демо-номер приходит из env и уходит в SQL литералом — только `+` и 6–15 цифр; негодный
+    не вставляется, а предупреждение пишется один раз (без самого номера)."""
+    s = get_settings()
+    activity._phone_literal.cache_clear()
+    monkeypatch.setattr(s, "demo_login_phone", "")
+    assert activity.counted_where().count("'+") == len(activity.TEAM_PHONES)
+    monkeypatch.setattr(s, "demo_login_phone", _DEMO_PHONE)
+    assert f"'{_DEMO_PHONE}'" in activity.counted_where()
+    assert "is_moderator = false" in activity.counted_where(with_seed=True)
+    bad = "+7999' OR '1'='1"
+    for raw in (bad, "+7999１２３４５６７", "79995583299\n", "+7 999 558 32 99", "+1234"):
+        caplog.clear()
+        monkeypatch.setattr(s, "demo_login_phone", raw)
+        with caplog.at_level(logging.WARNING, logger="app.services.activity"):
+            sql = activity.counted_where() + activity.counted_where()
+        assert raw not in sql and "OR '1'" not in sql, raw
+        assert sql.count("'+") == 2 * len(activity.TEAM_PHONES), raw
+        warns = [r for r in caplog.records if "DEMO_LOGIN_PHONE" in r.getMessage()]
+        assert len(warns) == 1 and raw not in warns[0].getMessage(), raw
+    activity._phone_literal.cache_clear()
+
+
+def test_every_action_is_labelled_and_grouped() -> None:
+    """Список действий — источник выгрузок (`liveness_dump.py` берёт `ACTION_GROUP[k]` и
+    `ACTION_WHAT[k]` для каждого ключа): новый вид без подписи уронил бы скрипт на проде."""
+    keys = [k for k, _label, _sql in activity.ACTIONS]
+    assert len(keys) == len(set(keys))
+    assert set(keys) == set(activity.ACTION_GROUP) == set(activity.ACTION_WHAT)
+    assert set(activity.SWIPE_KEYS) <= set(keys)
+    assert {"deal_giver_confirm", "deal_receiver_confirm"} <= set(keys)
+    assert activity.ACTION_GROUP["deal_receiver_confirm"] == "Даром"
+    with pytest.raises(ValueError, match="нет таких действий"):
+        activity.raw_union_sql(kinds=["swipe_right"])
+
+
+async def test_deal_steps_are_actions_but_auto_settle_is_not(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """Шаг 3а, п. 5: «Я отдала» и «Я забрала» — действия своих людей. Автозачёт через 72 ч тоже
+    штампует `receiver_confirmed_at` (T6), но кнопку никто не жал: человеком это не считается,
+    как и решение модератора по спору. На «Обзоре» сделки — только между людьми в счёте."""
+    from app.models.deal import Deal
+    from app.models.enums import DealSettledBy, DealStatus
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=40)
+    giver = await _user(sm, "+79995583280")
+    by_hand = await _user(sm, "+79995583281")  # нажала «Я забрала» вчера
+    silent = await _user(sm, "+79995583282")  # молчала: автозачёт сегодня
+    disputed = await _user(sm, "+79995583283")  # спор решил модератор сегодня
+    seed = await _user(sm, "seed:v2-deals", is_seed=True)
+    mod = await _user(sm, "+79995583284", is_moderator=True)
+    async with sm() as s, s.begin():
+        cat = Category(key="TOPS_DEALS", name="Топы", base_price_points=9, group_key="TOPS")
+        s.add(cat)
+        await s.flush()
+        items = []
+        for owner in (giver, giver, giver, seed):
+            it = Item(
+                owner_id=owner,
+                category_id=cat.id,
+                photos=["items/x.jpg"],
+                title="Топ",
+                status=ItemStatus.HANDED_OVER,
+                condition=ItemCondition.GOOD,
+                price_points=7,
+                district="Хамовники",
+                created_at=old,
+            )
+            s.add(it)
+            items.append(it)
+        await s.flush()
+        day = timedelta(days=1)
+        common = {"giver_id": giver, "status": DealStatus.COMPLETED}
+        s.add_all(
+            [
+                Deal(
+                    item_id=items[0].id,
+                    receiver_id=by_hand,
+                    created_at=now - 3 * day,
+                    accepted_at=now - 3 * day,
+                    giver_confirmed_at=now - 2 * day,
+                    receiver_confirmed_at=now - day,
+                    settled_by=DealSettledBy.RECEIVER,
+                    settled_at=now - day,
+                    **common,
+                ),
+                Deal(
+                    item_id=items[1].id,
+                    receiver_id=silent,
+                    created_at=old,
+                    accepted_at=old,
+                    giver_confirmed_at=old,
+                    receiver_confirmed_at=now,
+                    settled_by=DealSettledBy.AUTO,
+                    settled_at=now,
+                    **common,
+                ),
+                Deal(
+                    item_id=items[2].id,
+                    receiver_id=disputed,
+                    created_at=old,
+                    accepted_at=old,
+                    giver_confirmed_at=old,
+                    disputed_at=old,
+                    settled_by=DealSettledBy.ADMIN,
+                    settled_at=now,
+                    **common,
+                ),
+                # Посевная вещь, которую попросил живой человек: не рынок, на «Обзоре» её нет.
+                Deal(
+                    item_id=items[3].id,
+                    giver_id=seed,
+                    receiver_id=by_hand,
+                    status=DealStatus.REQUESTED,
+                ),
+            ]
+        )
+
+    async with sm() as s:
+        rows = (
+            await s.execute(
+                text(
+                    activity.actions_sql(
+                        since=activity.day_start_sql(60),
+                        kinds=("deal_giver_confirm", "deal_receiver_confirm"),
+                    )
+                )
+            )
+        ).all()
+        today_active = await activity.active_users(s, days=1)
+    assert sorted((r.kind, r.uid) for r in rows) == sorted(
+        [
+            ("deal_giver_confirm", giver),
+            ("deal_giver_confirm", giver),
+            ("deal_giver_confirm", giver),
+            ("deal_receiver_confirm", by_hand),
+        ]
+    )
+    # Сегодня: только живая заявка by_hand на посевную вещь. Автозачёт silent и вердикт
+    # модератора по disputed действиями не стали.
+    assert today_active == 1
+
+    summary = (await api.get("/admin/analytics/summary", headers=_auth(mod))).json()
+    got = (
+        summary["deals_7d_requested"],
+        summary["deals_7d_accepted"],
+        summary["deals_7d_completed"],
+    )
+    assert got == (1, 1, 3)  # заявка и принятие by_hand; переданы все три (любым путём)
+    seeded = (
+        await api.get("/admin/analytics/summary?include_seed=true", headers=_auth(mod))
+    ).json()
+    assert seeded["deals_7d_requested"] == 2
+
+
+async def test_liquidity_page_and_card_count_the_same_items(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester M-1 (шаг 3а): страница «Ликвидность» (метрика №1) и карточка на «Обзоре» за одни 14
+    дней считают одни и те же вещи — только людей в счёте. Вещь владельца-модератора с живым
+    номером, номера команды, демо-аккаунта, учётки CRM и посевная — ни там, ни там."""
+    monkeypatch.setattr(get_settings(), "demo_login_phone", _DEMO_PHONE)
+    now = datetime.now(UTC)
+    owners = [
+        await _user(sm, "+79995583270", city="Казань"),  # единственный в счёте
+        await _user(sm, "+79995583271", is_moderator=True, city="Казань"),
+        await _user(sm, activity.TEAM_PHONES[0], city="Казань"),
+        await _user(sm, _DEMO_PHONE, city="Казань"),
+        await _user(sm, "admin:v2-liquidity", is_moderator=True, city="Казань"),
+        await _user(sm, "seed:v2-liquidity", is_seed=True, city="Казань"),
+    ]
+    viewer = await _user(sm, "+79995583272", is_moderator=True)
+    async with sm() as s, s.begin():
+        cat = Category(key="TOPS_LIQ", name="Топы", base_price_points=9, group_key="TOPS")
+        s.add(cat)
+        await s.flush()
+        for owner in owners:
+            s.add(
+                Item(
+                    owner_id=owner,
+                    category_id=cat.id,
+                    photos=["items/x.jpg"],
+                    title="Топ",
+                    status=ItemStatus.HANDED_OVER,
+                    condition=ItemCondition.GOOD,
+                    price_points=7,
+                    district="Хамовники",
+                    # Созревшая когорта: карточка берёт только активированные раньше 72 ч назад.
+                    activated_at=now - timedelta(days=5),
+                )
+            )
+    # Передана через сутки после активации. Мимо ORM: `lifecycle` штампует `terminal_at = now`.
+    async with sm() as s, s.begin():
+        await s.execute(update(Item).values(terminal_at=now - timedelta(days=4)))
+    h = _auth(viewer)
+    summary = (await api.get("/admin/analytics/summary", headers=h)).json()
+    page = (await api.get("/admin/analytics/liquidity", headers=h)).json()
+    card = (summary["liquidity_14d_activated"], summary["liquidity_14d_handed_over_72h"])
+    rows = (sum(r["items_activated"] for r in page), sum(r["handed_over_72h"] for r in page))
+    assert card == rows == (1, 1)
+
+
+async def test_payback_and_paid_see_the_same_payers(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester M-2 и L-2 (шаг 3а): покупки, примерки и вещи номера команды и модератора не входят
+    ни в «Платные», ни в «Окупаемость», и плательщики с выручкой в обеих ручках одни и те же.
+    «Открывали приложение» в «Окупаемости» — то же окно, что у активных (D−29…D при 30 днях)."""
+    import uuid
+
+    from app.models.enums import PaymentStatus
+    from app.models.payment import Payment
+    from app.models.tryon_result import TryOnResult
+
+    today = msk_today()
+    buyer = await _user(sm, "+79995583260", last_app_seen_on=today - timedelta(days=29))
+    team = await _user(sm, activity.TEAM_PHONES[0], last_app_seen_on=today)
+    owner = await _user(sm, "+79995583261", is_moderator=True, last_app_seen_on=today)
+    old_opener = await _user(sm, "+79995583262", last_app_seen_on=today - timedelta(days=30))
+    viewer = await _user(sm, "+79995583263", is_moderator=True)
+    assert old_opener
+
+    def payment(uid: int, key: str, rub: int) -> Payment:
+        return Payment(
+            id=str(uuid.uuid4()),
+            user_id=uid,
+            product_key=key,
+            amount_rub=rub,
+            credits=10,
+            status=PaymentStatus.SUCCEEDED,
+            channel="app",
+        )
+
+    async with sm() as s, s.begin():
+        cat = Category(key="TOPS_PAY", name="Топы", base_price_points=9, group_key="TOPS")
+        s.add(cat)
+        await s.flush()
+        s.add_all(
+            [
+                payment(buyer, "tryon_10", 249),
+                payment(buyer, "look_5", 399),
+                payment(team, "tryon_10", 249),  # тестовая покупка с номера команды
+                payment(owner, "look_5", 399),  # и с личного аккаунта модератора
+            ]
+        )
+        for uid in (buyer, team, owner):
+            s.add(TryOnResult(user_id=uid, item_id=None, result_key=f"t/pay-{uid}"))
+            s.add(
+                Item(
+                    owner_id=uid,
+                    category_id=cat.id,
+                    photos=["items/x.jpg"],
+                    title="Топ",
+                    status=ItemStatus.ACTIVE,
+                    condition=ItemCondition.GOOD,
+                    price_points=7,
+                    district="Хамовники",
+                )
+            )
+    h = _auth(viewer)
+    pay = (await api.get("/admin/analytics/payback?days=30", headers=h)).json()
+    paid = (await api.get("/admin/analytics/paid", headers=h)).json()
+    month = {w["key"]: w["windows"][1] for w in paid["wallets"]}  # окна 7, 30, всё
+    assert month["tryon"]["days"] == 30
+    assert (pay["tryon_payers"], pay["tryon_payments_rub"]) == (1, 249)
+    assert (month["tryon"]["payers"], month["tryon"]["revenue_rub"]) == (1, 249)
+    assert (pay["look_payers"], pay["look_payments_rub"]) == (1, 399)
+    assert (month["look"]["payers"], month["look"]["revenue_rub"]) == (1, 399)
+    assert (pay["tryons"], pay["items_uploaded"]) == (1, 1)  # только buyer
+    # Открывавшие за 30 московских дней: buyer (D−29); old_opener (D−30) уже вне окна, команда и
+    # модератор вне счёта.
+    assert pay["app_openers"] == pay["mau"] == 1
 
 
 async def test_crm_entry_funnel_keeps_linked_launches(

@@ -320,10 +320,14 @@ async def test_batch_structural_invalid_is_422(
 
 
 async def test_admin_analytics_moderator_only_and_normalizes_case(
-    api: httpx.AsyncClient, sm: async_sessionmaker
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from app.core.config import get_settings
+
     uid = await _user(sm, "+79996001004")
     mod = await _user(sm, "+79996001005", moderator=True)
+    # Сырой поток `/events` — только супер-админу (D-183, шаг 3а); остальное — любой учётке CRM.
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)
     async with sm() as s, s.begin():
         analytics.emit(s, "item_moderated:NEEDS_REVIEW", item_id=11)  # легаси-регистр в БД
         analytics.emit(s, "item_moderated:needs_review", item_id=12)
@@ -582,22 +586,31 @@ async def test_summary_counts_swipes_by_events_and_dau_sees_wardrobe(
 ) -> None:
     """Владелец-баг 2026-08-27 «числа врут», два инварианта разом.
 
-    1. «Свайпы·7д (беру)» считаются по append-only событию swipe_right, НЕ по строкам favorites
-       (те физически удаляются при анфаворите/конверсии в заявку и усыхали задним числом).
+    1. «Свайпы·7д (беру)» считаются по append-only журналу, НЕ по строкам favorites (те
+       физически удаляются при анфаворите/конверсии в заявку и усыхали задним числом). С D-183
+       (шаг 3а) журнал — решения колоды Даром (`item_interactions`), как у «активных».
        Мутационная защита: строк favorites здесь нет вовсе — откат счёта на favorites даёт 0.
     2. DAU видит юзера, который в этот день только завёл вещь в гардероб — раньше union
        активности гардероб не покрывал, и такой юзер в DAU не существовал.
     """
-    from app.models.enums import WardrobeSourceType
+    from app.models.enums import InteractionOutcome, WardrobeSourceType
+    from app.models.item_interaction import ItemInteraction
     from app.models.wardrobe_item import WardrobeItem
 
     keeper = await _user(sm, "+79996001041")
     mod = await _user(sm, "+79996001042", moderator=True)
 
     async with sm() as s, s.begin():
-        # Свайп вправо оставил событие; сама строка favorites уже сконвертировалась в заявку
-        # и удалена (item_id в событии — не FK, вещь заводить не нужно).
-        analytics.emit(s, "swipe_right", item_id=424242)
+        # Сердечко в колоде осталось строкой журнала; сама строка favorites уже
+        # сконвертировалась в заявку и удалена.
+        s.add(
+            ItemInteraction(
+                user_id=keeper,
+                category_key="TOPS",
+                group_key="TOPS",
+                outcome=InteractionOutcome.FAVORITE,
+            )
+        )
         s.add(
             WardrobeItem(
                 user_id=keeper,
@@ -608,7 +621,7 @@ async def test_summary_counts_swipes_by_events_and_dau_sees_wardrobe(
 
     mh, _t = _auth(mod)
     summary = (await api.get("/admin/analytics/summary", headers=mh)).json()
-    assert summary["swipes_7d_take"] == 1  # событие живо, хотя favorites-строки нет
+    assert summary["swipes_7d_take"] == 1  # журнал жив, хотя favorites-строки нет
     assert summary["dau_today"] >= 1  # гардеробная активность видна в DAU
 
 
@@ -725,18 +738,37 @@ async def test_app_version_capture_and_admin_breakdown(
         )
     await send(embedded, 7, app_version="0.1.2", update_id=None)
 
+    # D-183, шаг 3а: «открывали» (батч телеметрии) и «активные» (действие) — разные числа. У
+    # OTA-юзера есть действие (вещь в гардероб), у юзера встроенного бандла — только заходы.
+    from app.models.enums import WardrobeSourceType
+    from app.models.wardrobe_item import WardrobeItem
+
+    async with sm() as s, s.begin():
+        s.add(
+            WardrobeItem(
+                user_id=ota_user, source_type=WardrobeSourceType.OWN, original_photo_key="w/v.jpg"
+            )
+        )
+
     mh, _t = _auth(mod)
     rows = (await api.get("/admin/analytics/audience", headers=mh)).json()["version_breakdown"]
     got = [
-        (r["platform"], r["app_version"], r["update_id"], r["users_total"], r["active_7d"])
+        (
+            r["platform"],
+            r["app_version"],
+            r["update_id"],
+            r["users_total"],
+            r["opened_7d"],
+            r["active_7d"],
+        )
         for r in rows
     ]
     assert got[:3] == [
-        ("android", "0.1.3", ota.lower(), 1, 1),
-        ("android", "0.1.2", None, 1, 1),
-        ("android", "0.1.0", None, 1, 0),  # старая сборка, но человек пропал: не «сидит»
+        ("android", "0.1.3", ota.lower(), 1, 1, 1),
+        ("android", "0.1.2", None, 1, 1, 0),  # открывала, но ничего не сделала
+        ("android", "0.1.0", None, 1, 0, 0),  # старая сборка, но человек пропал: не «сидит»
     ]
-    assert (None, None, None, 1, 0) in got[3:]  # без батча — честное «неизвестно»
+    assert (None, None, None, 1, 0, 0) in got[3:]  # без батча — честное «неизвестно»
 
 
 async def test_admin_bot_funnel_endpoint(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:

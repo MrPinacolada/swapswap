@@ -13,7 +13,8 @@
    `anya` / ` Anya ` общее — иначе перебор обходил бы лимит регистром.
 6. **Супер-путь с явным `login: null`** — прежний ответ, `tv` в токене, без `must_enroll`.
 7. **Приглашённый с ключом на супер-ручках** — 403 `forbidden` на чтение и запись (AC-24, бэк).
-8. **Учётка CRM не «активна за 30 дней»** в отчёте о себестоимости (AC-25, `_active_30d`).
+8. **Учётка CRM не «активна за 30 дней»** в отчёте о себестоимости (AC-25; с D-183 шаг 3а —
+   `services/activity.py`, прежний `money._active_30d` удалён).
 """
 
 from __future__ import annotations
@@ -100,9 +101,24 @@ async def _key(sm: async_sessionmaker[AsyncSession], user_id: int, tag: bytes) -
 
 
 async def _tryon(sm: async_sessionmaker, uid: int, at: datetime) -> None:
+    """Примерка как в проде: строка результата (расход fashn) и списание из журнала (по нему —
+    «активный», D-183 шаг 3а)."""
+    from app.models.enums import CreditWallet, TryonCreditType
+    from app.models.tryon_credit import TryonCredit
+
     async with sm() as s, s.begin():
         key = f"t/{at.timestamp()}"
         s.add(TryOnResult(user_id=uid, item_id=None, result_key=key, created_at=at))
+        s.add(
+            TryonCredit(
+                user_id=uid,
+                wallet=CreditWallet.TRYON,
+                type=TryonCreditType.SPEND,
+                amount=-1,
+                idempotency_key=f"edges-{uid}-{key}",
+                created_at=at,
+            )
+        )
 
 
 # ── 1. граница месяца в Сводке ───────────────────────────────────────────────────────────────
@@ -295,6 +311,8 @@ async def test_приглашённый_с_ключом_не_супер(
 
 @pytest.mark.asyncio
 async def test_учётка_crm_не_активна_за_30_дней(sm: async_sessionmaker) -> None:
+    """D-183, шаг 3а: «активный» здесь — общее правило `services/activity.py` (примерка в нём —
+    списание из журнала, его пишет `_tryon`)."""
     human = await _user(sm, "+79990000305")
     crm = await _user(sm, "admin:anya", is_moderator=True)
     recent = datetime.now(UTC) - timedelta(days=2)

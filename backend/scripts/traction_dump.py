@@ -13,9 +13,10 @@
 
 Только чтение: транзакция открывается `READ ONLY`, запись база отобьёт сама.
 
-КОГО СЧИТАЕМ. Из людей вычтены учётки CRM (`admin:%`, D-138), свои номера команды (те же, что в
-`funnel_dump.py`) и посевные аккаунты (`is_seed`, D-86), если не задан SEED=1. Удалённые
-аккаунты (`deleted_at`) показаны отдельной строкой и в «живые» не входят.
+КОГО СЧИТАЕМ — `activity.counted_where`, одно правило с CRM и остальными скриптами (D-183, шаг 3а):
+из людей вычтены учётки CRM (`admin:%`, D-138), модераторы, свои номера команды, демо-аккаунт
+ревью сторов и посевные аккаунты (`is_seed`, D-86), если не задан SEED=1. Удалённые аккаунты
+(`deleted_at`) показаны отдельной строкой и в «живые» не входят.
 
 ЧЕГО ЗДЕСЬ НЕТ, И ЭТО НАДО ЧИТАТЬ ДО ВЫВОДОВ:
 
@@ -41,8 +42,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-#: Свои аккаунты команды — один список на CRM и все скрипты (`app/services/activity.py`, D-183).
-from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
+#: «Кого считаем» — одно правило на CRM и все скрипты (`app/services/activity.py`, D-183, шаг 3а).
+from app.services.activity import counted_where, excluded_phones  # noqa: E402
 
 WEEKS = 10
 
@@ -86,11 +87,11 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     from sqlalchemy.ext.asyncio import create_async_engine
 
     with_seed = os.environ.get("SEED") == "1"
-    phones = ", ".join(f"'{p}'" for p in EXCLUDE_PHONES)
-    # Предикат «человек в счёте» на alias `u`. Номера — константы модуля, не ввод.
-    counted = f"u.phone NOT LIKE 'admin:%' AND u.phone NOT IN ({phones})" + (
-        "" if with_seed else " AND u.is_seed = false"
-    )
+    # Номера команды и демо-аккаунта — для строки «вычтены»; сам предикат — `counted_where`.
+    phones = ", ".join(f"'{p}'" for p in excluded_phones())
+    # Предикат «человек в счёте» на alias `u` (и `g` у отдающей в сделках) — `activity`.
+    counted = counted_where(with_seed=with_seed)
+    counted_giver = counted_where(with_seed=with_seed, alias="g")
     live = f"{counted} AND u.deleted_at IS NULL"
     now = datetime.now(UTC)
 
@@ -109,10 +110,14 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         print("=" * 78)
         excl = await one(
             "SELECT count(*) FILTER (WHERE u.phone LIKE 'admin:%') AS crm, "
+            "count(*) FILTER (WHERE u.is_moderator AND u.phone NOT LIKE 'admin:%') AS mods, "
             f"count(*) FILTER (WHERE u.phone IN ({phones})) AS own, "
             "count(*) FILTER (WHERE u.is_seed) AS seed FROM users u"
         )
-        print(f"  вычтены: учётки CRM {excl.crm}, свои номера {excl.own}")
+        print(
+            f"  вычтены: учётки CRM {excl.crm}, модераторы {excl.mods}, "
+            f"номера команды и демо {excl.own}"
+        )
         print(f"  посевные: {'ВКЛЮЧЕНЫ (SEED=1)' if with_seed else f'вычтены, {excl.seed}'}")
 
         # ── ЛЮДИ ──────────────────────────────────────────────────────────────────────────
@@ -553,7 +558,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "count(*) FILTER (WHERE d.status = 'CANCELLED') AS cancelled, "
             "count(DISTINCT d.receiver_id) FILTER (WHERE d.status = 'COMPLETED') AS receivers "
             "FROM deals d JOIN users g ON g.id = d.giver_id JOIN users u ON u.id = d.receiver_id "
-            f"WHERE {counted} AND {counted.replace('u.', 'g.')}"
+            f"WHERE {counted} AND {counted_giver}"
         )
         _row("заявок «Хочу забрать» (сделок) всего", deals.created)
         _row("... за 30 дней", deals.created30)

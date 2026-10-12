@@ -14,17 +14,25 @@ class DayCount(BaseModel):
 
 
 class SummaryOut(BaseModel):
+    """Главная «Аналитики». D-183, шаг 3а: все окна «7d» — скользящие 7 московских дней (D−6…D),
+    люди — только в счёте (`activity.counted_where`), источники — те же, что у «активных»."""
+
     tz: str  # "Europe/Moscow" — явный маркер расхождения с UTC-бакетом liquidity-когорты
     dau_today: int
     dau_yesterday: int
     wau_7d: int
     dau_series: list[DayCount]  # 14 дней, для спарклайна
-    swipes_7d_take: int
-    swipes_7d_skip: int
+    swipes_7d_take: int  # Даром: сердечки в колоде (`item_interactions`, вид darom_like)
+    swipes_7d_skip: int  # Даром: смахивания (вид darom_skip)
+    # Shop вместе с Kids (Kids входит в Shop; отдельно на «Обзоре» не выделяем).
+    shop_swipes_7d_heart: int  # Shop: сердечки (`shop_interactions`, вид shop_heart)
+    shop_swipes_7d_skip: int  # Shop: пропуски (вид shop_skip)
+    # Сделки Даром — только между людьми в счёте (обе стороны): заявки по дате заявки, принятые
+    # по дате принятия, переданные (любым путём, включая автозачёт) по дате закрытия.
     deals_7d_requested: int
     deals_7d_accepted: int
     deals_7d_completed: int
-    items_7d_uploaded: int
+    items_7d_uploaded: int  # вещи, выложенные в Даром (вид item_upload)
     liquidity_14d_activated: int
     liquidity_14d_handed_over_72h: int
     liquidity_14d_pct: float | None
@@ -69,20 +77,27 @@ class PlatformRow(BaseModel):
 class AppVersionRow(BaseModel):
     """D-161: сколько людей на какой сборке и OTA. `app_version=None` — клиент ещё не прислал
     версию (бандл до D-161 или ни одного батча). `update_id=None` при версии — встроенный бандл
-    сборки, OTA поверх не применялась. `active_7d` — был хоть один батч за 7 дней МСК: без этого
-    числа «сидят на старой сборке» не отличить от «перестали открывать приложение»."""
+    сборки, OTA поверх не применялась. Человек считается по сборке своего последнего батча.
+
+    D-183, шаг 3а: два разных числа. `opened_7d` — «Открывали за 7 дн»: был хоть один батч
+    телеметрии за 7 московских дней (`last_app_seen_on`); без него «сидят на старой сборке» не
+    отличить от «перестали открывать приложение». `active_7d` — «Активных за 7 дн»: сделали хоть
+    одно действие за 7 скользящих московских дней (`services/activity.py`). До 13.10 под именем
+    `active_7d` отдавалось то, что теперь `opened_7d`."""
 
     platform: str | None
     app_version: str | None
     update_id: str | None
     update_created_at: datetime | None
     users_total: int
+    opened_7d: int
     active_7d: int
 
 
 class AudienceOut(BaseModel):
-    """Люди и адопция гардероба/примерки. «Пользователь» здесь = живой обычный аккаунт:
-    без посевных (is_seed), без модераторов, без удалённых и без демо-аккаунта Apple-ревью."""
+    """Люди и адопция гардероба/примерки. «Пользователь» здесь = человек в счёте
+    (`activity.counted_where`: без посевных, учёток CRM, модераторов, номеров команды и
+    демо-аккаунта ревью сторов, D-183) с живым аккаунтом (без удалённых)."""
 
     users_total: int
     users_new_today: int
@@ -278,10 +293,13 @@ class PaybackFactsOut(BaseModel):
     отталкивается. Сам сценарий считается в CRM — допущения (доля покупающих, комиссия магазина)
     вводит владелец, сервер их не знает и не хранит.
 
-    Посевные и учётки CRM исключены везде, где речь о людях."""
+    Люди, их платежи, примерки, образы и вещи — только люди в счёте (`activity.counted_where`,
+    D-183): без посевных, учёток CRM, модераторов, номеров команды и демо-аккаунта. Окна «за
+    `days`» по людям — `days` московских дней, включая сегодня."""
 
     days: int
-    #: Открывали приложение за `days` дней (`users.last_app_seen_on`, D-161). Это НЕ «активные»
+    #: Открывали приложение за `days` московских дней, включая сегодня, — то же окно, что у
+    #: `active_users` (`users.last_app_seen_on`, D-161). Это НЕ «активные»
     #: (D-183: активный сделал действие, см. `active_users`): человек мог открыть и закрыть.
     #: Имя историческое и остаётся ради калькулятора CRM (`AnalyticsPaybackPage.vue` подписывает
     #: его «открывали приложение»); то же число под честным именем — `app_openers`.
@@ -448,7 +466,12 @@ class MoneyOut(BaseModel):
     max_per_user_lifetime_rub: float
     max_per_user_daily_rub: float
     infra_monthly_rub: float
+    #: Постоянные расходы в месяц ÷ `active_users_30d`.
     infra_per_active_user_rub: float
+    #: D-183, шаг 3а: активные за 30 скользящих московских дней по общему правилу
+    #: (`services/activity.py`: действия в Shop, Даром, гардеробе и примерке; без автоподбора
+    #: образов дня; без посевных, учёток CRM, модераторов, команды и демо-аккаунта). До 13.10 тут
+    #: был свой счёт (без Shop, с образами дня, 30×24 часа, с командой) — число скачком изменилось.
     active_users_30d: int
     avg_per_user_rub: float
     median_per_user_rub: float

@@ -43,6 +43,7 @@ from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
 from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
+from app.services import activity
 from app.services.fx import FxRate
 
 #: Оценка выходных токенов одного vision-прохода: модель возвращает форс-тул с десятком коротких
@@ -658,7 +659,12 @@ async def report(
     revenue_total = sum(x.revenue_rub for x in rows)
     spend_total = mandatory_total + neuro_total + fashn_total
 
-    active = await _active_30d(session, include_seed=include_seed)
+    # «Доля постоянных расходов на активного» — делить постоянные на всех когда-либо
+    # зарегистрированных бессмысленно. D-183, шаг 3а: активные — по общему правилу
+    # (`services/activity.py`, 30 скользящих московских дней). Прежний свой счёт (`_active_30d`:
+    # без Shop, с автоподбором образов дня, 30×24 часа, с командой) удалён без пересчёта старым
+    # способом: две формулы рядом снова разъехались бы.
+    active = await activity.active_users(session, days=activity.MAU_DAYS, with_seed=include_seed)
     totals = sorted(x.net_rub for x in rows)
     median = totals[len(totals) // 2] if totals else 0.0
 
@@ -694,27 +700,3 @@ async def report(
         median_per_user_rub=round(median, 2),
         rows=rows,
     )
-
-
-async def _active_30d(session: AsyncSession, *, include_seed: bool) -> int:
-    """Сколько людей за 30 дней что-то делали. Нужно ровно для одной строки — «доля постоянных
-    расходов на активного»; делить 2800 ₽ на всех зарегистрированных когда-либо бессмысленно."""
-    since = datetime.now(UTC) - timedelta(days=30)
-    q = select(func.count(func.distinct(User.id))).where(User.created_at.is_not(None))
-    q = q.where(
-        User.id.in_(
-            select(Item.owner_id)
-            .where(Item.created_at >= since)
-            .union(
-                select(TryOnResult.user_id).where(TryOnResult.created_at >= since),
-                select(Look.user_id).where(Look.created_at >= since),
-                select(WardrobeItem.user_id).where(WardrobeItem.created_at >= since),
-            )
-        )
-    )
-    # Учётки CRM (`admin:*`) — не пользователи (D-138, R-58); посев — по флагу. Не по
-    # `is_moderator`: владелец-даритель с флагом — активный человек, как любой другой.
-    q = q.where(User.phone.not_like(f"{ADMIN_PHONE_PREFIX}%"))
-    if not include_seed:
-        q = q.where(User.is_seed.is_(False))
-    return int((await session.execute(q)).scalar() or 0)

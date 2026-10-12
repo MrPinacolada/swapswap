@@ -19,8 +19,9 @@
 люди считаются по таблицам, а касса — счётчиком событий; сравнивать их можно как порядок
 величин, делить одно на другое — нет. Пометка едет в ответе, а не только здесь.
 
-Из всех чисел исключены посевные аккаунты и учётки CRM (телефон `admin:*`, D-138): тестовая
-покупка из CRM не должна рисовать выручку.
+Люди и деньги считаются только по людям в счёте (`activity.counted_where`, D-183, шаг 3а):
+без посевных, учёток CRM (D-138), модераторов, номеров команды и демо-аккаунта — тестовая
+покупка из CRM или своего аккаунта не должна рисовать выручку.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from app.models.enums import CreditWallet, PaymentStatus, TryonCreditType
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit as TC
 from app.models.user import User
+from app.services import activity
 
 WINDOWS: tuple[int | None, ...] = (7, 30, None)
 PLATFORMS: tuple[str, ...] = ("all", "android", "ios", "unknown")
@@ -83,8 +85,9 @@ WALLETS: tuple[WalletSpec, ...] = (
 
 
 def _real_users() -> Any:
-    """id людей, которых считаем: не посев и не учётка CRM (критерий как у метрики №1)."""
-    return select(User.id).where(User.is_seed.is_(False), User.phone.not_like("admin:%"))
+    """id людей, которых считаем: `activity.counted_where` (D-183, шаг 3а — одно правило на все
+    ручки CRM). Удалённых не выбрасывает: их покупки и примерки были на самом деле."""
+    return activity.counted_user_ids()
 
 
 def _since(days: int | None) -> datetime | None:

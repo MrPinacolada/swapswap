@@ -276,14 +276,20 @@ export interface AnalyticsDayCount {
   count: number
 }
 
+/** Все окна «7 дней» здесь — 7 скользящих московских дней, включая сегодня (D−6…D); люди только
+ *  те, кто в счёте (`activity.counted_where`, шаг 3а аналитики v2). */
 export interface AnalyticsSummary {
   tz: string
   dau_today: number
   dau_yesterday: number
   wau_7d: number
   dau_series: AnalyticsDayCount[]
+  /** Только Даром (до шага 3а были «все свайпы», а по факту тоже только Даром). */
   swipes_7d_take: number
   swipes_7d_skip: number
+  /** Shop вместе с Kids: в журнале решений Shop разбивки по лентам нет. */
+  shop_swipes_7d_heart: number
+  shop_swipes_7d_skip: number
   deals_7d_requested: number
   deals_7d_accepted: number
   deals_7d_completed: number
@@ -293,8 +299,9 @@ export interface AnalyticsSummary {
   liquidity_14d_pct: number | null
 }
 
-/** Люди + адопция гардероба/примерки. «Пользователь» = живой обычный аккаунт
- *  (без посевных, модераторов, удалённых и демо-аккаунта ревью) — зеркало AudienceOut. */
+/** Люди + адопция гардероба/примерки. «Пользователь» = живой обычный аккаунт (без посевных,
+ *  учёток CRM, номеров команды, модераторов, удалённых и демо-аккаунта ревью; шаг 3а) — зеркало
+ *  AudienceOut. */
 export interface AnalyticsAcquisitionRow {
   source: string | null
   medium: string | null
@@ -356,7 +363,8 @@ export interface AppVersionRow {
   update_id: string | null // null при версии = встроенный бандл сборки, OTA не применялась
   update_created_at: string | null // когда опубликован этот OTA (ISO)
   users_total: number
-  active_7d: number // открывали приложение за 7 дней МСК
+  opened_7d: number // открывали приложение за 7 московских дней (до шага 3а жило в `active_7d`)
+  active_7d: number // активные по действиям за 7 московских дней (шаг 3а)
 }
 
 export interface BotFunnelWindow {
@@ -887,10 +895,12 @@ export interface PaybackPack {
 
 export interface PaybackFacts {
   days: number
-  /** Открывали приложение (D-183: исторически «активные» калькулятора); то же, что `app_openers`. */
+  /** @deprecated Открывали приложение под старым именем (D-183: исторически «активные»
+   *  калькулятора); то же, что `app_openers`. Калькулятор считает от `active_users` (шаг 3а). */
   mau: number
+  /** Открывали приложение за окно. Не активные: открыть приложение не действие. */
   app_openers: number
-  /** Активные по D-183: хотя бы одно действие за окно. */
+  /** Активные по D-183: хотя бы одно действие за окно. От них считает калькулятор. */
   active_users: number
   new_users: number
   shop_out_clicks: number
@@ -936,6 +946,8 @@ export interface MoneyOut {
   max_per_user_daily_rub: number
   infra_monthly_rub: number
   infra_per_active_user_rub: number
+  /** Общее правило активных с 13.10 (`activity`): 30 скользящих московских дней, действие в любой
+   *  ленте, гардеробе или примерке, без автоподбора образа дня, только люди в счёте. */
   active_users_30d: number
   avg_per_user_rub: number
   median_per_user_rub: number

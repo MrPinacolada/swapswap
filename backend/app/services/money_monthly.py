@@ -14,10 +14,15 @@
 3. **`null` ≠ 0.** Месяц до инструментовки фичи (`no_data_before`) — `null`, а не ноль: «мы не
    считали» и «было ноль» — разные новости. Деление на ноль — тоже `null` (Excel `IF(x>0,…,"")`).
 
-Активные за месяц (`_active_in_month`) — тот же union источников, что у `money._active_30d`, но
-по календарному месяцу и БЕЗ учёток CRM (`admin:*`, security R-58). Это НОВАЯ функция, а не
-переиспользование скользящего окна: «за 30 дней» и «за месяц» по построению разойдутся, и рядом
-без разных подписей их показывать нельзя (BA 02 §2.1).
+Активные за месяц (`_active_in_month`) — общее правило `services/activity.py` (D-183, шаг 3а):
+те же действия (Shop, Даром, гардероб, свои образы, примерки; без автоподбора образа дня) и те же
+люди (без посевных, учёток CRM, модераторов, номеров команды и демо-аккаунта), что у «активных»
+везде в CRM, но окно — календарный месяц по Москве, а не скользящие 30 дней: «за 30 дней» и «за
+месяц» по построению разойдутся, и рядом без разных подписей их показывать нельзя (BA 02 §2.1).
+
+Расход по фичам считается шире: `_excluded_users` выкидывает только учётки CRM и посев. Вызовы
+модератора с личным номером или номера команды — настоящие деньги (ревью 14 W-1), и из расхода
+они не пропадают, хотя активными не считаются.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Select, and_, case, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -37,12 +42,11 @@ from app.models.enums import WardrobeSourceType
 from app.models.feature_quota_hit import FeatureQuotaHit
 from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
-from app.models.look import Look
 from app.models.tryon_result import TryOnResult
 from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_money import ChannelTotals
-from app.services import money, money_tables
+from app.services import activity, money, money_tables
 from app.services.fx import FxRate
 
 TZ = "Europe/Moscow"
@@ -226,9 +230,10 @@ def _since_utc(day: date) -> datetime:
 
 
 def _excluded_users(include_seed: bool) -> Select[tuple[int]]:
-    """Учётки CRM (`admin:{login}`) — всегда вне счёта (R-58); посевные — по флагу `seed=true`.
-    Критерий — префикс телефона, не `is_moderator`: флаг стоит и на личном аккаунте владельца,
-    а он — обычный активный человек (ревью 14 W-1)."""
+    """Чей РАСХОД по фичам не в счёте: учётки CRM (`admin:{login}`) — всегда (R-58); посевные —
+    по флагу `seed=true`. Критерий — префикс телефона, не `is_moderator`: вызовы fashn и нейро с
+    личного аккаунта владельца — настоящие деньги (ревью 14 W-1). «Активных» это не касается: их
+    считает `activity` (D-183, шаг 3а, модераторы там не люди)."""
     cond: ColumnElement[bool] = User.phone.like(f"{ADMIN_PHONE_PREFIX}%")
     if not include_seed:
         cond = or_(cond, User.is_seed.is_(True))
@@ -238,26 +243,11 @@ def _excluded_users(include_seed: bool) -> Select[tuple[int]]:
 async def _active_in_month(
     session: AsyncSession, start: datetime, end: datetime, *, include_seed: bool
 ) -> int:
-    """Активные за календарный месяц: DISTINCT user_id из union четырёх таблиц (те же источники,
-    что у `money._active_30d`) с `created_at ∈ [start, end)`. Без посевных (по умолчанию) и без
-    учёток CRM (всегда)."""
-
-    def between(col: Any) -> Any:
-        return and_(col >= start, col < end)
-
-    q = select(func.count(func.distinct(User.id))).where(
-        User.id.in_(
-            select(Item.owner_id)
-            .where(between(Item.created_at))
-            .union(
-                select(TryOnResult.user_id).where(between(TryOnResult.created_at)),
-                select(Look.user_id).where(between(Look.created_at)),
-                select(WardrobeItem.user_id).where(between(WardrobeItem.created_at)),
-            )
-        ),
-        User.id.notin_(_excluded_users(include_seed)),
-    )
-    return int((await session.execute(q)).scalar() or 0)
+    """Активные за календарный месяц [`start`, `end`) — границы из `month_bounds_utc` (полночь
+    МСК 1-го числа). D-183, шаг 3а: действия и «кого считаем» — общее правило
+    `services/activity.py`, своего списка источников здесь нет. Окно другое (календарный месяц,
+    а не скользящие 30 дней), поэтому число и подписывается иначе (BA 02 §2.1)."""
+    return await activity.active_users_between(session, start, end, with_seed=include_seed)
 
 
 # ── источники по фичам ───────────────────────────────────────────────────────────────────────
@@ -1023,8 +1013,13 @@ EXPLAIN: dict[str, str] = {
     "month_now.variable_rub": "сумма расхода по всем фичам за выбранный месяц",
     "month_now.total_rub": "постоянные + расход на фичи за месяц",
     "month_now.active_users": (
-        "людей, что-то сделавших в этом календарном месяце по Москве: выложили вещь, "
-        "примерили, собрали образ или пополнили гардероб (без посевных и учёток CRM)"
+        "людей, сделавших хоть одно действие в этом календарном месяце по Москве, по тому же "
+        "правилу, что «активные» во всей CRM: решения в лентах Shop и Даром, уход в магазин, "
+        "поиск, заявки и шаги сделки, чат, вещь в Даром или в гардероб, свой образ, примерка "
+        "(без образа дня от автоподбора; без посевных, учёток CRM, модераторов, команды и "
+        "демо-аккаунта). Свайпы и решения в лентах пишутся с 25.09.2026 и хранятся 90 дней, "
+        "поэтому месяцы до октября 2026 и месяцы старше трёх месяцев занижены по людям, "
+        "которые только свайпали"
     ),
     "month_now.per_active_rub": "постоянные + расход на фичи за месяц ÷ активных за месяц",
     "month_now.variable_per_active_rub": "расход на фичи за месяц ÷ активных за месяц",

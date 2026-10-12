@@ -8,7 +8,9 @@
 3. **До инструментовки — `null`, не 0.** «Мы не считали» и «было ноль» — разные новости.
 4. **Ретрай модерации — второй оплаченный проход**, `text_only` — не проход.
 5. **Прогноз не растит постоянные**, деление на ноль — прочерк, при пустых данных сводка не падает.
-6. **Учётки CRM не активные** — ни в сетке, ни в отчёте, независимо от `seed`.
+6. **Учётки CRM не активные** — ни в сетке, ни в отчёте, независимо от `seed`. С D-183 (шаг 3а)
+   активные за месяц — общее правило `services/activity.py`: модераторы и номера команды тоже
+   не активные (их расход в сетке остаётся), Shop — активность, образ дня от автоподбора — нет.
 7. **Граница инструментовки — день, не месяц.** До неё — боевые таблицы/события прогона, с неё —
    журнал; внутри одного месяца оба складываются. Примерка образа до границы считается по дате
    ПРОГОНА (события), а не по дате создания образа (прод 2026-09-07: 0 при 17 вызовах). Месяц с
@@ -21,6 +23,7 @@
 
 from __future__ import annotations
 
+import itertools
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -32,7 +35,15 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
-from app.models.enums import BgStatus, ItemStatus, LookSlot, WardrobeSourceType
+from app.models.enums import (
+    BgStatus,
+    CreditWallet,
+    ItemStatus,
+    LookSlot,
+    ShopInteractionOutcome,
+    TryonCreditType,
+    WardrobeSourceType,
+)
 from app.models.feature_quota_hit import FeatureQuotaHit
 from app.models.feature_usage import FeatureUsage
 from app.models.fixed_cost import FixedCost
@@ -41,6 +52,8 @@ from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.money_setting import MoneySetting
+from app.models.shop_interaction import ShopInteraction
+from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -64,11 +77,27 @@ async def _user(sm: async_sessionmaker[AsyncSession], phone: str, **kw: object) 
         return u.id
 
 
-async def _tryon(sm: async_sessionmaker, uid: int, at: datetime) -> None:
+_SPEND_SEQ = itertools.count()
+
+
+async def _tryon(sm: async_sessionmaker, uid: int, at: datetime, *, spend: bool = True) -> None:
+    """Примерка как в проде: строка результата (по ней — расход fashn) и списание из журнала
+    (по нему — «активный», D-183 шаг 3а). `spend=False` — только строка результата."""
     async with sm() as s, s.begin():
         s.add(
             TryOnResult(user_id=uid, item_id=None, result_key=f"t/{at.timestamp()}", created_at=at)
         )
+        if spend:
+            s.add(
+                TryonCredit(
+                    user_id=uid,
+                    wallet=CreditWallet.TRYON,
+                    type=TryonCreditType.SPEND,
+                    amount=-1,
+                    idempotency_key=f"mm-spend-{next(_SPEND_SEQ)}",
+                    created_at=at,
+                )
+            )
 
 
 async def _item(sm: async_sessionmaker, uid: int, meta: dict | None, at: datetime) -> int:
@@ -306,12 +335,14 @@ class TestFeaturesGrid:
         assert detect.quota_hits_events == [None, None, None] and detect.quota_hits_note == ""
 
     async def test_посевные_и_учётки_crm(self, sm: async_sessionmaker) -> None:
-        # AC-25: модератор — никогда; посев — по флагу.
+        # AC-25: учётка CRM — никогда; посев — по флагу.
         seed = await _user(sm, "+79990000205", is_seed=True)
         mod = await _user(sm, "admin:anya", is_moderator=True)
         human = await _user(sm, "+79990000206")
-        # Ревью 14 W-1: владелец-модератор с реальным телефоном — обычный активный человек;
-        # критерий «учётка CRM» — префикс `admin:`, не флаг.
+        # Ревью 14 W-1: вызовы владельца-модератора с реальным телефоном — настоящие деньги, в
+        # расходе остаются (критерий расхода — префикс `admin:`, не флаг). Но активным он не
+        # считается: D-183, шаг 3а, решение владельца 12.10 — «модераторы пользователями не
+        # считаются нигде» (активных считает `services/activity.py`).
         owner = await _user(sm, "+79990000208", is_moderator=True)
         aug = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
         for uid in (seed, mod, human, owner):
@@ -323,8 +354,64 @@ class TestFeaturesGrid:
             withseed = await money_monthly.features_grid(
                 s, get_settings(), RATE, months=1, end_month="2026-08", include_seed=True, now=NOW
             )
-        assert _by_key(plain, "tryon_feed").calls == [2] and plain.active_users == [2]
-        assert _by_key(withseed, "tryon_feed").calls == [3] and withseed.active_users == [3]
+        assert _by_key(plain, "tryon_feed").calls == [2] and plain.active_users == [1]
+        assert _by_key(withseed, "tryon_feed").calls == [3] and withseed.active_users == [2]
+
+    async def test_активные_за_месяц_по_общему_правилу(self, sm: async_sessionmaker) -> None:
+        # D-183, шаг 3а: помесячные активные — те же действия и те же люди, что «активные» во
+        # всей CRM (`services/activity.py`), окно — календарный месяц по Москве. Считаются:
+        # свайп Shop (раньше Shop не было вовсе) и примерка по списанию из журнала. Не
+        # считаются: модератор с обычным номером, номер команды, строка результата примерки без
+        # списания (раньше считалась), образ дня от автоподбора (раньше считался).
+        from app.services import activity
+
+        aug = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
+        shopper = await _user(sm, "+79990000260")
+        spender = await _user(sm, "+79990000261")
+        result_only = await _user(sm, "+79990000262")
+        daily = await _user(sm, "+79990000263")
+        owner = await _user(sm, "+79990000264", is_moderator=True)
+        team = await _user(sm, activity.TEAM_PHONES[0])
+        border = await _user(sm, "+79990000265")
+        await _tryon(sm, spender, aug)
+        await _tryon(sm, result_only, aug, spend=False)
+        async with sm() as s, s.begin():
+            s.add(
+                ShopInteraction(
+                    user_id=shopper,
+                    outcome=ShopInteractionOutcome.HEART,
+                    lane="ADULT",
+                    created_at=aug,
+                )
+            )
+            s.add(Look(user_id=daily, title="Образ дня", daily_on=aug.date(), created_at=aug))
+            for uid in (owner, team):
+                s.add(
+                    ShopInteraction(
+                        user_id=uid,
+                        outcome=ShopInteractionOutcome.SKIP,
+                        lane="ADULT",
+                        created_at=aug,
+                    )
+                )
+                s.add(Look(user_id=uid, title="Свой", created_at=aug))
+            # 31 августа 21:30 UTC = 1 сентября 00:30 MSK: это сентябрь, не август.
+            s.add(
+                ShopInteraction(
+                    user_id=border,
+                    outcome=ShopInteractionOutcome.SKIP,
+                    lane="ADULT",
+                    created_at=datetime(2026, 8, 31, 21, 30, tzinfo=UTC),
+                )
+            )
+        async with sm() as s:
+            grid = await money_monthly.features_grid(
+                s, get_settings(), RATE, months=2, end_month="2026-09", now=NOW
+            )
+        assert grid.months == ["2026-08", "2026-09"]
+        assert grid.active_users == [2, 1]  # август: shopper, spender; сентябрь: border
+        # Расход по-прежнему видит обе строки результата: деньги за них потрачены.
+        assert _by_key(grid, "tryon_feed").calls == [2, 0]
 
     async def test_гардероб_и_примерка_из_ленты_после_инструментовки_по_журналу(
         self, sm: async_sessionmaker

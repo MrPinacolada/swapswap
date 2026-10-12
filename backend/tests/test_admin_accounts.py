@@ -778,22 +778,25 @@ async def test_public_profile_visible_for_moderator_with_real_phone(
     assert (await api.get(f"/users/{owner}/items", headers=hdr)).status_code == 200
 
 
-async def test_liquidity_cohort_counts_owner_moderator_but_not_admin_row(
+async def test_liquidity_cohort_counts_neither_owner_moderator_nor_admin_row(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ревью 14 W-1 / прод-линия 16 M-1: главная метрика MVP (% вещей, нашедших хозяина за
-    72 ч) исключает `admin:*`, но НЕ владельца-модератора с реальным телефоном и вещами."""
+    """Главная метрика MVP (% вещей, нашедших хозяина за 72 ч) считает только вещи людей в
+    счёте (`activity.counted_where`). Решение владельца 12.10 №4 (D-183, шаг 3а): модераторы
+    пользователями не считаются нигде, поэтому вещь владельца-модератора с реальным телефоном
+    выпадает так же, как вещь учётки CRM (до 3а — ревью 14 W-1 её оставляло)."""
     from app.models.category import Category
     from app.models.enums import ItemStatus
     from app.models.item import Item
 
     sid, super_hdr = await _super(sm, monkeypatch, "+79995550035")
     crm_uid, _inv, _tok = await _enroll(api, super_hdr, "anya")
+    plain_uid = await _user(sm, "+79995550036")
     async with sm() as s, s.begin():
         cat = Category(key="LIQ_ADMIN_TEST", name="Куртки", base_price_points=10)
         s.add(cat)
         await s.flush()
-        for uid in (sid, crm_uid):
+        for uid in (sid, crm_uid, plain_uid):
             u = await s.get(User, uid)
             assert u is not None
             u.city = "moscow"

@@ -260,7 +260,9 @@ async def test_paid_report_people_windows_packs(
     look = wallets["look"]
     assert look["free_rule"] == "1 бесплатный образ у каждого"
     lp = {p["platform"]: p for p in look["people"]}
-    assert lp["all"]["granted_free"] == 5  # у каждого живого: A, B, C, D + модератор
+    # У каждого живого: A, B, C, D. Модератор — не пользователь (D-183, шаг 3а, решение
+    # владельца 12.10: «модераторы пользователями не считаются нигде»).
+    assert lp["all"]["granted_free"] == 4
     assert lp["all"]["used_free"] == 2 and lp["all"]["exhausted_free"] == 2  # A, C
     assert lp["all"]["bought"] == 1 and lp["all"]["repeat_buyers"] == 1  # A: look_5 и look_1
     assert lp["all"]["on_zero_now"] == 1  # C: бесплатный потрачен, платных нет

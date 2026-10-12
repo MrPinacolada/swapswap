@@ -12,7 +12,9 @@
     SHOW_IDS=1 python scripts/core_users_dump.py          # добавить user_id (только для себя, не пересылать)
 
 КОГО СЧИТАЕМ. В отличие от дашборда, команда и посевные аккаунты НЕ выбрасываются, а помечаются
-(`profile.is_team`); `meta.count_dashboard` — сколько из списка совпадает с дашбордом.
+(`profile.is_team`); `meta.count_dashboard` — сколько из списка совпадает с дашбордом. «Команда» —
+всё, что `activity.counted_where` выносит из счёта, кроме посева: учётки CRM, модераторы, номера
+команды, демо-аккаунт.
 
 ПРИВАТНОСТЬ. Ни телефона, ни имени, ни Telegram, ни координат. Идентификатор — `id`, HMAC от
 user_id на jwt_secret: стабилен между прогонами, без секрета не обращается. Текста поисковых
@@ -54,9 +56,14 @@ if str(_HERE) not in sys.path:
 
 from liveness_dump import _resolve_url  # noqa: E402
 
-# Действия и номера команды — одно определение с CRM и liveness_dump (D-183).
-from app.services.activity import ACTIONS, SWIPE_KEYS, TZ, raw_union_sql  # noqa: E402
-from app.services.activity import TEAM_PHONES as EXCLUDE_PHONES  # noqa: E402
+# Действия и «кого считаем» — одно определение с CRM и liveness_dump (D-183).
+from app.services.activity import (  # noqa: E402
+    ACTIONS,
+    SWIPE_KEYS,
+    TZ,
+    counted_where,
+    raw_union_sql,
+)
 
 WINDOW = 30
 LABEL = {key: label for key, label, _s in ACTIONS}
@@ -285,7 +292,11 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     )
     swipe_kinds = ", ".join(f"'{k}'" for k in SWIPE_KEYS)
     win = f"now() - interval '{WINDOW} days'"
-    team = list(EXCLUDE_PHONES)
+    # «Команда» = вне счёта дашборда по любой причине, кроме посева (тот помечается отдельно):
+    # учётки CRM, модераторы, номера команды, демо-аккаунт (D-183, шаг 3а). Иначе
+    # `meta.count_dashboard` разошёлся бы с дашбордом на модераторах.
+    team_sql = f"NOT ({counted_where(with_seed=True, alias='u')})"
+    by_team_sql = f"NOT ({counted_where(with_seed=True, alias='ru')})"
 
     engine = create_async_engine(url)
     async with engine.connect() as conn:
@@ -311,21 +322,19 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "SELECT u.id, u.created_at, u.last_platform, u.city, u.acq_source, u.acq_medium, "
                 "u.acq_campaign, u.is_seed, u.deleted_at, u.trans_border_consent, u.telegram_consent, "
                 "u.feed_position, u.last_app_seen_on, u.tryon_model_key, "
-                "(u.phone LIKE 'admin:%' OR u.phone = ANY(:team)) AS team "
+                f"{team_sql} AS team "
                 "FROM users u WHERE u.id = ANY(:ids)",
                 ids=ids,
-                team=team,
             )
         }
         invited = {
             r["uid"]: r
             for r in await q(
                 "SELECT r.invitee_user_id AS uid, "
-                "(ru.phone LIKE 'admin:%' OR ru.phone = ANY(:team)) AS by_team, ru.is_seed AS by_seed "
+                f"{by_team_sql} AS by_team, ru.is_seed AS by_seed "
                 "FROM referrals r JOIN users ru ON ru.id = r.referrer_user_id "
                 "WHERE r.invitee_user_id = ANY(:ids)",
                 ids=ids,
-                team=team,
             )
         }
         tokens = {

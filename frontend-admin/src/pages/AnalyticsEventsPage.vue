@@ -78,6 +78,15 @@ const KNOWN_EVENTS = [
   'client:tap',
   'client:tryon_viewed',
   'client:undo',
+  // Аналитика v2, волны 1–2 (D-183): имена сверены с CLIENT_PROP_SCHEMAS в services/analytics.py.
+  'client:episode_start',
+  'client:feed_switch',
+  'client:deck_end',
+  'client:product_open',
+  'client:tryon_photo_picked',
+  'client:look_tryon_result_viewed',
+  'client:chat_open',
+  'client:ota_update',
 ]
 </script>
 
