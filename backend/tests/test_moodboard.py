@@ -593,19 +593,26 @@ async def test_skewed_events_dropped_answers_kept(api: httpx.AsyncClient, sm: SM
 
 
 async def test_upload_lock_released_only_by_owner() -> None:
-    """Security N-1: загрузка, пережившая срок своего лока, не снимает лок следующей загрузки."""
-    from app.core.redis import redis
+    """Security N-1: загрузка, пережившая срок своего лока, не снимает лок следующей загрузки.
+    Свой клиент Valkey на тест: глобальный `app.core.redis.redis` в полном прогоне держит
+    соединения от чужого event loop (префлайт 12.10)."""
+    from redis.asyncio import Redis
 
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
     key = "rl:moodboard:upl:987654"
-    await redis.delete(key)
-    async with ratelimit.moodboard_upload_slot(redis, application_id=987654):
-        # Наш лок истёк, его занял другой запрос.
-        await redis.set(key, "чужой", ex=30)
-    assert await redis.get(key) in ("чужой", b"\xd1\x87\xd1\x83\xd0\xb6\xd0\xbe\xd0\xb9")
-    await redis.delete(key)
-    async with ratelimit.moodboard_upload_slot(redis, application_id=987654):
-        pass
-    assert await redis.get(key) is None
+    try:
+        await redis.delete(key)
+        async with ratelimit.moodboard_upload_slot(redis, application_id=987654):
+            # Наш лок истёк, его занял другой запрос.
+            await redis.set(key, "чужой", ex=30)
+        assert await redis.get(key) == "чужой"
+        await redis.delete(key)
+        async with ratelimit.moodboard_upload_slot(redis, application_id=987654):
+            pass
+        assert await redis.get(key) is None
+    finally:
+        await redis.delete(key)
+        await redis.aclose()
 
 
 async def test_lone_surrogate_422(api: httpx.AsyncClient, sm: SM) -> None:
