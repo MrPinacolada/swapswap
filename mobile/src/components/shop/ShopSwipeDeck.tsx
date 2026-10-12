@@ -20,6 +20,7 @@ import Animated, {
 import { prepareProductPhotos } from '../../api/shop';
 import { deckNeedsMore, deckTailView, DECK_TAIL_COPY } from '../../lib/deckTail';
 import type { DeckTail } from '../../lib/deckTail';
+import { deckEndEdge } from '../../lib/feedEvents';
 import { CardAttention, SHOP_INFO_OPENED_MIN_MS } from '../../lib/feedSignals';
 import type { CardAttentionSnapshot } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
@@ -82,6 +83,9 @@ interface Props {
   onRetry?: () => void;
   /** Что рисовать, когда карточки кончились (кадр 11). */
   endOverlay?: ReactNode;
+  /** Колода долистана до подтверждённого конца: `endOverlay` на экране. Ровно один раз на
+   * опустошение (аналитика v2, `client:deck_end`): не на скелетоне, не на упавшей догрузке. */
+  onDeckEnd?: () => void;
   /** Внешняя пауза dwell-часов: фон приложения, лента не в фокусе, шторка поверх колоды. */
   paused?: boolean;
   /** Разделители стадий поиска (вариант Б): `index` — сколько карточек ПЕРЕД разделителем; когда
@@ -519,6 +523,7 @@ export function ShopSwipeDeck({
   tail,
   onRetry,
   endOverlay,
+  onDeckEnd,
   paused,
   dividers,
   inserts,
@@ -581,6 +586,20 @@ export function ShopSwipeDeck({
     if (onNeedMore && deckNeedsMore(products.length, cursor)) onNeedMore();
   }, [cursor, products.length, onNeedMore]);
 
+  // Аналитика v2: конец колоды — тот кадр, где ниже рисуется `endOverlay`: карточек нет, перед
+  // курсором не стоит разделитель стадии, хвост подтверждён сервером. Защёлка `deckEndEdge`
+  // взводится заново только карточкой: скелетон фонового переопроса не делает конец вторым.
+  const tailView = deckTailView(tail);
+  const deckEndSent = useRef(false);
+  useEffect(() => {
+    const edge = deckEndEdge(deckEndSent.current, {
+      hasCard: current != null,
+      atEnd: divider == null && products.length > 0 && tailView === 'end',
+    });
+    deckEndSent.current = edge.sent;
+    if (edge.send) onDeckEnd?.();
+  }, [current, divider, products.length, tailView, onDeckEnd]);
+
   // Прогрев кэша: все кадры текущей и следующей, первый кадр ещё трёх.
   useEffect(() => {
     const warm = new Set<string>();
@@ -632,12 +651,11 @@ export function ShopSwipeDeck({
   }
 
   if (!current) {
-    const view = deckTailView(tail);
     return (
       <View style={styles.root}>
         <View style={styles.deck}>
           <View style={styles.cardArea}>
-            {view === 'loading' ? (
+            {tailView === 'loading' ? (
               // Страница в пути: силуэт карточки, а не «ты пересмотрела всё» (UX-гейт волны C).
               <View
                 style={styles.cardSlot}
@@ -647,7 +665,7 @@ export function ShopSwipeDeck({
               >
                 <Skeleton width="100%" height="100%" rounded={radius.xl} />
               </View>
-            ) : view === 'failed' && onRetry ? (
+            ) : tailView === 'failed' && onRetry ? (
               <ShopEmptyState
                 title={DECK_TAIL_COPY.failedTitle}
                 body={DECK_TAIL_COPY.failedBody}

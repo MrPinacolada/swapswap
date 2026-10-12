@@ -321,6 +321,7 @@ async def request(
             item_id=item_id,
             deal_id=deal.id,
             props={"source": source} if source else None,
+            actor=user_id,  # D-183: заявку подаёт получатель
         )
         # Trust-profile + countdown data for the giver's accept-card, carried on the WS event so it
         # matches the /deals/incoming fetch (D-13 / D-39). deal_count = the requester's own history.
@@ -379,7 +380,9 @@ async def accept(
         deal.status = DealStatus.AGREED
         deal.accepted_at = datetime.now(UTC)
         item.status = ItemStatus.RESERVED
-        analytics.emit(session, "deal_accepted", item_id=deal.item_id, deal_id=deal.id)
+        analytics.emit(
+            session, "deal_accepted", item_id=deal.item_id, deal_id=deal.id, actor=giver_id
+        )
         # Open the chat with an actionable platform seed (D-25 / UX start-gate).
         chat_service.add_system_message(session, deal.id, chat_service.SEED_AGREED_TEXT)
         # Reaching AGREED is a denominator event for both parties (D-13) → refresh ratings.
@@ -413,7 +416,9 @@ async def decline(
         deal.cancel_reason = DealCancelReason.GIVER_DECLINE
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
-        analytics.emit(session, "deal_declined", item_id=deal.item_id, deal_id=deal.id)  # D-60
+        analytics.emit(  # D-60; D-183: с человеком — отклоняет отдающая
+            session, "deal_declined", item_id=deal.item_id, deal_id=deal.id, actor=giver_id
+        )
         favoriters = tuple(
             await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
         )
@@ -470,6 +475,7 @@ async def withdraw(
             item_id=deal.item_id,
             deal_id=deal.id,
             props={"by": "receiver", "reason": deal.cancel_reason.value},
+            actor=receiver_id,
         )
         favoriters = tuple(
             await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
@@ -495,6 +501,7 @@ async def _settle_to_giver(
     *,
     mark_receiver_confirmed: bool,
     settled_by: DealSettledBy,
+    actor: int | None = None,
 ) -> None:
     """Close a deal in the giver's favour (T3 / T6 / T8-giver): CREDIT the giver (mint),
     COMPLETED, item HANDED_OVER, recompute both ratings. Лена's HOLD stays as her permanent
@@ -527,6 +534,8 @@ async def _settle_to_giver(
         item_id=deal.item_id,
         deal_id=deal.id,
         props={"settled_by": settled_by.value.lower()},
+        # D-183: человек только у «Я забрала» (получатель); автозачёт, спор и CRM — без него.
+        actor=actor,
     )
     await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
 
@@ -557,6 +566,7 @@ async def giver_confirm(
             session_id=session_id,
             item_id=deal.item_id,
             deal_id=deal.id,
+            actor=giver_id,
         )
         await session.flush()
         return _view(deal)
@@ -598,6 +608,7 @@ async def receiver_confirm(
             price,
             mark_receiver_confirmed=True,
             settled_by=DealSettledBy.RECEIVER,
+            actor=receiver_id,
         )
         # D-54: руки честнее фото — «состояние хуже» бьёт по рейтингу отдающего (дискретный
         # D-22-штраф, кумулятивный в User.rating_penalty). Телеметрия обоих исходов даёт
@@ -607,10 +618,20 @@ async def receiver_confirm(
                 session, user_id=deal.giver_id, amount=_settings.condition_mismatch_penalty
             )
             analytics.emit(
-                session, "deal_condition_mismatch", item_id=deal.item_id, deal_id=deal.id
+                session,
+                "deal_condition_mismatch",
+                item_id=deal.item_id,
+                deal_id=deal.id,
+                actor=receiver_id,
             )
         elif condition_ok is True:
-            analytics.emit(session, "deal_condition_ok", item_id=deal.item_id, deal_id=deal.id)
+            analytics.emit(
+                session,
+                "deal_condition_ok",
+                item_id=deal.item_id,
+                deal_id=deal.id,
+                actor=receiver_id,
+            )
         await session.flush()
         return _view(deal, credit=price)  # #13: surface the giver's +N on the WS payload
 
@@ -1210,6 +1231,7 @@ async def cancel(
                 "reason": deal.cancel_reason.value,
                 "exempt": deal.rating_exempt,
             },
+            actor=user_id,
         )
         if user_id == deal.giver_id:
             if not deal.rating_exempt:
@@ -1318,6 +1340,7 @@ async def cascade_delete_item(
                     "reason": DealCancelReason.OWNER_WITHDREW.value,
                     "exempt": d.rating_exempt,
                 },
+                actor=owner_id,  # D-183: отменила снятием вещи хозяйка
             )
             affected.append(d.receiver_id)
         favoriters = tuple(
@@ -1336,6 +1359,7 @@ async def cascade_delete_item(
                 "cancelled_deals": len(live),
                 "had_activation": was_active,
             },
+            actor=owner_id,
         )
         for receiver_id in affected:
             await _recompute_ratings(session, owner_id, receiver_id)

@@ -84,6 +84,7 @@ async def complete(session: AsyncSession, *, user: User) -> None:
             session,
             "onboarding_completed",
             props={"version": ONBOARDING_VERSION, "existing": existing(user)},
+            actor=user.id,  # D-183
         )
         user.onboarding_version = ONBOARDING_VERSION
 

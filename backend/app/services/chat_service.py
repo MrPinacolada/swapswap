@@ -133,6 +133,7 @@ async def post_photo_message(
                 "deal_status": deal.status.value,
                 "has_caption": caption is not None,
             },
+            actor=user_id,  # D-183
         )
         now = datetime.now(UTC)
         msg = ChatMessage(

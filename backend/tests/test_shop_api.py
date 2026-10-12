@@ -748,17 +748,17 @@ async def test_out_returns_url_with_session_subid_and_logs_click(
     ).status_code == 404
 
     async with sm() as s:
-        clicks = list(await s.scalars(select(ShopOutClick).order_by(ShopOutClick.id)))
+        clicks = list(await s.scalars(select(ShopOutClick)))
         assert len(clicks) == 4
         assert {c.subid for c in clicks} == {expected_subid}
-        assert clicks[1].sku_id == sku_os.id and clicks[0].sku_id is None
+        # id случайный (D-183): порядок вставки по нему не читается — сверяем множеством.
+        assert sorted((c.sku_id or 0) for c in clicks) == sorted([0, sku_os.id, 0, 0])
         assert not hasattr(clicks[0], "user_id")  # в журнале уходов человека нет по построению
         events = list(
             await s.scalars(select(AnalyticsEvent).where(AnalyticsEvent.event_type == "shop_out"))
         )
-    assert len(events) == 4
-    assert all(e.session_id == expected_subid for e in events)
-    assert all("user_id" not in (e.props or {}) for e in events)
+    # D-183: событие ухода в поток аналитики больше не пишется — только журнал кликов.
+    assert events == []
 
 
 async def test_out_records_an_intent_with_category_and_store(

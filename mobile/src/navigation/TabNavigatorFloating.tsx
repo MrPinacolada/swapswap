@@ -5,7 +5,6 @@ import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
 import { Phosphor } from '../lib/phosphor';
-import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import { UnseenBadge } from '../components/shop/UnseenBadge';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
@@ -156,17 +155,11 @@ export function TabNavigatorFloating() {
       />
       {/* B-12: «Отдать» — обычный таб, как соседи: мгновенное переключение, без «назад», бар на
           месте. Контент — экран загрузки. В баре у него нет слота: его несёт круг справа от
-          пилюли (FloatingTabBar), в узком окне он встаёт пятым слотом. */}
-      <Tab.Screen
-        name="Give"
-        component={UploadItemScreen}
-        options={{ title: 'Отдать' }}
-        listeners={{
-          // Вход в публикацию не измерялся ниоткуда: таргет `upload_start` лежал в серверном
-          // allowlist и не эмитился ни одной строкой мобилки (находка гейтов D-92).
-          tabPress: () => track('client:tap', { target: 'upload_start' }),
-        }}
-      />
+          пилюли (FloatingTabBar), в узком окне он встаёт пятым слотом.
+          `upload_start` (находка гейтов D-92) шлёт сам бар (`FloatingTabBar.onDiscPress`), а не
+          слушатель `tabPress`: пятый слот узкого окна в лице «в шкаф» ведёт в гардероб, и
+          слушатель считал каждое «добавить в шкаф» входом в публикацию (аналитика v2). */}
+      <Tab.Screen name="Give" component={UploadItemScreen} options={{ title: 'Отдать' }} />
       {/* D-92-амендмент: гардероб в баре. Условный рендер — при выключенном флаге пилюля просто
           трёхслотовая, без дырки. Иконка — ВЕШАЛКА (owner 2026-08-14): стопка сливалась с
           лентой, обе читались как «стопка чего-то». */}

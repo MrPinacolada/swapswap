@@ -397,7 +397,16 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         # можно тапом по карточке в ленте или сетке магазина (`client:shop_card_tap`) либо из
         # сохранённых (своего события нет, виден только общий `screen_view ShopProduct`). Поэтому
         # «экран товара» минус «тапы» = входы из сохранённых и шкафа. «Сохранённые» — экран
-        # общий с Даром, это верхняя граница. Сессия = жизнь access-токена, около получаса.
+        # общий с Даром, это верхняя граница.
+        #
+        # D-183 (12.10): уходов в магазин в потоке событий больше нет — колонка «уходов» берётся
+        # из журнала `shop_out_clicks` по неделям (там вся сверка с Admitad). Сессия: до D-183 —
+        # `session_id` (жизнь access-токена), в строках с человеком — человеко-день по МСК
+        # (серверное `shop_feed_loaded` захода не знает).
+        session_key = (
+            "coalesce(session_id, actor_id || ':' || "
+            "((created_at AT TIME ZONE 'Europe/Moscow')::date)::text)"
+        )
         print("  цепочка Shop по событиям, по неделям (посев и команду не вычесть, D-60):")
         print(
             f"  {'':<8}{'сессий':>8}{'сердечек':>10}{'сохран.':>9}{'экран':>8}"
@@ -405,47 +414,53 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         )
         print(f"  {'':<8}{'ленты':>8}{'':>10}{'открыт':>9}{'товара':>8}{'тапом':>8}{'':>8}")
         chain_types = (
-            "'shop_feed_loaded', 'shop_favorite_add', 'client:screen_view', "
-            "'client:shop_card_tap', 'shop_out'"
+            "'shop_feed_loaded', 'shop_favorite_add', 'client:screen_view', 'client:shop_card_tap'"
         )
+        week = "date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow')"
+        since_weeks = f"date_trunc('week', now()) - interval '{WEEKS - 1} weeks'"
+        out_weeks = {
+            r.w: int(r.n)
+            for r in await rows(
+                f"SELECT to_char({week}, 'DD.MM') AS w, count(*) AS n FROM shop_out_clicks "
+                f"WHERE created_at >= {since_weeks} GROUP BY {week}, 1"
+            )
+        }
         for r in await rows(
-            "SELECT to_char(date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow'), "
-            "'DD.MM') AS w, "
-            "count(DISTINCT session_id) FILTER (WHERE event_type = 'shop_feed_loaded') AS feed, "
+            f"SELECT to_char({week}, 'DD.MM') AS w, "
+            f"count(DISTINCT {session_key}) FILTER (WHERE event_type = 'shop_feed_loaded') "
+            "AS feed, "
             "count(*) FILTER (WHERE event_type = 'shop_favorite_add') AS hearts, "
             "count(*) FILTER (WHERE event_type = 'client:screen_view' "
             "AND props->>'screen' = 'Favorites') AS favs, "
             "count(*) FILTER (WHERE event_type = 'client:screen_view' "
             "AND props->>'screen' = 'ShopProduct') AS views, "
-            "count(*) FILTER (WHERE event_type = 'client:shop_card_tap') AS taps, "
-            "count(*) FILTER (WHERE event_type = 'shop_out') AS outs "
+            "count(*) FILTER (WHERE event_type = 'client:shop_card_tap') AS taps "
             "FROM analytics_events "
-            f"WHERE event_type IN ({chain_types}) "
-            f"AND created_at >= date_trunc('week', now()) - interval '{WEEKS - 1} weeks' "
-            "GROUP BY date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow'), 1 "
-            "ORDER BY date_trunc('week', created_at AT TIME ZONE 'Europe/Moscow')"
+            f"WHERE event_type IN ({chain_types}) AND created_at >= {since_weeks} "
+            f"GROUP BY {week}, 1 ORDER BY {week}"
         ):
             print(
                 f"  с {r.w:<6}{r.feed:>8}{r.hearts:>10}{r.favs:>9}{r.views:>8}"
-                f"{r.taps:>8}{r.outs:>8}"
+                f"{r.taps:>8}{out_weeks.get(r.w, 0):>8}"
             )
         ses = await one(
-            "WITH s AS (SELECT session_id, "
+            f"WITH s AS (SELECT {session_key} AS k, "
             "bool_or(event_type = 'shop_feed_loaded') AS feed, "
             "bool_or(event_type = 'client:screen_view' AND props->>'screen' = 'ShopProduct') "
-            "AS product, "
-            "bool_or(event_type = 'shop_out') AS out "
+            "AS product "
             "FROM analytics_events "
-            f"WHERE event_type IN ({chain_types}) AND session_id IS NOT NULL "
-            "AND created_at >= now() - interval '7 days' GROUP BY session_id) "
+            f"WHERE event_type IN ({chain_types}) AND {session_key} IS NOT NULL "
+            "AND created_at >= now() - interval '7 days' GROUP BY 1) "
             "SELECT count(*) FILTER (WHERE feed) AS feed, "
-            "count(*) FILTER (WHERE feed AND product) AS product, "
-            "count(*) FILTER (WHERE feed AND out) AS out FROM s"
+            "count(*) FILTER (WHERE feed AND product) AS product FROM s"
         )
         print("  сессии с лентой Shop за 7 дней:")
         _row("  всего", ses.feed)
         _row("  дошли до экрана товара", ses.product, _pct(ses.product, ses.feed))
-        _row("  ушли в магазин", ses.out, _pct(ses.out, ses.feed))
+        # Уход в магазин по сессии больше не считается — и не должен (D-183): партнёрская метка
+        # не связывается ни с сессией, ни с человеком. Люди, уходившие в магазин, — выше
+        # (`shop_out_intents`), все уходы — `shop_out_clicks`.
+        _row("  ушли в магазин", "—", "по сессии не считается (D-183), см. людей выше")
 
         # Примерка товара из ленты Shop (05.10, D-0.50; хвосты — T-tryon-shop в TECHDEBT.md).
         # Покрытие отвечает на вопрос T-tryon-shop-2: у какой доли примеряемых товаров кадр

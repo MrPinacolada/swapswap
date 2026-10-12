@@ -108,6 +108,7 @@ async def create_payment(
         session,
         "tryon_purchase_initiated",
         props={"channel": body.channel, "product_key": body.product_key},
+        actor=user.id,  # D-183
     )
     await session.commit()
     if payment.confirmation_url is None:  # невозможно после create_payment; страховка типов

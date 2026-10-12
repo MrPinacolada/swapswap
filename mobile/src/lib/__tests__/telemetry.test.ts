@@ -10,9 +10,33 @@
  *
  * Второй замок — `launch_id` персистированного `client:session_end` (§3.4): он досылается на
  * СЛЕДУЮЩЕМ холодном старте, и штамп текущим `launchId` молча смешивал два эпизода.
+ *
+ * Третий — заходы аналитики v2 (`docs/research/analytics-v2-2026-10-12`, §3): `episode_id` у
+ * события — того захода, в котором оно случилось, а не того, в котором ушёл батч.
  */
 const store = new Map<string, string>();
 let token: string | null = null;
+/** Остальное состояние входа, которое читает телеметрия (`episodeStartFate`). */
+let hydrated = true;
+let signedIn = false;
+interface AuthSnap {
+  accessToken: string | null;
+  hydrated: boolean;
+  signedIn: boolean;
+}
+const authListeners: ((state: AuthSnap, prev: AuthSnap) => void)[] = [];
+function authSnap(): AuthSnap {
+  return { accessToken: token, hydrated, signedIn };
+}
+/** Смена состояния входа с оповещением подписчиков — как `setState` у zustand. */
+function setAuth(next: Partial<AuthSnap>): void {
+  const prev = authSnap();
+  if (next.accessToken !== undefined) token = next.accessToken;
+  if (next.hydrated !== undefined) hydrated = next.hydrated;
+  if (next.signedIn !== undefined) signedIn = next.signedIn;
+  const state = authSnap();
+  authListeners.forEach((l) => l(state, prev));
+}
 const authed: { path: string; body: Record<string, unknown> }[] = [];
 const published: { path: string; body: Record<string, unknown> }[] = [];
 /** Обработчики AppState, повешенные модулем: тест дёргает их сам (I2). */
@@ -83,7 +107,13 @@ jest.mock('../../api/client', () => ({
 
 jest.mock('../../store/auth', () => ({
   __esModule: true,
-  useAuth: { getState: () => ({ accessToken: token }) },
+  useAuth: {
+    getState: () => authSnap(),
+    subscribe: (l: (state: AuthSnap, prev: AuthSnap) => void) => {
+      authListeners.push(l);
+      return () => undefined;
+    },
+  },
 }));
 
 jest.mock('../../store/feedMode', () => ({
@@ -111,15 +141,39 @@ function load(): Promise<Telemetry> {
   return import('../telemetry');
 }
 
+interface BatchEvent {
+  type: string;
+  client_event_id: string;
+  at?: string;
+  props?: Record<string, unknown>;
+  episode_id?: string;
+}
+
 interface Batch {
-  events: { type: string; props?: Record<string, unknown> }[];
+  events: BatchEvent[];
   launch_id: string;
+  schema_version?: number;
   platform: string;
 }
 
 function batch(body: Record<string, unknown>): Batch {
   return body as unknown as Batch;
 }
+
+/** Все события, ушедшие авторизованным каналом, в порядке отправки. */
+function sentEvents(): BatchEvent[] {
+  return authed.flatMap((c) => batch(c.body).events);
+}
+
+/** Батч, в котором уехал `client:session_end`. */
+function sessionEndBatch(): Batch {
+  const hit = authed.find((c) => batch(c.body).events.some((e) => e.type === 'client:session_end'));
+  return batch(hit!.body);
+}
+
+const starts = (): BatchEvent[] => sentEvents().filter((e) => e.type === 'client:episode_start');
+const tapOf = (target: string): BatchEvent | undefined =>
+  sentEvents().find((e) => e.type === 'client:tap' && e.props?.target === target);
 
 beforeEach(() => {
   Object.assign(updates, {
@@ -130,6 +184,9 @@ beforeEach(() => {
   });
   store.clear();
   token = null;
+  hydrated = true;
+  signedIn = false;
+  authListeners.length = 0;
   authed.length = 0;
   published.length = 0;
   appStateHandlers.length = 0;
@@ -226,10 +283,14 @@ describe('досылка client:session_end', () => {
     t.installTelemetry();
     await jest.runAllTimersAsync();
 
-    expect(authed).toHaveLength(1);
-    const b = batch(authed[0]!.body);
+    // Рядом уезжает `client:episode_start` сегодняшнего захода — своим батчем, под своим launch_id.
+    const ends = authed.filter((c) =>
+      batch(c.body).events.some((e) => e.type === 'client:session_end'),
+    );
+    expect(ends).toHaveLength(1);
+    const b = sessionEndBatch();
     expect(b.launch_id).toBe('launch-of-yesterday');
-    expect(b.events[0]!.type).toBe('client:session_end');
+    expect(b.events).toHaveLength(1);
     expect(store.has('telemetry:pending_session_end')).toBe(false);
   });
 
@@ -243,10 +304,186 @@ describe('досылка client:session_end', () => {
     t.installTelemetry();
     await jest.runAllTimersAsync();
 
-    expect(authed).toHaveLength(1);
-    const b = batch(authed[0]!.body);
-    expect(b.events[0]!.type).toBe('client:session_end');
+    const b = sessionEndBatch();
+    expect(b.events).toHaveLength(1);
     expect(b.launch_id).toEqual(expect.any(String)); // настоящий восстановить нечем
+    // Захода у записи старого бандла нет: едет старой формой, а не v2 с дырой (422 → вечный pending).
+    expect(b).not.toHaveProperty('schema_version');
+  });
+
+  it('запись v2 доезжает со своим заходом и версией формы', async () => {
+    store.set(
+      'telemetry:pending_session_end',
+      JSON.stringify({
+        launch_id: 'launch-of-yesterday',
+        event: {
+          type: 'client:session_end',
+          client_event_id: 'e3',
+          episode_id: 'episode-of-yesterday',
+          props: { swipes_take: 2 },
+        },
+      }),
+    );
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+
+    const b = sessionEndBatch();
+    expect(b.schema_version).toBe(2);
+    expect(b.events[0]!.episode_id).toBe('episode-of-yesterday');
+  });
+});
+
+describe('аналитика v2: заходы', () => {
+  const fire = (state: string): void => appStateHandlers.forEach((h) => h(state));
+
+  it('батч v2: schema_version, у события заход и время; человека клиент не шлёт', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.track('client:tap', { target: 'feed_card' });
+    jest.advanceTimersByTime(10_000);
+
+    const b = batch(authed[0]!.body);
+    expect(b.schema_version).toBe(2);
+    expect(b.events[0]!.episode_id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(b.events[0]!.at).toEqual(expect.any(String));
+    expect(b).not.toHaveProperty('actor_id');
+    expect(b.events[0]).not.toHaveProperty('actor_id');
+  });
+
+  it('холодный старт: client:episode_start {cold: true} первым в своём заходе', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    t.track('client:tap', { target: 'a' });
+    await jest.runAllTimersAsync();
+
+    const events = sentEvents();
+    expect(events.map((e) => e.type)).toEqual(['client:episode_start', 'client:tap']);
+    expect(events[0]!.props).toEqual({ cold: true });
+    expect(events[0]!.episode_id).toBe(events[1]!.episode_id);
+  });
+
+  it('новый заход — только на возвращении из фона; шторка iOS (inactive) заход не рвёт', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    t.track('client:tap', { target: 'a' });
+    fire('inactive'); // шторка уведомлений
+    fire('active');
+    t.track('client:tap', { target: 'b' });
+    fire('inactive'); // по дороге в фон iOS тоже проходит через inactive
+    fire('background');
+    fire('inactive');
+    fire('active');
+    t.track('client:tap', { target: 'c' });
+    await jest.runAllTimersAsync();
+
+    expect(tapOf('b')!.episode_id).toBe(tapOf('a')!.episode_id);
+    expect(tapOf('c')!.episode_id).not.toBe(tapOf('a')!.episode_id);
+    expect(starts().map((s) => s.props)).toEqual([{ cold: true }, { cold: false }]);
+    expect(starts().map((s) => s.episode_id)).toEqual([
+      tapOf('a')!.episode_id,
+      tapOf('c')!.episode_id,
+    ]);
+  });
+
+  it('событие несёт заход, в котором случилось, даже если уезжает батчем следующего', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    t.track('client:tap', { target: 'a' });
+    fire('background'); // итог захода собран, пишется в AsyncStorage
+    fire('active'); // новый заход начался, пока шла запись
+    t.track('client:tap', { target: 'b' });
+    await jest.runAllTimersAsync();
+
+    const end = sessionEndBatch();
+    // Один батч, два захода: a и итог — первого, b — второго.
+    expect(end.events.map((e) => e.props?.target ?? e.type)).toEqual([
+      'client:episode_start',
+      'a',
+      'client:episode_start',
+      'b',
+      'client:session_end',
+    ]);
+    const first = tapOf('a')!.episode_id;
+    expect(end.events.find((e) => e.type === 'client:session_end')!.episode_id).toBe(first);
+    expect(tapOf('b')!.episode_id).not.toBe(first);
+    expect(tapOf('b')!.episode_id).toBe(starts()[1]!.episode_id);
+  });
+
+  it('client:session_end персистится со своим заходом', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    t.track('client:tap', { target: 'a' });
+    fire('background');
+    // Запись в AsyncStorage — до отправки; снимаем её, пока сеть «летит».
+    const raw = store.get('telemetry:pending_session_end');
+    await jest.runAllTimersAsync();
+
+    const pending = JSON.parse(raw!) as { event: BatchEvent };
+    expect(pending.event.type).toBe('client:session_end');
+    expect(pending.event.episode_id).toBe(tapOf('a')!.episode_id);
+  });
+
+  it('холодный старт до восстановления сессии: старт захода ждёт токена, а не теряется', async () => {
+    hydrated = false; // сессия из хранилища ещё восстанавливается
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    expect(authed).toHaveLength(0);
+    expect(published).toHaveLength(0); // и в публичный канал он не едет
+
+    setAuth({ accessToken: 'jwt', signedIn: true, hydrated: true });
+    t.track('client:tap', { target: 'a' });
+    await jest.runAllTimersAsync();
+
+    expect(sentEvents().map((e) => e.type)).toEqual(['client:episode_start', 'client:tap']);
+    expect(starts()[0]!.props).toEqual({ cold: true });
+    expect(starts()[0]!.episode_id).toBe(tapOf('a')!.episode_id);
+  });
+
+  it('сессии нет: старт захода выброшен, вход по коду его не воскрешает', async () => {
+    const t = await load(); // hydrated, не вошла
+    t.installTelemetry();
+    setAuth({ accessToken: 'jwt', signedIn: true }); // вход по коду в этом же заходе
+    t.track('client:tap', { target: 'a' });
+    await jest.runAllTimersAsync();
+
+    expect(sentEvents().map((e) => e.type)).toEqual(['client:tap']);
+  });
+
+  it('выход из аккаунта посреди захода: следующий вошедший не делит заход с прежним', async () => {
+    token = 'jwt-a';
+    signedIn = true;
+    const t = await load();
+    t.installTelemetry();
+    t.track('client:tap', { target: 'a' });
+    await jest.runAllTimersAsync();
+
+    setAuth({ accessToken: null, signedIn: false }); // выход
+    setAuth({ accessToken: 'jwt-b', signedIn: true }); // другой номер по коду
+    t.track('client:tap', { target: 'b' });
+    await jest.runAllTimersAsync();
+
+    expect(tapOf('b')!.episode_id).not.toBe(tapOf('a')!.episode_id);
+    expect(starts()).toHaveLength(1); // только холодный старт первого
+  });
+
+  it('публичный pre-auth канал не меняется: ни захода, ни версии формы', async () => {
+    const t = await load();
+    t.installTelemetry();
+    t.trackAppOpen();
+    jest.advanceTimersByTime(10_000);
+
+    expect(published).toHaveLength(1);
+    expect(published[0]!.body).not.toHaveProperty('schema_version');
+    const ev = batch(published[0]!.body).events[0]!;
+    expect(ev).not.toHaveProperty('episode_id');
+    expect(ev).not.toHaveProperty('at');
   });
 });
 

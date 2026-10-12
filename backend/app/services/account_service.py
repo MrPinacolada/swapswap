@@ -7,6 +7,7 @@ NULL) and orphan live deals. After deletion, auth is blocked (403) everywhere.""
 from __future__ import annotations
 
 import contextlib
+import logging
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, delete, exists, func, or_, select, update
@@ -15,6 +16,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import Update
 
 from app.core.errors import AppError
+from app.models.analytics_event import AnalyticsEvent
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import (
@@ -35,8 +37,10 @@ from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import model_presets
+from app.services import analytics, model_presets
 from app.services.storage import StorageProvider
+
+_log = logging.getLogger(__name__)
 
 # Причина, которой закрывается вещь ушедшего владельца. Одна строка на ДВА пути — штатное
 # `delete_account` и разовый добор бэклога (`app/scripts/close_orphan_items.py`): разъедься
@@ -198,6 +202,25 @@ async def delete_account(
         await session.execute(delete(UserStoreTaste).where(UserStoreTaste.user_id == user_id))
         # Волна C (Ф2): подложка живого профиля — производный профиль вкуса, уходит сразу.
         await session.execute(delete(UserFeatureTaste).where(UserFeatureTaste.user_id == user_id))
+        # D-183 (security 12.10, legal 12.10): события аналитики, привязанные к человеку, —
+        # отвязываются СРАЗУ, в этой же транзакции. Строки остаются (агрегатные счёты не
+        # проседают задним числом), но ни `actor_id`, ни заходы их больше с ним не связывают;
+        # `actor_kv` = 0 держит их в 12-месячной чистке. Ключа нет, а строки с людьми в таблице
+        # есть (ключ сняли из env) — найти строки человека нечем: громко в лог, удаление аккаунта
+        # это не останавливает. До включения привязки строк с людьми нет, и молчим.
+        actor_id = analytics.actor_id_for(user_id)
+        if actor_id is not None:
+            await session.execute(
+                update(AnalyticsEvent)
+                .where(AnalyticsEvent.actor_id == actor_id)
+                .values(actor_id=None, actor_kv=analytics.ACTOR_KV_DETACHED, episode_id=None)
+            )
+        elif await session.scalar(select(exists().where(AnalyticsEvent.actor_id.is_not(None)))):
+            _log.error(
+                "account delete user=%s: ANALYTICS_ACTOR_KEY is unset, analytics rows of this "
+                "person (if any) stay bound — unbind them once the key is back (D-183)",
+                user_id,
+            )
         # Примерочные композиты образов (§4.1) — ЛИЦО/ТЕЛО юзера на кадре: чистим сразу, как
         # аватар (security-review MEDIUM 2026-07-24). Ключи собираем в транзакции, файлы — после.
         tryon_keys = [

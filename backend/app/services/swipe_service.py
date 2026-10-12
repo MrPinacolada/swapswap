@@ -16,7 +16,7 @@ from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
-from app.services import account_service
+from app.services import account_service, analytics
 
 
 def explore_shown_key(user_id: int) -> str:
@@ -45,6 +45,11 @@ async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> tuple[It
         await session.execute(
             update(Item).where(Item.id == item_id).values(left_count=Item.left_count + 1)
         )
+        # D-183: серверное смахивание — история «мимо» в потоке аналитики. Таблица `swipe_lefts`
+        # живёт несколько дней (на проде 3, её роль — исключение из ленты и счётчик в скоре), а
+        # отчёты за 7 и 30 дней считали по ней и тихо видели только хвост. Только реальная
+        # вставка, как у `swipe_right`: идемпотентный повтор не инфлирует счёт.
+        analytics.emit(session, "swipe_left", item_id=item_id, actor=user_id)
     return item, inserted is not None
 
 

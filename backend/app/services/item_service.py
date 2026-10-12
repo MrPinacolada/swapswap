@@ -144,7 +144,7 @@ async def create_item(
     # меняется, старые выгрузки сходятся.
     if give_source is not None:
         props["give_source"] = give_source
-    analytics.emit(session, "item_uploaded", item_id=item.id, props=props)
+    analytics.emit(session, "item_uploaded", item_id=item.id, props=props, actor=owner.id)
     return item
 
 

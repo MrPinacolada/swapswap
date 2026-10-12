@@ -42,7 +42,7 @@ from app.models.enums import (
     WardrobeWarmth,
 )
 from app.models.feature_usage import FeatureUsage
-from app.models.shop import ShopProduct, ShopStore
+from app.models.shop import ShopOutClick, ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services.packshot import GarmentHint
@@ -961,12 +961,9 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
             )
         )
         events = list(
-            await s.scalars(
-                select(AnalyticsEvent)
-                .where(AnalyticsEvent.event_type == "shop_out")
-                .order_by(AnalyticsEvent.id)
-            )
+            await s.scalars(select(AnalyticsEvent).where(AnalyticsEvent.event_type == "shop_out"))
         )
+        clicks = list(await s.scalars(select(ShopOutClick)))
     # Security 05.10 (M-1): признак шкафа живёт в почасовом агрегате без сессии и товара. Рядом
     # с сессией клика он сводил пару «сессия + товар» к одному человеку через `wardrobe_items`.
     by_shelf: dict[bool, int] = {}
@@ -975,10 +972,14 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
         by_shelf[p["in_wardrobe"]] = by_shelf.get(p["in_wardrobe"], 0) + p["count"]
     assert by_shelf == {True: 1, False: 1}
     assert all(e.session_id is None and "product_id" not in (e.props or {}) for e in ctx)
-    assert all("in_wardrobe" not in (e.props or {}) for e in events)
-    assert all("user_id" not in (e.props or {}) for e in events)
-    assert [(e.props or {}).get("product_id") for e in events] == [in_shelf, plain]
-    assert (events[0].props or {}).get("store_id") == store_id
+    # D-183: события `shop_out` в потоке больше нет — уход живёт только в журнале кликов, и там
+    # нет ни признака шкафа, ни человека.
+    assert events == []
+    assert sorted(c.product_id for c in clicks if c.product_id is not None) == sorted(
+        [in_shelf, plain]
+    )
+    assert {"in_wardrobe", "user_id"}.isdisjoint(ShopOutClick.__table__.columns.keys())
+    assert store_id
 
 
 async def test_add_records_where_the_product_screen_was_opened_from(

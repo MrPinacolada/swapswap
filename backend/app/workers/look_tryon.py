@@ -63,6 +63,12 @@ def _run_source(charge: str) -> str:
     return "free" if charge == "quota" else "daily"
 
 
+def _actor(user_id: int, charge: str) -> int | None:
+    """D-183: человек в строке события — только у прогона, который он нажал сам (`paid`/`free`).
+    Образ дня и промо — автоматика системы, не действие человека (§3 спеки аналитики v2)."""
+    return None if _run_source(charge) == "daily" else user_id
+
+
 def _charge_token(charge: str | bool) -> str:
     """Норм-форма charge: bool — legacy-джобы, поставленные до амендмента (True = quota)."""
     if charge is True:
@@ -397,6 +403,7 @@ async def _process_look_tryon(
                 session,
                 "look_tryon_failed",
                 props={"steps_done": 0, "duration_sec": duration, "source": _run_source(charge)},
+                actor=_actor(user_id, charge),
             )
         with contextlib.suppress(Exception):
             await manager.send_to_user(
@@ -470,6 +477,7 @@ async def _process_look_tryon(
                     "duration_sec": duration,
                     "source": _run_source(charge),
                 },
+                actor=_actor(user_id, charge),
             )
 
     if stale:

@@ -71,7 +71,7 @@ from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import acquisition_service, moodboard_service, referral_service
+from app.services import acquisition_service, analytics, moodboard_service, referral_service
 from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
@@ -530,18 +530,48 @@ async def null_stale_shop_positions(
     return total
 
 
-async def purge_session_analytics(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+async def purge_session_analytics(
+    sm: async_sessionmaker[AsyncSession], *, days: int, actor_days: int | None = None
+) -> int:
     """D-60 (legal-gate, ст.5 ч.1 п.7): строки analytics_events С session-псевдонимом — это
     поведенческая телеметрия, ей положен потолок хранения (12 мес). Чисто агрегатные записи
-    (session_id IS NULL) остаются вечными by design (D-34): в них нечего деанонимизировать."""
+    (session_id IS NULL) остаются вечными by design (D-34): в них нечего деанонимизировать.
+
+    D-183: строки С ЧЕЛОВЕКОМ — тот же потолок 12 месяцев (`days`), а раньше, через
+    `actor_days` (180), с них снимается привязка: `actor_id` и `episode_id` обнуляются,
+    `actor_kv` = 0 («была привязана»). Метка нужна ровно для удаления: строка без человека и без
+    сессии иначе выглядела бы агрегатной и жила бы вечно, вопреки обещанию «не более 12
+    месяцев». Порядок — сначала удаление, потом снятие привязки: наоборот строки старше года
+    успели бы потерять человека раньше, чем их удалят, и это было бы то же самое, только дольше.
+    """
     cutoff = datetime.now(UTC) - timedelta(days=days)
     async with sm() as session, session.begin():
         result = await session.execute(
             delete(AnalyticsEvent).where(
-                AnalyticsEvent.session_id.is_not(None), AnalyticsEvent.created_at < cutoff
+                or_(
+                    AnalyticsEvent.session_id.is_not(None),
+                    AnalyticsEvent.actor_id.is_not(None),
+                    AnalyticsEvent.actor_kv.is_not(None),
+                ),
+                AnalyticsEvent.created_at < cutoff,
             )
         )
         removed = cast("CursorResult[Any]", result).rowcount or 0
+        if actor_days is not None:
+            actor_cutoff = datetime.now(UTC) - timedelta(days=actor_days)
+            detached = await session.execute(
+                update(AnalyticsEvent)
+                .where(
+                    AnalyticsEvent.actor_id.is_not(None),
+                    AnalyticsEvent.created_at < actor_cutoff,
+                )
+                .values(
+                    actor_id=None,
+                    actor_kv=analytics.ACTOR_KV_DETACHED,
+                    episode_id=None,
+                )
+            )
+            removed += cast("CursorResult[Any]", detached).rowcount or 0
         # Security 21.09 (M-4): `shop_out_clicks.subid` — тот же session-псевдоним, тот же
         # потолок. Строка остаётся для сверки с кабинетом сети, псевдоним обнуляется.
         clicks = await session.execute(
@@ -1153,7 +1183,11 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     acq_clicks = await _pass("acq_clicks", acquisition_service.cleanup_clicks(SessionFactory))
     analytics_rows = await _pass(
         "analytics",
-        purge_session_analytics(SessionFactory, days=settings.analytics_session_retention_days),
+        purge_session_analytics(
+            SessionFactory,
+            days=settings.analytics_session_retention_days,
+            actor_days=settings.analytics_actor_retention_days,
+        ),
     )
     tryon_src = await _pass(
         "tryon_src_orphans", purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)

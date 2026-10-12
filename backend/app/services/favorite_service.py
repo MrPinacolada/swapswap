@@ -122,8 +122,8 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
             update(Item).where(Item.id == item_id).values(favorite_count=Item.favorite_count + 1)
         )
         # D-60: только реальная вставка — идемпотентный повтор не инфлирует конверсию feed→swipe
-        # (счётчик favorite_count был защищён, событие — нет).
-        analytics.emit(session, "swipe_right", item_id=item_id)
+        # (счётчик favorite_count был защищён, событие — нет). D-183: с человеком.
+        analytics.emit(session, "swipe_right", item_id=item_id, actor=user_id)
     return AddFavoriteResult(
         item=item,
         inserted=inserted is not None,

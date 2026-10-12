@@ -150,6 +150,10 @@ class LiquidityRow(BaseModel):
 
 
 class EventRow(BaseModel):
+    """Строка сырого потока для CRM. D-183: `actor_id`, `episode_id` и `client_at` сюда НЕ
+    входят и входить не должны — путь человека видит только супер-админ отдельной ручкой с
+    причиной и аудитом (волна 3); замок — `tests/test_analytics_v2.py`."""
+
     id: int
     created_at: datetime
     event_type: str

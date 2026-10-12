@@ -214,7 +214,22 @@ describe('проводка экранов (исходник)', () => {
   });
 
   it('client:deck_exhausted стреляет только на настоящем конце, не в ожидании страницы', () => {
+    // Сама защёлка «один раз на опустошение» заперта в `feedEvents.test.ts` (`deckEndEdge`).
     const src = read('components', 'feed', 'SwipeDeck.tsx');
-    expect(src).toMatch(/tailView === 'end' && !exhaustedTracked\.current/);
+    expect(src).toMatch(/deckEndEdge\(exhaustedTracked\.current, \{/);
+    expect(src).toMatch(/atEnd: items\.length > 0 && tailView === 'end'/);
+    // Аналитика v2: общий ряд конца колоды — рядом со старым событием, той же защёлкой.
+    expect(src).toMatch(
+      /track\('client:deck_exhausted'\);\s*track\('client:deck_end', \{ feed: 'free' \}\);/,
+    );
+  });
+
+  it('client:deck_end в Shop и Kids — только на настоящем конце колоды', () => {
+    const deck = read('components', 'shop', 'ShopSwipeDeck.tsx');
+    expect(deck).toMatch(/atEnd: divider == null && products\.length > 0 && tailView === 'end'/);
+    expect(deck).toMatch(/if \(edge\.send\) onDeckEnd\?\.\(\);/);
+    const screen = read('screens', 'shop', 'ShopFeedScreen.tsx');
+    expect(screen).toMatch(/onDeckEnd=\{onDeckEnd\}/);
+    expect(screen).toMatch(/track\('client:deck_end', \{ feed: deckEndFeed \}\)/);
   });
 });

@@ -140,11 +140,12 @@ async def _seed(sm: SM) -> tuple[int, int]:
         return u.id, p.id
 
 
-async def test_shop_out_event_and_click_carry_the_session_hash_not_the_user(
+async def test_shop_out_click_carries_the_session_hash_not_the_user(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Реальный уход через API: событие и журнал уходов держат хэш сессии от bearer-токена,
-    намерение — `user_id`; ни одна строка не держит и то и другое."""
+    """Реальный уход через API: журнал уходов держит партнёрскую метку (без `SUBID_KEY` — хэш
+    сессии от bearer-токена), намерение — `user_id`; ни одна строка не держит и то и другое.
+    D-183: события `shop_out` в потоке аналитики больше нет вовсе."""
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
     uid, pid = await _seed(sm)
     token = create_access_token(uid)
@@ -162,13 +163,8 @@ async def test_shop_out_event_and_click_carry_the_session_hash_not_the_user(
         clicks = list(await s.scalars(select(ShopOutClick)))
         intents = list(await s.scalars(select(ShopOutIntent)))
 
-    assert len(events) == 1 and len(clicks) == 1 and len(intents) == 1
-    event, click, intent = events[0], clicks[0], intents[0]
-
-    assert event.session_id == subid
-    assert event.session_id != str(uid)
-    assert "user_id" not in (event.props or {})
-    assert not any("user" in k for k in (event.props or {})), event.props
+    assert events == [] and len(clicks) == 1 and len(intents) == 1
+    click, intent = clicks[0], intents[0]
 
     assert click.subid == subid
     assert intent.user_id == uid

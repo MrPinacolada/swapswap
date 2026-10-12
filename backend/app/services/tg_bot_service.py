@@ -424,9 +424,7 @@ async def _record_nudge(
     """
     try:
         async with sm() as session, session.begin():
-            analytics.emit(
-                session, f"bot_nudge:{outcome}", props={"wallet": wallet.value.lower()}
-            )
+            analytics.emit(session, f"bot_nudge:{outcome}", props={"wallet": wallet.value.lower()})
             if blocked_user_id is not None:
                 link = await session.get(TelegramLink, blocked_user_id)
                 if link is not None and link.state == TelegramLinkState.ACTIVE:
@@ -766,6 +764,9 @@ async def _handle_callback(
             session,
             "tryon_purchase_initiated",
             props={"channel": "bot", "product_key": product_key},
+            # D-183: шаг воронки примерки, человек известен по привязке. Собственные события
+            # бота (`tg_*` / `bot_*`) по-прежнему без человека.
+            actor=user_id,
         )
     if billing_service.wallet_of(product_key) == CreditWallet.LOOK:
         pack_name = f"{_looks(payment.credits)} (примерка образа)"

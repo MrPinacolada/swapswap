@@ -885,6 +885,7 @@ async def feed(
             "feed_loaded",
             session_id=analytics.session_hash(token),
             props={"feed_mode": "kids" if groups == ["KIDS"] else "all"},
+            actor=user.id,  # D-183: с человеком строка идёт без session_id
         )
         await session.commit()
     # Play-P0 (UGC): владелица карточки — батч-запросом (не меняем форму кортежей ranked/explore).

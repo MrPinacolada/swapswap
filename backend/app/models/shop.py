@@ -8,13 +8,14 @@
 Деньги — целые рубли (`Integer`), без копеек и без float (Notes #5). Время — UTC (#8).
 Баллов, холдов и сделок у товаров нет (08-ui-final §0): покупка только на сайте магазина.
 
-`shop_out_clicks` без FK на `users`: там только `subid` — хэш сессии, не `user_id` и не
-телефон (08-ui-final §0: «user_id и телефон никогда не уходят в партнёрскую ссылку»).
+`shop_out_clicks` без FK на `users`: там только `subid` — партнёрская метка (с D-183 отдельный
+псевдоним по ключу `SUBID_KEY`), не `user_id` и не телефон (08-ui-final §0: «user_id и телефон
+никогда не уходят в партнёрскую ссылку»).
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -447,13 +448,30 @@ class ShopSwipeLeft(Base, IdCreatedMixin):
     )
 
 
+def coarse_hour(at: datetime | None = None) -> datetime:
+    """Час UTC — точность `shop_out_clicks.created_at` (D-183, security 12.10).
+
+    Середина часа (HH:30), а не начало: у намерений время — начало суток (`coarse_day`), и клик
+    нулевого часа с началом часа совпал бы с ними до микросекунды — равенство времён снова стало
+    бы ключом джойна клик ↔ человек (security 24.09, M-1). Сутки и по UTC, и по МСК (+3 целых
+    часа) середина часа не меняет: сверка с кабинетом по дням сходится как прежде."""
+    now = at or datetime.now(UTC)
+    return now.astimezone(UTC).replace(minute=30, second=0, microsecond=0)
+
+
 class ShopOutClick(Base, IdCreatedMixin):
     """Уход к магазину (`POST /shop/products/{id}/out`) — для метрики и сверки с кабинетом сети.
 
-    Append-only и БЕЗ FK на `users`: сюда пишется только `subid` — хэш сессии, тот же, что
-    подставлен в партнёрскую ссылку. `user_id` и телефон в партнёрскую цепочку не уходят
-    (08-ui-final §0), а значит и здесь их нет — сверка с кабинетом идёт по subid.
+    Append-only и БЕЗ FK на `users`: сюда пишется только `subid` — партнёрская метка, та же, что
+    подставлена в ссылку. `user_id` и телефон в партнёрскую цепочку не уходят (08-ui-final §0), а
+    значит и здесь их нет — сверка с кабинетом идёт по subid.
     FK на товар/SKU — SET NULL: журнал переживает чистку каталога, счётчики по дням остаются.
+
+    D-183 (security 12.10): с привязкой событий к человеку журнал — единственное место, где живёт
+    уход в магазин, и сводиться с соседними журналами он не должен. Поэтому: `subid` — отдельный
+    псевдоним (`analytics.subid`, ключ `SUBID_KEY`), а не хэш сессии; `created_at` огрублён до
+    часа (`coarse_hour`), а `id` случайный (`shop_out_intent.random_id`) — ни время, ни порядок id
+    не выстраивают клики против строк человека. Сверке с кабинетом Admitad хватает дня.
     """
 
     __tablename__ = "shop_out_clicks"
@@ -464,8 +482,9 @@ class ShopOutClick(Base, IdCreatedMixin):
     sku_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("shop_skus.id", ondelete="SET NULL")
     )
-    # Хэш сессии (sha256 hex), не идентификатор человека.
-    # NULL после ретенции (12 мес, security 21.09 M-4): строка остаётся для сверки, псевдоним нет.
+    # Партнёрская метка (`analytics.subid`: HMAC по `SUBID_KEY`, без ключа — хэш сессии), не
+    # идентификатор человека. NULL после ретенции (12 мес, security 21.09 M-4): строка остаётся
+    # для сверки, псевдоним нет.
     subid: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (

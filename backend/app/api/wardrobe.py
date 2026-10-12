@@ -1517,7 +1517,9 @@ async def start_look_tryon(
         tg_linked = await tg_bot_service.notify_no_credits(
             sm, redis, settings, user.id, CreditWallet.LOOK
         )
-        analytics.emit(session, "look_tryon_no_credits", props={"tg_linked": tg_linked})
+        analytics.emit(
+            session, "look_tryon_no_credits", props={"tg_linked": tg_linked}, actor=user.id
+        )
         await session.commit()
         # D-138 (draft): `user_id` → «упёрлись в лимит» (tryon_look_credits) из обработчика ошибок.
         raise billing_service.NoCredits(CreditWallet.LOOK, user_id=user.id)
@@ -1589,6 +1591,7 @@ async def start_look_tryon(
             session,
             "look_tryon_started",
             props={"steps_total": len(plan), "promo": promo, "paid": charge.startswith("spend:")},
+            actor=user.id,  # D-183
         )
         await session.commit()  # квота/аналитика атомарны; LOOK-спенд ревертится в except ниже
     except Exception:

@@ -186,7 +186,7 @@ async def run_tryon(
     # событие №1 (≤1/сутки — единственное такое сообщение, ФЗ-38-рамка D-55 §6).
     if await billing_service.get_balance(sm, _settings, user.id) <= 0:
         tg_linked = await tg_bot_service.notify_no_credits(sm, redis, _settings, user.id)
-        analytics.emit(session, "tryon_no_credits", props={"tg_linked": tg_linked})
+        analytics.emit(session, "tryon_no_credits", props={"tg_linked": tg_linked}, actor=user.id)
         await session.commit()
         # D-138 (draft): `user_id` → строка «упёрлись в лимит» (tryon_feed) из обработчика ошибок.
         raise billing_service.NoCredits(user_id=user.id)
@@ -230,7 +230,10 @@ async def run_tryon(
     # не откатит попытку из статистики); props только counts/duration/error_code — НИКОГДА не
     # ключ/URL фото (legal-gate: try-on живёт в приватном бакете, аналитика не побочный канал).
     ev = target.event_props
-    analytics.emit(session, "tryon_started", item_id=target.item_id, props=dict(ev) or None)
+    # D-183: с человеком `store_id` из props вырезается (`analytics.emit`).
+    analytics.emit(
+        session, "tryon_started", item_id=target.item_id, props=dict(ev) or None, actor=user.id
+    )
     await session.commit()
     # D-55: дневной анти-абьюз кап ПОВЕРХ кредитов (ворованная карта/скрипт; платящий не должен
     # упираться). Valkey day-bucket, атомарное создание с TTL до инкремента (QS-L16-паттерн).
@@ -296,8 +299,11 @@ async def run_tryon(
             "tryon_succeeded",
             item_id=tryon_item_id,
             props={"duration_sec": round(duration, 1), **ev},
+            actor=user.id,
         )
-        analytics.emit(session, "tryon_spend", props={"balance_after": balance_after})
+        analytics.emit(
+            session, "tryon_spend", props={"balance_after": balance_after}, actor=user.id
+        )
         await session.commit()
         # id читаем ЗДЕСЬ, внутри try: после commit'а атрибут уже в объекте (expire_on_commit
         # выключен), а любое исключение на этой строке ещё компенсируется.
@@ -315,6 +321,7 @@ async def run_tryon(
                 "tryon_failed",
                 item_id=tryon_item_id,
                 props={"error_code": error_code, **ev},
+                actor=user.id,
             )
             await session.commit()
         raise

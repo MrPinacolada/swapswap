@@ -128,6 +128,7 @@ from app.models.shop import (
     ShopSku,
     ShopStore,
     ShopSwipeLeft,
+    coarse_hour,
 )
 from app.models.shop_out_intent import ShopOutIntent, coarse_day, product_token
 from app.models.shop_out_intent import random_id as intent_random_id
@@ -1964,11 +1965,13 @@ async def feed(
 
     total: int | None = None
     if first_page:
+        # D-183: с человеком (при включённой привязке `session_id` в строку не попадёт).
         analytics.emit(
             session,
             "shop_feed_loaded",
             session_id=session_id,
             props={"position": position, "filtered": filters.active, "count": len(items)},
+            actor=user_id,
         )
         if filters.active:
             # «Нашлось N» по точному скоупу — тем же счётом, что `GET /shop/filters` (словарь
@@ -1998,6 +2001,7 @@ async def feed(
                     "q_terms": len(demand),
                     "result_count": total or 0,
                 },
+                actor=user_id,
             )
             await shop_signal_service.bump_demand_words(
                 redis, s, user_id=user_id, words=demand, now=now
@@ -2499,10 +2503,13 @@ async def favorite_add(session: AsyncSession, *, user_id: int, product_id: int) 
         .returning(ShopFavorite.id)
     )
     if inserted is not None:
+        # D-183: с человеком товар и магазин из props вырезаются (`analytics.emit`) — сердечко
+        # человека видно, какое именно товар — нет; это знает `shop_favorites`.
         analytics.emit(
             session,
             "shop_favorite_add",
             props={"product_id": prod.id, "store_id": prod.store_id},
+            actor=user_id,
         )
     return await unseen_count(session, user_id=user_id), inserted is not None
 
@@ -2518,7 +2525,9 @@ async def favorite_remove(
         .returning(ShopFavorite.id)
     )
     if deleted is not None:
-        analytics.emit(session, "shop_favorite_remove", props={"product_id": product_id})
+        analytics.emit(
+            session, "shop_favorite_remove", props={"product_id": product_id}, actor=user_id
+        )
     return await unseen_count(session, user_id=user_id), deleted is not None
 
 
@@ -2891,13 +2900,18 @@ async def out(
     sku_id: int | None,
     subid: str,
 ) -> str:
-    """`POST /shop/products/{id}/out`: ссылка с subid + строка `shop_out_clicks` + событие.
-    `subid` — хэш сессии от роутера; `user_id` сюда не приходит и не пишется (§0).
+    """`POST /shop/products/{id}/out`: ссылка с subid + строка `shop_out_clicks`.
+    `subid` — партнёрская метка от роутера (`analytics.subid`); `user_id` сюда не приходит и не
+    пишется (§0).
 
     Признаки, которые знает только роутер про человека («товар в шкафу», «примеряла», откуда
-    нажата кнопка), в это событие больше не идут: они копятся почасовыми счётчиками без сессии
-    и товара (`shop_signal_service.bump_out_context`, security 05.10 M-1). Здесь остаётся то,
-    что про уход и так видно в `shop_out_clicks`: товар, магазин, размер, сессия.
+    нажата кнопка), сюда не идут: они копятся почасовыми счётчиками без сессии и товара
+    (`shop_signal_service.bump_out_context`, security 05.10 M-1).
+
+    D-183 (security 12.10): события `shop_out` в `analytics_events` больше нет. Оно лежало там с
+    `session_id = subid` и товаром, а с человеком в соседних строках это сводило партнёрскую
+    метку к человеку одним запросом. Все уходы — этот журнал (время до часа, id случайный),
+    люди — `shop_out_intents`.
     """
     prod, st = await _load_openable(session, product_id)
     template = prod.out_url
@@ -2912,13 +2926,15 @@ async def out(
     # Security 21.09 (M-2): ссылка уходит в системный openURL на телефоне; только http(s).
     if not url.lower().startswith(("http://", "https://")):
         raise AppError("not_found", "Ссылка магазина недоступна.", 404)
-    session.add(ShopOutClick(product_id=prod.id, sku_id=sku_id, subid=subid))
-    props: dict[str, Any] = {
-        "store_id": st.id,
-        "sku": sku_id is not None,
-        "product_id": prod.id,
-    }
-    analytics.emit(session, "shop_out", session_id=subid, props=props)
+    session.add(
+        ShopOutClick(
+            id=intent_random_id(),
+            created_at=coarse_hour(),
+            product_id=prod.id,
+            sku_id=sku_id,
+            subid=subid,
+        )
+    )
     return url
 
 

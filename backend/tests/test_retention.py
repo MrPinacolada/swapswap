@@ -446,6 +446,8 @@ async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> 
         "phone_hash_ttl_days",
         "swipe_left_retention_days",
         "analytics_session_retention_days",
+        # D-183: снятие привязки событий к человеку — тот же предикат `created_at < now - N`.
+        "analytics_actor_retention_days",
         "feedback_retention_days",
         "pickup_request_retention_days",
         "pickup_request_max_age_days",

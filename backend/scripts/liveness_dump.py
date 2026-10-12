@@ -51,6 +51,10 @@ if str(_ROOT) not in sys.path:
 #: Свои аккаунты команды — те же, что в funnel_dump.py и traction_dump.py.
 EXCLUDE_PHONES = ("+79179187957", "+79656086813")
 TZ = "Europe/Moscow"
+#: «Сессия» клиентских событий. До D-183 — `session_id` (жизнь access-токена); в строках с
+#: человеком его нет по построению, там заход (`episode_id`), у старых клиентов — запуск
+#: (`launch_id`). Без `coalesce` счёт сессий обнулился бы в день включения ключей.
+SESSION_KEY = "coalesce(session_id, episode_id, launch_id)"
 
 #: Действия: (ключ, подпись, SQL с колонками uid, at). Порядок — как в отчёте.
 ACTIONS: tuple[tuple[str, str, str], ...] = (
@@ -305,8 +309,17 @@ SERVER_EVENTS: dict[str, tuple[str, str]] = {
     "shop_favorite_add": ("Shop: в сохранённое", "Товар добавлен в сохранённое (бэк)."),
     "shop_favorite_remove": ("Shop: из сохранённого", "Товар убран из сохранённого (бэк)."),
     "shop_search": ("Shop: поиск", "Поисковый запрос Shop (бэк)."),
-    "shop_out": ("Shop: уход в магазин", "Нажатие «В магазин» (бэк)."),
+    "shop_out": (
+        "Shop: уход в магазин (до 12.10)",
+        "Нажатие «В магазин» (бэк). С 12.10 (D-183) в этот поток не пишется: все уходы — "
+        "журнал shop_out_clicks, люди — shop_out_intents.",
+    ),
     "swipe_right": ("Даром: сердечко", "Свайп вправо в Даром (бэк)."),
+    "swipe_left": (
+        "Даром: смахнуть",
+        "Свайп влево в Даром (бэк, с 12.10, D-183). В отличие от таблицы swipe_lefts живёт "
+        "столько же, сколько остальные события.",
+    ),
     "tryon_no_credits": ("Примерка: ноль", "Запрос примерки при нулевом балансе (402)."),
     "tryon_started": ("Примерка запущена", "Бэк принял фото и вызвал примерку."),
     "tryon_succeeded": ("Примерка готова", "Примерка вернулась с результатом."),
@@ -570,7 +583,8 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         out["app_opens_by_day"] = [
             {"day": str(r.day), "launches": int(r.n)}  # type: ignore[attr-defined]
             for r in await rows(
-                f"SELECT (created_at AT TIME ZONE '{TZ}')::date AS day, count(DISTINCT session_id) AS n "
+                f"SELECT (created_at AT TIME ZONE '{TZ}')::date AS day, "
+                "count(DISTINCT coalesce(session_id, launch_id)) AS n "
                 "FROM analytics_events WHERE lower(event_type) = 'client:app_open' "
                 f"AND created_at >= now() - interval '{days} days' GROUP BY 1 ORDER BY 1"
             )
@@ -585,7 +599,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                 "sessions": int(r.s),
             }  # type: ignore[attr-defined]
             for r in await rows(
-                "SELECT lower(event_type) AS etype, count(*) AS n, count(DISTINCT session_id) AS s "
+                f"SELECT lower(event_type) AS etype, count(*) AS n, count(DISTINCT {SESSION_KEY}) AS s "
                 "FROM analytics_events WHERE created_at >= now() - interval '30 days' "
                 "GROUP BY 1 ORDER BY 2 DESC LIMIT 60"
             )
@@ -594,7 +608,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         out["screens_30d"] = [
             {"screen": r.name, **_named(SCREENS, r.name), "views": int(r.n), "sessions": int(r.s)}  # type: ignore[attr-defined]
             for r in await rows(
-                "SELECT props->>'screen' AS name, count(*) AS n, count(DISTINCT session_id) AS s "
+                f"SELECT props->>'screen' AS name, count(*) AS n, count(DISTINCT {SESSION_KEY}) AS s "
                 "FROM analytics_events WHERE lower(event_type) = 'client:screen_view' "
                 "AND created_at >= now() - interval '30 days' AND props ? 'screen' "
                 "GROUP BY 1 ORDER BY 2 DESC LIMIT 40"
@@ -603,7 +617,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         out["taps_30d"] = [
             {"target": r.name, **_named(TAPS, r.name), "taps": int(r.n), "sessions": int(r.s)}  # type: ignore[attr-defined]
             for r in await rows(
-                "SELECT props->>'target' AS name, count(*) AS n, count(DISTINCT session_id) AS s "
+                f"SELECT props->>'target' AS name, count(*) AS n, count(DISTINCT {SESSION_KEY}) AS s "
                 "FROM analytics_events WHERE lower(event_type) = 'client:tap' "
                 "AND created_at >= now() - interval '30 days' AND props ? 'target' "
                 "GROUP BY 1 ORDER BY 2 DESC LIMIT 40"
@@ -670,7 +684,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         # сессиям (без человека); all — журнал без человека, включая команду.
         def client_q(window: int, etype: str, cond: str = "") -> str:
             return (
-                "SELECT count(*) AS n, count(DISTINCT session_id) AS s FROM analytics_events "
+                f"SELECT count(*) AS n, count(DISTINCT {SESSION_KEY}) AS s FROM analytics_events "
                 f"WHERE lower(event_type) = '{etype}' "
                 f"AND created_at >= now() - interval '{window} days'{cond}"
             )

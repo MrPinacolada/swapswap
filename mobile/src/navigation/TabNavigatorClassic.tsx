@@ -40,6 +40,7 @@ import { haptics } from '../lib/haptics';
 import { tabLabelsVisible } from '../lib/narrowLayout';
 import { barLayout, SHOP_FEED } from '../lib/shopFeed';
 import { useShopLive } from '../store/shopAvailability';
+import { uploadStartOnPress } from '../lib/tabBar';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import { UnseenBadge } from '../components/shop/UnseenBadge';
@@ -208,8 +209,9 @@ function GiveDisc({
         // формы), вход в форму его не заслуживает.
         haptics.tick();
         // В режиме шкафа `wardrobe_add_open` шлёт сама шторка (знаменатель воронки заведения),
-        // а `upload_start` тут был бы ложным входом в публикацию.
-        if (mode === 'give') track('client:tap', { target: 'upload_start' });
+        // а `upload_start` тут был бы ложным входом в публикацию. Как и повторный тап, когда
+        // форма уже на экране (`focused`): `navigate` тогда ничего не открывает.
+        if (uploadStartOnPress(mode, focused)) track('client:tap', { target: 'upload_start' });
         onPress();
       }}
       accessibilityRole="button"
@@ -553,11 +555,18 @@ export function TabNavigatorClassic() {
             // строку как `flex: 1`, — иначе четыре соседа не смогли бы занять его место.
             ...(SHOP_FEED ? { tabBarItemStyle: styles.giveItem, tabBarButton: renderGiveSlot } : null),
           }}
-          listeners={{
+          listeners={({ navigation }) => ({
             // Вход в публикацию не измерялся ниоткуда: таргет `upload_start` лежал в серверном
             // allowlist и не эмитился ни одной строкой мобилки (находка гейтов D-92).
-            tabPress: () => track('client:tap', { target: 'upload_start' }),
-          }}
+            // Слот классического бара ведёт в форму всегда (лицо «в шкаф» есть только у диска,
+            // а `navigate` диска `tabPress` не шлёт — двойного счёта нет); повторный тап по уже
+            // открытой форме ничего не открывает и не считается (аналитика v2).
+            tabPress: () => {
+              if (uploadStartOnPress('give', navigation.isFocused())) {
+                track('client:tap', { target: 'upload_start' });
+              }
+            },
+          })}
         />
         {/* D-92-амендмент: гардероб в баре. Условный рендер — при выключенном флаге бар просто
             четырёхслотовый, без дырки. Зелёным НЕ красим: по DESIGN.md зелёный это строго «отдаю».

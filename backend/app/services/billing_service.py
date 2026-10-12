@@ -697,6 +697,9 @@ async def _settle_payment(
             session,
             "tryon_purchase_completed",
             props={"channel": payment.channel, "product_key": payment.product_key},
+            # D-183: покупка — действие человека, хоть и доезжает вебхуком/сверкой. Возврат
+            # (`tryon_purchase_refunded`) делает оператор в кабинете — он без человека.
+            actor=payment.user_id,
         )
         return payment.user_id, payment.credits, payment.product_key
     return None

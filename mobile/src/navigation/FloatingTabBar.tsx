@@ -26,7 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptics } from '../lib/haptics';
 import { windowFit } from '../lib/narrowLayout';
 import { Phosphor } from '../lib/phosphor';
-import { TAB_BAR_FLOATING } from '../lib/tabBar';
+import { TAB_BAR_FLOATING, uploadStartOnPress } from '../lib/tabBar';
 import { track } from '../lib/telemetry';
 import { color, dur, easeOut, shadow } from '../theme';
 
@@ -110,12 +110,15 @@ export function FloatingTabBar({ state, descriptors, navigation }: BottomTabBarP
   // Owner 2026-09-08: на табе гардероба диск переиспользуется как «добавить вещь в шкаф»:
   // плавающая пилюля «+ Добавить вещь» закрывала грид, а второй «＋» на одном экране путал.
   const discMode: DiscMode = activeName === 'Wardrobe' ? 'wardrobe' : 'give';
+  // Единственная точка `upload_start` плавающего бара: и диск, и пятый слот узкого окна приходят
+  // сюда. Слушателя `tabPress` у «Отдать» больше нет — он срабатывал и в лице «в шкаф».
   const onDiscPress = useCallback(
     (mode: DiscMode) => {
+      if (uploadStartOnPress(mode, giveFocused)) track('client:tap', { target: 'upload_start' });
       if (mode === 'wardrobe') navigation.navigate('Wardrobe', { addSeq: Date.now() });
       else navigation.navigate('Give');
     },
-    [navigation],
+    [navigation, giveFocused],
   );
 
   // Круг активного слота едет между слотами: позиция в слотах, дробная в дороге. На «Отдать»
@@ -273,9 +276,8 @@ export function FloatingTabBar({ state, descriptors, navigation }: BottomTabBarP
           reduceMotion={reduceMotion}
           onPress={() => {
             haptics.tick();
-            // В режиме шкафа `wardrobe_add_open` шлёт сама шторка (знаменатель воронки заведения),
-            // а `upload_start` тут был бы ложным входом в публикацию.
-            if (discMode === 'give') track('client:tap', { target: 'upload_start' });
+            // `upload_start` решает `onDiscPress`: в режиме шкафа `wardrobe_add_open` шлёт сама
+            // шторка (знаменатель воронки заведения), а вход в публикацию тут был бы ложным.
             onDiscPress(discMode);
           }}
         />

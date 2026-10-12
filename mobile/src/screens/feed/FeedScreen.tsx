@@ -68,6 +68,8 @@ import {
   recordPagePositions,
 } from '../../lib/feedSignals';
 import { deckNeedsMore, deckTailReduce } from '../../lib/deckTail';
+import { feedSwitchProps } from '../../lib/feedEvents';
+import type { FeedSwitchVia } from '../../lib/feedEvents';
 import {
   deckIndexOf,
   deckStaleAfterPause,
@@ -244,7 +246,7 @@ function FreeFeedScreen() {
   const feedPosition = useFeedMode((s) => s.feedPosition);
   const setFeedPosition = useFeedMode((s) => s.setFeedPosition);
   const switchPosition = useCallback(
-    (next: FeedPosition) => {
+    (next: FeedPosition, via: FeedSwitchVia) => {
       const prev = useFeedMode.getState();
       if (next === prev.feedPosition) return;
       setItems(null); // тот же reset-путь, что applyFilter: скелетон → load() по смене deps
@@ -258,11 +260,24 @@ function FreeFeedScreen() {
       // D-58: метрика ux-гейта — только когда Kids реально включился или выключился.
       const kidsNext = next === 'kids';
       if (kidsNext !== prev.kids) track('client:kids_mode_toggled', { on: kidsNext });
+      // Аналитика v2: сама смена ленты, одна на смену. Шлёт экран, на котором человек стоял:
+      // из магазинных лент — `ShopFeedScreen`, отсюда — из Даром, поэтому двойного счёта нет.
+      const sw = feedSwitchProps(prev.feedPosition, useFeedMode.getState().feedPosition, via);
+      if (sw) track('client:feed_switch', sw);
     },
     [setFeedPosition, wornFilterSupported],
   );
+  const pickFromHeader = useCallback(
+    (next: FeedPosition) => switchPosition(next, 'header'),
+    [switchPosition],
+  );
+  const pickFromSheet = useCallback(
+    (next: FeedPosition) => switchPosition(next, 'sheet'),
+    [switchPosition],
+  );
+  // Единственный вызов — «Выйти из SWAP Kids» на пустой детской ленте, отсюда `cta`.
   const switchKids = useCallback(
-    (next: boolean) => switchPosition(next ? 'kids' : 'free'),
+    (next: boolean) => switchPosition(next ? 'kids' : 'free', 'cta'),
     [switchPosition],
   );
   const openLayers = useCallback(() => {
@@ -514,7 +529,13 @@ function FreeFeedScreen() {
       }
       // H7: с живым Shop «Детское» — чип Даром, позиция ленты остаётся `free`. Без Shop — режим.
       if (shopLive) setKidsChip(kidsNext);
-      else setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
+      else {
+        const from = useFeedMode.getState().feedPosition;
+        setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
+        // Аналитика v2: без Shop чип меняет позицию ленты — это смена ленты, а не фильтр.
+        const sw = feedSwitchProps(from, useFeedMode.getState().feedPosition, 'chip');
+        if (sw) track('client:feed_switch', sw);
+      }
       if (kidsNext) useKidsSizes.getState().remember(sizes); // M7, «любой» — тоже выбор
       setFilterCategories(catIds);
       setFilterCondition(cond);
@@ -1116,7 +1137,7 @@ function FreeFeedScreen() {
         header.accessory === 'layer' ? (
           <FeedSwitcher
             position={feedPosition}
-            onPick={switchPosition}
+            onPick={pickFromHeader}
             onActivePress={openLayers}
             onLeave={onLeave}
           />
@@ -1271,7 +1292,7 @@ function FreeFeedScreen() {
       <KidsLayerSheet
         ref={layerRef}
         position={feedPosition}
-        onPick={switchPosition}
+        onPick={pickFromSheet}
         shopFeed={shopLive}
       />
       <FeedFilterSheet

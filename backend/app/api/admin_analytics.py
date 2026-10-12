@@ -7,8 +7,12 @@
 liquidity_cohort_sql (UTC): метрика №1 — стабильная когорта, её бакет не трогаем.
 
 DAU/WAU считаются по ОПЕРАЦИОННЫМ таблицам с реальным user_id (favorites/swipe_lefts/items/
-chat_messages/deals), НЕ по session_id из анонимного потока: session_id ротируется с 30-мин
-access-токеном и фрагментирует день одного юзера на несколько псевдонимов (BA-gate).
+chat_messages/deals, с D-183 — и решения Shop, и уходы в магазин), НЕ по session_id из анонимного
+потока: session_id ротируется с 30-мин access-токеном и фрагментирует день одного юзера на
+несколько псевдонимов (BA-gate).
+
+D-183: строки с человеком (`actor_id`, `episode_id`, `client_at`) наружу не отдаются ни одной
+ручкой этого модуля — путь человека будет только у супер-админа, с причиной и аудитом (волна 3).
 """
 
 from __future__ import annotations
@@ -30,15 +34,19 @@ from app.models.enums import (
     CreditWallet,
     ItemStatus,
     PaymentStatus,
+    ShopInteractionOutcome,
     ShopProductStatus,
     TryonCreditType,
 )
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.payment import Payment
 from app.models.shop import ShopOutClick, ShopProduct
+from app.models.shop_interaction import ShopInteraction
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.swipe_left import SwipeLeft
 from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
@@ -83,6 +91,15 @@ _TZ = "Europe/Moscow"
 # P2.5: усечение среза «топ фраз». У одной кампании Директа 40 фраз с расходом > 0 и десятки
 # без него — без потолка таблица становится не отчётом, а выгрузкой.
 _TERMS_TOP_N = 30
+# D-183: решения в ленте Shop, которые делают человека активным. Список явный, а не «все исходы
+# журнала»: новый исход (например, показ) не должен молча стать действием.
+_SHOP_ACTION_OUTCOMES = (
+    ShopInteractionOutcome.HEART,
+    ShopInteractionOutcome.SKIP,
+    ShopInteractionOutcome.UNHEART,
+    ShopInteractionOutcome.WARDROBE,
+    ShopInteractionOutcome.SEARCH,
+)
 
 
 def _msk_day(col: Any) -> Any:
@@ -144,11 +161,25 @@ def _activity(include_seed: bool = False) -> CompoundSelect[tuple[int, datetime]
     # существовал. Добора четыре: гардероб, образы, траты примерок, принятие заявки гивером
     # (его «Договорились» — действие, а строку Deal создаёт получательница). Честная оговорка
     # остаётся: чистый браузинг без действий в DAU не виден — анонимный поток user_id не несёт.
+    #
+    # D-183 (определения §3 спеки аналитики v2, одни на CRM, скрипты и отчёты):
+    # - Shop — действие: решения по карточкам (`shop_interactions`: сердечко, пропуск, снятие
+    #   сердечка, в шкаф, поиск) и уходы в магазин (`shop_out_intents`). До этого человек,
+    #   который жил только в ленте Shop — а это основная линия с 28.09, — в DAU не существовал.
+    #   У намерения время огрублено до суток UTC (M-1), то есть уход между 00:00 и 03:00 МСК
+    #   засчитывается предыдущему московскому дню — цена той защиты, не ошибка.
+    # - Даром-решения — ещё и из `item_interactions` (90 дней): `swipe_lefts` на проде живёт 3
+    #   дня, и смахивания старше просто выпадали из рядов DAU за 14 дней.
+    # - Образ дня (`looks.daily_on`) — автоподбор системы, не действие человека: такие строки
+    #   больше не делают его активным (раньше один показ образа дня рисовал человеку DAU).
     return union_all(
         select(Favorite.user_id.label("uid"), Favorite.created_at.label("at")).where(
             ok(Favorite.user_id)
         ),
         select(SwipeLeft.user_id, SwipeLeft.created_at).where(ok(SwipeLeft.user_id)),
+        select(ItemInteraction.user_id, ItemInteraction.created_at).where(
+            ok(ItemInteraction.user_id)
+        ),
         select(Item.owner_id, Item.created_at).where(ok(Item.owner_id)),
         select(ChatMessage.sender_id, ChatMessage.created_at).where(
             ChatMessage.sender_id.is_not(None), ok(ChatMessage.sender_id)
@@ -158,10 +189,14 @@ def _activity(include_seed: bool = False) -> CompoundSelect[tuple[int, datetime]
             Deal.accepted_at.is_not(None), ok(Deal.giver_id)
         ),
         select(WardrobeItem.user_id, WardrobeItem.created_at).where(ok(WardrobeItem.user_id)),
-        select(Look.user_id, Look.created_at).where(ok(Look.user_id)),
+        select(Look.user_id, Look.created_at).where(Look.daily_on.is_(None), ok(Look.user_id)),
         select(TryonCredit.user_id, TryonCredit.created_at).where(
             TryonCredit.type == TryonCreditType.SPEND, ok(TryonCredit.user_id)
         ),
+        select(ShopInteraction.user_id, ShopInteraction.created_at).where(
+            ShopInteraction.outcome.in_(_SHOP_ACTION_OUTCOMES), ok(ShopInteraction.user_id)
+        ),
+        select(ShopOutIntent.user_id, ShopOutIntent.created_at).where(ok(ShopOutIntent.user_id)),
     )
 
 
@@ -228,15 +263,14 @@ async def summary(
     # Владелец-баг 2026-08-27 («числа врут»): счёт по строкам favorites УСЫХАЛ задним числом —
     # анфаворит удаляет строку физически, и заявка «Хочу забрать» авто-удаляет её же. Карточка
     # «Свайпы·7д» при этом противоречила соседней воронке, которая берёт append-only событие
-    # swipe_right. Источник сменён на события (история с D-60 есть). skip остаётся по строкам
-    # swipe_lefts — серверного события у левого нет; un-skip из «Пропущенных» слегка занижает,
-    # это известная нижняя оценка.
+    # swipe_right. Источник сменён на события (история с D-60 есть).
+    #
+    # D-183: skip — тоже по событию (`swipe_left`, серверное с 12.10). Раньше считали по строкам
+    # `swipe_lefts`, а таблица на проде хранит 3 дня: карточка «за 7 дней» тихо показывала три.
+    # Первую неделю после выката ряд неполный (событий до выката нет) — это рост истории, а не
+    # трафика. Посев отсекается так же, как у правых свайпов (`_organic_only`, по владельцу вещи).
     swipes_take = await _event_count(session, "swipe_right", since_7d, include_seed=include_seed)
-    swipes_skip = await session.scalar(
-        select(func.count())
-        .select_from(SwipeLeft)
-        .where(SwipeLeft.created_at >= since_7d, _not_seed_actor(SwipeLeft.user_id, include_seed))
-    )
+    swipes_skip = await _event_count(session, "swipe_left", since_7d, include_seed=include_seed)
 
     liq = (
         await session.execute(
@@ -268,7 +302,7 @@ async def summary(
         wau_7d=int(wau or 0),
         dau_series=[DayCount(day=str(d), count=int(c)) for d, c in dau_rows],
         swipes_7d_take=swipes_take,
-        swipes_7d_skip=int(swipes_skip or 0),
+        swipes_7d_skip=swipes_skip,
         deals_7d_requested=await _event_count(
             session,
             "deal_requested",
@@ -385,10 +419,13 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
 
     # Примерка образа: результат хранится на самом Look (persist всегда, и бесплатная тоже) —
     # journal здесь не нужен, а бесплатная первая примерка иначе потерялась бы.
+    # D-183: образы дня (`daily_on`) — рендер автоподбора, не примерка человека; сюда не входят.
     look_tryon_users, look_tryon_total = (
         await session.execute(
             select(func.count(func.distinct(Look.user_id)), func.count()).where(
-                Look.tryon_result_key.is_not(None), Look.user_id.in_(uids)
+                Look.tryon_result_key.is_not(None),
+                Look.daily_on.is_(None),
+                Look.user_id.in_(uids),
             )
         )
     ).one()
@@ -400,10 +437,12 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
             )
         )
     ).one()
+    # D-183: «собрала образ» — только свои (`daily_on IS NULL`): образ дня собирает система, и
+    # с ним каждый открывший гардероб числился бы автором образов.
     look_users, looks_total = (
         await session.execute(
             select(func.count(func.distinct(Look.user_id)), func.count()).where(
-                Look.user_id.in_(uids)
+                Look.daily_on.is_(None), Look.user_id.in_(uids)
             )
         )
     ).one()
@@ -648,6 +687,12 @@ async def funnels(
     # Уникальные `session_id`, а не строки: он равен sha256(launch_id)[:16], то есть считает
     # ЗАПУСКИ, а не события. Повторный screen_view того же экрана в том же запуске — это не
     # второй человек.
+    #
+    # D-183: pre-auth строки запуска, где человек вошёл по коду, связываются с ним — у них
+    # `session_id` NULL, а запуск лежит в `launch_id`. Без `coalesce` воронка входа потеряла бы
+    # ровно тех, кто вошёл, и показывала бы одних отвалившихся.
+    launch_key = func.coalesce(AnalyticsEvent.session_id, AnalyticsEvent.launch_id)
+
     async def screen(key: str, label: str, name: str) -> FunnelStage:
         # Через тот же `_event_count`, что и «Открыли приложение» строкой ниже. Раньше здесь
         # стоял свой запрос, и три стадии ОДНОГО ряда считались двумя путями: у первой стоял
@@ -661,13 +706,13 @@ async def funnels(
             label=label,
             count=await cnt(
                 "client:screen_view",
-                AnalyticsEvent.session_id,
+                launch_key,
                 AnalyticsEvent.props["screen"].astext == name,
             ),
         )
 
     app_entry = [
-        await stage("app_open", "Открыли приложение", "client:app_open", AnalyticsEvent.session_id),
+        await stage("app_open", "Открыли приложение", "client:app_open", launch_key),
         await screen("screen_phone", "Дошли до ввода номера", "Phone"),
         await screen("screen_code", "Дошли до ввода кода", "Code"),
     ]

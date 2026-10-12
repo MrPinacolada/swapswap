@@ -48,6 +48,8 @@ import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { reportAppMetricaEvent } from '../../lib/appMetrica';
 import { deckTailReduce } from '../../lib/deckTail';
+import { deckEndEdge, feedName, feedSwitchProps } from '../../lib/feedEvents';
+import type { FeedSwitchVia } from '../../lib/feedEvents';
 import { MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { newInteractionId, nextFeedSessionSeq, recordPagePositions } from '../../lib/feedSignals';
 import { noteShopHeart } from '../../lib/pushPrimer';
@@ -394,7 +396,7 @@ export function ShopFeedScreen() {
 
   // ── Переключатель лент ───────────────────────────────────────────────────────────────────────
   const switchPosition = useCallback(
-    (next: FeedPosition) => {
+    (next: FeedPosition, via: FeedSwitchVia) => {
       const prev = useFeedMode.getState();
       if (next === prev.feedPosition) return;
       setProducts(null); // скелетон → load() по смене deps
@@ -404,8 +406,15 @@ export function ShopFeedScreen() {
       setFeedPosition(next);
       const kidsNext = next === 'kids';
       if (kidsNext !== prev.kids) track('client:kids_mode_toggled', { on: kidsNext });
+      // Аналитика v2: сама смена ленты, одна на смену. Переходы из Даром шлёт лента Даром.
+      const sw = feedSwitchProps(prev.feedPosition, useFeedMode.getState().feedPosition, via);
+      if (sw) track('client:feed_switch', sw);
     },
     [setFeedPosition],
+  );
+  const pickFromSheet = useCallback(
+    (next: FeedPosition) => switchPosition(next, 'sheet'),
+    [switchPosition],
   );
 
   // `client:shop_view {position, source}`: первый показ — открытие, дальше — переключатель.
@@ -450,7 +459,7 @@ export function ShopFeedScreen() {
   const pickFeed = useCallback(
     (next: FeedPosition) => {
       if (hintUp) hintDone();
-      switchPosition(next);
+      switchPosition(next, 'header');
     },
     [hintUp, hintDone, switchPosition],
   );
@@ -990,7 +999,8 @@ export function ShopFeedScreen() {
     return () => bannerFeedFocus('shop', false);
   }, [paused]);
 
-  const openFree = useCallback(() => switchPosition('free'), [switchPosition]);
+  // «Открыть SWAP Даром» в конце колоды и при пустом каталоге — смена ленты кнопкой (`cta`).
+  const openFree = useCallback(() => switchPosition('free', 'cta'), [switchPosition]);
   const openSaved = useCallback(() => navigation.navigate('Favorites'), [navigation]);
 
   const state = pickShopFeedState({
@@ -1001,6 +1011,24 @@ export function ShopFeedScreen() {
     exhausted: false, // конец колоды знает дека: она рисует `endOverlay`, когда карточки кончились
     catalogCount: catalogProductCount(catalog),
   });
+
+  // Аналитика v2: `client:deck_end` — один раз на опустошение. Колоду, долистанную свайпами,
+  // замечает сама дека (`onDeckEnd`); здесь второй путь к тому же экрану — пустая первая страница
+  // при живом каталоге («ты пересмотрела всё»: всё скрыто или сохранено). Защёлка взводится, когда
+  // экран конца ушёл (новая колода, смена ленты), иначе поздний ответ каталога или смена позиции
+  // без перезагрузки колоды прислали бы второй конец того же опустошения.
+  const deckEndFeed = feedName(feedPosition);
+  const onDeckEnd = useCallback(
+    () => track('client:deck_end', { feed: deckEndFeed }),
+    [deckEndFeed],
+  );
+  const emptyEndSent = useRef(false);
+  useEffect(() => {
+    const atEnd = state === 'deck_end';
+    const edge = deckEndEdge(emptyEndSent.current, { hasCard: !atEnd, atEnd });
+    emptyEndSent.current = edge.sent;
+    if (edge.send) onDeckEnd();
+  }, [state, onDeckEnd]);
   const deckEnd = filtered ? (
     // Конец колоды под запросом: после «Остаться» это всё точное, иначе кончились и стадии.
     <ShopEmptyState
@@ -1138,6 +1166,7 @@ export function ShopFeedScreen() {
               onRetry={retryMore}
               paused={paused}
               endOverlay={deckEnd}
+              onDeckEnd={onDeckEnd}
               dividers={deckDividers}
               inserts={deckInserts}
             />
@@ -1177,7 +1206,7 @@ export function ShopFeedScreen() {
         onAxisOpen={onAxisOpen}
       />
 
-      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
+      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={pickFromSheet} />
       <TryOnSheet ref={tryOnRef} onVisibleChange={setTryOnUp} />
     </Screen>
   );

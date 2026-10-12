@@ -1,18 +1,30 @@
-"""Liquidity-funnel analytics (D-34). ANONYMIZED first-party events: no raw user_id, no PD
-in props (enforced here, fail-loud). City-level geo is allowed. The 72h-liquidity cohort is
-computed by SQL over the production tables (see `liquidity_cohort_sql`), not from this stream.
+"""Liquidity-funnel analytics (D-34). First-party events: no raw user_id, no PD in props
+(enforced here, fail-loud). City-level geo is allowed. The 72h-liquidity cohort is computed by
+SQL over the production tables (see `liquidity_cohort_sql`), not from this stream.
 
 `emit()` inserts one row into the CALLER's transaction — the event is committed iff the
 business action commits (no phantom events from a rolled-back swipe/deal).
+
+D-183 (аналитика v2, амендмент D-34/D-60/D-125): строка может нести ЧЕЛОВЕКА — псевдоним
+`actor_id` = HMAC(`ANALYTICS_ACTOR_KEY`, user_id). Считает его только сервер (`emit(actor=…)`),
+от клиента он не принимается и наружу не уходит: ни в ответы API, ни в JWT, ни в логи, ни в
+выдачу CRM, ни в AppMetrica / Метрику / Admitad. В строке с человеком нет `session_id`, а из
+props вырезаны `product_id` и `store_id` (security 12.10): иначе строка сводилась бы к уходу в
+магазин (`shop_out_clicks`) одним джойном. Без обоих ключей (`ANALYTICS_ACTOR_KEY`, `SUBID_KEY`)
+всё работает ровно как до D-183.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
+import secrets
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
@@ -53,7 +65,10 @@ def _prop_key_forbidden(key: str) -> bool:
 def session_hash(token: str | None) -> str | None:
     """Pseudonymous session id from a bearer token (sha256 prefix) — never the token itself,
     never user_id. ~30-min granularity (rotates with the access token) — NOT a stable device id,
-    и это осознанно (D-60/legal): псевдоним короткоживущий."""
+    и это осознанно (D-60/legal): псевдоним короткоживущий.
+
+    D-183: в строку с человеком он не пишется никогда (`emit` обнуляет), а партнёрская метка
+    при заданном `SUBID_KEY` считается отдельно (`subid`)."""
     return hashlib.sha256(token.encode()).hexdigest()[:16] if token else None
 
 
@@ -68,6 +83,106 @@ def launch_hash(launch_id: str) -> str:
     return hashlib.sha256(launch_id.encode()).hexdigest()[:16]
 
 
+# ── D-183: человек в строке ──────────────────────────────────────────────────────────────────
+#: Версия ключа `ANALYTICS_ACTOR_KEY` в строке (`actor_kv`). Смена ключа = новая версия здесь:
+#: строки под разными ключами не склеиваются, и по колонке видно, какие из них уже несравнимы.
+ACTOR_KV = 1
+#: `actor_kv` у строки, с которой привязку СНЯЛИ (180 дней или удаление аккаунта): `actor_id` уже
+#: NULL, а метка остаётся, чтобы 12-месячная чистка D-183 эту строку не потеряла. Без неё строка
+#: без человека и без сессии считалась бы агрегатной (D-34) и жила бы вечно.
+ACTOR_KV_DETACHED = 0
+_ACTOR_DOMAIN = "actor:v1:"
+_SUBID_DOMAIN = "subid:"
+_PREAUTH_DOMAIN = "preauth:v1:"
+#: Что вырезается из props строки с человеком (security 12.10): товар и магазин рядом с
+#: человеком и временем — это тот же уход в магазин, что лежит в `shop_out_clicks` с меткой
+#: партнёра. Даромовский `item_id` остаётся: у Даром нет партнёрской цепочки.
+ACTOR_STRIPPED_PROPS = frozenset({"product_id", "store_id"})
+
+
+def _hmac_hex(key: str, msg: str) -> str:
+    return hmac.new(key.encode(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def actor_enabled() -> bool:
+    """Привязка к человеку включена: заданы оба ключа (прод-гард уже обнулил негодные)."""
+    return get_settings().analytics_actor_enabled
+
+
+def actor_id_for(user_id: int) -> str | None:
+    """`actor_id` человека или None, если ключа нет. 24 hex = 96 бит: коллизий на нашем масштабе
+    нет, а короче колонка и индекс. Только сервер; наружу значение не отдаётся никогда.
+
+    Смотрит на `ANALYTICS_ACTOR_KEY` отдельно от `SUBID_KEY`: удалению аккаунта нужно найти
+    строки человека даже тогда, когда второй ключ уже убрали и новые строки не пишутся."""
+    key = get_settings().analytics_actor_key
+    if not key:
+        return None
+    return _hmac_hex(key, f"{_ACTOR_DOMAIN}{user_id}")[:24]
+
+
+def subid(token: str | None) -> str:
+    """Партнёрская метка Admitad для ухода в магазин (`shop_out_clicks.subid`, ссылка партнёра).
+
+    С `SUBID_KEY`: HMAC(ключ, "subid:" + токен)[:16] — отдельный псевдоним, который не совпадает
+    ни с `session_id`, ни с чем в строках человека (security 12.10, CRITICAL). Без ключа —
+    прежнее поведение (`session_hash`). Токена нет (маршрут под CurrentUser, так не бывает) —
+    случайная метка, но никогда не `user_id`."""
+    if not token:
+        return hashlib.sha256(secrets.token_bytes(16)).hexdigest()[:16]
+    key = get_settings().subid_key
+    if key:
+        return _hmac_hex(key, f"{_SUBID_DOMAIN}{token}")[:16]
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def preauth_session_id(launch_id: str) -> str:
+    """`session_id` строк публичного pre-auth канала (P3) для запуска `launch_id`.
+
+    С включённой привязкой — HMAC(`ANALYTICS_ACTOR_KEY`, launch_id): строки человека несут
+    `launch_id` в открытом виде, и голый sha256 от него сводил бы их с непривязанными
+    pre-auth-строками того же запуска (выход из аккаунта, вход без экрана кода, строки старше
+    окна связывания) любым читателем базы — тест-замок security 12.10 «строка без человека не
+    делит с его строками ни session, ни launch, ни episode». Без ключа — прежний `launch_hash`.
+    """
+    key = get_settings().analytics_actor_key
+    if key and actor_enabled():
+        return _hmac_hex(key, f"{_PREAUTH_DOMAIN}{launch_id}")[:16]
+    return launch_hash(launch_id)
+
+
+#: Окно, в котором принимается время устройства (`at`): батч доезжает до 48 ч (досылка
+#: `session_end` на следующем холодном старте, офлайн), часы телефона спешат на минуты.
+CLIENT_AT_PAST = timedelta(hours=48)
+CLIENT_AT_FUTURE = timedelta(minutes=5)
+
+
+def parse_client_at(raw: str | None, *, now: datetime | None = None) -> datetime | None:
+    """Время устройства из события (`at`, ISO) или None. Нужно одно — восстановить ПОРЯДОК
+    действий внутри захода: весь батч ложится с одним `created_at`. Вне окна [now − 48 ч,
+    now + 5 мин], без зоны или не ISO — None (часы устройства или подделка), событие при этом
+    не дропается."""
+    if not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    ref = now or datetime.now(UTC)
+    if not ref - CLIENT_AT_PAST <= at <= ref + CLIENT_AT_FUTURE:
+        return None
+    return at.astimezone(UTC)
+
+
+def _strip_for_actor(props: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not props:
+        return props
+    kept = {k: v for k, v in props.items() if k not in ACTOR_STRIPPED_PROPS}
+    return kept or None
+
+
 def emit(
     session: AsyncSession,
     event_type: str,
@@ -76,12 +191,42 @@ def emit(
     item_id: int | None = None,
     deal_id: int | None = None,
     props: dict[str, Any] | None = None,
+    actor: int | None = None,
+    launch_id: str | None = None,
+    episode_id: str | None = None,
+    schema_version: int | None = None,
+    client_at: datetime | None = None,
 ) -> None:
-    """Stage one analytics row in the caller's transaction. Raises if props carries a PD key."""
+    """Stage one analytics row in the caller's transaction. Raises if props carries a PD key.
+
+    D-183: `actor` — user_id того, кто совершил действие. При включённой привязке строка
+    получает `actor_id`/`actor_kv`, `session_id` в ней NULL, из props вырезаны `product_id` и
+    `store_id`; `launch_id` / `episode_id` / `schema_version` / `client_at` пишутся ТОЛЬКО в
+    строку с человеком (в строке без него эпизод связал бы её с его строками). Привязка
+    выключена — `actor` игнорируется, и строка ровно та же, что до D-183.
+    """
     if props:
         leaked = sorted(k for k in props if _prop_key_forbidden(k))
         if leaked:
             raise ValueError(f"analytics props must not contain PD keys: {leaked}")
+    actor_col = actor_id_for(actor) if actor is not None and actor_enabled() else None
+    if actor_col is not None:
+        session.add(
+            AnalyticsEvent(
+                event_type=event_type,
+                session_id=None,
+                item_id=item_id,
+                deal_id=deal_id,
+                props=_strip_for_actor(props),
+                actor_id=actor_col,
+                actor_kv=ACTOR_KV,
+                launch_id=launch_id,
+                episode_id=episode_id,
+                schema_version=schema_version,
+                client_at=client_at,
+            )
+        )
+        return
     session.add(
         AnalyticsEvent(
             event_type=event_type,
@@ -224,7 +369,8 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # ── D-0.36: SWAP Shop (08-ui-final §1.5) ─────────────────────────────────────────────
         # Вписаны ПЕРВЫМ коммитом, до того как мобилка начнёт их слать (тот же урок, что у
         # `wardrobe_add_open` и `push_banner`). Серверная половина воронки — `shop_feed_loaded`,
-        # `shop_favorite_add/remove`, `shop_out` (см. SERVER_SHOP_EVENTS ниже).
+        # `shop_favorite_add/remove` (см. SERVER_SHOP_EVENTS ниже); уходы в магазин с D-183 —
+        # только `shop_out_clicks` и `shop_out_intents`.
         #   client:shop_card_tap       — открытие карточки товара из колоды/сетки; props: {source}
         #   client:shop_swipe_left     — скрытие товара; props: {} (гейт 25.09: `dwell_ms`
         #                                ingest вырезает — точное значение лежит и в
@@ -248,7 +394,8 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         #   client:shop_duel_next  — свайп с карточки итога; props: {dir}. Тут же проигравшая
         #                            уходит из сохранённых (обычный DELETE favorite).
         #   client:shop_duel_undo  — «Передумала» на итоге: назад к паре
-        # Уход в магазин с итога — обычный `shop_out` с `entry = duel`.
+        # Уход в магазин с итога — обычный `POST /out` с `entry = duel` (`shop_out_clicks` +
+        # почасовой `shop_out_context`).
         "client:shop_duel_shown",
         "client:shop_duel_pick",
         "client:shop_duel_both",
@@ -284,17 +431,119 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # Нажатие «Оплатить» здесь не дублируется: его пишет сервер (`tryon_purchase_initiated`).
         # ПД не несёт: ни суммы баланса, ни id вещи; ключи проходят денилист (тест).
         "client:paywall",
+        # ── D-183: аналитика v2, волна 1 (docs/research/analytics-v2-2026-10-12 §4) ──────────
+        # Вписаны ПЕРВЫМ коммитом, до OTA, которая начнёт их слать (тот же урок, что у
+        # `wardrobe_add_open` и `push_banner`). Схемы props ЗАКРЫТЫЕ — `CLIENT_CLOSED_SCHEMAS`
+        # ниже: лишний ключ, пропущенный ключ или значение вне перечисления роняют событие.
+        #   client:episode_start — начало захода (выход на передний план); props: {cold: bool}
+        #   client:feed_switch   — переключение ленты; props: {from, to ∈ shop|kids|free,
+        #                          via ∈ header|sheet|chip|cta}. До него было только открытие шторки
+        #                          (`kids_layer_open`), самого переключения не было видно
+        #   client:deck_end      — колода кончилась в ЛЮБОЙ ленте; props: {feed ∈ shop|kids|free}
+        #                          (`deck_exhausted` есть только у Даром и остаётся как был)
+        "client:episode_start",
+        "client:feed_switch",
+        "client:deck_end",
     }
 )
+
+# ── D-183: закрытые схемы props (security 12.10) ─────────────────────────────────────────────
+# Для перечисленных типов props — это ровно этот словарь: каждый ключ обязателен, лишних нет,
+# значение проверяется правилом. Остальные типы авторизованного канала в строке с человеком
+# ограничены формой (`ACTOR_PROPS_*` ниже), а не словарём: их полсотни и они живут релизным
+# циклом мобилки; новые типы заводятся сразу закрытыми.
+_FEEDS = frozenset({"shop", "kids", "free"})
+_BOOL = "bool"
+_MS_MAX = 10_000_000
+CLIENT_CLOSED_SCHEMAS: dict[str, dict[str, frozenset[str] | str]] = {
+    "client:episode_start": {"cold": _BOOL},
+    "client:feed_switch": {
+        "from": _FEEDS,
+        "to": _FEEDS,
+        # `cta` — кнопки «Открыть SWAP Даром» в конце колоды Shop и «Выйти из SWAP Kids» в
+        # пустой детской ленте (контракт мобильной линии 12.10).
+        "via": frozenset({"header", "sheet", "chip", "cta"}),
+    },
+    "client:deck_end": {"feed": _FEEDS},
+    "client:ota_update": {
+        "stage": frozenset({"shown", "applied", "timeout", "failed", "cancelled"}),
+        "cold": _BOOL,
+        "ms": "ms",
+    },
+}
+
+
+def closed_schema_violation(event_type: str, props: dict[str, Any]) -> str | None:
+    """Причина дропа по закрытой схеме или None. `schema_v` в счёт не идёт: его снимает ingest."""
+    schema = CLIENT_CLOSED_SCHEMAS.get(event_type)
+    if schema is None:
+        return None
+    keys = set(props) - {"schema_v"}
+    if keys != set(schema):
+        return "closed_schema_keys"
+    for key, rule in schema.items():
+        value = props[key]
+        if rule == _BOOL:
+            ok = isinstance(value, bool)
+        elif rule == "ms":
+            ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MS_MAX
+        else:
+            ok = isinstance(value, str) and value in rule
+        if not ok:
+            return "closed_schema_value"
+    return None
+
+
+# Имена колонок строки, которые клиент НЕ может прислать в props ни при каком режиме: человека и
+# его заходы считает только сервер (security 12.10), а подделка рядом с настоящей колонкой
+# путала бы любую выгрузку. `launch_id` в props до D-183 кладёт сам сервер — не клиент.
+CLIENT_RESERVED_PROP_KEYS = frozenset(
+    {"actor_id", "actor_kv", "episode_id", "launch_id", "session_id", "schema_version"}
+)
+
+# Форма props клиентского события в строке с человеком (security 12.10): только плоские
+# скаляры, строки короткие, числа ограничены, ключей немного. Свободный текст, вложенные
+# структуры и длинные строки — ровно то, через что в событие уезжает то, чего там быть не должно
+# (поисковый запрос, название вещи, id в обход денилиста).
+ACTOR_PROPS_MAX_KEYS = 12
+ACTOR_PROPS_MAX_STR = 64
+ACTOR_PROPS_MAX_ABS = 10_000_000
+
+
+def actor_props_violation(props: dict[str, Any]) -> str | None:
+    """Причина дропа по форме props строки с человеком или None. `None` как значение допустим:
+    это «поля нет», а не данные (старые клиенты так шлют необязательные поля)."""
+    if len(props) > ACTOR_PROPS_MAX_KEYS:
+        return "props_too_many_keys"
+    for value in props.values():
+        if value is None or isinstance(value, bool):
+            continue
+        if isinstance(value, str):
+            if len(value) > ACTOR_PROPS_MAX_STR:
+                return "props_long_string"
+            continue
+        if isinstance(value, int | float):
+            # NaN не проходит сравнение, бесконечность — потолок.
+            if not abs(value) <= ACTOR_PROPS_MAX_ABS:
+                return "props_number_range"
+            continue
+        return "props_not_scalar"
+    return None
+
+
 # ── D-0.36: серверные события Shop — справочник для отчётов (`admin_analytics`) и мобилки ─────
 # Серверного allowlist'а как гейта нет (сервер эмитит только то, что сам написал); список — чтобы
 # имена были в одном месте и не разъезжались между сервисом и отчётами.
 #   shop_feed_loaded     — первая страница колоды; props {position, filtered, count}, session_id
 #   shop_favorite_add    — реальная вставка в `shop_favorites`; props {product_id, store_id}
 #   shop_favorite_remove — реальное удаление; props {product_id}
-#   shop_out             — уход к магазину; props {product_id, store_id, sku}, session_id = subid.
-#                          До 05.10 тут же жил `in_wardrobe` (без товара); с 05.10 признаки про
-#                          человека переехали в `shop_out_context` (security 05.10, M-1).
+#   shop_out             — СНЯТО D-183 (12.10): уход к магазину больше не пишется в этот поток.
+#                          Жил с props {product_id, store_id, sku} и `session_id = subid`, то есть
+#                          партнёрская метка лежала рядом с сессией — с человеком в строках это
+#                          сводило бы метку к человеку одним запросом (security 12.10, CRITICAL).
+#                          Все уходы — `shop_out_clicks` (без человека, сверка с Admitad), люди —
+#                          `shop_out_intents`. Старые строки доживают свой срок; имя здесь только
+#                          для отчётов по истории.
 #   shop_out_context     — ЧАСОВОЙ АГРЕГАТ контекста уходов, не строка на уход: props {hour,
 #                          entry, in_wardrobe, after_tryon, count}, без сессии, товара и магазина.
 #                          `entry`: откуда нажата кнопка (feed/favorites/store/wardrobe — экран
@@ -319,6 +568,51 @@ SERVER_SHOP_EVENTS = frozenset(
         "shop_out",
         "shop_out_context",
         "onboarding_completed",
+    }
+)
+# ── D-183: серверные события С человеком (там, где он известен) ──────────────────────────────
+# Справочник, а не гейт: человек попадает в строку только через `emit(actor=…)` на месте
+# вызова. Список держит места вызова и отчёты в одном словаре; тест сверяет его с кодом.
+# `actor` — тот, кто СОВЕРШИЛ действие: у заявки получатель, у принятия отдающая и т. д.; пути
+# без живого человека (таймауты, автозачёт, CRM, вебхуки без пользователя) пишутся без него.
+#
+# БЕЗ человека остаются и останутся: sms_* и вход, acquisition, shop_out_context (часовой
+# агрегат), push_send:*, tg_* / bot_* (канал бота), consent_* и *_consent_granted, всё, что
+# пишет CRM, и любые строки учёток `admin:%`.
+SERVER_ACTOR_EVENTS = frozenset(
+    {
+        "swipe_right",
+        "swipe_left",
+        "deal_requested",
+        "deal_accepted",
+        "deal_declined",
+        "deal_cancelled",
+        "deal_completed",
+        "giver_confirmed",
+        "deal_condition_ok",
+        "deal_condition_mismatch",
+        "item_uploaded",
+        "item_withdrawn",
+        "tryon_no_credits",
+        "tryon_started",
+        "tryon_succeeded",
+        "tryon_failed",
+        "tryon_spend",
+        "tryon_purchase_initiated",
+        "tryon_purchase_completed",
+        "look_tryon_no_credits",
+        "look_tryon_started",
+        "look_tryon_succeeded",
+        "look_tryon_partial",
+        "look_tryon_failed",
+        "wardrobe_item_added",
+        "shop_favorite_add",
+        "shop_favorite_remove",
+        "shop_search",
+        "feed_loaded",
+        "shop_feed_loaded",
+        "onboarding_completed",
+        "chat_photo_sent",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────

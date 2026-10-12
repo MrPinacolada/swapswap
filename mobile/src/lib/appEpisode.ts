@@ -8,13 +8,28 @@
  * `session_seq` ленты начинался с единицы, а счётчики свайпов эпизода обнулялись, так и не
  * уехав в `client:session_end` (он шлётся только на `background`). Бакеты усталости по глубине
  * сессии и сами сессии при этом дробились. Новый эпизод начинается только после настоящего фона.
+ *
+ * Аналитика v2 (§3 `docs/research/analytics-v2-2026-10-12`): та же граница режет «заходы» —
+ * `episode_id` новый на холодном старте и на каждом возвращении из фона, и только на них.
  */
 export type AppStateLike = 'active' | 'background' | 'inactive' | 'unknown' | 'extension' | string;
 
 export type EpisodeEdge = 'end' | 'start' | null;
 
 export class EpisodeBoundary {
-  private backgrounded = false;
+  private backgrounded: boolean;
+
+  /** `initial` — `AppState.currentState` на момент подписки. Процесс, поднятый в фоне (iOS
+   * prewarm), ещё не начал заход: первый настоящий выход на передний план даст `start`, а не
+   * пройдёт молча, как возврат из `inactive`. Пусто или `unknown` — считаем, что мы на экране. */
+  constructor(initial?: AppStateLike | null) {
+    this.backgrounded = initial === 'background';
+  }
+
+  /** Приложение сейчас в фоне: заход не идёт. */
+  get away(): boolean {
+    return this.backgrounded;
+  }
 
   /** `end` — ушли в фон (слать итог эпизода), `start` — вернулись ИЗ ФОНА (сбросить счётчики),
    * `null` — ничего не случилось (включая `inactive` и возврат из него). */
@@ -30,4 +45,33 @@ export class EpisodeBoundary {
     }
     return null;
   }
+}
+
+/** Формат `episode_id` / `launch_id`, который принимает сервер (аналитика v2, волна 1, п.4). */
+export const EPISODE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** Что делать с `client:episode_start`, пока он ждёт отправки. */
+export type EpisodeStartFate = 'send' | 'wait' | 'drop';
+
+/**
+ * Судьба `client:episode_start` своего захода по состоянию входа.
+ *
+ * Событие едет только авторизованным каналом (в pre-auth allowlist его нет и не будет: заход без
+ * человека серверу не нужен), а на холодном старте токена в памяти ещё нет — сессия
+ * восстанавливается из хранилища сотни миллисекунд. Отправь его сразу, и почти все холодные
+ * заходы терялись бы молча. Поэтому:
+ * - токен есть — `send`;
+ * - вход ещё не выяснен (`hydrated` ложен) или сессия восстановлена без сети (`signedIn` при
+ *   пустом токене, токен приедет с первым рефрешем) — `wait`;
+ * - сессии нет — `drop`. Вход по коду позже в этом же заходе событие не воскрешает: заход начался
+ *   без человека, а связывать pre-auth с человеком вправе только сервер (security-гейт 12.10).
+ */
+export function episodeStartFate(auth: {
+  token: boolean;
+  hydrated: boolean;
+  signedIn: boolean;
+}): EpisodeStartFate {
+  if (auth.token) return 'send';
+  if (!auth.hydrated || auth.signedIn) return 'wait';
+  return 'drop';
 }

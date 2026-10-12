@@ -22,7 +22,7 @@ from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
 from app.models.feature_usage import FeatureUsage
-from app.models.shop import ShopProduct, ShopStore
+from app.models.shop import ShopOutClick, ShopProduct, ShopStore
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.services import billing_service, shop_frames, wardrobe_service
@@ -451,10 +451,15 @@ async def test_out_context_counts_uses_after_a_tryon_without_a_row_per_out(
     rows = await _flush_context(sm)
     assert _counts(rows, "after_tryon") == {False: 2, True: 1}
     assert all(set(r) == {"hour", "entry", "in_wardrobe", "after_tryon", "count"} for r in rows)
-    # В самом событии клика признаков про человека нет, товар на месте.
-    outs = await _events(sm, "shop_out")
-    assert all({"after_tryon", "in_wardrobe", "entry"}.isdisjoint(e.props or {}) for e in outs)
-    assert [(e.props or {}).get("product_id") for e in outs] == [pid, pid, pid]
+    # D-183: события клика в потоке больше нет — уход живёт только в журнале, без признаков про
+    # человека; товар на месте.
+    assert await _events(sm, "shop_out") == []
+    async with sm() as s:
+        clicks = list(await s.scalars(select(ShopOutClick)))
+    assert [c.product_id for c in clicks] == [pid, pid, pid]
+    assert {"after_tryon", "in_wardrobe", "entry", "user_id"}.isdisjoint(
+        ShopOutClick.__table__.columns.keys()
+    )
 
 
 async def test_out_context_counts_where_the_button_was_pressed(

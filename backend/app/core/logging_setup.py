@@ -9,6 +9,7 @@ from BOTH entrypoints (API `main.py` import + ARQ worker startup); `LOG_LEVEL` e
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Mapping
 
@@ -173,3 +174,31 @@ def _log_effective_providers() -> None:
         "on" if s.billing_enabled else "off",
         "on" if s.tg_bot_token else "off",
     )
+    _log_analytics_keys()
+
+
+def _key_fingerprint(value: str) -> str:
+    """Первые 8 hex sha256 ключа: по нему видно, ОДИН ли ключ у backend и worker (Coolify задаёт
+    env по ресурсам отдельно) и сменился ли он, а сам ключ из 32 бит отпечатка не восстановить."""
+    return hashlib.sha256(value.encode()).hexdigest()[:8] if value else "-"
+
+
+def _log_analytics_keys() -> None:
+    """D-183: ключи аналитики v2 — отпечатки и флаг привязки, строкой `swap.startup` у backend
+    И worker. Разные отпечатки у двух процессов = строки одного человека с API и из воркера
+    получат разные `actor_id` (или метка магазина разъедется с журналом) — ловится здесь, а не
+    через месяц в отчёте. Ошибки прод-гарда ключей (`Settings._analytics_keys_guard`) повторяются
+    тут уже в настроенный лог: при импорте настроек их видел только stderr."""
+    from app.services.analytics import ACTOR_KV  # локально: logging_setup грузится первым
+
+    s = get_settings()
+    log = logging.getLogger("swap.startup")
+    log.info(
+        "analytics: actor_enabled=%s actor_key=%s actor_kv=%s subid_key=%s",
+        "on" if s.analytics_actor_enabled else "off",
+        _key_fingerprint(s.analytics_actor_key),
+        ACTOR_KV,
+        _key_fingerprint(s.subid_key),
+    )
+    for problem in s.analytics_key_problems:
+        log.error("analytics: %s", problem)

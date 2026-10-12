@@ -13,6 +13,11 @@
 - item_id/deal_id от клиента НЕ принимаются (вектор подмены entity-ref в анонимном потоке).
 - session_id считает СЕРВЕР из bearer (sha256[:16], закрывает carry-over S9+); launch_id (uuid
   на cold start) приходит от клиента как граница «эпизода приложения» — не ПД.
+- D-183 (оба ключа заданы): строка несёт человека (`actor_id` из JWT, только сервер), `launch_id`
+  и `episode_id` — в колонках, `session_id` NULL, props — плоские скаляры (≤ 12 ключей), у новых
+  типов схема закрыта; суточные потолки на человека; pre-auth строки запуска связываются с ним
+  только после входа по коду. Без ключей всё как раньше; старые клиенты (без `episode_id` и
+  `schema_version`) принимаются в обоих режимах.
 
 Плюс две ПУБЛИЧНЫЕ ручки без JWT, живущие по тем же правилам ответа (204, тихий дроп):
 `/analytics/acquisition` (клик «скачать» на лендинге) и `/analytics/public-batch` (pre-auth
@@ -28,10 +33,16 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
+from redis.asyncio import Redis
+from sqlalchemy import String, func, literal, select, update
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.ratelimit import RateLimited, Window, client_ip, enforce, enforce_fixed, ip_bucket
+from app.models.analytics_event import AnalyticsEvent
+from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.services import acquisition_service, analytics
 from app.services.quota_hits import msk_today
 
@@ -42,18 +53,32 @@ _MAX_EVENTS = 50
 _DEDUP_TTL = 48 * 3600  # at-least-once доставка с клиента → 48ч окна dedup достаточно
 
 
+#: D-183: формат идентификаторов запуска и захода (security 12.10). Клиент шлёт uuid v4, тесты —
+#: `launch-…`; и то и другое в набор укладывается. Значение уезжает в колонку и в ключ Valkey —
+#: произвольная строка там не нужна.
+_CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
+
+
 class ClientEventIn(BaseModel):
     # Структурный уровень: только client:-префикс и разумная форма (иначе 422 на батч).
     type: str = Field(pattern=r"^client:[a-z0-9_]{1,40}$")
     client_event_id: str = Field(min_length=8, max_length=64)
-    at: str | None = Field(default=None, max_length=40)  # ISO-время устройства (не используется
-    # для бакетов — created_at ставит сервер; хранится только как отладочный prop)
+    at: str | None = Field(default=None, max_length=40)  # ISO-время устройства. Для бакетов не
+    # используется — created_at ставит сервер; D-183: в строке с человеком ложится в `client_at`
+    # (порядок внутри захода), без человека выбрасывается, как раньше.
     props: dict[str, Any] | None = None
+    # D-183: заход (выход на передний план → уход в фон), новый на каждый заход. Старые клиенты
+    # поля не шлют — это норма, строка пишется без эпизода.
+    episode_id: str | None = Field(default=None, pattern=_CLIENT_ID_PATTERN)
 
 
 class AnalyticsBatchIn(BaseModel):
     events: list[ClientEventIn] = Field(min_length=1, max_length=_MAX_EVENTS)
-    launch_id: str = Field(min_length=8, max_length=64)  # uuid эпизода приложения (BA-gate)
+    # uuid холодного старта (BA-gate). D-183: формат закрыт — значение пишется в колонку строки
+    # с человеком и в ключ связывания pre-auth.
+    launch_id: str = Field(pattern=_CLIENT_ID_PATTERN)
+    # D-183: версия контракта батча (новый клиент шлёт 2). Нет поля — старый клиент.
+    schema_version: int | None = Field(default=None, ge=1, le=9)
     platform: str | None = Field(default=None, max_length=20)
     # D-161: сборка и OTA. Потолки длины с запасом, а проверка формы — мягкая (`_app_build`):
     # незнакомое значение значит «версию не пишем», а не 422 на весь батч событий. Иначе смена
@@ -143,7 +168,111 @@ def _validate_event(ev: ClientEventIn) -> str | None:
             return "unknown_screen"
     if ev.type == "client:tap" and _key(props.get("target")) not in analytics.CLIENT_TAP_TARGETS:
         return "unknown_tap_target"
-    return None
+    # D-183: служебные имена строки (человек, заход, запуск, сессия) клиент в props не кладёт —
+    # иначе в выгрузке рядом с настоящими колонками лежали бы их подделки.
+    if analytics.CLIENT_RESERVED_PROP_KEYS & set(props):
+        return "reserved_prop_key"
+    # D-183: у новых типов схема props закрытая — при любом режиме привязки.
+    return analytics.closed_schema_violation(ev.type, props)
+
+
+# ── D-183: строки с человеком ────────────────────────────────────────────────────────────────
+_LINK_WINDOW = timedelta(minutes=30)
+_LINK_MAX_ROWS = 10
+_LINK_TTL = 2 * 86_400
+_CAP_TTL = 2 * 86_400
+
+
+def _actor_mode(user: User) -> bool:
+    """Привязка включена и это не учётка CRM (`admin:%` — не человек приложения, D-138)."""
+    return analytics.actor_enabled() and not (user.phone or "").startswith(ADMIN_PHONE_PREFIX)
+
+
+async def _link_preauth(session: AsyncSession, redis: Redis, *, launch_id: str, actor: int) -> int:
+    """Pre-auth связывание (security 12.10): строки публичного канала ЭТОГО запуска получают
+    человека — но только на первом авторизованном батче запуска (ключ в Valkey), только если в
+    этом запуске был вход по коду (`screen_view` экрана `Code` среди строк), не старше 30 минут
+    и не больше 10 самых свежих. Связанная строка теряет `session_id` и `launch_id` из props и
+    получает колонки человека — то есть становится обычной строкой с человеком.
+
+    Почему так узко: на общем телефоне или после выхода из аккаунта до входа по коду мог дойти
+    другой человек; экран кода в этом же запуске — единственное, что говорит «это был он».
+    Остальные pre-auth строки запуска остаются без человека, и с его строками их ничего не
+    связывает: их `session_id` — HMAC запуска (`analytics.preauth_session_id`), а не sha256.
+
+    Возвращает число связанных строк.
+    """
+    key = f"analytics:prelink:{analytics.launch_hash(launch_id)}"
+    if not await redis.set(key, "1", ex=_LINK_TTL, nx=True):
+        return 0
+    actor_id = analytics.actor_id_for(actor)
+    if actor_id is None:
+        return 0
+    # Обе формы: строки, записанные до включения ключа, несут голый sha256 запуска.
+    sids = {analytics.preauth_session_id(launch_id), analytics.launch_hash(launch_id)}
+    rows = (
+        await session.execute(
+            select(AnalyticsEvent.id, AnalyticsEvent.event_type, AnalyticsEvent.props)
+            .where(
+                AnalyticsEvent.event_type.in_(analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST),
+                AnalyticsEvent.session_id.in_(sids),
+                AnalyticsEvent.actor_id.is_(None),
+                AnalyticsEvent.created_at >= func.now() - _LINK_WINDOW,
+            )
+            .order_by(AnalyticsEvent.created_at.desc(), AnalyticsEvent.id.desc())
+            .limit(_LINK_MAX_ROWS)
+        )
+    ).all()
+    code_seen = any(
+        t == "client:screen_view" and (p or {}).get("screen") == "Code" for _id, t, p in rows
+    )
+    if not code_seen:
+        return 0
+    await session.execute(
+        update(AnalyticsEvent)
+        .where(AnalyticsEvent.id.in_([r[0] for r in rows]))
+        .values(
+            actor_id=actor_id,
+            actor_kv=analytics.ACTOR_KV,
+            launch_id=launch_id,
+            session_id=None,
+            # Сырой запуск в props был только у строк до включения ключа; у остальных — no-op.
+            props=AnalyticsEvent.props.op("-", return_type=JSONB)(literal("launch_id", String)),
+        )
+    )
+    return len(rows)
+
+
+async def _actor_caps(
+    redis: Redis, *, actor_id: str, episodes: list[str], events: int
+) -> tuple[set[str], int]:
+    """Суточные потолки человека (UTC, фиксированное окно): какие НОВЫЕ эпизоды ещё влезают и
+    сколько событий ещё можно принять из `events` кандидатов. Ключи — по `actor_id`, не по
+    `user.id`: в Valkey не должно лежать «человек ↔ его эпизоды» в открытом виде.
+
+    Событийный бюджет резервируется сразу на весь батч (INCRBY) — два параллельных батча не
+    переберут потолок вдвоём; недобор от дропов ниже по циклу не возвращается (на потолке в
+    тысячи событий это шум, а честный счёт стоил бы второго прохода)."""
+    day = datetime.now(UTC).strftime("%Y%m%d")
+    s = get_settings()
+    ep_key = f"analytics:cap:ep:{actor_id}:{day}"
+    ev_key = f"analytics:cap:ev:{actor_id}:{day}"
+    allowed: set[str] = set()
+    if episodes:
+        known = await redis.smismember(ep_key, episodes)  # type: ignore[misc]
+        fresh = [e for e, k in zip(episodes, known, strict=True) if not k]
+        allowed = {e for e, k in zip(episodes, known, strict=True) if k}
+        room = s.analytics_actor_episodes_per_day - int(await redis.scard(ep_key))  # type: ignore[misc]
+        take = fresh[: max(room, 0)]
+        if take:
+            await redis.sadd(ep_key, *take)  # type: ignore[misc]
+            await redis.expire(ep_key, _CAP_TTL)
+        allowed |= set(take)
+    total = int(await redis.incrby(ev_key, events)) if events else 0
+    if events:
+        await redis.expire(ev_key, _CAP_TTL)
+    budget = max(0, min(events, s.analytics_actor_events_per_day - (total - events)))
+    return allowed, budget
 
 
 @router.post("/analytics/batch", status_code=204, response_class=Response)
@@ -183,9 +312,31 @@ async def ingest_batch(
         # Раз в сутки, и только дата — почему не время, см. комментарий у колонки (D-60).
         user.last_app_seen_on = today
         user_changed = True
+    # D-183: строки с человеком. Человек — ТОЛЬКО из JWT (клиент прислать его не может: в схеме
+    # события такого поля нет, а props проходят денилист и форму ниже). `launch_id` и
+    # `episode_id` едут в колонки, `session_id` в строку не пишется вовсе.
+    actor_on = _actor_mode(user)
+    linked = 0
+    allowed_episodes: set[str] = set()
+    budget = len(body.events)
+    if actor_on:
+        actor_id = analytics.actor_id_for(user.id)
+        assert actor_id is not None  # noqa: S101 — actor_on гарантирует ключ
+        linked = await _link_preauth(session, redis, launch_id=body.launch_id, actor=user.id)
+        episodes = sorted({ev.episode_id for ev in body.events if ev.episode_id})
+        allowed_episodes, budget = await _actor_caps(
+            redis, actor_id=actor_id, episodes=episodes, events=len(body.events)
+        )
     accepted = 0
     for ev in body.events:
         reason = _validate_event(ev)
+        if reason is None and actor_on:
+            reason = _validate_actor_event(ev, allowed_episodes)
+            if reason is None:
+                if budget <= 0:
+                    reason = "actor_daily_events_cap"
+                else:
+                    budget -= 1
         if reason is not None:
             # Печатаем и САМО отвергнутое значение, иначе дроп неотлаживаем: «unknown_screen»
             # без имени экрана жил незамеченным, пока список не разъехался с навигацией по
@@ -205,10 +356,10 @@ async def ingest_batch(
         )
         if not fresh:
             continue
-        props: dict[str, Any] = {
-            **{k: v for k, v in (ev.props or {}).items() if k != "schema_v"},
-            "launch_id": body.launch_id,
-        }
+        props: dict[str, Any] = {k: v for k, v in (ev.props or {}).items() if k != "schema_v"}
+        if not actor_on:
+            # До D-183 (и без ключей): запуск — в props, как было.
+            props["launch_id"] = body.launch_id
         if platform:
             props["platform"] = platform
         if ev.type == "client:shop_swipe_left":
@@ -217,18 +368,47 @@ async def ingest_batch(
             # Совпадение значений — ключ джойна псевдоним → человек. Режем при любом клиенте.
             props.pop("dwell_ms", None)
         try:
-            analytics.emit(session, ev.type, session_id=sid, props=props)
+            if actor_on:
+                analytics.emit(
+                    session,
+                    ev.type,
+                    props=props or None,
+                    actor=user.id,
+                    launch_id=body.launch_id,
+                    episode_id=ev.episode_id,
+                    schema_version=body.schema_version,
+                    # Порядок действий внутри захода (весь батч ложится одним `created_at`);
+                    # вне окна [now − 48 ч, now + 5 мин] — NULL, событие не дропается.
+                    client_at=analytics.parse_client_at(ev.at),
+                )
+            else:
+                analytics.emit(session, ev.type, session_id=sid, props=props)
         except ValueError:
             # ПД-ключ в props от старого/кривого клиента — дроп события, не 500 (guard fail-loud
             # остаётся для серверных вызовов, где ПД-ключ = баг кода).
             _log.warning("[analytics user=%s] drop %s: pd_key_in_props", user.id, ev.type)
             continue
         accepted += 1
-    if accepted or user_changed:
+    if accepted or user_changed or linked:
         # user_changed без единого принятого события — тоже коммит: иначе смена платформы или
         # версии тихо терялась бы на батче, целиком отсеянном allowlist'ом старого APK.
         await session.commit()
     return Response(status_code=204)
+
+
+def _validate_actor_event(ev: ClientEventIn, allowed_episodes: set[str]) -> str | None:
+    """D-183: что дополнительно требуется от события, которое ляжет строкой с человеком.
+
+    Форма props (только плоские скаляры, короткие строки, ограниченные числа, ≤ 12 ключей) и
+    суточный потолок эпизодов. Нарушение — дроп события в общий drop-лог, батч остаётся 204.
+    """
+    props = {k: v for k, v in (ev.props or {}).items() if k != "schema_v"}
+    reason = analytics.actor_props_violation(props)
+    if reason is not None:
+        return reason
+    if ev.episode_id is not None and ev.episode_id not in allowed_episodes:
+        return "actor_daily_episodes_cap"
+    return None
 
 
 class AcquisitionIn(BaseModel):
@@ -407,7 +587,11 @@ async def ingest_public_batch(
     if (int(spent) if spent is not None else 0) >= settings.public_analytics_global_per_day:
         _log.warning("[analytics public] drop batch: global_daily_cap")
         return Response(status_code=204)
-    sid = analytics.launch_hash(body.launch_id)
+    # D-183: с включённой привязкой — HMAC запуска, а сам запуск в props не кладётся. Строки
+    # человека несут `launch_id` в открытом виде; голый sha256 и сырой запуск здесь сводили бы с
+    # ними непривязанные pre-auth-строки любым читателем базы (тест-замок security 12.10).
+    actor_on = analytics.actor_enabled()
+    sid = analytics.preauth_session_id(body.launch_id)
     platform = body.platform if body.platform in ("android", "ios") else None
     accepted = 0
     for ev in body.events:
@@ -454,7 +638,7 @@ async def ingest_public_batch(
             continue
         # props собираются ЗАНОВО из разрешённых ключей, а не копируются с фильтром: в
         # публичном канале «что не запрещено» и «что разрешено» обязаны быть одним списком.
-        props: dict[str, Any] = {"launch_id": body.launch_id}
+        props: dict[str, Any] = {} if actor_on else {"launch_id": body.launch_id}
         screen = (ev.props or {}).get("screen")
         if screen is not None:
             props["screen"] = screen
@@ -464,7 +648,7 @@ async def ingest_public_batch(
         if platform or event_platform:
             props["platform"] = platform or event_platform
         try:
-            analytics.emit(session, ev.type, session_id=sid, props=props)
+            analytics.emit(session, ev.type, session_id=sid, props=props or None)
         except ValueError:
             # ПД-гард отбил событие - строки не будет, значит и заявку на id надо снять
             # (M-5). Тут это скорее дисциплина, чем польза: отказ детерминирован (те же props

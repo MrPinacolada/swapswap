@@ -28,7 +28,10 @@ describe('чип «Детское» в Даром', () => {
 
   it('применение чипа не трогает позицию ленты', () => {
     const apply = /const applyFilter = useCallback\(([\s\S]*?)\n  \);/.exec(FEED)?.[1] ?? '';
-    expect(apply).toMatch(/if \(shopLive\) setKidsChip\(kidsNext\);\s*else setKids\(kidsNext\);/);
+    // Без Shop чип по-прежнему режим (`setKids`); вокруг него только замер смены ленты (v2).
+    expect(apply).toMatch(
+      /if \(shopLive\) setKidsChip\(kidsNext\);\s*else \{[^}]*?setKids\(kidsNext\);[\s\S]*?'chip'\)/,
+    );
     expect(apply).not.toMatch(/setFeedPosition/);
   });
 

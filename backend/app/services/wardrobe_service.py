@@ -525,6 +525,7 @@ async def add_own_item(
         session,
         "wardrobe_item_added",
         props={"source": source, "group_key": group_key, "kind": "own"},
+        actor=user_id,  # D-183
     )
     return wi
 
@@ -807,6 +808,8 @@ async def add_shop_product(
             # мёртвое поле (прецедент — молча дропавшиеся `wardrobe_add_open`).
             **({"entry": entry} if entry else {}),
         },
+        # D-183: с человеком `product_id`/`store_id` вырезаются (`analytics.emit`).
+        actor=user_id,
     )
     return wi, True
 
@@ -1364,6 +1367,7 @@ async def close_superseded_publication(session: AsyncSession, item: Item) -> Non
         "item_withdrawn",
         item_id=item.id,
         props={"by": "superseded_by_republish"},
+        actor=item.owner_id,  # D-183: вытесняет сама хозяйка новой публикацией
     )
 
 

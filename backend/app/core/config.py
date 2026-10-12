@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
@@ -22,6 +22,13 @@ _DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev
 # P2.7 (legal-гейт §2.1): ключ HMAC для хэша IP в acquisition_clicks.
 # Дев-дефолт, прод предупреждает.
 _DEFAULT_ACQ_IP_HMAC_SECRET = "dev-acq-ip-hmac-change-me"  # noqa: S105
+# D-183: ключи аналитики v2 и минимальная длина, с которой прод их принимает.
+_ANALYTICS_KEY_FIELDS = ("analytics_actor_key", "subid_key")
+_ANALYTICS_KEY_MIN_LEN = 32
+# По имени поля — какие настройки считаются секретами, с которыми ключ аналитики совпадать не
+# должен (тот же приём, что у маскировки в `logging_setup._SECRET_FIELD_HINTS`: новый секрет
+# попадает под проверку сам, без правки этого списка).
+_SECRET_NAME_HINTS = ("secret", "password", "token", "salt", "_key")
 
 
 _NOT_B64 = re.compile(r"[^A-Za-z0-9+/=]")
@@ -477,6 +484,29 @@ class Settings(BaseSettings):
     # Принятых событий на ОДИН запуск в сутки: pre-auth путь - три экрана, больше десятка
     # событий там взяться неоткуда. Лишнее - тихий дроп, не 429.
     public_analytics_launch_per_day: int = Field(10, ge=1)
+    # ── D-183: аналитика v2, события привязаны к человеку псевдонимом ───────────────────────────
+    # SECRET, только env backend И worker (владелец кладёт сам; Coolify задаёт их по ресурсам
+    # отдельно — сверять отпечатки в строке `swap.startup` обоих). `ANALYTICS_ACTOR_KEY` даёт
+    # `actor_id` = HMAC(ключ, user_id); `SUBID_KEY` — партнёрскую метку Admitad, отдельную от
+    # сессии (security 12.10, CRITICAL: метка магазина не должна совпадать ни с чем в строке
+    # человека). Привязка включена, только если заданы ОБА: без отдельной метки строка с
+    # человеком сводилась бы к уходу в магазин одним запросом.
+    #
+    # Проверка в проде (`_analytics_keys_guard` ниже): не короче 32 символов, не равен другому
+    # секрету и второму ключу. Нарушение — громкий error в лог и ключ считается не заданным;
+    # старт НЕ роняем (прецедент крэш-лупа биллинга 02–09.08: пустая аналитика дешевле
+    # лежащего входа). Смена `ANALYTICS_ACTOR_KEY` рвёт связь новых строк со старыми — в строке
+    # стоит версия ключа `actor_kv` (`analytics.ACTOR_KV`), её и поднимать вместе с ключом.
+    analytics_actor_key: str = ""
+    subid_key: str = ""
+    # Сроки строк с человеком (D-183): через 180 дней привязка снимается (`actor_id`, `episode_id`
+    # обнуляются), через 365 строка удаляется (`analytics_session_retention_days` ниже).
+    analytics_actor_retention_days: int = Field(180, ge=1)
+    # Потолки на человека в сутки (UTC, фиксированное окно в Valkey): сверх — тихий дроп.
+    # Живой человек столько не набирает; потолок — от зацикленного или поддельного клиента,
+    # который иначе раздул бы ленту событий одного псевдонима.
+    analytics_actor_episodes_per_day: int = Field(300, ge=1)
+    analytics_actor_events_per_day: int = Field(5000, ge=1)
 
     # Абсолютный потолок для заявок, не дошедших до терминального статуса (ревью D-78): без
     # него строка с чужим именем и телефоном живёт вечно, если до неё не дошли руки.
@@ -1878,9 +1908,23 @@ class Settings(BaseSettings):
     # (direct peer). Only trust XFF when the request actually comes through the known proxy.
     trust_proxy_headers: bool = False
 
+    # D-183: что гард ключей аналитики нашёл на старте (тексты без значений ключей). Читает
+    # строка `swap.startup` (`logging_setup`), чтобы ошибка была видна и после старта, а не
+    # только в stderr момента импорта.
+    _analytics_key_problems: list[str] = PrivateAttr(default_factory=list)
+
     @property
     def is_prod(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
+
+    @property
+    def analytics_actor_enabled(self) -> bool:
+        """D-183: привязка событий к человеку включена — заданы ОБА ключа (после прод-гарда)."""
+        return bool(self.analytics_actor_key and self.subid_key)
+
+    @property
+    def analytics_key_problems(self) -> tuple[str, ...]:
+        return tuple(self._analytics_key_problems)
 
     @property
     def packshot_credits(self) -> int:
@@ -2292,6 +2336,57 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "PHONE_HASH_SALT must be set in production (retention pseudonymization, D-32)."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _analytics_keys_guard(self) -> Settings:
+        """D-183 (security 12.10): ключи аналитики v2 в проде — не короче 32 символов, не равны
+        друг другу и ни одному другому секрету. Слабый или чужой ключ хуже пустого: псевдоним
+        человека и метка магазина становились бы обратимыми чужим секретом (или друг другом).
+
+        Нарушение НЕ роняет старт: громкий error в лог, ключ обнуляется, привязка выключается
+        (`analytics_actor_enabled` смотрит на оба). Прецедент — крэш-луп биллинга 02–09.08 и
+        стартовый гард, который уронил бы контейнер: пустая аналитика дешевле лежащего входа.
+        Значения ключей не печатаются нигде — только имена переменных.
+        """
+        if not self.is_prod:
+            return self
+        import logging  # локальный импорт: config грузится раньше настройки логов
+
+        log = logging.getLogger("swap.startup")
+        others = {
+            value
+            for name in type(self).model_fields
+            if name not in _ANALYTICS_KEY_FIELDS
+            and any(hint in name for hint in _SECRET_NAME_HINTS)
+            and isinstance(value := getattr(self, name), str)
+            and value
+        }
+        actor, subid = self.analytics_actor_key, self.subid_key
+        for name, value in (("analytics_actor_key", actor), ("subid_key", subid)):
+            if not value:
+                continue
+            problem: str | None = None
+            if len(value) < _ANALYTICS_KEY_MIN_LEN:
+                problem = f"shorter than {_ANALYTICS_KEY_MIN_LEN} chars"
+            elif value in others:
+                problem = "equals another secret of the service"
+            elif actor == subid:
+                problem = "ANALYTICS_ACTOR_KEY and SUBID_KEY are the same value"
+            if problem is not None:
+                msg = (
+                    f"{name.upper()} rejected ({problem}): treated as unset, analytics actor "
+                    "binding is OFF (D-183). Set a separate key: openssl rand -hex 32."
+                )
+                self._analytics_key_problems.append(msg)
+                log.error(msg)
+        # Обнуляем ПОСЛЕ цикла: иначе проверка «равны друг другу» у второго ключа видела бы уже
+        # пустой первый и пропускала дубль.
+        for msg in self._analytics_key_problems:
+            if msg.startswith("ANALYTICS_ACTOR_KEY"):
+                self.analytics_actor_key = ""
+            elif msg.startswith("SUBID_KEY"):
+                self.subid_key = ""
         return self
 
 

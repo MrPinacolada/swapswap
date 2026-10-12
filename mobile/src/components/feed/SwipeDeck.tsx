@@ -32,6 +32,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { deckNeedsMore, deckTailView, DECK_TAIL_COPY } from '../../lib/deckTail';
+import { deckEndEdge } from '../../lib/feedEvents';
 import type { DeckTail } from '../../lib/deckTail';
 import { CardAttention, deckDwellPaused } from '../../lib/feedSignals';
 import type { CardAttentionSnapshot } from '../../lib/feedSignals';
@@ -832,17 +833,23 @@ export function SwipeDeck({
   }, [cursor, items.length, onNeedMore]);
 
   // D-60: «досмотрела деку до конца» — сигнал тонкого предложения. Один раз на опустошение
-  // (ref сбрасывается, когда карточки снова появились), не на каждый ре-рендер пустого состояния.
+  // (защёлка взводится, когда карточки снова появились), не на каждый ре-рендер пустого состояния.
   // Только настоящий конец (UX-гейт волны C): пустая дека в ожидании страницы или с упавшей
   // догрузкой — это не «каталог кончился», и смешивать их в одном событии нельзя.
+  // Аналитика v2: рядом `client:deck_end` с именем ленты — общий ряд конца колоды для всех трёх
+  // лент (Shop и Kids шлёт `ShopSwipeDeck`). Эта дека — только Даром, отсюда `feed: 'free'`.
+  // `deck_exhausted` остаётся: на нём стоят прежние ряды отчётов.
   const tailView = deckTailView(tail);
   const exhaustedTracked = useRef(false);
   useEffect(() => {
-    if (current) {
-      exhaustedTracked.current = false;
-    } else if (items.length > 0 && tailView === 'end' && !exhaustedTracked.current) {
-      exhaustedTracked.current = true;
+    const edge = deckEndEdge(exhaustedTracked.current, {
+      hasCard: current != null,
+      atEnd: items.length > 0 && tailView === 'end',
+    });
+    exhaustedTracked.current = edge.sent;
+    if (edge.send) {
       track('client:deck_exhausted');
+      track('client:deck_end', { feed: 'free' });
     }
   }, [current, items.length, tailView]);
 

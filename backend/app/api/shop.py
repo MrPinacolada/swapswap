@@ -6,15 +6,14 @@
 `get_settings()`, чтобы флип на проде доезжал без пересборки.
 
 Все маршруты под `CurrentUser`. `user_id` наружу не уходит: subid в партнёрской ссылке и в
-`shop_out_clicks` — хэш сессии (`analytics.session_hash`, тот же псевдоним, что у D-60).
+`shop_out_clicks` — партнёрская метка (`analytics.subid`; с D-183 по своему ключу `SUBID_KEY`,
+без ключа — хэш сессии, как у D-60).
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
-import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import unquote
@@ -138,9 +137,11 @@ def _no_store(response: Response) -> None:
 
 
 def _subid(token: str | None) -> str:
-    """Псевдоним сессии для партнёрской ссылки. Токен есть всегда (маршрут под CurrentUser);
-    запасной вариант — случайный хэш, но никогда не `user_id`."""
-    return analytics.session_hash(token) or hashlib.sha256(uuid.uuid4().bytes).hexdigest()[:16]
+    """Партнёрская метка для ссылки Admitad. D-183: с `SUBID_KEY` — HMAC(ключ, "subid:" + токен),
+    отдельный от сессии псевдоним, который не совпадает ни с чем в строках человека (security
+    12.10); без ключа — прежний хэш сессии. Токен есть всегда (маршрут под CurrentUser); запасной
+    вариант — случайная метка, но никогда не `user_id`."""
+    return analytics.subid(token)
 
 
 @router.get("/feed", response_model=ShopFeedPage)

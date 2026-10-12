@@ -148,9 +148,11 @@ describe('шапка ленты (FeedScreen)', () => {
     expect(FEED).toMatch(/title=\{header\.title\}/);
     // D-169: с живым Shop имя ленты стоит в переключателе «своп в шапке», каретки и
     // нажимаемого кластера у Screen нет; без Shop — прежний заголовок с кареткой.
+    // Аналитика v2: имя в шапке ведёт в ту же смену позиции, помеченную `via: 'header'`.
     expect(FEED).toMatch(
-      /header\.accessory === 'layer' \? \(\s*<FeedSwitcher\s+position=\{feedPosition\}\s+onPick=\{switchPosition\}\s+onActivePress=\{openLayers\}\s+onLeave=\{onLeave\}\s*\/>/,
+      /header\.accessory === 'layer' \? \(\s*<FeedSwitcher\s+position=\{feedPosition\}\s+onPick=\{pickFromHeader\}\s+onActivePress=\{openLayers\}\s+onLeave=\{onLeave\}\s*\/>/,
     );
+    expect(FEED).toMatch(/\(next: FeedPosition\) => switchPosition\(next, 'header'\)/);
     expect(FEED).toMatch(/onTitlePress=\{header\.accessory === 'layer' \? undefined : openLayers\}/);
     expect(FEED).toMatch(/header\.accessory === 'kids' \? \(\s*<KidsWordmark \/>/);
     // Старой захардкоженной развилки больше нет — иначе две правды о заголовке.
@@ -159,8 +161,9 @@ describe('шапка ленты (FeedScreen)', () => {
 
   it('шторка получает позицию, а не булево', () => {
     expect(FEED).toMatch(
-      /<KidsLayerSheet\s+ref=\{layerRef\}\s+position=\{feedPosition\}\s+onPick=\{switchPosition\}\s+shopFeed=\{shopLive\}\s+\/>/,
+      /<KidsLayerSheet\s+ref=\{layerRef\}\s+position=\{feedPosition\}\s+onPick=\{pickFromSheet\}\s+shopFeed=\{shopLive\}\s+\/>/,
     );
+    expect(FEED).toMatch(/\(next: FeedPosition\) => switchPosition\(next, 'sheet'\)/);
   });
 });
 
