@@ -7,13 +7,12 @@ import { missingItems, type MissingItem } from '../../lib/moodboard/model'
 import { useMood } from '../../lib/moodboard/store'
 
 /**
- * Отправка: проверка, что всё на месте (три фото, рост, ответы), капча второй раз (спека §4) и
- * `POST /moodboard/application/submit`. Сервер на успехе гасит куку: после этого черновик не
- * открыть, страница показывает только «Спасибо».
+ * Отправка: капча второй раз (спека §4) и `POST /moodboard/application/submit`. Сервер на успехе
+ * гасит куку: после этого черновик не открыть, страница показывает только «Спасибо».
  *
- * Список «не хватает» считаем сами (по ответам на странице) и сверяем с `details.missing`
- * сервера, если он всё же отказал: пункты, которых мы не знаем, показываем общей строкой, чтобы
- * человек не упёрся в отказ без объяснения.
+ * В анкете v2.4 обязательного нет, список «не хватает» пуст. Ветка `moodboard_incomplete`
+ * осталась на случай, если сервер когда-нибудь снова что-то потребует: пункты, которых мы не
+ * знаем, показываем общей строкой, чтобы человек не упёрся в отказ без объяснения.
  */
 const emit = defineEmits<{ done: []; goto: [screen: string] }>()
 const store = useMood()
@@ -35,16 +34,19 @@ const extra = computed(() =>
 
 /** Куда вести по пункту, который назвал сервер. */
 function screenFor(key: string): string {
-  if (key.startsWith('photos') || key === 'height_cm') return 'photos'
   const first: Record<string, string> = {
-    directions: 'dir-1',
-    draping: 'drape-1',
+    styles: 'style-1',
+    details: 'details',
+    self_answers: 'S1',
+    places: 'places',
+    colors: 'colors',
+    photo: 'photo',
+    photos: 'photo',
     animals: 'animals-grid',
-    plants: `plant-${store.state.order.plants[0]}`,
-    questions: 'q-1',
-    env: 'env-space',
+    plants: 'plants-grid',
+    final: 'final',
   }
-  return first[key.split('.')[0]] ?? 'dir-1'
+  return first[key.split('.')[0]] ?? 'style-1'
 }
 
 function label(m: MissingItem): string {

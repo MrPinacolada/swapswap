@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import MbImage from './MbImage.vue'
+import MbOptions from './MbOptions.vue'
 import { ANIMALS_TEXT, animalBySlug } from '../../lib/moodboard/content'
-import { MAX_ME, MAX_WISH, OWN_MAX } from '../../lib/moodboard/model'
+import { ANIMAL_OWN_MAX, MAX_ME, MAX_WISH } from '../../lib/moodboard/model'
 import { useMood } from '../../lib/moodboard/store'
 
 /**
@@ -15,6 +16,9 @@ import { useMood } from '../../lib/moodboard/store'
  *
  * Потолок по два: при достигнутом кнопка не выключается намертво (выключенную нельзя нажать и
  * узнать, почему она серая), а говорит, что делать.
+ *
+ * «Никого» (v2.4, шаг 7) снимает выбранных и своё животное; выбор животного снимает «Никого»:
+ * бэк вместе их не принимает.
  */
 const store = useMood()
 const s = store.state
@@ -45,13 +49,26 @@ function toggle(slug: string, role: 'me' | 'wish') {
     const moved = j >= 0 ? other.splice(j, 1)[0] : null
     list.push(moved ?? { slug, catType: null, note: '' })
     flash.value = null
+    s.animalNone = false
   }
   store.saveSection('animals')
 }
 
 function onOwn(e: Event) {
-  s.animalOwn = (e.target as HTMLInputElement).value.slice(0, OWN_MAX)
+  s.animalOwn = (e.target as HTMLInputElement).value.slice(0, ANIMAL_OWN_MAX)
+  if (s.animalOwn.trim()) s.animalNone = false
   store.saveSection('animals', 700)
+}
+
+function onNone(v: string | string[]) {
+  s.animalNone = Array.isArray(v) && v.includes('none')
+  if (s.animalNone) {
+    s.me.splice(0)
+    s.wish.splice(0)
+    s.animalOwn = ''
+    flash.value = null
+  }
+  store.saveSection('animals')
 }
 
 const blocked = (role: 'me' | 'wish', slug: string) =>
@@ -115,12 +132,21 @@ const blocked = (role: 'me' | 'wish', slug: string) =>
       <input
         class="mb-input"
         type="text"
-        :maxlength="OWN_MAX"
+        :maxlength="ANIMAL_OWN_MAX"
         :placeholder="ANIMALS_TEXT.ownPlaceholder"
         :value="s.animalOwn"
         @input="onOwn"
       />
     </label>
+
+    <MbOptions
+      name="animals-none"
+      :legend="ANIMALS_TEXT.none"
+      :options="[{ value: 'none', label: ANIMALS_TEXT.none }]"
+      :model-value="s.animalNone ? ['none'] : []"
+      multiple
+      @update:model-value="onNone"
+    />
   </div>
 </template>
 

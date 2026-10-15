@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import io
 import json
 import warnings
@@ -35,7 +34,6 @@ from app.models.admin_audit_log import AdminAuditLog
 from app.models.enums import AdminAuditAction, MoodboardStatus
 from app.models.moodboard import MoodboardApplication
 from app.models.user import User
-from app.services import moodboard_bridge as port
 from app.services import moodboard_package as pkg
 from app.services import moodboard_service as svc
 from app.services import moodboard_vocab as vocab
@@ -57,22 +55,44 @@ BODY: dict[str, Any] = {
     "utm_source": "tg",
 }
 FULL_ANSWERS: dict[str, Any] = {
-    "directions": [
-        {"n": n, "mark": "love" if n == 1 else "no", "chips": ["серый"] if n == 1 else []}
-        for n in range(1, 15)
+    "styles": [
+        {
+            "n": 1,
+            "reaction": "self_style",
+            "occasions": ["everyday", "other"],
+            "occasion_other": "на выставки",
+            "wearing": "sometimes",
+            "liked": "простые линии",
+        },
+        {"n": 3, "reaction": "aesthetic_like", "liked": "кружево"},
+        {"n": 6, "reaction": "not_for_me", "liked": "вышивка", "disliked": "бахрома"},
     ],
-    "draping": {"q1": "silver", "q2": "fresh", "q3": "unknown", "q4": "kills"},
-    "questions": {
-        "1": ["а", "в"],
-        "2": ["д"],
-        "3": ["а"],
-        "4": ["г"],
-        "5": ["б"],
-        "6": ["г"],
-        "7": [],
+    "details": {"form": "soft", "texture": "both", "decor": "laconic"},
+    "self_answers": {
+        "S1": {"options": ["calm", "free"]},
+        "S2": {"options": ["unusual"], "where": ["evening"]},
+        "S5": {"options": ["one_accent"]},
+        "S7": {"options": ["doll"], "too_much": "банты везде"},
     },
-    "plants": [{"slug": slug, "mark": "no"} for slug in vocab.PLANTS],
-    "env": {"spaces": [{"space": "forest", "variety": "coniferous"}], "atmosphere": "cool_foggy"},
+    "places": [
+        {
+            "space": "forest",
+            "variety": "mixed",
+            "relevance": "self",
+            "atmosphere": "cool_foggy",
+            "main": ["air"],
+        },
+    ],
+    "colors": {
+        "favorite": [{"slug": "sage"}, {"own": "графитовый с синевой"}],
+        "avoid": "болотный",
+        "comparisons": [{"id": "QP-VALUE", "answer": "right", "confidence": "unsure"}],
+        "observations": {"metal": "silver"},
+    },
+    "photo": {"portrait_use": True},
+    "animals": {"me": [{"slug": "koshka", "type": "oriental"}], "features": ["gaze"]},
+    "plants": {"items": [{"slug": "hellebore", "relevance": "self", "refine": ["shade"]}]},
+    "final": {"main_association": "Туманный лес"},
 }
 
 
@@ -187,11 +207,10 @@ async def _fill(api: httpx.AsyncClient, token: str) -> None:
         "PATCH",
         "/moodboard/application",
         token,
-        json={"answers": FULL_ANSWERS, "height_cm": 168, "step": 8},
+        json={"answers": FULL_ANSWERS, "step": 9},
     )
     assert r.status_code == 200, r.text
-    for kind in vocab.REQUIRED_PHOTO_KINDS:
-        assert (await _upload(api, token, kind, _jpeg())).status_code == 200
+    assert (await _upload(api, token, "front", _jpeg())).status_code == 200
 
 
 # ---- флаг, заголовок, кука -------------------------------------------------------------------
@@ -404,9 +423,9 @@ async def test_patch_merges_sections_events_step(api: httpx.AsyncClient, sm: SM)
         "/moodboard/application",
         token,
         json={
-            "answers": {"draping": {"q1": "gold"}},
-            "step": 4,
-            "events": [{"kind": "enter", "screen": "drape-1", "at": at}],
+            "answers": {"colors": {"favorite": [{"slug": "sage"}]}},
+            "step": 5,
+            "events": [{"kind": "enter", "screen": "colors", "at": at}],
         },
     )
     assert r.status_code == 200, r.text
@@ -418,53 +437,92 @@ async def test_patch_merges_sections_events_step(api: httpx.AsyncClient, sm: SM)
         token,
         json={
             "answers": {
-                "directions": [{"n": 3, "mark": "meh", "chips": [" молочный ", "", "молочный"]}],
+                # «Не моё»: контексты и «ношу ли» к ней не относятся — обнуляются.
+                "styles": [
+                    {
+                        "n": 6,
+                        "reaction": "not_for_me",
+                        "occasions": ["evening"],
+                        "wearing": "already",
+                        "liked": "  вышивка  ",
+                    },
+                ],
                 "animals": {"features": ["gaze"], "feature_other": "уши"},
             },
             "step": 2,  # «Назад» шаг не уменьшает
-            "height_cm": 170,
-            "events": [{"kind": "done", "screen": "drape-1", "at": at}],
+            "events": [{"kind": "done", "screen": "colors", "at": at}],
         },
     )
     assert r.status_code == 200, r.text
     draft = r.json()
-    assert draft["step"] == 4 and draft["height_cm"] == 170
+    assert draft["step"] == 5
     a = draft["answers"]
-    assert a["draping"]["q1"] == "gold" and a["draping"]["q2"] is None
-    assert a["directions"] == [{"n": 3, "mark": "meh", "chips": ["молочный"], "text": ""}]
+    assert a["colors"]["favorite"] == [{"slug": "sage", "own": None}]
+    assert a["styles"] == [
+        {
+            "n": 6,
+            "reaction": "not_for_me",
+            "occasions": [],
+            "occasion_other": None,
+            "wearing": None,
+            "liked": "вышивка",
+            "disliked": "",
+        }
+    ]
     # «другое» не выбрано → свой текст признака не хранится.
     assert a["animals"]["feature_other"] is None and a["animals"]["me"] == []
     row = await _row(sm)
+    assert row.version == vocab.VERSION
     assert [e["kind"] for e in row.events] == ["enter", "done"]
-    assert row.events[0]["screen"] == "drape-1"
 
 
-_DIR_OK = {"n": 1, "mark": "love", "chips": ["серый"]}
+_STYLE_OK = {"n": 1, "reaction": "self_style"}
+_PLACE_OK = {"space": "forest", "variety": "mixed"}
 
 
 @pytest.mark.parametrize(
     "body",
     [
         {"answers": {"bible": {}}},  # нет такого раздела
-        {"answers": {"directions": [{"n": 1, "mark": "love"}]}},  # ❤️ без чипа и текста
-        {"answers": {"directions": [{"n": 1, "mark": "meh", "text": "да"}]}},  # 2 символа
-        {"answers": {"directions": [_DIR_OK, _DIR_OK]}},  # повтор номера
-        {"answers": {"directions": [{**_DIR_OK, "n": 15}]}},
-        {"answers": {"directions": [{**_DIR_OK, "mark": "like"}]}},
-        {"answers": {"directions": [{**_DIR_OK, "chips": ["я" * 61]}]}},
-        {"answers": {"directions": [{**_DIR_OK, "chips": [str(i) for i in range(21)]}]}},
-        {"answers": {"directions": [{**_DIR_OK, "text": "я" * 301}]}},
-        {"answers": {"directions": [{**_DIR_OK, "extra": 1}]}},
-        {"answers": {"draping": {"q1": "bronze"}}},
-        {"answers": {"draping": {"q5": "gold"}}},
-        {"answers": {"questions": {"4": ["а", "б"]}}},  # 4–6 — ровно одна буква
-        {"answers": {"questions": {"5": []}}},
-        {"answers": {"questions": {"1": []}}},  # 1–3 — хотя бы одна
-        {"answers": {"questions": {"2": ["e"]}}},  # латиница
-        {"answers": {"questions": {"7": ["а", "а"]}}},
-        {"answers": {"questions": {"8": ["а"]}}},
+        {"answers": {"styles": [{**_STYLE_OK, "n": 15}]}},
+        {"answers": {"styles": [{**_STYLE_OK, "reaction": "like"}]}},
+        {"answers": {"styles": [{**_STYLE_OK, "occasions": ["sometime"]}]}},
+        {"answers": {"styles": [{**_STYLE_OK, "wearing": "never"}]}},
+        {"answers": {"styles": [{**_STYLE_OK, "liked": "я" * 301}]}},
+        {"answers": {"styles": [{**_STYLE_OK, "extra": 1}]}},
+        {"answers": {"styles": [_STYLE_OK, _STYLE_OK]}},  # повтор номера
+        {"answers": {"details": {"form": "round"}}},
+        {"answers": {"details": {"shape": "soft"}}},
+        {"answers": {"self_answers": {"S1": {"options": ["calm", "free", "bold", "tender"]}}}},
+        {"answers": {"self_answers": {"S1": {"options": ["happy"]}}}},
+        {"answers": {"self_answers": {"S1": {"options": ["unsure", "calm"]}}}},  # исключающий
+        {"answers": {"self_answers": {"S5": {"options": ["restrained", "expressive"]}}}},
+        {"answers": {"self_answers": {"S7": {"options": ["nothing", "doll"]}}}},
+        {"answers": {"self_answers": {"S2": {"options": ["bright"], "where": ["office"]}}}},
+        {"answers": {"self_answers": {"S8": {"options": []}}}},
+        {"answers": {"places": [_PLACE_OK, {"space": "water"}, {"space": "city"}]}},  # больше двух
+        {"answers": {"places": [_PLACE_OK, _PLACE_OK]}},
+        {"answers": {"places": [{"space": "space"}]}},
+        {"answers": {"places": [{"space": "forest", "variety": "lake"}]}},
+        {"answers": {"places": [{**_PLACE_OK, "relevance": "maybe"}]}},
+        {"answers": {"places": [{**_PLACE_OK, "atmosphere": "gloomy"}]}},
+        {"answers": {"places": [{**_PLACE_OK, "main": ["smell"]}]}},
+        {
+            "answers": {
+                "colors": {"favorite": [{"slug": s} for s in ("red", "blue", "sage", "gold")]}
+            }
+        },
+        {"answers": {"colors": {"favorite": [{"slug": "teal"}]}}},
+        {"answers": {"colors": {"favorite": [{"slug": "red", "own": "алый"}]}}},
+        {"answers": {"colors": {"favorite": [{}]}}},
+        {"answers": {"colors": {"favorite": [{"slug": "red"}, {"slug": "red"}]}}},
+        {"answers": {"colors": {"comparisons": [{"id": "QP-X", "answer": "left"}]}}},
+        {"answers": {"colors": {"comparisons": [{"id": "QP-VALUE", "answer": "maybe"}]}}},
+        {"answers": {"colors": {"comparisons": [{"id": "QP-VALUE"}, {"id": "QP-VALUE"}]}}},
+        {"answers": {"colors": {"observations": {"black": "maybe"}}}},
+        {"answers": {"colors": {"observations": {"skin": "fresh"}}}},
+        {"answers": {"photo": {"portrait_use": True, "analysis": True}}},
         {"answers": {"animals": {"me": [{"slug": s} for s in ("lisa", "lev", "rys")]}}},
-        {"answers": {"animals": {"wish": [{"slug": s} for s in ("lisa", "lev", "rys")]}}},
         {"answers": {"animals": {"me": [{"slug": "lisa"}, {"slug": "lisa"}]}}},
         # Tester M3: одно животное и «это я», и «хочу такой образ».
         {"answers": {"animals": {"me": [{"slug": "lisa"}], "wish": [{"slug": "lisa"}]}}},
@@ -472,34 +530,15 @@ _DIR_OK = {"n": 1, "mark": "love", "chips": ["серый"]}
         {"answers": {"animals": {"features": ["lines", "gaze", "pose", "motion"]}}},
         {"answers": {"animals": {"features": ["ears"]}}},
         {"answers": {"animals": {"own": "я" * 61}}},
-        {"answers": {"animals": {"text": "я" * 301}}},
-        {
-            "answers": {
-                "plants": [{"slug": "anemone", "mark": "meh", "chips": ["x"], "aspiration": "me"}]
-            }
-        },
-        {"answers": {"plants": [{"slug": "rose", "mark": "no"}]}},
-        {"answers": {"plants": [{"slug": "iris", "mark": "love"}]}},
-        {"answers": {"plants": [{"slug": "iris", "mark": "no"}, {"slug": "iris", "mark": "no"}]}},
-        {"answers": {"env": {"spaces": [{"space": "forest", "variety": "lake"}]}}},
-        {"answers": {"env": {"spaces": [{"space": "forest", "variety": "own"}]}}},
-        {"answers": {"env": {"spaces": [{"space": "space", "variety": "own", "own": "луна"}]}}},
-        {"answers": {"env": {"spaces": []}}},
-        {
-            "answers": {
-                "env": {
-                    "spaces": [
-                        {"space": "forest", "variety": "mixed"},
-                        {"space": "water", "variety": "sea"},
-                        {"space": "city", "variety": "modern"},
-                    ]
-                }
-            }
-        },
-        {"answers": {"env": {"spaces": [{"space": "home"}], "atmosphere": "gloomy"}}},
-        {"height_cm": 139},
-        {"height_cm": 201},
-        {"step": 9},
+        {"answers": {"animals": {"none": True, "me": [{"slug": "lisa"}]}}},
+        {"answers": {"plants": {"items": [{"slug": "rose"}]}}},
+        {"answers": {"plants": {"items": [{"slug": "iris", "relevance": "love"}]}}},
+        {"answers": {"plants": {"items": [{"slug": "iris", "refine": ["smell"]}]}}},
+        {"answers": {"plants": {"items": [{"slug": "iris"}, {"slug": "iris"}]}}},
+        {"answers": {"plants": {"none": True, "own": "кактус"}}},
+        {"answers": {"final": {"main_association": "я" * 301}}},
+        {"answers": {"final": {"missing": "я" * 501}}},
+        {"step": 10},
         {"events": [{"kind": "enter", "screen": "dir-1", "at": "2026-10-10T10:00:00Z"}] * 201},
         {"events": [{"kind": "enter", "screen": "d" * 41, "at": "2026-10-10T10:00:00Z"}]},
         {"events": [{"kind": "view", "screen": "dir-1", "at": "2026-10-10T10:00:00Z"}]},
@@ -507,14 +546,13 @@ _DIR_OK = {"n": 1, "mark": "love", "chips": ["серый"]}
         {"events": [{"kind": "enter", "screen": "dir-1", "at": "0001-01-01T00:00:00+14:00"}]},
         {"events": [{"kind": "enter", "screen": "dir-1", "at": "9999-12-31T23:59:59-14:00"}]},
         # Tester L1: NUL в любом тексте ответов — 422, а не 500 на коммите.
-        {"answers": {"directions": [{**_DIR_OK, "text": "серый\x00"}]}},
-        {"answers": {"directions": [{**_DIR_OK, "chips": ["се\x00рый"]}]}},
+        {"answers": {"styles": [{**_STYLE_OK, "liked": "серый\x00"}]}},
+        {"answers": {"self_answers": {"S1": {"options": ["own"], "own": "\x00"}}}},
+        {"answers": {"places": [{**_PLACE_OK, "variety": "own", "own": "\x00дача"}]}},
+        {"answers": {"colors": {"avoid": "болотный\x00"}}},
         {"answers": {"animals": {"me": [{"slug": "koshka", "type": "мой\x00тип"}]}}},
-        {"answers": {"animals": {"own": "ёж\x00"}}},
-        {"answers": {"animals": {"features": ["other"], "feature_other": "у\x00ши"}}},
-        {"answers": {"animals": {"text": "\x00"}}},
-        {"answers": {"plants": [{"slug": "iris", "mark": "meh", "text": "си\x00ний"}]}},
-        {"answers": {"env": {"spaces": [{"space": "home", "variety": "own", "own": "\x00дача"}]}}},
+        {"answers": {"plants": {"items": [{"slug": "iris", "text": "си\x00ний"}]}}},
+        {"answers": {"final": {"main_association": "лес\x00"}}},
     ],
 )
 async def test_patch_rules_422_and_nothing_saved(
@@ -524,37 +562,90 @@ async def test_patch_rules_422_and_nothing_saved(
     r = await _req(api, "PATCH", "/moodboard/application", token, json=body)
     assert r.status_code == 422 and r.json()["error"] == "validation_error", r.text
     row = await _row(sm)
-    assert row.answers == {} and row.events == [] and row.height_cm is None and row.step == 1
+    assert row.answers == {} and row.events == [] and row.step == 1
 
 
 async def test_patch_positive_edges(api: httpx.AsyncClient) -> None:
     _r, token = await _create(api)
     body = {
         "answers": {
-            "directions": [{"n": 2, "mark": "love", "text": "  кружево  "}],
+            "styles": [
+                {
+                    "n": 2,
+                    "reaction": "self_style",
+                    "occasions": ["work", "other"],
+                    "occasion_other": " на защиту диплома ",
+                    "wearing": "rarely",
+                },
+                {
+                    "n": 3,
+                    "reaction": "aspirational_style",
+                    "occasions": ["later"],
+                    "wearing": "already",
+                    "disliked": "банты",
+                },
+            ],
+            "self_answers": {
+                "S1": {"options": ["calm", "own"], "own": " ироничная ", "where": ["work"]},
+                "S2": {"options": ["bright"], "where": ["evening", "event"]},
+                "S3": {"options": ["movement"], "own": "лишнее"},
+                "S7": {"options": ["doll", "own"], "own": "блёстки", "too_much": "банты везде"},
+            },
+            "places": [
+                {
+                    "space": "city",
+                    "variety": "gothic",
+                    "own": "лишнее",
+                    "relevance": "like",
+                    "atmosphere": "own",
+                    "atmosphere_own": "сумерки",
+                    "main": ["architecture"],
+                },
+                {
+                    "space": "home",
+                    "variety": "own",
+                    "own": "мастерская",
+                    "relevance": "self",
+                    "atmosphere": "unknown",
+                    "atmosphere_own": "лишнее",
+                    "main_other": "лишнее",
+                },
+            ],
+            "colors": {
+                "favorite": [{"own": "  графит с синевой "}],
+                "comparisons": [{"id": "QP-ORANGE", "answer": "both", "confidence": "sure"}],
+            },
             "animals": {
                 "me": [{"slug": "koshka", "type": "somali"}, {"slug": "lisa", "type": "песец"}],
                 "wish": [{"slug": "lev", "type": None}],  # tester M3: не из «это я»
                 "features": ["other", "gaze"],
                 "feature_other": "уши",
             },
-            "plants": [{"slug": "iris", "mark": "love", "chips": ["синий"], "aspiration": "wish"}],
-            "env": {
-                "spaces": [
-                    {"space": "city", "variety": "gothic", "own": "лишнее"},
-                    {"space": "home", "variety": "own", "own": "мастерская"},
-                ],
-                "atmosphere": "dark_mysterious",
+            "plants": {
+                "items": [{"slug": "iris", "relevance": "wish", "refine": ["shade"]}],
+                "own": " вереск ",
             },
+            "final": {"main_association": "  туманный лес  "},
         }
     }
     r = await _req(api, "PATCH", "/moodboard/application", token, json=body)
     assert r.status_code == 200, r.text
     a = r.json()["answers"]
-    assert a["directions"][0]["text"] == "кружево"
+    assert a["styles"][0]["occasion_other"] == "на защиту диплома"
+    assert a["styles"][0]["wearing"] == "rarely"
+    assert a["styles"][1]["wearing"] is None  # «ношу ли» — только при «Это мой стиль»
+    s = a["self_answers"]
+    assert s["S1"]["own"] == "ироничная" and s["S1"]["where"] == []  # «где» — только у S2
+    assert s["S2"]["where"] == ["evening", "event"]
+    assert s["S3"]["own"] is None  # «своё» не выбрано
+    assert s["S7"]["too_much"] == "банты везде" and s["S4"] is None
+    assert a["places"][0]["own"] is None and a["places"][0]["atmosphere_own"] == "сумерки"
+    assert a["places"][1]["own"] == "мастерская" and a["places"][1]["atmosphere_own"] is None
+    assert a["places"][1]["main_other"] is None
+    assert a["colors"]["favorite"] == [{"slug": None, "own": "графит с синевой"}]
     assert a["animals"]["feature_other"] == "уши"
-    assert a["env"]["spaces"][0]["own"] is None  # не «своё» — текст не нужен
-    assert a["env"]["spaces"][1]["own"] == "мастерская"
+    assert a["plants"]["own"] == "вереск" and a["plants"]["none"] is False
+    assert a["final"]["main_association"] == "туманный лес"
 
 
 async def test_events_cap(api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -574,7 +665,7 @@ async def test_skewed_events_dropped_answers_kept(api: httpx.AsyncClient, sm: SM
     _r, token = await _create(api)
     local = (datetime.now(UTC) + timedelta(minutes=1)).astimezone(timezone(timedelta(hours=5)))
     body = {
-        "answers": {"draping": {"q1": "gold"}},
+        "answers": {"details": {"form": "soft"}},
         "events": [
             {"kind": "enter", "screen": "dir-1", "at": "2001-01-01T00:00:00Z"},
             {"kind": "enter", "screen": "dir-2", "at": _at()},
@@ -592,7 +683,7 @@ async def test_skewed_events_dropped_answers_kept(api: httpx.AsyncClient, sm: SM
         ("enter", "dir-3"),
     ]
     assert all(e["at"].endswith("+00:00") for e in row.events)
-    assert row.answers["draping"]["q1"] == "gold"
+    assert row.answers["details"]["form"] == "soft"
 
 
 async def test_upload_lock_released_only_by_owner() -> None:
@@ -655,13 +746,13 @@ async def test_photo_upload_replace_delete(
     second = (await _row(sm)).photos[0]["key"]
     assert second != first and second in mem_storage.store and first not in mem_storage.store
     # PNG пересобирается в JPEG, слоты идут в порядке контракта.
-    r = await _upload(api, token, "fav1", _png(), name="a.png")
-    assert [p["kind"] for p in r.json()["photos"]] == ["front", "fav1"]
+    r = await _upload(api, token, "second", _png(), name="a.png")
+    assert [p["kind"] for p in r.json()["photos"]] == ["front", "second"]
     fav = (await _row(sm)).photos[1]["key"]
     assert fav.endswith(".jpg")
     assert Image.open(io.BytesIO(mem_storage.store[fav])).format == "JPEG"
     r = await _req(api, "DELETE", "/moodboard/application/photos/front", token)
-    assert r.status_code == 200 and [p["kind"] for p in r.json()["photos"]] == ["fav1"]
+    assert r.status_code == 200 and [p["kind"] for p in r.json()["photos"]] == ["second"]
     assert second not in mem_storage.store
     r = await _req(api, "DELETE", "/moodboard/application/photos/front", token)
     assert r.status_code == 200  # пустой слот — не ошибка
@@ -671,8 +762,8 @@ async def test_photo_exif_rotation_and_strip(
     api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider
 ) -> None:
     _r, token = await _create(api)
-    r = await _upload(api, token, "profile", _jpeg(300, 200, orientation=6))
-    assert r.json()["photos"] == [{"kind": "profile", "w": 200, "h": 300}]  # повёрнуто
+    r = await _upload(api, token, "second", _jpeg(300, 200, orientation=6))
+    assert r.json()["photos"] == [{"kind": "second", "w": 200, "h": 300}]  # повёрнуто
     stored = Image.open(io.BytesIO(mem_storage.store[(await _row(sm)).photos[0]["key"]]))
     assert stored.size == (200, 300) and "exif" not in stored.info
 
@@ -748,14 +839,14 @@ async def test_photo_parallel_upload_429(
     _r, token = await _create(api)
     first = asyncio.create_task(_upload(api, token, "front", _jpeg()))
     await asyncio.wait_for(started.wait(), timeout=10)
-    second = await _upload(api, token, "profile", _jpeg())
+    second = await _upload(api, token, "second", _jpeg())
     # Свой код (tester N3): лендинг тихо повторяет только его, а не часовой лимит фото.
     assert second.status_code == 429 and second.json()["error"] == "moodboard_upload_busy"
     release.set()
     assert (await first).status_code == 200
-    r = await _upload(api, token, "profile", _jpeg())  # лок снят
+    r = await _upload(api, token, "second", _jpeg())  # лок снят
     assert r.status_code == 200
-    assert [p["kind"] for p in (await _row(sm)).photos] == ["front", "profile"]
+    assert [p["kind"] for p in (await _row(sm)).photos] == ["front", "second"]
 
 
 async def test_photo_lock_released_after_error(api: httpx.AsyncClient) -> None:
@@ -828,32 +919,23 @@ async def test_photo_body_limit_chunked_cut(
 # ---- отправка ---------------------------------------------------------------------------------
 
 
-async def test_submit_incomplete_lists_missing(api: httpx.AsyncClient) -> None:
+async def test_submit_with_skipped_answers_ok(api: httpx.AsyncClient, sm: SM) -> None:
+    """Анкета v2.4: любой вопрос можно пропустить, фото тоже (правило 1 и шаг 6)."""
     _r, token = await _create(api)
-    await _upload(api, token, "front", _jpeg())
     r = await _req(api, "POST", "/moodboard/application/submit", token, json={})
-    assert r.status_code == 422 and r.json()["error"] == "moodboard_incomplete"
-    assert r.json()["details"]["missing"] == [
-        "photos.profile",
-        "photos.full",
-        "height_cm",
-        "directions",
-        "draping",
-        "questions",
-        "plants",
-        "env",
-    ]
-    partial = {
-        "answers": {
-            **FULL_ANSWERS,
-            "directions": FULL_ANSWERS["directions"][:13],
-            "env": {"spaces": [{"space": "forest"}], "atmosphere": "cool_foggy"},
-        },
-        "height_cm": 160,
-    }
-    await _req(api, "PATCH", "/moodboard/application", token, json=partial)
-    r = await _req(api, "POST", "/moodboard/application/submit", token, json={})
-    assert r.json()["details"]["missing"] == ["photos.profile", "photos.full", "directions", "env"]
+    assert r.status_code == 200 and r.json() == {"status": "SUBMITTED"}
+    row = await _row(sm)
+    assert row.answers == {} and row.photos == [] and row.version == vocab.VERSION
+
+
+async def test_old_version_draft_not_resumed(api: httpx.AsyncClient, sm: SM) -> None:
+    """Черновик по прежней анкете (2.2) новая страница не поймёт: по куке он не находится, и
+    человек начинает заново."""
+    token = svc.new_token()
+    async with sm() as s, s.begin():
+        s.add(_app(resume_token_hash=svc.token_hash(token), answers={"draping": {"q1": "gold"}}))
+    r = await _req(api, "GET", "/moodboard/application", token)
+    assert r.status_code == 404 and r.json()["error"] == "moodboard_not_found"
 
 
 async def test_submit_happy_path_cookie_dies(api: httpx.AsyncClient, sm: SM) -> None:
@@ -913,17 +995,6 @@ async def test_captcha_token_ok_passes(
     row = await _row(sm)
     assert row.captcha_unavailable is False and row.captcha_unavailable_submit is False
     assert captcha_on == ["ok-create", "ok-submit"]
-
-
-async def test_incomplete_submit_does_not_burn_captcha(
-    api: httpx.AsyncClient, captcha_on: list[str]
-) -> None:
-    _r, token = await _create(api, captcha_token="ok-create")
-    r = await _req(
-        api, "POST", "/moodboard/application/submit", token, json={"captcha_token": "ok-x"}
-    )
-    assert r.status_code == 422 and r.json()["error"] == "moodboard_incomplete"
-    assert captcha_on == ["ok-create"]
 
 
 # ---- ретеншн ----------------------------------------------------------------------------------
@@ -1064,8 +1135,11 @@ async def test_admin_rights_contacts_photos_audit(
 
     r = await api.get("/admin/moodboard/applications/1", headers=_auth(mod))
     card = r.json()
-    assert card["height_cm"] == 168 and card["consent_version"] == svc.CONSENT_VERSION
-    assert [p["kind"] for p in card["photos"]] == ["front", "profile", "full"]
+    assert card["version"] == vocab.VERSION and card["consent_version"] == svc.CONSENT_VERSION
+    # Анкета глазами ChatGPT: тот же data.json, что в пакете, и для черновика тоже.
+    assert card["readable"]["package"] == pkg.PACKAGE_FORMAT
+    assert card["readable"]["application_id"] == 1
+    assert [p["kind"] for p in card["photos"]] == ["front"]
     assert all(p["url"] is None for p in card["photos"]) and card["telegram"] is None
     async with sm() as s:
         assert (await s.scalars(select(AdminAuditLog))).first() is None
@@ -1082,7 +1156,7 @@ async def test_admin_rights_contacts_photos_audit(
         logs = (await s.scalars(select(AdminAuditLog))).all()
     assert len(logs) == 1 and logs[0].action == AdminAuditAction.MOODBOARD_PHOTO_VIEW
     assert (logs[0].moderator_id, logs[0].target_type, logs[0].target_id) == (owner, "moodboard", 1)
-    assert logs[0].reason == "front,profile,full"
+    assert logs[0].reason == "front"
 
     assert (
         await api.get("/admin/moodboard/applications/99", headers=_auth(mod))
@@ -1109,25 +1183,19 @@ async def test_admin_anonymized_card(
         )
     card = (await api.get("/admin/moodboard/applications/1", headers=_auth(owner))).json()
     assert card["anonymized"] is True and card["telegram"] is None
+    assert card["version"] == "2.2"  # строка до 15.10: дефолт колонки
+    assert card["readable"] is None  # прошлую версию CRM печатает как есть
     assert card["photos"] == [{"kind": "front", "w": 5, "h": 6, "url": None}]
     async with sm() as s:
         assert (await s.scalars(select(AdminAuditLog))).first() is None
 
 
-async def test_admin_export_bridge_names(
+async def test_admin_export_and_funnel(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _owner, mod, _plain = await _staff(sm, monkeypatch)
     _r, token = await _create(api)
-    answers = {
-        "env": {
-            "spaces": [
-                {"space": "forest", "variety": "coniferous"},
-                {"space": "home", "variety": "own", "own": "мастерская"},
-            ],
-            "atmosphere": "cool_foggy",
-        }
-    }
+    answers = {"places": [{"space": "home", "variety": "own", "own": "мастерская"}]}
     # 10 минут на первом экране, перерыв 20 минут, минута на втором: от первого события до
     # последнего 31 минута, чистого времени на экранах — 11 (tester L5).
     t0 = -3_600.0
@@ -1146,15 +1214,9 @@ async def test_admin_export_bridge_names(
     assert 'filename="moodboard-1.json"' in r.headers["content-disposition"]
     data = r.json()
     row = await _row(sm)
-    assert (
-        data["id"] == 1 and data["minutes"] == 31 and data["answers"]["env"] == row.answers["env"]
-    )
-    names = data["bridge_names"]
-    assert list(names["animals"]) == row.metaphor_order["animals"]
-    assert set(names["animals"].values()) == set(vocab.ANIMALS.values())
-    assert names["plants"]["hellebore"] == "тёмный морозник" and len(names["plants"]) == 10
-    assert names["env"] == ["лес/хвойный"]  # «своё» в голоса не идёт
-    assert names["atmosphere"] == "прохладная и туманная"  # tester L2: имя из ENV_ATMOSPHERES
+    assert (data["id"], data["version"], data["minutes"]) == (1, vocab.VERSION, 31)
+    assert data["answers"]["places"] == row.answers["places"]
+    assert data["metaphor_order"] == row.metaphor_order
     assert "telegram" not in data and "email" not in data and "photos" not in data
     card = (await api.get("/admin/moodboard/applications/1", headers=_auth(mod))).json()
     assert card["funnel"] == [
@@ -1166,13 +1228,13 @@ async def test_admin_export_bridge_names(
     assert (page["items"][0]["minutes"], page["items"][0]["active_minutes"]) == (31, 11)
 
 
-async def test_admin_export_without_atmosphere(
+async def test_admin_export_empty(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _owner, mod, _plain = await _staff(sm, monkeypatch)
     await _create(api)
     data = (await api.get("/admin/moodboard/applications/1/export", headers=_auth(mod))).json()
-    assert data["bridge_names"]["atmosphere"] is None and data["bridge_names"]["env"] == []
+    assert data["answers"] == {}
     card = (await api.get("/admin/moodboard/applications/1", headers=_auth(mod))).json()
     assert card["minutes"] is None and card["active_minutes"] is None  # событий нет
 
@@ -1201,33 +1263,6 @@ def test_funnel_and_minutes() -> None:
     assert steps == [("dir-1", 15), ("dir-2", 30), ("photos", 15), ("q-2", 0)]
     assert svc.minutes(events) == 1
     assert svc.minutes([]) is None and svc.funnel([]) == []
-
-
-def test_vocab_matches_bridge() -> None:
-    """Имена справочника = имена `bridge.py`: экспорт кормит мост без перевода."""
-    path = Path(__file__).resolve().parents[2] / "docs/research/mood-2026-10-10/bridge.py"
-    if not path.exists():
-        pytest.skip("bridge.py лежит только рядом со спекой")
-    spec = importlib.util.spec_from_file_location("mood_bridge", path)
-    assert spec is not None and spec.loader is not None
-    bridge = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bridge)
-    assert set(bridge.VOTES["directions"]) == set(vocab.DIRECTIONS)  # номера паспортов, 14.10
-    assert list(vocab.ANIMALS.values()) == bridge.ANKETA_ANIMALS
-    assert list(vocab.PLANTS.values()) == bridge.ANKETA_PLANTS
-    assert list(vocab.ATMOSPHERES.values()) == bridge.ENV_ATMOSPHERES
-    assert [name for name, _v in vocab.SPACES.values()] == bridge.ENV_SPACES
-    keys = {
-        vocab.env_bridge_key(space, variety)
-        for space, (_name, varieties) in vocab.SPACES.items()
-        for variety in varieties
-    }
-    assert keys == set(bridge.VOTES["env"])
-    assert vocab.metaphor_order(7)["animals"] == [
-        next(s for s, n in vocab.ANIMALS.items() if n == name)
-        for name in bridge.shuffled(bridge.ANKETA_ANIMALS, 7)
-    ]
-    assert set(vocab.QUESTION_LETTERS) == set(bridge.POLE_OF[1])
 
 
 # ---- конфиг и хранилище -----------------------------------------------------------------------
@@ -1306,93 +1341,13 @@ async def test_storage_no_store_for_moodboard_photos() -> None:
     assert calls[0]["Bucket"] == "swap-private"
 
 
-# ---- пакет для генерации в ChatGPT (спека §10) ------------------------------------------------
+# ---- пакет для генерации в ChatGPT (спека v2-4 §5) ---------------------------------------------
 
 _ROOT = Path(__file__).resolve().parents[2]
 
 
-def _load_bridge() -> Any:
-    path = _ROOT / "docs/research/mood-2026-10-10/bridge.py"
-    if not path.exists():
-        pytest.skip("bridge.py лежит только рядом со спекой")
-    spec = importlib.util.spec_from_file_location("mood_bridge", path)
-    assert spec is not None and spec.loader is not None
-    bridge = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bridge)
-    return bridge
-
-
-def test_bridge_port_matches_bridge() -> None:
-    """Порт на бэке = `bridge.py`: те же таблицы и те же ответы функций."""
-    bridge = _load_bridge()
-    assert port.WORLDS == tuple(bridge.WORLDS) and set(port.WORLD_DESCRIPTIONS) == set(port.WORLDS)
-    assert port.VOTES == bridge.VOTES and port.POLE_OF == bridge.POLE_OF
-    assert port.SUBTYPES == bridge.SUBTYPES and port.CAP_FLOOR == bridge.CAP_FLOOR
-    assert port.vote_capacity() == bridge.vote_capacity()
-    cases = [
-        ([2, 8, 9], ["спокойная"], ["камелия"], ["город/современный"], [3], None),
-        (
-            [11, 3],
-            ["нежная", "дикая"],
-            ["тёмный морозник"],
-            ["город/готический"],
-            [],
-            "тёмная и загадочная",
-        ),
-        (
-            [6, 4, 12, 5],
-            ["живая"],
-            ["мак", "клематис"],
-            ["вода/море", "простор/луг"],
-            [1, 13],
-            "мягкая и солнечная",
-        ),
-        ([], [], [], [], [], None),
-    ]
-    for hearts, poles, plants, env, crosses, atmo in cases:
-        ours = port.world_by_answers(hearts, poles, plants, env, crosses)
-        assert ours == bridge.world_by_answers(hearts, poles, plants, env, crosses)
-        for world, _share, _votes in ours[:3]:
-            assert port.subtype(world, hearts, poles, plants, env, atmo) == bridge.subtype(
-                world, hearts, poles, plants, env, atmo
-            )
-    answers_42 = {1: ["а", "в"], 2: ["д"], 4: ["г"], 5: ["б"], 6: ["г"]}
-    assert port.poles_core(answers_42) == bridge.poles_core(answers_42)
-
-
-@pytest.mark.parametrize(
-    ("draping", "temperature", "metal"),
-    [
-        ({"q1": "silver", "q2": "fresh", "q3": "tired"}, "холодная", "серебро"),
-        ({"q1": "gold", "q2": "dull", "q3": "fits"}, "тёплая", "золото"),
-        ({"q1": "silver", "q2": "fresh", "q3": "unknown"}, "холодная", "серебро"),
-        ({"q1": "unknown", "q2": "dull", "q3": "fits"}, "тёплая", "золото"),
-        ({"q1": "silver", "q2": "dull", "q3": "unknown"}, "нейтральная", "серебро и золото"),
-        ({"q1": "silver", "q2": "unknown", "q3": "unknown"}, "нейтральная", "серебро и золото"),
-        ({}, "нейтральная", "серебро и золото"),
-    ],
-)
-def test_palette_base_rules(draping: dict[str, str], temperature: str, metal: str) -> None:
-    """Ранбук §3: три в одну сторону или две плюс «не знаю» — эта сторона, иначе нейтральная."""
-    base = port.palette_base(draping)
-    assert (base["temperature"], base["metal"]) == (temperature, metal)
-
-
-def test_palette_base_accents_and_face() -> None:
-    lively = port.palette_base({"q4": "lively"})
-    assert "до 30 %" in lively["accents"] and lively["not_near_face"] == []
-    muted = port.palette_base({"q2": "dull", "q3": "tired", "q4": "kills"})
-    assert muted["accents"] == "только приглушённые акценты"
-    assert muted["not_near_face"] == [
-        "чёрный",
-        "пыльная роза и шалфей",
-        "яркие чистые цвета (фуксия, электрик)",
-    ]
-    assert "приглушённые" in port.palette_base({"q4": "unknown"})["accents"]
-
-
 def test_package_texts_match_landing() -> None:
-    """Тексты пакета — копия `content.ts`: формулировки на лендинге и в пакете не разъехались."""
+    """Подписи справочника — копия `content.ts`: формулировки лендинга и пакета не разъехались."""
     path = _ROOT / "frontend-landing/src/lib/moodboard/content.ts"
     if not path.exists():
         pytest.skip("лендинг лежит рядом только в монорепе")
@@ -1401,64 +1356,75 @@ def test_package_texts_match_landing() -> None:
     def quoted(s: str) -> bool:
         return f"'{s}'" in src
 
-    for text, opts in pkg.QUESTIONS.values():
-        assert quoted(text) and all(quoted(o) for o in opts), text
-    for text, opts in pkg.DRAPING.values():
-        assert quoted(text) and all(quoted(o) for o in opts.values()), text
-    for name, desc in pkg.PLANTS.values():
-        assert quoted(name) and quoted(desc), name
-    for label in pkg.CAT_TYPES.values():
-        head, sub = label.rstrip(")").split(" (")
-        assert quoted(head) and quoted(sub), label
-    labels = [
-        *pkg.FEATURES.values(),
-        *pkg.SPACES.values(),
-        *pkg.MARK.values(),
-        *pkg.ASPIRATION.values(),
+    labels: list[str] = [
+        *vocab.DIRECTIONS.values(),
+        *vocab.REACTIONS.values(),
+        *vocab.OCCASIONS.values(),
+        *vocab.WEARING.values(),
+        *vocab.S2_WHERE.values(),
+        *vocab.RELEVANCE_PLACE.values(),
+        *vocab.ATMOSPHERES.values(),
+        *vocab.PLACE_MAIN.values(),
+        *(name for name, _hex in vocab.COLORS.values()),
+        *(side for pair in vocab.COMPARISONS.values() for side in pair),
+        *vocab.COMPARISON_ANSWERS.values(),
+        *vocab.CONFIDENCE.values(),
+        *vocab.ANIMALS.values(),
+        *vocab.ANIMAL_FEATURES.values(),
+        *vocab.RELEVANCE_PLANT.values(),
+        *vocab.PLANT_REFINE.values(),
     ]
-    assert all(quoted(x) for x in labels)
-    assert pkg._UNKNOWN in src and pkg.ENV_QUESTION in src
+    for label, options in vocab.DETAILS.values():
+        labels += [label, *options.values()]
+    for q in vocab.SELF.values():
+        labels += [q.text, *q.options.values()]
+    for label, varieties in vocab.SPACES.values():
+        labels += [label, *varieties.values()]
+    for question, options in vocab.OBSERVATIONS.values():
+        labels += [question, *options.values()]
+    for name, desc in vocab.PLANTS.values():
+        labels += [name, desc]
+    for label in vocab.CAT_TYPES.values():
+        head, sub = label.rstrip(")").split(" (")
+        labels += [head, sub]
+    missing = [x for x in labels if not quoted(x)]
+    assert not missing, missing
 
 
 PACKAGE_ANSWERS: dict[str, Any] = {
     **FULL_ANSWERS,
-    "directions": [
-        {"n": 2, "mark": "love", "text": "только на работу"},
-        {"n": 5, "mark": "love", "text": "цвета мои"},
-        {"n": 10, "mark": "no", "text": "а вот серебро да"},
-        *({"n": n, "mark": "no"} for n in range(1, 15) if n not in (2, 5, 10)),
-    ],
     "animals": {
         "me": [{"slug": "koshka", "type": "oriental"}, {"slug": "lisa", "type": "песец"}],
         "wish": [{"slug": "lev", "type": None}],
         "features": ["gaze", "surface"],
         "text": "спокойный взгляд",
     },
-    "plants": [
-        {"slug": "hellebore", "mark": "love", "text": "моё", "aspiration": "me"},
-        {"slug": "iris", "mark": "love", "text": "красиво"},
-        {"slug": "protea", "mark": "love", "text": "сила", "aspiration": "wish"},
-        *(
-            {"slug": s, "mark": "no"}
-            for s in vocab.PLANTS
-            if s not in ("hellebore", "iris", "protea")
-        ),
-    ],
+    "plants": {
+        "items": [
+            {"slug": "hellebore", "relevance": "self", "refine": ["shade"], "text": "тёмный"},
+            {"slug": "iris", "relevance": "like"},
+            {"slug": "protea", "relevance": "wish"},
+            {"slug": "poppy", "relevance": "no", "text": "слишком ярко"},
+        ]
+    },
 }
+
+
+async def _submitted(api: httpx.AsyncClient, answers: dict[str, Any]) -> None:
+    _r, token = await _create(api)
+    await _fill(api, token)
+    r = await _req(api, "PATCH", "/moodboard/application", token, json={"answers": answers})
+    assert r.status_code == 200, r.text
+    assert (
+        await _req(api, "POST", "/moodboard/application/submit", token, json={})
+    ).status_code == 200
 
 
 async def test_admin_package_zip(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner, mod, _plain = await _staff(sm, monkeypatch)
-    _r, token = await _create(api)
-    await _fill(api, token)
-    r = await _req(api, "PATCH", "/moodboard/application", token, json={"answers": PACKAGE_ANSWERS})
-    assert r.status_code == 200, r.text
-    assert (
-        await _req(api, "POST", "/moodboard/application/submit", token, json={})
-    ).status_code == 200
-
+    await _submitted(api, PACKAGE_ANSWERS)
     url = "/admin/moodboard/applications/1/package"
     assert (await api.get(url, headers=_auth(mod))).status_code == 403  # фото — только супер-админу
     r = await api.get(url, headers=_auth(owner))
@@ -1466,79 +1432,160 @@ async def test_admin_package_zip(
     assert 'filename="mood-1.zip"' in r.headers["content-disposition"]
     z = zipfile.ZipFile(io.BytesIO(r.content))
     attach = [
-        "1-front.jpg",
-        "2-animal-me-koshka.jpg",
-        "3-cat-type-oriental.jpg",
-        "4-animal-me-lisa.jpg",
-        "5-plant-me-hellebore.jpg",
-        "6-plant-love-iris.jpg",
-        "7-animal-wish-lev.jpg",
-        "8-plant-wish-protea.jpg",
+        "1-animal-me-koshka.jpg",
+        "2-cat-type-oriental.jpg",
+        "3-animal-me-lisa.jpg",
+        "4-plant-self-hellebore.jpg",
+        "5-plant-like-iris.jpg",
+        "6-animal-wish-lev.jpg",
+        "7-plant-wish-protea.jpg",
     ]
+    texts = ["00_START_HERE.md", "README.txt", "message.md", "data.json", "passports.md"]
     assert sorted(z.namelist()) == sorted(
-        ["mood-1/README.txt", "mood-1/message.md", "mood-1/data.json"]
+        [f"mood-1/{t}" for t in texts]
         + [f"mood-1/attach/{a}" for a in attach]
+        + ["mood-1/photo/portrait.jpg"]
     )
-    assert z.read("mood-1/attach/1-front.jpg")[:2] == b"\xff\xd8"
+    assert z.read("mood-1/photo/portrait.jpg")[:2] == b"\xff\xd8"
     assert (
-        z.read("mood-1/attach/2-animal-me-koshka.jpg")
+        z.read("mood-1/attach/1-animal-me-koshka.jpg")
         == (pkg.ASSETS_DIR / "cards/animal-koshka.jpg").read_bytes()
     )
 
     data = json.loads(z.read("mood-1/data.json"))
+    assert data["questionnaire_version"] == vocab.VERSION
+    assert data["photo"] == {"portrait_cell": True, "photo_sent_to_you": False}
     assert [a["file"] for a in data["attachments"]] == [f"attach/{a}" for a in attach]
-    computed = data["computed"]
-    assert len(computed["world_candidates"]) == 3 and computed["poles"]["core"]
-    shares = [c["share"] for c in computed["world_candidates"]]
-    assert shares == sorted(shares, reverse=True)
-    assert computed["palette_base"]["temperature"] == "холодная"  # серебро, освежает, «не знаю»
-    assert computed["palette_base"]["accents"] == "только приглушённые акценты"
-    assert [(d["passport"], d["kind"]) for d in data["directions"]] == [
-        (2, "B"),
-        (5, "B"),
-        (10, "D"),
+    assert data["final"]["main_association"]["text"] == "Туманный лес"
+    assert data["final"]["missing"] is None
+    styles = {s["id"]: s for s in data["styles"]}
+    assert set(styles) == {"style:01", "style:03", "style:06"}
+    assert len(data["styles_not_answered"]) == 11
+    # «Другое» с текстом идёт одной строкой, а не «Другое» и «Другое: …» подряд.
+    assert (styles["style:01"]["status"], styles["style:01"]["when"]) == (
+        "self",
+        ["Каждый день", "Другое: на выставки"],
+    )
+    assert styles["style:01"]["wearing"] == "Иногда ношу"
+    assert (styles["style:06"]["status"], styles["style:06"]["disliked"]) == (
+        "not_for_me",
+        "бахрома",
+    )
+    s1 = next(x for x in data["self_answers"] if x["id"] == "S1")
+    assert (s1["chosen"], s1["status"]) == (["Спокойная", "Свободная"], "self")
+    s7 = next(x for x in data["self_answers"] if x["id"] == "S7")
+    assert (s7["status"], s7["too_much"]) == ("limit", "банты везде")
+    assert data["places"] == [
+        {
+            "id": "place:1",
+            "place": "Лес",
+            "variety": "Смешанный",
+            "relevance": "Это про меня",
+            "status": "self",
+            "atmosphere": "Прохладная туманная",
+            "what_matters": ["Воздух"],
+        }
     ]
-    assert len(data["directions_no_comment"]["Не моё"]) == 11
+    colors = data["colors"]
+    assert [c["color"] for c in colors["favorite"]["items"]] == ["Шалфей", "графитовый с синевой"]
+    assert colors["face_comparisons"][0]["answer"] == "Правый: Глубокий синий"
+    assert colors["face_observations"] == [
+        {
+            "id": "obs:metal",
+            "question": "Какой металл у лица смотрится лучше?",
+            "answer": "Серебро",
+            "status": "observation",
+        }
+    ]
     me = data["animals"]["me"]
-    assert me[0] == {"animal": "Кошка", "type": "Вытянутая и графичная (ориентальный)", "image": 2}
-    assert me[1] == {"animal": "Лиса", "type": "песец", "image": 4}
-    assert data["animals"]["wish"] == [{"animal": "Лев", "type": None, "image": 7}]
-    assert data["animals"]["features"] == ["Взгляд", "Шерсть, перья, поверхность"]
-    plants = {p["plant"]: p for p in data["plants"]}
-    assert (plants["Тёмный морозник"]["kind"], plants["Тёмный морозник"]["image"]) == ("A", 5)
-    assert (plants["Ирис"]["kind"], plants["Протея"]["kind"]) == ("B", "C")
-    q1 = data["questions"][0]
-    assert q1["chosen"] == ["Живая, открытая, лёгкая", "Спокойная и собранная"]
-    assert data["questions"][6] == {**data["questions"][6], "kind": "D", "chosen": []}
-    assert data["environment"]["places"] == [{"space": "Лес", "variety": "Хвойный", "own": None}]
-    assert data["environment"]["atmosphere"] == "Прохладная и туманная"
+    assert me[0]["type"] == "Вытянутая и графичная (ориентальный)" and me[0]["image"] == 1
+    assert (me[1]["type"], me[1]["image"]) == ("песец", 3)
+    assert data["animals"]["wish"][0] == {
+        "id": "animal:wish:lev",
+        "animal": "Лев",
+        "type": None,
+        "status": "aspirational",
+        "image": 6,
+    }
+    plants = {p["id"]: p for p in data["plants"]["items"]}
+    assert (plants["plant:hellebore"]["status"], plants["plant:hellebore"]["image"]) == ("self", 4)
+    assert (plants["plant:protea"]["status"], plants["plant:protea"]["image"]) == (
+        "aspirational",
+        7,
+    )
+    assert (plants["plant:poppy"]["status"], plants["plant:poppy"]["image"]) == ("not_for_me", None)
 
+    passports = z.read("mood-1/passports.md").decode()
+    assert "## 1. Холодный минимализм (Cold Minimalism) — Это мой стиль [style:01]" in passports
+    assert "## 6. Бохо 70s — Не моё [style:06]" in passports and "«вышивка»" in passports
+    # «Красиво, но не для меня» — без одежды и палитры: это не её гардероб.
+    idea = passports.split("## 3. Нежная романтика — Красиво, но не для меня [style:03]")[1]
+    idea = idea.split("## ")[0]
+    assert "«кружево»" in idea and "Палитра" not in idea and "комплекты" not in idea
+    assert "## 2." not in passports  # чужие паспорта не даём
     message = z.read("mood-1/message.md").decode()
     assert "[PASTE BELOW" not in message and "## data.json" in message
-    assert "#### 2. Структурная классика (Structural Classic)" in message
-    assert "#### 10. Rock Feminine" in message and "«а вот серебро да»" in message
-    assert "#### 1. Холодный минимализм" not in message  # чужие паспорта не даём
-    assert "8. 8-plant-wish-protea.jpg" in message
-    for name in ("mood-1/README.txt", "mood-1/message.md", "mood-1/data.json"):
-        text = z.read(name).decode()
+    assert "7. 7-plant-wish-protea.jpg" in message and "## 1. Холодный минимализм" in message
+    start = z.read("mood-1/00_START_HERE.md").decode()
+    assert "This archive is the package" in start and "Туманный лес" not in start
+    readme = z.read("mood-1/README.txt").decode()
+    # С её фото внутри zip целиком в ChatGPT не грузят (ревью промпт-инженера 15.10).
+    assert "photo/portrait.jpg" in readme and "Zip целиком в ChatGPT не загружай" in readme
+    assert "Сделай по 00_START_HERE.md" not in readme
+    # Последний блок сообщения: ячейка и «рисуй сразу», ячейка не называется портретом.
+    assert message.rstrip().endswith("Do not quote her Russian words in it.")
+    assert "Portrait cell: YES." in message and 'never "portrait"' in message
+    assert "Portrait cell: YES." in start
+    for name in texts:
+        text = z.read(f"mood-1/{name}").decode()
         assert "masha_style" not in text and "masha@example.ru" not in text and "Маша" not in text
 
     async with sm() as s:
         logs = (await s.scalars(select(AdminAuditLog))).all()
     assert [(log.action, log.moderator_id, log.reason) for log in logs] == [
-        (AdminAuditAction.MOODBOARD_PHOTO_VIEW, owner, "package:front")
+        (AdminAuditAction.MOODBOARD_PHOTO_VIEW, owner, "package:portrait")
     ]
 
+
+async def test_admin_package_without_portrait_permission(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Фото загружено, но разрешения вставить его в мудборд нет: в пакет оно не идёт, ячейки нет."""
+    owner, _mod, _plain = await _staff(sm, monkeypatch)
+    await _submitted(api, {**FULL_ANSWERS, "photo": {"portrait_use": False}})
+    r = await api.get("/admin/moodboard/applications/1/package", headers=_auth(owner))
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert not [n for n in z.namelist() if "/photo/" in n]
+    data = json.loads(z.read("mood-1/data.json"))
+    assert data["photo"]["portrait_cell"] is False
+    readme = z.read("mood-1/README.txt").decode()
+    assert "photo/portrait.jpg" not in readme and "Сделай по 00_START_HERE.md" in readme
+    assert "Portrait cell: NO." in z.read("mood-1/message.md").decode()
+    async with sm() as s:
+        assert (await s.scalars(select(AdminAuditLog))).first() is None
+
+
+async def test_admin_package_states(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, _mod, _plain = await _staff(sm, monkeypatch)
     await _create(api)  # черновик
-    r = await api.get("/admin/moodboard/applications/2/package", headers=_auth(owner))
+    r = await api.get("/admin/moodboard/applications/1/package", headers=_auth(owner))
     assert r.status_code == 409 and r.json()["error"] == "moodboard_package_unavailable"
-    async with sm() as s, s.begin():
+    async with sm() as s, s.begin():  # отправленная анкета прежней версии
+        s.add(_app(status="SUBMITTED", submitted_at=datetime.now(UTC)))
+    r = await api.get("/admin/moodboard/applications/2/package", headers=_auth(owner))
+    assert r.status_code == 409
+    await _submitted(api, FULL_ANSWERS)
+    async with sm() as s, s.begin():  # обезличена: ответы остались, фото нет
         await s.execute(
             update(MoodboardApplication)
-            .where(MoodboardApplication.id == 1)
+            .where(MoodboardApplication.id == 3)
             .values(anonymized_at=datetime.now(UTC))
         )
-    assert (await api.get(url, headers=_auth(owner))).status_code == 409
-    assert (
-        await api.get("/admin/moodboard/applications/99/package", headers=_auth(owner))
-    ).status_code == 404
+    r = await api.get("/admin/moodboard/applications/3/package", headers=_auth(owner))
+    assert r.status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert not [n for n in z.namelist() if "/photo/" in n]
+    r = await api.get("/admin/moodboard/applications/99/package", headers=_auth(owner))
+    assert r.status_code == 404

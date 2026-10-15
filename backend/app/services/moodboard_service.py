@@ -33,13 +33,12 @@ from app.schemas.moodboard import (
     AdminMoodboardItem,
     AdminMoodboardList,
     AdminMoodboardPhoto,
-    MoodboardBridgeNames,
     MoodboardCreateIn,
     MoodboardDraftOut,
     MoodboardPatchIn,
     MoodboardPhotoOut,
 )
-from app.services import audit_service
+from app.services import audit_service, moodboard_package
 from app.services import moodboard_vocab as vocab
 from app.services.images import InvalidImage, probe_size, process_image
 from app.services.storage import StorageProvider
@@ -126,6 +125,7 @@ async def create_application(
         consent_ip=ip[:45] or None,
         status=MoodboardStatus.DRAFT.value,
         step=1,
+        version=vocab.VERSION,
         answers={},
         events=[],
         photos=[],
@@ -161,8 +161,9 @@ def fake_draft() -> MoodboardDraftOut:
 async def find_draft(
     session: AsyncSession, token: str | None, *, lock: bool = False
 ) -> MoodboardApplication | None:
-    """Черновик по токену куки. Отправленная (хэш обнулён) и протухшая (кука тоже уже умерла,
-    ретеншн просто не успел) — не находятся."""
+    """Черновик по токену куки. Отправленная (хэш обнулён), протухшая (кука тоже уже умерла,
+    ретеншн просто не успел) и начатая по прежней анкете (не `vocab.VERSION`: её разделы новая
+    страница не поймёт, она начнёт заново) — не находятся."""
     if not token or len(token) > 128:
         return None
     cutoff = datetime.now(UTC) - timedelta(days=DRAFT_TTL_DAYS)
@@ -170,6 +171,7 @@ async def find_draft(
         MoodboardApplication.resume_token_hash == token_hash(token),
         MoodboardApplication.status == MoodboardStatus.DRAFT.value,
         MoodboardApplication.updated_at >= cutoff,
+        MoodboardApplication.version == vocab.VERSION,
     )
     if lock:
         stmt = stmt.with_for_update()
@@ -314,28 +316,10 @@ async def delete_keys(storage: StorageProvider, keys: list[str]) -> None:
 
 
 def missing_for_submit(app: MoodboardApplication) -> list[str]:
-    """Что не заполнено к отправке (контракт: `details.missing`). Животные необязательные."""
-    missing: list[str] = []
-    have = {p["kind"] for p in app.photos if p.get("key")}
-    missing += [f"photos.{kind}" for kind in vocab.REQUIRED_PHOTO_KINDS if kind not in have]
-    if app.height_cm is None:
-        missing.append("height_cm")
-    a = app.answers
-    if {d.get("n") for d in a.get("directions") or []} != set(vocab.DIRECTIONS):
-        missing.append("directions")
-    draping = a.get("draping") or {}
-    if any(draping.get(q) is None for q in vocab.DRAPING):
-        missing.append("draping")
-    questions = a.get("questions") or {}
-    if any(key not in questions for key in vocab.QUESTION_KEYS):
-        missing.append("questions")
-    if {p.get("slug") for p in a.get("plants") or []} != set(vocab.PLANTS):
-        missing.append("plants")
-    env = a.get("env") or {}
-    spaces = env.get("spaces") or []
-    if not env.get("atmosphere") or not spaces or any(s.get("variety") is None for s in spaces):
-        missing.append("env")
-    return missing
+    """Что не заполнено к отправке (контракт: `details.missing`). В анкете v2.4 любой вопрос
+    можно пропустить, фото тоже необязательны (правило 1 и шаг 6): отправить можно что угодно,
+    а сколько отвечено, видно в CRM. Проверка оставлена точкой расширения."""
+    return []
 
 
 def submit(app: MoodboardApplication, *, captcha_unavailable: bool) -> None:
@@ -441,6 +425,7 @@ def _item_fields(
     parsed = _parsed_events(app.events)  # один разбор событий на строку: минуты и воронка
     return {
         "id": app.id,
+        "version": app.version,
         "name": app.name if show else None,
         "telegram": app.telegram if show else None,
         "email": app.email if show else None,
@@ -525,6 +510,7 @@ async def get_card(
         **_item_fields(app, dup, full=full),
         height_cm=app.height_cm,
         answers=app.answers,
+        readable=moodboard_package.readable(app),
         metaphor_order=app.metaphor_order,
         photos=photos,
         funnel=funnel(app.events),
@@ -533,35 +519,13 @@ async def get_card(
     )
 
 
-def bridge_names(app: MoodboardApplication) -> MoodboardBridgeNames:
-    """Русские имена для `bridge.py` без перевода руками: животные и растения в порядке показа
-    этой заявки, среда — ключи голосов выбранных разновидностей, атмосфера — имя из
-    `ENV_ATMOSPHERES` (tester L2: без него мост получал слаг и не находил атмосферу в правилах)."""
-    order = app.metaphor_order or {}
-    animals = [s for s in order.get("animals") or vocab.ANIMALS if s in vocab.ANIMALS]
-    plants = [s for s in order.get("plants") or vocab.PLANTS if s in vocab.PLANTS]
-    env_answers = app.answers.get("env") or {}
-    env: list[str] = []
-    for space in env_answers.get("spaces") or []:
-        key = vocab.env_bridge_key(str(space.get("space")), space.get("variety"))
-        if key is not None:
-            env.append(key)
-    return MoodboardBridgeNames(
-        animals={s: vocab.ANIMALS[s] for s in animals},
-        plants={s: vocab.PLANTS[s] for s in plants},
-        env=env,
-        atmosphere=vocab.ATMOSPHERES.get(str(env_answers.get("atmosphere"))),
-    )
-
-
 async def export(session: AsyncSession, app_id: int) -> AdminMoodboardExport:
-    """JSON для `bridge.py` локально. Без контактов, имени и фото — модератору можно."""
+    """«Скачать JSON»: ответы как есть. Без контактов, имени и фото — модератору можно."""
     app, _dup = await _load(session, app_id)
     return AdminMoodboardExport(
         id=app.id,
-        height_cm=app.height_cm,
+        version=app.version,
         answers=app.answers,
         metaphor_order=app.metaphor_order,
-        bridge_names=bridge_names(app),
         minutes=minutes(app.events),
     )

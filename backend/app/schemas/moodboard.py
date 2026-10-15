@@ -1,13 +1,9 @@
-"""Контракт анкеты «Твой мудборд» (D-182): `docs/research/mood-2026-10-10/contract.md`.
+"""Контракт анкеты «Твой мудборд» v2.4 (D-182, спека `docs/research/mood-2026-10-10/v2-4/`).
 
 Источник правды — здесь; лендинг и CRM зеркалят формы вручную (no shared package). Ответы не
-пишутся как есть: каждый раздел проверяется закрытой схемой (ключи, слаги из
-`services/moodboard_vocab.py`, буквы, длины). Кривой раздел даёт 422 `validation_error` до
-обработчика и ничего не сохраняет.
-
-Нормализация вместо отказа там, где отказ терял бы ответ из-за хвоста прошлого выбора: пустые
-чипы выбрасываются, повторы схлопываются, `feature_other` без признака «другое» и `own` у
-разновидности не «своё» обнуляются.
+пишутся как есть: каждый раздел проверяется закрытой схемой (ключи, коды вариантов из
+`services/moodboard_vocab.py`, длины). Кривой раздел даёт 422 `validation_error` до обработчика и
+ничего не сохраняет.
 """
 
 from __future__ import annotations
@@ -30,12 +26,10 @@ _EMAIL_CHAR = r"[^@\s?&#<>\"\x00-\x1f\x7f]"
 _EMAIL_RE = re.compile(rf"^{_EMAIL_CHAR}+@{_EMAIL_CHAR}+\.{_EMAIL_CHAR}+$")
 
 TEXT_MAX = 300
-CHIP_MAX = 60
-CHIPS_MAX = 20
+OWN_MAX = 100
 
-Mark = Literal["love", "meh", "no"]
-#: Слоты фото = `moodboard_vocab.PHOTO_KINDS`: три обязательных и два любимых.
-PhotoKind = Literal["front", "profile", "full", "fav1", "fav2"]
+#: Слоты фото = `moodboard_vocab.PHOTO_KINDS`: анфас и второй портрет, оба необязательны.
+PhotoKind = Literal["front", "second"]
 
 
 def _db_unsafe(value: Any) -> bool:
@@ -86,67 +80,211 @@ def _clean_optional(value: str | None) -> str | None:
     return text or None
 
 
-def _clean_chips(chips: list[str]) -> list[str]:
-    out: list[str] = []
-    for chip in chips:
-        text = chip.strip()
-        if len(text) > CHIP_MAX:
-            raise ValueError(f"Чип длиннее {CHIP_MAX} символов.")
-        if text and text not in out:
-            out.append(text)
-    return out
-
-
-def _require_comment(mark: str, chips: list[str], text: str) -> None:
-    """Ранбук 4: после «Нравится» и «Нейтрально» комментарий обязателен — хотя бы один чип или
-    3 символа текста; после «Не моё» необязателен."""
-    if mark in ("love", "meh") and not chips and len(text) < 3:
-        raise ValueError("После «Нравится» и «Нейтрально» нужен чип или пара слов.")
-
-
-def _unique(values: list[str], what: str) -> None:
+def _unique(values: list[Any], what: str) -> None:
     if len(set(values)) != len(values):
         raise ValueError(f"{what}: повтор.")
 
 
-# ---- Разделы ответов --------------------------------------------------------------------------
+def _codes(values: list[str], allowed: dict[str, Any] | frozenset[str], what: str) -> list[str]:
+    """Коды вариантов: только из справочника, без повторов."""
+    if any(v not in allowed for v in values):
+        raise ValueError(f"{what}: нет такого варианта.")
+    _unique(values, what)
+    return values
 
 
-class DirectionAnswer(_Strict):
+def _code(value: str | None, allowed: dict[str, Any], what: str) -> str | None:
+    if value is not None and value not in allowed:
+        raise ValueError(f"{what}: нет такого варианта.")
+    return value
+
+
+# ---- Разделы ответов v2.4 --------------------------------------------------------------------
+#
+# Любой вопрос можно пропустить (анкета v2.4, правило 1): все поля необязательные. Нормализация
+# вместо отказа там, где отказ терял бы ответ из-за хвоста прошлого выбора: уточнение «своё» без
+# варианта «своё», контексты при реакции без контекстов и т. п. обнуляются.
+
+
+class StyleAnswer(_Strict):
+    """Шаг 2: реакция на направление, когда так одеваться, что нравится и что нет."""
+
     n: int = Field(ge=1, le=14)
-    mark: Mark
-    chips: list[str] = Field(default_factory=list, max_length=CHIPS_MAX)
-    text: str = Field(default="", max_length=TEXT_MAX)
+    reaction: str | None = None
+    occasions: list[str] = Field(default_factory=list, max_length=len(vocab.OCCASIONS))
+    occasion_other: str | None = Field(default=None, max_length=OWN_MAX)
+    wearing: str | None = None
+    liked: str = Field(default="", max_length=TEXT_MAX)
+    disliked: str = Field(default="", max_length=TEXT_MAX)
 
-    @field_validator("chips")
-    @classmethod
-    def _chips(cls, v: list[str]) -> list[str]:
-        return _clean_chips(v)
-
-    @field_validator("text")
+    @field_validator("liked", "disliked")
     @classmethod
     def _text(cls, v: str) -> str:
         return _clean_text(v)
 
     @model_validator(mode="after")
-    def _comment(self) -> DirectionAnswer:
-        _require_comment(self.mark, self.chips, self.text)
+    def _rules(self) -> StyleAnswer:
+        _code(self.reaction, vocab.REACTIONS, "Реакция")
+        _code(self.wearing, vocab.WEARING, "Ношу ли")
+        _codes(self.occasions, vocab.OCCASIONS, "Когда")
+        if self.reaction not in vocab.REACTIONS_WITH_OCCASIONS:
+            self.occasions = []
+        if self.reaction != "self_style":
+            self.wearing = None
+        self.occasion_other = (
+            _clean_optional(self.occasion_other) if "other" in self.occasions else None
+        )
         return self
 
 
-class DrapingAnswers(_Strict):
-    """Драпинг, ранбук 3. Поля необязательные: экран на вопрос, раздел копится по ответу."""
+class DetailsAnswers(_Strict):
+    """Шаг 2б: форма, фактура, декор."""
 
-    q1: Literal["silver", "gold", "unknown"] | None = None
-    q2: Literal["fresh", "dull", "unknown"] | None = None
-    q3: Literal["fits", "tired", "unknown"] | None = None
-    q4: Literal["lively", "kills", "unknown"] | None = None
+    form: str | None = None
+    texture: str | None = None
+    decor: str | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> DetailsAnswers:
+        for dim, (label, options) in vocab.DETAILS.items():
+            _code(getattr(self, dim), options, label)
+        return self
+
+
+class SelfAnswer(_Strict):
+    """Один вопрос S1–S7: выбранные коды, «своё», для S2 «где именно», для S7 «что уже слишком»."""
+
+    options: list[str] = Field(default_factory=list, max_length=12)
+    own: str | None = Field(default=None, max_length=OWN_MAX)
+    where: list[str] = Field(default_factory=list, max_length=len(vocab.S2_WHERE))
+    too_much: str | None = Field(default=None, max_length=TEXT_MAX)
+
+
+class SelfAnswers(_Strict):
+    """Шаг 3: семь независимых вопросов. Никаких полюсов и победителей (v2.4, шаг 3)."""
+
+    S1: SelfAnswer | None = None
+    S2: SelfAnswer | None = None
+    S3: SelfAnswer | None = None
+    S4: SelfAnswer | None = None
+    S5: SelfAnswer | None = None
+    S6: SelfAnswer | None = None
+    S7: SelfAnswer | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> SelfAnswers:
+        for key, q in vocab.SELF.items():
+            a: SelfAnswer | None = getattr(self, key)
+            if a is None:
+                continue
+            _codes(a.options, q.options, key)
+            if q.max_choices is not None and len(a.options) > q.max_choices:
+                raise ValueError(f"{key}: не больше {q.max_choices}.")
+            if len(a.options) > 1 and q.exclusive & set(a.options):
+                raise ValueError(f"{key}: этот вариант выбирается один.")
+            a.own = _clean_optional(a.own) if vocab.OWN in a.options else None
+            if key == "S2":
+                _codes(a.where, vocab.S2_WHERE, "Где именно")
+            else:
+                a.where = []
+            a.too_much = _clean_optional(a.too_much) if key == "S7" else None
+        return self
+
+
+class PlaceAnswer(_Strict):
+    """Шаг 4: место со своей разновидностью, смыслом, атмосферой и тем, что в нём главное."""
+
+    space: str
+    variety: str | None = None
+    own: str | None = Field(default=None, max_length=OWN_MAX)
+    relevance: str | None = None
+    atmosphere: str | None = None
+    atmosphere_own: str | None = Field(default=None, max_length=OWN_MAX)
+    main: list[str] = Field(default_factory=list, max_length=len(vocab.PLACE_MAIN))
+    main_other: str | None = Field(default=None, max_length=OWN_MAX)
+
+    @model_validator(mode="after")
+    def _rules(self) -> PlaceAnswer:
+        if self.space not in vocab.SPACES:
+            raise ValueError("Нет такого места.")
+        varieties = vocab.SPACES[self.space][1]
+        if self.variety is not None and self.variety not in varieties and self.variety != vocab.OWN:
+            raise ValueError("Нет такой разновидности у этого места.")
+        self.own = _clean_optional(self.own) if self.variety == vocab.OWN else None
+        _code(self.relevance, vocab.RELEVANCE_PLACE, "Смысл места")
+        _code(self.atmosphere, vocab.ATMOSPHERES, "Атмосфера")
+        self.atmosphere_own = (
+            _clean_optional(self.atmosphere_own) if self.atmosphere == vocab.OWN else None
+        )
+        _codes(self.main, vocab.PLACE_MAIN, "Что главное")
+        self.main_other = _clean_optional(self.main_other) if "other" in self.main else None
+        return self
+
+
+class ColorPick(_Strict):
+    """Любимый оттенок: код из палитры или свой текст — одно из двух."""
+
+    slug: str | None = None
+    own: str | None = Field(default=None, max_length=60)
+
+    @model_validator(mode="after")
+    def _rules(self) -> ColorPick:
+        self.own = _clean_optional(self.own)
+        if (self.slug is None) == (self.own is None):
+            raise ValueError("Оттенок: код из палитры или свой текст.")
+        _code(self.slug, vocab.COLORS, "Оттенок")
+        return self
+
+
+class ComparisonAnswer(_Strict):
+    """Быстрое сравнение у лица (v2.3): иллюстрация, не тест на цветотип."""
+
+    id: str
+    answer: str | None = None
+    noticed: str = Field(default="", max_length=TEXT_MAX)
+    confidence: str | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> ComparisonAnswer:
+        _code(self.id, vocab.COMPARISONS, "Сравнение")
+        _code(self.answer, vocab.COMPARISON_ANSWERS, "Ответ сравнения")
+        _code(self.confidence, vocab.CONFIDENCE, "Уверенность")
+        self.noticed = _clean_text(self.noticed)
+        return self
+
+
+class ColorsAnswers(_Strict):
+    """Шаг 5: любимые оттенки отдельно от наблюдений у лица (v2.4, шаг 5)."""
+
+    favorite: list[ColorPick] = Field(default_factory=list, max_length=vocab.FAVORITE_COLORS_MAX)
+    avoid: str = Field(default="", max_length=TEXT_MAX)
+    comparisons: list[ComparisonAnswer] = Field(
+        default_factory=list, max_length=len(vocab.COMPARISONS)
+    )
+    observations: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _rules(self) -> ColorsAnswers:
+        _unique([(c.slug, c.own) for c in self.favorite], "Любимые оттенки")
+        _unique([c.id for c in self.comparisons], "Сравнения")
+        for key, value in self.observations.items():
+            if key not in vocab.OBSERVATIONS:
+                raise ValueError("Нет такого наблюдения.")
+            _code(value, vocab.OBSERVATIONS[key][1], vocab.OBSERVATIONS[key][0])
+        self.avoid = _clean_text(self.avoid)
+        return self
+
+
+class PhotoAnswers(_Strict):
+    """Шаг 6: разрешение вставить фото в финальный мудборд. Без него фото в пакет не идёт."""
+
+    portrait_use: bool = False
 
 
 class AnimalPick(_Strict):
     slug: str
-    # Тип кошки (слаг `CAT_TYPES`) или свободный текст уточнения; None — уточнение пропущено.
-    type: str | None = Field(default=None, max_length=100)
+    # Тип кошки (код `CAT_TYPES`) или свободный текст уточнения; None — уточнение пропущено.
+    type: str | None = Field(default=None, max_length=OWN_MAX)
 
     @field_validator("slug")
     @classmethod
@@ -162,21 +300,15 @@ class AnimalPick(_Strict):
 
 
 class AnimalsAnswers(_Strict):
+    """Шаг 7: «Это я» и «Хочу такой образ» до двух, своё животное, «Никого», признаки."""
+
     me: list[AnimalPick] = Field(default_factory=list, max_length=2)
     wish: list[AnimalPick] = Field(default_factory=list, max_length=2)
     own: str | None = Field(default=None, max_length=60)
+    none: bool = False
     features: list[str] = Field(default_factory=list, max_length=3)
-    feature_other: str | None = Field(default=None, max_length=100)
+    feature_other: str | None = Field(default=None, max_length=OWN_MAX)
     text: str = Field(default="", max_length=TEXT_MAX)
-
-    @field_validator("features")
-    @classmethod
-    def _features(cls, v: list[str]) -> list[str]:
-        bad = [f for f in v if f not in vocab.ANIMAL_FEATURES]
-        if bad:
-            raise ValueError("Нет такого признака.")
-        _unique(v, "Признаки")
-        return v
 
     @field_validator("own", "feature_other")
     @classmethod
@@ -190,133 +322,90 @@ class AnimalsAnswers(_Strict):
 
     @model_validator(mode="after")
     def _rules(self) -> AnimalsAnswers:
+        _codes(self.features, vocab.ANIMAL_FEATURES, "Признаки")
         _unique([p.slug for p in self.me], "«Это я»")
         _unique([p.slug for p in self.wish], "«Хочу такой образ»")
-        # Tester M3: одно животное в обоих списках — противоречие, мост посчитал бы его голос
-        # дважды с разным смыслом. Отказ, а не нормализация: какой из двух выборов верный, знает
-        # только человек.
+        # Tester M3: одно животное в обоих списках — противоречие. Отказ, а не нормализация:
+        # какой из двух выборов верный, знает только человек.
         if {p.slug for p in self.me} & {p.slug for p in self.wish}:
             raise ValueError("Одно животное не может быть и «Это я», и «Хочу такой образ».")
+        if self.none and (self.me or self.wish or self.own):
+            raise ValueError("«Никого» не выбирается вместе с животными.")
         if "other" not in self.features:
             self.feature_other = None
         return self
 
 
-class PlantAnswer(_Strict):
+class PlantPick(_Strict):
+    """Шаг 8: выбранное растение. Смысл задаётся только выбранным (v2.4)."""
+
     slug: str
-    mark: Mark
-    chips: list[str] = Field(default_factory=list, max_length=CHIPS_MAX)
+    relevance: str | None = None
+    refine: list[str] = Field(default_factory=list, max_length=len(vocab.PLANT_REFINE))
     text: str = Field(default="", max_length=TEXT_MAX)
-    aspiration: Literal["me", "wish"] | None = None
 
-    @field_validator("slug")
-    @classmethod
-    def _slug(cls, v: str) -> str:
-        if v not in vocab.PLANTS:
+    @model_validator(mode="after")
+    def _rules(self) -> PlantPick:
+        if self.slug not in vocab.PLANTS:
             raise ValueError("Нет такого растения.")
-        return v
+        _code(self.relevance, vocab.RELEVANCE_PLANT, "Смысл растения")
+        _codes(self.refine, vocab.PLANT_REFINE, "Уточнения")
+        self.text = _clean_text(self.text)
+        return self
 
-    @field_validator("chips")
-    @classmethod
-    def _chips(cls, v: list[str]) -> list[str]:
-        return _clean_chips(v)
 
-    @field_validator("text")
+class PlantsAnswers(_Strict):
+    items: list[PlantPick] = Field(default_factory=list, max_length=len(vocab.PLANTS))
+    own: str | None = Field(default=None, max_length=OWN_MAX)
+    none: bool = False
+
+    @model_validator(mode="after")
+    def _rules(self) -> PlantsAnswers:
+        _unique([p.slug for p in self.items], "Растения")
+        self.own = _clean_optional(self.own)
+        if self.none and (self.items or self.own):
+            raise ValueError("«Ни одно» не выбирается вместе с растениями.")
+        return self
+
+
+class FinalAnswers(_Strict):
+    """Шаг 9: чего не было в вопросах и одна главная ассоциация."""
+
+    missing: str = Field(default="", max_length=500)
+    main_association: str = Field(default="", max_length=TEXT_MAX)
+
+    @field_validator("missing", "main_association")
     @classmethod
     def _text(cls, v: str) -> str:
         return _clean_text(v)
-
-    @model_validator(mode="after")
-    def _rules(self) -> PlantAnswer:
-        _require_comment(self.mark, self.chips, self.text)
-        if self.aspiration is not None and self.mark != "love":
-            raise ValueError("Вопрос «это ты или хотела бы» бывает только после «Нравится».")
-        return self
-
-
-class EnvSpace(_Strict):
-    space: str
-    # None — разновидность ещё не выбрана (второй экран среды); к отправке нужна.
-    variety: str | None = None
-    own: str | None = Field(default=None, max_length=60)
-
-    @model_validator(mode="after")
-    def _rules(self) -> EnvSpace:
-        if self.space not in vocab.SPACES:
-            raise ValueError("Нет такого пространства.")
-        varieties = vocab.SPACES[self.space][1]
-        if self.variety is not None and self.variety not in varieties:
-            if self.variety != vocab.OWN_VARIETY:
-                raise ValueError("Нет такой разновидности у этого пространства.")
-        if self.variety == vocab.OWN_VARIETY:
-            self.own = _clean_optional(self.own)
-            if self.own is None:
-                raise ValueError("Для «своё» напиши, какое место.")
-        else:
-            self.own = None
-        return self
-
-
-class EnvAnswers(_Strict):
-    spaces: list[EnvSpace] = Field(min_length=1, max_length=2)
-    atmosphere: str | None = None
-
-    @field_validator("atmosphere")
-    @classmethod
-    def _atmosphere(cls, v: str | None) -> str | None:
-        if v is not None and v not in vocab.ATMOSPHERES:
-            raise ValueError("Нет такой атмосферы.")
-        return v
-
-    @model_validator(mode="after")
-    def _rules(self) -> EnvAnswers:
-        _unique([s.space for s in self.spaces], "Пространства")
-        return self
-
-
-def _check_questions(v: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Ранбук 4.2: 4, 5, 6 — ровно одна буква; 1, 2, 3 — хотя бы одна; 7 — сколько угодно."""
-    for key, letters in v.items():
-        if key not in vocab.QUESTION_KEYS:
-            raise ValueError("Нет такого вопроса.")
-        if any(letter not in vocab.QUESTION_LETTERS for letter in letters):
-            raise ValueError("Буквы ответа: а, б, в, г, д.")
-        _unique(letters, f"Вопрос {key}")
-        if key in vocab.QUESTIONS_SINGLE and len(letters) != 1:
-            raise ValueError(f"В вопросе {key} один ответ.")
-        if key in vocab.QUESTIONS_MULTI_REQUIRED and not letters:
-            raise ValueError(f"В вопросе {key} нужен хотя бы один ответ.")
-    return v
 
 
 class MoodboardAnswersPatch(_Strict):
     """Разделы, присланные в PATCH; каждый присланный заменяет сохранённый целиком."""
 
-    directions: Annotated[list[DirectionAnswer], Field(max_length=14)] | None = None
-    draping: DrapingAnswers | None = None
+    styles: Annotated[list[StyleAnswer], Field(max_length=14)] | None = None
+    details: DetailsAnswers | None = None
+    self_answers: SelfAnswers | None = None
+    places: Annotated[list[PlaceAnswer], Field(max_length=vocab.PLACES_MAX)] | None = None
+    colors: ColorsAnswers | None = None
+    photo: PhotoAnswers | None = None
     animals: AnimalsAnswers | None = None
-    plants: Annotated[list[PlantAnswer], Field(max_length=10)] | None = None
-    questions: dict[str, Annotated[list[str], Field(max_length=5)]] | None = None
-    env: EnvAnswers | None = None
+    plants: PlantsAnswers | None = None
+    final: FinalAnswers | None = None
 
-    @field_validator("directions")
+    @field_validator("styles")
     @classmethod
-    def _directions(cls, v: list[DirectionAnswer] | None) -> list[DirectionAnswer] | None:
-        if v is not None and len({d.n for d in v}) != len(v):
-            raise ValueError("Направления: повтор.")
-        return v
-
-    @field_validator("plants")
-    @classmethod
-    def _plants(cls, v: list[PlantAnswer] | None) -> list[PlantAnswer] | None:
+    def _styles(cls, v: list[StyleAnswer] | None) -> list[StyleAnswer] | None:
         if v is not None:
-            _unique([p.slug for p in v], "Растения")
+            _unique([s.n for s in v], "Направления")
         return v
 
-    @field_validator("questions")
+    @field_validator("places")
     @classmethod
-    def _questions(cls, v: dict[str, list[str]] | None) -> dict[str, list[str]] | None:
-        return None if v is None else _check_questions(v)
+    def _places(cls, v: list[PlaceAnswer] | None) -> list[PlaceAnswer] | None:
+        if v is not None:
+            _unique([p.space for p in v], "Места")
+        return v
 
 
 # ---- Публичные ручки -------------------------------------------------------------------------
@@ -414,7 +503,7 @@ class MoodboardEventIn(_Strict):
 class MoodboardPatchIn(_DbSafeInput, _Strict):
     answers: MoodboardAnswersPatch | None = None
     height_cm: int | None = Field(default=None, ge=140, le=200)
-    step: int | None = Field(default=None, ge=1, le=8)
+    step: int | None = Field(default=None, ge=1, le=9)
     events: Annotated[list[MoodboardEventIn], Field(max_length=200)] | None = None
 
 
@@ -454,6 +543,8 @@ class AdminMoodboardItem(BaseModel):
     анонимизации; модератору null."""
 
     id: int
+    # Версия анкеты: «2.4» — новые, «2.2» — тестовые анкеты до 15.10 (CRM показывает их как есть).
+    version: str
     name: str | None
     telegram: str | None
     email: str | None
@@ -492,6 +583,9 @@ class AdminMoodboardFunnelStep(BaseModel):
 class AdminMoodboardCard(AdminMoodboardItem):
     height_cm: int | None
     answers: dict[str, Any]
+    # Анкета v2.4 глазами ChatGPT: тот же `data.json`, что в пакете (подписи и статусы с бэка,
+    # третьей копии словаря в CRM нет). У прошлых версий `null`, CRM печатает `answers` как есть.
+    readable: dict[str, Any] | None = None
     metaphor_order: dict[str, Any]
     photos: list[AdminMoodboardPhoto]
     funnel: list[AdminMoodboardFunnelStep]
@@ -499,21 +593,11 @@ class AdminMoodboardCard(AdminMoodboardItem):
     consent_version: str
 
 
-class MoodboardBridgeNames(BaseModel):
-    """Русские имена для `bridge.py`: все 12 животных и 10 растений в порядке показа заявки
-    (слаг → имя), среда — ключи `VOTES['env']` выбранных разновидностей («своё» не идёт),
-    атмосфера — имя из `ENV_ATMOSPHERES` (tester L2) или null, если не выбрана."""
-
-    animals: dict[str, str]
-    plants: dict[str, str]
-    env: list[str]
-    atmosphere: str | None
-
-
 class AdminMoodboardExport(BaseModel):
+    """«Скачать JSON»: ответы как есть, без контактов и фото."""
+
     id: int
-    height_cm: int | None
+    version: str
     answers: dict[str, Any]
     metaphor_order: dict[str, Any]
-    bridge_names: MoodboardBridgeNames
     minutes: int | None

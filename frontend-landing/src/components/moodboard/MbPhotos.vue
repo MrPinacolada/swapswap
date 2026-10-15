@@ -1,37 +1,31 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { reactive } from 'vue'
 import MbImage from './MbImage.vue'
+import MbOptions from './MbOptions.vue'
 import MbPhotoSlot from './MbPhotoSlot.vue'
 import { PHOTO_SLOTS, PHOTO_TEXT } from '../../lib/moodboard/content'
-import { heightValue } from '../../lib/moodboard/model'
 import { useMood } from '../../lib/moodboard/store'
 
 /**
- * Шаг 3: три обязательных слота, одно-два любимых фото и рост (спека §3а).
+ * Шаг 6, фото (анкета v2.4): по желанию анфас и второй портрет или ¾. Без фото анкета и мудборд
+ * всё равно получаются.
  *
- * Вместо требований в лоб («без макияжа») у каждого слота пара примеров владельца «Так хорошо /
- * Так не подойдёт» и одна мягкая строка о том, зачем. Пока картинок нет, слот показывает только
- * строку: пустые рамки под несуществующие примеры читались бы как сломанная страница.
+ * Разрешение «использовать исходное фото в финальном мудборде» — отдельная галка, изначально
+ * выключена (v2.4, шаг 6): без неё фото в пакет для мудборда не идёт, даже если загружено.
+ * Разрешение на анализ внешности не спрашиваем: модуля анализа пока нет (спека v2-4 §2).
+ *
+ * У анфаса пара примеров владельца «Так хорошо / Так не подойдёт». Пока картинок нет, слот
+ * показывает только строку: пустые рамки читались бы как сломанная страница.
  */
 const store = useMood()
 
-/** Какие картинки-примеры не загрузились: пара прячется, только если нет обеих. */
 const missing = reactive<Record<string, boolean>>({})
 const exampleSrc = (kind: string, which: 'good' | 'bad') => `/mood-img/photo-${kind}-${which}.jpg`
 const pairVisible = (kind: string) => !(missing[`${kind}-good`] && missing[`${kind}-bad`])
 
-const showFav2 = computed(() => !!store.state.photos.fav1 || !!store.state.photos.fav2)
-
-const heightTouched = ref(false)
-const heightError = computed(
-  () => heightTouched.value && store.state.height.trim() !== '' && heightValue(store.state) === null,
-)
-
-function onHeight(e: Event) {
-  const raw = (e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 3)
-  store.state.height = raw
-  const n = heightValue(store.state)
-  if (n !== null) store.saveHeight(n, 600)
+function onPermission(v: string | string[]) {
+  store.state.portraitUse = Array.isArray(v) && v.includes('yes')
+  store.saveSection('photo')
 }
 </script>
 
@@ -43,7 +37,9 @@ function onHeight(e: Event) {
     </div>
 
     <section v-for="slot in PHOTO_SLOTS" :key="slot.kind" class="ph__slot" :aria-label="slot.title">
-      <h3 class="ph__title">{{ slot.title }}</h3>
+      <h3 class="ph__title">
+        {{ slot.title }} <span class="ph__opt">{{ PHOTO_TEXT.optional }}</span>
+      </h3>
       <div v-if="slot.examples && pairVisible(slot.kind)" class="ph__ex">
         <figure v-show="!missing[`${slot.kind}-good`]" class="ph__fig">
           <MbImage
@@ -70,41 +66,19 @@ function onHeight(e: Event) {
       <MbPhotoSlot :kind="slot.kind" :title="slot.title" />
     </section>
 
-    <section class="ph__slot" :aria-label="PHOTO_TEXT.favTitle">
-      <h3 class="ph__title">
-        {{ PHOTO_TEXT.favTitle }} <span class="ph__opt">{{ PHOTO_TEXT.optional }}</span>
-      </h3>
-      <p class="ph__line">{{ PHOTO_TEXT.favLine }}</p>
-      <MbPhotoSlot kind="fav1" :title="PHOTO_TEXT.favTitle" />
-      <template v-if="showFav2">
-        <p class="ph__more">{{ PHOTO_TEXT.favMore }}</p>
-        <MbPhotoSlot kind="fav2" :title="PHOTO_TEXT.favSecond" />
-      </template>
-    </section>
+    <div class="ph__perm">
+      <MbOptions
+        name="photo-permission"
+        :legend="PHOTO_TEXT.permission"
+        :options="[{ value: 'yes', label: PHOTO_TEXT.permission }]"
+        :model-value="store.state.portraitUse ? ['yes'] : []"
+        multiple
+        @update:model-value="onPermission"
+      />
+      <p class="mb-help">{{ PHOTO_TEXT.permissionNote }}</p>
+    </div>
 
     <p class="mb-note">{{ PHOTO_TEXT.privacy }}</p>
-
-    <label class="mb-field ph__height">
-      <span class="mb-label">{{ PHOTO_TEXT.heightLabel }}</span>
-      <span class="ph__hwrap">
-        <input
-          class="mb-input ph__hin"
-          type="text"
-          inputmode="numeric"
-          pattern="[0-9]*"
-          maxlength="3"
-          autocomplete="off"
-          placeholder="165"
-          :value="store.state.height"
-          :aria-invalid="heightError ? 'true' : undefined"
-          :aria-describedby="heightError ? 'mb-height-err' : undefined"
-          @input="onHeight"
-          @blur="heightTouched = true"
-        />
-        <span class="ph__unit">{{ PHOTO_TEXT.heightUnit }}</span>
-      </span>
-      <span v-if="heightError" id="mb-height-err" class="mb-error">{{ PHOTO_TEXT.heightError }}</span>
-    </label>
   </div>
 </template>
 
@@ -158,29 +132,10 @@ function onHeight(e: Event) {
   color: var(--ink);
   max-width: 48ch;
 }
-.ph__more {
-  margin-top: 0.3rem;
-  font-size: var(--step--1);
-  font-weight: 600;
-  color: var(--muted);
-}
-.ph__height {
-  max-width: 12rem;
-}
-.ph__hwrap {
-  position: relative;
-  display: block;
-}
-.ph__hin {
-  padding-right: 2.6rem;
-  font-variant-numeric: tabular-nums;
-}
-.ph__unit {
-  position: absolute;
-  right: 0.9rem;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--muted);
-  pointer-events: none;
+.ph__perm {
+  display: grid;
+  gap: 0.4rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
 }
 </style>

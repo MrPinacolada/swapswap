@@ -39,7 +39,8 @@ import {
   type MoodState,
 } from './model'
 
-const PENDING_KEY = 'swap.moodboard.pending'
+// v2.4: новый ключ, чтобы недосланные ответы прежней анкеты не ушли в новую.
+const PENDING_KEY = 'swap.moodboard.pending.v24'
 const GOALS_KEY = 'swap.moodboard.goals'
 
 interface Pending {

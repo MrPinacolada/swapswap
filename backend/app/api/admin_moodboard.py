@@ -60,7 +60,7 @@ async def get_application(
 
 @router.get("/applications/{app_id}/export", response_model=AdminMoodboardExport)
 async def export_application(app_id: int, _: ModeratorUser, session: SessionDep) -> JSONResponse:
-    """«Скачать JSON» для `bridge.py`: ответы, порядок метафор, русские имена, минуты."""
+    """«Скачать JSON»: версия анкеты, ответы как есть, порядок карточек, минуты."""
     data = await svc.export(session, app_id)
     return JSONResponse(
         content=data.model_dump(mode="json"),

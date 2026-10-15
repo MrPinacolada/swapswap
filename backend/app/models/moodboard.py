@@ -62,10 +62,13 @@ class MoodboardApplication(Base, IdCreatedMixin):
     status: Mapped[str] = mapped_column(
         String(10), nullable=False, server_default=MoodboardStatus.DRAFT.value
     )
-    # Максимум достигнутого шага 1–8 (контракт): «Назад» его не уменьшает.
+    # Максимум достигнутого шага (v2.4: 1–9): «Назад» его не уменьшает.
     step: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=sa_text("1"))
-    # Разделы ответов (`directions`, `draping`, `animals`, `plants`, `questions`, `env`), каждый
-    # проверен закрытой схемой (`schemas/moodboard.py`) и пишется целиком.
+    # Версия анкеты: «2.4» с 15.10 (`moodboard_vocab.VERSION`); тестовые анкеты до неё — «2.2».
+    version: Mapped[str] = mapped_column(String(8), nullable=False, server_default="2.2")
+    # Разделы ответов v2.4 (`styles`, `details`, `self_answers`, `places`, `colors`, `photo`,
+    # `animals`, `plants`, `final`), каждый проверен закрытой схемой (`schemas/moodboard.py`) и
+    # пишется целиком. У анкет 2.2 — прежние разделы.
     answers: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
     )
@@ -78,7 +81,7 @@ class MoodboardApplication(Base, IdCreatedMixin):
         JSONB, nullable=False, server_default=sa_text("'[]'::jsonb")
     )
     # Порядок показа метафор `{animals: [12], plants: [10]}`, задаётся на создании
-    # (`random.Random(id).shuffle`, как `bridge.shuffled`) и дальше не меняется.
+    # (`random.Random(id).shuffle`) и дальше не меняется.
     metaphor_order: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
     )
