@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import warnings
+import zipfile
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -34,6 +35,8 @@ from app.models.admin_audit_log import AdminAuditLog
 from app.models.enums import AdminAuditAction, MoodboardStatus
 from app.models.moodboard import MoodboardApplication
 from app.models.user import User
+from app.services import moodboard_bridge as port
+from app.services import moodboard_package as pkg
 from app.services import moodboard_service as svc
 from app.services import moodboard_vocab as vocab
 from app.services.captcha_service import CaptchaService
@@ -1209,6 +1212,7 @@ def test_vocab_matches_bridge() -> None:
     assert spec is not None and spec.loader is not None
     bridge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bridge)
+    assert set(bridge.VOTES["directions"]) == set(vocab.DIRECTIONS)  # номера паспортов, 14.10
     assert list(vocab.ANIMALS.values()) == bridge.ANKETA_ANIMALS
     assert list(vocab.PLANTS.values()) == bridge.ANKETA_PLANTS
     assert list(vocab.ATMOSPHERES.values()) == bridge.ENV_ATMOSPHERES
@@ -1300,3 +1304,241 @@ async def test_storage_no_store_for_moodboard_photos() -> None:
     await s3.put("moodboard/1/front-abc.jpg", b"x", "image/jpeg")
     assert calls[0]["CacheControl"] == "private, no-store"
     assert calls[0]["Bucket"] == "swap-private"
+
+
+# ---- пакет для генерации в ChatGPT (спека §10) ------------------------------------------------
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_bridge() -> Any:
+    path = _ROOT / "docs/research/mood-2026-10-10/bridge.py"
+    if not path.exists():
+        pytest.skip("bridge.py лежит только рядом со спекой")
+    spec = importlib.util.spec_from_file_location("mood_bridge", path)
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    return bridge
+
+
+def test_bridge_port_matches_bridge() -> None:
+    """Порт на бэке = `bridge.py`: те же таблицы и те же ответы функций."""
+    bridge = _load_bridge()
+    assert port.WORLDS == tuple(bridge.WORLDS) and set(port.WORLD_DESCRIPTIONS) == set(port.WORLDS)
+    assert port.VOTES == bridge.VOTES and port.POLE_OF == bridge.POLE_OF
+    assert port.SUBTYPES == bridge.SUBTYPES and port.CAP_FLOOR == bridge.CAP_FLOOR
+    assert port.vote_capacity() == bridge.vote_capacity()
+    cases = [
+        ([2, 8, 9], ["спокойная"], ["камелия"], ["город/современный"], [3], None),
+        (
+            [11, 3],
+            ["нежная", "дикая"],
+            ["тёмный морозник"],
+            ["город/готический"],
+            [],
+            "тёмная и загадочная",
+        ),
+        (
+            [6, 4, 12, 5],
+            ["живая"],
+            ["мак", "клематис"],
+            ["вода/море", "простор/луг"],
+            [1, 13],
+            "мягкая и солнечная",
+        ),
+        ([], [], [], [], [], None),
+    ]
+    for hearts, poles, plants, env, crosses, atmo in cases:
+        ours = port.world_by_answers(hearts, poles, plants, env, crosses)
+        assert ours == bridge.world_by_answers(hearts, poles, plants, env, crosses)
+        for world, _share, _votes in ours[:3]:
+            assert port.subtype(world, hearts, poles, plants, env, atmo) == bridge.subtype(
+                world, hearts, poles, plants, env, atmo
+            )
+    answers_42 = {1: ["а", "в"], 2: ["д"], 4: ["г"], 5: ["б"], 6: ["г"]}
+    assert port.poles_core(answers_42) == bridge.poles_core(answers_42)
+
+
+@pytest.mark.parametrize(
+    ("draping", "temperature", "metal"),
+    [
+        ({"q1": "silver", "q2": "fresh", "q3": "tired"}, "холодная", "серебро"),
+        ({"q1": "gold", "q2": "dull", "q3": "fits"}, "тёплая", "золото"),
+        ({"q1": "silver", "q2": "fresh", "q3": "unknown"}, "холодная", "серебро"),
+        ({"q1": "unknown", "q2": "dull", "q3": "fits"}, "тёплая", "золото"),
+        ({"q1": "silver", "q2": "dull", "q3": "unknown"}, "нейтральная", "серебро и золото"),
+        ({"q1": "silver", "q2": "unknown", "q3": "unknown"}, "нейтральная", "серебро и золото"),
+        ({}, "нейтральная", "серебро и золото"),
+    ],
+)
+def test_palette_base_rules(draping: dict[str, str], temperature: str, metal: str) -> None:
+    """Ранбук §3: три в одну сторону или две плюс «не знаю» — эта сторона, иначе нейтральная."""
+    base = port.palette_base(draping)
+    assert (base["temperature"], base["metal"]) == (temperature, metal)
+
+
+def test_palette_base_accents_and_face() -> None:
+    lively = port.palette_base({"q4": "lively"})
+    assert "до 30 %" in lively["accents"] and lively["not_near_face"] == []
+    muted = port.palette_base({"q2": "dull", "q3": "tired", "q4": "kills"})
+    assert muted["accents"] == "только приглушённые акценты"
+    assert muted["not_near_face"] == [
+        "чёрный",
+        "пыльная роза и шалфей",
+        "яркие чистые цвета (фуксия, электрик)",
+    ]
+    assert "приглушённые" in port.palette_base({"q4": "unknown"})["accents"]
+
+
+def test_package_texts_match_landing() -> None:
+    """Тексты пакета — копия `content.ts`: формулировки на лендинге и в пакете не разъехались."""
+    path = _ROOT / "frontend-landing/src/lib/moodboard/content.ts"
+    if not path.exists():
+        pytest.skip("лендинг лежит рядом только в монорепе")
+    src = path.read_text(encoding="utf-8")
+
+    def quoted(s: str) -> bool:
+        return f"'{s}'" in src
+
+    for text, opts in pkg.QUESTIONS.values():
+        assert quoted(text) and all(quoted(o) for o in opts), text
+    for text, opts in pkg.DRAPING.values():
+        assert quoted(text) and all(quoted(o) for o in opts.values()), text
+    for name, desc in pkg.PLANTS.values():
+        assert quoted(name) and quoted(desc), name
+    for label in pkg.CAT_TYPES.values():
+        head, sub = label.rstrip(")").split(" (")
+        assert quoted(head) and quoted(sub), label
+    labels = [
+        *pkg.FEATURES.values(),
+        *pkg.SPACES.values(),
+        *pkg.MARK.values(),
+        *pkg.ASPIRATION.values(),
+    ]
+    assert all(quoted(x) for x in labels)
+    assert pkg._UNKNOWN in src and pkg.ENV_QUESTION in src
+
+
+PACKAGE_ANSWERS: dict[str, Any] = {
+    **FULL_ANSWERS,
+    "directions": [
+        {"n": 2, "mark": "love", "text": "только на работу"},
+        {"n": 5, "mark": "love", "text": "цвета мои"},
+        {"n": 10, "mark": "no", "text": "а вот серебро да"},
+        *({"n": n, "mark": "no"} for n in range(1, 15) if n not in (2, 5, 10)),
+    ],
+    "animals": {
+        "me": [{"slug": "koshka", "type": "oriental"}, {"slug": "lisa", "type": "песец"}],
+        "wish": [{"slug": "lev", "type": None}],
+        "features": ["gaze", "surface"],
+        "text": "спокойный взгляд",
+    },
+    "plants": [
+        {"slug": "hellebore", "mark": "love", "text": "моё", "aspiration": "me"},
+        {"slug": "iris", "mark": "love", "text": "красиво"},
+        {"slug": "protea", "mark": "love", "text": "сила", "aspiration": "wish"},
+        *(
+            {"slug": s, "mark": "no"}
+            for s in vocab.PLANTS
+            if s not in ("hellebore", "iris", "protea")
+        ),
+    ],
+}
+
+
+async def test_admin_package_zip(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, mod, _plain = await _staff(sm, monkeypatch)
+    _r, token = await _create(api)
+    await _fill(api, token)
+    r = await _req(api, "PATCH", "/moodboard/application", token, json={"answers": PACKAGE_ANSWERS})
+    assert r.status_code == 200, r.text
+    assert (
+        await _req(api, "POST", "/moodboard/application/submit", token, json={})
+    ).status_code == 200
+
+    url = "/admin/moodboard/applications/1/package"
+    assert (await api.get(url, headers=_auth(mod))).status_code == 403  # фото — только супер-админу
+    r = await api.get(url, headers=_auth(owner))
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert 'filename="mood-1.zip"' in r.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    attach = [
+        "1-front.jpg",
+        "2-animal-me-koshka.jpg",
+        "3-cat-type-oriental.jpg",
+        "4-animal-me-lisa.jpg",
+        "5-plant-me-hellebore.jpg",
+        "6-plant-love-iris.jpg",
+        "7-animal-wish-lev.jpg",
+        "8-plant-wish-protea.jpg",
+    ]
+    assert sorted(z.namelist()) == sorted(
+        ["mood-1/README.txt", "mood-1/message.md", "mood-1/data.json"]
+        + [f"mood-1/attach/{a}" for a in attach]
+    )
+    assert z.read("mood-1/attach/1-front.jpg")[:2] == b"\xff\xd8"
+    assert (
+        z.read("mood-1/attach/2-animal-me-koshka.jpg")
+        == (pkg.ASSETS_DIR / "cards/animal-koshka.jpg").read_bytes()
+    )
+
+    data = json.loads(z.read("mood-1/data.json"))
+    assert [a["file"] for a in data["attachments"]] == [f"attach/{a}" for a in attach]
+    computed = data["computed"]
+    assert len(computed["world_candidates"]) == 3 and computed["poles"]["core"]
+    shares = [c["share"] for c in computed["world_candidates"]]
+    assert shares == sorted(shares, reverse=True)
+    assert computed["palette_base"]["temperature"] == "холодная"  # серебро, освежает, «не знаю»
+    assert computed["palette_base"]["accents"] == "только приглушённые акценты"
+    assert [(d["passport"], d["kind"]) for d in data["directions"]] == [
+        (2, "B"),
+        (5, "B"),
+        (10, "D"),
+    ]
+    assert len(data["directions_no_comment"]["Не моё"]) == 11
+    me = data["animals"]["me"]
+    assert me[0] == {"animal": "Кошка", "type": "Вытянутая и графичная (ориентальный)", "image": 2}
+    assert me[1] == {"animal": "Лиса", "type": "песец", "image": 4}
+    assert data["animals"]["wish"] == [{"animal": "Лев", "type": None, "image": 7}]
+    assert data["animals"]["features"] == ["Взгляд", "Шерсть, перья, поверхность"]
+    plants = {p["plant"]: p for p in data["plants"]}
+    assert (plants["Тёмный морозник"]["kind"], plants["Тёмный морозник"]["image"]) == ("A", 5)
+    assert (plants["Ирис"]["kind"], plants["Протея"]["kind"]) == ("B", "C")
+    q1 = data["questions"][0]
+    assert q1["chosen"] == ["Живая, открытая, лёгкая", "Спокойная и собранная"]
+    assert data["questions"][6] == {**data["questions"][6], "kind": "D", "chosen": []}
+    assert data["environment"]["places"] == [{"space": "Лес", "variety": "Хвойный", "own": None}]
+    assert data["environment"]["atmosphere"] == "Прохладная и туманная"
+
+    message = z.read("mood-1/message.md").decode()
+    assert "[PASTE BELOW" not in message and "## data.json" in message
+    assert "#### 2. Структурная классика (Structural Classic)" in message
+    assert "#### 10. Rock Feminine" in message and "«а вот серебро да»" in message
+    assert "#### 1. Холодный минимализм" not in message  # чужие паспорта не даём
+    assert "8. 8-plant-wish-protea.jpg" in message
+    for name in ("mood-1/README.txt", "mood-1/message.md", "mood-1/data.json"):
+        text = z.read(name).decode()
+        assert "masha_style" not in text and "masha@example.ru" not in text and "Маша" not in text
+
+    async with sm() as s:
+        logs = (await s.scalars(select(AdminAuditLog))).all()
+    assert [(log.action, log.moderator_id, log.reason) for log in logs] == [
+        (AdminAuditAction.MOODBOARD_PHOTO_VIEW, owner, "package:front")
+    ]
+
+    await _create(api)  # черновик
+    r = await api.get("/admin/moodboard/applications/2/package", headers=_auth(owner))
+    assert r.status_code == 409 and r.json()["error"] == "moodboard_package_unavailable"
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(MoodboardApplication)
+            .where(MoodboardApplication.id == 1)
+            .values(anonymized_at=datetime.now(UTC))
+        )
+    assert (await api.get(url, headers=_auth(owner))).status_code == 409
+    assert (
+        await api.get("/admin/moodboard/applications/99/package", headers=_auth(owner))
+    ).status_code == 404

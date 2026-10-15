@@ -151,3 +151,9 @@ export function getMoodboardApplication(id: number): Promise<MoodboardDetail> {
 export async function downloadMoodboardExport(id: number): Promise<void> {
   saveBlob(await apiBlob(`${BASE}/${id}/export`), `moodboard-${id}.json`)
 }
+
+/** «Скачать для генерации»: zip для ChatGPT (спека §10). Внутри анфас: только супер-админу,
+ *  бэк пишет выдачу в журнал просмотров фото. */
+export async function downloadMoodboardPackage(id: number): Promise<void> {
+  saveBlob(await apiBlob(`${BASE}/${id}/package`), `mood-${id}.zip`)
+}

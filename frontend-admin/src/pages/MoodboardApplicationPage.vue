@@ -5,6 +5,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { ApiError } from '../api/client'
 import {
   downloadMoodboardExport,
+  downloadMoodboardPackage,
   getMoodboardApplication,
   type MoodboardAnimalPick,
   type MoodboardDetail,
@@ -104,6 +105,19 @@ async function exportJson(): Promise<void> {
     toast.err(e)
   } finally {
     exporting.value = false
+  }
+}
+
+const packaging = ref(false)
+async function exportPackage(): Promise<void> {
+  if (packaging.value) return
+  packaging.value = true
+  try {
+    await downloadMoodboardPackage(id.value)
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    packaging.value = false
   }
 }
 
@@ -219,6 +233,16 @@ function barWidth(sec: number): string {
         @click="exportJson"
       >
         {{ exporting ? 'Скачиваю…' : 'Скачать JSON' }}
+      </button>
+      <button
+        v-if="data && canSeeContacts && data.status === 'SUBMITTED' && !data.anonymized"
+        class="btn small"
+        type="button"
+        :disabled="packaging"
+        title="Zip для ChatGPT: текст для чата, данные и картинки по порядку. Внутри анфас"
+        @click="exportPackage"
+      >
+        {{ packaging ? 'Собираю…' : 'Скачать для генерации' }}
       </button>
     </template>
   </PageHeader>
