@@ -35,7 +35,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -132,6 +132,9 @@ class Candidate:
     style_tags: tuple[str, ...] = ()
     material_look: str | None = None
     warmth: str | None = None
+    #: D-184: скор вещи под знак рубрики (0..1, `zodiac.score`); только у поста рубрики, в
+    #: payload идёт лишь когда задан.
+    sign_score: float | None = None
 
     def payload(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -154,6 +157,8 @@ class Candidate:
             out["material_look"] = self.material_look
         if self.warmth:
             out["warmth"] = self.warmth
+        if self.sign_score is not None:
+            out["sign_score"] = self.sign_score
         return out
 
 
@@ -321,8 +326,10 @@ def candidates(
     *,
     features: Mapping[int, ShopProductFeatures],
     store_names: Mapping[int, Sequence[str]],
+    scores: Mapping[int, float] | None = None,
 ) -> list[Candidate]:
-    """Пул после сезонного правила, в порядке id (запрос воспроизводим)."""
+    """Пул после сезонного правила, в порядке id (запрос воспроизводим). `scores` (D-184) — скор
+    вещи под знак, уходит модели полем `sign_score`."""
     groups = store_groups(pool)
     out: list[Candidate] = []
     for pid in sorted(pool):
@@ -337,6 +344,8 @@ def candidates(
             drop=store_names.get(prod.store_id, ()),
         )
         if cand is not None:
+            if scores is not None:
+                cand = replace(cand, sign_score=round(float(scores.get(pid, 0.0)), 2))
             out.append(cand)
     return out
 
@@ -366,6 +375,27 @@ async def load_context(
 RECENT_MOODS_MAX = 12
 
 
+#: D-184: закрытый список ключей блока `zodiac` в payload — характер и вкус знака из профиля,
+#: ничего про человека (тест держит).
+ZODIAC_KEYS = frozenset(
+    {"sign", "name", "archetype", "palette_words", "materials", "style", "avoid", "hero_rule"}
+)
+
+
+def zodiac_block(p: Any) -> dict[str, str]:
+    """Блок `zodiac` из профиля знака (`zodiac.Profile`): слова для модели, не коды."""
+    return {
+        "sign": str(p.key),
+        "name": str(p.name),
+        "archetype": str(p.archetype),
+        "palette_words": str(p.words.colors),
+        "materials": str(p.words.materials),
+        "style": str(p.words.style),
+        "avoid": str(p.words.avoid),
+        "hero_rule": str(p.hero_rule),
+    }
+
+
 def build_payload(
     cands: Sequence[Candidate],
     weather: Weather,
@@ -374,10 +404,12 @@ def build_payload(
     recent_moods: Sequence[str] = (),
     trends: Mapping[str, Any] | None = None,
     recent_accents: Sequence[Mapping[str, str]] = (),
+    zodiac: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Пользовательское сообщение: дата, погода, правила, вещи, прежние фразы настроения (их и
     их начало повторять нельзя). §17: `trends` и `recent_accents` — только когда тренды недели
-    есть; без них payload прежний. Ключей сверх этих нет — тест."""
+    есть; без них payload прежний. D-184: `zodiac` — блок знака у поста рубрики (у вещей тогда
+    `sign_score`). Ключей сверх этих нет — тест."""
     out: dict[str, Any] = {
         "date": weather.day.isoformat(),
         "weather": weather.payload(),
@@ -394,6 +426,8 @@ def build_payload(
     if trends:
         out["trends"] = dict(trends)
         out["recent_accents"] = [dict(a) for a in recent_accents]
+    if zodiac:
+        out["zodiac"] = {k: zodiac[k] for k in sorted(ZODIAC_KEYS) if k in zodiac}
     return out
 
 
@@ -401,58 +435,78 @@ def build_payload(
 
 TOOL_NAME = "compose_look"
 
-TOOL: dict[str, Any] = {
-    "name": TOOL_NAME,
-    "description": (
-        "Образ дня из вещей каталога (ровно rules.n вещей, по одной на слот) и фраза настроения "
-        "для подписи."
-    ),
-    # `strict`: вход инструмента приходит ровно по схеме — лишних ключей и чужих типов не бывает;
-    # правила, которых схема не выразит (сезон, магазины), проверяет `validate`.
-    "strict": True,
-    "input_schema": {
-        "type": "object",
-        "properties": {
+
+def tool(zodiac: bool = False) -> dict[str, Any]:
+    """Инструмент `compose_look`. D-184: у рубрики знака обязательное поле `hero_id` — вещь, по
+    которой узнаётся знак; у образа дня схема прежняя (`TOOL`)."""
+    properties: dict[str, Any] = {
+        "items": {
+            "type": "array",
             "items": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "integer", "description": "id вещи из списка"},
-                        "slot": {"type": "string", "enum": list(SLOT_NAMES)},
-                    },
-                    "required": ["id", "slot"],
-                    "additionalProperties": False,
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "description": "id вещи из списка"},
+                    "slot": {"type": "string", "enum": list(SLOT_NAMES)},
                 },
-            },
-            "mood": {
-                "type": "string",
-                "description": "Фраза настроения дня для подписи: одна, до 8 слов, без «!».",
-            },
-            "why": {
-                "type": "string",
-                "description": "Одной фразой для модератора: почему эти вещи вместе.",
-            },
-            # §17.1: какие значения из `trends.in` заложены в образ (0–2). Пусто, если блока
-            # `trends` нет или акцент не взят; лишнее сервер молча отбрасывает.
-            "accents": {
-                "type": "array",
-                "description": "Акценты из trends.in, которые есть в образе: 0, 1 или 2.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "axis": {"type": "string", "enum": list(fashion_vocab.AXES)},
-                        "value": {"type": "string"},
-                    },
-                    "required": ["axis", "value"],
-                    "additionalProperties": False,
-                },
+                "required": ["id", "slot"],
+                "additionalProperties": False,
             },
         },
-        "required": ["items", "mood", "why", "accents"],
-        "additionalProperties": False,
-    },
-}
+        "mood": {
+            "type": "string",
+            "description": "Фраза настроения дня для подписи: одна, до 8 слов, без «!».",
+        },
+        "why": {
+            "type": "string",
+            "description": "Одной фразой для модератора: почему эти вещи вместе.",
+        },
+        # §17.1: какие значения из `trends.in` заложены в образ (0–2). Пусто, если блока
+        # `trends` нет или акцент не взят; лишнее сервер молча отбрасывает.
+        "accents": {
+            "type": "array",
+            "description": "Акценты из trends.in, которые есть в образе: 0, 1 или 2.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "axis": {"type": "string", "enum": list(fashion_vocab.AXES)},
+                    "value": {"type": "string"},
+                },
+                "required": ["axis", "value"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    required = ["items", "mood", "why", "accents"]
+    description = (
+        "Образ дня из вещей каталога (ровно rules.n вещей, по одной на слот) и фраза настроения "
+        "для подписи."
+    )
+    if zodiac:
+        properties["hero_id"] = {
+            "type": "integer",
+            "description": "id вещи образа, по которой узнаётся знак (из items, одна).",
+        }
+        required.append("hero_id")
+        description = (
+            "Образ в духе знака зодиака из вещей каталога (ровно rules.n вещей, по одной на "
+            "слот), вещь-hero и фраза настроения для подписи."
+        )
+    return {
+        "name": TOOL_NAME,
+        "description": description,
+        # `strict`: вход инструмента приходит ровно по схеме — лишних ключей и чужих типов не
+        # бывает; правила, которых схема не выразит (сезон, магазины), проверяет `validate`.
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": False,
+        },
+    }
+
+
+TOOL: dict[str, Any] = tool(False)
 
 
 def _banned_words() -> str:
@@ -587,10 +641,34 @@ HANDBOOK = (
 )
 
 
-def system_prompt(guide: str | None = None) -> str:
+#: D-184 (§18.4 п.3): правила рубрики знака поверх правил образа дня. Без длинного тире и без
+#: гороскопных слов (линт `placeholders.ZODIAC_BANNED_STEMS` держит тест): модель повторяет то,
+#: что видит в промпте.
+ZODIAC_PROMPT = (
+    "Рубрика «образ для знака зодиака». Во входе блок zodiac: ключ и имя знака, archetype "
+    "(характер и вкус в одежде), palette_words (цвета знака), materials, style, avoid (чего в "
+    "образе знака не бывает) и hero_rule (какая вещь делает знак узнаваемым). У каждой вещи "
+    "sign_score от 0 до 1: насколько она в духе знака по цвету, фактуре и стилю.\n"
+    "- Собери образ в духе знака: одна вещь hero, по которой знак узнаётся (hero_rule), "
+    "остальные спокойная база под неё. Верни её id в hero_id; hero_id обязан быть одним из "
+    "items.\n"
+    "- Предпочитай вещи с высоким sign_score; hero выбирай среди самых высоких. Вещи, "
+    "подходящие под avoid, не бери.\n"
+    "- Погода и сочетаемость важнее знака: сначала образ должен быть носибельным сегодня.\n"
+    "- mood: одна тёплая фраза о ней в образе знака, как у образа дня (до 8 слов, на «ты», про "
+    "то, как она выглядит в этом образе). Это не гороскоп: без предсказаний и обещаний, без "
+    "слов «гороскоп», «прогноз», «судьба», «удача», «асцендент», «ретроград», без оборотов "
+    "«ждёт тебя» и «звёзды говорят». Только характер, вкус и одежда. Знак называть можно.\n"
+)
+
+
+def system_prompt(guide: str | None = None, *, zodiac: bool = False) -> str:
     """Правила + справочник (§17.1) + сезонный гайд из CRM, если он есть. Гайд пишет владелец;
-    длинные тире в нём меняем на короткие, чтобы модель не переняла знак в фразу настроения."""
+    длинные тире в нём меняем на короткие, чтобы модель не переняла знак в фразу настроения.
+    `zodiac` (D-184) добавляет правила рубрики знака."""
     parts = [SYSTEM_PROMPT, HANDBOOK]
+    if zodiac:
+        parts.append(ZODIAC_PROMPT)
     if guide and guide.strip():
         clean = guide.strip().replace(placeholders.EM_DASH, "-")
         # Владелец 10.10: «выходит не очень модно» — гайд не справка, а ориентир вкуса.
@@ -604,17 +682,23 @@ def system_prompt(guide: str | None = None) -> str:
 
 
 def build_request(
-    model: str, payload: Mapping[str, Any], *, max_tokens: int, guide: str | None = None
+    model: str,
+    payload: Mapping[str, Any],
+    *,
+    max_tokens: int,
+    guide: str | None = None,
+    zodiac: bool = False,
 ) -> dict[str, Any]:
     """Тело `POST /v1/messages`. Форму ответа держит `strict`-схема инструмента; принудительный
     выбор инструмента (`tool_choice: tool|any`) не используется — у claude-opus-5-5 он отвечает
     400, и `auto` с просьбой в системном промпте работает у всех моделей одинаково. `max_tokens`
-    — `Settings.autopost_stylist_max_tokens`, потолок хвоста счёта (tester L-2)."""
+    — `Settings.autopost_stylist_max_tokens`, потолок хвоста счёта (tester L-2). `zodiac` —
+    инструмент с `hero_id` и правила рубрики (D-184)."""
     return {
         "model": model,
         "max_tokens": max_tokens,
-        "system": system_prompt(guide),
-        "tools": [TOOL],
+        "system": system_prompt(guide, zodiac=zodiac),
+        "tools": [tool(zodiac)],
         "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
         "messages": [
             {
@@ -749,6 +833,32 @@ class Validated:
     mood: str | None
     why: str | None
     accents: tuple[tuple[str, str], ...] = ()
+    #: D-184: вещь, по которой узнаётся знак, и кто её назначил: `stylist` (ответ модели прошёл
+    #: порог) или `server` (вещь образа с максимальным скором не ниже порога).
+    hero_id: int | None = None
+    hero_source: str | None = None
+
+
+#: Источники hero-вещи (`data.zodiac.hero_source`).
+HERO_STYLIST, HERO_SERVER, HERO_RULES = "stylist", "server", "rules"
+
+
+def pick_hero(
+    raw: Any,
+    members: Sequence[tuple[LookSlot, ShopProduct]],
+    scores: Mapping[int, float],
+    hero_min: float,
+) -> tuple[int, str] | None:
+    """`hero_id` ответа, если он из образа и его скор не ниже `hero_min`; иначе вещь образа с
+    максимальным скором не ниже порога (`server`); нет такой — `None` (ответ отклоняется)."""
+    ids = [int(p.id) for _s, p in members]
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw in ids:
+        if scores.get(raw, 0.0) >= hero_min:
+            return raw, HERO_STYLIST
+    best = max(ids, key=lambda pid: (scores.get(pid, 0.0), -pid), default=None)
+    if best is not None and scores.get(best, 0.0) >= hero_min:
+        return best, HERO_SERVER
+    return None
 
 
 def filter_accents(
@@ -794,9 +904,13 @@ def validate(
     trends_in: frozenset[tuple[str, str]] = frozenset(),
     features: Mapping[int, ShopProductFeatures] | None = None,
     weather_split: bool = False,
+    zodiac_scores: Mapping[int, float] | None = None,
+    hero_min: float | None = None,
 ) -> Validated | str:
     """Ответ модели против жёстких правил. Строка — код причины для `data.stylist.reason`.
-    `weather_split` — погода в городах разная: mood про небо и осадки отбрасывается мягко."""
+    `weather_split` — погода в городах разная: mood про небо и осадки отбрасывается мягко.
+    D-184: с `zodiac_scores` проверяется `hero_id` (нет годной hero — `no_hero`), а фраза с
+    основами гороскопа снимается мягко, как небо."""
     items = answer.get("items")
     if not isinstance(items, list):
         return "bad_shape"
@@ -834,6 +948,11 @@ def validate(
         return "duplicate_store"
     if any(not season_ok(p.category_key, c) for _s, p in picked):
         return "season"
+    hero: tuple[int, str] | None = None
+    if zodiac_scores is not None:
+        hero = pick_hero(answer.get("hero_id"), picked, zodiac_scores, hero_min or 0.0)
+        if hero is None:
+            return "no_hero"
     mood_raw = answer.get("mood")
     if not isinstance(mood_raw, str):
         return "mood_bad_shape"
@@ -844,12 +963,23 @@ def validate(
         # Мягко: образ стилиста остаётся, без фразы (ответ оплачен, вещи подобраны верно).
         _log.info("autopost stylist: mood dropped, sky words with split weather")
         mood = None
+    if mood is not None and zodiac_scores is not None and placeholders.zodiac_banned(mood):
+        # D-184: гороскопная фраза снимается так же мягко: образ остаётся, шаблон без `{{mood}}`.
+        _log.info("autopost stylist: mood dropped, horoscope words in zodiac look")
+        mood = None
     why_raw = answer.get("why")
     why = normalize_mood(why_raw)[:WHY_MAX_CHARS] if isinstance(why_raw, str) else ""
     accents = filter_accents(
         answer.get("accents"), trends_in=trends_in, members=picked, features=features or {}
     )
-    return Validated(members=tuple(picked), mood=mood, why=why or None, accents=accents)
+    return Validated(
+        members=tuple(picked),
+        mood=mood,
+        why=why or None,
+        accents=accents,
+        hero_id=hero[0] if hero else None,
+        hero_source=hero[1] if hero else None,
+    )
 
 
 # ── итог для генератора ───────────────────────────────────────────────────────────────────────
@@ -870,6 +1000,10 @@ class StylistOutcome:
     #: §17.1: акценты из `trends.in` после серверной проверки. `None` — блока `trends` в запросе
     #: не было (тогда и ключа `accents` в `data.stylist` нет).
     accents: tuple[tuple[str, str], ...] | None = None
+    #: D-184: hero-вещь рубрики и её источник; в `data.stylist` не дублируются (они в
+    #: `data.zodiac`).
+    hero_id: int | None = None
+    hero_source: str | None = None
 
     def as_data(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -897,11 +1031,15 @@ async def pick_look(
     trends: Mapping[str, Any] | None = None,
     recent_accents: Sequence[Mapping[str, str]] = (),
     guide: str | None = None,
+    zodiac: Mapping[str, str] | None = None,
+    zodiac_scores: Mapping[int, float] | None = None,
+    hero_min: float | None = None,
 ) -> StylistOutcome:
     """Один запрос на образ (владелец 07.10). Никогда не бросает (tester M-1, security L-1):
     любой сбой, включая исключение, которому нет своего кода, — `ok=False` с причиной, генератор
     собирает образ по правилам. В лог — код причины и класс исключения, не текст: в тексте может
-    быть тело ответа или адрес прокси."""
+    быть тело ответа или адрес прокси. D-184: `zodiac` (блок знака), `zodiac_scores` (скор вещей
+    пула) и `hero_min` — у поста рубрики; ответ без годной hero-вещи отклоняется (`no_hero`)."""
     model = s.autopost_stylist_model
     if not s.autopost_stylist_enabled:
         return StylistOutcome(model, False, "disabled")
@@ -922,6 +1060,9 @@ async def pick_look(
             trends=trends,
             recent_accents=recent_accents,
             guide=guide,
+            zodiac=zodiac,
+            zodiac_scores=zodiac_scores,
+            hero_min=hero_min,
         )
     except StylistError as exc:
         _log.warning("autopost stylist: call failed (%s)", exc.reason)
@@ -946,10 +1087,20 @@ async def _attempt(
     trends: Mapping[str, Any] | None = None,
     recent_accents: Sequence[Mapping[str, str]] = (),
     guide: str | None = None,
+    zodiac: Mapping[str, str] | None = None,
+    zodiac_scores: Mapping[int, float] | None = None,
+    hero_min: float | None = None,
 ) -> StylistOutcome:
     """Сама попытка: пул → потолок → запрос → разбор → проверка. Бросает только то, что ловит
     `pick_look`; `StylistError` несёт готовый код причины."""
-    cands = candidates(pool, c, features=features, store_names=store_names)
+    is_zodiac = zodiac is not None
+    cands = candidates(
+        pool,
+        c,
+        features=features,
+        store_names=store_names,
+        scores=zodiac_scores if is_zodiac else None,
+    )
     if len(cands) < n:
         return StylistOutcome(model, False, "pool_too_small")
     try:
@@ -970,9 +1121,11 @@ async def _attempt(
             recent_moods=recent_moods,
             trends=trends,
             recent_accents=recent_accents,
+            zodiac=zodiac,
         ),
         max_tokens=s.autopost_stylist_max_tokens,
         guide=guide,
+        zodiac=is_zodiac,
     )
     data = await _post(s, body)
     usage = usage_of(data)
@@ -992,6 +1145,8 @@ async def _attempt(
         # Владелец 12.10: mood не про погоду вообще, поэтому небо и осадки снимаются всегда,
         # а не только при разной погоде в городах (мягко: образ остаётся, фразы нет).
         weather_split=True,
+        zodiac_scores=(zodiac_scores or {}) if is_zodiac else None,
+        hero_min=hero_min,
     )
     if isinstance(checked, str):
         _log.warning("autopost stylist: answer rejected (%s)", checked)
@@ -1004,6 +1159,8 @@ async def _attempt(
         members=checked.members,
         usage=usage,
         accents=checked.accents if trends else None,
+        hero_id=checked.hero_id,
+        hero_source=checked.hero_source,
     )
 
 

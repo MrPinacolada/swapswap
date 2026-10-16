@@ -36,7 +36,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
 
-_KIND_CHECK = "kind IN ('daily_look', 'deal_done')"
+#: D-184: третий вид — рубрика знака. Миграция `a9f2c4e7d1b3` импортирует эти константы (alembic
+#: и так грузит `app.models` ради метаданных), поэтому модель и миграция держат одну строку.
+KIND_CHECK = "kind IN ('daily_look', 'deal_done', 'zodiac_look')"
+_KIND_CHECK = KIND_CHECK
 #: Условие частичного индекса «один образ на день» (модель и миграция берут одну строку).
 DAILY_LOOK_DAY_WHERE = (
     "kind = 'daily_look' AND status NOT IN ('rejected', 'expired') AND NOT out_of_turn"
@@ -44,6 +47,39 @@ DAILY_LOOK_DAY_WHERE = (
 _STATUS_CHECK = (
     "status IN ('draft', 'approved', 'publishing', 'published', 'failed', 'rejected', "
     "'expired', 'removed')"
+)
+
+#: D-184: ключи 12 знаков в порядке круга (от Овна). Источник правды для CHECK в базе; профили
+#: `assets/autopost/zodiac-profiles.json` обязаны совпасть с этим набором (проверка при загрузке).
+ZODIAC_SIGN_KEYS: tuple[str, ...] = (
+    "aries",
+    "taurus",
+    "gemini",
+    "cancer",
+    "leo",
+    "virgo",
+    "libra",
+    "scorpio",
+    "sagittarius",
+    "capricorn",
+    "aquarius",
+    "pisces",
+)
+#: Повод поста рубрики (§18.5): `season` — день смены знака, `weekly` — «знак дня» по дням недели
+#: из env, `manual` — кнопка в карточке знака в CRM.
+ZODIAC_OCCASIONS: tuple[str, ...] = ("season", "weekly", "manual")
+_SIGN_LIST = ", ".join(f"'{k}'" for k in ZODIAC_SIGN_KEYS)
+SIGN_CHECK = f"sign IS NULL OR sign IN ({_SIGN_LIST})"
+OCCASION_CHECK = "occasion IS NULL OR occasion IN ('season', 'weekly', 'manual')"
+#: У шаблона текста повод бывает только `season` и только у вида `zodiac_look`.
+TEMPLATE_OCCASION_CHECK = "occasion IS NULL OR (occasion = 'season' AND kind = 'zodiac_look')"
+#: Один живой пост на знак: черновик, одобренный или уходящий; `failed` не живой (знак можно
+#: собрать заново), `published` тоже (следующий пост знака будет позже по расписанию).
+ZODIAC_LIVE_SIGN_WHERE = "kind = 'zodiac_look' AND status IN ('draft', 'approved', 'publishing')"
+#: Один автоматический пост рубрики в день (идемпотентность крона); ручной не считается, а
+#: `failed` день держит, как у образа дня.
+ZODIAC_DAY_WHERE = (
+    "kind = 'zodiac_look' AND occasion <> 'manual' AND status NOT IN ('rejected', 'expired')"
 )
 
 
@@ -64,9 +100,13 @@ class AutopostTextTemplate(Base, IdCreatedMixin):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    #: D-184: `season` — шаблон для поста в день смены знака (только у `zodiac_look`); NULL —
+    #: шаблон «знака дня» и ручной сборки. Сезонный пост берёт сезонный шаблон, если он есть.
+    occasion: Mapped[str | None] = mapped_column(String(8))
 
     __table_args__ = (
         CheckConstraint(_KIND_CHECK, name="ck_autopost_text_templates_kind"),
+        CheckConstraint(TEMPLATE_OCCASION_CHECK, name="ck_autopost_text_templates_occasion"),
         Index("ix_autopost_text_templates_kind", "kind"),
     )
 
@@ -99,6 +139,11 @@ class PostLook(Base, IdCreatedMixin):
     #: [{"product_id": 1, "slot": "TOP"}] в порядке слоёв.
     members: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
+    #: D-184: ключ знака у образа рубрики (NULL у образа дня). Приложение по нему различает
+    #: `client:post_look_open` образа дня и образа знака (этап 2 роадмапа).
+    sign: Mapped[str | None] = mapped_column(String(16))
+
+    __table_args__ = (CheckConstraint(SIGN_CHECK, name="ck_post_looks_sign"),)
 
 
 class AutopostPost(Base, IdCreatedMixin):
@@ -171,10 +216,29 @@ class AutopostPost(Base, IdCreatedMixin):
     #: §14.4: собранная сцена без шапки шаблона (`tgpost/scenes/<post_id>.png`, публичный
     #: префикс) — для экрана «Образ из канала». Есть только у креатива из пэкшотов на холсте.
     scene_key: Mapped[str | None] = mapped_column(String(300))
+    #: D-184: знак и повод поста рубрики (`zodiac_look`); у остальных видов NULL.
+    sign: Mapped[str | None] = mapped_column(String(16))
+    occasion: Mapped[str | None] = mapped_column(String(8))
 
     __table_args__ = (
         CheckConstraint(_KIND_CHECK, name="ck_autopost_posts_kind"),
         CheckConstraint(_STATUS_CHECK, name="ck_autopost_posts_status"),
+        CheckConstraint(SIGN_CHECK, name="ck_autopost_posts_sign"),
+        CheckConstraint(OCCASION_CHECK, name="ck_autopost_posts_occasion"),
+        # D-184: один живой пост рубрики на знак и один автоматический в день.
+        Index(
+            "uq_autopost_posts_zodiac_live_sign",
+            "sign",
+            unique=True,
+            postgresql_where=sa_text(ZODIAC_LIVE_SIGN_WHERE),
+        ),
+        Index(
+            "uq_autopost_posts_zodiac_day",
+            "for_date",
+            unique=True,
+            postgresql_where=sa_text(ZODIAC_DAY_WHERE),
+        ),
+        Index("ix_autopost_posts_sign", "sign", "id"),
         # Один живой образ на день: отклонённый или просроченный день освобождают;
         # внеочередные образы (§12.2) в счёт не идут.
         Index(

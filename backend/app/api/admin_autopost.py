@@ -49,9 +49,10 @@ from app.schemas.autopost import (
     TextTemplateCreateIn,
     TextTemplateOut,
     TextTemplatePatchIn,
+    ZodiacPageOut,
 )
 from app.services import admin_account_service
-from app.services.autopost import gpt_image, packshots, placeholders
+from app.services.autopost import gpt_image, packshots, placeholders, zodiac
 from app.services.autopost import service as svc
 
 router = APIRouter(prefix="/admin/autopost", tags=["admin"])
@@ -124,6 +125,7 @@ async def create_text_template(
         is_active=body.is_active,
         actor_id=mod.id,
         actor_ip=_ip(request),
+        occasion=body.occasion,
     )
     return svc.text_template_out(t, await svc.user_names(session, {t.updated_by}))
 
@@ -145,6 +147,8 @@ async def update_text_template(
         archived=body.archived,
         actor_id=mod.id,
         actor_ip=_ip(request),
+        occasion=body.occasion,
+        set_occasion="occasion" in body.model_fields_set,
     )
     return svc.text_template_out(t, await svc.user_names(session, {t.updated_by}))
 
@@ -557,6 +561,21 @@ async def remove_post(
     return await svc.post_out(session, storage, s, p)
 
 
+@router.get("/zodiac", response_model=ZodiacPageOut)
+async def zodiac_page(
+    _: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    weather: WeatherDep,
+) -> ZodiacPageOut:
+    """D-184 (§18.8): страница «Звёзды» CRM: сезон, расписание, 12 знаков с покрытием каталога
+    (кэш 5 минут в Valkey) и постами рубрики."""
+    return await svc.zodiac_page(
+        session, svc.Deps(redis=redis, storage=storage, weather=weather), get_settings()
+    )
+
+
 @router.post("/generate", response_model=PostOut)
 async def generate(
     body: GenerateIn,
@@ -570,8 +589,36 @@ async def generate(
 ) -> PostOut:
     """«Собрать образ заново» (супер-админ): только если день свободен (отклонён, сгорел или не
     собрался). С `out_of_turn` — «Собрать образ вне очереди» (модератор, §12.2): всегда новый
-    образ, сверх образа дня."""
+    образ, сверх образа дня. `kind='zodiac_look'` + `sign` (D-184) — «Собрать образ» в карточке
+    знака (модератор, повод `manual`): 409 `autopost_sign_busy`, если у знака живой пост."""
     s = get_settings()
+    if body.kind == AutopostKind.ZODIAC_LOOK.value:
+        if body.out_of_turn:
+            raise AppError("validation_error", "У рубрики знака нет внеочередного режима.", 422)
+        profile = zodiac.by_key(body.sign)
+        if profile is None:
+            raise AppError(
+                "validation_error",
+                "sign: неизвестный знак, нужен ключ из aries…pisces.",
+                422,
+                {"allowed": [p.key for p in zodiac.profiles()]},
+            )
+        # Потолка на ручную сборку нет (владелец 16.10: «лимитов на генерацию никаких не надо»;
+        # security M-1 отклонён, риск владельца).
+        zp = await svc.generate_zodiac_look(
+            sm,
+            svc.Deps(redis=redis, storage=storage, weather=weather),
+            s,
+            sign=profile.key,
+            occasion=svc.OCCASION_MANUAL,
+            actor_id=mod.id,
+            actor_ip=_ip(request),
+        )
+        if zp is None:
+            raise AppError(
+                "autopost_sign_busy", f"У знака {profile.name} уже есть живой пост рубрики.", 409
+            )
+        return await svc.post_out(session, storage, s, await svc.get_post(session, zp.id))
     if not body.out_of_turn and not admin_account_service.is_superadmin(mod, s):
         raise AppError("forbidden", "Только для владельца.", 403)
     # `AUTOPOST_ENABLED` здесь не проверяется: флаг гасит только автоматику по расписанию, ручная

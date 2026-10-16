@@ -28,6 +28,7 @@ import {
   CAPTION_LIMIT,
   KIND_BUTTON,
   KIND_LABEL,
+  OCCASION_LABEL,
   STATUS_BADGE,
   captionLength,
   checkErrorText,
@@ -36,11 +37,13 @@ import {
   fmtMsk,
   gptImageErrorText,
   isCheckError,
+  isLookKind,
   isVersionConflict,
   packshotErrorText,
   packshotProgress,
   packshotUnrendered,
   sceneEditable,
+  signBadge,
 } from '../../lib/autopost'
 import { toast } from '../../stores/toast'
 import SceneEditor from './SceneEditor.vue'
@@ -202,9 +205,19 @@ function restoreLost(): void {
   lostDraft.value = null
 }
 
-// ── Пэкшоты образа (§12.1): без них образ дня не публикуется ───────────────────────────────────
+// ── Пэкшоты образа (§12.1): без них образ не публикуется ───────────────────────────────────────
 
-const isLook = computed(() => p.value.kind === 'daily_look')
+/** §18.1: образ дня и образ по знаку идут одним путём (пэкшоты, раскладка, GPT, гейты). */
+const isLook = computed(() => isLookKind(p.value.kind))
+/** §18: рубрика. Пост сгорает иначе и несёт знак; всё остальное как у образа дня. */
+const isZodiac = computed(() => p.value.kind === 'zodiac_look')
+const signLabel = computed(() => signBadge(p.value))
+/** §18.4: вещь, по которой узнаётся знак (hero). У образа дня null. */
+const heroId = computed(() => p.value.look?.hero_product_id ?? null)
+const SCORE_FMT = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+function fmtScore(v: number): string {
+  return SCORE_FMT.format(v)
+}
 /** §15: стоит своя картинка — в канал уйдёт она, пэкшоты и раскладка правят креатив под низом. */
 const customImage = computed(() => p.value.image_custom)
 const progress = computed(() => packshotProgress(p.value))
@@ -540,7 +553,10 @@ function isInternal(url: string): boolean {
 }
 
 const titleLine = computed(() => {
-  if (p.value.kind === 'daily_look') return p.value.for_date ? `Образ на ${fmtForDate(p.value.for_date)}` : 'Образ дня'
+  if (isLook.value) {
+    if (p.value.for_date) return `Образ на ${fmtForDate(p.value.for_date)}`
+    return isZodiac.value ? 'Образ по знаку' : 'Образ дня'
+  }
   const d = p.value.deal
   if (!d) return 'Сделка Даром'
   return d.city ? `Сделка #${d.id}, ${d.city}` : `Сделка #${d.id}`
@@ -634,6 +650,13 @@ const titleLine = computed(() => {
         </div>
         <div class="post__badges">
           <span class="badge" :class="badge.cls">{{ badge.label }}</span>
+          <!-- §18.7: знак поста рубрики; «· сезон» у поста в день смены знака. -->
+          <span
+            v-if="signLabel"
+            class="badge rose"
+            :title="post.occasion ? `Повод: ${OCCASION_LABEL[post.occasion]}` : 'Образ по знаку зодиака'"
+            >{{ signLabel }}</span
+          >
           <span v-if="post.out_of_turn" class="badge rose" title="Собран кнопкой, сверх образа дня">вне очереди</span>
           <span
             v-if="isLook && post.look?.stylist"
@@ -654,6 +677,10 @@ const titleLine = computed(() => {
       <p v-if="post.status === 'draft' && post.out_of_turn" class="note">
         Внеочередной образ: после «Опубликовать» <strong>уйдёт в канал сразу</strong>, без окна 09:00–21:00 и паузы
         между постами. В конце дня не сгорает.
+      </p>
+      <p v-else-if="post.status === 'draft' && isZodiac && post.occasion === 'manual'" class="note">
+        Собран кнопкой: после «Опубликовать» <strong>уйдёт в канал сразу</strong>, без окна 09:00–21:00 и паузы
+        между постами. Сгорит через два дня, если не одобрить.
       </p>
       <p v-if="post.status === 'draft' && post.fail_reason" class="note note--bad" role="status">
         {{ post.fail_reason }}
@@ -677,6 +704,10 @@ const titleLine = computed(() => {
         Отклонён<template v-if="post.decided_at"> {{ fmtMsk(post.decided_at) }}</template
         ><template v-if="post.decided_by">, {{ post.decided_by }}</template
         >.<template v-if="post.fail_reason"> Причина: {{ post.fail_reason }}</template>
+      </p>
+      <!-- §18.5: сезонный пост рубрики сгорает в конце своего дня, «знак дня» и ручной через 2 дня. -->
+      <p v-else-if="post.status === 'expired' && isZodiac && post.occasion !== 'season'" class="note">
+        Пост рубрики не одобрили за два дня после своего дня.
       </p>
       <p v-else-if="post.status === 'expired'" class="note">Образ не одобрили до конца своего дня.</p>
       <p v-else-if="post.status === 'removed'" class="note">
@@ -826,6 +857,18 @@ const titleLine = computed(() => {
             <div class="member__text">
               <span class="member__title">{{ m.title ?? `Товар #${m.product_id} (нет в каталоге)` }}</span>
               <span v-if="m.store_name" class="cap muted">{{ m.store_name }}</span>
+              <!-- §18.4: hero-вещь рубрики и скор вещи под знак (0..1), чтобы было видно, почему она. -->
+              <span v-if="heroId === m.product_id || m.sign_score != null" class="member__sign cap">
+                <span
+                  v-if="heroId === m.product_id"
+                  class="badge rose"
+                  title="Стилист выбрал её как вещь, по которой узнаётся знак"
+                  >по ней узнаётся знак</span
+                >
+                <span v-if="m.sign_score != null" class="muted num" title="Скор вещи под знак, от 0 до 1"
+                  >скор {{ fmtScore(m.sign_score) }}</span
+                >
+              </span>
               <span
                 v-if="isLook && !post.image_custom && m.packshot_status !== 'none'"
                 class="cap shot"
@@ -915,6 +958,7 @@ const titleLine = computed(() => {
       <dl class="facts facts--templates">
         <div><dt>Шаблон текста</dt><dd>{{ textTemplateName ?? 'не указан' }}</dd></div>
         <div><dt>Шаблон креатива</dt><dd class="mono">{{ creativeKey ?? 'не указан' }}</dd></div>
+        <div v-if="isZodiac && post.occasion"><dt>Повод</dt><dd>{{ OCCASION_LABEL[post.occasion] }}</dd></div>
       </dl>
 
       <!-- Раскладка холста (§14.3) -->
@@ -996,7 +1040,7 @@ const titleLine = computed(() => {
           :aria-describedby="publishBlock ? `publish-hint-${post.id}` : undefined"
           @click="approve"
         >
-          {{ busy === 'approve' ? 'Ставлю в очередь…' : post.out_of_turn ? 'Опубликовать сразу' : 'Опубликовать' }}
+          {{ busy === 'approve' ? 'Ставлю в очередь…' : post.out_of_turn || (isZodiac && post.occasion === 'manual') ? 'Опубликовать сразу' : 'Опубликовать' }}
         </button>
         <details ref="textMenu" class="menu">
           <summary class="btn small ghost" :class="{ disabled: busy !== null || !otherTexts.length }">
@@ -1018,6 +1062,8 @@ const titleLine = computed(() => {
             </button>
           </div>
         </details>
+        <!-- §18.7: у вида ни одного активного шаблона. Рядом с кнопкой, не внутри закрытого меню. -->
+        <span v-if="!textOptions.length" class="cap muted menu__note" role="note">Нет шаблонов для этого вида</span>
         <details v-if="!post.image_custom" ref="creativeMenu" class="menu">
           <summary
             class="btn small ghost"
@@ -1406,6 +1452,18 @@ textarea[aria-invalid='true'] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* §18.4: метка hero-вещи и скор под знак, строкой под названием. */
+.member__sign {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+/* Подсказка пустого списка шаблонов: обычный элемент строки действий, рядом с «Другой текст». */
+.menu__note {
+  align-self: center;
 }
 .why {
   margin-top: var(--s-2);

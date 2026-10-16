@@ -70,6 +70,8 @@ export const router = createRouter({
     // D-175/D-176: автопостинг в Telegram-канал (спек tg-autopost-2026-10-07 §7). Очередь — всем
     // модераторам; шаблоны текста правит супер-админ (бэк 403), креативы — только просмотр.
     { path: '/autopost', component: () => import('./pages/AutopostQueuePage.vue') },
+    // §18 (D-184): «Звёзды» — обзор рубрики по знакам зодиака, сборка образа кнопкой (модераторы).
+    { path: '/autopost/zodiac', component: () => import('./pages/AutopostZodiacPage.vue') },
     { path: '/autopost/text-templates', component: () => import('./pages/AutopostTextTemplatesPage.vue') },
     { path: '/autopost/text-templates/new', component: () => import('./pages/AutopostTextTemplateFormPage.vue') },
     { path: '/autopost/text-templates/:id(\\d+)', component: () => import('./pages/AutopostTextTemplateFormPage.vue') },

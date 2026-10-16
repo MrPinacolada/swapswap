@@ -20,20 +20,23 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import random
 import re
 import secrets
 import string
 import zipfile
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
 
+from pydantic import ValidationError
 from redis.asyncio import Redis
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, literal, or_, select, update
+from sqlalchemy import false as sa_false
 from sqlalchemy import true as sa_true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -50,6 +53,7 @@ from app.models.autopost import (
 from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import (
+    LOOK_KINDS,
     AdminAuditAction,
     AutopostKind,
     AutopostStatus,
@@ -58,6 +62,7 @@ from app.models.enums import (
     LookSlot,
     ShopProductStatus,
     WardrobeSourceType,
+    is_look_kind,
 )
 from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
@@ -80,6 +85,7 @@ from app.services.autopost import (
     stylist,
     telegram,
     wording,
+    zodiac,
 )
 from app.services.fashion import service as fashion
 from app.services.fashion import vocab as fashion_vocab
@@ -127,6 +133,46 @@ MAX_RETRY_AFTER_SEC = 60
 _PUBLIC_ID_ALPHABET = string.ascii_letters + string.digits
 _LIVE_DAY_EXCLUDED = (AutopostStatus.REJECTED.value, AutopostStatus.EXPIRED.value)
 _EDITABLE = (AutopostStatus.DRAFT.value, AutopostStatus.APPROVED.value)
+#: D-184: «живой» пост рубрики знака (индекс `uq_autopost_posts_zodiac_live_sign`): `failed` не
+#: живой, знак можно собрать заново.
+_ZODIAC_LIVE = (
+    AutopostStatus.DRAFT.value,
+    AutopostStatus.APPROVED.value,
+    AutopostStatus.PUBLISHING.value,
+)
+#: D-184: сколько вещей с лучшим скором под знак добирать в группу сверх популярных (§18.4).
+ZODIAC_PER_GROUP = 8
+#: D-184: «знак дня» и ручной пост рубрики живут два дня после `for_date` (PM 20: погода
+#: устаревает); сезонный сгорает в конце своего дня, как образ дня.
+ZODIAC_POST_DAYS = 2
+OCCASION_SEASON, OCCASION_WEEKLY, OCCASION_MANUAL = "season", "weekly", "manual"
+
+
+def _zodiac_manual(p: AutopostPost) -> bool:
+    """Пост рубрики, собранный кнопкой в CRM (владелец 16.10): уходит сразу после одобрения, как
+    внеочередной образ, и расписание остальных не двигает. Посты крона (сезон, знак дня) идут
+    общей очередью."""
+    return p.kind == AutopostKind.ZODIAC_LOOK.value and p.occasion == OCCASION_MANUAL
+
+
+def _moves_others() -> list[ColumnElement[bool]]:
+    """SQL-условие «пост двигает расписание остальных»: не внеочередной образ (§12.2) и не ручной
+    пост рубрики (`_zodiac_manual`). Одно место для `_busy_times` и проверок в `send_post`
+    (tester 16.10 H-1: расхождение этих двух мест давало петлю `rescheduled`)."""
+    return [
+        AutopostPost.out_of_turn.is_(False),
+        or_(
+            AutopostPost.kind != AutopostKind.ZODIAC_LOOK.value,
+            AutopostPost.occasion.is_distinct_from(OCCASION_MANUAL),
+        ),
+    ]
+
+
+#: Ключ кэша покрытия знаков в Valkey (§18.8) и его срок.
+ZODIAC_COVERAGE_KEY = "autopost:zodiac:coverage"
+ZODIAC_COVERAGE_TTL_SEC = 300
+#: Порог «холодно» для требования верхней одежды в покрытии (§18.8): «ощущается как» ≤ 12°.
+ZODIAC_COLD_FEELS_C = 12
 
 #: Пауза между повторами — подменяется в тестах.
 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
@@ -227,7 +273,18 @@ def text_template_out(
         placeholders=placeholders.used(t.body),
         updated_at=t.updated_at,
         updated_by=(names or {}).get(t.updated_by) if t.updated_by else None,
+        occasion=t.occasion,
     )
+
+
+def _check_occasion(kind: str, occasion: str | None) -> None:
+    """D-184: повод `season` бывает только у шаблонов рубрики знака."""
+    if occasion is not None and kind != AutopostKind.ZODIAC_LOOK.value:
+        raise AppError(
+            "autopost_occasion_unsupported",
+            "Повод «сезон» бывает только у шаблонов рубрики знака.",
+            422,
+        )
 
 
 async def list_text_templates(
@@ -253,8 +310,10 @@ async def create_text_template(
     is_active: bool,
     actor_id: int,
     actor_ip: str | None,
+    occasion: str | None = None,
 ) -> AutopostTextTemplate:
     placeholders.raise_first(placeholders.check_template(kind, body))
+    _check_occasion(kind.value, occasion)
     t = AutopostTextTemplate(
         kind=kind.value,
         name=name.strip(),
@@ -262,6 +321,7 @@ async def create_text_template(
         is_active=is_active,
         created_by=actor_id,
         updated_by=actor_id,
+        occasion=occasion,
     )
     session.add(t)
     await session.flush()
@@ -288,13 +348,20 @@ async def update_text_template(
     archived: bool | None,
     actor_id: int,
     actor_ip: str | None,
+    occasion: str | None = None,
+    set_occasion: bool = False,
 ) -> AutopostTextTemplate:
+    """`set_occasion` — в запросе было поле `occasion` (D-184): `None` тогда снимает повод, а без
+    поля повод не трогается."""
     t = await session.get(AutopostTextTemplate, template_id, with_for_update=True)
     if t is None:
         raise AppError("autopost_template_not_found", "Шаблон не найден.", 404)
     if body is not None:
         placeholders.raise_first(placeholders.check_template(AutopostKind(t.kind), body))
         t.body = body
+    if set_occasion:
+        _check_occasion(t.kind, occasion)
+        t.occasion = occasion
     if name is not None:
         t.name = name.strip()
     if is_active is not None:
@@ -421,6 +488,9 @@ async def posts_out(
         pl = looks.get(p.post_look_id) if p.post_look_id else None
         creative = creatives.get(p.creative_template_id) if p.creative_template_id else None
         scene_out = _scene_out(creative)
+        # D-184: hero-вещь и скоры вещей под знак — из `data.zodiac` поста рубрики.
+        zod = zodiac_data(p)
+        zod_scores = zod.get("scores") if isinstance(zod.get("scores"), dict) else {}
         if pl is not None:
             states = {
                 int(m["product_id"]): packshot_state.member(p.packshots, int(m["product_id"]), now)
@@ -433,6 +503,7 @@ async def posts_out(
                 pair = products.get(pid)
                 prod, st = pair if pair else (None, None)
                 ps = states[pid]
+                raw_score = zod_scores.get(str(pid)) if isinstance(zod_scores, dict) else None
                 members.append(
                     schemas.PostLookMemberAdmin(
                         product_id=pid,
@@ -449,6 +520,9 @@ async def posts_out(
                         packshot_w=ps.w,
                         packshot_h=ps.h,
                         auto=auto.get(pid),
+                        sign_score=float(raw_score)
+                        if isinstance(raw_score, int | float) and not isinstance(raw_score, bool)
+                        else None,
                     )
                 )
             # §13.8: кто собрал образ — для бейджа «Стилист: Opus / по правилам» и фразы `why`.
@@ -459,7 +533,14 @@ async def posts_out(
                 stylist_out = schemas.PostLookStylistAdmin(
                     ok=bool(st_raw.get("ok")), why=why if isinstance(why, str) and why else None
                 )
-            look = schemas.PostLookAdmin(members=members, stylist=stylist_out)
+            hero_raw = zod.get("hero_id")
+            look = schemas.PostLookAdmin(
+                members=members,
+                stylist=stylist_out,
+                hero_product_id=int(hero_raw)
+                if isinstance(hero_raw, int) and not isinstance(hero_raw, bool)
+                else None,
+            )
         deal = None
         flags = schemas.PostFlags()
         if p.deal_id and p.deal_id in deals:
@@ -484,14 +565,19 @@ async def posts_out(
         gpt_state = gpt_image_state.read_state(p, now)
         gpt_reason = (
             gpt_image_state.unavailable_reason(s)
-            if p.kind == AutopostKind.DAILY_LOOK.value
+            if is_look_kind(p.kind)
             else "Картинка GPT: только у образа дня."
         )
+        prof = zodiac.by_key(p.sign) if p.sign else None
         out.append(
             schemas.PostOut(
                 id=p.id,
                 kind=p.kind,
                 status=p.status,
+                sign=schemas.PostSignOut(key=prof.key, name=prof.name, glyph=prof.glyph)
+                if prof is not None
+                else None,
+                occasion=p.occasion,
                 text=p.text,
                 image_url=storage.url(key) if key else None,
                 data=gpt_image_state.public_data(p),
@@ -526,19 +612,23 @@ async def posts_out(
                 if gpt_state is not None
                 else None,
                 gpt_image_reason=gpt_reason,
-                image_subtitle=gpt_image_state.image_subtitle(p)
-                if p.kind == AutopostKind.DAILY_LOOK.value
-                else None,
-                image_subtitle_edited=p.kind == AutopostKind.DAILY_LOOK.value
-                and gpt_image_state.subtitle_edited(p),
+                image_subtitle=gpt_image_state.image_subtitle(p) if is_look_kind(p.kind) else None,
+                image_subtitle_edited=is_look_kind(p.kind) and gpt_image_state.subtitle_edited(p),
             )
         )
     return out
 
 
+def zodiac_data(p: AutopostPost) -> dict[str, Any]:
+    """`data.zodiac` поста рубрики (D-184): `{sign, occasion, hero_id, hero_source, scores}`;
+    у остальных постов пусто."""
+    raw = (p.data or {}).get("zodiac")
+    return raw if isinstance(raw, dict) else {}
+
+
 def _packshot_ready(p: AutopostPost, pl: PostLook | None, now: datetime) -> bool:
     """§12.1: образ дня публикуется только с пэкшотами всех вещей. У сделки пэкшотов нет."""
-    if p.kind != AutopostKind.DAILY_LOOK.value:
+    if not is_look_kind(p.kind):
         return True
     if pl is None:
         return False
@@ -550,7 +640,7 @@ def _packshot_ready(p: AutopostPost, pl: PostLook | None, now: datetime) -> bool
 def _layout_ready(p: AutopostPost, pl: PostLook | None, now: datetime) -> bool:
     """§14.2: креатив нарисован из текущих пэкшотов И текущей раскладки. Включает
     `_packshot_ready`. У шаблона со слотами (нет сцены) раскладки нет — совпадает с ним."""
-    if p.kind != AutopostKind.DAILY_LOOK.value:
+    if not is_look_kind(p.kind):
         return True
     if not _packshot_ready(p, pl, now):
         return False
@@ -706,7 +796,7 @@ async def edit_text(
 ) -> AutopostPost:
     p = await _locked(session, post_id)
     _check(p, version, _EDITABLE)
-    placeholders.raise_first(placeholders.check_post_text(text))
+    placeholders.raise_first(placeholders.check_post_text(text, AutopostKind(p.kind)))
     p.text = text
     _touch(p)
     _audit(session, AdminAuditAction.AUTOPOST_POST_EDIT, p, actor_id, actor_ip)
@@ -732,7 +822,7 @@ async def edit_image_subtitle(
     Пустая — строки на картинке нет; `reset` — снова фраза стилиста."""
     p = await _locked(session, post_id)
     _check(p, version, _EDITABLE)
-    if p.kind != AutopostKind.DAILY_LOOK.value:
+    if not is_look_kind(p.kind):
         raise AppError("autopost_not_look", "Подпись картинки есть только у образа дня.", 409)
     data = dict(p.data or {})
     if reset:
@@ -752,7 +842,7 @@ async def edit_image_subtitle(
                 422,
             )
         if text:
-            placeholders.raise_first(placeholders.check_post_text(text))
+            placeholders.raise_first(placeholders.check_post_text(text, AutopostKind(p.kind)))
         data[gpt_image_state.SUBTITLE_KEY] = text
     p.data = data
     _touch(p)
@@ -767,8 +857,7 @@ async def _busy_times(session: AsyncSession, s: Settings, *, exclude_id: int) ->
     rows = await session.execute(
         select(AutopostPost.status, AutopostPost.scheduled_for, AutopostPost.published_at).where(
             AutopostPost.id != exclude_id,
-            # Внеочередной образ (§12.2) уходит сразу и расписание остальных не двигает.
-            AutopostPost.out_of_turn.is_(False),
+            *_moves_others(),
             or_(
                 and_(
                     AutopostPost.status.in_(
@@ -845,8 +934,11 @@ async def _schedule(
     earliest: datetime | None = None,
 ) -> datetime:
     now = now or _now()
-    if p.out_of_turn:
+    if p.out_of_turn or _zodiac_manual(p):
         # §12.2: одобренный внеочередной образ уходит сразу — без окна 09–21 и паузы 2 ч.
+        # Владелец 16.10: пост рубрики, собранный кнопкой в CRM, ведёт себя так же (его путь:
+        # собрать → проверить → картинка GPT → тест в служебный чат → опубликовать); в общей
+        # очереди с окном и паузой идут только посты крона (сезон и знак дня).
         return now
     w = _window(s)
     taken = await _busy_times(session, s, exclude_id=p.id)
@@ -854,6 +946,16 @@ async def _schedule(
         day = scheduling.msk_at(p.for_date, w.start_hour)
         return scheduling.slot(
             now=now, taken=taken, w=w, earliest=max(day, earliest) if earliest else day
+        )
+    if p.kind == AutopostKind.ZODIAC_LOOK.value:
+        # D-184 (§18.1): рубрика в общей очереди, после образа дня своего дня (`look_hold` +
+        # пауза, как у сделок), но без правила «не раньше 11:00» и не вне очереди.
+        return scheduling.slot(
+            now=now,
+            taken=taken,
+            w=w,
+            earliest=earliest,
+            look_hold=await _look_holds(session, s),
         )
     # Сделка: не раньше 11:00 своего дня (09:00 за образом) и не раньше слота неушедшего образа
     # + интервал (§5, tester M-2).
@@ -884,7 +986,7 @@ async def approve(
     if p.kind == AutopostKind.DEAL_DONE.value and await _giver_gone(session, p.deal_id, _now()):
         raise _account_gone()
     # §15.1: при своей картинке гейты пэкшотов и раскладки не действуют — в канал уйдёт она.
-    if p.kind == AutopostKind.DAILY_LOOK.value and not p.custom_image_key:
+    if is_look_kind(p.kind) and not p.custom_image_key:
         pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
         if not _packshot_ready(p, pl, _now()):
             # §12.1 (владелец): без пэкшотов всех вещей образ не публикуется.
@@ -1001,12 +1103,13 @@ async def retry(
             409,
         )
     if (
-        p.kind == AutopostKind.DAILY_LOOK.value
+        is_look_kind(p.kind)
         and not p.out_of_turn  # внеочередной не привязан к своему дню (§12.2)
-        and p.for_date is not None
-        and p.for_date < scheduling.msk_date(_now())
+        and (last_day := look_last_day(p)) is not None
+        and last_day < scheduling.msk_date(_now())
     ):
-        # Вчерашний образ сегодня уже не «образ дня» (tester L-9): его день прошёл.
+        # Вчерашний образ сегодня уже не «образ дня» (tester L-9): его день прошёл. У рубрики
+        # (D-184) свой последний день: сезонный как образ дня, остальные через два дня.
         raise AppError(
             "autopost_day_passed", "День этого образа прошёл: повторять его поздно.", 409
         )
@@ -1098,7 +1201,7 @@ async def test_send(
         s.tg_channel_test_chat_id,
         image,
         p.text,
-        links.button(s, AutopostKind(p.kind), public_id),
+        links.button(s, AutopostKind(p.kind), public_id, sign=p.sign),
     )
     return schemas.TestSendOut(
         ok=res.outcome == "ok", error=None if res.outcome == "ok" else res.error
@@ -1110,6 +1213,17 @@ async def _public_id(session: AsyncSession, p: AutopostPost) -> str | None:
         return None
     pl = await session.get(PostLook, p.post_look_id)
     return pl.public_id if pl else None
+
+
+def look_last_day(p: AutopostPost) -> date | None:
+    """Последний день, когда пост-образ ещё уместен (D-184): образ дня и сезонный пост рубрики —
+    свой `for_date`; «знак дня» и ручной пост рубрики — `for_date + 2` (погода устаревает). После
+    него пост сгорает в `tick` (в 23:59 МСК) и не повторяется. `None` — у поста нет дня."""
+    if p.for_date is None:
+        return None
+    if p.kind == AutopostKind.ZODIAC_LOOK.value and p.occasion != OCCASION_SEASON:
+        return p.for_date + timedelta(days=ZODIAC_POST_DAYS)
+    return p.for_date
 
 
 # ── генерация: общее ───────────────────────────────────────────────────────────────────────────
@@ -1184,17 +1298,31 @@ async def _active_creatives(
 
 
 def _pick_text(
-    templates: list[AutopostTextTemplate], values: dict[str, str | None]
+    templates: list[AutopostTextTemplate],
+    values: dict[str, str | None],
+    kind: AutopostKind | None = None,
 ) -> tuple[AutopostTextTemplate, str] | None:
-    """Первый шаблон, для которого есть все значения (§8: нет формы города → другой шаблон)."""
+    """Первый шаблон, для которого есть все значения (§8: нет формы города → другой шаблон).
+    `kind` — для линта готового текста по виду (у рубрики ещё и основы гороскопа)."""
     for t in templates:
         if placeholders.missing_values(t.body, values):
             continue
         text = placeholders.substitute(t.body, values)
-        if placeholders.check_post_text(text):
+        if placeholders.check_post_text(text, kind):
             continue  # значение породило запрещённое слово или перебор длины — мимо
         return t, text
     return None
+
+
+def zodiac_templates_for(
+    templates: Sequence[AutopostTextTemplate], occasion: str
+) -> list[AutopostTextTemplate]:
+    """D-184 (§18.4 п.5): шаблоны рубрики по поводу. Сезонный пост — сначала с
+    `occasion='season'`, потом остальные (если сезонный не подошёл по значениям); «знак дня» и
+    ручной — только без повода. Порядок внутри групп сохраняется (его задаёт вызывающий)."""
+    season = [t for t in templates if t.occasion == OCCASION_SEASON]
+    plain = [t for t in templates if t.occasion is None]
+    return season + plain if occasion == OCCASION_SEASON else plain
 
 
 async def _render_and_store(
@@ -1516,15 +1644,20 @@ def _transient(prod: ShopProduct, group: str) -> WardrobeItem:
     )
 
 
+LookMembersList = list[tuple[LookSlot, ShopProduct]]
+
+
 def assemble_look(
     pool: dict[int, tuple[ShopProduct, str]],
     cond: Any,
     *,
     n: int,
     seed: int,
-) -> list[tuple[LookSlot, ShopProduct]] | None:
+    accept: Callable[[LookMembersList], bool] | None = None,
+) -> LookMembersList | None:
     """Образ ровно из `n` вещей тем же подборщиком, что у карточки образа: без слоёного скелета,
-    не больше одной вещи из магазина. Случайность — от `seed` (дата): повтор даёт тот же образ."""
+    не больше одной вещи из магазина. Случайность — от `seed` (дата): повтор даёт тот же образ.
+    `accept` (D-184) — дополнительное условие на состав (у рубрики: есть hero-вещь)."""
     # Сезонное правило каталога (босоножки и шорты в холод, сапоги в жару) — до подборщика: его
     # собственные кривые тепла мягкие под маленький шкаф (`weather_score.season_ok`).
     items = [_transient(p, g) for p, g in pool.values() if season_ok(p.category_key, cond)]
@@ -1537,7 +1670,40 @@ def assemble_look(
         prods = [pool[-wi.id][0] for _slot, wi in o.members]
         if len({p.store_id for p in prods}) != len(prods):
             continue
-        return [(slot, pool[-wi.id][0]) for slot, wi in o.members]
+        members = [(slot, pool[-wi.id][0]) for slot, wi in o.members]
+        if accept is not None and not accept(members):
+            continue
+        return members
+    return None
+
+
+@dataclass(frozen=True)
+class RulesLook:
+    """Образ по правилам: креатив, под который он собрался, состав и ступень пула (§12.4)."""
+
+    creative: AutopostCreativeTemplate
+    members: LookMembersList
+    stage: Pool
+
+
+def compose_by_rules(
+    pool: Pool,
+    boxed: set[int],
+    creatives: Sequence[AutopostCreativeTemplate],
+    cond: Conditions,
+    *,
+    seed: int,
+    accept: Callable[[LookMembersList], bool] | None = None,
+) -> RulesLook | None:
+    """§12.1: сначала образ из товаров с рамкой вещи (пэкшот режется по ней), остальные — только
+    если иначе не собирается; креативы в заданном порядке; у шаблона с холстом число вещей
+    4 → 3 → 2 (§14.2)."""
+    for stage in look_stages(pool, boxed):
+        for c in creatives:
+            for n in sorted(c.layouts, reverse=True) or SCENE_COUNTS:
+                members = assemble_look(stage, cond, n=n, seed=seed, accept=accept)
+                if members:
+                    return RulesLook(creative=c, members=members, stage=stage)
     return None
 
 
@@ -1568,20 +1734,25 @@ def look_values(
     d: date,
     *,
     mood: str | None = None,
+    sign: zodiac.Profile | None = None,
 ) -> dict[str, str | None]:
     """Значения плейсхолдеров образа — ТОЛЬКО ключи реестра `daily_look`. `mood` (§13.4) — фраза
     стилиста; `None`, когда образ собран по правилам: шаблон с `{{mood}}` тогда не берётся.
 
     `conditions` по городам (код → состояние): погода в городах разная — `weather` фразой «в
     Москве и Питере облачно, в Казани ясно», а в `meta` слово у каждого города (владелец 10.10).
-    Список без городов — прежнее одно слово по большинству."""
+    Список без городов — прежнее одно слово по большинству.
+
+    `sign` (D-184): значения рубрики знака поверх значений образа дня — ключи реестра
+    `zodiac_look` плюс `rubric` («Образ для Скорпиона»), который идёт только на креатив
+    (`geometry.TEXT_KEYS`), как `meta`."""
     if isinstance(conditions, Mapping):
         weather = wording.weather_phrase(conditions)
         split = wording.split_weather(conditions)
     else:
         weather = wording.weather_word(list(conditions))
         split = None
-    return {
+    out: dict[str, str | None] = {
         "temps": wording.temps_line(temps),
         "items": wording.join_items(words),
         "mood": mood,
@@ -1604,6 +1775,18 @@ def look_values(
             if part
         ),
     }
+    if sign is not None:
+        out.update(
+            {
+                "sign": sign.name,
+                "sign_gen": sign.name_gen,
+                "sign_dat": sign.name_dat,
+                "sign_dates": zodiac.dates_text(sign),
+                "archetype": sign.archetype,
+                "rubric": sign.rubric,
+            }
+        )
+    return out
 
 
 async def _live_daily(session: AsyncSession, d: date) -> AutopostPost | None:
@@ -1616,6 +1799,152 @@ async def _live_daily(session: AsyncSession, d: date) -> AutopostPost | None:
         )
     )
     return live
+
+
+@dataclass
+class LookBuild:
+    """Промежуточный итог сборки поста-образа до записи в базу: общий для образа дня и рубрики
+    знака (D-184). `reason` не `None` — пост пишется как `failed` с этой причиной."""
+
+    temps: dict[str, int | None]
+    conds: dict[str, str]
+    reason: str | None = None
+    creative: AutopostCreativeTemplate | None = None
+    members: LookMembersList | None = None
+    outcome: stylist.StylistOutcome | None = None
+    values: dict[str, str | None] = field(default_factory=dict)
+    chosen: tuple[AutopostTextTemplate, str] | None = None
+    photos: list[bytes] = field(default_factory=list)
+    image_key: str | None = None
+    #: Что дописать в `data` поста сверх `values`, `temps` и `stylist` (у рубрики — `zodiac`).
+    extra_data: dict[str, Any] = field(default_factory=dict)
+
+
+async def _load_photos(deps: Deps, members: LookMembersList) -> tuple[list[bytes], str | None]:
+    """Фото вещей образа в порядке состава; нет фото у вещи — причина для `failed`."""
+    photos: list[bytes] = []
+    for _slot, prod in members:
+        data = await _product_photo(deps, prod)
+        if data is None:
+            return photos, f"нет фото товара #{prod.id}"
+        photos.append(data)
+    return photos, None
+
+
+async def _render_draft(deps: Deps, build: LookBuild, *, label: str) -> None:
+    """Черновик с сырыми фото: на холсте они лежат автораскладкой, чтобы модератор видел образ;
+    сцена не хранится (появится вместе с пэкшотами, §14.2). Любой сбой рендера — `failed`."""
+    if build.reason is not None or build.creative is None or not build.members:
+        return
+    try:
+        build.image_key, _scene_key = await render_look(
+            deps.storage,
+            build.creative,
+            build.photos,
+            build.values,
+            members=[(int(p.id), slot.value) for slot, p in build.members],
+            layout=None,
+            post_id=None,
+        )
+    except Exception as e:  # noqa: BLE001 — любой сбой рендера = failed с причиной
+        _log.warning("autopost: %s render failed: %s", label, type(e).__name__)
+        build.reason = f"креатив не собрался ({type(e).__name__})"
+
+
+async def _write_look_post(
+    session: AsyncSession,
+    deps: Deps,
+    build: LookBuild,
+    *,
+    kind: AutopostKind,
+    d: date,
+    title: str,
+    actor_id: int | None,
+    actor_ip: str | None,
+    sign: str | None = None,
+    occasion: str | None = None,
+    out_of_turn: bool = False,
+    audit_reason: str | None = None,
+) -> AutopostPost | None:
+    """Снимок образа и пост одним коммитом. `None` — конфликт частичного индекса (второй запуск
+    того же дня или знака): откат, файл креатива удаляется. §13.5: провайдер ответил — строка
+    расхода пишется тем же коммитом, даже если ответ не прошёл проверку."""
+    post_look = None
+    if build.reason is None and build.members:
+        post_look = PostLook(
+            public_id=new_public_id(),
+            for_date=d,
+            temps=build.temps,
+            members=[{"product_id": int(p.id), "slot": slot.value} for slot, p in build.members],
+            title=title,
+            sign=sign,
+        )
+        session.add(post_look)
+        await session.flush()
+    post_data: dict[str, Any] = {"values": build.values, "temps": build.temps}
+    if build.outcome is not None:
+        post_data["stylist"] = build.outcome.as_data()
+    post_data.update(build.extra_data)
+    ok = build.reason is None
+    post = AutopostPost(
+        kind=kind.value,
+        status=AutopostStatus.DRAFT.value if ok else AutopostStatus.FAILED.value,
+        text_template_id=build.chosen[0].id if build.chosen and ok else None,
+        creative_template_id=build.creative.id if build.creative and ok else None,
+        text=build.chosen[1] if build.chosen and ok else "",
+        data=post_data,
+        image_key=build.image_key,
+        post_look_id=post_look.id if post_look else None,
+        for_date=d,
+        fail_reason=build.reason,
+        out_of_turn=out_of_turn,
+        sign=sign,
+        occasion=occasion,
+    )
+    session.add(post)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        if build.image_key:
+            await _delete_files(deps.storage, [build.image_key])
+        return None
+    if build.outcome is not None and build.outcome.usage is not None:
+        # §13.5: провайдер ответил — счёт выставлен, даже если ответ не прошёл проверку.
+        # Одним коммитом с постом (`ref_id` = пост); гонка двух запусков дня откатит и
+        # строку — осознанный недосчёт, как у пэкшотов.
+        session.add(
+            FeatureUsage(
+                feature=stylist.USAGE_FEATURE,
+                user_id=None,
+                calls=1,
+                ref_id=post.id,
+                input_tokens=build.outcome.usage.input_tokens,
+                output_tokens=build.outcome.usage.output_tokens,
+            )
+        )
+    if actor_id is not None or audit_reason is not None:
+        _audit(
+            session,
+            AdminAuditAction.AUTOPOST_POST_GENERATE,
+            post,
+            actor_id,
+            actor_ip,
+            audit_reason,
+        )
+    await session.commit()
+    return post
+
+
+async def _notify_outcome(
+    sm: async_sessionmaker[AsyncSession], deps: Deps, post: AutopostPost
+) -> None:
+    event = (
+        ops_notify.OpsEvent.AUTOPOST_DRAFT
+        if post.status == AutopostStatus.DRAFT.value
+        else ops_notify.OpsEvent.AUTOPOST_FAILED
+    )
+    await _notify(sm, deps.redis, event, post)
 
 
 async def generate_daily_look(
@@ -1656,26 +1985,20 @@ async def generate_daily_look(
                 return None
 
         temps, snaps, conds = await _weather3(deps, s)
-        values: dict[str, str | None] = {}
-        reason: str | None = None
-        members: list[tuple[LookSlot, ShopProduct]] | None = None
-        creative: AutopostCreativeTemplate | None = None
-        chosen: tuple[AutopostTextTemplate, str] | None = None
-        photos: list[bytes] = []
-        outcome: stylist.StylistOutcome | None = None
+        build = LookBuild(temps=temps, conds=conds)
         prev_text, prev_creative = await _last_template_ids(session, AutopostKind.DAILY_LOOK)
         # Образ дня воспроизводим от даты; внеочередной — нет: второй за день должен отличаться.
         seed = secrets.randbits(31) if out_of_turn else d.toordinal()
         rnd = _rnd(seed)
         if not snaps:
-            reason = "нет погоды ни в одном из трёх городов"
+            build.reason = "нет погоды ни в одном из трёх городов"
         else:
             cond = conditions_from(_avg_snapshot(snaps))
             creatives = _shuffled_without(
                 await _active_creatives(session, AutopostKind.DAILY_LOOK), prev_creative, rnd
             )
             if not creatives:
-                reason = "нет активного шаблона креатива образа"
+                build.reason = "нет активного шаблона креатива образа"
             pool, boxed = (
                 await _look_pool(
                     session,
@@ -1711,37 +2034,24 @@ async def generate_daily_look(
                     pool.update(pool_before)
                     boxed.clear()
                     boxed.update(boxed_before)
-            # §12.1: сначала образ из товаров с рамкой вещи (пэкшот режется по ней), остальные —
-            # только если иначе не собирается.
-            stage_used: Pool = {}
-            for stage in look_stages(pool, boxed):
-                for c in creatives:
-                    # §14.2: у шаблона с холстом раскладок нет — число вещей 4 → 3 → 2.
-                    for n in sorted(c.layouts, reverse=True) or SCENE_COUNTS:
-                        members = assemble_look(stage, cond, n=n, seed=seed)
-                        if members:
-                            creative = c
-                            stage_used = stage
-                            break
-                    if creative is not None:
-                        break
-                if creative is not None:
-                    break
-            if creatives and creative is None:
-                reason = "образ не собрался ни под один шаблон креатива"
+            rules = compose_by_rules(pool, boxed, creatives, cond, seed=seed) if creatives else None
+            if creatives and rules is None:
+                build.reason = "образ не собрался ни под один шаблон креатива"
             mood: str | None = None
-            if members and creative is not None:
+            if rules is not None:
+                build.creative = rules.creative
+                build.members = rules.members
                 # §13: стилист получает тот же пул (ступень), из которого собрался образ по
                 # правилам, и то же `n`; его ответ проходит те же жёсткие правила. Не прошёл или
                 # не ответил — остаётся образ по правилам, уже собранный выше, без настроения.
                 try:
-                    outcome = await _stylist_pick(
+                    build.outcome = await _stylist_pick(
                         session,
                         deps,
                         s,
-                        pool=stage_used,
+                        pool=rules.stage,
                         cond=cond,
-                        n=len(members),
+                        n=len(rules.members),
                         snaps=snaps,
                         conds=conds,
                         temps=temps,
@@ -1750,109 +2060,45 @@ async def generate_daily_look(
                     )
                 except Exception as exc:  # noqa: BLE001 — стилист не роняет образ дня (M-1)
                     _log.warning("autopost: stylist raised %s, rules fallback", type(exc).__name__)
-                    outcome = stylist.StylistOutcome(
+                    build.outcome = stylist.StylistOutcome(
                         s.autopost_stylist_model, False, stylist.REASON_EXCEPTION
                     )
-                if outcome.ok and outcome.members:
-                    members = list(outcome.members)
-                    mood = outcome.mood
-                words = [wording.product_word(p.title, p.category_key) for _s, p in members]
-                values = look_values(temps, conds, words, d, mood=mood)
-                chosen = _pick_text(
+                if build.outcome.ok and build.outcome.members:
+                    build.members = list(build.outcome.members)
+                    mood = build.outcome.mood
+                words = [wording.product_word(p.title, p.category_key) for _s, p in build.members]
+                build.values = look_values(temps, conds, words, d, mood=mood)
+                build.chosen = _pick_text(
                     _shuffled_without(
                         await _active_text_templates(session, AutopostKind.DAILY_LOOK),
                         prev_text,
                         rnd,
                     ),
-                    values,
+                    build.values,
                 )
-                if chosen is None:
-                    reason = "нет подходящего шаблона текста"
+                if build.chosen is None:
+                    build.reason = "нет подходящего шаблона текста"
                 else:
-                    for _slot, prod in members:
-                        data = await _product_photo(deps, prod)
-                        if data is None:
-                            reason = f"нет фото товара #{prod.id}"
-                            break
-                        photos.append(data)
+                    build.photos, photo_reason = await _load_photos(deps, build.members)
+                    if photo_reason is not None:
+                        build.reason = photo_reason
 
-        image_key: str | None = None
-        if reason is None and creative is not None and members:
-            try:
-                # Черновик с сырыми фото: на холсте они лежат автораскладкой, чтобы модератор
-                # видел образ; сцена не хранится (появится вместе с пэкшотами, §14.2).
-                image_key, _scene_key = await render_look(
-                    deps.storage,
-                    creative,
-                    photos,
-                    values,
-                    members=[(int(p.id), slot.value) for slot, p in members],
-                    layout=None,
-                    post_id=None,
-                )
-            except Exception as e:  # noqa: BLE001 — любой сбой рендера = failed с причиной
-                _log.warning("autopost: daily look render failed: %s", type(e).__name__)
-                reason = f"креатив не собрался ({type(e).__name__})"
-
-        post_look = None
-        if reason is None and members:
-            post_look = PostLook(
-                public_id=new_public_id(),
-                for_date=d,
-                temps=temps,
-                members=[{"product_id": int(p.id), "slot": slot.value} for slot, p in members],
-                title=f"Образ дня, {wording.date_text(d)}",
-            )
-            session.add(post_look)
-            await session.flush()
-        post_data: dict[str, Any] = {"values": values, "temps": temps}
-        if outcome is not None:
-            post_data["stylist"] = outcome.as_data()
-        post = AutopostPost(
-            kind=AutopostKind.DAILY_LOOK.value,
-            status=AutopostStatus.DRAFT.value if reason is None else AutopostStatus.FAILED.value,
-            text_template_id=chosen[0].id if chosen and reason is None else None,
-            creative_template_id=creative.id if creative and reason is None else None,
-            text=chosen[1] if chosen and reason is None else "",
-            data=post_data,
-            image_key=image_key,
-            post_look_id=post_look.id if post_look else None,
-            for_date=d,
-            fail_reason=reason,
+        await _render_draft(deps, build, label="daily look")
+        post = await _write_look_post(
+            session,
+            deps,
+            build,
+            kind=AutopostKind.DAILY_LOOK,
+            d=d,
+            title=f"Образ дня, {wording.date_text(d)}",
+            actor_id=actor_id,
+            actor_ip=actor_ip,
             out_of_turn=out_of_turn,
         )
-        session.add(post)
-        try:
-            await session.flush()
-        except IntegrityError:
-            await session.rollback()
-            if image_key:
-                await _delete_files(deps.storage, [image_key])
+        if post is None:
             return None
-        if outcome is not None and outcome.usage is not None:
-            # §13.5: провайдер ответил — счёт выставлен, даже если ответ не прошёл проверку.
-            # Одним коммитом с постом (`ref_id` = пост); гонка двух запусков дня откатит и
-            # строку — осознанный недосчёт, как у пэкшотов.
-            session.add(
-                FeatureUsage(
-                    feature=stylist.USAGE_FEATURE,
-                    user_id=None,
-                    calls=1,
-                    ref_id=post.id,
-                    input_tokens=outcome.usage.input_tokens,
-                    output_tokens=outcome.usage.output_tokens,
-                )
-            )
-        if actor_id is not None:
-            _audit(session, AdminAuditAction.AUTOPOST_POST_GENERATE, post, actor_id, actor_ip)
-        await session.commit()
     if notify:
-        event = (
-            ops_notify.OpsEvent.AUTOPOST_DRAFT
-            if post.status == AutopostStatus.DRAFT.value
-            else ops_notify.OpsEvent.AUTOPOST_FAILED
-        )
-        await _notify(sm, deps.redis, event, post)
+        await _notify_outcome(sm, deps, post)
     return post
 
 
@@ -1869,10 +2115,13 @@ async def _stylist_pick(
     d: date,
     trends: dict[str, Any] | None = None,
     conds: Mapping[str, str] | None = None,
+    sign: zodiac.Profile | None = None,
+    scores: Mapping[int, float] | None = None,
 ) -> stylist.StylistOutcome:
     """§13: один вызов стилиста на образ. Признаки товаров и имена магазинов (чтобы вырезать их
     из названий) читаются здесь; сам запрос — в `stylist.pick_look`. §17: сезонный гайд из CRM
-    (всегда, если есть), блок `trends` недели и акценты последних образов (когда тренды есть)."""
+    (всегда, если есть), блок `trends` недели и акценты последних образов (когда тренды есть).
+    D-184: у рубрики (`sign`) — блок знака, скор вещей и порог hero; трендов у рубрики нет."""
     features, store_names = await stylist.load_context(session, pool)
     weather = stylist.Weather.build(
         day=d,
@@ -1893,15 +2142,19 @@ async def _stylist_pick(
         trends=trends,
         recent_accents=await fashion.recent_accents(session) if trends else (),
         guide=await fashion.active_guide_text(session),
+        zodiac=stylist.zodiac_block(sign) if sign is not None else None,
+        zodiac_scores=scores if sign is not None else None,
+        hero_min=zodiac.THRESHOLDS.strong if sign is not None else None,
     )
 
 
 async def _recent_moods(session: AsyncSession) -> list[str]:
-    """Фразы настроения последних образов дня (любой статус, внеочередные тоже) — модели, чтобы
-    не повторялась (владелец 08.10: «один и тот же mood»). Свежие первыми, без дублей."""
+    """Фразы настроения последних образов (образ дня, внеочередные и рубрика знака, любой статус)
+    — модели, чтобы не повторялась (владелец 08.10: «один и тот же mood»). Свежие первыми, без
+    дублей."""
     rows = await session.scalars(
         select(AutopostPost.data)
-        .where(AutopostPost.kind == AutopostKind.DAILY_LOOK.value)
+        .where(AutopostPost.kind.in_(sorted(LOOK_KINDS)))
         .order_by(AutopostPost.id.desc())
         .limit(stylist.RECENT_MOODS_MAX * 3)
     )
@@ -1916,11 +2169,12 @@ async def _recent_moods(session: AsyncSession) -> list[str]:
 
 
 async def recent_notes(session: AsyncSession) -> list[str]:
-    """Подписи к вещам последних образов дня (`data.stylist.notes`) — стилисту, чтобы не писал
-    каждый день «стёганое тепло с мехом» (владелец 10.10). Свежие первыми, без дублей."""
+    """Подписи к вещам последних образов (`data.stylist.notes`, образ дня и рубрика) — стилисту,
+    чтобы не писал каждый день «стёганое тепло с мехом» (владелец 10.10). Свежие первыми, без
+    дублей."""
     rows = await session.scalars(
         select(AutopostPost.data)
-        .where(AutopostPost.kind == AutopostKind.DAILY_LOOK.value)
+        .where(AutopostPost.kind.in_(sorted(LOOK_KINDS)))
         .order_by(AutopostPost.id.desc())
         .limit(stylist.RECENT_NOTES_POSTS)
     )
@@ -1933,6 +2187,676 @@ async def recent_notes(session: AsyncSession) -> list[str]:
             if isinstance(text, str) and text and text not in out:
                 out.append(text)
     return out[: stylist.RECENT_NOTES_MAX]
+
+
+# ── генерация: рубрика знака зодиака (D-184, §18.4) ──────────────────────────────────────────
+
+
+def _zodiac_match_sql(p: zodiac.Profile) -> ColumnElement[bool]:
+    """SQL-предфильтр добора: у товара есть хоть один код профиля знака по любой оси (цвет,
+    вид материала, стиль, принт кроме однотонного, форма). Точный скор считается в Python."""
+    pairs: list[tuple[str, str]] = []
+    pairs += [(fashion_vocab.AXIS_COLOR, c) for c in sorted(p.colors)]
+    pairs += [(fashion_vocab.AXIS_MATERIAL, m) for m in sorted(p.materials)]
+    pairs += [(fashion_vocab.AXIS_STYLE, st) for st in sorted(p.styles)]
+    pairs += [(fashion_vocab.AXIS_PRINT, pr) for pr in sorted(p.prints) if pr != zodiac.SOLID]
+    for shape in sorted(p.shapes):
+        for axis in (
+            fashion_vocab.AXIS_FIT,
+            fashion_vocab.AXIS_SILHOUETTE,
+            fashion_vocab.AXIS_LENGTH,
+        ):
+            if fashion_vocab.valid(axis, shape):
+                pairs.append((axis, shape))
+    return or_(*(fashion_vocab.matches_sql(axis, value) for axis, value in pairs))
+
+
+def _zodiac_rank_sql(p: zodiac.Profile) -> ColumnElement[Any]:
+    """Грубый скор под знак в SQL для ПОРЯДКА окна добора (точный считает `zodiac.score` в
+    Python): стиль 0.5, вид материала 0.3, цвет 0.2, по одному совпадению на ось. Без него окно
+    `ZODIAC_PER_GROUP * 6` по популярности заполняли вещи с одним совпадением по цвету (чёрное
+    есть у каждого магазина), а сильные по стилю и материалу в него не попадали вовсе (прогон на
+    деве 16.10: у Скорпиона 0 сильных верхов при размеченных)."""
+
+    def any_of(axis: str, values: Iterable[str]) -> ColumnElement[bool]:
+        conds = [fashion_vocab.matches_sql(axis, v) for v in sorted(values)]
+        return or_(*conds) if conds else sa_false()
+
+    weighted = (
+        (0.5, fashion_vocab.AXIS_STYLE, p.styles),
+        (0.3, fashion_vocab.AXIS_MATERIAL, p.materials),
+        (0.2, fashion_vocab.AXIS_COLOR, p.colors),
+    )
+    total: ColumnElement[Any] = literal(0.0)
+    for weight, axis, values in weighted:
+        total = total + case((any_of(axis, values), literal(weight)), else_=literal(0.0))
+    return total
+
+
+async def _zodiac_pool_extra(
+    session: AsyncSession,
+    now: datetime,
+    pool: Pool,
+    boxed: set[int],
+    p: zodiac.Profile,
+    cond: Conditions | None,
+    *,
+    excluded_connectors: frozenset[str] = frozenset(),
+) -> int:
+    """§18.4 п.2: добор в пул под знак. В каждую группу до `ZODIAC_PER_GROUP` вещей с лучшим
+    скором под знак: SQL-предфильтр по кодам профиля, скор в Python, те же фильтры, что у пула
+    (видимость, наличие, превью, карантин 14 дней, исключённые магазины, сезон). Вещи с кодом из
+    `avoid` не добираются. Уже попавшие в пул не дублируются. Пишет в `pool`/`boxed` на месте,
+    возвращает число добавленных."""
+    recent, favs, excluded = await _pool_filters(session, now, excluded_connectors)
+    match = _zodiac_match_sql(p)
+    added = 0
+    for group in LOOK_GROUPS:
+        rows = await session.execute(
+            select(ShopProduct, ShopProductFeatures)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .join(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
+            .outerjoin(favs, favs.c.product_id == ShopProduct.id)
+            .where(
+                Category.group_key == group,
+                *shop_service._visible_where("main"),
+                ShopProduct.id.not_in(list(recent | set(pool)) or [0]),
+                match,
+                *excluded,
+            )
+            # Сначала сильные по стилю и материалу, внутри одного грубого скора — популярные.
+            .order_by(
+                _zodiac_rank_sql(p).desc(),
+                func.coalesce(favs.c.n, 0).desc(),
+                ShopProduct.first_seen_at.desc(),
+                ShopProduct.id.desc(),
+            )
+            .limit(ZODIAC_PER_GROUP * 6)
+        )
+        scored: list[tuple[float, int, ShopProduct]] = []
+        for order, (prod, feat) in enumerate(rows.all()):
+            if _preview_entry(prod) is None or not season_ok(prod.category_key, cond):
+                continue
+            if zodiac.excluded(feat, p):
+                continue
+            scored.append((-zodiac.score(feat, p), order, prod))
+        scored.sort(key=lambda t: (t[0], t[1]))
+        for _neg, _order, prod in scored[:ZODIAC_PER_GROUP]:
+            pool[int(prod.id)] = (prod, group)
+            if has_box(prod):
+                boxed.add(int(prod.id))
+            added += 1
+    return added
+
+
+def zodiac_top_half(pool: Pool, scores: Mapping[int, float]) -> Pool:
+    """§18.4 п.4: верхняя половина каждой группы по скору под знак (не меньше одной вещи)."""
+    by_group: dict[str, list[int]] = {}
+    for pid, (_prod, group) in pool.items():
+        by_group.setdefault(group, []).append(pid)
+    keep: set[int] = set()
+    for ids in by_group.values():
+        ids.sort(key=lambda pid: (-scores.get(pid, 0.0), pid))
+        keep.update(ids[: max(1, (len(ids) + 1) // 2)])
+    return {pid: v for pid, v in pool.items() if pid in keep}
+
+
+def _stage_containing(pool: Pool, boxed: set[int], members: LookMembersList) -> Pool:
+    """Ступень пула (§12.4), в которой есть все вещи образа по правилам: её получает стилист
+    рубрики, как у образа дня. Нет такой — весь пул."""
+    ids = {int(p.id) for _s, p in members}
+    for stage in look_stages(pool, boxed):
+        if ids <= set(stage):
+            return stage
+    return pool
+
+
+def _best_member(members: LookMembersList, scores: Mapping[int, float]) -> int:
+    return max((int(p.id) for _s, p in members), key=lambda pid: (scores.get(pid, 0.0), -pid))
+
+
+async def _zodiac_live(session: AsyncSession, sign: str) -> AutopostPost | None:
+    live: AutopostPost | None = await session.scalar(
+        select(AutopostPost)
+        .where(
+            AutopostPost.kind == AutopostKind.ZODIAC_LOOK.value,
+            AutopostPost.sign == sign,
+            AutopostPost.status.in_(_ZODIAC_LIVE),
+        )
+        .order_by(AutopostPost.id.desc())
+        .limit(1)
+    )
+    return live
+
+
+async def generate_zodiac_look(
+    sm: async_sessionmaker[AsyncSession],
+    deps: Deps,
+    s: Settings,
+    *,
+    sign: str,
+    occasion: str,
+    now: datetime | None = None,
+    actor_id: int | None = None,
+    actor_ip: str | None = None,
+    notify: bool = True,
+) -> AutopostPost | None:
+    """Черновик поста рубрики «образ для знака» (§18.4). `None` — у знака уже есть живой пост
+    (черновик, одобренный, уходящий) или день уже занят автоматическим постом (конфликт индекса
+    `uq_autopost_posts_zodiac_day`). Не собралось — пост `failed` с причиной, видно в CRM; без
+    hero-вещи (скор под знак не ниже порога) пост не собирается (PM 21)."""
+    profile = zodiac.require(sign)
+    if occasion not in (OCCASION_SEASON, OCCASION_WEEKLY, OCCASION_MANUAL):
+        raise ValueError(f"неизвестный повод {occasion!r}")
+    now = now or _now()
+    d = scheduling.msk_date(now)
+    async with sm() as session:
+        if await _zodiac_live(session, profile.key) is not None:
+            return None
+        temps, snaps, conds = await _weather3(deps, s)
+        build = LookBuild(temps=temps, conds=conds)
+        prev_text, prev_creative = await _last_template_ids(session, AutopostKind.ZODIAC_LOOK)
+        # Воспроизводимо от даты и знака (карантин 14 дней всё равно уводит пересборку от
+        # отклонённого состава).
+        seed = d.toordinal() * 13 + profile.index
+        rnd = _rnd(seed)
+        hero: tuple[int, str] | None = None
+        scores: dict[int, float] = {}
+        if not snaps:
+            build.reason = "нет погоды ни в одном из трёх городов"
+        else:
+            cond = conditions_from(_avg_snapshot(snaps))
+            creatives = _shuffled_without(
+                await _active_creatives(session, AutopostKind.ZODIAC_LOOK), prev_creative, rnd
+            )
+            if not creatives:
+                build.reason = "нет активного шаблона креатива рубрики"
+            else:
+                excluded = parse_disabled(s.autopost_excluded_connectors)
+                pool, boxed = await _look_pool(session, now, excluded_connectors=excluded)
+                await _zodiac_pool_extra(
+                    session, now, pool, boxed, profile, cond, excluded_connectors=excluded
+                )
+                features, _names = await stylist.load_context(session, pool)
+                # §18.1: исключения знака — жёсткий фильтр с порогом на группу.
+                dropped = zodiac.apply_exclusions(
+                    {pid: group for pid, (_p, group) in pool.items()}, features, profile
+                )
+                for pid in dropped:
+                    pool.pop(pid, None)
+                    boxed.discard(pid)
+                scores = {pid: zodiac.score(features.get(pid), profile) for pid in pool}
+
+                def has_hero(members: LookMembersList) -> bool:
+                    return any(zodiac.is_strong(scores.get(int(p.id), 0.0)) for _s, p in members)
+
+                # §18.4 п.4: запасной путь по правилам на верхней половине пула по скору, с
+                # hero. Верхняя половина может не собраться из-за правила «одна вещь из
+                # магазина» (сильные вещи часто из одного-двух магазинов), тогда hero ищется на
+                # всём пуле: образу нужна одна сильная вещь, а не все. Нет и так — образ без
+                # hero только ради креатива и `n` для стилиста.
+                rules = compose_by_rules(
+                    zodiac_top_half(pool, scores),
+                    boxed,
+                    creatives,
+                    cond,
+                    seed=seed,
+                    accept=has_hero,
+                ) or compose_by_rules(pool, boxed, creatives, cond, seed=seed, accept=has_hero)
+                base = rules or compose_by_rules(pool, boxed, creatives, cond, seed=seed)
+                if base is None:
+                    build.reason = "образ не собрался ни под один шаблон креатива"
+                else:
+                    build.creative = base.creative
+                    mood: str | None = None
+                    try:
+                        build.outcome = await _stylist_pick(
+                            session,
+                            deps,
+                            s,
+                            pool=_stage_containing(pool, boxed, base.members),
+                            cond=cond,
+                            n=len(base.members),
+                            snaps=snaps,
+                            conds=conds,
+                            temps=temps,
+                            d=d,
+                            sign=profile,
+                            scores=scores,
+                        )
+                    except Exception as exc:  # noqa: BLE001 — стилист не роняет пост (M-1)
+                        _log.warning(
+                            "autopost: zodiac stylist raised %s, rules fallback", type(exc).__name__
+                        )
+                        build.outcome = stylist.StylistOutcome(
+                            s.autopost_stylist_model, False, stylist.REASON_EXCEPTION
+                        )
+                    if (
+                        build.outcome.ok
+                        and build.outcome.members
+                        and build.outcome.hero_id is not None
+                        and build.outcome.hero_source is not None
+                    ):
+                        build.members = list(build.outcome.members)
+                        mood = build.outcome.mood
+                        hero = (build.outcome.hero_id, build.outcome.hero_source)
+                    elif rules is not None:
+                        build.members = rules.members
+                        hero = (_best_member(rules.members, scores), stylist.HERO_RULES)
+                    else:
+                        build.reason = "нет вещи, по которой узнаётся знак"
+                    if build.reason is None and build.members:
+                        words = [
+                            wording.product_word(p.title, p.category_key) for _s, p in build.members
+                        ]
+                        build.values = look_values(temps, conds, words, d, mood=mood, sign=profile)
+                        templates = zodiac_templates_for(
+                            _shuffled_without(
+                                await _active_text_templates(session, AutopostKind.ZODIAC_LOOK),
+                                prev_text,
+                                rnd,
+                            ),
+                            occasion,
+                        )
+                        build.chosen = _pick_text(templates, build.values, AutopostKind.ZODIAC_LOOK)
+                        if build.chosen is None:
+                            build.reason = "нет подходящего шаблона текста"
+                        else:
+                            build.photos, photo_reason = await _load_photos(deps, build.members)
+                            if photo_reason is not None:
+                                build.reason = photo_reason
+        # §18.4 п.7: `data.zodiac` без ПД: знак, повод, hero и скоры вещей образа.
+        build.extra_data["zodiac"] = {
+            "sign": profile.key,
+            "occasion": occasion,
+            "hero_id": hero[0] if hero else None,
+            "hero_source": hero[1] if hero else None,
+            "scores": {
+                str(int(p.id)): scores.get(int(p.id), 0.0) for _s, p in (build.members or [])
+            },
+        }
+        await _render_draft(deps, build, label="zodiac look")
+        post = await _write_look_post(
+            session,
+            deps,
+            build,
+            kind=AutopostKind.ZODIAC_LOOK,
+            d=d,
+            title=f"{profile.rubric}, {wording.date_text(d)}",
+            actor_id=actor_id,
+            actor_ip=actor_ip,
+            sign=profile.key,
+            occasion=occasion,
+            audit_reason=f"zodiac:{profile.key}:{occasion}",
+        )
+        if post is None:
+            return None
+    if notify:
+        await _notify_outcome(sm, deps, post)
+    return post
+
+
+ZodiacDraftHook = Callable[[AutopostPost], Awaitable[None]]
+
+
+async def _zodiac_day_taken(session: AsyncSession, d: date) -> bool:
+    n = await session.scalar(
+        select(func.count(AutopostPost.id)).where(
+            AutopostPost.kind == AutopostKind.ZODIAC_LOOK.value,
+            AutopostPost.for_date == d,
+            AutopostPost.status.not_in(_LIVE_DAY_EXCLUDED),
+        )
+    )
+    return bool(n)
+
+
+async def _zodiac_live_signs(session: AsyncSession) -> set[str]:
+    rows = await session.scalars(
+        select(AutopostPost.sign).where(
+            AutopostPost.kind == AutopostKind.ZODIAC_LOOK.value,
+            AutopostPost.status.in_(_ZODIAC_LIVE),
+        )
+    )
+    return {str(x) for x in rows if x}
+
+
+async def _zodiac_last_dates(session: AsyncSession) -> dict[str, date]:
+    """Знак → дата последнего поста рубрики не `rejected`/`expired` (для ротации «знака дня»)."""
+    rows = await session.execute(
+        select(AutopostPost.sign, func.max(AutopostPost.for_date))
+        .where(
+            AutopostPost.kind == AutopostKind.ZODIAC_LOOK.value,
+            AutopostPost.status.not_in(_LIVE_DAY_EXCLUDED),
+            AutopostPost.for_date.is_not(None),
+        )
+        .group_by(AutopostPost.sign)
+    )
+    return {str(sign): last for sign, last in rows.all() if sign and last}
+
+
+def pick_weekly_sign(
+    season: zodiac.Profile, live: set[str], last: Mapping[str, date]
+) -> zodiac.Profile | None:
+    """§18.5 п.3: «знак дня» — из знаков без живого поста минимум по ключу (дата последнего
+    поста или «никогда», затем шаги вперёд по кругу от сезонного знака). Детерминированно."""
+    free = [p for p in zodiac.profiles() if p.key not in live]
+    if not free:
+        return None
+    return min(free, key=lambda p: (last.get(p.key, date.min), zodiac.ring_distance(season, p)))
+
+
+async def generate_zodiac_auto(
+    sm: async_sessionmaker[AsyncSession],
+    deps: Deps,
+    s: Settings,
+    *,
+    now: datetime | None = None,
+    on_draft: ZodiacDraftHook | None = None,
+) -> str:
+    """Крон рубрики (§18.5), дата по Москве. Исход строкой: `disabled` (флаг рубрики), `covered`
+    (день уже занят постом рубрики, у сезонного знака живой пост или конфликт индекса), `season`
+    (создан сезонный пост), `weekly` (создан «знак дня»), `skip` (не день рубрики или все знаки
+    заняты). `on_draft` зовётся с созданным черновиком (воркер ставит картинку GPT)."""
+    if not s.autopost_zodiac_enabled:
+        return "disabled"
+    now = now or _now()
+    d = scheduling.msk_date(now)
+    async with sm() as session:
+        if await _zodiac_day_taken(session, d):
+            return "covered"
+        live = await _zodiac_live_signs(session)
+        last = await _zodiac_last_dates(session)
+    season = zodiac.sign_for(d)
+    start, _end = zodiac.season_bounds(d)
+    if start == d:
+        if season.key in live:
+            return "covered"
+        post = await generate_zodiac_look(
+            sm, deps, s, sign=season.key, occasion=OCCASION_SEASON, now=now
+        )
+        outcome = OCCASION_SEASON
+    elif d.isoweekday() in s.autopost_zodiac_weekday_list:
+        pick = pick_weekly_sign(season, live, last)
+        if pick is None:
+            return "skip"
+        post = await generate_zodiac_look(
+            sm, deps, s, sign=pick.key, occasion=OCCASION_WEEKLY, now=now
+        )
+        outcome = OCCASION_WEEKLY
+    else:
+        return "skip"
+    if post is None:
+        return "covered"
+    if on_draft is not None and post.status == AutopostStatus.DRAFT.value:
+        await on_draft(post)
+    return outcome
+
+
+def next_zodiac_auto_date(
+    today: date, weekdays: Sequence[int], *, today_taken: bool, horizon_days: int = 400
+) -> date | None:
+    """Ближайший день, когда крон рубрики что-то соберёт: смена знака или день недели из
+    настройки. Сегодня учитывается, только если день ещё не занят."""
+    for i in range(horizon_days):
+        d = today + timedelta(days=i)
+        if i == 0 and today_taken:
+            continue
+        if zodiac.season_bounds(d)[0] == d or d.isoweekday() in weekdays:
+            return d
+    return None
+
+
+# ── покрытие знаков и страница «Звёзды» в CRM (§18.8) ────────────────────────────────────────
+
+#: Пороги вердикта покрытия (BA): сильных вещей в группе для `ok` / `thin`.
+COVERAGE_OK = {"TOPS": 6, "BOTTOMS": 6, "FOOTWEAR": 6, "OUTERWEAR": 2, "DRESSES": 4}
+COVERAGE_THIN = {"TOPS": 4, "BOTTOMS": 4, "FOOTWEAR": 4, "OUTERWEAR": 1, "DRESSES": 2}
+COVERAGE_TAGGED_OK = 0.7
+COVERAGE_CONNECTORS_OK = 3
+COVERAGE_HERO_OK = 2
+COVERAGE_HERO_THIN = 1
+_GROUP_GEN = {
+    "TOPS": "верха",
+    "BOTTOMS": "низа",
+    "DRESSES": "платьев",
+    "OUTERWEAR": "верхней одежды",
+    "FOOTWEAR": "обуви",
+}
+
+
+def zodiac_verdict(
+    groups: Mapping[str, Mapping[str, int]],
+    tagged_share: float,
+    hero_candidates: int,
+    connectors: int,
+    *,
+    cold: bool,
+) -> tuple[str, list[str]]:
+    """`ok` | `thin` | `none` по порогам §18.8 и заметки по-русски («мало обуви», «не размечено
+    40%»). Верхняя одежда требуется только в холод («ощущается как» ≤ 12° хоть в одном городе);
+    платья заменяются парой верх + низ."""
+
+    def strong(group: str) -> int:
+        return int(groups.get(group, {}).get("strong", 0))
+
+    def level(mins: Mapping[str, int], hero_min: int, *, strict: bool) -> bool:
+        core = all(strong(g) >= mins[g] for g in ("TOPS", "BOTTOMS", "FOOTWEAR"))
+        outer = not cold or strong("OUTERWEAR") >= mins["OUTERWEAR"]
+        dresses = strong("DRESSES") >= mins["DRESSES"] or (
+            strong("TOPS") >= mins["TOPS"] and strong("BOTTOMS") >= mins["BOTTOMS"]
+        )
+        extra = (
+            tagged_share >= COVERAGE_TAGGED_OK and connectors >= COVERAGE_CONNECTORS_OK
+            if strict
+            else True
+        )
+        return core and outer and dresses and hero_candidates >= hero_min and extra
+
+    notes: list[str] = []
+    for group in ("TOPS", "BOTTOMS", "FOOTWEAR"):
+        if strong(group) < COVERAGE_OK[group]:
+            notes.append(("нет " if strong(group) == 0 else "мало ") + _GROUP_GEN[group])
+    if cold and strong("OUTERWEAR") < COVERAGE_OK["OUTERWEAR"]:
+        notes.append(("нет " if strong("OUTERWEAR") == 0 else "мало ") + _GROUP_GEN["OUTERWEAR"])
+    if strong("DRESSES") < COVERAGE_OK["DRESSES"] and not (
+        strong("TOPS") >= COVERAGE_OK["TOPS"] and strong("BOTTOMS") >= COVERAGE_OK["BOTTOMS"]
+    ):
+        notes.append(("нет " if strong("DRESSES") == 0 else "мало ") + _GROUP_GEN["DRESSES"])
+    if tagged_share < COVERAGE_TAGGED_OK:
+        notes.append(f"не размечено {round((1 - tagged_share) * 100)}%")
+    if connectors < COVERAGE_CONNECTORS_OK:
+        notes.append("мало магазинов")
+    if hero_candidates < COVERAGE_HERO_OK:
+        notes.append("нет hero-вещи" if hero_candidates == 0 else "одна hero-вещь")
+    if level(COVERAGE_OK, COVERAGE_HERO_OK, strict=True):
+        return "ok", notes
+    if level(COVERAGE_THIN, COVERAGE_HERO_THIN, strict=False):
+        return "thin", notes
+    return "none", notes
+
+
+async def zodiac_coverage(
+    session: AsyncSession, deps: Deps, s: Settings, *, now: datetime | None = None
+) -> dict[str, dict[str, Any]]:
+    """Покрытие каталога по знакам (§18.8): сильные вещи (скор ≥ порога) по группам в пуле 18.4
+    без стилиста, доля размеченных в пуле, кандидаты в hero, магазины сильных вещей и вердикт.
+    Погода дня, если есть, иначе без сезонного фильтра. Ключ — знак."""
+    now = now or _now()
+    temps, snaps, _conds = await _weather3(deps, s)
+    cond = conditions_from(_avg_snapshot(snaps)) if snaps else None
+    cold = any(t is not None and t <= ZODIAC_COLD_FEELS_C for t in temps.values())
+    excluded = parse_disabled(s.autopost_excluded_connectors)
+    base_pool, base_boxed = await _look_pool(session, now, excluded_connectors=excluded)
+    connector_by_store: dict[int, str] = {}
+    out: dict[str, dict[str, Any]] = {}
+    for prof in zodiac.profiles():
+        pool: Pool = dict(base_pool)
+        boxed = set(base_boxed)
+        await _zodiac_pool_extra(
+            session, now, pool, boxed, prof, cond, excluded_connectors=excluded
+        )
+        pool = {pid: v for pid, v in pool.items() if season_ok(v[0].category_key, cond)}
+        features, _names = await stylist.load_context(session, pool)
+        dropped = zodiac.apply_exclusions(
+            {pid: group for pid, (_p, group) in pool.items()}, features, prof
+        )
+        tagged = [pid for pid in pool if pid in features]
+        kept = [pid for pid in tagged if pid not in dropped]
+        scores = {pid: zodiac.score(features[pid], prof) for pid in kept}
+        groups: dict[str, dict[str, int]] = {g: {"strong": 0, "total": 0} for g in LOOK_GROUPS}
+        for _pid, (_prod, group) in pool.items():
+            groups[group]["total"] += 1
+        strong_ids = [pid for pid in kept if zodiac.is_strong(scores[pid])]
+        for pid in strong_ids:
+            groups[pool[pid][1]]["strong"] += 1
+        hero_candidates = sum(1 for pid in kept if zodiac.is_hero(scores[pid]))
+        store_ids = {int(pool[pid][0].store_id) for pid in strong_ids}
+        missing = sorted(store_ids - set(connector_by_store))
+        if missing:
+            rows = await session.execute(
+                select(ShopStore.id, ShopStore.connector_key).where(ShopStore.id.in_(missing))
+            )
+            connector_by_store.update({int(sid): str(key) for sid, key in rows.all()})
+        connectors = len({connector_by_store.get(sid, str(sid)) for sid in store_ids})
+        total = len(pool)
+        tagged_share = round(len(tagged) / total, 2) if total else 0.0
+        verdict, notes = zodiac_verdict(
+            groups, tagged_share, hero_candidates, connectors, cold=cold
+        )
+        out[prof.key] = {
+            "groups": groups,
+            "tagged_share": tagged_share,
+            "hero_candidates": hero_candidates,
+            "connectors": connectors,
+            "verdict": verdict,
+            "notes": notes,
+        }
+    return out
+
+
+async def zodiac_coverage_cached(
+    session: AsyncSession, deps: Deps, s: Settings, *, now: datetime | None = None
+) -> dict[str, dict[str, Any]]:
+    """Покрытие из Valkey (`ZODIAC_COVERAGE_KEY`, 5 минут), иначе считается и кладётся. Valkey
+    недоступен — считается без кэша: страница CRM важнее кэша."""
+    try:
+        raw = await deps.redis.get(ZODIAC_COVERAGE_KEY)
+    except Exception:  # noqa: BLE001 — Valkey лёг: считаем без кэша
+        raw = None
+    if raw:
+        try:
+            cached = json.loads(raw)
+            if isinstance(cached, dict) and set(cached) == set(_BY_SIGN):
+                # Security L-2 (16.10): кривая запись в кэше не должна давать 500 до конца TTL,
+                # поэтому форма проверяется здесь, а не при сборке страницы; не прошла — пересчёт.
+                for entry in cached.values():
+                    schemas.ZodiacCoverageOut.model_validate(entry)
+                return cast(dict[str, dict[str, Any]], cached)
+        except (ValueError, ValidationError):
+            _log.warning("autopost zodiac: coverage cache unreadable, recomputing")
+    fresh = await zodiac_coverage(session, deps, s, now=now)
+    try:
+        await deps.redis.set(ZODIAC_COVERAGE_KEY, json.dumps(fresh), ex=ZODIAC_COVERAGE_TTL_SEC)
+    except Exception:  # noqa: BLE001
+        _log.warning("autopost zodiac: coverage cache write failed")
+    return fresh
+
+
+_BY_SIGN = {p.key: p for p in zodiac.profiles()}
+
+
+def _post_ref(p: AutopostPost) -> schemas.ZodiacPostRef:
+    return schemas.ZodiacPostRef(
+        id=p.id,
+        status=cast(schemas.StatusLit, p.status),
+        for_date=p.for_date,
+        published_at=p.published_at,
+        occasion=p.occasion,
+        fail_reason=p.fail_reason,
+    )
+
+
+async def zodiac_page(
+    session: AsyncSession, deps: Deps, s: Settings, *, now: datetime | None = None
+) -> schemas.ZodiacPageOut:
+    """`GET /admin/autopost/zodiac` (§18.8): сегодня, сезон и следующий знак, расписание,
+    12 карточек с покрытием (кэш), живым и последним постом."""
+    now = now or _now()
+    today = scheduling.msk_date(now)
+    season = zodiac.sign_for(today)
+    start, end = zodiac.season_bounds(today)
+    nxt, nxt_start = zodiac.next_change(today)
+    coverage = await zodiac_coverage_cached(session, deps, s, now=now)
+    posts = list(
+        await session.scalars(
+            select(AutopostPost)
+            .where(AutopostPost.kind == AutopostKind.ZODIAC_LOOK.value)
+            .order_by(AutopostPost.id.desc())
+        )
+    )
+    live: dict[str, AutopostPost] = {}
+    last: dict[str, AutopostPost] = {}
+    totals: dict[str, int] = {}
+    for p in posts:
+        key = p.sign or ""
+        totals[key] = totals.get(key, 0) + 1
+        if key not in last:
+            last[key] = p
+        if p.status in _ZODIAC_LIVE and key not in live:
+            live[key] = p
+    weekdays = s.autopost_zodiac_weekday_list
+    enabled = bool(s.autopost_zodiac_enabled and s.autopost_enabled)
+    next_auto = (
+        next_zodiac_auto_date(today, weekdays, today_taken=await _zodiac_day_taken(session, today))
+        if enabled
+        else None
+    )
+    signs: list[schemas.ZodiacSignOut] = []
+    for prof in zodiac.profiles():
+        cov = coverage.get(prof.key) or {}
+        signs.append(
+            schemas.ZodiacSignOut(
+                key=prof.key,
+                name=prof.name,
+                name_gen=prof.name_gen,
+                name_dat=prof.name_dat,
+                glyph=prof.glyph,
+                starts=prof.starts_text,
+                ends=prof.ends_text,
+                dates_text=zodiac.dates_text(prof),
+                archetype=prof.archetype,
+                palette=list(prof.palette),
+                words=schemas.ZodiacWordsOut(
+                    colors=prof.words.colors,
+                    materials=prof.words.materials,
+                    style=prof.words.style,
+                    avoid=prof.words.avoid,
+                ),
+                hero_rule=prof.hero_rule,
+                is_season=prof.key == season.key,
+                coverage=schemas.ZodiacCoverageOut.model_validate(cov)
+                if cov
+                else schemas.ZodiacCoverageOut(),
+                live_post=_post_ref(live[prof.key]) if prof.key in live else None,
+                last_post=_post_ref(last[prof.key]) if prof.key in last else None,
+                posts_total=totals.get(prof.key, 0),
+            )
+        )
+    return schemas.ZodiacPageOut(
+        today=today,
+        season=schemas.ZodiacSeasonOut(
+            key=season.key, name=season.name, glyph=season.glyph, starts=start, ends=end
+        ),
+        next=schemas.ZodiacNextOut(key=nxt.key, name=nxt.name, glyph=nxt.glyph, starts=nxt_start),
+        schedule=schemas.ZodiacScheduleOut(
+            enabled=s.autopost_zodiac_enabled,
+            autopost_enabled=s.autopost_enabled,
+            weekdays=weekdays,
+            next_auto=next_auto,
+        ),
+        signs=signs,
+    )
 
 
 async def regenerate_daily_look_members(
@@ -2212,21 +3136,25 @@ async def regenerate(
             t for t in await _active_text_templates(session, kind) if t.id != p.text_template_id
         ]
         rnd.shuffle(others)
-        new_text = _pick_text(others, values)
+        if kind == AutopostKind.ZODIAC_LOOK:
+            # D-184: случайный «Другой текст» держится повода поста; явный выбор шаблона выше
+            # пускает любой шаблон вида.
+            others = zodiac_templates_for(others, p.occasion or OCCASION_MANUAL)
+        new_text = _pick_text(others, values, kind)
         if new_text is None:
             raise AppError("autopost_no_other_template", "Другого подходящего шаблона нет.", 409)
     if new_text is not None:
         # Тот же набор проверок, что у правки руками (tester L-4): шаблон мог пройти проверку на
         # примерах, а на настоящих значениях дать перебор длины или запрещённое слово. 422 до
         # любых изменений — пост и его креатив остаются прежними.
-        placeholders.raise_first(placeholders.check_post_text(new_text[1]))
+        placeholders.raise_first(placeholders.check_post_text(new_text[1], kind))
 
     if creative_template_id is not None:
         creative = await session.get(AutopostCreativeTemplate, creative_template_id)
         if creative is None or creative.kind != p.kind or not creative.is_active:
             raise AppError("autopost_creative_not_found", "Шаблон креатива не найден.", 404)
         old_scene = p.scene_key
-        if kind == AutopostKind.DAILY_LOOK:
+        if is_look_kind(kind):
             pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
             if pl is None:
                 raise AppError("autopost_no_look", "У поста нет образа: собери день заново.", 409)
@@ -2300,7 +3228,7 @@ async def set_layout(
     вещей готовы: редактор в CRM до этого закрыт, а сырые фото раскладывать не из чего."""
     p = await _locked(session, post_id)
     _check(p, version, _EDITABLE)
-    if p.kind != AutopostKind.DAILY_LOOK.value:
+    if not is_look_kind(p.kind):
         raise AppError("autopost_layout_unsupported", "Раскладка — только у образа дня.", 409)
     pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
     if pl is None:
@@ -2440,7 +3368,7 @@ async def clear_custom_image(
         # «Опубликовать» (tester §15 M-1), иначе крон унесёт в канал образ из сырых фото.
         if not p.image_key:
             raise AppError("autopost_no_image", "Собранного креатива нет: сними с публикации.", 409)
-        if p.kind == AutopostKind.DAILY_LOOK.value:
+        if is_look_kind(p.kind):
             pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
             if not _packshot_ready(p, pl, _now()):
                 raise AppError(
@@ -2532,7 +3460,7 @@ async def photos_zip(session: AsyncSession, deps: Deps, *, post_id: int) -> byte
     все они уже сжаты."""
     p = await get_post(session, post_id)
     files: list[tuple[str, bytes]] = []
-    if p.kind == AutopostKind.DAILY_LOOK.value:
+    if is_look_kind(p.kind):
         pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
         ids = packshot_state.member_ids(pl.members) if pl is not None else []
         photos = {prod.id: data for prod, data in await look_photos(session, deps, p)}
@@ -2626,7 +3554,15 @@ async def send_post(
             await session.commit()
         else:
             today = scheduling.msk_date(now)
-            if is_deal and scheduling.deal_yields_to_look(
+            # §12.2 и владелец 16.10: внеочередной образ и ручной пост рубрики уходят сразу — ни
+            # паузы, ни «кто-то публикуется», ни ожидания образа дня; расписание остальных они не
+            # двигают (tester 16.10 H-1: иначе ручной пост в паузе после образа дня крутился в
+            # петле `rescheduled` на `now`).
+            immediate = p.out_of_turn or _zodiac_manual(p)
+            # Образ дня первым: сделка и пост крона рубрики (§18.1, tester 16.10 M-1) ждут
+            # неушедший образ своего дня.
+            yields = is_deal or (p.kind == AutopostKind.ZODIAC_LOOK.value and not immediate)
+            if yields and scheduling.deal_yields_to_look(
                 now, look_pending=await _look_pending(session, today)
             ):
                 # Образ дня первым (tester M-2): пока образ этого дня в черновике или одобрен,
@@ -2645,7 +3581,7 @@ async def send_post(
             recent = await session.scalar(
                 select(func.max(AutopostPost.published_at)).where(
                     AutopostPost.id != p.id,
-                    AutopostPost.out_of_turn.is_(False),  # не двигает остальных (§12.2)
+                    *_moves_others(),  # не двигают остальных (§12.2, ручной пост рубрики)
                     AutopostPost.status.in_(
                         [AutopostStatus.PUBLISHED.value, AutopostStatus.REMOVED.value]
                     ),
@@ -2654,13 +3590,12 @@ async def send_post(
             publishing = await session.scalar(
                 select(func.count(AutopostPost.id)).where(
                     AutopostPost.id != p.id,
-                    AutopostPost.out_of_turn.is_(False),
+                    *_moves_others(),
                     AutopostPost.status == AutopostStatus.PUBLISHING.value,
                 )
             )
-            # §12.2: внеочередной уходит сразу — ни паузы, ни «кто-то публикуется». Две отправки
-            # всё равно не пересекаются: advisory-лок выше.
-            if not p.out_of_turn and (publishing or (recent is not None and now - recent < gap)):
+            # Две отправки всё равно не пересекаются: advisory-лок выше.
+            if not immediate and (publishing or (recent is not None and now - recent < gap)):
                 p.scheduled_for = await _schedule(session, s, p, now=now)
                 _touch(p)
                 await session.commit()
@@ -2671,6 +3606,7 @@ async def send_post(
             p.attempts += 1
             _touch(p)
             image_key, text, kind = creative_key(p), p.text, AutopostKind(p.kind)
+            sign = p.sign
             public_id = await _public_id(session, p)
             await session.commit()
     if gone_keys is not None:
@@ -2685,7 +3621,7 @@ async def send_post(
     except Exception:  # noqa: BLE001
         result = telegram.SendResult("rejected", error="креатив не читается из хранилища")
     else:
-        button = links.button(s, kind, public_id)
+        button = links.button(s, kind, public_id, sign=sign)
         retries = 0
         while True:
             result = await telegram.send_photo(s, s.tg_channel_chat_id, image, text, button)
@@ -2729,7 +3665,7 @@ async def tick(
     """Крон-страховка: просрочка образа дня в 23:59 МСК, сгоревшие посты о сделках (7 дней с
     создания), зависшие `publishing`, и одобренные посты, чья отложенная задача не дошла."""
     now = now or _now()
-    stats = {"expired": 0, "deals_expired": 0, "stale": 0, "sent": 0}
+    stats = {"expired": 0, "deals_expired": 0, "stale": 0, "sent": 0, "zodiac_expired": 0}
     deal_keys: list[str] = []
     today = scheduling.msk_date(now)
     msk_now = now.astimezone(UTC) + scheduling.MSK
@@ -2753,6 +3689,36 @@ async def tick(
             )
         )
         stats["expired"] = int(getattr(res, "rowcount", 0) or 0)
+        # D-184 (§18.5): рубрика знака. Сезонный пост сгорает как образ дня, «знак дня» и ручной
+        # через два дня после `for_date` (погода устаревает), тем же правилом 23:59 МСК.
+        late = today - timedelta(days=ZODIAC_POST_DAYS)
+        late_cond = AutopostPost.for_date <= late if day_over else AutopostPost.for_date < late
+        for cond_expr, reason in (
+            (
+                and_(AutopostPost.occasion == OCCASION_SEASON, expire_cond),
+                "не одобрен до конца дня смены знака",
+            ),
+            (
+                and_(AutopostPost.occasion != OCCASION_SEASON, late_cond),
+                "не одобрен за два дня: погода устарела",
+            ),
+        ):
+            res = await session.execute(
+                update(AutopostPost)
+                .where(
+                    AutopostPost.kind == AutopostKind.ZODIAC_LOOK.value,
+                    AutopostPost.status.in_(_EDITABLE),
+                    cond_expr,
+                )
+                .values(
+                    status=AutopostStatus.EXPIRED.value,
+                    fail_reason=reason,
+                    scheduled_for=None,
+                    version=AutopostPost.version + 1,
+                    updated_at=now,
+                )
+            )
+            stats["zodiac_expired"] += int(getattr(res, "rowcount", 0) or 0)
         # Посты о сделках, не ушедшие за 7 дней (security M-2): черновик, одобренный и
         # несостоявшийся сгорают, копия фото вещи и креатив удаляются. Оригинал фото к этому
         # времени уже удалил ретеншн — копия не должна его пережить.
@@ -2868,7 +3834,10 @@ async def post_look_out(
     row = (
         await session.execute(
             select(
-                AutopostPost.packshots, AutopostPost.scene_key, AutopostCreativeTemplate.geometry
+                AutopostPost.packshots,
+                AutopostPost.scene_key,
+                AutopostCreativeTemplate.geometry,
+                AutopostPost.occasion,
             )
             .outerjoin(
                 AutopostCreativeTemplate,
@@ -2880,6 +3849,8 @@ async def post_look_out(
         )
     ).first()
     packshots = row[0] if row else None
+    # D-184: знак образа рубрики (приложению, этап 2); у образа дня всё null.
+    prof = zodiac.by_key(pl.sign) if pl.sign else None
     # §14.4: собранная сцена (ключ уникален на каждую перерисовку, кэш CDN не мешает) и размер
     # её холста из геометрии шаблона — приложению для пропорции кадра.
     scene_url = storage.url(row[1]) if row and row[1] else None
@@ -2897,6 +3868,11 @@ async def post_look_out(
         ),
         scene_url=scene_url,
         scene=scene_out,
+        sign=schemas.PostSignOut(key=prof.key, name=prof.name, glyph=prof.glyph)
+        if prof is not None
+        else None,
+        occasion=str(row[3]) if prof is not None and row is not None and row[3] else None,
+        archetype=prof.archetype if prof is not None else None,
         members=[
             schemas.PostLookMemberOut(
                 product=cards.get(int(m["product_id"])),

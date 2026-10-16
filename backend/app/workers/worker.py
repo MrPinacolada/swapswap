@@ -20,6 +20,7 @@ from app.services.storage import make_storage
 from app.workers.autopost import (
     autopost_generate_daily,
     autopost_generate_deals,
+    autopost_generate_zodiac,
     autopost_gpt_image,
     autopost_packshot,
     autopost_send,
@@ -258,6 +259,9 @@ class WorkerSettings:
         # единственный свободный ряд (:x9). Образ дня 04:09 (07:09 МСК), сделки 04:19 (07:19 МСК).
         cron(autopost_generate_daily, hour=4, minute=9),
         cron(autopost_generate_deals, hour=4, minute=19),
+        # D-184 (§18.5): рубрика знака 04:29 UTC (07:29 МСК), после образа дня и сделок; флаги
+        # `AUTOPOST_ENABLED` и `AUTOPOST_ZODIAC_ENABLED` проверяет сама задача.
+        cron(autopost_generate_zodiac, hour=4, minute=29),
         # Страховка: просрочка образа дня (тик 20:59 UTC = 23:59 МСК), зависшие отправки,
         # одобренные посты без дошедшей отложенной задачи. Без флага делает только уборку.
         cron(autopost_tick, minute={29, 59}),

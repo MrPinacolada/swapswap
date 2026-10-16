@@ -51,12 +51,12 @@ from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.core.errors import AppError
 from app.models.autopost import AutopostPost, PostLook
-from app.models.enums import AdminAuditAction, AutopostKind
+from app.models.enums import AdminAuditAction, AutopostKind, is_look_kind
 from app.models.feature_usage import FeatureUsage
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_product_features import ShopProductFeatures
 from app.services import shop_service
-from app.services.autopost import geometry, header, render, stylist, wording
+from app.services.autopost import geometry, header, render, stylist, wording, zodiac
 from app.services.autopost import gpt_image_state as gs
 from app.services.autopost import service as svc
 from app.services.storage import StorageProvider
@@ -215,7 +215,7 @@ def build_payload(
     weather = [part for part in (wording.temps_line(pl.temps), values.get("weather")) if part]
     payload: dict[str, Any] = {
         "format": "portrait_2_3",
-        "day_label": _cap(wording.weekday_in(d)),
+        "day_label": _cap(rubric_label(p, values) or wording.weekday_in(d)),
         "weather_line": " · ".join(weather) or None,
         "title": _cap(title),
         "items": items,
@@ -230,11 +230,38 @@ def build_payload(
     return payload
 
 
+def rubric_label(p: AutopostPost, values: Mapping[str, str | None]) -> str | None:
+    """D-184: «Образ для Скорпиона» у поста рубрики (из `values.rubric`, иначе по знаку поста);
+    `None` у образа дня."""
+    if p.kind != AutopostKind.ZODIAC_LOOK.value:
+        return None
+    rubric = values.get("rubric")
+    if rubric:
+        return rubric
+    prof = zodiac.by_key(p.sign)
+    return prof.rubric if prof is not None else None
+
+
+def header_style(p: AutopostPost) -> tuple[str, str | None]:
+    """`(eyebrow, glyph)` шапки постера: у рубрики имя знака прописными и глиф, у образа дня
+    «ОБРАЗ ДНЯ» без глифа."""
+    prof = zodiac.by_key(p.sign) if p.kind == AutopostKind.ZODIAC_LOOK.value else None
+    if prof is None:
+        return header.EYEBROW, None
+    return prof.name.upper(), prof.glyph
+
+
 def day_line(p: AutopostPost, pl: PostLook, values: Mapping[str, str | None]) -> str:
     """Строка шапки «В четверг · Москва +12° · Казань +12° · Питер +11° · облачно» — как `meta`
     креатива: день с заглавной, температуры трёх городов, слово погоды. Рисуется нашим шрифтом
     (`header.overlay_header`), не моделью. Есть `meta` образа — берём её: там погода по городам,
-    когда она разная (владелец 10.10); у старых постов без неё — как раньше."""
+    когда она разная (владелец 10.10); у старых постов без неё — как раньше. D-184: у рубрики
+    «Образ для Скорпиона · с 23 октября по 21 ноября»."""
+    rubric = rubric_label(p, values)
+    if rubric:
+        prof = zodiac.by_key(p.sign)
+        dates = values.get("sign_dates") or (zodiac.dates_text(prof) if prof else None)
+        return " · ".join(part for part in (_cap(rubric), dates) if part)
     meta = values.get("meta")
     if meta:
         return _cap(meta)
@@ -437,7 +464,7 @@ async def start(
     возвращается в бюджет, запись `failed`."""
     p = await svc._locked(session, post_id)
     svc._check(p, version, svc._EDITABLE)
-    if p.kind != AutopostKind.DAILY_LOOK.value:
+    if not is_look_kind(p.kind):
         raise AppError("autopost_gpt_image_unsupported", "Картинка GPT: только у образа дня.", 409)
     reason = gs.unavailable_reason(s)
     if reason is not None:
@@ -686,12 +713,15 @@ async def run(
         # закрашенных зон A и C; модель рисовала знак каждый раз иначе, а текст подвала клеила к
         # левому краю.
         subtitle = payload.get("subtitle")
+        eyebrow, glyph = header_style(p)
         png = await asyncio.to_thread(
             header.overlay,
             gen.png,
             day_line=day_line(p, pl, values),
             title=str(payload["title"]),
             subtitle=str(subtitle) if subtitle else None,
+            eyebrow=eyebrow,
+            glyph=glyph,
         )
         jpeg = await asyncio.to_thread(render.prepare_custom_image, png)
     except render.RenderError as exc:

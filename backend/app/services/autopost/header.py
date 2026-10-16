@@ -91,6 +91,11 @@ PAPER_FADE = 14
 MARK_FONT = "Unbounded_800ExtraBold.ttf"
 SERIF_FONT = "PlayfairDisplay[wght].ttf"
 SERIF_ITALIC_FONT = "PlayfairDisplay-Italic[wght].ttf"
+#: D-184: глифы знаков зодиака (U+2648..U+2653) — подмножество Noto Sans Symbols (OFL,
+#: `assets/fonts/OFL-NotoSansSymbols.txt`). У Playfair этих символов нет.
+GLYPH_FONT = "NotoSansSymbols-Zodiac.ttf"
+#: Зазор между глифом знака и надписью (на холсте 1024).
+GLYPH_GAP = 10
 MARK_TRACKING = -0.045  # em, как у вордмарка лендинга
 
 #: Шапка на холсте 1024 в ширину (по референсу): левое поле, верх вордмарка и его размер,
@@ -208,9 +213,38 @@ def _draw_tracked_right(
     return round(x)
 
 
-def draw_header(im: Image.Image, day_line: str) -> None:
+def _draw_glyph(
+    d: ImageDraw.ImageDraw,
+    glyph: str,
+    *,
+    right: int,
+    center_y: int,
+    f_eye: ImageFont.FreeTypeFont,
+    k: float,
+) -> None:
+    """Глиф знака слева от надписи (D-184): в высоту заглавной буквы надписи, тем же цветом, с
+    зазором `GLYPH_GAP`. Кегль подбирается по высоте глифа, а не берётся как у текста: у
+    символьного шрифта знаки выше капители антиквы."""
+    cap = f_eye.getbbox("О", anchor="ls")
+    target = max(1, -cap[1])  # высота заглавной над базовой линией
+    probe = _font(GLYPH_FONT, int(f_eye.size))
+    probe_h = max(1, -probe.getbbox(glyph, anchor="ls")[1])
+    f_glyph = _font(GLYPH_FONT, max(1, round(int(f_eye.size) * target / probe_h)))
+    b = f_glyph.getbbox(glyph, anchor="ls")
+    ascent, descent = f_eye.getmetrics()
+    baseline = center_y - (ascent - descent) / 2 + ascent
+    x = right - round(GLYPH_GAP * k) - b[2]
+    d.text((x, baseline), glyph, font=f_glyph, fill=INK, anchor="ls")
+
+
+def draw_header(
+    im: Image.Image, day_line: str, *, eyebrow: str = EYEBROW, glyph: str | None = None
+) -> None:
     """Шапка на месте: вордмарк, «ОБРАЗ ДНЯ» с линией, строка дня и погоды (`day_line` уже
-    собрана как «В четверг · Москва +12° · …»). Координаты масштабируются от ширины холста."""
+    собрана как «В четверг · Москва +12° · …»). Координаты масштабируются от ширины холста.
+
+    D-184: у рубрики вместо «ОБРАЗ ДНЯ» имя знака прописными (`eyebrow`) и его глиф слева
+    (`glyph`); линия как была. Без этих аргументов шапка образа дня прежняя, байт в байт."""
     k = im.width / BASE_W
     d = ImageDraw.Draw(im)
     draw_mark(im, round(MARGIN * k), round(MARK_TOP * k), max(1, round(MARK_SIZE * k)))
@@ -226,8 +260,10 @@ def draw_header(im: Image.Image, day_line: str) -> None:
         _text(d, (round(MARGIN * k), round(DAY_TOP * k)), day_line, f_day, INK)
     f_eye = _font(SERIF_FONT, max(1, round(EYEBROW_SIZE * k)), variation="Medium")
     left = _draw_tracked_right(
-        d, round(EYEBROW_RIGHT * k), round(EYEBROW_CENTER_Y * k), EYEBROW, f_eye
+        d, round(EYEBROW_RIGHT * k), round(EYEBROW_CENTER_Y * k), eyebrow, f_eye
     )
+    if glyph:
+        _draw_glyph(d, glyph, right=left, center_y=round(EYEBROW_CENTER_Y * k), f_eye=f_eye, k=k)
     rule_x0 = round(EYEBROW_RIGHT * k) + round(RULE_GAP * k)
     rule_x1 = round(RULE_RIGHT * k)
     if rule_x1 > rule_x0 and left > 0:
@@ -420,12 +456,21 @@ def place_body(canvas: Image.Image, band: Image.Image) -> None:
     canvas.paste(body, (x, y), mask)
 
 
-def overlay(png: bytes, *, day_line: str, title: str, subtitle: str | None) -> bytes:
+def overlay(
+    png: bytes,
+    *,
+    day_line: str,
+    title: str,
+    subtitle: str | None,
+    eyebrow: str = EYEBROW,
+    glyph: str | None = None,
+) -> bytes:
     """PNG картинки GPT (2:3) → PNG поста 4:5: бумага эталонного тона, наша шапка, коллаж модели
     в середине, наш подвал внизу. Шапку и подвал модели не берём: она рисует их как на
     референсе, чтобы держать место (с пустой зоной она клала туда вещи), а граница коллажа —
     `zone_bounds`. Тот же вход — те же байты. Нечитаемые байты — `RenderError`, как у
-    `render.prepare_custom_image`."""
+    `render.prepare_custom_image`. `eyebrow`/`glyph` — шапка рубрики знака (D-184); без них
+    образ дня как был."""
     try:
         im = Image.open(io.BytesIO(png))
         im.load()
@@ -437,7 +482,7 @@ def overlay(png: bytes, *, day_line: str, title: str, subtitle: str | None) -> b
     band = warm_paper(rgb, sample).crop((0, a_bottom, rgb.width, max(a_bottom + 1, c_top)))
     canvas = Image.new("RGB", (rgb.width, round(rgb.width * BUBBLE_H / BUBBLE_W)), PAPER)
     place_body(canvas, band)
-    draw_header(canvas, day_line)
+    draw_header(canvas, day_line, eyebrow=eyebrow, glyph=glyph)
     draw_footer(canvas, title, subtitle)
     buf = io.BytesIO()
     canvas.save(buf, "PNG", optimize=False)

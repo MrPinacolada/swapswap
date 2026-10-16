@@ -16,7 +16,7 @@ import html
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.core.errors import AppError
 from app.models.enums import AutopostKind
@@ -51,6 +51,26 @@ BANNED_WORDS: tuple[str, ...] = (
 )
 EM_DASH = "—"
 
+#: D-184, §18.4 п.3: рубрика знака — про характер и вкус, не гороскоп. Основы слов и обороты
+#: прогнозов запрещены в шаблонах `zodiac_look`, в правке текста такого поста, во фразе
+#: настроения стилиста и в текстах профилей знаков. Проверка — по нормализованному тексту
+#: (`_normalized` плюс «ё» → «е»), подстрокой, как `BANNED_WORDS`.
+ZODIAC_BANNED_STEMS: tuple[str, ...] = (
+    "гороскоп",
+    "прогноз",
+    "предсказ",
+    "обеща",
+    "судьб",
+    "асцендент",
+    "ретроград",
+    "удач",
+    "ждет тебя",
+    "звезды говорят",
+    "звезды велят",
+    "звезды сулят",
+    "звезды подскажут",
+)
+
 
 @dataclass(frozen=True)
 class Placeholder:
@@ -60,6 +80,29 @@ class Placeholder:
     required: bool
     example: str
 
+
+#: D-184: плейсхолдеры знака поверх реестра образа дня. `sign` обязателен (любая его форма,
+#: см. `REQUIRED_ALIASES`); `items` у рубрики необязателен: сезонный шаблон говорит о знаке, а
+#: вещи остаются на креативе.
+_ZODIAC_PLACEHOLDERS: tuple[Placeholder, ...] = (
+    Placeholder("sign", "Знак", "Имя знака, именительный", True, "Скорпион"),
+    Placeholder("sign_gen", "Знак, родительный", "«Образ для …»", False, "Скорпиона"),
+    Placeholder("sign_dat", "Знак, дательный", "«… к лицу»", False, "Скорпиону"),
+    Placeholder(
+        "sign_dates",
+        "Даты знака",
+        "Словами, без тире; после перевода строки подставится с заглавной",
+        False,
+        "с 23 октября по 21 ноября",
+    ),
+    Placeholder(
+        "archetype",
+        "Характер знака",
+        "Одна-две фразы о вкусе и одежде из профиля знака",
+        False,
+        "Чёрный, бордо и тёмно-синий: кожа, бархат и чёткий силуэт без лишних деталей.",
+    ),
+)
 
 REGISTRY: dict[AutopostKind, tuple[Placeholder, ...]] = {
     AutopostKind.DAILY_LOOK: (
@@ -129,11 +172,22 @@ REGISTRY: dict[AutopostKind, tuple[Placeholder, ...]] = {
         ),
     ),
 }
+REGISTRY[AutopostKind.ZODIAC_LOOK] = (
+    *(
+        replace(p, required=False) if p.name == "items" else p
+        for p in REGISTRY[AutopostKind.DAILY_LOOK]
+    ),
+    *_ZODIAC_PLACEHOLDERS,
+)
 
 
 #: Обязательный плейсхолдер считается на месте, если стоит любая его форма. Сид §8 (шаблоны 2 и
 #: 4) называет город только «в Казани» / «из Казани» — это тот же город, а не его отсутствие.
-REQUIRED_ALIASES: dict[str, frozenset[str]] = {"city": frozenset({"city_in", "city_from"})}
+#: У рубрики знак почти всегда стоит в родительном («Образ для Скорпиона»).
+REQUIRED_ALIASES: dict[str, frozenset[str]] = {
+    "city": frozenset({"city_in", "city_from"}),
+    "sign": frozenset({"sign_gen", "sign_dat"}),
+}
 
 
 def registry(kind: AutopostKind) -> tuple[Placeholder, ...]:
@@ -247,16 +301,28 @@ def _normalized(text: str) -> str:
     return _WS_RE.sub(" ", plain).lower()
 
 
-def _banned_problem(text: str) -> Problem | None:
+def zodiac_banned(text: str) -> list[str]:
+    """Основы гороскопа (`ZODIAC_BANNED_STEMS`) в тексте — по нормализованному тексту без «ё»."""
+    low = _normalized(text).replace("ё", "е")
+    return [w for w in ZODIAC_BANNED_STEMS if w in low]
+
+
+def _banned_problem(text: str, *, zodiac: bool = False) -> Problem | None:
     # Проверка — по тексту ПОСЛЕ раскрытия сущностей: `&#8212;` и `&#x2014;` — то же длинное тире.
     low = _normalized(text)
     found = [w for w in BANNED_WORDS if w in low]
     if EM_DASH in low:
         found.append(EM_DASH)
+    if zodiac:
+        found += [w for w in zodiac_banned(text) if w not in found]
     if not found:
         return None
     shown = ", ".join("длинное тире" if w == EM_DASH else f"«{w}»" for w in found)
     return Problem("autopost_banned_word", f"Запрещённые слова: {shown}.", {"words": found})
+
+
+def _is_zodiac(kind: AutopostKind | None) -> bool:
+    return kind == AutopostKind.ZODIAC_LOOK
 
 
 def caption_length(rendered: str) -> int:
@@ -295,7 +361,7 @@ def check_template(kind: AutopostKind, body: str) -> list[Problem]:
         )
     if (p := _markup_problem(body)) is not None:
         problems.append(p)
-    if (p := _banned_problem(body)) is not None:
+    if (p := _banned_problem(body, zodiac=_is_zodiac(kind))) is not None:
         problems.append(p)
     if not unknown:
         preview = substitute(body, examples(kind))
@@ -311,9 +377,10 @@ def check_template(kind: AutopostKind, body: str) -> list[Problem]:
     return problems
 
 
-def check_post_text(text: str) -> list[Problem]:
+def check_post_text(text: str, kind: AutopostKind | None = None) -> list[Problem]:
     """Правка готовой подписи модератором: тот же набор, только плейсхолдеров быть не должно
-    (значения уже подставлены) и обязательных нет."""
+    (значения уже подставлены) и обязательных нет. `kind=ZODIAC_LOOK` добавляет основы гороскопа
+    (D-184); без вида проверка прежняя."""
     problems: list[Problem] = []
     left = used(text)
     if left:
@@ -326,7 +393,7 @@ def check_post_text(text: str) -> list[Problem]:
         )
     if (p := _markup_problem(text)) is not None:
         problems.append(p)
-    if (p := _banned_problem(text)) is not None:
+    if (p := _banned_problem(text, zodiac=_is_zodiac(kind))) is not None:
         problems.append(p)
     n = caption_length(text)
     if n > CAPTION_LIMIT:

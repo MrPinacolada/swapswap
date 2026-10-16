@@ -5,7 +5,22 @@ import { api, apiBlob, apiForm } from './client'
 // §11 (источник правды для CRM; бэк реализует ровно так). Типы живут здесь, а не в общем
 // types.ts: раздел самодостаточный, и ручки больше нигде не нужны.
 
-export type AutopostKind = 'daily_look' | 'deal_done'
+/** §18 (D-184): `zodiac_look` — образ по знаку зодиака, тот же путь, что у образа дня. */
+export type AutopostKind = 'daily_look' | 'deal_done' | 'zodiac_look'
+
+/** §18.4: повод поста рубрики. `season` — день смены знака, `weekly` — «знак дня» по расписанию,
+ *  `manual` — кнопка в карточке знака. У других видов null. */
+export type AutopostOccasion = 'season' | 'weekly' | 'manual'
+
+/** §18.8: у шаблона текста рубрики метка «для сезонного поста»; у остальных видов null. */
+export type AutopostTemplateOccasion = 'season'
+
+/** Знак на посте (§18.8). Полный профиль знака — `AutopostZodiacSign` в обзоре. */
+export interface AutopostSign {
+  key: string
+  name: string
+  glyph: string
+}
 
 export type AutopostStatus =
   | 'draft'
@@ -36,6 +51,8 @@ export interface AutopostTextTemplate {
   updated_at: string
   /** Кто правил последним. В §11 тип не уточнён: бэк может отдать имя или id. */
   updated_by: string | number | null
+  /** §18.8: `season` — шаблон для поста в день смены знака (только у `zodiac_look`). */
+  occasion: AutopostTemplateOccasion | null
 }
 
 export interface AutopostPreview {
@@ -84,6 +101,8 @@ export interface AutopostLookMember {
   packshot_w: number | null
   packshot_h: number | null
   auto: AutopostAutoPlacement | null
+  /** §18.3: скор вещи под знак 0..1 (только у `zodiac_look`; у образа дня null). */
+  sign_score: number | null
 }
 
 /** §14.2: дельта вещи поверх автораскладки — как раскладка образа в гардеробе: `dx`/`dy` в долях
@@ -162,9 +181,17 @@ export interface AutopostPost {
   decided_by: string | number | null
   decided_at: string | null
   created_at: string
-  /** `stylist` — null у постов, собранных до §13. */
-  look: { members: AutopostLookMember[]; stylist?: AutopostLookStylist | null } | null
+  /** `stylist` — null у постов, собранных до §13. `hero_product_id` — вещь, по которой узнаётся
+   *  знак (§18.4, только у `zodiac_look`). */
+  look: {
+    members: AutopostLookMember[]
+    stylist?: AutopostLookStylist | null
+    hero_product_id: number | null
+  } | null
   deal: AutopostDealInfo | null
+  /** §18.8: знак и повод поста рубрики; у других видов null. */
+  sign: AutopostSign | null
+  occasion: AutopostOccasion | null
   flags: { account_deleted: boolean }
   /** §12.2: внеочередной образ — одобренный уходит сразу, не сгорает в конце дня. */
   out_of_turn: boolean
@@ -197,6 +224,73 @@ export interface AutopostPostPage {
   total: number
 }
 
+// ── §18: обзор рубрики «образы по знакам зодиака» ─────────────────────────────────────────────
+
+export type AutopostZodiacVerdict = 'ok' | 'thin' | 'none'
+
+/** Группы покрытия каталога (§18.8): верх, низ, платья, верхняя одежда, обувь. */
+export type AutopostCoverageGroup = 'TOPS' | 'BOTTOMS' | 'DRESSES' | 'OUTERWEAR' | 'FOOTWEAR'
+
+/** Покрытие каталога под знак: сильные вещи (скор ≥ 0.5) по группам, доля размеченных в пуле,
+ *  кандидаты в hero (скор ≥ 0.7), число магазинов-источников, вердикт BA (§18.8) и заметки
+ *  словами («нет обуви»). Кэш 5 минут на бэке. */
+export interface AutopostCoverage {
+  groups: Record<AutopostCoverageGroup, { strong: number; total: number }>
+  tagged_share: number
+  hero_candidates: number
+  connectors: number
+  verdict: AutopostZodiacVerdict
+  notes: string[]
+}
+
+export interface AutopostZodiacPostRef {
+  id: number
+  status: AutopostStatus
+  for_date: string | null
+  occasion: AutopostOccasion | null
+}
+
+export interface AutopostZodiacLastPost extends AutopostZodiacPostRef {
+  published_at: string | null
+  fail_reason: string | null
+}
+
+export interface AutopostZodiacSign extends AutopostSign {
+  name_gen: string
+  name_dat: string
+  /** `MM-DD`. Готовая строка дат — `dates_text` («23 октября – 21 ноября»). */
+  starts: string
+  ends: string
+  dates_text: string
+  archetype: string
+  /** 5 hex для свотчей. */
+  palette: string[]
+  words: { colors: string; materials: string; style: string; avoid: string }
+  hero_rule: string
+  is_season: boolean
+  coverage: AutopostCoverage
+  /** Живой пост знака (`draft|approved|publishing`): один на знак, пока он есть — «Собрать» закрыта. */
+  live_post: AutopostZodiacPostRef | null
+  last_post: AutopostZodiacLastPost | null
+  posts_total: number
+}
+
+export interface AutopostZodiacOverview {
+  today: string
+  season: { key: string; name: string; glyph: string; starts: string; ends: string }
+  next: { key: string; name: string; glyph: string; starts: string }
+  schedule: {
+    /** `AUTOPOST_ZODIAC_ENABLED`: крон рубрики. */
+    enabled: boolean
+    /** `AUTOPOST_ENABLED`: весь автопостинг; крон рубрики требует оба. */
+    autopost_enabled: boolean
+    /** ISO-дни недели «знака дня», 1 = понедельник. Пусто — только сезонные посты. */
+    weekdays: number[]
+    next_auto: string | null
+  }
+  signs: AutopostZodiacSign[]
+}
+
 const BASE = '/admin/autopost'
 
 function qs(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -220,18 +314,26 @@ export function listTextTemplates(opts: { kind?: AutopostKind; archived?: boolea
   return api<AutopostTextTemplate[]>(`${BASE}/text-templates${qs({ kind: opts.kind, archived: opts.archived ?? false })}`)
 }
 
+/** `occasion` принимается только у `zodiac_look` (§18.8); у остальных видов не передаём. */
 export function createTextTemplate(body: {
   kind: AutopostKind
   name: string
   body: string
   is_active: boolean
+  occasion?: AutopostTemplateOccasion | null
 }): Promise<AutopostTextTemplate> {
   return post<AutopostTextTemplate>('/text-templates', body)
 }
 
 export function updateTextTemplate(
   id: number,
-  patch: { name?: string; body?: string; is_active?: boolean; archived?: boolean },
+  patch: {
+    name?: string
+    body?: string
+    is_active?: boolean
+    archived?: boolean
+    occasion?: AutopostTemplateOccasion | null
+  },
 ): Promise<AutopostTextTemplate> {
   return api<AutopostTextTemplate>(`${BASE}/text-templates/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
 }
@@ -316,6 +418,19 @@ export function generateDailyLook(opts: { outOfTurn?: boolean } = {}): Promise<A
   return post<AutopostPost>('/generate', { kind: 'daily_look', out_of_turn: opts.outOfTurn ?? false })
 }
 
+// ── §18: рубрика «образы по знакам зодиака» ───────────────────────────────────────────────────
+
+/** Обзор вкладки «Звёзды»: сезон, расписание, 12 знаков с покрытием каталога и постами. */
+export function getZodiacOverview(): Promise<AutopostZodiacOverview> {
+  return api<AutopostZodiacOverview>(`${BASE}/zodiac`)
+}
+
+/** «Собрать образ» в карточке знака (модератор, `occasion='manual'`). 409 `autopost_sign_busy` —
+ *  у знака уже живой пост; 422 — неизвестный знак; не собрался — пост `failed` с `fail_reason`. */
+export function generateZodiacLook(sign: string): Promise<AutopostPost> {
+  return post<AutopostPost>('/generate', { kind: 'zodiac_look', sign })
+}
+
 /** §12.1: «Пэкшотить» (без `productId` — все вещи без готового пэкшота) или «Пэкшотить заново»
  *  одну вещь (платно). 409: `autopost_packshot_disabled` / `_in_progress`. */
 export function packshotPost(id: number, version: number, productId?: number): Promise<AutopostPost> {
@@ -350,7 +465,7 @@ export function clearPostImage(id: number, version: number): Promise<AutopostPos
   return post<AutopostPost>(`/posts/${id}/image/clear`, { version })
 }
 
-/** §16.6: «Нарисовать GPT» — только `daily_look` в `draft|approved`, платно, повтор заменяет
+/** §16.6: «Нарисовать GPT» — только образы (`isLookKind`) в `draft|approved`, платно, повтор заменяет
  *  прежнюю. Ответ — пост с `gpt_image.status === 'pending'`; итог приходит опросом. 409 версии и
  *  статуса как у остальных; 409 `autopost_gpt_image_unavailable` (message почему) и
  *  `autopost_gpt_image_busy`, 429 `autopost_quota` — потолок дня. */

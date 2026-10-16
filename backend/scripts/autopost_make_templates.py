@@ -2,9 +2,10 @@
 
 Запуск: `cd backend && .venv/bin/python scripts/autopost_make_templates.py`
 Пишет в `assets/autopost/`: `<key>.png`, `<key>.mask.png`, `<key>.json` для `look-scene` (один
-холст под раскладку пэкшотов, §14) и `deal-1`. Детерминирован: тот же код даёт те же байты,
-поэтому перерисовка не меняет sha256 залитых шаблонов (скрипт заливки откажет, если дизайн
-поменялся под старым ключом).
+холст под раскладку пэкшотов, §14), `zodiac-scene` (та же сцена для рубрики знака, D-184 §18.6:
+заголовок не впечатан, вместо него слот `rubric`) и `deal-1`. Детерминирован: тот же код даёт те
+же байты, поэтому перерисовка не меняет sha256 залитых шаблонов (скрипт заливки откажет, если
+дизайн поменялся под старым ключом).
 
 Шаблоны со слотами под каждую вещь (`look-2`, `look-3`, `look-4`, генератор `make_look` с
 `LOOK_LAYOUTS`) сняты 08.10 (§14): в базе их гасит `is_active=false`, из `assets/` они убраны,
@@ -192,6 +193,35 @@ def make_scene(key: str = "look-scene") -> None:
     (OUT / f"{key}.json").write_text(json.dumps(geometry, ensure_ascii=False, indent=2) + "\n")
 
 
+# ── рубрика знака зодиака (D-184, §18.6): та же сцена, заголовок — текстовый слот `rubric` ──
+# Заголовок «Образ дня» в `make_scene` впечатан в подложку на строке y=140 (Golos 700, 46).
+# Здесь на его месте текстовый слот: рендер пишет «Образ для Скорпиона» тем же шрифтом и
+# цветом. Высота слота 66 ≥ строки шрифта, так что `_draw_text` ставит строку в верх слота.
+RUBRIC_SLOT = text_slot("rubric", MARGIN, 128, W - 2 * MARGIN, 66, "golos-700", 46, 32, INK, "left")
+ZODIAC_TEXTS: list[dict[str, Any]] = [RUBRIC_SLOT, *SCENE_TEXTS]
+
+
+def make_zodiac_scene(key: str = "zodiac-scene") -> None:
+    im = Image.new("RGB", (W, H), BG)
+    draw_mark(im, MARGIN, 56, 72)
+    d = ImageDraw.Draw(im)
+    draw_card(d, SCENE, CARD_RADIUS)
+    text_right(d, W - MARGIN, 1292, FOOTER_TEXT, font("GolosText_500Medium.ttf", 22), ACCENT_DEEP)
+    im.save(OUT / f"{key}.png", optimize=True)
+    x, y, w, h = SCENE
+    geometry = {
+        "_note": "Дизайн 16.10.2026 (D-184): сцена образа дня без впечатанного заголовка, на его "
+        "месте слот `rubric` («Образ для Скорпиона»). Генератор: "
+        "scripts/autopost_make_templates.py.",
+        "kind": "zodiac_look",
+        "canvas": [W, H],
+        "scene": {"x": x, "y": y, "w": w, "h": h, "radius": CARD_RADIUS, "bg": hexc(WHITE)},
+        "texts": ZODIAC_TEXTS,
+    }
+    save_mask(im, key, [SCENE], ZODIAC_TEXTS)
+    (OUT / f"{key}.json").write_text(json.dumps(geometry, ensure_ascii=False, indent=2) + "\n")
+
+
 # ── сделка Даром ────────────────────────────────────────────────────────────────────────────
 
 DEAL_FRAME = (170, 210, 910, 1030)  # полароид
@@ -278,8 +308,9 @@ def save_mask(im: Image.Image, key: str, photos: list[Rect], texts: list[dict[st
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     make_scene()
+    make_zodiac_scene()
     make_deal()
-    print("ok: look-scene, deal-1")
+    print("ok: look-scene, zodiac-scene, deal-1")
 
 
 if __name__ == "__main__":

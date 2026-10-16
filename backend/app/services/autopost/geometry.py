@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from app.models.enums import AutopostKind
+from app.models.enums import AutopostKind, is_look_kind
 
 CANVAS = (1080, 1350)
 
@@ -45,6 +45,11 @@ TEXT_KEYS: dict[AutopostKind, frozenset[str]] = {
     # Дня недели у сделки нет (security L-3): юр-тексты перечисляют город, категорию и срок.
     AutopostKind.DEAL_DONE: frozenset({"city", "category", "days_text"}),
 }
+#: D-184: у рубрики те же ключи, что у образа дня, плюс заголовок «Образ для Скорпиона»
+#: (`rubric`: на `zodiac-scene` он стоит на месте впечатанного «Образ дня») и слова знака.
+TEXT_KEYS[AutopostKind.ZODIAC_LOOK] = TEXT_KEYS[AutopostKind.DAILY_LOOK] | frozenset(
+    {"rubric", "sign", "sign_dates", "archetype"}
+)
 
 _COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
 _KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,78}")
@@ -83,8 +88,8 @@ def validate(geometry: dict[str, Any], *, kind: AutopostKind | None = None) -> A
     layouts = geometry.get("layouts")
     scene = geometry.get("scene")
     if scene is not None:
-        # §14.2: один холст под раскладку пэкшотов — только у образа дня и вместо слотов.
-        if gkind != AutopostKind.DAILY_LOOK:
+        # §14.2: один холст под раскладку пэкшотов — только у постов-образов и вместо слотов.
+        if not is_look_kind(gkind):
             raise GeometryError("scene: холст бывает только у образа дня")
         if layouts:
             raise GeometryError("scene: холст и раскладки layouts вместе не живут")
@@ -104,7 +109,7 @@ def validate(geometry: dict[str, Any], *, kind: AutopostKind | None = None) -> A
         n = int(n_raw)
         if gkind == AutopostKind.DEAL_DONE and n != 1:
             raise GeometryError("layouts: у сделки одна раскладка «1»")
-        if gkind == AutopostKind.DAILY_LOOK and not 2 <= n <= 4:
+        if is_look_kind(gkind) and not 2 <= n <= 4:
             raise GeometryError("layouts: образ собирается из 2–4 вещей")
         if not isinstance(slots, list) or len(slots) != n:
             raise GeometryError(f"layouts[{n}]: нужно ровно {n} фото-мест")
