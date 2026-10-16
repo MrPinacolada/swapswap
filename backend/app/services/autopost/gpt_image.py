@@ -24,6 +24,12 @@ token)` → `run` (сеть и CPU вне транзакции) → итог п�
 `ref_id` = пост, токены входа и выхода из `usage`), в «Деньгах» строка «Картинки GPT
 автопостинга». Потолок дня списывается при старте (московские сутки) и возвращается только
 если до запроса дело не дошло: ответ пришёл — деньги списаны, как у пэкшотов (§12.4).
+
+Рубрика знака (D-184, владелец 16.10: «картинка должна отличаться от образа дня и быть похожей
+на креатив по гороскопу»): свой пак `system_zodiac.md` с тем же `user_prompt.md`, ночной референс
+`reference_night.png` (тот же макет на ночной бумаге, `scripts/autopost_make_night_reference.py`),
+в payload сверх образа дня имя знака, его глиф (крупный бледный водяной знак позади раскладки)
+и цвета знака словами, шапка и подвал в тоне `header.NIGHT`. Образ дня не меняется.
 """
 
 from __future__ import annotations
@@ -70,6 +76,11 @@ GptImageEnqueuer = Callable[[int, str], Awaitable[None]]
 
 #: Тексты и референс пака владельца (§16.4); правятся только вместе с паком.
 ASSETS_DIR = geometry.ASSETS_DIR / "autopost" / "gpt"
+SYSTEM_FILE = "system.md"
+REFERENCE_FILE = "reference.png"
+#: Пак рубрики знака (D-184): свой system-текст и ночной референс; `user_prompt.md` общий.
+SYSTEM_ZODIAC_FILE = "system_zodiac.md"
+REFERENCE_NIGHT_FILE = "reference_night.png"
 #: Место под payload в `user_prompt.md` — ровно так, как написано в паке.
 PAYLOAD_SLOT = "`[ВСТАВИТЬ DAILY PAYLOAD JSON]`"
 #: Служебная шапка `system.md` (кто и когда слил пак) — модели не нужна.
@@ -126,6 +137,12 @@ PAYLOAD_KEYS = frozenset(
         "footer_line",
     }
 )
+#: Рубрика знака (D-184) сверх образа дня: `sign` это имя знака словом (его можно назвать в
+#: подписи), `glyph` символ для водяного знака позади раскладки, `palette_words` цвета знака
+#: словами из профиля (`zodiac.Words.colors`): только намёк на оттенок звёзд и линии созвездия,
+#: вещи под них не перекрашиваются. У образа дня этих ключей нет: `PAYLOAD_KEYS` остаётся его
+#: белым списком.
+ZODIAC_PAYLOAD_KEYS = PAYLOAD_KEYS | {"sign", "glyph", "palette_words"}
 #: `color` и `materials` — только когда известны (признаки товара или атрибуты фида): словами
 #: подтверждают фото, потому что модели без `input_fidelity` (gpt-image-2+) уводят оттенок
 #: (владелец 08.10: куртка хаки вышла тёмно-коричневой).
@@ -227,7 +244,29 @@ def build_payload(
     subtitle = gs.image_subtitle(p)
     if subtitle:
         payload["subtitle"] = subtitle
+    # Рубрика знака (D-184): знак словом, глиф для водяного знака и цвета знака словами; у
+    # образа дня этих ключей нет.
+    prof = zodiac.by_key(p.sign) if is_zodiac(p) else None
+    if prof is not None:
+        payload["sign"] = prof.name
+        payload["glyph"] = prof.glyph
+        payload["palette_words"] = prof.words.colors
     return payload
+
+
+def is_zodiac(p: AutopostPost) -> bool:
+    """Пост рубрики знака (D-184): свой пак, ночной референс и тон шапки."""
+    return p.kind == AutopostKind.ZODIAC_LOOK.value
+
+
+def payload_keys(p: AutopostPost) -> frozenset[str]:
+    """Белый список ключей payload для поста: у рубрики знака на три ключа больше."""
+    return ZODIAC_PAYLOAD_KEYS if is_zodiac(p) else PAYLOAD_KEYS
+
+
+def tone_for(p: AutopostPost) -> header.Tone:
+    """Тон шапки и подвала постера: ночной у рубрики знака, светлый у образа дня."""
+    return header.NIGHT if is_zodiac(p) else header.LIGHT
 
 
 def rubric_label(p: AutopostPost, values: Mapping[str, str | None]) -> str | None:
@@ -274,11 +313,8 @@ def day_line(p: AutopostPost, pl: PostLook, values: Mapping[str, str | None]) ->
     return " · ".join(part for part in parts if part)
 
 
-@lru_cache(maxsize=1)
-def pack_texts() -> tuple[str, str]:
-    """Тексты пака, читаются один раз на процесс: `system.md` без служебной шапки и
-    `user_prompt.md` с местом под payload."""
-    system = _HTML_COMMENT_RE.sub("", (ASSETS_DIR / "system.md").read_text("utf-8")).strip()
+def _pack_texts(system_file: str) -> tuple[str, str]:
+    system = _HTML_COMMENT_RE.sub("", (ASSETS_DIR / system_file).read_text("utf-8")).strip()
     user = (ASSETS_DIR / "user_prompt.md").read_text("utf-8").strip()
     if PAYLOAD_SLOT not in user:
         raise RuntimeError("autopost gpt image: user_prompt.md без места под payload")
@@ -286,14 +322,46 @@ def pack_texts() -> tuple[str, str]:
 
 
 @lru_cache(maxsize=1)
+def pack_texts() -> tuple[str, str]:
+    """Тексты пака образа дня, читаются один раз на процесс: `system.md` без служебной шапки и
+    `user_prompt.md` с местом под payload."""
+    return _pack_texts(SYSTEM_FILE)
+
+
+#: Имя рубрики в общем `user_prompt.md` («Нарисуй один постер «SWAP · Образ дня»…»): у рубрики
+#: знака подменяется строкой, сам файл образа дня не меняется.
+_DAILY_TITLE = "«SWAP · Образ дня»"
+_ZODIAC_TITLE = "«SWAP · Образ для знака»"
+
+
+@lru_cache(maxsize=1)
+def pack_texts_zodiac() -> tuple[str, str]:
+    """Тексты пака рубрики знака (D-184): `system_zodiac.md` и тот же `user_prompt.md` с именем
+    рубрики вместо «Образ дня»."""
+    system, user = _pack_texts(SYSTEM_ZODIAC_FILE)
+    return system, user.replace(_DAILY_TITLE, _ZODIAC_TITLE)
+
+
+@lru_cache(maxsize=1)
 def reference_png() -> bytes:
-    return (ASSETS_DIR / "reference.png").read_bytes()
+    return (ASSETS_DIR / REFERENCE_FILE).read_bytes()
 
 
-def build_prompt(payload: Mapping[str, Any]) -> str:
+@lru_cache(maxsize=1)
+def reference_night_png() -> bytes:
+    """Ночной референс рубрики: тот же макет, что `reference.png`, на бумаге `header.NIGHT`."""
+    return (ASSETS_DIR / REFERENCE_NIGHT_FILE).read_bytes()
+
+
+def reference_for(p: AutopostPost) -> bytes:
+    return reference_night_png() if is_zodiac(p) else reference_png()
+
+
+def build_prompt(payload: Mapping[str, Any], *, zodiac: bool = False) -> str:
     """Один текст запроса: инструкции пака, затем user-сообщение с подставленным JSON payload
-    (`ensure_ascii=False`: модель читает кириллицу как есть)."""
-    system, user = pack_texts()
+    (`ensure_ascii=False`: модель читает кириллицу как есть). `zodiac` берёт пак рубрики знака;
+    без него промпт образа дня как был."""
+    system, user = pack_texts_zodiac() if zodiac else pack_texts()
     body = "```json\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```"
     return f"{system}\n\n{user.replace(PAYLOAD_SLOT, body)}"
 
@@ -676,8 +744,8 @@ async def run(
             features=features,
             notes=notes,
         )
-        prompt = build_prompt(payload)
-        images: list[tuple[str, bytes, str]] = [(REFERENCE_NAME, reference_png(), "image/png")]
+        prompt = build_prompt(payload, zodiac=is_zodiac(p))
+        images: list[tuple[str, bytes, str]] = [(REFERENCE_NAME, reference_for(p), "image/png")]
         for i, (_prod, data) in enumerate(photos, 1):
             ext = svc._image_ext(data) or "jpg"
             images.append((f"{item_id(i)}.{ext}", data, _MIME.get(ext, "image/jpeg")))
@@ -711,7 +779,7 @@ async def run(
         # Шапка и подвал наши (владелец 08.10): логотип с ровно разрезанной `S`, «ОБРАЗ ДНЯ»,
         # строка дня и погоды, линия, заголовок и подпись стилиста — нашими шрифтами поверх
         # закрашенных зон A и C; модель рисовала знак каждый раз иначе, а текст подвала клеила к
-        # левому краю.
+        # левому краю. У рубрики знака имя знака с глифом и ночной тон (D-184).
         subtitle = payload.get("subtitle")
         eyebrow, glyph = header_style(p)
         png = await asyncio.to_thread(
@@ -722,6 +790,7 @@ async def run(
             subtitle=str(subtitle) if subtitle else None,
             eyebrow=eyebrow,
             glyph=glyph,
+            tone=tone_for(p),
         )
         jpeg = await asyncio.to_thread(render.prepare_custom_image, png)
     except render.RenderError as exc:

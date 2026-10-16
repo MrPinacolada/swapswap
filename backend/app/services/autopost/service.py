@@ -27,7 +27,7 @@ import re
 import secrets
 import string
 import zipfile
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -2117,6 +2117,7 @@ async def _stylist_pick(
     conds: Mapping[str, str] | None = None,
     sign: zodiac.Profile | None = None,
     scores: Mapping[int, float] | None = None,
+    palette: Collection[int] | None = None,
 ) -> stylist.StylistOutcome:
     """§13: один вызов стилиста на образ. Признаки товаров и имена магазинов (чтобы вырезать их
     из названий) читаются здесь; сам запрос — в `stylist.pick_look`. §17: сезонный гайд из CRM
@@ -2145,6 +2146,7 @@ async def _stylist_pick(
         zodiac=stylist.zodiac_block(sign) if sign is not None else None,
         zodiac_scores=scores if sign is not None else None,
         hero_min=zodiac.THRESHOLDS.strong if sign is not None else None,
+        zodiac_palette=palette if sign is not None else None,
     )
 
 
@@ -2312,8 +2314,14 @@ def _stage_containing(pool: Pool, boxed: set[int], members: LookMembersList) -> 
     return pool
 
 
-def _best_member(members: LookMembersList, scores: Mapping[int, float]) -> int:
-    return max((int(p.id) for _s, p in members), key=lambda pid: (scores.get(pid, 0.0), -pid))
+def _best_member(
+    members: LookMembersList, scores: Mapping[int, float], *, within: Collection[int] | None = None
+) -> int:
+    """Вещь образа с максимальным скором; `within` — только среди этих id (вещи в цвете знака)."""
+    ids = [int(p.id) for _s, p in members if within is None or int(p.id) in within]
+    return max(
+        ids or [int(p.id) for _s, p in members], key=lambda pid: (scores.get(pid, 0.0), -pid)
+    )
 
 
 async def _zodiac_live(session: AsyncSession, sign: str) -> AutopostPost | None:
@@ -2387,9 +2395,15 @@ async def generate_zodiac_look(
                     pool.pop(pid, None)
                     boxed.discard(pid)
                 scores = {pid: zodiac.score(features.get(pid), profile) for pid in pool}
+                # Владелец 16.10: подпись называет цвета знака, поэтому hero обязана быть в одном
+                # из них (`in_palette`), иначе пост «перечисляет цвета, но не включает их в образ».
+                palette_ids = {pid for pid in pool if zodiac.in_palette(features.get(pid), profile)}
 
                 def has_hero(members: LookMembersList) -> bool:
-                    return any(zodiac.is_strong(scores.get(int(p.id), 0.0)) for _s, p in members)
+                    return any(
+                        int(p.id) in palette_ids and zodiac.is_strong(scores.get(int(p.id), 0.0))
+                        for _s, p in members
+                    )
 
                 # §18.4 п.4: запасной путь по правилам на верхней половине пула по скору, с
                 # hero. Верхняя половина может не собраться из-за правила «одна вещь из
@@ -2424,6 +2438,7 @@ async def generate_zodiac_look(
                             d=d,
                             sign=profile,
                             scores=scores,
+                            palette=palette_ids,
                         )
                     except Exception as exc:  # noqa: BLE001 — стилист не роняет пост (M-1)
                         _log.warning(
@@ -2443,7 +2458,12 @@ async def generate_zodiac_look(
                         hero = (build.outcome.hero_id, build.outcome.hero_source)
                     elif rules is not None:
                         build.members = rules.members
-                        hero = (_best_member(rules.members, scores), stylist.HERO_RULES)
+                        hero = (
+                            _best_member(rules.members, scores, within=palette_ids),
+                            stylist.HERO_RULES,
+                        )
+                    elif not palette_ids:
+                        build.reason = "нет вещей в цветах знака"
                     else:
                         build.reason = "нет вещи, по которой узнаётся знак"
                     if build.reason is None and build.members:
@@ -2710,7 +2730,9 @@ async def zodiac_coverage(
         strong_ids = [pid for pid in kept if zodiac.is_strong(scores[pid])]
         for pid in strong_ids:
             groups[pool[pid][1]]["strong"] += 1
-        hero_candidates = sum(1 for pid in kept if zodiac.is_hero(scores[pid]))
+        # Кандидат в hero — сильная по скору И в фирменном цвете знака (владелец 16.10).
+        palette_ids = [pid for pid in kept if zodiac.in_palette(features[pid], prof)]
+        hero_candidates = sum(1 for pid in palette_ids if zodiac.is_hero(scores[pid]))
         store_ids = {int(pool[pid][0].store_id) for pid in strong_ids}
         missing = sorted(store_ids - set(connector_by_store))
         if missing:
@@ -2724,6 +2746,8 @@ async def zodiac_coverage(
         verdict, notes = zodiac_verdict(
             groups, tagged_share, hero_candidates, connectors, cold=cold
         )
+        if not palette_ids:
+            notes = ["нет вещей в цветах знака", *notes]
         out[prof.key] = {
             "groups": groups,
             "tagged_share": tagged_share,

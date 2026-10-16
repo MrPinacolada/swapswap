@@ -45,6 +45,8 @@ STYLE_TAG_PART: Final = 1.0
 PRINT_PART: Final = 0.7
 SHAPE_PART: Final = 0.5
 SECONDARY_COLOR_PART: Final = 0.5
+#: Основной цвет из базы знака (`neutrals`): допустимо, но знаком не читается.
+NEUTRAL_COLOR_PART: Final = 0.4
 
 #: Обращение на «ты» в архетипе запрещено (§18.3): архетип описывает знак, а не читательницу.
 _SECOND_PERSON_RE = re.compile(r"\b(?:ты|тебе|тебя|тобой|тво[йяеёи][а-яё]*)\b", re.IGNORECASE)
@@ -78,6 +80,8 @@ class _Words(BaseModel):
     materials: str
     style: str
     avoid: str
+    #: База знака словами («белый, серый»); в подпись не идёт, стилисту как разрешённый фон.
+    neutrals: str = ""
 
 
 class _Sign(BaseModel):
@@ -91,7 +95,11 @@ class _Sign(BaseModel):
     starts: str = Field(pattern=r"^\d{2}-\d{2}$")
     ends: str = Field(pattern=r"^\d{2}-\d{2}$")
     palette: list[str] = Field(min_length=5, max_length=5)
+    #: Фирменные цвета знака: их называет подпись, и главная вещь обязана быть в одном из них
+    #: (владелец 16.10: «перечисляет цвета, но не включает их в образ»).
     colors: list[str] = Field(min_length=1)
+    #: Допустимая база (белый, серый…): в скоре слабее, в подпись не идёт, hero ею быть не может.
+    neutrals: list[str] = Field(default_factory=list)
     materials: list[str] = Field(min_length=1)
     styles: list[str] = Field(min_length=1)
     shapes: list[str] = Field(min_length=1)
@@ -145,6 +153,7 @@ class Words:
     materials: str
     style: str
     avoid: str
+    neutrals: str = ""
 
 
 @dataclass(frozen=True)
@@ -168,6 +177,8 @@ class Profile:
     words: Words
     hero_rule: str
     archetype: str
+    #: База знака (коды цветов): допустима в образе, но не делает вещь «в цвете знака».
+    neutrals: frozenset[str] = frozenset()
 
     @property
     def starts_text(self) -> str:
@@ -233,6 +244,9 @@ def _check_text(where: str, text: str, *, archetype: bool = False) -> None:
 def _profile(index: int, s: _Sign) -> Profile:
     where = f"знак {s.key}"
     _check_codes(f"{where}.colors", s.colors, vocab.VALUES[vocab.AXIS_COLOR])
+    _check_codes(f"{where}.neutrals", s.neutrals, vocab.VALUES[vocab.AXIS_COLOR])
+    if both := sorted(set(s.neutrals) & set(s.colors)):
+        raise ProfileError(f"{where}.neutrals: код и в colors, и в neutrals: {', '.join(both)}")
     _check_codes(f"{where}.materials", s.materials, vocab.VALUES[vocab.AXIS_MATERIAL])
     _check_codes(f"{where}.styles", s.styles, vocab.VALUES[vocab.AXIS_STYLE])
     _check_codes(f"{where}.shapes", s.shapes, _SHAPE_VALUES)
@@ -243,6 +257,7 @@ def _profile(index: int, s: _Sign) -> Profile:
     _check_codes(f"{where}.avoid.styles", s.avoid.styles, vocab.VALUES[vocab.AXIS_STYLE])
     for name, allowed, avoided in (
         ("colors", s.colors, s.avoid.colors),
+        ("neutrals", s.neutrals, s.avoid.colors),
         ("prints", s.prints, s.avoid.prints),
         ("materials", s.materials, s.avoid.materials),
         ("styles", s.styles, s.avoid.styles),
@@ -255,8 +270,9 @@ def _profile(index: int, s: _Sign) -> Profile:
             raise ProfileError(f"{where}.palette: цвет {hex_!r} не #RRGGBB")
     _check_text(f"{where}.archetype", s.archetype, archetype=True)
     _check_text(f"{where}.hero_rule", s.hero_rule)
-    for field in ("colors", "materials", "style", "avoid"):
-        _check_text(f"{where}.words.{field}", getattr(s.words, field))
+    for field in ("colors", "materials", "style", "avoid", "neutrals"):
+        if text := getattr(s.words, field):
+            _check_text(f"{where}.words.{field}", text)
     for field in ("name", "name_gen", "name_dat"):
         _check_text(f"{where}.{field}", getattr(s, field))
     return Profile(
@@ -285,9 +301,11 @@ def _profile(index: int, s: _Sign) -> Profile:
             materials=s.words.materials,
             style=s.words.style,
             avoid=s.words.avoid,
+            neutrals=s.words.neutrals,
         ),
         hero_rule=s.hero_rule,
         archetype=s.archetype,
+        neutrals=frozenset(s.neutrals),
     )
 
 
@@ -475,10 +493,24 @@ def score(feat: ShopProductFeatures | None, p: Profile) -> float:
         color_part = 1.0
     elif secondary is not None and secondary in p.colors:
         color_part = SECONDARY_COLOR_PART
+    elif primary is not None and primary in p.neutrals:
+        color_part = NEUTRAL_COLOR_PART
     total = (
         WEIGHTS.style * style_part + WEIGHTS.material * material_part + WEIGHTS.color * color_part
     )
     return round(total, 3)
+
+
+def in_palette(feat: ShopProductFeatures | None, p: Profile) -> bool:
+    """Вещь в фирменном цвете знака (основной или второй цвет из `colors`, база не считается):
+    подпись называет эти цвета, поэтому главная вещь образа обязана быть такой (владелец 16.10)."""
+    if feat is None:
+        return False
+    primary = _primary_color(feat)
+    secondary = _up(feat.color_secondary)
+    return (primary is not None and primary in p.colors) or (
+        secondary is not None and secondary in p.colors
+    )
 
 
 def excluded(feat: ShopProductFeatures | None, p: Profile) -> bool:

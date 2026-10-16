@@ -34,7 +34,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
@@ -90,6 +90,8 @@ SLOT_NAMES: tuple[str, ...] = tuple(
 _LATIN_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9&'’.\-]*")
 _WS_RE = re.compile(r"\s+")
 _EDGE_PUNCT_RE = re.compile(r"^[\s,.;:/\-–]+|[\s,.;:/\-–]+$")
+_REPEAT_PUNCT_RE = re.compile(r"([,;:])(?:\s*[,;:])+")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,;:])")
 #: Фраза настроения — русская по спеке (§13.2). Латиница, `@`, `#`, `/`, `_`, схема URL, `www.`
 #: и домен вида `.ru`/`.com`/`.me`/`.net` в ней не нужны: так модель не протащит в канал ссылку,
 #: ник или бренд (security M-1).
@@ -223,7 +225,12 @@ def clean_title(title: str | None, *, drop: Iterable[str] = ()) -> str:
         if len(w) >= 2:
             text = re.sub(re.escape(w), " ", text, flags=re.IGNORECASE)
     text = _LATIN_TOKEN_RE.sub(" ", text)
-    text = _EDGE_PUNCT_RE.sub("", _WS_RE.sub(" ", text)).strip()
+    # После вырезания латиницы остаются хвосты «женская , , Черный» (16.10, payload картинки):
+    # повторы запятых схлопываем, пробел перед запятой убираем.
+    text = _WS_RE.sub(" ", text)
+    text = _REPEAT_PUNCT_RE.sub(r"\1", text)
+    text = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", text)
+    text = _EDGE_PUNCT_RE.sub("", text).strip()
     return text[:TITLE_MAX_CHARS].rstrip()
 
 
@@ -238,6 +245,10 @@ def _clean_attr(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = clean_title(value)[:ATTR_MAX_CHARS].rstrip().lower()
+    # Код цвета фида («1261») словом не является: в payload стилиста и картинки он только
+    # сбивает модель (16.10, джинсы FinnFlare с `color: "1261"`).
+    if not any(ch.isalpha() for ch in cleaned):
+        return None
     return cleaned or None
 
 
@@ -378,7 +389,17 @@ RECENT_MOODS_MAX = 12
 #: D-184: закрытый список ключей блока `zodiac` в payload — характер и вкус знака из профиля,
 #: ничего про человека (тест держит).
 ZODIAC_KEYS = frozenset(
-    {"sign", "name", "archetype", "palette_words", "materials", "style", "avoid", "hero_rule"}
+    {
+        "sign",
+        "name",
+        "archetype",
+        "palette_words",
+        "neutrals",
+        "materials",
+        "style",
+        "avoid",
+        "hero_rule",
+    }
 )
 
 
@@ -389,6 +410,7 @@ def zodiac_block(p: Any) -> dict[str, str]:
         "name": str(p.name),
         "archetype": str(p.archetype),
         "palette_words": str(p.words.colors),
+        "neutrals": str(p.words.neutrals),
         "materials": str(p.words.materials),
         "style": str(p.words.style),
         "avoid": str(p.words.avoid),
@@ -646,12 +668,18 @@ HANDBOOK = (
 #: что видит в промпте.
 ZODIAC_PROMPT = (
     "Рубрика «образ для знака зодиака». Во входе блок zodiac: ключ и имя знака, archetype "
-    "(характер и вкус в одежде), palette_words (цвета знака), materials, style, avoid (чего в "
-    "образе знака не бывает) и hero_rule (какая вещь делает знак узнаваемым). У каждой вещи "
-    "sign_score от 0 до 1: насколько она в духе знака по цвету, фактуре и стилю.\n"
+    "(характер и вкус в одежде), palette_words (фирменные цвета знака), neutrals (допустимая "
+    "база: белый, серый и т.п.), materials, style, avoid (чего в образе знака не бывает) и "
+    "hero_rule (какая вещь делает знак узнаваемым). У каждой вещи sign_score от 0 до 1: "
+    "насколько она в духе знака по цвету, фактуре и стилю.\n"
     "- Собери образ в духе знака: одна вещь hero, по которой знак узнаётся (hero_rule), "
     "остальные спокойная база под неё. Верни её id в hero_id; hero_id обязан быть одним из "
     "items.\n"
+    "- hero ОБЯЗАТЕЛЬНО в одном из цветов palette_words (поле color вещи): подпись под постом "
+    "называет эти цвета, и образ, где их нет ни на одной вещи, читается как ошибка. Лучше две "
+    "вещи в цветах знака; остальное база из neutrals или спокойные нейтральные тона. Нет ни "
+    "одной вещи в цветах знака в списке: честно скажи об этом в why и выбери hero ближайшего "
+    "тона.\n"
     "- Предпочитай вещи с высоким sign_score; hero выбирай среди самых высоких. Вещи, "
     "подходящие под avoid, не бери.\n"
     "- Погода и сочетаемость важнее знака: сначала образ должен быть носибельным сегодня.\n"
@@ -848,10 +876,12 @@ def pick_hero(
     members: Sequence[tuple[LookSlot, ShopProduct]],
     scores: Mapping[int, float],
     hero_min: float,
+    palette: Collection[int] | None = None,
 ) -> tuple[int, str] | None:
-    """`hero_id` ответа, если он из образа и его скор не ниже `hero_min`; иначе вещь образа с
-    максимальным скором не ниже порога (`server`); нет такой — `None` (ответ отклоняется)."""
-    ids = [int(p.id) for _s, p in members]
+    """`hero_id` ответа, если он из образа, его скор не ниже `hero_min` и он в цвете знака
+    (`palette` — id вещей пула в фирменных цветах; владелец 16.10); иначе такая же вещь образа с
+    максимальным скором (`server`); нет такой — `None` (ответ отклоняется)."""
+    ids = [int(p.id) for _s, p in members if palette is None or int(p.id) in palette]
     if isinstance(raw, int) and not isinstance(raw, bool) and raw in ids:
         if scores.get(raw, 0.0) >= hero_min:
             return raw, HERO_STYLIST
@@ -906,11 +936,12 @@ def validate(
     weather_split: bool = False,
     zodiac_scores: Mapping[int, float] | None = None,
     hero_min: float | None = None,
+    zodiac_palette: Collection[int] | None = None,
 ) -> Validated | str:
     """Ответ модели против жёстких правил. Строка — код причины для `data.stylist.reason`.
     `weather_split` — погода в городах разная: mood про небо и осадки отбрасывается мягко.
-    D-184: с `zodiac_scores` проверяется `hero_id` (нет годной hero — `no_hero`), а фраза с
-    основами гороскопа снимается мягко, как небо."""
+    D-184: с `zodiac_scores` проверяется `hero_id` (нет годной hero в цвете знака из
+    `zodiac_palette` — `no_hero`), а фраза с основами гороскопа снимается мягко, как небо."""
     items = answer.get("items")
     if not isinstance(items, list):
         return "bad_shape"
@@ -950,7 +981,9 @@ def validate(
         return "season"
     hero: tuple[int, str] | None = None
     if zodiac_scores is not None:
-        hero = pick_hero(answer.get("hero_id"), picked, zodiac_scores, hero_min or 0.0)
+        hero = pick_hero(
+            answer.get("hero_id"), picked, zodiac_scores, hero_min or 0.0, palette=zodiac_palette
+        )
         if hero is None:
             return "no_hero"
     mood_raw = answer.get("mood")
@@ -1034,6 +1067,7 @@ async def pick_look(
     zodiac: Mapping[str, str] | None = None,
     zodiac_scores: Mapping[int, float] | None = None,
     hero_min: float | None = None,
+    zodiac_palette: Collection[int] | None = None,
 ) -> StylistOutcome:
     """Один запрос на образ (владелец 07.10). Никогда не бросает (tester M-1, security L-1):
     любой сбой, включая исключение, которому нет своего кода, — `ok=False` с причиной, генератор
@@ -1063,6 +1097,7 @@ async def pick_look(
             zodiac=zodiac,
             zodiac_scores=zodiac_scores,
             hero_min=hero_min,
+            zodiac_palette=zodiac_palette,
         )
     except StylistError as exc:
         _log.warning("autopost stylist: call failed (%s)", exc.reason)
@@ -1090,6 +1125,7 @@ async def _attempt(
     zodiac: Mapping[str, str] | None = None,
     zodiac_scores: Mapping[int, float] | None = None,
     hero_min: float | None = None,
+    zodiac_palette: Collection[int] | None = None,
 ) -> StylistOutcome:
     """Сама попытка: пул → потолок → запрос → разбор → проверка. Бросает только то, что ловит
     `pick_look`; `StylistError` несёт готовый код причины."""
@@ -1147,6 +1183,7 @@ async def _attempt(
         weather_split=True,
         zodiac_scores=(zodiac_scores or {}) if is_zodiac else None,
         hero_min=hero_min,
+        zodiac_palette=zodiac_palette if is_zodiac else None,
     )
     if isinstance(checked, str):
         _log.warning("autopost stylist: answer rejected (%s)", checked)

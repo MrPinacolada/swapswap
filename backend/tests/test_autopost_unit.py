@@ -2237,3 +2237,16 @@ def _png_bytes(im: Image.Image) -> bytes:
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return buf.getvalue()
+
+
+def test_clean_title_collapses_commas_and_numeric_feed_color_is_not_a_color() -> None:
+    """16.10 (payload картинки рубрики): после вырезания латиницы оставались хвосты «женская , ,
+    Черный», а код цвета фида «1261» уходил стилисту и картинке как цвет."""
+    assert (
+        stylist.clean_title("Рубашка с коротким рукавом женская Columbia , , Черный")
+        == "Рубашка с коротким рукавом женская, Черный"
+    )
+    assert stylist.clean_title("Джинсы , ,  широкие") == "Джинсы, широкие"
+    assert stylist.garment_color({"color": "1261"}, None) is None
+    assert stylist.garment_color({"color": "Тёмно-синий 1261"}, None) == "тёмно-синий 1261"
+    assert stylist.garment_materials({"materials": ["100", "хлопок"]}, None) == ("хлопок",)

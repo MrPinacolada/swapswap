@@ -237,6 +237,18 @@ def test_zodiac_top_half_and_hero_pick() -> None:
     assert stylist.pick_hero(777, members, scores, 0.5) == (2, stylist.HERO_SERVER)  # не из образа
     assert stylist.pick_hero(True, members, scores, 0.5) == (2, stylist.HERO_SERVER)
     assert stylist.pick_hero(2, members, {2: 0.4, 9: 0.1}, 0.5) is None
+    # Владелец 16.10: hero только среди вещей в цвете знака (`palette`), даже если стилист
+    # назвал другую; нет такой с годным скором — ответ отклоняется.
+    assert stylist.pick_hero(2, members, {2: 0.9, 9: 0.6}, 0.5, palette={9}) == (
+        9,
+        stylist.HERO_SERVER,
+    )
+    assert stylist.pick_hero(9, members, {2: 0.9, 9: 0.6}, 0.5, palette={9}) == (
+        9,
+        stylist.HERO_STYLIST,
+    )
+    assert stylist.pick_hero(2, members, scores, 0.5, palette={9}) is None
+    assert stylist.pick_hero(2, members, scores, 0.5, palette=set()) is None
 
 
 # ── линт гороскопа, реестр, значения, сид (§18.4 п.3, п.5) ───────────────────────────────────
@@ -475,7 +487,9 @@ def test_gpt_image_payload_and_day_line_for_zodiac() -> None:
     payload = gpt_image.build_payload(p, pl, [prod], values)
     assert payload["day_label"] == "Образ для Скорпиона"
     assert payload["weather_line"] == "Москва +9° · Казань +7° · Питер +8° · облачно"
-    assert set(payload) <= gpt_image.PAYLOAD_KEYS
+    # 18.14: payload рубрики несёт ещё `sign`, `glyph`, `palette_words` для ночного постера.
+    assert set(payload) <= gpt_image.ZODIAC_PAYLOAD_KEYS
+    assert {"sign", "glyph", "palette_words"} <= set(payload)
     assert gpt_image.day_line(p, pl, values) == "Образ для Скорпиона · с 23 октября по 21 ноября"
     assert gpt_image.header_style(p) == ("СКОРПИОН", "♏")
     daily = AutopostPost(
@@ -951,7 +965,8 @@ async def test_generate_zodiac_without_hero_fails_and_season_template(
     await _shop(sm, mem_storage)  # без признаков: скор 0 у всех
     post = await _gen(sm, mem_storage, redis_client)
     assert post is not None and post.status == "failed"
-    assert post.fail_reason == "нет вещи, по которой узнаётся знак"
+    # Без признаков нет и вещей в цветах знака: причина про цвета точнее (владелец 16.10).
+    assert post.fail_reason == "нет вещей в цветах знака"
     assert post.sign == "scorpio" and post.image_key is None and post.post_look_id is None
     assert post.data["zodiac"]["hero_id"] is None and post.data["zodiac"]["scores"] == {}
     # `failed` не живой: после разметки hero знак собирается, сезонный повод берёт сезонный шаблон.
@@ -968,6 +983,7 @@ async def test_generate_zodiac_without_hero_fails_and_season_template(
                 store_id=prod.store_id,
                 source="sonnet",
                 attrs_confidence=0.9,
+                color_primary="BLACK",  # hero обязана быть в цвете знака (владелец 16.10)
                 material_look="LEATHER",
                 style_tags=["MINIMAL"],
             )
@@ -1117,7 +1133,10 @@ async def test_zodiac_pool_extra_and_exclusions_in_generation(
         assert top is not None
         extra: dict[str, int] = {}
         for key, (cat, feat) in {
-            "leather": ("TOPS_SHIRTS", {"material_look": "LEATHER", "style_tags": ["BOLD"]}),
+            "leather": (
+                "TOPS_SHIRTS",
+                {"color_primary": "BLACK", "material_look": "LEATHER", "style_tags": ["BOLD"]},
+            ),
             "pink": (
                 "TOPS_TOPS",
                 {"color_primary": "PINK", "style_tags": ["BOLD"], "material_look": "LEATHER"},
