@@ -1,1279 +1,1367 @@
 {
   "v": 3,
-  "createdOnFiles": {
-    "v": 1,
-    "at": "2026-10-12T18:40:00Z"
-  },
-  "title": "SWAP: новый акцент",
-  "launch": {
-    "view": "canvas"
-  },
-  "pages": [],
+  "attachments": {},
   "boards": {
-    "Main.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1600,
-      "h": 1080,
-      "title": "Как это работает"
-    },
-    "Today.dc.html": {
-      "x": 2250,
-      "y": 4488,
-      "w": 390,
-      "h": 844,
-      "title": "9б · Главный экран",
-      "is_interactive": true
-    },
-    "Prisms.dc.html": {
-      "x": 0,
-      "y": 9604,
-      "w": 390,
-      "h": 844,
-      "title": "10 · Стиль",
-      "is_interactive": true
-    },
-    "Wardrobe.dc.html": {
-      "x": 470,
-      "y": 9604,
-      "w": 390,
-      "h": 844,
-      "title": "11 · Шкаф",
-      "is_interactive": true
-    },
-    "Stylist.dc.html": {
-      "x": 940,
-      "y": 9604,
-      "w": 390,
-      "h": 844,
-      "title": "12 · Стилист Нить",
-      "is_interactive": true
-    },
-    "Roadmap.dc.html": {
-      "x": 0,
-      "y": 10688,
-      "w": 1600,
-      "h": 1100,
-      "title": "Дорожная карта"
-    },
-    "Gone.dc.html": {
-      "x": 1680,
-      "y": 0,
-      "w": 1400,
-      "h": 1080,
-      "title": "Что уходит"
-    },
-    "Feed.dc.html": {
-      "x": 1410,
-      "y": 9604,
-      "w": 390,
-      "h": 844,
-      "title": "13 · Лента вещей",
-      "is_interactive": true
-    },
-    "Unwire.dc.html": {
-      "x": 3160,
-      "y": 0,
-      "w": 1060,
-      "h": 1080,
-      "title": "Не сломать при выпиле"
-    },
-    "Login.dc.html": {
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "x": 0,
-      "title": "1 · Вход по номеру",
-      "is_interactive": true
-    },
-    "CityAsk.dc.html": {
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "x": 2240,
-      "title": "5 · Город: шторка поверх «Пока примеряю»",
-      "is_interactive": true
-    },
-    "CityPick.dc.html": {
-      "y": 2704,
-      "w": 390,
-      "h": 844,
-      "x": 2240,
-      "title": "5а · Город: если отказала",
-      "is_interactive": true
-    },
-    "QuizSwipe.dc.html": {
-      "x": 560,
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "title": "2 · 10 вещей",
-      "is_interactive": true
-    },
-    "Photo.dc.html": {
-      "x": 1120,
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "title": "3 · Фото в полный рост",
-      "is_interactive": true
-    },
-    "PhotoReject.dc.html": {
-      "x": 1680,
-      "y": 2704,
-      "w": 390,
-      "h": 844,
-      "title": "4 · Фото не подошло (фильтр)",
-      "is_interactive": true
-    },
-    "Reveal.dc.html": {
-      "x": 3360,
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "title": "7 · Ты в образе: фото, потом оживает (видео 5 с, 720p)",
-      "is_interactive": true
-    },
-    "TodayNew.dc.html": {
-      "x": 0,
-      "y": 4488,
-      "w": 390,
-      "h": 844,
-      "title": "8 · День 1, после «Нравится»",
-      "is_interactive": true
-    },
-    "RevealLike.dc.html": {
-      "x": 3920,
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "title": "7а · Нравится: образ улетает в «Шкаф», дальше «Сегодня»",
-      "is_interactive": true
-    },
-    "RevealWhere.dc.html": {
-      "x": 5040,
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "title": "7в · Вещь из образа: где взять (по тапу)",
-      "is_interactive": true
-    },
-    "RevealMeh.dc.html": {
-      "x": 3360,
-      "y": 2704,
-      "w": 390,
-      "h": 844,
-      "title": "7г · Не очень",
-      "is_interactive": true
-    },
-    "WardrobeFirst.dc.html": {
-      "x": 4480,
-      "y": 1640,
-      "w": 390,
-      "h": 844,
-      "title": "7б · Вкладка «Шкаф»: первый образ (по «Открыть Шкаф» с 8)",
-      "is_interactive": true
-    },
-    "Reveal2.dc.html": {
-      "x": 3920,
-      "y": 2704,
-      "w": 390,
-      "h": 844,
-      "title": "7д · Вторая примерка (последняя на входе)",
-      "is_interactive": true
-    },
-    "RevealSorry.dc.html": {
-      "x": 4480,
-      "y": 2704,
-      "w": 390,
-      "h": 844,
-      "title": "7е · Дважды не то: прости",
-      "is_interactive": true
-    },
-    "Flow.dc.html": {
-      "x": -120,
-      "y": 1440,
-      "w": 5670,
-      "h": 3300,
-      "title": "Карта переходов онбординга"
-    },
-    "Check.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 1680,
-      "y": 1640,
-      "title": "3а · Смотрю фото (фильтр, 2–5 с)"
-    },
-    "WaitFigure.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 2800,
-      "y": 1640,
-      "title": "6 · Пока примеряю: фигура, рост, размеры (один экран)"
-    },
-    "WaitHold.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 2800,
-      "y": 2704,
-      "title": "6а · Ответила раньше образа + слот шторки пушей"
-    },
-    "TodayMeh.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 0,
-      "y": 6896,
-      "title": "8а · День 1, после «Не очень»"
-    },
-    "TodaySorry.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 750,
-      "y": 6896,
-      "title": "8б · День 1, после «Прости»"
-    },
-    "TodayNoPhoto.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 1500,
-      "y": 6896,
-      "title": "8в · Без фото"
-    },
-    "TodayDay2.dc.html": {
-      "x": 750,
-      "y": 4488,
-      "w": 390,
-      "h": 844,
-      "title": "9 · Утро 2-го дня",
-      "is_interactive": true
-    },
-    "TodayFirstItem.dc.html": {
-      "x": 1500,
-      "y": 4488,
-      "w": 390,
-      "h": 844,
-      "title": "9а · Первая своя вещь",
-      "is_interactive": true
-    },
     "AddSheet.dc.html": {
-      "x": 3000,
-      "y": 5692,
-      "w": 390,
       "h": 844,
+      "is_interactive": true,
       "title": "+ · Нажала «+ Вещь»",
-      "is_interactive": true
-    },
-    "TodayLoading.dc.html": {
-      "x": 1500,
-      "y": 8100,
       "w": 390,
-      "h": 844,
-      "title": "9д · Ещё готовлю",
-      "is_interactive": true
-    },
-    "TodayOffline.dc.html": {
       "x": 3000,
-      "y": 8100,
-      "w": 390,
-      "h": 844,
-      "title": "9е · Нет связи",
-      "is_interactive": true
-    },
-    "TodayNoCity.dc.html": {
-      "x": 3750,
-      "y": 8100,
-      "w": 390,
-      "h": 844,
-      "title": "9ж · Нет города",
-      "is_interactive": true
-    },
-    "TodayEvent.dc.html": {
-      "x": 4500,
-      "y": 8100,
-      "w": 390,
-      "h": 844,
-      "title": "9з · Событие",
-      "is_interactive": true
-    },
-    "FlowToday.dc.html": {
-      "x": -120,
-      "y": 4188,
-      "w": 5454,
-      "h": 4896,
-      "title": "Карта состояний «Сегодня»"
-    },
-    "TodayExplain.dc.html": {
-      "x": -1800,
-      "y": 4388,
-      "w": 1600,
-      "h": 1080,
-      "title": "Что делает «Сегодня»"
-    },
-    "TodayLiked.dc.html": {
-      "x": 0,
-      "y": 5692,
-      "w": 390,
-      "h": 844,
-      "title": "9в · Нажала «Нравится»",
-      "is_interactive": true
-    },
-    "TodayNotQuite.dc.html": {
-      "x": 750,
-      "y": 5692,
-      "w": 390,
-      "h": 844,
-      "title": "9г · Нажала «Не очень»",
-      "is_interactive": true
-    },
-    "TodayScroll.dc.html": {
-      "x": 2250,
-      "y": 5692,
-      "w": 390,
-      "h": 844,
-      "title": "9б↓ · Листает вниз",
-      "is_interactive": true
-    },
-    "TodayWeek.dc.html": {
-      "x": 0,
-      "y": 8100,
-      "w": 390,
-      "h": 844,
-      "title": "9и · Образ недели",
-      "is_interactive": true
-    },
-    "TodayWeekLiked.dc.html": {
-      "x": 750,
-      "y": 8100,
-      "w": 390,
-      "h": 844,
-      "title": "9к · Образ недели: поделиться",
-      "is_interactive": true
-    },
-    "TodayRetry.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 1500,
-      "y": 5692,
-      "title": "9м · Примеряю другое сочетание"
-    },
-    "TodayNoPhotoLater.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 2250,
-      "y": 6896,
-      "title": "8г · Без фото, 4-й день"
-    },
-    "TodayFlat.dc.html": {
-      "w": 390,
-      "h": 844,
-      "is_interactive": true,
-      "x": 2250,
-      "y": 8100,
-      "title": "9л · Примерка не вышла"
-    },
-    "WardrobeFirstRef.dc.html": {
-      "x": 0,
-      "y": 12608,
-      "w": 390,
-      "h": 844,
-      "title": "7б · Первый заход: своих вещей нет",
-      "is_interactive": true
-    },
-    "WardrobeFew.dc.html": {
-      "x": 750,
-      "y": 12608,
-      "w": 390,
-      "h": 844,
-      "title": "11б · Одна-две свои вещи",
-      "is_interactive": true
-    },
-    "WardrobeRef.dc.html": {
-      "x": 1500,
-      "y": 12608,
-      "w": 390,
-      "h": 844,
-      "title": "11 · Шкаф наполнен",
-      "is_interactive": true
+      "y": 5692
     },
     "AllLooks.dc.html": {
-      "x": 0,
-      "y": 13812,
-      "w": 390,
       "h": 844,
+      "is_interactive": true,
       "title": "11в · Все образы",
-      "is_interactive": true
-    },
-    "LookCard.dc.html": {
-      "x": 750,
-      "y": 13812,
       "w": 390,
-      "h": 844,
-      "title": "11г · Карточка образа",
-      "is_interactive": true
+      "x": 0,
+      "y": 13812
     },
-    "ItemCard.dc.html": {
-      "x": 1500,
-      "y": 13812,
+    "Check.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "3а · Смотрю фото (фильтр, 2–5 с)",
       "w": 390,
-      "h": 844,
-      "title": "11д · Карточка вещи",
-      "is_interactive": true
+      "x": 1680,
+      "y": 1640
     },
-    "FlowWardrobe.dc.html": {
-      "x": -120,
-      "y": 12308,
-      "w": 3954,
-      "h": 4896,
-      "title": "Шкаф: состояния"
+    "CityAsk.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "5 · Город: шторка поверх «Пока примеряю»",
+      "w": 390,
+      "x": 2240,
+      "y": 1640
+    },
+    "CityPick.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "5а · Город: если отказала",
+      "w": 390,
+      "x": 2240,
+      "y": 2704
     },
     "Composer.dc.html": {
-      "x": 0,
-      "y": 16220,
-      "w": 390,
       "h": 844,
+      "is_interactive": true,
       "title": "11к · Конструктор образа",
-      "is_interactive": true
-    },
-    "ComposerTryOn.dc.html": {
-      "x": 750,
-      "y": 16220,
       "w": 390,
-      "h": 844,
-      "title": "11л · Примерка идёт",
-      "is_interactive": true
-    },
-    "ComposerResult.dc.html": {
-      "x": 1500,
-      "y": 16220,
-      "w": 390,
-      "h": 844,
-      "title": "11м · Вот как это на тебе",
-      "is_interactive": true
+      "x": 0,
+      "y": 16220
     },
     "ComposerEmpty.dc.html": {
-      "x": 2250,
-      "y": 16220,
-      "w": 390,
       "h": 844,
+      "is_interactive": true,
       "title": "11н · Конструктор, своих вещей нет",
-      "is_interactive": true
-    },
-    "LookCardShop.dc.html": {
+      "w": 390,
       "x": 2250,
-      "y": 13812,
-      "w": 390,
-      "h": 844,
-      "title": "11г′ · Образ с вещами из магазина",
-      "is_interactive": true
+      "y": 16220
     },
-    "WardrobeShop.dc.html": {
-      "x": 3000,
-      "y": 13812,
-      "w": 390,
+    "ComposerResult.dc.html": {
       "h": 844,
-      "title": "11о · Из магазинов",
-      "is_interactive": true
-    },
-    "ShopItemCard.dc.html": {
-      "x": 0,
-      "y": 15016,
+      "is_interactive": true,
+      "title": "11м · Вот как это на тебе",
       "w": 390,
-      "h": 844,
-      "title": "11п · Вещь из магазина",
-      "is_interactive": true
-    },
-    "ShopItemInWardrobe.dc.html": {
-      "x": 750,
-      "y": 15016,
-      "w": 390,
-      "h": 844,
-      "title": "11п′ · Уже в Шкафу",
-      "is_interactive": true
-    },
-    "ShopItemDrop.dc.html": {
       "x": 1500,
-      "y": 15016,
-      "w": 390,
-      "h": 844,
-      "title": "11п″ · Подешевела",
-      "is_interactive": true
+      "y": 16220
     },
-    "ShopItemSold.dc.html": {
-      "x": 2250,
-      "y": 15016,
-      "w": 390,
+    "ComposerTryOn.dc.html": {
       "h": 844,
-      "title": "11п‴ · Раскупили",
-      "is_interactive": true
-    },
-    "FeedRef.dc.html": {
-      "x": 0,
-      "y": 18024,
+      "is_interactive": true,
+      "title": "11л · Примерка идёт",
       "w": 390,
-      "h": 844,
-      "title": "13 · Лента",
-      "is_interactive": true
-    },
-    "FeedSquare.dc.html": {
       "x": 750,
-      "y": 18024,
-      "w": 390,
-      "h": 844,
-      "title": "13а · Пэкшот 1:1",
-      "is_interactive": true
+      "y": 16220
     },
-    "FeedTall.dc.html": {
-      "x": 1500,
-      "y": 18024,
-      "w": 390,
+    "Feed.dc.html": {
       "h": 844,
-      "title": "13б · Снимок по пояс",
-      "is_interactive": true
-    },
-    "FeedNew.dc.html": {
-      "x": 2250,
-      "y": 18024,
+      "is_interactive": true,
+      "title": "13 · Лента вещей",
       "w": 390,
-      "h": 844,
-      "title": "13в · Первый заход",
-      "is_interactive": true
-    },
-    "FeedSaved.dc.html": {
-      "x": 0,
-      "y": 19228,
-      "w": 390,
-      "h": 844,
-      "title": "13г · Сохранила",
-      "is_interactive": true
-    },
-    "FeedInWardrobe.dc.html": {
-      "x": 750,
-      "y": 19228,
-      "w": 390,
-      "h": 844,
-      "title": "13д · Положила в Шкаф",
-      "is_interactive": true
-    },
-    "FeedTryOn.dc.html": {
-      "x": 1500,
-      "y": 19228,
-      "w": 390,
-      "h": 844,
-      "title": "13е · Примерка идёт",
-      "is_interactive": true
-    },
-    "FeedTryOnDone.dc.html": {
-      "x": 2250,
-      "y": 19228,
-      "w": 390,
-      "h": 844,
-      "title": "13е′ · Примерка готова",
-      "is_interactive": true
-    },
-    "FeedSimilar.dc.html": {
-      "x": 3000,
-      "y": 19228,
-      "w": 390,
-      "h": 844,
-      "title": "13ж · Похожие",
-      "is_interactive": true
-    },
-    "FeedGo.dc.html": {
-      "x": 0,
-      "y": 20432,
-      "w": 390,
-      "h": 844,
-      "title": "13и · «В магазин»: шторка",
-      "is_interactive": true
-    },
-    "FeedQuery.dc.html": {
-      "x": 750,
-      "y": 20432,
-      "w": 390,
-      "h": 844,
-      "title": "13к · Пришла из «Не хватает»",
-      "is_interactive": true
-    },
-    "FeedSearch.dc.html": {
-      "x": 1500,
-      "y": 20432,
-      "w": 390,
-      "h": 844,
-      "title": "13п · Поиск открыт",
-      "is_interactive": true
-    },
-    "FeedSearchTyped.dc.html": {
-      "x": 2250,
-      "y": 20432,
-      "w": 390,
-      "h": 844,
-      "title": "13р · Ввела запрос",
-      "is_interactive": true
-    },
-    "FeedLoading.dc.html": {
-      "x": 0,
-      "y": 21636,
-      "w": 390,
-      "h": 844,
-      "title": "13л · Загрузка",
-      "is_interactive": true
-    },
-    "FeedSoldOut.dc.html": {
-      "x": 750,
-      "y": 21636,
-      "w": 390,
-      "h": 844,
-      "title": "13м · Раскупили",
-      "is_interactive": true
+      "x": 1410,
+      "y": 9604
     },
     "FeedEnd.dc.html": {
-      "x": 1500,
-      "y": 21636,
-      "w": 390,
       "h": 844,
+      "is_interactive": true,
       "title": "13н · Конец ленты",
-      "is_interactive": true
+      "w": 390,
+      "x": 1500,
+      "y": 21636
+    },
+    "FeedGo.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13и · «В магазин»: шторка",
+      "w": 390,
+      "x": 0,
+      "y": 20432
+    },
+    "FeedInWardrobe.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13д · Положила в Шкаф",
+      "w": 390,
+      "x": 750,
+      "y": 19228
+    },
+    "FeedLoading.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13л · Загрузка",
+      "w": 390,
+      "x": 0,
+      "y": 21636
+    },
+    "FeedNew.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13в · Первый заход",
+      "w": 390,
+      "x": 2250,
+      "y": 18024
     },
     "FeedOffline.dc.html": {
-      "x": 2250,
-      "y": 21636,
-      "w": 390,
       "h": 844,
+      "is_interactive": true,
       "title": "13о · Нет связи",
-      "is_interactive": true
+      "w": 390,
+      "x": 2250,
+      "y": 21636
+    },
+    "FeedQuery.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13к · Пришла из «Не хватает»",
+      "w": 390,
+      "x": 750,
+      "y": 20432
+    },
+    "FeedRef.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13 · Лента",
+      "w": 390,
+      "x": 0,
+      "y": 18024
+    },
+    "FeedSaved.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13г · Сохранила",
+      "w": 390,
+      "x": 0,
+      "y": 19228
+    },
+    "FeedSearch.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13п · Поиск открыт",
+      "w": 390,
+      "x": 1500,
+      "y": 20432
+    },
+    "FeedSearchTyped.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13р · Ввела запрос",
+      "w": 390,
+      "x": 2250,
+      "y": 20432
+    },
+    "FeedSimilar.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13ж · Похожие",
+      "w": 390,
+      "x": 3000,
+      "y": 19228
+    },
+    "FeedSoldOut.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13м · Раскупили",
+      "w": 390,
+      "x": 750,
+      "y": 21636
+    },
+    "FeedSquare.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13а · Пэкшот 1:1",
+      "w": 390,
+      "x": 750,
+      "y": 18024
+    },
+    "FeedTall.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13б · Снимок по пояс",
+      "w": 390,
+      "x": 1500,
+      "y": 18024
+    },
+    "FeedTryOn.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13е · Примерка идёт",
+      "w": 390,
+      "x": 1500,
+      "y": 19228
+    },
+    "FeedTryOnDone.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13е′ · Примерка готова",
+      "w": 390,
+      "x": 2250,
+      "y": 19228
+    },
+    "Flow.dc.html": {
+      "h": 3300,
+      "title": "Карта переходов онбординга",
+      "w": 5670,
+      "x": -120,
+      "y": 1440
     },
     "FlowFeed.dc.html": {
-      "x": -120,
-      "y": 17724,
-      "w": 3954,
       "h": 4896,
-      "title": "Магазины: лента"
-    },
-    "Profile.dc.html": {
-      "x": 0,
-      "y": 23440,
-      "w": 390,
-      "h": 844,
-      "title": "15 · Профиль",
-      "is_interactive": true
-    },
-    "ProfileBottom.dc.html": {
-      "x": 750,
-      "y": 23440,
-      "w": 390,
-      "h": 844,
-      "title": "15′ · Низ профиля",
-      "is_interactive": true
-    },
-    "ProfileNoPhoto.dc.html": {
-      "x": 1500,
-      "y": 23440,
-      "w": 390,
-      "h": 844,
-      "title": "15б · Фото нет",
-      "is_interactive": true
-    },
-    "ProfileEdit.dc.html": {
-      "x": 0,
-      "y": 24644,
-      "w": 390,
-      "h": 844,
-      "title": "15а · Фигура",
-      "is_interactive": true
-    },
-    "ProfileEditHeight.dc.html": {
-      "x": 750,
-      "y": 24644,
-      "w": 390,
-      "h": 844,
-      "title": "15а′ · Рост",
-      "is_interactive": true
-    },
-    "ProfileEditTop.dc.html": {
-      "x": 1500,
-      "y": 24644,
-      "w": 390,
-      "h": 844,
-      "title": "15а″ · Верх",
-      "is_interactive": true
-    },
-    "ProfileEditBottom.dc.html": {
-      "x": 2250,
-      "y": 24644,
-      "w": 390,
-      "h": 844,
-      "title": "15а‴ · Низ",
-      "is_interactive": true
-    },
-    "ProfileEditShoes.dc.html": {
-      "x": 3000,
-      "y": 24644,
-      "w": 390,
-      "h": 844,
-      "title": "15а⁗ · Обувь",
-      "is_interactive": true
-    },
-    "ProfilePhoto.dc.html": {
-      "x": 0,
-      "y": 25848,
-      "w": 390,
-      "h": 844,
-      "title": "15в · Фото для примерки",
-      "is_interactive": true
-    },
-    "ProfilePrivacy.dc.html": {
-      "x": 750,
-      "y": 25848,
-      "w": 390,
-      "h": 844,
-      "title": "15г · Данные и приватность",
-      "is_interactive": true
-    },
-    "ProfilePrivacyOff.dc.html": {
-      "x": 1500,
-      "y": 25848,
-      "w": 390,
-      "h": 844,
-      "title": "15г′ · Выключить примерку",
-      "is_interactive": true
-    },
-    "ProfileDocs.dc.html": {
-      "x": 2250,
-      "y": 25848,
-      "w": 390,
-      "h": 844,
-      "title": "15д · Документы",
-      "is_interactive": true
-    },
-    "ProfileDelete.dc.html": {
-      "x": 3000,
-      "y": 25848,
-      "w": 390,
-      "h": 844,
-      "title": "15е · Удаление аккаунта",
-      "is_interactive": true
+      "title": "Магазины: лента",
+      "w": 3954,
+      "x": -120,
+      "y": 17724
     },
     "FlowProfile.dc.html": {
-      "x": -120,
-      "y": 23140,
-      "w": 3954,
       "h": 3692,
-      "title": "Профиль: состояния"
-    },
-    "StylistRef.dc.html": {
-      "x": 0,
-      "y": 27652,
-      "w": 390,
-      "h": 844,
-      "title": "12 · Нить",
-      "is_interactive": true
-    },
-    "StylistThinking.dc.html": {
-      "x": 750,
-      "y": 27652,
-      "w": 390,
-      "h": 844,
-      "title": "12а · Думает",
-      "is_interactive": true
-    },
-    "StylistAnswer.dc.html": {
-      "x": 1500,
-      "y": 27652,
-      "w": 390,
-      "h": 844,
-      "title": "12б · Ответ",
-      "is_interactive": true
-    },
-    "StylistPhoto.dc.html": {
-      "x": 2250,
-      "y": 27652,
-      "w": 390,
-      "h": 844,
-      "title": "12в · Вопрос с фото",
-      "is_interactive": true
-    },
-    "StylistAttach.dc.html": {
-      "x": 3000,
-      "y": 27652,
-      "w": 390,
-      "h": 844,
-      "title": "12в′ · Скрепка",
-      "is_interactive": true
-    },
-    "StylistMeh.dc.html": {
-      "x": 0,
-      "y": 28856,
-      "w": 390,
-      "h": 844,
-      "title": "12б′ · «Не очень» на образе",
-      "is_interactive": true
-    },
-    "StylistWeek.dc.html": {
-      "x": 750,
-      "y": 28856,
-      "w": 390,
-      "h": 844,
-      "title": "12о · Через неделю",
-      "is_interactive": true
-    },
-    "StylistSaved.dc.html": {
-      "x": 0,
-      "y": 30060,
-      "w": 390,
-      "h": 844,
-      "title": "12г · Своих вещей нет",
-      "is_interactive": true
-    },
-    "StylistNothing.dc.html": {
-      "x": 750,
-      "y": 30060,
-      "w": 390,
-      "h": 844,
-      "title": "12д · Ни своих, ни сохранённого",
-      "is_interactive": true
-    },
-    "StylistEntryItem.dc.html": {
-      "x": 0,
-      "y": 31264,
-      "w": 390,
-      "h": 844,
-      "title": "12е · Вход из вещи",
-      "is_interactive": true
-    },
-    "StylistFromItem.dc.html": {
-      "x": 750,
-      "y": 31264,
-      "w": 390,
-      "h": 844,
-      "title": "12ж · «С чем носить» вещь",
-      "is_interactive": true
-    },
-    "StylistFromToday.dc.html": {
-      "x": 1500,
-      "y": 31264,
-      "w": 390,
-      "h": 844,
-      "title": "12з · Вход с «Сегодня»",
-      "is_interactive": true
-    },
-    "StylistAbout.dc.html": {
-      "x": 2250,
-      "y": 31264,
-      "w": 390,
-      "h": 844,
-      "title": "12м · Про Нить",
-      "is_interactive": true
-    },
-    "StylistDecline.dc.html": {
-      "x": 0,
-      "y": 33672,
-      "w": 390,
-      "h": 844,
-      "title": "12и · Вне стиля",
-      "is_interactive": true
-    },
-    "StylistError.dc.html": {
-      "x": 750,
-      "y": 33672,
-      "w": 390,
-      "h": 844,
-      "title": "12к · Ошибка",
-      "is_interactive": true
-    },
-    "StylistOffline.dc.html": {
-      "x": 1500,
-      "y": 33672,
-      "w": 390,
-      "h": 844,
-      "title": "12л · Нет сети",
-      "is_interactive": true
-    },
-    "StylistOff.dc.html": {
-      "x": 2250,
-      "y": 33672,
-      "w": 390,
-      "h": 844,
-      "title": "12н · «Сервисы за рубежом» выключены",
-      "is_interactive": true
-    },
-    "FlowStylist.dc.html": {
-      "x": -120,
-      "y": 27352,
+      "title": "Профиль: состояния",
       "w": 3954,
-      "h": 7304,
-      "title": "Стилист Нить: состояния"
-    },
-    "StyleRef.dc.html": {
-      "x": 0,
-      "y": 35476,
-      "w": 390,
-      "h": 844,
-      "title": "10 · Стиль: пусто",
-      "is_interactive": true
-    },
-    "StyleDone.dc.html": {
-      "x": 750,
-      "y": 35476,
-      "w": 390,
-      "h": 844,
-      "title": "10а · Собрано",
-      "is_interactive": true
-    },
-    "StyleProgress.dc.html": {
-      "x": 1500,
-      "y": 35476,
-      "w": 390,
-      "h": 844,
-      "title": "10б · Не дошла до конца",
-      "is_interactive": true
-    },
-    "MoodDeck.dc.html": {
-      "x": 0,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M1 · Доски",
-      "is_interactive": true
-    },
-    "MoodDeckStamp.dc.html": {
-      "x": 750,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M1′ · Тянет вправо",
-      "is_interactive": true
-    },
-    "MoodZoom.dc.html": {
-      "x": 1500,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M1″ · Доска крупно",
-      "is_interactive": true
-    },
-    "MoodStatus.dc.html": {
-      "x": 2250,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M2 · Что из этого ты",
-      "is_interactive": true
-    },
-    "MoodWords.dc.html": {
-      "x": 3000,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M3 · Какая ты",
-      "is_interactive": true
-    },
-    "MoodColors.dc.html": {
-      "x": 3750,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M6 · Цвета",
-      "is_interactive": true
-    },
-    "MoodAnimal.dc.html": {
-      "x": 4500,
-      "y": 36680,
-      "w": 390,
-      "h": 844,
-      "title": "M7 · Животное",
-      "is_interactive": true
-    },
-    "MoodBuild.dc.html": {
-      "x": 0,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M10 · Собираю",
-      "is_interactive": true
-    },
-    "MoodBuildLong.dc.html": {
-      "x": 750,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M10′ · Дольше обычного",
-      "is_interactive": true
-    },
-    "MoodResult.dc.html": {
-      "x": 1500,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M11 · Результат",
-      "is_interactive": true
-    },
-    "MoodResultBottom.dc.html": {
-      "x": 2250,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M11‴ · Уточнить",
-      "is_interactive": true
-    },
-    "MoodMeh.dc.html": {
-      "x": 3000,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M11а · Не очень",
-      "is_interactive": true
-    },
-    "MoodWordsSheet.dc.html": {
-      "x": 3750,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M11б · Заменить слово",
-      "is_interactive": true
-    },
-    "MoodPhoto.dc.html": {
-      "x": 4500,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M11в · Своё фото",
-      "is_interactive": true
-    },
-    "MoodShare.dc.html": {
-      "x": 5250,
-      "y": 37884,
-      "w": 390,
-      "h": 844,
-      "title": "M11г · Поделиться",
-      "is_interactive": true
-    },
-    "StarsDate.dc.html": {
-      "x": 0,
-      "y": 39088,
-      "w": 390,
-      "h": 844,
-      "title": "Z1 · Когда у тебя день рождения?",
-      "is_interactive": true
-    },
-    "StarsDateYear.dc.html": {
-      "x": 750,
-      "y": 39088,
-      "w": 390,
-      "h": 844,
-      "title": "Z1′ · С годом",
-      "is_interactive": true
-    },
-    "StarsSigns.dc.html": {
-      "x": 1500,
-      "y": 39088,
-      "w": 390,
-      "h": 844,
-      "title": "Z1а · Знаю знак",
-      "is_interactive": true
-    },
-    "StarsBoundary.dc.html": {
-      "x": 2250,
-      "y": 39088,
-      "w": 390,
-      "h": 844,
-      "title": "Z1″ · Венера на границе",
-      "is_interactive": true
-    },
-    "StarsCard.dc.html": {
-      "x": 3000,
-      "y": 39088,
-      "w": 390,
-      "h": 844,
-      "title": "Z2 · Карта знака",
-      "is_interactive": true
-    },
-    "StarsCardEmpty.dc.html": {
-      "x": 3750,
-      "y": 39088,
-      "w": 390,
-      "h": 844,
-      "title": "Z2а · Вещей нет",
-      "is_interactive": true
-    },
-    "MoodError.dc.html": {
-      "x": 0,
-      "y": 41496,
-      "w": 390,
-      "h": 844,
-      "title": "M12 · Не собрался",
-      "is_interactive": true
-    },
-    "MoodOffline.dc.html": {
-      "x": 750,
-      "y": 41496,
-      "w": 390,
-      "h": 844,
-      "title": "M12′ · Нет сети",
-      "is_interactive": true
-    },
-    "FlowStyle.dc.html": {
       "x": -120,
-      "y": 35176,
-      "w": 6204,
-      "h": 7304,
-      "title": "Стиль: состояния"
-    },
-    "ProfileData.dc.html": {
-      "x": 2250,
-      "y": 23440,
-      "w": 390,
-      "h": 844,
-      "title": "15ж · Запросить мои данные",
-      "is_interactive": true
-    },
-    "OnbStars.dc.html": {
-      "x": 2800,
-      "y": 3768,
-      "w": 390,
-      "h": 844,
-      "title": "6б · Когда у тебя день рождения? (пока образ примеряется)",
-      "is_interactive": true
-    },
-    "StylistLong.dc.html": {
-      "x": 0,
-      "y": 32468,
-      "w": 390,
-      "h": 844,
-      "title": "12а′ · Дольше обычного",
-      "is_interactive": true
-    },
-    "StylistLongAnswer.dc.html": {
-      "x": 750,
-      "y": 32468,
-      "w": 390,
-      "h": 844,
-      "title": "12б″ · Длинный ответ",
-      "is_interactive": true
-    },
-    "StylistKeyboard.dc.html": {
-      "x": 1500,
-      "y": 32468,
-      "w": 390,
-      "h": 844,
-      "title": "12′ · Клавиатура",
-      "is_interactive": true
-    },
-    "StylistBadAnswer.dc.html": {
-      "x": 2250,
-      "y": 32468,
-      "w": 390,
-      "h": 844,
-      "title": "12м′ · Долгое нажатие",
-      "is_interactive": true
-    },
-    "MoodPlant.dc.html": {
-      "x": 0,
-      "y": 40292,
-      "w": 390,
-      "h": 844,
-      "title": "M8 · Растение",
-      "is_interactive": true
-    },
-    "MoodPlace.dc.html": {
-      "x": 750,
-      "y": 40292,
-      "w": 390,
-      "h": 844,
-      "title": "M5 · Место",
-      "is_interactive": true
-    },
-    "MoodPhrase.dc.html": {
-      "x": 1500,
-      "y": 40292,
-      "w": 390,
-      "h": 844,
-      "title": "M9 · Своя фраза",
-      "is_interactive": true
-    },
-    "StyleDoneBottom.dc.html": {
-      "x": 2250,
-      "y": 40292,
-      "w": 390,
-      "h": 844,
-      "title": "10г · Что учитываю в образах",
-      "is_interactive": true
-    },
-    "StarsShare.dc.html": {
-      "x": 3000,
-      "y": 40292,
-      "w": 390,
-      "h": 844,
-      "title": "Z4 · Поделиться картой",
-      "is_interactive": true
-    },
-    "StyleBuilding.dc.html": {
-      "x": 3750,
-      "y": 40292,
-      "w": 390,
-      "h": 844,
-      "title": "10в · Собираю",
-      "is_interactive": true
-    },
-    "PushAsk.dc.html": {
-      "x": 0,
-      "y": 43300,
-      "w": 390,
-      "h": 844,
-      "title": "П1 · Пока образ примеряется",
-      "is_interactive": true
-    },
-    "PushAskMood.dc.html": {
-      "x": 750,
-      "y": 43300,
-      "w": 390,
-      "h": 844,
-      "title": "П2 · Пока собирается мудборд",
-      "is_interactive": true
-    },
-    "PushAskNit.dc.html": {
-      "x": 1500,
-      "y": 43300,
-      "w": 390,
-      "h": 844,
-      "title": "П3 · Пока Нить думает",
-      "is_interactive": true
-    },
-    "TodayPushRow.dc.html": {
-      "x": 2250,
-      "y": 43300,
-      "w": 390,
-      "h": 844,
-      "title": "П4 · Напоминание на «Сегодня»",
-      "is_interactive": true
+      "y": 23140
     },
     "FlowPush.dc.html": {
-      "x": -120,
-      "y": 43000,
-      "w": 3204,
       "h": 1284,
-      "title": "Пуши: шторка и напоминание"
+      "title": "Пуши: шторка и напоминание",
+      "w": 3204,
+      "x": -120,
+      "y": 43000
+    },
+    "FlowStyle.dc.html": {
+      "h": 7304,
+      "title": "Стиль: состояния",
+      "w": 6204,
+      "x": -120,
+      "y": 35176
+    },
+    "FlowStylist.dc.html": {
+      "h": 7304,
+      "title": "Стилист Нить: состояния",
+      "w": 3954,
+      "x": -120,
+      "y": 27352
+    },
+    "FlowToday.dc.html": {
+      "h": 4896,
+      "title": "Карта состояний «Сегодня»",
+      "w": 5454,
+      "x": -120,
+      "y": 4188
+    },
+    "FlowWardrobe.dc.html": {
+      "h": 4896,
+      "title": "Шкаф: состояния",
+      "w": 3954,
+      "x": -120,
+      "y": 12308
+    },
+    "Gone.dc.html": {
+      "h": 1080,
+      "title": "Что уходит",
+      "w": 1400,
+      "x": 1680,
+      "y": 0
+    },
+    "ItemCard.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11д · Карточка вещи",
+      "w": 390,
+      "x": 1500,
+      "y": 13812
+    },
+    "Login.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "1 · Вход по номеру",
+      "w": 390,
+      "x": 0,
+      "y": 1640
+    },
+    "LookCard.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11г · Карточка образа",
+      "w": 390,
+      "x": 750,
+      "y": 13812
+    },
+    "LookCardShop.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11г′ · Образ с вещами из магазина",
+      "w": 390,
+      "x": 2250,
+      "y": 13812
+    },
+    "Main.dc.html": {
+      "h": 1080,
+      "title": "Как это работает",
+      "w": 1600,
+      "x": 0,
+      "y": 0
+    },
+    "MoodAnimal.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M7 · Животное",
+      "w": 390,
+      "x": 4500,
+      "y": 36680
+    },
+    "MoodBuild.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M10 · Собираю",
+      "w": 390,
+      "x": 0,
+      "y": 37884
+    },
+    "MoodBuildLong.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M10′ · Дольше обычного",
+      "w": 390,
+      "x": 750,
+      "y": 37884
+    },
+    "MoodColors.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M6 · Цвета",
+      "w": 390,
+      "x": 3750,
+      "y": 36680
+    },
+    "MoodDeck.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M1 · Доски",
+      "w": 390,
+      "x": 0,
+      "y": 36680
+    },
+    "MoodDeckStamp.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M1′ · Тянет вправо",
+      "w": 390,
+      "x": 750,
+      "y": 36680
+    },
+    "MoodError.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M12 · Не собрался",
+      "w": 390,
+      "x": 0,
+      "y": 41496
+    },
+    "MoodMeh.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11а · Не очень",
+      "w": 390,
+      "x": 3000,
+      "y": 37884
+    },
+    "MoodOffline.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M12′ · Нет сети",
+      "w": 390,
+      "x": 750,
+      "y": 41496
+    },
+    "MoodPhoto.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11в · Своё фото",
+      "w": 390,
+      "x": 4500,
+      "y": 37884
+    },
+    "MoodPhrase.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M9 · Своя фраза",
+      "w": 390,
+      "x": 1500,
+      "y": 40292
+    },
+    "MoodPlace.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M5 · Место",
+      "w": 390,
+      "x": 750,
+      "y": 40292
+    },
+    "MoodPlant.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M8 · Растение",
+      "w": 390,
+      "x": 0,
+      "y": 40292
+    },
+    "MoodResult.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11 · Результат",
+      "w": 390,
+      "x": 1500,
+      "y": 37884
+    },
+    "MoodResultBottom.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11‴ · Уточнить",
+      "w": 390,
+      "x": 2250,
+      "y": 37884
+    },
+    "MoodShare.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11г · Поделиться",
+      "w": 390,
+      "x": 5250,
+      "y": 37884
+    },
+    "MoodStatus.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M2 · Что из этого ты",
+      "w": 390,
+      "x": 2250,
+      "y": 36680
+    },
+    "MoodWords.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M3 · Какая ты",
+      "w": 390,
+      "x": 3000,
+      "y": 36680
+    },
+    "MoodWordsSheet.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11б · Заменить слово",
+      "w": 390,
+      "x": 3750,
+      "y": 37884
+    },
+    "MoodZoom.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M1″ · Доска крупно",
+      "w": 390,
+      "x": 1500,
+      "y": 36680
+    },
+    "OnbStars.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "6б · Когда у тебя день рождения? (пока образ примеряется)",
+      "w": 390,
+      "x": 2800,
+      "y": 3768
+    },
+    "Photo.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "3 · Фото в полный рост",
+      "w": 390,
+      "x": 1120,
+      "y": 1640
+    },
+    "PhotoReject.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "4 · Фото не подошло (фильтр)",
+      "w": 390,
+      "x": 1680,
+      "y": 2704
+    },
+    "Prisms.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10 · Стиль",
+      "w": 390,
+      "x": 0,
+      "y": 9604
+    },
+    "Profile.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15 · Профиль",
+      "w": 390,
+      "x": 0,
+      "y": 23440
+    },
+    "ProfileBottom.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15′ · Низ профиля",
+      "w": 390,
+      "x": 750,
+      "y": 23440
+    },
+    "ProfileData.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15ж · Запросить мои данные",
+      "w": 390,
+      "x": 2250,
+      "y": 23440
+    },
+    "ProfileDelete.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15е · Удаление аккаунта",
+      "w": 390,
+      "x": 3000,
+      "y": 25848
+    },
+    "ProfileDocs.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15д · Документы",
+      "w": 390,
+      "x": 2250,
+      "y": 25848
+    },
+    "ProfileEdit.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15а · Фигура",
+      "w": 390,
+      "x": 0,
+      "y": 24644
+    },
+    "ProfileEditBottom.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15а‴ · Низ",
+      "w": 390,
+      "x": 2250,
+      "y": 24644
+    },
+    "ProfileEditHeight.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15а′ · Рост",
+      "w": 390,
+      "x": 750,
+      "y": 24644
+    },
+    "ProfileEditShoes.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15а⁗ · Обувь",
+      "w": 390,
+      "x": 3000,
+      "y": 24644
+    },
+    "ProfileEditTop.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15а″ · Верх",
+      "w": 390,
+      "x": 1500,
+      "y": 24644
+    },
+    "ProfileNoPhoto.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15б · Фото нет",
+      "w": 390,
+      "x": 1500,
+      "y": 23440
+    },
+    "ProfilePhoto.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15в · Фото для примерки",
+      "w": 390,
+      "x": 0,
+      "y": 25848
+    },
+    "ProfilePrivacy.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15г · Данные и приватность",
+      "w": 390,
+      "x": 750,
+      "y": 25848
+    },
+    "ProfilePrivacyOff.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15г′ · Выключить примерку",
+      "w": 390,
+      "x": 1500,
+      "y": 25848
+    },
+    "PushAsk.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "П1 · Пока образ примеряется",
+      "w": 390,
+      "x": 0,
+      "y": 43300
+    },
+    "PushAskMood.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "П2 · Пока собирается мудборд",
+      "w": 390,
+      "x": 750,
+      "y": 43300
+    },
+    "PushAskNit.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "П3 · Пока Нить думает",
+      "w": 390,
+      "x": 1500,
+      "y": 43300
     },
     "PushTable.dc.html": {
-      "x": 3244,
-      "y": 43000,
-      "w": 2040,
       "h": 2284,
-      "title": "Пуши: сейчас и в 2.0"
+      "title": "Пуши: сейчас и в 2.0",
+      "w": 2040,
+      "x": 3244,
+      "y": 43000
+    },
+    "QuizSwipe.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "2 · 10 вещей",
+      "w": 390,
+      "x": 560,
+      "y": 1640
+    },
+    "Reveal.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7 · Ты в образе: фото, потом оживает (видео 5 с, 720p)",
+      "w": 390,
+      "x": 3360,
+      "y": 1640
+    },
+    "Reveal2.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7д · Вторая примерка (последняя на входе)",
+      "w": 390,
+      "x": 3920,
+      "y": 2704
+    },
+    "RevealLike.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7а · Нравится: образ улетает в «Шкаф», дальше «Сегодня»",
+      "w": 390,
+      "x": 3920,
+      "y": 1640
+    },
+    "RevealMeh.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7г · Не очень",
+      "w": 390,
+      "x": 3360,
+      "y": 2704
+    },
+    "RevealSorry.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7е · Дважды не то: прости",
+      "w": 390,
+      "x": 4480,
+      "y": 2704
+    },
+    "RevealWhere.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7в · Вещь из образа: где взять (по тапу)",
+      "w": 390,
+      "x": 5040,
+      "y": 1640
+    },
+    "Roadmap.dc.html": {
+      "h": 1100,
+      "title": "Дорожная карта",
+      "w": 1600,
+      "x": 0,
+      "y": 10688
+    },
+    "ShopItemCard.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11п · Вещь из магазина",
+      "w": 390,
+      "x": 0,
+      "y": 15016
+    },
+    "ShopItemDrop.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11п″ · Подешевела",
+      "w": 390,
+      "x": 1500,
+      "y": 15016
+    },
+    "ShopItemInWardrobe.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11п′ · Уже в Шкафу",
+      "w": 390,
+      "x": 750,
+      "y": 15016
+    },
+    "ShopItemSold.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11п‴ · Раскупили",
+      "w": 390,
+      "x": 2250,
+      "y": 15016
+    },
+    "StarsBoundary.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z1″ · Венера на границе",
+      "w": 390,
+      "x": 2250,
+      "y": 39088
+    },
+    "StarsCard.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z2 · Карта знака",
+      "w": 390,
+      "x": 3000,
+      "y": 39088
+    },
+    "StarsCardEmpty.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z2а · Вещей нет",
+      "w": 390,
+      "x": 3750,
+      "y": 39088
+    },
+    "StarsDate.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z1 · Когда у тебя день рождения?",
+      "w": 390,
+      "x": 0,
+      "y": 39088
+    },
+    "StarsDateYear.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z1′ · С годом",
+      "w": 390,
+      "x": 750,
+      "y": 39088
+    },
+    "StarsShare.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z4 · Поделиться картой",
+      "w": 390,
+      "x": 3000,
+      "y": 40292
+    },
+    "StarsSigns.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z1а · Знаю знак",
+      "w": 390,
+      "x": 1500,
+      "y": 39088
+    },
+    "StyleBuilding.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10в · Собираю",
+      "w": 390,
+      "x": 3750,
+      "y": 40292
+    },
+    "StyleDone.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10а · Собрано",
+      "w": 390,
+      "x": 750,
+      "y": 35476
+    },
+    "StyleDoneBottom.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10г · Что учитываю в образах",
+      "w": 390,
+      "x": 2250,
+      "y": 40292
+    },
+    "StyleProgress.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10б · Не дошла до конца",
+      "w": 390,
+      "x": 1500,
+      "y": 35476
+    },
+    "StyleRef.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10 · Стиль: пусто",
+      "w": 390,
+      "x": 0,
+      "y": 35476
+    },
+    "Stylist.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12 · Стилист Нить",
+      "w": 390,
+      "x": 940,
+      "y": 9604
+    },
+    "StylistAbout.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12м · Про Нить",
+      "w": 390,
+      "x": 2250,
+      "y": 31264
+    },
+    "StylistAnswer.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12б · Ответ",
+      "w": 390,
+      "x": 1500,
+      "y": 27652
+    },
+    "StylistAttach.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12в′ · Скрепка",
+      "w": 390,
+      "x": 3000,
+      "y": 27652
+    },
+    "StylistBadAnswer.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12м′ · Долгое нажатие",
+      "w": 390,
+      "x": 2250,
+      "y": 32468
+    },
+    "StylistDecline.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12и · Вне стиля",
+      "w": 390,
+      "x": 0,
+      "y": 33672
+    },
+    "StylistEntryItem.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12е · Вход из вещи",
+      "w": 390,
+      "x": 0,
+      "y": 31264
+    },
+    "StylistError.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12к · Ошибка",
+      "w": 390,
+      "x": 750,
+      "y": 33672
+    },
+    "StylistFromItem.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12ж · «С чем носить» вещь",
+      "w": 390,
+      "x": 750,
+      "y": 31264
+    },
+    "StylistFromToday.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12з · Вход с «Сегодня»",
+      "w": 390,
+      "x": 1500,
+      "y": 31264
+    },
+    "StylistKeyboard.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12′ · Клавиатура",
+      "w": 390,
+      "x": 1500,
+      "y": 32468
+    },
+    "StylistLong.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12а′ · Дольше обычного",
+      "w": 390,
+      "x": 0,
+      "y": 32468
+    },
+    "StylistLongAnswer.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12б″ · Длинный ответ",
+      "w": 390,
+      "x": 750,
+      "y": 32468
+    },
+    "StylistMeh.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12б′ · «Не очень» на образе",
+      "w": 390,
+      "x": 0,
+      "y": 28856
+    },
+    "StylistNothing.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12д · Ни своих, ни сохранённого",
+      "w": 390,
+      "x": 750,
+      "y": 30060
+    },
+    "StylistOff.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12н · «Сервисы за рубежом» выключены",
+      "w": 390,
+      "x": 2250,
+      "y": 33672
+    },
+    "StylistOffline.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12л · Нет сети",
+      "w": 390,
+      "x": 1500,
+      "y": 33672
+    },
+    "StylistPhoto.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12в · Вопрос с фото",
+      "w": 390,
+      "x": 2250,
+      "y": 27652
+    },
+    "StylistRef.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12 · Нить",
+      "w": 390,
+      "x": 0,
+      "y": 27652
+    },
+    "StylistSaved.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12г · Своих вещей нет",
+      "w": 390,
+      "x": 0,
+      "y": 30060
+    },
+    "StylistThinking.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12а · Думает",
+      "w": 390,
+      "x": 750,
+      "y": 27652
+    },
+    "StylistWeek.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12о · Через неделю",
+      "w": 390,
+      "x": 750,
+      "y": 28856
+    },
+    "Today.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9б · Главный экран",
+      "w": 390,
+      "x": 2250,
+      "y": 4488
+    },
+    "TodayDay2.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9 · Утро 2-го дня",
+      "w": 390,
+      "x": 750,
+      "y": 4488
+    },
+    "TodayEvent.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9з · Событие",
+      "w": 390,
+      "x": 4500,
+      "y": 8100
+    },
+    "TodayExplain.dc.html": {
+      "h": 1080,
+      "title": "Что делает «Сегодня»",
+      "w": 1600,
+      "x": -1800,
+      "y": 4388
+    },
+    "TodayFirstItem.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9а · Первая своя вещь",
+      "w": 390,
+      "x": 1500,
+      "y": 4488
+    },
+    "TodayFlat.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9л · Примерка не вышла",
+      "w": 390,
+      "x": 2250,
+      "y": 8100
+    },
+    "TodayLiked.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9в · Нажала «Нравится»",
+      "w": 390,
+      "x": 0,
+      "y": 5692
+    },
+    "TodayLoading.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9д · Ещё готовлю",
+      "w": 390,
+      "x": 1500,
+      "y": 8100
+    },
+    "TodayMeh.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "8а · День 1, после «Не очень»",
+      "w": 390,
+      "x": 0,
+      "y": 6896
+    },
+    "TodayNew.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "8 · День 1, после «Нравится»",
+      "w": 390,
+      "x": 0,
+      "y": 4488
+    },
+    "TodayNoCity.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9ж · Нет города",
+      "w": 390,
+      "x": 3750,
+      "y": 8100
+    },
+    "TodayNoPhoto.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "8в · Без фото",
+      "w": 390,
+      "x": 1500,
+      "y": 6896
+    },
+    "TodayNoPhotoLater.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "8г · Без фото, 4-й день",
+      "w": 390,
+      "x": 2250,
+      "y": 6896
+    },
+    "TodayNotQuite.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9г · Нажала «Не очень»",
+      "w": 390,
+      "x": 750,
+      "y": 5692
+    },
+    "TodayOffline.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9е · Нет связи",
+      "w": 390,
+      "x": 3000,
+      "y": 8100
+    },
+    "TodayPushRow.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "П4 · Напоминание на «Сегодня»",
+      "w": 390,
+      "x": 2250,
+      "y": 43300
+    },
+    "TodayRetry.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9м · Примеряю другое сочетание",
+      "w": 390,
+      "x": 1500,
+      "y": 5692
+    },
+    "TodayScroll.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9б↓ · Листает вниз",
+      "w": 390,
+      "x": 2250,
+      "y": 5692
+    },
+    "TodaySorry.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "8б · День 1, после «Прости»",
+      "w": 390,
+      "x": 750,
+      "y": 6896
+    },
+    "TodayWeek.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9и · Образ недели",
+      "w": 390,
+      "x": 0,
+      "y": 8100
+    },
+    "TodayWeekLiked.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "9к · Образ недели: поделиться",
+      "w": 390,
+      "x": 750,
+      "y": 8100
+    },
+    "Unwire.dc.html": {
+      "h": 1080,
+      "title": "Не сломать при выпиле",
+      "w": 1060,
+      "x": 3160,
+      "y": 0
+    },
+    "WaitFigure.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "6 · Пока примеряю: фигура, рост, размеры (один экран)",
+      "w": 390,
+      "x": 2800,
+      "y": 1640
+    },
+    "WaitHold.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "6а · Ответила раньше образа + слот шторки пушей",
+      "w": 390,
+      "x": 2800,
+      "y": 2704
+    },
+    "Wardrobe.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11 · Шкаф",
+      "w": 390,
+      "x": 470,
+      "y": 9604
+    },
+    "WardrobeFew.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11б · Одна-две свои вещи",
+      "w": 390,
+      "x": 750,
+      "y": 12608
+    },
+    "WardrobeFirst.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7б · Вкладка «Шкаф»: первый образ (по «Открыть Шкаф» с 8)",
+      "w": 390,
+      "x": 4480,
+      "y": 1640
+    },
+    "WardrobeFirstRef.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "7б · Первый заход: своих вещей нет",
+      "w": 390,
+      "x": 0,
+      "y": 12608
+    },
+    "WardrobeRef.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11 · Шкаф наполнен",
+      "w": 390,
+      "x": 1500,
+      "y": 12608
+    },
+    "WardrobeShop.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "11о · Из магазинов",
+      "w": 390,
+      "x": 3000,
+      "y": 13812
     },
     "SubTable.dc.html": {
       "x": -120,
       "y": 44484,
       "w": 2040,
-      "h": 1894,
+      "h": 2038,
       "title": "Подписка: тарифы и функции"
+    },
+    "ProfitTable.dc.html": {
+      "x": -120,
+      "y": 46682,
+      "w": 2040,
+      "h": 1274,
+      "title": "Прибыль в месяц от числа пользователей"
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-10-12T18:40:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "notes": {
+    "app": {
+      "kind": "title1",
+      "maxW": 2270,
+      "text": "Вкладки приложения",
+      "w": 240,
+      "x": 0,
+      "y": 9324
+    },
+    "feed_tree": {
+      "kind": "title1",
+      "maxW": 3714,
+      "text": "Магазины: лента",
+      "w": 240,
+      "x": 0,
+      "y": 17464
+    },
+    "phones": {
+      "kind": "title1",
+      "maxW": 5430,
+      "text": "Онбординг: ветки и переходы",
+      "w": 240,
+      "x": 0,
+      "y": 1180
+    },
+    "profile_tree": {
+      "kind": "title1",
+      "maxW": 3714,
+      "text": "Профиль: состояния",
+      "w": 240,
+      "x": 0,
+      "y": 22880
+    },
+    "push_tree": {
+      "kind": "title1",
+      "maxW": 2964,
+      "text": "Пуши: шторка и напоминание",
+      "w": 240,
+      "x": 0,
+      "y": 42740
+    },
+    "style_tree": {
+      "kind": "title1",
+      "maxW": 5964,
+      "text": "Стиль: состояния",
+      "w": 240,
+      "x": 0,
+      "y": 34916
+    },
+    "stylist_tree": {
+      "kind": "title1",
+      "maxW": 3714,
+      "text": "Стилист Нить: состояния",
+      "w": 240,
+      "x": 0,
+      "y": 27092
+    },
+    "today": {
+      "kind": "title1",
+      "maxW": 3190,
+      "text": "Главный экран «Сегодня»: состояния",
+      "w": 240,
+      "x": 0,
+      "y": 3928
+    },
+    "wardrobe_tree": {
+      "kind": "title1",
+      "maxW": 3714,
+      "text": "Шкаф: состояния",
+      "w": 240,
+      "x": 0,
+      "y": 12048
+    },
+    "sub_table": {
+      "x": 0,
+      "y": 44414,
+      "text": "Подписка",
+      "kind": "title1",
+      "maxW": 800
     }
   },
   "order": [
@@ -1433,82 +1521,12 @@
     "FlowPush.dc.html",
     "PushTable.dc.html",
     "SubTable.dc.html",
+    "ProfitTable.dc.html",
     "PushAsk.dc.html",
     "PushAskMood.dc.html",
     "PushAskNit.dc.html",
     "TodayPushRow.dc.html"
   ],
-  "notes": {
-    "phones": {
-      "x": 0,
-      "y": 1180,
-      "text": "Онбординг: ветки и переходы",
-      "kind": "title1",
-      "maxW": 5430
-    },
-    "app": {
-      "x": 0,
-      "y": 9324,
-      "text": "Вкладки приложения",
-      "kind": "title1",
-      "maxW": 2270
-    },
-    "today": {
-      "x": 0,
-      "y": 3928,
-      "text": "Главный экран «Сегодня»: состояния",
-      "kind": "title1",
-      "maxW": 3190
-    },
-    "wardrobe_tree": {
-      "x": 0,
-      "y": 12048,
-      "text": "Шкаф: состояния",
-      "kind": "title1",
-      "maxW": 3714
-    },
-    "feed_tree": {
-      "x": 0,
-      "y": 17464,
-      "text": "Магазины: лента",
-      "kind": "title1",
-      "maxW": 3714
-    },
-    "profile_tree": {
-      "x": 0,
-      "y": 22880,
-      "text": "Профиль: состояния",
-      "kind": "title1",
-      "maxW": 3714
-    },
-    "stylist_tree": {
-      "x": 0,
-      "y": 27092,
-      "text": "Стилист Нить: состояния",
-      "kind": "title1",
-      "maxW": 3714
-    },
-    "style_tree": {
-      "x": 0,
-      "y": 34916,
-      "text": "Стиль: состояния",
-      "kind": "title1",
-      "maxW": 5964
-    },
-    "push_tree": {
-      "x": 0,
-      "y": 42740,
-      "text": "Пуши: шторка и напоминание",
-      "kind": "title1",
-      "maxW": 2964
-    },
-    "sub_table": {
-      "x": 0,
-      "y": 44414,
-      "text": "Подписка",
-      "kind": "title1",
-      "maxW": 800
-    }
-  },
-  "designSystems": []
+  "pages": [],
+  "title": "SWAP: новый акцент"
 }
