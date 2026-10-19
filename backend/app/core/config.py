@@ -39,6 +39,23 @@ _CLEAN_BODY = re.compile(r"[A-Za-z0-9+/=\s]+")
 _PEM_FLAT = re.compile(r"-----BEGIN ([A-Z ]+)-----(.+?)-----END \1-----", re.DOTALL)
 
 
+def parse_iso_weekdays(raw: str) -> list[int]:
+    """`AUTOPOST_ZODIAC_WEEKDAYS` → дни недели ISO (1..7) по возрастанию, без повторов. Пустая
+    строка — пустой список. Что угодно кроме чисел 1..7 через запятую — `ValueError` (старт
+    падает, а не молчит с выключенной автосборкой)."""
+    out: set[int] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if not token.isdigit() or not 1 <= int(token) <= 7:
+            raise ValueError(
+                f"AUTOPOST_ZODIAC_WEEKDAYS: ожидались дни недели 1..7 через запятую, не {raw!r}"
+            )
+        out.add(int(token))
+    return sorted(out)
+
+
 def _rewrap_pem(raw: str) -> str:
     """PEM, у которого потеряли переносы, собрать обратно. Валидный PEM вернуть как есть.
 
@@ -185,6 +202,15 @@ class Settings(BaseSettings):
     # `shop_disabled_connectors`). Gloria Jeans: в программе Admitad запрещён трафик из
     # мессенджеров (проверено по API 07.10); у остальных одиннадцати разрешён.
     autopost_excluded_connectors: str = "admitad_gloria_jeans"
+    # D-184 (§18.5): рубрика «образ для знака зодиака». Флаг гасит только крон автосборки
+    # (`autopost_generate_zodiac`, под общим `AUTOPOST_ENABLED`); кнопка «Собрать образ» в карточке
+    # знака CRM работает всегда, как у образа дня. Задаётся И у backend, И у worker.
+    # Владелец 16.10: включено по умолчанию (крон делает только черновики, в канал без одобрения
+    # ничего не уходит); общий `AUTOPOST_ENABLED` по-прежнему гасит и этот крон.
+    autopost_zodiac_enabled: bool = True
+    # Дни недели «знака дня» по ISO (1 = понедельник ... 7 = воскресенье), через запятую; пусто —
+    # только сезонные посты в день смены знака. Кривое значение роняет старт (`_check_weekdays`).
+    autopost_zodiac_weekdays: str = "5"
     # §16 (владелец 08.10, D-180): картинка образа дня через OpenAI `gpt-image-1`
     # (`images/edits`): референс пака и фото вещей на входе, постер на выходе; встаёт в пост как
     # «своя картинка» (§15), собранный креатив остаётся под ней. Ключ и выключатель задаются И у
@@ -1974,6 +2000,17 @@ class Settings(BaseSettings):
     def analytics_actor_enabled(self) -> bool:
         """D-183: привязка событий к человеку включена — заданы ОБА ключа (после прод-гарда)."""
         return bool(self.analytics_actor_key and self.subid_key)
+
+    @property
+    def autopost_zodiac_weekday_list(self) -> list[int]:
+        """D-184: дни недели «знака дня» по ISO, по возрастанию, без повторов; пусто — только
+        сезонные посты. Строка уже проверена валидатором при старте."""
+        return parse_iso_weekdays(self.autopost_zodiac_weekdays)
+
+    @model_validator(mode="after")
+    def _check_weekdays(self) -> Settings:
+        parse_iso_weekdays(self.autopost_zodiac_weekdays)  # ValueError на кривом значении
+        return self
 
     @property
     def analytics_key_problems(self) -> tuple[str, ...]:

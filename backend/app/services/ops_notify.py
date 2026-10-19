@@ -148,7 +148,9 @@ def build_text(event: OpsEvent, payload: dict[str, object]) -> str:
             "за одно снятие. Проверить фид и очередь узлов в CRM."
         )
     if event is OpsEvent.AUTOPOST_DRAFT:
-        what = "образа дня" if payload.get("kind") == "daily_look" else "поста о сделке"
+        what = {"daily_look": "образа дня", "zodiac_look": "образа по знаку"}.get(
+            str(payload.get("kind")), "поста о сделке"
+        )
         return (
             f"Автопостинг: черновик {what} #{payload.get('post_id')} ждёт одобрения. "
             "CRM, раздел «Автопостинг»."

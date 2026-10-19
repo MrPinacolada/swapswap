@@ -2,7 +2,8 @@
 
 Telegram пускает в url-кнопки только https, поэтому кнопка ведёт на мост лендинга `/open`, а он
 уже уводит в `swap://look/<id>` или в стор. UTM — чтобы переходы из канала были видны в
-Метрике лендинга отдельно от остального трафика.
+Метрике лендинга отдельно от остального трафика. У рубрики знака (D-184) `utm_campaign` свой и
+`utm_content` = ключ знака: по ним считается метрика гейта 1→2.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import re
 from urllib.parse import urlencode
 
 from app.core.config import Settings
-from app.models.enums import AutopostKind
+from app.models.enums import AutopostKind, is_look_kind
 
 _UTM = {"utm_source": "telegram", "utm_medium": "channel"}
 
@@ -19,8 +20,13 @@ LOOK_BUTTON = "Примерить образ"  # владелец 10.10
 DEAL_BUTTON = "Отдать или забрать вещь"
 
 
-def look_url(s: Settings, public_id: str) -> str:
-    q = {"look": public_id, **_UTM, "utm_campaign": AutopostKind.DAILY_LOOK.value}
+def look_url(s: Settings, public_id: str, *, sign: str | None = None) -> str:
+    q = {"look": public_id, **_UTM}
+    if sign:
+        q["utm_campaign"] = AutopostKind.ZODIAC_LOOK.value
+        q["utm_content"] = sign
+    else:
+        q["utm_campaign"] = AutopostKind.DAILY_LOOK.value
     return f"{s.autopost_open_url}?{urlencode(q)}"
 
 
@@ -29,12 +35,16 @@ def deal_url(s: Settings) -> str:
     return f"{s.autopost_open_url}?{urlencode(q)}"
 
 
-def button(s: Settings, kind: AutopostKind, public_id: str | None) -> tuple[str, str]:
-    """(текст, url) единственной кнопки под постом."""
-    if kind == AutopostKind.DAILY_LOOK:
+def button(
+    s: Settings, kind: AutopostKind, public_id: str | None, *, sign: str | None = None
+) -> tuple[str, str]:
+    """(текст, url) единственной кнопки под постом. `sign` — ключ знака у поста рубрики."""
+    if is_look_kind(kind):
         if not public_id:
-            raise ValueError("у образа дня нет public_id")
-        return LOOK_BUTTON, look_url(s, public_id)
+            raise ValueError("у образа нет public_id")
+        return LOOK_BUTTON, look_url(
+            s, public_id, sign=sign if kind == AutopostKind.ZODIAC_LOOK else None
+        )
     return DEAL_BUTTON, deal_url(s)
 
 

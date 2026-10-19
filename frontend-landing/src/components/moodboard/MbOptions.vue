@@ -7,7 +7,11 @@ import { computed } from 'vue'
  * дальше не переключает, так что стрелочная навигация радиогруппы тут безопасна.
  *
  * `multiple` + `max`: при достигнутом потолке невыбранные варианты выключаются, а подсказка
- * `limitHint` объясняет почему (иначе выключенная строка выглядит сломанной).
+ * `limitHint` объясняет почему (иначе выключенная строка выглядит сломанной). Варианты из
+ * `exclusive` («Затрудняюсь», «Ничего из перечисленного») потолок не выключает: они заменяют весь
+ * выбор, а не добавляются к нему.
+ *
+ * Слот `after-<value>` встаёт сразу под строкой варианта (поле «своё»), обычный слот — в конец.
  */
 const props = withDefaults(
   defineProps<{
@@ -20,8 +24,9 @@ const props = withDefaults(
     multiple?: boolean
     max?: number
     limitHint?: string
+    exclusive?: string[]
   }>(),
-  { legendHidden: true, multiple: false, max: 0, limitHint: '' },
+  { legendHidden: true, multiple: false, max: 0, limitHint: '', exclusive: () => [] },
 )
 const emit = defineEmits<{ 'update:modelValue': [value: string | string[]] }>()
 
@@ -52,27 +57,27 @@ function onChange(value: string, checked: boolean) {
 <template>
   <fieldset class="mb-rows">
     <legend :class="legendHidden ? 'mb-sr' : 'mb-label'">{{ legend }}</legend>
-    <label
-      v-for="o in options"
-      :key="o.value"
-      class="mb-row"
-      :class="{ 'mb-row--check': multiple }"
-    >
-      <input
-        :type="multiple ? 'checkbox' : 'radio'"
-        :name="name"
-        :value="o.value"
-        :checked="isOn(o.value)"
-        :disabled="multiple && atLimit && !isOn(o.value)"
-        @change="onChange(o.value, ($event.target as HTMLInputElement).checked)"
-      />
-      <span class="mb-row__box" aria-hidden="true"></span>
-      <span class="mb-row__dot" aria-hidden="true"></span>
-      <span class="mb-row__text">
-        <span>{{ o.label }}</span>
-        <span v-if="o.sub" class="mb-row__sub">{{ o.sub }}</span>
-      </span>
-    </label>
+    <template v-for="o in options" :key="o.value">
+      <label class="mb-row" :class="{ 'mb-row--check': multiple }">
+        <input
+          :type="multiple ? 'checkbox' : 'radio'"
+          :name="name"
+          :value="o.value"
+          :checked="isOn(o.value)"
+          :disabled="multiple && atLimit && !isOn(o.value) && !exclusive.includes(o.value)"
+          @change="onChange(o.value, ($event.target as HTMLInputElement).checked)"
+        />
+        <span class="mb-row__box" aria-hidden="true"></span>
+        <span class="mb-row__dot" aria-hidden="true"></span>
+        <span class="mb-row__text">
+          <span>{{ o.label }}</span>
+          <span v-if="o.sub" class="mb-row__sub">{{ o.sub }}</span>
+        </span>
+      </label>
+      <!-- Поле «своё» сразу под своей строкой: в конце списка оно отрывалось от неё
+           («Свой вариант», потом «Затрудняюсь», потом поле). -->
+      <slot :name="`after-${o.value}`" />
+    </template>
     <slot />
     <p v-if="atLimit && limitHint" class="mb-help" role="status">{{ limitHint }}</p>
   </fieldset>

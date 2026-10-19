@@ -689,6 +689,23 @@ class AutopostKind(enum.StrEnum):
 
     DAILY_LOOK = "daily_look"
     DEAL_DONE = "deal_done"
+    #: D-184: рубрика «образ для знака зодиака». Проходит весь путь образа дня (стилист, пэкшоты,
+    #: GPT-картинка, диплинк), поэтому проверки «это пост-образ» идут через `is_look_kind`, а не
+    #: через сравнение с `DAILY_LOOK`. Отдельные правила образа дня (один на день, «образ первым»,
+    #: `/post-looks/latest`) остаются только за `DAILY_LOOK`.
+    ZODIAC_LOOK = "zodiac_look"
+
+
+#: Виды постов-образов: у них есть `PostLook`, пэкшоты, раскладка, картинка GPT и подпись к ней.
+LOOK_KINDS: frozenset[str] = frozenset(
+    {AutopostKind.DAILY_LOOK.value, AutopostKind.ZODIAC_LOOK.value}
+)
+
+
+def is_look_kind(kind: str | AutopostKind | None) -> bool:
+    """Пост-образ (образ дня или рубрика знака), а не пост о сделке. Единый предикат на бэк и
+    тесты: точечные `kind == DAILY_LOOK` означали бы, что рубрика не получит пэкшотов и картинки."""
+    return kind is not None and str(kind) in LOOK_KINDS
 
 
 class AutopostStatus(enum.StrEnum):

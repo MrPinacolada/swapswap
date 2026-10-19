@@ -4,7 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { listTextTemplates, updateTextTemplate, type AutopostKind, type AutopostTextTemplate } from '../api/autopost'
 import { EmptyState, PageHeader, SubNav } from '../components/ui'
-import { AUTOPOST_SUBNAV, KIND_LABEL, captionLength, fmtMsk } from '../lib/autopost'
+import { AUTOPOST_KINDS, AUTOPOST_SUBNAV, KIND_LABEL, captionLength, fmtMsk, isAutopostKind } from '../lib/autopost'
 import { plural } from '../lib/format'
 import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
@@ -18,7 +18,7 @@ const route = useRoute()
 const router = useRouter()
 
 function kindFromQuery(v: unknown): AutopostKind {
-  return v === 'deal_done' ? 'deal_done' : 'daily_look'
+  return isAutopostKind(v) ? v : 'daily_look'
 }
 
 const kind = ref<AutopostKind>(kindFromQuery(route.query.kind))
@@ -29,10 +29,10 @@ const loaded = ref(false)
 const loadFailed = ref(false)
 const busyId = ref<number | null>(null)
 
-const kindTabs = computed(() => [
-  { key: 'daily_look', label: KIND_LABEL.daily_look },
-  { key: 'deal_done', label: KIND_LABEL.deal_done },
-])
+/** Вкладки видов: «Звёзды» — как в подменю раздела (§18.7). */
+const kindTabs = computed(() =>
+  AUTOPOST_KINDS.map((k) => ({ key: k, label: k === 'zodiac_look' ? 'Звёзды' : KIND_LABEL[k] })),
+)
 const activeCount = computed(() => rows.value.filter((r) => r.is_active).length)
 
 async function load(): Promise<void> {
@@ -171,6 +171,8 @@ function unarchive(r: AutopostTextTemplate): void {
         <div class="tpl__main">
           <div class="tpl__head">
             <RouterLink :to="`/autopost/text-templates/${r.id}`" class="tpl__name">{{ r.name }}</RouterLink>
+            <!-- §18.4: сезонный пост берёт шаблон с этой меткой, остальные дни рубрики — без неё. -->
+            <span v-if="r.occasion === 'season'" class="badge rose" title="Для поста в день смены знака">сезон</span>
             <span v-if="r.archived_at" class="badge grey">в архиве</span>
             <span v-else class="badge" :class="r.is_active ? 'green' : 'grey'">
               {{ r.is_active ? 'активен' : 'выключен' }}

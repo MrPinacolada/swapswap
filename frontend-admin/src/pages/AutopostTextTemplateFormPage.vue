@@ -19,11 +19,13 @@ import { ApiError } from '../api/client'
 import TgPostPreview from '../components/autopost/TgPostPreview.vue'
 import { PageHeader } from '../components/ui'
 import {
+  AUTOPOST_KINDS,
   CAPTION_LIMIT,
   KIND_BUTTON,
   KIND_LABEL,
   checkErrorText,
   checkTemplateBody,
+  isAutopostKind,
   isCheckError,
 } from '../lib/autopost'
 import { auth } from '../stores/auth'
@@ -44,10 +46,14 @@ const original = ref<AutopostTextTemplate | null>(null)
 const loadError = ref(false)
 const loadingTpl = ref(false)
 
-const kind = ref<AutopostKind>(route.query.kind === 'deal_done' ? 'deal_done' : 'daily_look')
+const kind = ref<AutopostKind>(isAutopostKind(route.query.kind) ? route.query.kind : 'daily_look')
 const name = ref('')
 const body = ref('')
 const isActive = ref(true)
+/** §18.4: шаблон для поста в день смены знака (`occasion: 'season'`). Только у `zodiac_look`;
+ *  в остальные дни рубрики берутся шаблоны без метки. */
+const seasonOnly = ref(false)
+const isZodiac = computed(() => kind.value === 'zodiac_look')
 
 const readOnly = computed(() => !auth.isSuperadmin || original.value?.archived_at != null)
 
@@ -64,7 +70,12 @@ const saving = ref(false)
 const dirty = computed(() => {
   const o = original.value
   if (!o) return name.value.trim() !== '' || body.value.trim() !== ''
-  return name.value !== o.name || body.value !== o.body || isActive.value !== o.is_active
+  return (
+    name.value !== o.name ||
+    body.value !== o.body ||
+    isActive.value !== o.is_active ||
+    (isZodiac.value && seasonOnly.value !== (o.occasion === 'season'))
+  )
 })
 
 // ── Загрузка ─────────────────────────────────────────────────────────────────────────────────
@@ -84,6 +95,7 @@ async function loadTemplate(id: number): Promise<void> {
     name.value = t.name
     body.value = t.body
     isActive.value = t.is_active
+    seasonOnly.value = t.occasion === 'season'
   } catch (e) {
     loadError.value = true
     toast.err(e)
@@ -239,21 +251,33 @@ async function save(): Promise<void> {
   try {
     if (original.value) {
       const o = original.value
-      const patch: { name?: string; body?: string; is_active?: boolean } = {}
+      const patch: Parameters<typeof updateTextTemplate>[1] = {}
       if (n !== o.name) patch.name = n
       if (body.value !== o.body) patch.body = body.value
       if (isActive.value !== o.is_active) patch.is_active = isActive.value
+      if (isZodiac.value && seasonOnly.value !== (o.occasion === 'season')) {
+        patch.occasion = seasonOnly.value ? 'season' : null
+      }
       const next = await updateTextTemplate(o.id, patch)
       original.value = next
       name.value = next.name
       body.value = next.body
       isActive.value = next.is_active
+      seasonOnly.value = next.occasion === 'season'
       toast.ok('Шаблон сохранён')
     } else {
-      const next = await createTextTemplate({ kind: kind.value, name: n, body: body.value, is_active: isActive.value })
+      const next = await createTextTemplate({
+        kind: kind.value,
+        name: n,
+        body: body.value,
+        is_active: isActive.value,
+        // `occasion` понимает только рубрика (§18.8): другим видам поле не шлём.
+        ...(isZodiac.value ? { occasion: seasonOnly.value ? ('season' as const) : null } : {}),
+      })
       original.value = next
       name.value = next.name
       body.value = next.body
+      seasonOnly.value = next.occasion === 'season'
       toast.ok('Шаблон создан')
       void router.replace(`/autopost/text-templates/${next.id}`)
     }
@@ -285,8 +309,15 @@ const title = computed(() => {
 })
 const backTo = computed(() => ({
   path: '/autopost/text-templates',
-  query: kind.value === 'deal_done' ? { kind: 'deal_done' } : {},
+  query: kind.value === 'daily_look' ? {} : { kind: kind.value },
 }))
+
+/** Подсказка в пустом поле: пример тела под вид, с плейсхолдерами этого вида. */
+const bodyPlaceholder = computed(() => {
+  if (kind.value === 'deal_done') return '{{city}}: ещё одна вещь нашла новую хозяйку {{days_text}}.'
+  if (kind.value === 'zodiac_look') return '{{mood}}\nОбраз для {{sign_gen}}: {{items}}.\n{{temps}}, {{weather}}.'
+  return 'Что надеть {{weekday}}? {{items}}.\nПогода: {{temps}}.'
+})
 </script>
 
 <template>
@@ -313,7 +344,7 @@ const backTo = computed(() => ({
         <span class="label">Вид поста</span>
         <div class="seg" role="radiogroup" aria-label="Вид поста">
           <button
-            v-for="k in (['daily_look', 'deal_done'] as const)"
+            v-for="k in AUTOPOST_KINDS"
             :key="k"
             type="button"
             role="radio"
@@ -373,11 +404,7 @@ const backTo = computed(() => ({
           v-model="body"
           rows="7"
           :disabled="readOnly"
-          :placeholder="
-            kind === 'deal_done'
-              ? '{{city}}: ещё одна вещь нашла новую хозяйку {{days_text}}.'
-              : 'Что надеть {{weekday}}? {{items}}.\nПогода: {{temps}}.'
-          "
+          :placeholder="bodyPlaceholder"
           :aria-invalid="bodyError ? 'true' : undefined"
           aria-describedby="tpl-body-err tpl-body-hint"
           @keydown.meta.enter.prevent="save"
@@ -399,6 +426,18 @@ const backTo = computed(() => ({
         <input v-model="isActive" type="checkbox" :disabled="readOnly" />
         Активен: генератор может его взять
       </label>
+      <!-- §18.4: у рубрики два повода. Сезонный пост берёт шаблон с меткой (нет ни одного — любой),
+           «знак дня» и ручной — только без метки. -->
+      <div v-if="isZodiac" class="field occasion">
+        <label class="chk">
+          <input v-model="seasonOnly" type="checkbox" :disabled="readOnly" />
+          Для поста в день смены знака (сезон)
+        </label>
+        <p class="hint">
+          С меткой шаблон берётся для поста в первый день знака; без метки для «знака дня» по расписанию и
+          для сборки кнопкой. Если сезонных шаблонов нет, сезонный пост возьмёт любой активный.
+        </p>
+      </div>
 
       <div v-if="!readOnly" class="row submit">
         <button class="btn" type="submit" :disabled="saving || (isEdit && !dirty)">
@@ -543,6 +582,11 @@ input:disabled {
 }
 .submit {
   margin-top: var(--s-4);
+}
+.occasion {
+  margin-top: var(--s-2);
+  margin-bottom: 0;
+  gap: 2px;
 }
 .cap {
   font-size: var(--t-cap);

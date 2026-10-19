@@ -16,7 +16,14 @@ import {
 import { ApiError } from '../api/client'
 import PostCard from '../components/autopost/PostCard.vue'
 import { EmptyState, PageHeader, Pager, SubNav, type SubNavItem } from '../components/ui'
-import { AUTOPOST_SUBNAV, KIND_LABEL, gptImagePending, packshotPending } from '../lib/autopost'
+import {
+  AUTOPOST_KINDS,
+  AUTOPOST_SUBNAV,
+  KIND_LABEL,
+  gptImagePending,
+  isAutopostKind,
+  packshotPending,
+} from '../lib/autopost'
 import { plural } from '../lib/format'
 import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
@@ -33,7 +40,7 @@ const TABS: Record<TabKey, { label: string; statuses: AutopostStatus[]; empty: s
     label: 'Ждут',
     statuses: ['draft'],
     empty: 'Черновиков нет.',
-    hint: 'Образ дня собирается в 07:00 МСК, сделки Даром в 07:10. Образ публикуется только с пэкшотами вещей: «Пэкшотить» в карточке.',
+    hint: 'Образ дня собирается в 07:00 МСК, сделки Даром в 07:10, образ по знаку зодиака в 07:29 в свои дни (вкладка «Звёзды»). Образы публикуются только с пэкшотами вещей: «Пэкшотить» в карточке.',
   },
   approved: {
     label: 'Запланированы',
@@ -62,7 +69,7 @@ function tabFromQuery(v: unknown): TabKey {
   return typeof v === 'string' && (TAB_KEYS as string[]).includes(v) ? (v as TabKey) : 'draft'
 }
 function kindFromQuery(v: unknown): AutopostKind | 'all' {
-  return v === 'daily_look' || v === 'deal_done' ? v : 'all'
+  return isAutopostKind(v) ? v : 'all'
 }
 
 const tab = ref<TabKey>(tabFromQuery(route.query.tab))
@@ -88,10 +95,10 @@ const tabItems = computed<SubNavItem[]>(() =>
 const pages = computed(() => Math.max(1, Math.ceil(total.value / LIMIT)))
 const hasNext = computed(() => page.value * LIMIT < total.value)
 
+/** Фильтр вида: «Звёзды» — как вкладка раздела, чтобы одно слово значило одно и то же. */
 const KIND_FILTERS: { v: AutopostKind | 'all'; l: string }[] = [
   { v: 'all', l: 'Все' },
-  { v: 'daily_look', l: KIND_LABEL.daily_look },
-  { v: 'deal_done', l: KIND_LABEL.deal_done },
+  ...AUTOPOST_KINDS.map((k) => ({ v: k, l: k === 'zodiac_look' ? 'Звёзды' : KIND_LABEL[k] })),
 ]
 
 async function load(silent = false): Promise<void> {
@@ -296,7 +303,7 @@ async function regenerateDay(): Promise<void> {
 <template>
   <PageHeader
     title="Автопостинг"
-    subtitle="Посты в Telegram-канал: образ дня и вещи Даром, нашедшие новую хозяйку. Без одобрения ничего не уходит."
+    subtitle="Посты в Telegram-канал: образ дня, образы по знакам зодиака и вещи Даром, нашедшие новую хозяйку. Без одобрения ничего не уходит."
   >
     <template #actions>
       <button class="btn small ghost" type="button" :disabled="loading" @click="refresh">Обновить</button>

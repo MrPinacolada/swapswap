@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { listCreativeTemplates, type AutopostCreativeTemplate, type AutopostKind } from '../api/autopost'
+import { listCreativeTemplates, type AutopostCreativeTemplate } from '../api/autopost'
 import { EmptyState, PageHeader, SubNav } from '../components/ui'
-import { AUTOPOST_SUBNAV, KIND_LABEL } from '../lib/autopost'
+import { AUTOPOST_KINDS, AUTOPOST_SUBNAV, KIND_LABEL } from '../lib/autopost'
 import { plural } from '../lib/format'
 import { toast } from '../stores/toast'
 
@@ -30,7 +30,7 @@ async function load(): Promise<void> {
 onMounted(load)
 
 const groups = computed(() =>
-  (['daily_look', 'deal_done'] as AutopostKind[]).map((k) => {
+  AUTOPOST_KINDS.map((k) => {
     const items = rows.value
       .filter((r) => r.kind === k)
       .sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.key.localeCompare(b.key))

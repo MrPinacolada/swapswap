@@ -24,11 +24,18 @@
 если оно не уже 4:5, а 2:3 показывает узкой полосой с размытыми боками. Модель по-прежнему
 рисует 2:3 по референсу; коллаж между её шапкой и подвалом обрезается по вещам и подписям и
 вписывается в середину холста 4:5 между нашей шапкой и подвалом, края растворяются в бумагу.
+
+Тон (D-184, владелец 16.10: картинка рубрики знака должна отличаться от образа дня и быть
+«похожей на креатив по гороскопу»): у образа дня `LIGHT` (нынешние константы), у рубрики знака
+`NIGHT` (ночная чернильно-синяя бумага, кремовый текст, розовый иконки для линии и низа `S`).
+`Tone` протянут через шапку, подвал, сдвиг бумаги и обрезку коллажа; без аргумента всё как
+было, байт в байт.
 """
 
 from __future__ import annotations
 
 import io
+from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -88,9 +95,45 @@ PAPER = (0xF4, 0xEA, 0xEB)
 PAPER_TOL = 14
 PAPER_FADE = 14
 
+
+@dataclass(frozen=True)
+class Tone:
+    """Цвета бумаги холста, текста и линий шапки и подвала (D-184). `cut` это низ разрезанной `S`
+    вордмарка: у светлого тона он же `rose` (розовый пака), у ночного оба берут малиновый
+    иконки: на тёмном он читается лучше."""
+
+    paper: tuple[int, int, int]
+    ink: tuple[int, int, int]
+    muted: tuple[int, int, int]
+    rose: tuple[int, int, int]
+    cut: tuple[int, int, int]
+
+
+#: Образ дня: пудровая бумага, сливовые чернила, розовый пака. Это нынешние константы, поэтому
+#: `overlay` без `tone` даёт прежние байты.
+LIGHT = Tone(paper=PAPER, ink=INK, muted=MUTED, rose=ROSE, cut=ROSE)
+#: Рубрика знака (владелец 16.10): ночная бумага. Глубокое индиго со сливовым сдвигом
+#: (`R = G < B`, в семье чернил `INK`), а не чёрный и не навью: `#151A2B` в тёмной теме Telegram
+#: сливался с пузырём `#182533` и читался как дыра в экране, `#1F2140` уходил в банковский
+#: синий. Текст кремовый (бумага образа дня, 14,1:1 на ночной), приглушённый `#B9AFB7` (7,8:1),
+#: линии и низ `S` малиновый иконки `#D7406B` (3,8:1 для линии и крупного знака; у `ROSE` было
+#: бы 2,9:1).
+NIGHT = Tone(
+    paper=(0x1C, 0x1B, 0x36),
+    ink=PAPER,
+    muted=(0xB9, 0xAF, 0xB7),
+    rose=(0xD7, 0x40, 0x6B),
+    cut=(0xD7, 0x40, 0x6B),
+)
+
 MARK_FONT = "Unbounded_800ExtraBold.ttf"
 SERIF_FONT = "PlayfairDisplay[wght].ttf"
 SERIF_ITALIC_FONT = "PlayfairDisplay-Italic[wght].ttf"
+#: D-184: глифы знаков зодиака (U+2648..U+2653) — подмножество Noto Sans Symbols (OFL,
+#: `assets/fonts/OFL-NotoSansSymbols.txt`). У Playfair этих символов нет.
+GLYPH_FONT = "NotoSansSymbols-Zodiac.ttf"
+#: Зазор между глифом знака и надписью (на холсте 1024).
+GLYPH_GAP = 10
 MARK_TRACKING = -0.045  # em, как у вордмарка лендинга
 
 #: Шапка на холсте 1024 в ширину (по референсу): левое поле, верх вордмарка и его размер,
@@ -167,9 +210,9 @@ def _text(
         d.text(xy, text, font=f, fill=fill)
 
 
-def draw_mark(im: Image.Image, x: int, y: int, size: int) -> int:
-    """`SWAP` чернилами, первая `S` разрезана пополам: верх чернила, низ розовый. `y` — верх
-    глифов. Возвращает правый край строки."""
+def draw_mark(im: Image.Image, x: int, y: int, size: int, *, tone: Tone = LIGHT) -> int:
+    """`SWAP` чернилами тона, первая `S` разрезана пополам: верх чернила, низ `tone.cut`. `y` —
+    верх глифов. Возвращает правый край строки."""
     f = _font(MARK_FONT, size)
     track = size * MARK_TRACKING
     top = int(y - f.getbbox("SWAP")[1])
@@ -177,23 +220,28 @@ def draw_mark(im: Image.Image, x: int, y: int, size: int) -> int:
 
     s_box = f.getbbox("S")
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
-    ImageDraw.Draw(layer).text((x, top), "S", font=f, fill=INK + (255,))
+    ImageDraw.Draw(layer).text((x, top), "S", font=f, fill=tone.ink + (255,))
     cut = int(top + s_box[1] + (s_box[3] - s_box[1]) // 2)
     bottom = layer.crop((0, cut, im.width, im.height))
     _r, _g, _b, a = bottom.split()
-    bottom = Image.merge("RGBA", (*[Image.new("L", bottom.size, c) for c in ROSE], a))
+    bottom = Image.merge("RGBA", (*[Image.new("L", bottom.size, c) for c in tone.cut], a))
     layer.paste(bottom, (0, cut), bottom)
     im.paste(layer, (0, 0), layer)
 
     cx = x + f.getlength("S") + track
     for ch in "WAP":
-        d.text((round(cx), top), ch, font=f, fill=INK)
+        d.text((round(cx), top), ch, font=f, fill=tone.ink)
         cx += f.getlength(ch) + track
     return round(cx - track)
 
 
 def _draw_tracked_right(
-    d: ImageDraw.ImageDraw, right: int, center_y: int, text: str, f: ImageFont.FreeTypeFont
+    d: ImageDraw.ImageDraw,
+    right: int,
+    center_y: int,
+    text: str,
+    f: ImageFont.FreeTypeFont,
+    fill: tuple[int, int, int] = INK,
 ) -> int:
     """Разреженные заглавные, прижатые к правому краю; возвращает левый край текста."""
     track = f.size * EYEBROW_TRACKING
@@ -203,17 +251,53 @@ def _draw_tracked_right(
     x = right - width
     cx = x
     for ch in text:
-        _text(d, (cx, top), ch, f, INK)
+        _text(d, (cx, top), ch, f, fill)
         cx += f.getlength(ch) + track
     return round(x)
 
 
-def draw_header(im: Image.Image, day_line: str) -> None:
+def _draw_glyph(
+    d: ImageDraw.ImageDraw,
+    glyph: str,
+    *,
+    right: int,
+    center_y: int,
+    f_eye: ImageFont.FreeTypeFont,
+    k: float,
+    fill: tuple[int, int, int] = INK,
+) -> None:
+    """Глиф знака слева от надписи (D-184): в высоту заглавной буквы надписи, тем же цветом, с
+    зазором `GLYPH_GAP`. Кегль подбирается по высоте глифа, а не берётся как у текста: у
+    символьного шрифта знаки выше капители антиквы."""
+    cap = f_eye.getbbox("О", anchor="ls")
+    target = max(1, -cap[1])  # высота заглавной над базовой линией
+    probe = _font(GLYPH_FONT, int(f_eye.size))
+    probe_h = max(1, -probe.getbbox(glyph, anchor="ls")[1])
+    f_glyph = _font(GLYPH_FONT, max(1, round(int(f_eye.size) * target / probe_h)))
+    b = f_glyph.getbbox(glyph, anchor="ls")
+    ascent, descent = f_eye.getmetrics()
+    baseline = center_y - (ascent - descent) / 2 + ascent
+    x = right - round(GLYPH_GAP * k) - b[2]
+    d.text((x, baseline), glyph, font=f_glyph, fill=fill, anchor="ls")
+
+
+def draw_header(
+    im: Image.Image,
+    day_line: str,
+    *,
+    eyebrow: str = EYEBROW,
+    glyph: str | None = None,
+    tone: Tone = LIGHT,
+) -> None:
     """Шапка на месте: вордмарк, «ОБРАЗ ДНЯ» с линией, строка дня и погоды (`day_line` уже
-    собрана как «В четверг · Москва +12° · …»). Координаты масштабируются от ширины холста."""
+    собрана как «В четверг · Москва +12° · …»). Координаты масштабируются от ширины холста.
+
+    D-184: у рубрики вместо «ОБРАЗ ДНЯ» имя знака прописными (`eyebrow`) и его глиф слева
+    (`glyph`); линия как была; цвета из `tone` (ночная бумага рубрики). Без этих аргументов
+    шапка образа дня прежняя, байт в байт."""
     k = im.width / BASE_W
     d = ImageDraw.Draw(im)
-    draw_mark(im, round(MARGIN * k), round(MARK_TOP * k), max(1, round(MARK_SIZE * k)))
+    draw_mark(im, round(MARGIN * k), round(MARK_TOP * k), max(1, round(MARK_SIZE * k)), tone=tone)
     if day_line:
         # С погодой по городам строка длиннее: кегль ужимается до `DAY_MIN_SIZE`, чтобы строка
         # уместилась между полями (верх строки на месте, низ только поднимается).
@@ -223,16 +307,26 @@ def draw_header(im: Image.Image, day_line: str) -> None:
         while f_day.getlength(day_line) > width and size > DAY_MIN_SIZE:
             size -= 1
             f_day = _font(SERIF_FONT, max(1, round(size * k)))
-        _text(d, (round(MARGIN * k), round(DAY_TOP * k)), day_line, f_day, INK)
+        _text(d, (round(MARGIN * k), round(DAY_TOP * k)), day_line, f_day, tone.ink)
     f_eye = _font(SERIF_FONT, max(1, round(EYEBROW_SIZE * k)), variation="Medium")
     left = _draw_tracked_right(
-        d, round(EYEBROW_RIGHT * k), round(EYEBROW_CENTER_Y * k), EYEBROW, f_eye
+        d, round(EYEBROW_RIGHT * k), round(EYEBROW_CENTER_Y * k), eyebrow, f_eye, tone.ink
     )
+    if glyph:
+        _draw_glyph(
+            d,
+            glyph,
+            right=left,
+            center_y=round(EYEBROW_CENTER_Y * k),
+            f_eye=f_eye,
+            k=k,
+            fill=tone.ink,
+        )
     rule_x0 = round(EYEBROW_RIGHT * k) + round(RULE_GAP * k)
     rule_x1 = round(RULE_RIGHT * k)
     if rule_x1 > rule_x0 and left > 0:
         y = round(EYEBROW_CENTER_Y * k)
-        d.line((rule_x0, y, rule_x1, y), fill=ROSE, width=max(1, round(RULE_WIDTH * k)))
+        d.line((rule_x0, y, rule_x1, y), fill=tone.rose, width=max(1, round(RULE_WIDTH * k)))
 
 
 def _wrap(f: ImageFont.FreeTypeFont, text: str, width: int) -> list[str]:
@@ -275,14 +369,14 @@ def footer_shift(im: Image.Image) -> int:
     return im.height - round(BASE_H * im.width / BASE_W)
 
 
-def draw_footer(im: Image.Image, title: str, subtitle: str | None) -> None:
-    """Подвал у низа холста: розовая линия между полями, заголовок антиквой, подпись курсивом."""
+def draw_footer(im: Image.Image, title: str, subtitle: str | None, *, tone: Tone = LIGHT) -> None:
+    """Подвал у низа холста: линия тона между полями, заголовок антиквой, подпись курсивом."""
     k = im.width / BASE_W
     dy = footer_shift(im)
     d = ImageDraw.Draw(im)
     x0, x1 = round(MARGIN * k), im.width - round(MARGIN * k)
     y = round(FOOTER_RULE_Y * k) + dy
-    d.line((x0, y, x1, y), fill=ROSE, width=max(1, round(RULE_WIDTH * k)))
+    d.line((x0, y, x1, y), fill=tone.rose, width=max(1, round(RULE_WIDTH * k)))
     top = round(TITLE_TOP * k) + dy
     if title:
         f, lines = title_lines(title, x1 - x0, k)
@@ -290,7 +384,7 @@ def draw_footer(im: Image.Image, title: str, subtitle: str | None) -> None:
         # строки по метрикам выталкивали подпись за нижнее поле.
         line_h = round(f.size * TITLE_LINE_HEIGHT)
         for i, line in enumerate(lines):
-            _text(d, (x0, top + i * line_h), line, f, INK)
+            _text(d, (x0, top + i * line_h), line, f, tone.ink)
         top += line_h * len(lines) + round(SUBTITLE_GAP * k)
     if subtitle:
         width = x1 - x0
@@ -306,7 +400,7 @@ def draw_footer(im: Image.Image, title: str, subtitle: str | None) -> None:
             line = line.rstrip() + "…"
         asc, desc = f_sub.getmetrics()
         if top + asc + desc <= round(FOOTER_BOTTOM * k) + dy:
-            _text(d, (x0, top), line, f_sub, MUTED)
+            _text(d, (x0, top), line, f_sub, tone.muted)
 
 
 def paper_sample(im: Image.Image) -> tuple[int, int, int]:
@@ -365,12 +459,12 @@ def zone_bounds(im: Image.Image, sample: tuple[int, int, int]) -> tuple[int, int
     return a_bottom, c_top
 
 
-def warm_paper(im: Image.Image, sample: tuple[int, int, int]) -> Image.Image:
-    """Бумага к эталону `PAPER`: сдвиг от пробы — только у пикселей, близких к пробе (бумага,
-    плоскости за вещами), с плавным спадом к границе вещей."""
+def warm_paper(im: Image.Image, sample: tuple[int, int, int], *, tone: Tone = LIGHT) -> Image.Image:
+    """Бумага к эталону `tone.paper`: сдвиг от пробы — только у пикселей, близких к пробе
+    (бумага, плоскости за вещами), с плавным спадом к границе вещей."""
     arr = np.asarray(im.convert("RGB")).astype(np.int16)
     base = np.asarray(sample, dtype=np.int16)
-    delta = np.asarray(PAPER, dtype=np.int16) - base
+    delta = np.asarray(tone.paper, dtype=np.int16) - base
     if int(np.abs(delta).max()) < 2:
         return im
     dist = np.abs(arr - base).max(axis=2)
@@ -388,15 +482,15 @@ def body_box(canvas: Image.Image) -> tuple[int, int, int, int]:
     return side, top, canvas.width - side, bottom
 
 
-def place_body(canvas: Image.Image, band: Image.Image) -> None:
-    """Коллаж модели (полоса между её шапкой и подвалом, бумага уже эталонная) — в окно
-    `body_box`: обрезка по вещам и подписям (строки и столбцы, где не меньше трёх «небумажных»
-    пикселей: одиночное зерно рамку не раздувает), только уменьшение, по центру окна, края
-    растворяются в бумагу. Плоскости за вещами — бумага по допуску, их края не дают ступеньку
-    благодаря растворению."""
+def place_body(canvas: Image.Image, band: Image.Image, *, tone: Tone = LIGHT) -> None:
+    """Коллаж модели (полоса между её шапкой и подвалом, бумага уже эталонная `tone.paper`) — в
+    окно `body_box`: обрезка по вещам и подписям (строки и столбцы, где не меньше трёх
+    «небумажных» пикселей: одиночное зерно рамку не раздувает), только уменьшение, по центру
+    окна, края растворяются в бумагу. Плоскости за вещами — бумага по допуску, их края не дают
+    ступеньку благодаря растворению."""
     k = canvas.width / BASE_W
     arr = np.asarray(band).astype(np.int16)
-    ink = np.abs(arr - np.asarray(PAPER, dtype=np.int16)).max(axis=2) > PAPER_TOL
+    ink = np.abs(arr - np.asarray(tone.paper, dtype=np.int16)).max(axis=2) > PAPER_TOL
     rows = np.nonzero(ink.sum(axis=1) >= 3)[0]
     cols = np.nonzero(ink.sum(axis=0) >= 3)[0]
     if rows.size == 0 or cols.size == 0:
@@ -420,12 +514,22 @@ def place_body(canvas: Image.Image, band: Image.Image) -> None:
     canvas.paste(body, (x, y), mask)
 
 
-def overlay(png: bytes, *, day_line: str, title: str, subtitle: str | None) -> bytes:
+def overlay(
+    png: bytes,
+    *,
+    day_line: str,
+    title: str,
+    subtitle: str | None,
+    eyebrow: str = EYEBROW,
+    glyph: str | None = None,
+    tone: Tone = LIGHT,
+) -> bytes:
     """PNG картинки GPT (2:3) → PNG поста 4:5: бумага эталонного тона, наша шапка, коллаж модели
     в середине, наш подвал внизу. Шапку и подвал модели не берём: она рисует их как на
     референсе, чтобы держать место (с пустой зоной она клала туда вещи), а граница коллажа —
     `zone_bounds`. Тот же вход — те же байты. Нечитаемые байты — `RenderError`, как у
-    `render.prepare_custom_image`."""
+    `render.prepare_custom_image`. `eyebrow`/`glyph` задают шапку рубрики знака, `tone` её ночную
+    бумагу (D-184); без них образ дня как был."""
     try:
         im = Image.open(io.BytesIO(png))
         im.load()
@@ -434,11 +538,13 @@ def overlay(png: bytes, *, day_line: str, title: str, subtitle: str | None) -> b
     rgb = im.convert("RGB")
     sample = paper_sample(rgb)
     a_bottom, c_top = zone_bounds(rgb, sample)
-    band = warm_paper(rgb, sample).crop((0, a_bottom, rgb.width, max(a_bottom + 1, c_top)))
-    canvas = Image.new("RGB", (rgb.width, round(rgb.width * BUBBLE_H / BUBBLE_W)), PAPER)
-    place_body(canvas, band)
-    draw_header(canvas, day_line)
-    draw_footer(canvas, title, subtitle)
+    band = warm_paper(rgb, sample, tone=tone).crop(
+        (0, a_bottom, rgb.width, max(a_bottom + 1, c_top))
+    )
+    canvas = Image.new("RGB", (rgb.width, round(rgb.width * BUBBLE_H / BUBBLE_W)), tone.paper)
+    place_body(canvas, band, tone=tone)
+    draw_header(canvas, day_line, eyebrow=eyebrow, glyph=glyph, tone=tone)
+    draw_footer(canvas, title, subtitle, tone=tone)
     buf = io.BytesIO()
     canvas.save(buf, "PNG", optimize=False)
     return buf.getvalue()

@@ -1,5 +1,5 @@
 /**
- * Клиент публичных ручек «Твой мудборд» (contract.md, docs/research/mood-2026-10-10).
+ * Клиент публичных ручек «Твой мудборд», анкета v2.4 (docs/research/mood-2026-10-10/v2-4).
  *
  * Заявка определяется по HttpOnly-куке `swap_mb`, которую ставит бэк (спека §4а). Токена в JS нет
  * и не бывает: поэтому каждый запрос идёт с `credentials: 'include'`, а в адресах нет `{id}`.
@@ -7,27 +7,69 @@
  * пошлёт, это вторая линия защиты от подделки запроса рядом с `SameSite=Strict`.
  */
 import { API_BASE, ApiError } from '../api'
-import type { Atmosphere, Letter, Mark, PhotoKind, SpaceSlug } from './content'
+import type { PhotoKind, Reaction, SelfKey, SpaceSlug } from './content'
 
-// ── формы контракта ──────────────────────────────────────────────────────────────────────────
+// ── формы контракта v2.4 (backend/app/schemas/moodboard.py) ──────────────────────────────────
 
-export interface DirectionOut {
+export interface StyleOut {
   n: number
-  mark: Mark
-  chips: string[]
-  text: string
+  reaction: Reaction | null
+  occasions: string[]
+  occasion_other: string | null
+  wearing: string | null
+  liked: string
+  disliked: string
 }
 
-export interface DrapingOut {
-  q1?: 'silver' | 'gold' | 'unknown'
-  q2?: 'fresh' | 'dull' | 'unknown'
-  q3?: 'fits' | 'tired' | 'unknown'
-  q4?: 'lively' | 'kills' | 'unknown'
+export interface DetailsOut {
+  form?: string
+  texture?: string
+  decor?: string
+}
+
+export interface SelfOut {
+  options: string[]
+  own: string | null
+  where?: string[]
+  too_much?: string | null
+}
+
+export type SelfAnswersOut = Partial<Record<SelfKey, SelfOut>>
+
+export interface PlaceOut {
+  space: SpaceSlug
+  variety: string | null
+  own: string | null
+  relevance: string | null
+  atmosphere: string | null
+  atmosphere_own: string | null
+  main: string[]
+  main_other: string | null
+}
+
+export type ColorPickOut = { slug: string; own?: null } | { slug?: null; own: string }
+
+export interface ComparisonOut {
+  id: string
+  answer: string | null
+  noticed: string
+  confidence: string | null
+}
+
+export interface ColorsOut {
+  favorite: ColorPickOut[]
+  avoid: string
+  comparisons: ComparisonOut[]
+  observations: Record<string, string>
+}
+
+export interface PhotoOut {
+  portrait_use: boolean
 }
 
 export interface AnimalPick {
   slug: string
-  /** Тип кошки (слаг), свободный текст уточнения или null. */
+  /** Тип кошки (код), свободный текст уточнения или null. */
   type: string | null
 }
 
@@ -35,40 +77,40 @@ export interface AnimalsOut {
   me: AnimalPick[]
   wish: AnimalPick[]
   own: string | null
+  none: boolean
   features: string[]
   feature_other: string | null
   text: string
 }
 
-export interface PlantOut {
+export interface PlantPickOut {
   slug: string
-  mark: Mark
-  chips: string[]
+  relevance: string | null
+  refine: string[]
   text: string
-  aspiration: 'me' | 'wish' | null
 }
 
-export type QuestionsOut = Partial<Record<'1' | '2' | '3' | '4' | '5' | '6' | '7', Letter[]>>
-
-export interface EnvSpaceOut {
-  space: SpaceSlug
-  /** null — разновидность ещё не выбрана (бэк принимает, к отправке нужна). */
-  variety: string | null
+export interface PlantsOut {
+  items: PlantPickOut[]
   own: string | null
+  none: boolean
 }
 
-export interface EnvOut {
-  spaces: EnvSpaceOut[]
-  atmosphere: Atmosphere | null
+export interface FinalOut {
+  missing: string
+  main_association: string
 }
 
 export interface Answers {
-  directions?: DirectionOut[]
-  draping?: DrapingOut
+  styles?: StyleOut[]
+  details?: DetailsOut
+  self_answers?: SelfAnswersOut
+  places?: PlaceOut[]
+  colors?: ColorsOut
+  photo?: PhotoOut
   animals?: AnimalsOut
-  plants?: PlantOut[]
-  questions?: QuestionsOut
-  env?: EnvOut
+  plants?: PlantsOut
+  final?: FinalOut
 }
 
 export type SectionKey = keyof Answers

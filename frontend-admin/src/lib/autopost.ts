@@ -11,19 +11,86 @@ export const CAPTION_LIMIT = 1024
 
 export const AUTOPOST_SUBNAV: SubNavItem[] = [
   { key: 'queue', label: 'Очередь', to: '/autopost' },
+  { key: 'zodiac', label: 'Звёзды', to: '/autopost/zodiac' },
   { key: 'text', label: 'Шаблоны текста', to: '/autopost/text-templates' },
   { key: 'creative', label: 'Шаблоны креативов', to: '/autopost/creatives' },
 ]
 
+/** Порядок видов во всех фильтрах и вкладках раздела: образы рядом, сделки последними. */
+export const AUTOPOST_KINDS: AutopostKind[] = ['daily_look', 'zodiac_look', 'deal_done']
+
+export function isAutopostKind(v: unknown): v is AutopostKind {
+  return typeof v === 'string' && (AUTOPOST_KINDS as string[]).includes(v)
+}
+
 export const KIND_LABEL: Record<AutopostKind, string> = {
   daily_look: 'Образ дня',
+  zodiac_look: 'Знак зодиака',
   deal_done: 'Сделка Даром',
 }
 
 /** Подпись кнопки под постом в канале (§5): в превью показываем ту же. */
 export const KIND_BUTTON: Record<AutopostKind, string> = {
   daily_look: 'Примерить образ',
+  zodiac_look: 'Примерить образ',
   deal_done: 'Отдать или забрать вещь',
+}
+
+/**
+ * §18.1: «это образ» — один предикат на образ дня и образ по знаку. Пэкшоты, раскладка, картинка
+ * GPT, подпись на картинке, опрос очереди и гейты публикации смотрят сюда, а не на `daily_look`
+ * (UX-блокер 1: иначе пост рубрики выглядел бы как сделка, без пэкшотов и «Опубликовать» без гейта).
+ */
+export function isLookKind(kind: AutopostKind): boolean {
+  return kind === 'daily_look' || kind === 'zodiac_look'
+}
+
+/** Глиф знака текстом, не эмодзи: у U+2648…U+2653 эмодзи-представление по умолчанию, и без
+ *  селектора VS15 браузер на Mac рисует цветной квадратик вместо символа. */
+export function glyphText(glyph: string): string {
+  return glyph ? `${glyph}︎` : ''
+}
+
+/** Бейдж знака в шапке карточки поста: «♏ Скорпион», у сезонного «♏ Скорпион · сезон». */
+export function signBadge(post: Pick<AutopostPost, 'sign' | 'occasion'>): string | null {
+  if (!post.sign) return null
+  const base = `${glyphText(post.sign.glyph)} ${post.sign.name}`
+  return post.occasion === 'season' ? `${base} · сезон` : base
+}
+
+export const OCCASION_LABEL: Record<NonNullable<AutopostPost['occasion']>, string> = {
+  season: 'день смены знака',
+  weekly: 'знак дня по расписанию',
+  manual: 'собран кнопкой',
+}
+
+/** Вкладка очереди, где лежит пост этого статуса (null — «Ждут», без `tab` в адресе). */
+export function queueTabFor(status: AutopostStatus): 'approved' | 'published' | 'closed' | null {
+  if (status === 'draft') return null
+  if (status === 'approved' || status === 'publishing') return 'approved'
+  if (status === 'published') return 'published'
+  return 'closed'
+}
+
+/** Ссылка в очередь на посты рубрики: `/autopost?kind=zodiac_look[&tab=…]`. */
+export function zodiacQueueLink(status?: AutopostStatus): { path: string; query: Record<string, string> } {
+  const query: Record<string, string> = { kind: 'zodiac_look' }
+  const tab = status ? queueTabFor(status) : null
+  if (tab) query.tab = tab
+  return { path: '/autopost', query }
+}
+
+const WEEKDAY_PL = ['понедельникам', 'вторникам', 'средам', 'четвергам', 'пятницам', 'субботам', 'воскресеньям']
+
+/** ISO-дни недели → «по пятницам», «по вторникам и пятницам», «по понедельникам, средам и пятницам». */
+export function weekdaysText(days: number[]): string {
+  const words = [...new Set(days)]
+    .filter((d) => d >= 1 && d <= 7)
+    .sort((a, b) => a - b)
+    .map((d) => WEEKDAY_PL[d - 1]!)
+  if (!words.length) return ''
+  if (words.length === 1) return `по ${words[0]}`
+  return `по ${words.slice(0, -1).join(', ')} и ${words[words.length - 1]}`
 }
 
 export const STATUS_BADGE: Record<AutopostStatus, { label: string; cls: string }> = {
@@ -61,6 +128,41 @@ export function fmtForDate(day: string | null | undefined): string {
   if (!day) return ''
   const d = new Date(`${day.slice(0, 10)}T00:00:00Z`)
   return Number.isNaN(d.getTime()) ? day : MSK_DAY.format(d)
+}
+
+// Короткие даты рубрики (§18.7): «12 окт», «пт, 24 окт», «23 окт – 21 ноя». Intl для ru ставит
+// точку после сокращённого месяца («окт.»), в строке состояния она читается как конец фразы —
+// снимаем. Тире между датами короткое: длинное в CRM запрещено той же проверкой, что и в постах.
+const DAY_SHORT = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'short' })
+const DAY_SHORT_WD = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'UTC',
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+})
+
+function utcDay(day: string): Date | null {
+  const d = new Date(`${day.slice(0, 10)}T00:00:00Z`)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+/** DATE → «12 окт». */
+export function fmtDayShort(day: string | null | undefined): string {
+  if (!day) return ''
+  const d = utcDay(day)
+  return d ? DAY_SHORT.format(d).replace(/\./g, '') : day
+}
+
+/** DATE → «пт, 24 окт». */
+export function fmtDayShortWd(day: string | null | undefined): string {
+  if (!day) return ''
+  const d = utcDay(day)
+  return d ? DAY_SHORT_WD.format(d).replace(/\./g, '') : day
+}
+
+/** Две DATE → «23 окт – 21 ноя». */
+export function fmtDayRange(from: string, to: string): string {
+  return `${fmtDayShort(from)} – ${fmtDayShort(to)}`
 }
 
 // ── Подпись в формате Telegram HTML ─────────────────────────────────────────────────────────────
@@ -332,7 +434,7 @@ export function packshotProgress(post: AutopostPost): { done: number; total: num
 export function packshotUnrendered(post: AutopostPost): boolean {
   const members = post.look?.members ?? []
   return (
-    post.kind === 'daily_look' &&
+    isLookKind(post.kind) &&
     post.status === 'draft' &&
     !post.image_custom &&
     !post.packshot_ready &&
@@ -344,7 +446,7 @@ export function packshotUnrendered(post: AutopostPost): boolean {
 /** Пост ждёт воркера пэкшотов — страница опрашивает его, пока так. Сюда же — «все готовы, креатив
  *  перерисовывается» (последние вещи закончили разом, §12.4), пока сбой рендера не записан. */
 export function packshotPending(post: AutopostPost): boolean {
-  if (post.kind !== 'daily_look') return false
+  if (!isLookKind(post.kind)) return false
   if ((post.look?.members ?? []).some((m) => m.packshot_status === 'pending')) return true
   return packshotUnrendered(post) && !post.fail_reason
 }
@@ -370,7 +472,7 @@ export function packshotErrorText(e: unknown): string | null {
  *  Только там, где итог вообще может записаться: воркер пишет его лишь в `draft|approved`. */
 export function gptImagePending(post: AutopostPost): boolean {
   return (
-    post.kind === 'daily_look' &&
+    isLookKind(post.kind) &&
     (post.status === 'draft' || post.status === 'approved') &&
     post.gpt_image?.status === 'pending'
   )
@@ -464,7 +566,7 @@ export function deltaIsSet(d: SceneDelta): boolean {
 export function sceneEditable(post: AutopostPost): boolean {
   const members = post.look?.members ?? []
   return (
-    post.kind === 'daily_look' &&
+    isLookKind(post.kind) &&
     (post.status === 'draft' || post.status === 'approved') &&
     post.scene != null &&
     post.packshot_ready &&

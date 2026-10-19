@@ -1,83 +1,133 @@
 import { saveBlob } from '../lib/download'
 import { api, apiBlob } from './client'
 
-// «Твой мудборд» (docs/research/mood-2026-10-10, README §6 и contract.md): анкеты с лендинга
+// «Твой мудборд» (docs/research/mood-2026-10-10, анкета v2.4 в v2-4/README.md): анкеты с лендинга
 // `/mood` в CRM, только чтение. Ручки под `ModeratorUser`; имя, ник, почту и ссылки на фото бэк
 // отдаёт только супер-админу, модератору там `null`. Типы раздела живут здесь, как у «Моды».
 //
-// Слаги в ответах типизированы строками: незнакомое значение страница печатает как есть
-// (lib/moodboard.ts), а не падает.
+// Ответы карточка печатает из `readable`: это `data.json` пакета для ChatGPT (бэк,
+// `moodboard_package.build_data`), с русскими подписями и статусами. Сырые `answers` нужны только
+// анкетам прошлых версий: их CRM показывает как есть.
 
 export type MoodboardStatus = 'DRAFT' | 'SUBMITTED'
 
-/** Оценка направления или растения: «Нравится», «Нейтрально», «Не моё». */
-export type MoodboardMark = 'love' | 'meh' | 'no'
+/** v2.4: анфас и второй портрет; у анкет прошлых версий были другие слоты. */
+export type MoodboardPhotoKind = 'front' | 'second'
 
-export type MoodboardPhotoKind = 'front' | 'profile' | 'full' | 'fav1' | 'fav2'
+/** Статус ответа для ChatGPT: self, aspirational, aesthetic_like, practical, limit, not_for_me,
+ *  observation, unknown. Строкой: незнакомый печатается как есть. */
+export type MoodboardMeaning = string
 
-export interface MoodboardDirectionAnswer {
-  /** 1–14, порядок и тексты ранбука 4.1. */
-  n: number
-  mark: MoodboardMark
-  /** Куски описания, разбитые по запятым. */
-  chips: string[]
+export interface MoodboardReadableText {
+  id: string
+  question: string
   text: string
+  status: MoodboardMeaning
 }
 
-export interface MoodboardDraping {
-  q1?: 'silver' | 'gold' | 'unknown'
-  q2?: 'fresh' | 'dull' | 'unknown'
-  q3?: 'fits' | 'tired' | 'unknown'
-  q4?: 'lively' | 'kills' | 'unknown'
+export interface MoodboardReadableStyle {
+  id: string
+  direction: string
+  passport: number
+  reaction: string | null
+  status: MoodboardMeaning
+  when: string[]
+  wearing: string | null
+  liked: string
+  disliked: string
 }
 
-export interface MoodboardAnimalPick {
-  slug: string
-  /** У кошки слаг типа или свободный текст «моя порода», у остальных свободный текст; null без уточнения. */
-  type: string | null
+export interface MoodboardReadableDetail {
+  id: string
+  question: string
+  options: string[]
+  answer: string
+  status: MoodboardMeaning
 }
 
-export interface MoodboardAnimals {
-  me: MoodboardAnimalPick[]
-  wish: MoodboardAnimalPick[]
+export interface MoodboardReadableSelf {
+  id: string
+  question: string
+  options: string[]
+  chosen: string[]
   own: string | null
-  features: string[]
-  feature_other: string | null
-  text: string
+  status: MoodboardMeaning
+  where?: string[]
+  too_much?: string
 }
 
-export interface MoodboardPlantAnswer {
-  slug: string
-  mark: MoodboardMark
-  chips: string[]
-  text: string
-  /** Только при `love`: «это я» или «хотела бы». */
-  aspiration: 'me' | 'wish' | null
-}
-
-/** Ключи «1»…«7», значения: буквы кириллицей `а б в г д`. */
-export type MoodboardQuestions = Partial<Record<string, string[]>>
-
-export interface MoodboardEnvSpace {
-  space: string
-  /** Слаг разновидности или `own`, тогда текст в `own`. */
+export interface MoodboardReadablePlace {
+  id: string
+  place: string
   variety: string | null
-  own: string | null
-}
-
-export interface MoodboardEnv {
-  spaces: MoodboardEnvSpace[]
+  relevance: string | null
+  status: MoodboardMeaning
   atmosphere: string | null
+  what_matters: string[]
 }
 
-/** Каждый раздел пишется целиком; у черновика части разделов может не быть. */
-export interface MoodboardAnswers {
-  directions?: MoodboardDirectionAnswer[]
-  draping?: MoodboardDraping
-  animals?: MoodboardAnimals
-  plants?: MoodboardPlantAnswer[]
-  questions?: MoodboardQuestions
-  env?: MoodboardEnv
+export interface MoodboardReadableColors {
+  favorite: { question: string; status: MoodboardMeaning; items: { id: string; color: string; hex: string | null }[] }
+  avoid: { id: string; text: string; status: MoodboardMeaning } | null
+  face_comparisons: {
+    id: string
+    left: string
+    right: string
+    answer: string | null
+    noticed: string
+    confidence: string | null
+    status: MoodboardMeaning
+  }[]
+  face_observations: { id: string; question: string; answer: string; status: MoodboardMeaning }[]
+}
+
+export interface MoodboardReadableAnimal {
+  id: string
+  animal: string
+  type: string | null
+  status: MoodboardMeaning
+  /** Номер картинки во вложениях пакета; `null`, если не вложена. */
+  image: number | null
+}
+
+export interface MoodboardReadablePlant {
+  id: string
+  plant: string
+  card: string
+  relevance: string | null
+  status: MoodboardMeaning
+  refine: string[]
+  text: string
+  image: number | null
+}
+
+export interface MoodboardReadable {
+  package: string
+  questionnaire_version: string
+  application_id: number
+  photo: { portrait_cell: boolean; photo_sent_to_you: boolean }
+  attachments: { n: number; file: string; what: string }[]
+  final: { main_association: MoodboardReadableText | null; missing: MoodboardReadableText | null }
+  styles: MoodboardReadableStyle[]
+  styles_not_answered: string[]
+  details: MoodboardReadableDetail[]
+  self_answers: MoodboardReadableSelf[]
+  places: MoodboardReadablePlace[]
+  colors: MoodboardReadableColors
+  animals: {
+    question: string
+    me: MoodboardReadableAnimal[]
+    wish: MoodboardReadableAnimal[]
+    own: MoodboardReadableText | null
+    none: boolean
+    recognises: { id: string; chosen: string[]; other: string | null; text: string }
+  }
+  plants: {
+    question: string
+    items: MoodboardReadablePlant[]
+    own: MoodboardReadableText | null
+    none: boolean
+  }
 }
 
 export interface MoodboardListItem {
@@ -87,6 +137,8 @@ export interface MoodboardListItem {
   telegram: string | null
   email: string | null
   status: MoodboardStatus
+  /** Версия анкеты: «2.4» с 15.10, «2.2» у прежних. */
+  version: string
   /** Максимум достигнутого шага, 1–8. */
   step: number
   /** От первого до последнего события, целые; `null`, если событий нет. */
@@ -122,7 +174,10 @@ export interface MoodboardFunnelRow {
 
 export interface MoodboardDetail extends MoodboardListItem {
   height_cm: number | null
-  answers: MoodboardAnswers
+  /** Сырые разделы как пришли с лендинга. */
+  answers: Record<string, unknown>
+  /** v2.4 глазами ChatGPT; `null` у анкет прошлых версий. */
+  readable: MoodboardReadable | null
   metaphor_order: { animals: string[]; plants: string[] } | null
   photos: MoodboardPhoto[]
   funnel: MoodboardFunnelRow[]
@@ -147,7 +202,13 @@ export function getMoodboardApplication(id: number): Promise<MoodboardDetail> {
   return api<MoodboardDetail>(`${BASE}/${id}`)
 }
 
-/** «Скачать JSON» для `bridge.py`: под сессией, как ZIP автопостинга (fetch + blob + ссылка). */
+/** «Скачать JSON»: сырые ответы, под сессией, как ZIP автопостинга (fetch + blob + ссылка). */
 export async function downloadMoodboardExport(id: number): Promise<void> {
   saveBlob(await apiBlob(`${BASE}/${id}/export`), `moodboard-${id}.json`)
+}
+
+/** «Скачать для генерации»: zip для ChatGPT (v2-4 README §5). Портрет внутри только с её
+ *  разрешения; выдачу с портретом бэк пишет в журнал просмотров фото. */
+export async function downloadMoodboardPackage(id: number): Promise<void> {
+  saveBlob(await apiBlob(`${BASE}/${id}/package`), `mood-${id}.zip`)
 }

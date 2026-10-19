@@ -1,45 +1,55 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import MbImage from './MbImage.vue'
-import { ENV_TEXT, SPACES, type SpaceSlug } from '../../lib/moodboard/content'
-import { MAX_SPACES } from '../../lib/moodboard/model'
+import { PLACES_TEXT, SPACES, type SpaceSlug } from '../../lib/moodboard/content'
+import { MAX_PLACES } from '../../lib/moodboard/model'
 import { useMood } from '../../lib/moodboard/store'
 
 /**
- * Шаг 8, пространство: шесть картинок, одно или два (ранбук 4.4). Порядок выбора важен:
- * первое уходит в стихию коллажа, второе в место (ранбук 6.11), поэтому на карточке номер.
+ * Шаг 4, места (v2.4): шесть картинок, ноль, одно или два. У каждого выбранного места дальше свой
+ * экран: разновидность, «про меня» или «нравится», своя атмосфера, что главное. Номер на карточке
+ * — порядок выбора: так же идут экраны мест.
  */
 const store = useMood()
 const s = store.state
 const noImage = reactive<Record<string, boolean>>({})
 const flash = ref(false)
 
-const order = (slug: SpaceSlug) => s.spaces.findIndex((x) => x.space === slug)
+const order = (slug: SpaceSlug) => s.places.findIndex((x) => x.space === slug)
 
 function toggle(slug: SpaceSlug) {
   const i = order(slug)
   if (i >= 0) {
-    s.spaces.splice(i, 1)
+    s.places.splice(i, 1)
     flash.value = false
   } else {
-    if (s.spaces.length >= MAX_SPACES) {
+    if (s.places.length >= MAX_PLACES) {
       flash.value = true
       return
     }
-    s.spaces.push({ space: slug, variety: null, own: '' })
+    s.places.push({
+      space: slug,
+      variety: null,
+      own: '',
+      relevance: null,
+      atmosphere: null,
+      atmosphereOwn: '',
+      main: [],
+      mainOther: '',
+    })
     flash.value = false
   }
-  store.saveSection('env')
+  store.saveSection('places')
 }
 </script>
 
 <template>
   <div class="sp">
     <div class="sp__head">
-      <h2 class="mb-h mb-focus" tabindex="-1">{{ ENV_TEXT.spaceTitle }}</h2>
-      <p class="mb-lead">{{ ENV_TEXT.spaceLead }}</p>
+      <h2 class="mb-h mb-focus" tabindex="-1">{{ PLACES_TEXT.title }}</h2>
+      <p class="mb-lead">{{ PLACES_TEXT.lead }}</p>
     </div>
-    <p v-if="flash" class="mb-error" role="alert">{{ ENV_TEXT.spaceLimit }}</p>
+    <p v-if="flash" class="mb-error" role="alert">{{ PLACES_TEXT.limit }}</p>
 
     <ul class="sp__grid">
       <li v-for="sp in SPACES" :key="sp.slug">
@@ -48,7 +58,7 @@ function toggle(slug: SpaceSlug) {
           class="sp__card"
           :class="{ 'sp__card--bare': noImage[sp.slug] }"
           :aria-pressed="order(sp.slug) >= 0"
-          :aria-disabled="s.spaces.length >= MAX_SPACES && order(sp.slug) < 0 ? 'true' : undefined"
+          :aria-disabled="s.places.length >= MAX_PLACES && order(sp.slug) < 0 ? 'true' : undefined"
           @click="toggle(sp.slug)"
         >
           <MbImage

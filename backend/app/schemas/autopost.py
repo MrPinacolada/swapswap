@@ -10,7 +10,9 @@ from pydantic import BaseModel, Field
 from app.models.enums import DealSettledBy
 from app.schemas.shop import ShopProductCard
 
-KindLit = Literal["daily_look", "deal_done"]
+KindLit = Literal["daily_look", "deal_done", "zodiac_look"]
+#: D-184: повод шаблона текста рубрики (`season` или null).
+TemplateOccasionLit = Literal["season"]
 PackshotStatusLit = Literal["none", "pending", "done", "failed"]
 GptImageStatusLit = Literal["pending", "done", "failed"]
 StatusLit = Literal[
@@ -40,6 +42,8 @@ class TextTemplateOut(BaseModel):
     updated_at: datetime
     #: Имя модератора, правившего последним (или null).
     updated_by: str | None
+    #: D-184: `season` — шаблон для поста в день смены знака (только у `zodiac_look`).
+    occasion: TemplateOccasionLit | None = None
 
 
 class TextTemplateCreateIn(BaseModel):
@@ -47,6 +51,8 @@ class TextTemplateCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     body: str = Field(min_length=1, max_length=4000)
     is_active: bool = True
+    #: D-184: у вида не `zodiac_look` любое значение, кроме null, — 422.
+    occasion: TemplateOccasionLit | None = None
 
 
 class TextTemplatePatchIn(BaseModel):
@@ -54,6 +60,8 @@ class TextTemplatePatchIn(BaseModel):
     body: str | None = Field(default=None, min_length=1, max_length=4000)
     is_active: bool | None = None
     archived: bool | None = None
+    #: D-184: поле в запросе меняет повод (явный null снимает); без поля повод не трогается.
+    occasion: TemplateOccasionLit | None = None
 
 
 class TextPreviewIn(BaseModel):
@@ -112,6 +120,8 @@ class PostLookMemberAdmin(BaseModel):
     packshot_w: int | None = None
     packshot_h: int | None = None
     auto: PostAutoPlacement | None = None
+    #: D-184: скор вещи под знак рубрики (0..1); null у образа дня.
+    sign_score: float | None = None
 
 
 class PostLookStylistAdmin(BaseModel):
@@ -126,6 +136,16 @@ class PostLookAdmin(BaseModel):
     members: list[PostLookMemberAdmin]
     #: None у постов, собранных до §13 (в `data` нет `stylist`).
     stylist: PostLookStylistAdmin | None = None
+    #: D-184: вещь, по которой узнаётся знак (бейдж «по ней узнаётся знак»); null у образа дня.
+    hero_product_id: int | None = None
+
+
+class PostSignOut(BaseModel):
+    """D-184: знак поста рубрики для бейджа CRM и приложения."""
+
+    key: str
+    name: str
+    glyph: str
 
 
 class PostDealAdmin(BaseModel):
@@ -189,6 +209,9 @@ class PostOut(BaseModel):
     id: int
     kind: KindLit
     status: StatusLit
+    #: D-184: знак и повод поста рубрики (`season` | `weekly` | `manual`); null у остальных.
+    sign: PostSignOut | None = None
+    occasion: str | None = None
     text: str
     image_url: str | None
     data: dict[str, Any]
@@ -282,10 +305,99 @@ class TestSendOut(BaseModel):
 
 
 class GenerateIn(BaseModel):
-    kind: Literal["daily_look"]
+    kind: Literal["daily_look", "zodiac_look"]
     #: §12.2: «Собрать образ вне очереди» (модератор). Без флага — «Собрать заново» дня
     #: (супер-админ).
     out_of_turn: bool = False
+    #: D-184: ключ знака для `kind='zodiac_look'` («Собрать образ» в карточке знака, модератор;
+    #: повод `manual`). Неизвестный знак — 422.
+    sign: str | None = Field(default=None, max_length=16)
+
+
+# ── CRM: страница «Звёзды» (D-184, §18.8) ──────────────────────────────────────────────────────
+
+
+class ZodiacGroupCoverage(BaseModel):
+    strong: int = 0
+    total: int = 0
+
+
+class ZodiacCoverageOut(BaseModel):
+    """Покрытие каталога под знак: сильные вещи по группам, доля размеченных, hero-кандидаты,
+    магазины и вердикт с заметками («мало обуви», «не размечено 40%»)."""
+
+    groups: dict[str, ZodiacGroupCoverage] = Field(default_factory=dict)
+    tagged_share: float = 0.0
+    hero_candidates: int = 0
+    connectors: int = 0
+    verdict: Literal["ok", "thin", "none"] = "none"
+    notes: list[str] = Field(default_factory=list)
+
+
+class ZodiacWordsOut(BaseModel):
+    colors: str
+    materials: str
+    style: str
+    avoid: str
+
+
+class ZodiacPostRef(BaseModel):
+    id: int
+    status: StatusLit
+    for_date: date | None
+    published_at: datetime | None = None
+    occasion: str | None = None
+    fail_reason: str | None = None
+
+
+class ZodiacSignOut(BaseModel):
+    key: str
+    name: str
+    name_gen: str
+    name_dat: str
+    glyph: str
+    starts: str  # MM-DD
+    ends: str  # MM-DD
+    dates_text: str
+    archetype: str
+    palette: list[str]
+    words: ZodiacWordsOut
+    hero_rule: str
+    is_season: bool
+    coverage: ZodiacCoverageOut
+    live_post: ZodiacPostRef | None
+    last_post: ZodiacPostRef | None
+    posts_total: int
+
+
+class ZodiacSeasonOut(BaseModel):
+    key: str
+    name: str
+    glyph: str
+    starts: date
+    ends: date
+
+
+class ZodiacNextOut(BaseModel):
+    key: str
+    name: str
+    glyph: str
+    starts: date
+
+
+class ZodiacScheduleOut(BaseModel):
+    enabled: bool
+    autopost_enabled: bool
+    weekdays: list[int]
+    next_auto: date | None
+
+
+class ZodiacPageOut(BaseModel):
+    today: date
+    season: ZodiacSeasonOut
+    next: ZodiacNextOut
+    schedule: ZodiacScheduleOut
+    signs: list[ZodiacSignOut]
 
 
 class PostPackshotIn(BaseModel):
@@ -341,3 +453,7 @@ class PostLookOut(BaseModel):
     scene_url: str | None = None
     #: Размер этого холста; null вместе со `scene_url` (приложение тогда берёт 2:3).
     scene: PostLookSceneOut | None = None
+    #: D-184 (приложению, этап 2): знак, повод и характер знака у образа рубрики; null у образа дня.
+    sign: PostSignOut | None = None
+    occasion: str | None = None
+    archetype: str | None = None

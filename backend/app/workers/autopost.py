@@ -8,6 +8,8 @@
 - 04:09 — черновик образа дня (07:09 МСК; в спеке 04:00, сдвиг на 9 минут — :00 занята пятью
   кронами);
 - 04:19 — черновики постов о сделках (07:19 МСК; в спеке 04:10, :10 занята);
+- 04:29 — пост рубрики «образ для знака» (07:29 МСК, D-184 §18.5), за `AUTOPOST_ENABLED` и
+  `AUTOPOST_ZODIAC_ENABLED`;
 - :29 и :59 каждого часа — страховка: просрочка образа дня (тик 20:59 UTC = 23:59 МСК), зависшие
   отправки, одобренные посты, чья отложенная задача не дошла;
 - `autopost_send` — отложенная задача, ставится на одобрение ровно на `scheduled_for`;
@@ -29,6 +31,7 @@ from typing import Any
 from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.core.redis import redis
+from app.models.autopost import AutopostPost
 from app.models.enums import AutopostStatus
 from app.services.autopost import gpt_image, gpt_image_state, packshot_state, packshots, service
 from app.services.bg_removal import make_bg_removal_provider
@@ -99,6 +102,22 @@ async def autopost_generate_daily(ctx: dict[Any, Any], *_a: Any, **_k: Any) -> s
             SessionFactory, s, redis, post_id=post.id, enqueue=_gpt_enqueuer(ctx)
         )
     return "exists" if post is None else post.status
+
+
+async def autopost_generate_zodiac(ctx: dict[Any, Any], *_a: Any, **_k: Any) -> str:
+    """D-184 (§18.5): рубрика «образ для знака» в 04:29 UTC (07:29 МСК), за `AUTOPOST_ENABLED` И
+    `AUTOPOST_ZODIAC_ENABLED`. Сезонный пост в день смены знака, «знак дня» по дням недели из
+    настройки; картинка GPT стартует как у образа дня (`AUTOPOST_GPT_IMAGE_AUTO`, та же квота)."""
+    s = get_settings()
+    if not s.autopost_enabled:
+        return "disabled"
+
+    async def _draw(post: AutopostPost) -> None:
+        await gpt_image.auto_start(
+            SessionFactory, s, redis, post_id=post.id, enqueue=_gpt_enqueuer(ctx)
+        )
+
+    return await service.generate_zodiac_auto(SessionFactory, _deps(ctx), s, on_draft=_draw)
 
 
 async def autopost_generate_deals(ctx: dict[Any, Any], *_a: Any, **_k: Any) -> int:

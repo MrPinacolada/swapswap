@@ -59,7 +59,7 @@ from app.core import ratelimit
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.autopost import AutopostCreativeTemplate, AutopostPost, PostLook
-from app.models.enums import AdminAuditAction, AutopostKind, AutopostStatus
+from app.models.enums import AdminAuditAction, AutopostStatus, is_look_kind
 from app.models.feature_usage import FeatureUsage
 from app.models.shop import ShopProduct
 from app.services import shop_frames, wardrobe_service
@@ -117,7 +117,7 @@ async def start(
     без вещи бесплатно перерисовывает креатив (`ensure_rendered`, нужны `sm` и `storage`)."""
     p = await svc._locked(session, post_id)
     svc._check(p, version, (AutopostStatus.DRAFT.value,))
-    if p.kind != AutopostKind.DAILY_LOOK.value:
+    if not is_look_kind(p.kind):
         raise AppError("autopost_packshot_unsupported", "Пэкшоты — только у образа дня.", 409)
     reason = unavailable_reason(s)
     if reason is not None:
@@ -592,11 +592,7 @@ async def ensure_rendered(
         p = await session.scalar(
             select(AutopostPost).where(AutopostPost.id == post_id).with_for_update()
         )
-        if (
-            p is None
-            or p.status != AutopostStatus.DRAFT.value
-            or p.kind != AutopostKind.DAILY_LOOK.value
-        ):
+        if p is None or p.status != AutopostStatus.DRAFT.value or not is_look_kind(p.kind):
             await session.commit()
             return "noop"
         pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None

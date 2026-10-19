@@ -2,7 +2,7 @@
 import { computed, reactive } from 'vue'
 import MbImage from './MbImage.vue'
 import { ANIMALS_TEXT, CAT_TYPES, animalBySlug } from '../../lib/moodboard/content'
-import { OWN_MAX, type AnimalState } from '../../lib/moodboard/model'
+import { ANIMAL_OWN_MAX, type AnimalState } from '../../lib/moodboard/model'
 import { useMood } from '../../lib/moodboard/store'
 
 /**
@@ -28,7 +28,7 @@ function setCat(value: string) {
 
 function setNote(e: Event) {
   if (!pick.value) return
-  pick.value.note = (e.target as HTMLInputElement).value.slice(0, OWN_MAX)
+  pick.value.note = (e.target as HTMLInputElement).value.slice(0, ANIMAL_OWN_MAX)
   store.saveSection('animals', 700)
 }
 </script>
@@ -86,7 +86,7 @@ function setNote(e: Event) {
         <input
           class="mb-input"
           type="text"
-          :maxlength="OWN_MAX"
+          :maxlength="ANIMAL_OWN_MAX"
           :placeholder="ANIMALS_TEXT.catOwnPlaceholder"
           :value="pick.note"
           @input="setNote"
@@ -99,7 +99,7 @@ function setNote(e: Event) {
       <input
         class="mb-input"
         type="text"
-        :maxlength="OWN_MAX"
+        :maxlength="ANIMAL_OWN_MAX"
         :placeholder="animal.hint"
         :value="pick.note"
         @input="setNote"

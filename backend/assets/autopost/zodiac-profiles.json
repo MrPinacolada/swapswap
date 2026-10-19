@@ -1,0 +1,814 @@
+{
+  "_note": "D-184: профили 12 знаков для рубрики «образы по знакам зодиака» (спек tg-autopost §18). Коды colors/materials/styles/shapes/prints/avoid строго из словарей разметки (fashion/vocab.VALUES); words — для CRM и промпта стилиста; palette — свотчи CRM. Архетип (гейты UX + content 16.10): два предложения без подлежащего-человека, первое про форму и крой, второе про палитру и ткани; без «ты», без прогнозов, без цен. Архетип Скорпиона из PDF владельца («Держит интригу до последнего. Спокойная сила.») заменён по гейтам, вернуть можно одной строкой. Правится только через PR; загрузчик services/autopost/zodiac.py валидирует при импорте. 16.10 вечер (владелец: «перечисляет цвета, но не включает их в образ»): `colors` — фирменные цвета знака, которые называет подпись, и главная вещь обязана быть в одном из них; `neutrals` — допустимая база (белый, серый и т.п.), в подпись не идёт.",
+  "version": 1,
+  "weights": {
+    "style": 0.5,
+    "material": 0.3,
+    "color": 0.2
+  },
+  "thresholds": {
+    "strong": 0.5,
+    "hero": 0.7,
+    "min_group_after_exclusions": 4
+  },
+  "signs": [
+    {
+      "key": "aries",
+      "name": "Овен",
+      "name_gen": "Овна",
+      "name_dat": "Овну",
+      "glyph": "♈",
+      "starts": "03-21",
+      "ends": "04-19",
+      "palette": [
+        "#C8102E",
+        "#1E1A1C",
+        "#F4F1EC",
+        "#D96C1A",
+        "#6E1423"
+      ],
+      "colors": [
+        "RED",
+        "ORANGE"
+      ],
+      "neutrals": [
+        "BLACK",
+        "WHITE"
+      ],
+      "materials": [
+        "LEATHER",
+        "DENIM"
+      ],
+      "styles": [
+        "BOLD",
+        "SPORTY"
+      ],
+      "shapes": [
+        "SLIM",
+        "STRAIGHT",
+        "CROPPED"
+      ],
+      "prints": [
+        "SOLID",
+        "GRAPHIC"
+      ],
+      "avoid": {
+        "colors": [
+          "PINK"
+        ],
+        "prints": [
+          "FLORAL",
+          "POLKA_DOT"
+        ],
+        "materials": [
+          "LACE"
+        ],
+        "styles": [
+          "ROMANTIC"
+        ]
+      },
+      "words": {
+        "colors": "красный, терракота",
+        "materials": "кожа, деним",
+        "style": "прямые линии, укороченный верх, один яркий цвет",
+        "avoid": "пастель, рюши, кружево, цветочный принт",
+        "neutrals": "чёрный, белый"
+      },
+      "hero_rule": "Красная вещь или кожаная куртка: то, что замечают первым.",
+      "archetype": "Прямые линии и один яркий цвет. Красный, чёрный, белый и вещи из кожи или денима."
+    },
+    {
+      "key": "taurus",
+      "name": "Телец",
+      "name_gen": "Тельца",
+      "name_dat": "Тельцу",
+      "glyph": "♉",
+      "starts": "04-20",
+      "ends": "05-20",
+      "palette": [
+        "#C9A27E",
+        "#6B7F5E",
+        "#F1E9DD",
+        "#7A5230",
+        "#9C8B7A"
+      ],
+      "colors": [
+        "BEIGE",
+        "BROWN",
+        "GREEN"
+      ],
+      "neutrals": [
+        "WHITE"
+      ],
+      "materials": [
+        "KNIT",
+        "SUEDE"
+      ],
+      "styles": [
+        "CLASSIC",
+        "ROMANTIC"
+      ],
+      "shapes": [
+        "REGULAR",
+        "STRAIGHT",
+        "MIDI"
+      ],
+      "prints": [
+        "SOLID",
+        "CHECK"
+      ],
+      "avoid": {
+        "colors": [
+          "METALLIC"
+        ],
+        "prints": [
+          "GRAPHIC",
+          "ANIMAL"
+        ],
+        "materials": [],
+        "styles": [
+          "SPORTY"
+        ]
+      },
+      "words": {
+        "colors": "бежевый, кэмел, оливковый",
+        "materials": "трикотаж, замша, шерсть",
+        "style": "мягкие фактуры, спокойные пропорции, вещи на годы",
+        "avoid": "неон, логотипы, блеск, спортивный крой",
+        "neutrals": "молочный"
+      },
+      "hero_rule": "Вещь, которую хочется потрогать: мягкий свитер или замшевая куртка в землистом цвете.",
+      "archetype": "Вещи, которые приятно носить и трогать. Землистые цвета и мягкие фактуры: трикотаж, замша, шерсть."
+    },
+    {
+      "key": "gemini",
+      "name": "Близнецы",
+      "name_gen": "Близнецов",
+      "name_dat": "Близнецам",
+      "glyph": "♊",
+      "starts": "05-21",
+      "ends": "06-20",
+      "palette": [
+        "#F2C94C",
+        "#8EC5E8",
+        "#FFFFFF",
+        "#B5B5B5",
+        "#2B2B2B"
+      ],
+      "colors": [
+        "YELLOW",
+        "LIGHT_BLUE"
+      ],
+      "neutrals": [
+        "WHITE",
+        "GREY"
+      ],
+      "materials": [
+        "DENIM",
+        "KNIT"
+      ],
+      "styles": [
+        "CASUAL",
+        "BOLD"
+      ],
+      "shapes": [
+        "CROPPED",
+        "LOOSE",
+        "SHORT"
+      ],
+      "prints": [
+        "STRIPES",
+        "GRAPHIC",
+        "POLKA_DOT"
+      ],
+      "avoid": {
+        "colors": [
+          "BROWN"
+        ],
+        "prints": [],
+        "materials": [
+          "FUR"
+        ],
+        "styles": []
+      },
+      "words": {
+        "colors": "жёлтый, голубой",
+        "materials": "деним, лёгкий трикотаж",
+        "style": "полоска, слои, короткий верх, лёгкость",
+        "avoid": "тяжёлые ткани, мех, всё коричневое и монотонное",
+        "neutrals": "белый, серый"
+      },
+      "hero_rule": "Полосатая или принтованная вещь, которая задаёт настроение образу.",
+      "archetype": "Полоска, слои и короткий верх, которые меняют настроение образа. Жёлтый, голубой, белый, лёгкий деним."
+    },
+    {
+      "key": "cancer",
+      "name": "Рак",
+      "name_gen": "Рака",
+      "name_dat": "Раку",
+      "glyph": "♋",
+      "starts": "06-21",
+      "ends": "07-22",
+      "palette": [
+        "#F6EFE6",
+        "#C9D7E3",
+        "#D9C4C9",
+        "#B9B9B9",
+        "#7F9BB3"
+      ],
+      "colors": [
+        "LIGHT_BLUE",
+        "PINK"
+      ],
+      "neutrals": [
+        "WHITE",
+        "GREY",
+        "BEIGE"
+      ],
+      "materials": [
+        "KNIT",
+        "LACE",
+        "SATIN"
+      ],
+      "styles": [
+        "ROMANTIC",
+        "CASUAL"
+      ],
+      "shapes": [
+        "LOOSE",
+        "A_LINE",
+        "MIDI"
+      ],
+      "prints": [
+        "SOLID",
+        "FLORAL",
+        "POLKA_DOT"
+      ],
+      "avoid": {
+        "colors": [
+          "ORANGE"
+        ],
+        "prints": [
+          "ANIMAL",
+          "GRAPHIC"
+        ],
+        "materials": [
+          "LEATHER"
+        ],
+        "styles": [
+          "SPORTY"
+        ]
+      },
+      "words": {
+        "colors": "пудровый, голубой",
+        "materials": "мягкий трикотаж, кружево, атлас",
+        "style": "мягкие линии, миди, уют",
+        "avoid": "неон, анимал-принт, грубая кожа, спортивный крой",
+        "neutrals": "молочный, жемчужно-серый"
+      },
+      "hero_rule": "Мягкий кардиган или платье пудрового оттенка.",
+      "archetype": "Мягкий трикотаж и миди, одежда для долгого уютного вечера. Жемчужные тона, пудровый, голубой."
+    },
+    {
+      "key": "leo",
+      "name": "Лев",
+      "name_gen": "Льва",
+      "name_dat": "Льву",
+      "glyph": "♌",
+      "starts": "07-23",
+      "ends": "08-22",
+      "palette": [
+        "#C9A227",
+        "#D9822B",
+        "#8B1E2D",
+        "#1E1A1C",
+        "#F3E7D3"
+      ],
+      "colors": [
+        "METALLIC",
+        "ORANGE",
+        "YELLOW",
+        "RED"
+      ],
+      "neutrals": [
+        "BLACK"
+      ],
+      "materials": [
+        "SATIN",
+        "LEATHER",
+        "FUR"
+      ],
+      "styles": [
+        "BOLD",
+        "CLASSIC"
+      ],
+      "shapes": [
+        "SLIM",
+        "FLARE",
+        "MAXI"
+      ],
+      "prints": [
+        "SOLID",
+        "ANIMAL"
+      ],
+      "avoid": {
+        "colors": [
+          "GREY",
+          "BEIGE"
+        ],
+        "prints": [],
+        "materials": [],
+        "styles": [
+          "SPORTY",
+          "MINIMAL"
+        ]
+      },
+      "words": {
+        "colors": "золото, тёплый оранжевый, бордо",
+        "materials": "атлас, кожа, мех",
+        "style": "одна вещь солирует, клёш и макси, блеск к месту",
+        "avoid": "серое и бежевое целиком, спортивный крой, незаметные вещи",
+        "neutrals": "чёрный"
+      },
+      "hero_rule": "Золотая или атласная вещь, вокруг которой строится всё остальное.",
+      "archetype": "Одна вещь солирует, остальное её поддерживает. Золото, тёплый оранжевый, бордо, атлас и кожа."
+    },
+    {
+      "key": "virgo",
+      "name": "Дева",
+      "name_gen": "Девы",
+      "name_dat": "Деве",
+      "glyph": "♍",
+      "starts": "08-23",
+      "ends": "09-22",
+      "palette": [
+        "#FFFFFF",
+        "#D8CFC0",
+        "#6F7B6A",
+        "#1F2A44",
+        "#9A9A9A"
+      ],
+      "colors": [
+        "GREEN",
+        "BLUE",
+        "BEIGE"
+      ],
+      "neutrals": [
+        "WHITE",
+        "GREY"
+      ],
+      "materials": [
+        "KNIT"
+      ],
+      "styles": [
+        "MINIMAL",
+        "CLASSIC"
+      ],
+      "shapes": [
+        "SLIM",
+        "STRAIGHT",
+        "PENCIL",
+        "MIDI"
+      ],
+      "prints": [
+        "SOLID",
+        "STRIPES",
+        "CHECK"
+      ],
+      "avoid": {
+        "colors": [],
+        "prints": [
+          "ANIMAL",
+          "GRAPHIC",
+          "ABSTRACT"
+        ],
+        "materials": [
+          "FUR"
+        ],
+        "styles": [
+          "BOLD"
+        ]
+      },
+      "words": {
+        "colors": "шалфей, тёмно-синий, песочный",
+        "materials": "плотный хлопок, тонкий трикотаж, шерсть",
+        "style": "чистые линии, точная посадка, карандаш и прямой крой",
+        "avoid": "анимал-принт, крупные логотипы, мех, кричащие цвета",
+        "neutrals": "белый, серый"
+      },
+      "hero_rule": "Прямая рубашка или брюки карандаш.",
+      "archetype": "Чистые линии и точная посадка без лишних деталей. Белый, песочный, шалфей, плотный хлопок."
+    },
+    {
+      "key": "libra",
+      "name": "Весы",
+      "name_gen": "Весов",
+      "name_dat": "Весам",
+      "glyph": "♎",
+      "starts": "09-23",
+      "ends": "10-22",
+      "palette": [
+        "#E8C4CF",
+        "#BFD3E6",
+        "#CDB8E0",
+        "#F4EFE8",
+        "#B3B3B3"
+      ],
+      "colors": [
+        "PINK",
+        "LIGHT_BLUE",
+        "PURPLE"
+      ],
+      "neutrals": [
+        "WHITE",
+        "GREY"
+      ],
+      "materials": [
+        "SATIN",
+        "LACE",
+        "KNIT"
+      ],
+      "styles": [
+        "ROMANTIC",
+        "CLASSIC"
+      ],
+      "shapes": [
+        "A_LINE",
+        "FLARE",
+        "MIDI",
+        "REGULAR"
+      ],
+      "prints": [
+        "SOLID",
+        "FLORAL"
+      ],
+      "avoid": {
+        "colors": [
+          "ORANGE"
+        ],
+        "prints": [
+          "ANIMAL",
+          "GRAPHIC"
+        ],
+        "materials": [
+          "QUILTED"
+        ],
+        "styles": [
+          "SPORTY"
+        ]
+      },
+      "words": {
+        "colors": "пудровый, голубой, лаванда",
+        "materials": "атлас, кружево, мягкий трикотаж",
+        "style": "пропорции, трапеция и клёш, красивые ткани",
+        "avoid": "спортивный крой, анимал-принт, дутые куртки, неон",
+        "neutrals": "молочный, серый"
+      },
+      "hero_rule": "Атласная юбка или платье пастельного оттенка.",
+      "archetype": "Пропорции и красивые ткани: клёш, трапеция, атлас, кружево. Пудровый, голубой, лаванда."
+    },
+    {
+      "key": "scorpio",
+      "name": "Скорпион",
+      "name_gen": "Скорпиона",
+      "name_dat": "Скорпиону",
+      "glyph": "♏",
+      "starts": "10-23",
+      "ends": "11-21",
+      "palette": [
+        "#0B0B0C",
+        "#1F2A44",
+        "#6E1423",
+        "#0F2E25",
+        "#3A1F4A"
+      ],
+      "colors": [
+        "BLACK",
+        "BLUE",
+        "RED",
+        "GREEN",
+        "PURPLE"
+      ],
+      "neutrals": [],
+      "materials": [
+        "LEATHER",
+        "SATIN",
+        "SUEDE"
+      ],
+      "styles": [
+        "BOLD",
+        "MINIMAL"
+      ],
+      "shapes": [
+        "SLIM",
+        "STRAIGHT",
+        "PENCIL",
+        "LONG"
+      ],
+      "prints": [
+        "SOLID"
+      ],
+      "avoid": {
+        "colors": [
+          "PINK",
+          "LIGHT_BLUE",
+          "YELLOW"
+        ],
+        "prints": [
+          "FLORAL",
+          "POLKA_DOT"
+        ],
+        "materials": [
+          "LACE"
+        ],
+        "styles": [
+          "ROMANTIC"
+        ]
+      },
+      "words": {
+        "colors": "чёрный, тёмно-синий, бордо, бутылочный, баклажан",
+        "materials": "кожа, бархат, лак",
+        "style": "монохром, тёмные тона, чёткий силуэт",
+        "avoid": "пастель, неон, рюши, цветочный принт",
+        "neutrals": ""
+      },
+      "hero_rule": "Кожаная вещь или глубокий бордовый: главная вещь образа.",
+      "archetype": "Чёрный, бордо и тёмно-синий: кожа, бархат и чёткий силуэт без лишних деталей."
+    },
+    {
+      "key": "sagittarius",
+      "name": "Стрелец",
+      "name_gen": "Стрельца",
+      "name_dat": "Стрельцу",
+      "glyph": "♐",
+      "starts": "11-22",
+      "ends": "12-21",
+      "palette": [
+        "#5B3A8E",
+        "#2E5AAC",
+        "#D97B2B",
+        "#3F5F8A",
+        "#8C5A3C"
+      ],
+      "colors": [
+        "PURPLE",
+        "BLUE",
+        "ORANGE",
+        "DENIM",
+        "BROWN"
+      ],
+      "neutrals": [],
+      "materials": [
+        "DENIM",
+        "SUEDE",
+        "KNIT"
+      ],
+      "styles": [
+        "CASUAL",
+        "SPORTY",
+        "BOLD"
+      ],
+      "shapes": [
+        "LOOSE",
+        "WIDE",
+        "LONG"
+      ],
+      "prints": [
+        "GRAPHIC",
+        "ABSTRACT",
+        "STRIPES",
+        "CHECK"
+      ],
+      "avoid": {
+        "colors": [],
+        "prints": [],
+        "materials": [
+          "LACE",
+          "SATIN"
+        ],
+        "styles": [
+          "ROMANTIC"
+        ]
+      },
+      "words": {
+        "colors": "фиолетовый, синий, терракота, деним, коричневый",
+        "materials": "деним, замша, трикотаж",
+        "style": "свобода движения, слои, принт, длинное пальто",
+        "avoid": "кружево, атлас, узкий карандаш, рюши",
+        "neutrals": ""
+      },
+      "hero_rule": "Принтованная вещь или замшевая куртка, с которой хочется в дорогу.",
+      "archetype": "Деним, замша и принт в свободном крое, длинные слои и пальто. Фиолетовый, терракота, синий."
+    },
+    {
+      "key": "capricorn",
+      "name": "Козерог",
+      "name_gen": "Козерога",
+      "name_dat": "Козерогу",
+      "glyph": "♑",
+      "starts": "12-22",
+      "ends": "01-19",
+      "palette": [
+        "#1E1A1C",
+        "#4A4A4A",
+        "#5B4636",
+        "#1F2A44",
+        "#C9A27E"
+      ],
+      "colors": [
+        "BLACK",
+        "GREY",
+        "BROWN",
+        "BEIGE"
+      ],
+      "neutrals": [
+        "BLUE",
+        "WHITE"
+      ],
+      "materials": [
+        "LEATHER",
+        "KNIT",
+        "SUEDE"
+      ],
+      "styles": [
+        "CLASSIC",
+        "MINIMAL"
+      ],
+      "shapes": [
+        "STRAIGHT",
+        "SLIM",
+        "LONG",
+        "MAXI"
+      ],
+      "prints": [
+        "SOLID",
+        "CHECK"
+      ],
+      "avoid": {
+        "colors": [
+          "YELLOW",
+          "ORANGE",
+          "PINK"
+        ],
+        "prints": [
+          "GRAPHIC",
+          "POLKA_DOT",
+          "ANIMAL"
+        ],
+        "materials": [],
+        "styles": [
+          "SPORTY"
+        ]
+      },
+      "words": {
+        "colors": "чёрный, графит, шоколад, кэмел",
+        "materials": "шерсть, кожа, плотный трикотаж",
+        "style": "строгая форма, длинное пальто, прямой крой",
+        "avoid": "неон, логотипы, игривый принт, спортивный крой",
+        "neutrals": "тёмно-синий, белый"
+      },
+      "hero_rule": "Структурное пальто или жакет, которые носят годами.",
+      "archetype": "Строгая форма и прямой крой, которые носят годами. Графит, чёрный, шоколад, кэмел."
+    },
+    {
+      "key": "aquarius",
+      "name": "Водолей",
+      "name_gen": "Водолея",
+      "name_dat": "Водолею",
+      "glyph": "♒",
+      "starts": "01-20",
+      "ends": "02-18",
+      "palette": [
+        "#1F5FBF",
+        "#8EC5E8",
+        "#C0C0C0",
+        "#6E5BAA",
+        "#FFFFFF"
+      ],
+      "colors": [
+        "BLUE",
+        "LIGHT_BLUE",
+        "METALLIC",
+        "PURPLE"
+      ],
+      "neutrals": [
+        "WHITE"
+      ],
+      "materials": [
+        "DENIM",
+        "QUILTED",
+        "LEATHER"
+      ],
+      "styles": [
+        "BOLD",
+        "MINIMAL"
+      ],
+      "shapes": [
+        "OVERSIZE",
+        "WIDE",
+        "CROPPED"
+      ],
+      "prints": [
+        "SOLID",
+        "ABSTRACT",
+        "GRAPHIC"
+      ],
+      "avoid": {
+        "colors": [
+          "BROWN",
+          "BEIGE"
+        ],
+        "prints": [
+          "FLORAL"
+        ],
+        "materials": [
+          "LACE",
+          "FUR"
+        ],
+        "styles": [
+          "ROMANTIC"
+        ]
+      },
+      "words": {
+        "colors": "электрик, голубой, серебро, сиреневый",
+        "materials": "деним, стёганое, кожа",
+        "style": "оверсайз, неожиданные формы, серебро",
+        "avoid": "цветочный принт, кружево, бежевая классика",
+        "neutrals": "белый"
+      },
+      "hero_rule": "Неожиданная вещь: серебряная, стёганая или оверсайз.",
+      "archetype": "Оверсайз, стёганое и серебро: формы, не похожие на классику. Электрик, сиреневый, белый."
+    },
+    {
+      "key": "pisces",
+      "name": "Рыбы",
+      "name_gen": "Рыб",
+      "name_dat": "Рыбам",
+      "glyph": "♓",
+      "starts": "02-19",
+      "ends": "03-20",
+      "palette": [
+        "#9FD0C7",
+        "#BFD3E6",
+        "#CDB8E0",
+        "#F6EFE6",
+        "#E8C4CF"
+      ],
+      "colors": [
+        "GREEN",
+        "LIGHT_BLUE",
+        "PURPLE",
+        "PINK"
+      ],
+      "neutrals": [
+        "WHITE"
+      ],
+      "materials": [
+        "SATIN",
+        "LACE",
+        "KNIT"
+      ],
+      "styles": [
+        "ROMANTIC",
+        "CASUAL"
+      ],
+      "shapes": [
+        "FLARE",
+        "A_LINE",
+        "MAXI",
+        "MIDI",
+        "LOOSE"
+      ],
+      "prints": [
+        "SOLID",
+        "FLORAL",
+        "ABSTRACT"
+      ],
+      "avoid": {
+        "colors": [
+          "ORANGE"
+        ],
+        "prints": [
+          "GRAPHIC",
+          "ANIMAL"
+        ],
+        "materials": [
+          "LEATHER",
+          "QUILTED"
+        ],
+        "styles": [
+          "SPORTY"
+        ]
+      },
+      "words": {
+        "colors": "морская волна, голубой, лаванда, пудровый",
+        "materials": "атлас, кружево, струящийся трикотаж",
+        "style": "струящиеся ткани, миди и макси, мягкий клёш",
+        "avoid": "жёсткая кожа, логотипы, спортивный крой, дутое",
+        "neutrals": "молочный"
+      },
+      "hero_rule": "Струящееся платье или атласная юбка макси.",
+      "archetype": "Струящиеся ткани, миди и макси, мягкий клёш. Морская волна, лаванда, молочный."
+    }
+  ]
+}
