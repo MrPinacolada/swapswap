@@ -544,15 +544,18 @@ async def test_r42_super_only_routes_forbid_invited_with_passkey(
     # Второй ВКЛЮЧЁННЫЙ адресат обязателен: последнего гард удалить не даёт (409, не 204).
     async with sm() as s, s.begin():
         doomed = OpsNotifyTarget(kind=OpsNotifyTargetKind.MODERATOR, user_id=uid)
-        s.add_all([doomed, OpsNotifyTarget(kind=OpsNotifyTargetKind.MODERATOR, user_id=_sid)])
+        keeper = OpsNotifyTarget(kind=OpsNotifyTargetKind.MODERATOR, user_id=_sid)
+        s.add_all([doomed, keeper])
         await s.flush()
-        target_id = doomed.id
+        target_id, keeper_id = doomed.id, keeper.id
     adjust = {"user_id": victim, "amount": 1, "ticket": "SUP-R42", "wallet": "tryon"}
 
     routes: list[tuple[str, str, dict[str, Any] | None]] = [
         ("GET", "/admin/logs/dump", None),
         ("GET", "/admin/logs/services", None),
         ("DELETE", f"/admin/seed-accounts/{seed_id}", None),
+        # HR5 2026-10-19 (M-4): выключение адресата — как удаление, только супер-админ.
+        ("PATCH", f"/admin/notify-targets/{target_id}", {"enabled": False}),
         ("DELETE", f"/admin/notify-targets/{target_id}", None),
         ("POST", "/admin/billing/adjust", adjust),
     ]
@@ -567,6 +570,11 @@ async def test_r42_super_only_routes_forbid_invited_with_passkey(
     for method, path, body in routes:
         r = await api.request(method, path, headers=super_hdr, json=body)
         assert r.status_code in (200, 204), (path, r.text)
+    # …и последнего включённого не выключает даже супер-админ (тот же гард, что на DELETE).
+    r = await api.patch(
+        f"/admin/notify-targets/{keeper_id}", headers=super_hdr, json={"enabled": False}
+    )
+    assert r.status_code == 409 and r.json()["error"] == "notify_target_last_one"
 
 
 # ---- R-29: последний ключ приглашённого -------------------------------------------------------

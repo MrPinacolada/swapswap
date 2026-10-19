@@ -62,11 +62,11 @@ from app.schemas.shop import (
 )
 from app.services import (
     analytics,
+    geo,
     look_service,
     shop_attr_lexicon,
     shop_color_map,
     shop_look_card,
-    shop_saved_push,
     shop_search,
     shop_service,
     shop_signal_service,
@@ -665,7 +665,7 @@ async def look_card(
         storage,
         user_id=user.id,
         c=c,
-        local_today=shop_saved_push.local_now(user.city, datetime.now(UTC)),
+        local_today=geo.local_now(user.city, datetime.now(UTC)),
         skip_signatures=applied,
     )
     if card is None:

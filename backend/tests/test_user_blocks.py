@@ -205,7 +205,8 @@ async def test_live_deal_chat_and_cancel_survive_block(
 
     # Chat keeps working for BOTH participants — no auto-cancel, no frozen meetup.
     r = await api.post(
-        f"/deals/{deal_id}/chat", json={"text": "Встречаемся как договорились?"},
+        f"/deals/{deal_id}/chat",
+        json={"text": "Встречаемся как договорились?"},
         headers=_auth(receiver),
     )
     assert r.status_code == 201, r.text
@@ -254,6 +255,47 @@ async def test_block_self_422_and_unknown_404(
     assert (await api.post("/users/999999/block", headers=_auth(a))).status_code == 404
 
 
+async def test_block_list_masks_hidden_profiles_and_operators_are_not_targets(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """HR5 2026-10-19 (M-5): «заблокировать по id → прочитать список» не раскрывает имя и аватар
+    скрытого профиля (#41), а строку оператора CRM (R-56) заблокировать нельзя вовсе."""
+    from app.models.user import admin_phone
+
+    a = await _user(sm, "+79996300061")
+    hidden = await _user(sm, "+79996300062", name="Скрытая")
+    async with sm() as s, s.begin():
+        row = await s.get(User, hidden)
+        assert row is not None
+        row.public_hidden = True
+        row.avatar_url = "avatars/hidden.jpg"
+        op = User(
+            phone=admin_phone("marina"),
+            name="Оператор Марина",
+            public_hidden=True,
+            is_moderator=True,
+        )
+        s.add(op)
+        await s.flush()
+        operator = op.id
+    assert (await api.post(f"/users/{hidden}/block", headers=_auth(a))).status_code == 204
+    assert (await api.post(f"/users/{operator}/block", headers=_auth(a))).status_code == 404
+    listed = (await api.get("/users/me/blocked", headers=_auth(a))).json()
+    assert listed == [{"id": hidden, "name": None, "avatar_url": None}]
+
+
+async def test_block_has_a_per_user_window(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "user_block_per_hour", 2)
+    a = await _user(sm, "+79996300071")
+    others = [await _user(sm, f"+7999630007{i}") for i in range(2, 5)]
+    codes = [(await api.post(f"/users/{o}/block", headers=_auth(a))).status_code for o in others]
+    assert codes == [204, 204, 429]
+
+
 # ── (6) Report: happy / dedup / note_required / self ─────────────────────────────────────────
 
 
@@ -299,7 +341,8 @@ async def test_report_other_without_note_422(
     target = await _user(sm, "+79996300082")
     for note in (None, "   "):  # whitespace-only is not a note
         r = await api.post(
-            f"/users/{target}/report", json={"reason": "OTHER", "note": note},
+            f"/users/{target}/report",
+            json={"reason": "OTHER", "note": note},
             headers=_auth(reporter),
         )
         assert r.status_code == 422 and r.json()["error"] == "note_required"
@@ -392,7 +435,8 @@ async def test_admin_resolve_banned_sets_banned_until_and_replay_409(
     report_id = (await _report_rows(sm))[0].id
 
     r = await api.post(
-        f"/admin/user-reports/{report_id}/resolve", json={"resolution": "BANNED"},
+        f"/admin/user-reports/{report_id}/resolve",
+        json={"resolution": "BANNED"},
         headers=_auth(mod),
     )
     assert r.status_code == 204, r.text
@@ -406,7 +450,8 @@ async def test_admin_resolve_banned_sets_banned_until_and_replay_409(
 
     # One-shot: replaying an already-resolved report → 409 (no re-judging).
     replay = await api.post(
-        f"/admin/user-reports/{report_id}/resolve", json={"resolution": "DISMISSED"},
+        f"/admin/user-reports/{report_id}/resolve",
+        json={"resolution": "DISMISSED"},
         headers=_auth(mod),
     )
     assert replay.status_code == 409 and replay.json()["error"] == "already_resolved"

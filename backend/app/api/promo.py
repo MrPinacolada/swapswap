@@ -8,15 +8,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
-from app.api.deps import ActiveUser, RedisDep, SessionmakerDep
+from app.api.deps import ActiveUser, RedisDep, SessionmakerDep, require_darom_enabled
 from app.core.config import get_settings
 from app.core.ratelimit import client_ip, enforce_promo_attempt, record_promo_failure
 from app.schemas.promo import PromoRedeemIn, PromoRedeemOut
 from app.services import promo_service
 
-router = APIRouter(prefix="/promo", tags=["promo"])
+# SWAP 2.0 (волна 0, §1.1): весь роутер — линия Даром, `DAROM_ENABLED=false` → 404.
+router = APIRouter(prefix="/promo", tags=["promo"], dependencies=[Depends(require_darom_enabled)])
 
 
 @router.post("/redeem", response_model=PromoRedeemOut)

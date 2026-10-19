@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from app.core.config import Settings
+from app.core.db import atomic
 from app.core.errors import AppError
 from app.models.enums import AdminAuditAction, PointsTxType
 from app.models.points_transaction import PointsTransaction as PT
@@ -231,7 +232,7 @@ async def redeem(
     if len(normalized) != CODE_LEN or any(ch not in ALPHABET for ch in normalized):
         raise PromoInvalid()
     digest = code_hash(settings, normalized)
-    async with points_service.atomic(sm) as session:
+    async with atomic(sm) as session:
         # 1. строка кода под замком: параллельное погашение того же кода ждёт здесь и видит
         #    уже проставленный `redeemed_at`.
         code = await session.scalar(

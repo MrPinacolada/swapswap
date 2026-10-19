@@ -1038,12 +1038,30 @@ async def mark_published(
     p.status = AutopostStatus.PUBLISHED.value
     p.published_at = p.published_at or _now()
     p.tg_chat_id = p.tg_chat_id or (s.tg_channel_chat_id or None)
-    mid = links.message_id_from_url(tg_message_url)
+    # HR5 2026-10-19 (M-3): ссылка принимается только на НАШ канал, id сообщения уходит в аудит,
+    # а пост помечается «отмечен вручную» — «Снять из канала» такой пост ботом не удаляет: сверить,
+    # что по ссылке лежит именно он, мы не можем.
+    mid = links.own_channel_message_id(s, tg_message_url)
+    if tg_message_url and tg_message_url.strip() and mid is None:
+        await session.rollback()
+        raise AppError(
+            "autopost_foreign_message_url",
+            "Ссылка должна вести на пост в нашем канале.",
+            422,
+        )
     if mid is not None:
         p.tg_message_id = mid
+    p.data = {**(p.data or {}), "marked_manually": True}
     p.fail_reason = None
     _touch(p)
-    _audit(session, AdminAuditAction.AUTOPOST_POST_MARK_PUBLISHED, p, actor_id, actor_ip)
+    _audit(
+        session,
+        AdminAuditAction.AUTOPOST_POST_MARK_PUBLISHED,
+        p,
+        actor_id,
+        actor_ip,
+        reason=f"msg:{mid}" if mid is not None else "msg:-",
+    )
     await session.commit()
     return p
 
@@ -1059,7 +1077,8 @@ async def remove(
 ) -> AutopostPost:
     p = await _locked(session, post_id)
     _check(p, None, (AutopostStatus.PUBLISHED.value,))
-    if p.tg_message_id and p.tg_chat_id:
+    manual = bool((p.data or {}).get("marked_manually"))
+    if p.tg_message_id and p.tg_chat_id and not manual:
         # Сеть внутри открытой транзакции здесь сознательно: строка поста под локом, второе
         # нажатие «Снять» ждёт исхода первого, а не шлёт второй deleteMessage.
         outcome, err = await telegram.delete_message(s, p.tg_chat_id, p.tg_message_id)
@@ -1073,7 +1092,15 @@ async def remove(
     p.status = AutopostStatus.REMOVED.value
     keys = _deal_files(p)
     _touch(p)
-    _audit(session, AdminAuditAction.AUTOPOST_POST_REMOVE, p, actor_id, actor_ip)
+    _audit(
+        session,
+        AdminAuditAction.AUTOPOST_POST_REMOVE,
+        p,
+        actor_id,
+        actor_ip,
+        # Отмеченный вручную пост бот не трогает (M-3): из канала его убирают руками.
+        reason="manual:not_deleted_in_tg" if manual else None,
+    )
     await session.commit()
     await _delete_files(storage, keys)
     return p

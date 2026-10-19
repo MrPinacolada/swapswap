@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import io
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
@@ -30,7 +30,7 @@ from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics, daily_look_service, model_presets, tryon_model
+from app.services import analytics, daily_look_service, geo, model_presets, tryon_model
 from app.services.storage import MemoryStorageProvider
 from app.services.weather import WeatherSnapshot
 
@@ -91,6 +91,12 @@ COLD = WeatherSnapshot(
 @pytest.fixture
 def hot_weather() -> None:
     app.dependency_overrides[get_weather_provider] = lambda: _Weather(HOT)
+
+
+def _today(city: str = "Казань") -> date:
+    """«Сегодня» образа дня — местная дата города (волна 0 SWAP 2.0, §3.3), город по умолчанию тот
+    же, что у `_user`."""
+    return geo.local_day(city, datetime.now(UTC))
 
 
 async def _user(sm: async_sessionmaker, phone: str, city: str = "Казань") -> int:
@@ -233,9 +239,7 @@ async def test_a_received_garment_stays_wearable(
         )
         s.add(it)
         await s.flush()
-        s.add(
-            Deal(item_id=it.id, giver_id=owner, receiver_id=me, status=DealStatus.COMPLETED)
-        )
+        s.add(Deal(item_id=it.id, giver_id=owner, receiver_id=me, status=DealStatus.COMPLETED))
         mine = WardrobeItem(
             user_id=me,
             source_type=WardrobeSourceType.FEED_ITEM,
@@ -565,10 +569,9 @@ async def test_old_slates_take_their_rendered_frames_with_them(
     async with sm() as s, s.begin():
         lk = Look(
             user_id=uid,
-            # UTC, а НЕ date.today(): подбор живёт по UTC-дате, и с местной полуночи до трёх
-            # ночи они расходятся на сутки — тест падал ровно в это окно, каждую ночь.
-            daily_on=datetime.now(UTC).date()
-            - timedelta(days=daily_look_service.LOOKBACK_DAYS + 1),
+            # Местная дата города человека, а НЕ date.today() и не UTC: с волны 0 SWAP 2.0 подбор
+            # живёт по ней (§3.3), а с полуночи до трёх ночи МСК UTC отстаёт на сутки.
+            daily_on=_today() - timedelta(days=daily_look_service.LOOKBACK_DAYS + 1),
             tryon_result_key=stale_key,
         )
         s.add(lk)
@@ -1370,7 +1373,7 @@ async def test_a_five_piece_layered_look_is_still_cut_to_the_paid_chain_cap(
         LookSlot.FOOTWEAR: await _add(api, uid, "FOOTWEAR"),
     }
     async with sm() as s, s.begin():
-        look = Look(user_id=uid, daily_on=datetime.now(UTC).date())
+        look = Look(user_id=uid, daily_on=_today())
         s.add(look)
         await s.flush()
         for slot, item_id in by_slot.items():
@@ -1476,7 +1479,7 @@ async def test_used_up_rotation_is_not_reported_as_bad_weather(
 
     # UTC-дата: сервис создаёт слейт по ней, и локальная с полуночи до трёх ночи на сутки
     # старше — тогда UPDATE ниже не находит ни одной строки и тест врёт про ротацию.
-    today = datetime.now(UTC).date()
+    today = _today()
     shown: list[frozenset[int]] = []
     for day_back in (2, 1):
         body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
@@ -1506,7 +1509,7 @@ async def _use_up_the_rotation(api: httpx.AsyncClient, sm: async_sessionmaker, u
 
     Шкаф из двух верхов и низа даёт РОВНО два разных образа. После этого сегодняшний день свободен,
     а оба состава лежат в окне ротации — ровно то, что происходит за двое суток на самом деле."""
-    today = datetime.now(UTC).date()
+    today = _today()
     for day_back in (2, 1):
         body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
         assert body["looks"], "шкаф перестал собирать образы раньше, чем кончилась ротация"
@@ -1539,7 +1542,7 @@ async def test_a_used_up_rotation_is_not_undone_by_adding_a_thing(
     await _add(api, uid, "BOTTOMS")
     await _use_up_the_rotation(api, sm, uid)
 
-    today = datetime.now(UTC).date()
+    today = _today()
     spent = len(renders.jobs)
     first = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert first["looks"] == []
@@ -1584,7 +1587,7 @@ async def test_the_frozen_rotation_lets_go_the_next_day(
     )
     await _add(api, uid, "TOPS")
 
-    today = datetime.now(UTC).date()
+    today = _today()
     async with sm() as s:
         frozen_on = await s.scalar(select(User.daily_look_exhausted_on).where(User.id == uid))
     assert frozen_on == today, "решение дня не записалось — держаться ему не на чем"
@@ -1851,7 +1854,7 @@ async def test_two_simultaneous_opens_make_one_slate(
     uid = await _user(sm, "+79995559100")
     for g in ("TOPS", "TOPS", "BOTTOMS", "BOTTOMS"):
         await _add(api, uid, g)
-    today = datetime.now(UTC).date()
+    today = _today()
 
     async def _slate() -> daily_look_service.Slate:
         async with sm() as s, s.begin():
@@ -1887,7 +1890,7 @@ async def test_two_simultaneous_opens_respect_the_frozen_rotation(
     await _add(api, uid, "TOPS")
     await _add(api, uid, "BOTTOMS")
     await _use_up_the_rotation(api, sm, uid)
-    today = datetime.now(UTC).date()
+    today = _today()
 
     assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["rotation_exhausted"] is (
         True

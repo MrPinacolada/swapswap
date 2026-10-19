@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import logging
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
 
 from arq import cron, func
 from arq.connections import RedisSettings
+from arq.typing import WorkerCoroutine
 
 from app.core.config import get_settings
 from app.core.logging_setup import setup_logging
@@ -65,6 +68,23 @@ from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
 
 _settings = get_settings()
+
+
+def _darom_only(job: Callable[..., Awaitable[Any]]) -> WorkerCoroutine:
+    """SWAP 2.0 (волна 0, §1.1): крон линии Даром — при `DAROM_ENABLED=false` (день релиза) no-op.
+
+    Флаг читается на каждом срабатывании, а не при сборке списка: тесты подменяют синглтон
+    настроек. `functools.wraps` сохраняет `__qualname__`, а по нему ARQ называет крон
+    (`cron:<qualname>`), так что имя задачи и её ключи в Valkey остаются прежними.
+    """
+
+    @functools.wraps(job)
+    async def wrapper(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        if not get_settings().darom_enabled:
+            return None
+        return await job(ctx, *args, **kwargs)
+
+    return cast(WorkerCoroutine, wrapper)
 
 
 class _DropHeartbeatChatter(logging.Filter):
@@ -205,34 +225,34 @@ class WorkerSettings:
         # это единственный крон, который ничего не делает и потому не может не отработать.
         cron(worker_heartbeat, minute=set(range(60))),
         # Deal timeouts (T1c/T6; T5 снят по D-141) + reminders, every 5 minutes (D-20/D-26).
-        cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
+        cron(_darom_only(run_deal_timeouts), minute=set(range(0, 60, 5))),
         # D-49: auto-end published events past ends_at, every 5 minutes.
         cron(run_event_sweep, minute=set(range(0, 60, 5))),
         # Feed ranking: flush impressions + recompute feed_score for ACTIVE items, every 5 minutes.
-        cron(recompute_feed_scores, minute=set(range(0, 60, 5))),
+        cron(_darom_only(recompute_feed_scores), minute=set(range(0, 60, 5))),
         # feed-signals §3 (труба A): слить Valkey-буферы dwell/zoom в Item. Свой слот (+1 мин к
         # ранжированию) — сигналы в score v1 не подключены, гнать их одним коммитом незачем.
-        cron(flush_signal_aggregates, minute=set(range(1, 60, 5))),
+        cron(_darom_only(flush_signal_aggregates), minute=set(range(1, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
-        cron(heal_feed_counters_cron, hour=3, minute=15),
+        cron(_darom_only(heal_feed_counters_cron), hour=3, minute=15),
         # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.
         # Слот 03:20 — после heal (03:15), и НЕ слот retention.py (03:00): тот снёс бы сырьё
         # раньше пересчёта.
         cron(recompute_taste_profiles, hour=3, minute=20),
         # feed-signals §12.1: недельный COEC-baseline (favorite-rate по бакетам session_seq),
         # понедельник 03:40 — позиции NULL-яются в 14 дней, недельное окно всегда внутри.
-        cron(recompute_coec_baseline, weekday=0, hour=3, minute=40),
+        cron(_darom_only(recompute_coec_baseline), weekday=0, hour=3, minute=40),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
-        cron(sweep_stuck_pending, minute={0, 30}),
+        cron(_darom_only(sweep_stuck_pending), minute={0, 30}),
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —
         # оферта п. 2.5 обещает зачисление «не позднее 1 часа», и это единственная страховка.
         cron(reconcile_payments, minute=set(range(2, 60, 5))),
         # D-84: серверная выгрузка конверсий по заявкам на выезд. Каждые 10 минут — Директу на
         # оплате за конверсии нужен свежий сигнал, иначе он перестаёт откручивать; при этом
         # чаще незачем, заявок единицы. Выключено флагом, пока не проверен приём в Директе.
-        cron(run_pickup_conversion_upload, minute=set(range(7, 60, 10))),
+        cron(_darom_only(run_pickup_conversion_upload), minute=set(range(7, 60, 10))),
         # SWAP Shop (08-ui-final §1.4): ежесуточное снятие фидов в `shop_sync_hour_utc` (2:00 UTC =
         # 5:00 МСК, ночь у всех трёх городов). Минута 10 — мимо слотов :00/:15/:20 ретеншна и
         # ранжирования. Сам крон только раскладывает `shop_sync_store` по коннекторам; спит,
@@ -257,7 +277,7 @@ class WorkerSettings:
         # 04:10 UTC, но минуты :00 и :10 заняты кронами «каждые 5 минут» — сдвиг на 9 минут, в
         # единственный свободный ряд (:x9). Образ дня 04:09 (07:09 МСК), сделки 04:19 (07:19 МСК).
         cron(autopost_generate_daily, hour=4, minute=9),
-        cron(autopost_generate_deals, hour=4, minute=19),
+        cron(_darom_only(autopost_generate_deals), hour=4, minute=19),
         # Страховка: просрочка образа дня (тик 20:59 UTC = 23:59 МСК), зависшие отправки,
         # одобренные посты без дошедшей отложенной задачи. Без флага делает только уборку.
         cron(autopost_tick, minute={29, 59}),

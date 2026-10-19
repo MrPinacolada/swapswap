@@ -19,13 +19,13 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.db import atomic
 from app.core.errors import AppError
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.enums import DealStatus
 from app.models.user_report import UserReport
 from app.services import analytics
-from app.services.points_service import atomic
 
 # System seed dropped into the chat the moment the giver accepts (deal → AGREED), so the
 # first screen both sides see is actionable, not blank (UX start-gate, Sprint 5).

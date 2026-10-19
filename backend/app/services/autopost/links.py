@@ -52,6 +52,38 @@ def message_url(s: Settings, chat_id: str | None, message_id: int | None) -> str
     return None
 
 
+def own_channel_message_id(s: Settings, url: str | None) -> int | None:
+    """id сообщения, только если ссылка ведёт в НАШ канал (`t.me/<имя>/<id>` или
+    `t.me/c/<числовой id>/<id>`). Чужой хост, чужой канал, мусор — `None`.
+
+    HR5 2026-10-19 (M-3): «Отметить опубликованным» брало id из любой ссылки, а «Снять из канала»
+    потом удаляло это сообщение ботом — модератор мог снести закреп или пост владельца.
+    """
+    if not url:
+        return None
+    base = url.strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    for scheme in ("https://", "http://"):
+        if base.lower().startswith(scheme):
+            base = base[len(scheme) :]
+            break
+    parts = base.split("/")
+    if len(parts) < 3 or parts[0].lower() not in {"t.me", "www.t.me", "telegram.me"}:
+        return None
+    channels: set[str] = set()
+    if s.tg_channel_username:
+        channels.add(s.tg_channel_username.lstrip("@").lower())
+    cid = (s.tg_channel_chat_id or "").strip()
+    if cid.startswith("@"):
+        channels.add(cid[1:].lower())
+    owner = parts[1].lower()
+    if owner == "c" and len(parts) == 4:
+        if not (cid.startswith("-100") and parts[2] == cid[4:]):
+            return None
+    elif len(parts) != 3 or owner not in channels:
+        return None
+    return message_id_from_url(parts[-1])
+
+
 def message_id_from_url(url: str | None) -> int | None:
     """«Отметить опубликованным» со ссылкой на пост: id сообщения — последний сегмент пути."""
     if not url:

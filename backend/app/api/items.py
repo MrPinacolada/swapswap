@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from redis.asyncio import Redis
 from sqlalchemy import exists, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -21,6 +21,7 @@ from app.api.deps import (
     SessionDep,
     SessionmakerDep,
     StorageDep,
+    require_darom_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -62,7 +63,8 @@ from app.services.pricing import MIN_PRICE_POINTS
 from app.services.storage import StorageProvider, is_missing_object
 from app.ws.manager import manager
 
-router = APIRouter(prefix="/items", tags=["items"])
+# SWAP 2.0 (волна 0, §1.1): весь роутер — линия Даром, `DAROM_ENABLED=false` → 404.
+router = APIRouter(prefix="/items", tags=["items"], dependencies=[Depends(require_darom_enabled)])
 _settings = get_settings()
 _log = logging.getLogger("swap.items")
 
@@ -274,7 +276,9 @@ def _validate_pin(
 
 @router.post("", response_model=ItemRead, status_code=201)
 async def create_item(
-    user: CurrentUser,
+    # Security review 2026-10-19 (money M-2, перенос M-7 от 08-19): временно забаненный (D-22)
+    # не должен гонять платную лестницу модерации Anthropic — загрузка и пересдача на ActiveUser.
+    user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
     enqueue: EnqueueDep,
@@ -391,7 +395,7 @@ async def create_item(
 @router.post("/{item_id}/resubmit", response_model=ItemRead)
 async def resubmit_item(
     item_id: int,
-    user: CurrentUser,
+    user: ActiveUser,  # см. create_item: платная модерация не для забаненных (D-22)
     session: SessionDep,
     storage: StorageDep,
     enqueue: EnqueueDep,

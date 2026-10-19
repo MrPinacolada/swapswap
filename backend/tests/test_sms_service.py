@@ -370,3 +370,42 @@ async def test_no_live_code_while_the_gateway_call_is_in_flight() -> None:
     with pytest.raises(SmsCodeExpired):
         await svc.verify_code(PHONE, "0000")
     assert int(await redis.get(f"sms:att:{PHONE}") or 0) == 3
+
+
+async def test_verify_budget_is_taken_before_compare() -> None:
+    """Security review 2026-10-19 (H-1): бюджет попыток списывается ДО сравнения кода.
+
+    Раньше счётчик рос только после промаха, и параллельная пачка запросов успевала сравнить
+    код раньше, чем пятый промах ставил замок. Здесь: счётчик уже на потолке, код ещё жив —
+    верный код всё равно отвергается, а код сжигается.
+    """
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, DevSmsProvider(), get_settings())
+    s = get_settings()
+    code, _ = await svc.request_code(PHONE)
+    await redis.set(f"sms:att:{PHONE}", s.sms_max_verify_attempts)
+    with pytest.raises(SmsRateLimited):
+        await svc.verify_code(PHONE, code)
+    assert await redis.get(f"sms:code:{PHONE}") is None, "код пережил исчерпанный бюджет"
+
+
+async def test_parallel_guessing_cannot_exceed_attempt_budget() -> None:
+    """Security review 2026-10-19 (H-1), воспроизведение: пачка из 200 запросов, верный код
+    последним. До правки верный проходил; теперь сравнить успевают только первые пять."""
+    import asyncio
+
+    svc = _svc()
+    s = get_settings()
+    code, _ = await svc.request_code(PHONE)
+    wrong = _flip(code)
+
+    async def attempt(c: str) -> BaseException | None:
+        try:
+            await svc.verify_code(PHONE, c)
+        except (SmsCodeInvalid, SmsRateLimited, SmsCodeExpired) as e:
+            return e
+        return None
+
+    results = await asyncio.gather(*[attempt(wrong) for _ in range(199)], attempt(code))
+    assert results[-1] is not None, "верный код прошёл в хвосте пачки — бюджет не атомарен"
+    assert sum(isinstance(r, SmsCodeInvalid) for r in results) <= s.sms_max_verify_attempts

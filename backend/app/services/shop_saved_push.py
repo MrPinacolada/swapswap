@@ -25,7 +25,6 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -37,6 +36,8 @@ from app.models.enums import ShopProductStatus
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
 from app.models.user import User
 from app.services import feed_profile, push_service, shop_look_card, shop_service
+from app.services.geo import CITY_TZ as CITY_TZ
+from app.services.geo import local_now as local_now
 from app.services.storage import StorageProvider
 
 _log = logging.getLogger(__name__)
@@ -66,50 +67,8 @@ MEMORY_SEC = 120 * 86_400
 BODY_MAX = 90
 
 
-#: Часовые пояса 31 города (`geo.CITY_CENTERS`) — для окна 9–11 «по городу человека». Отдельно
-#: от `push_service._CITY_TZ`: там на этой же карте стоят тихие часы, а они по правилам проекта
-#: считаются по Москве, и расширять ту карту значило бы молча сдвинуть их всем остальным пушам.
-CITY_TZ: dict[str, str] = {
-    "Москва": "Europe/Moscow",
-    "Санкт-Петербург": "Europe/Moscow",
-    "Казань": "Europe/Moscow",
-    "Нижний Новгород": "Europe/Moscow",
-    "Ростов-на-Дону": "Europe/Moscow",
-    "Краснодар": "Europe/Moscow",
-    "Воронеж": "Europe/Moscow",
-    "Ярославль": "Europe/Moscow",
-    "Махачкала": "Europe/Moscow",
-    "Сочи": "Europe/Moscow",
-    "Волгоград": "Europe/Volgograd",
-    "Саратов": "Europe/Saratov",
-    "Самара": "Europe/Samara",
-    "Тольятти": "Europe/Samara",
-    "Ижевск": "Europe/Samara",
-    "Ульяновск": "Europe/Ulyanovsk",
-    "Уфа": "Asia/Yekaterinburg",
-    "Екатеринбург": "Asia/Yekaterinburg",
-    "Челябинск": "Asia/Yekaterinburg",
-    "Пермь": "Asia/Yekaterinburg",
-    "Тюмень": "Asia/Yekaterinburg",
-    "Оренбург": "Asia/Yekaterinburg",
-    "Омск": "Asia/Omsk",
-    "Новосибирск": "Asia/Novosibirsk",
-    "Томск": "Asia/Tomsk",
-    "Барнаул": "Asia/Barnaul",
-    "Кемерово": "Asia/Novokuznetsk",
-    "Красноярск": "Asia/Krasnoyarsk",
-    "Иркутск": "Asia/Irkutsk",
-    "Хабаровск": "Asia/Vladivostok",
-    "Владивосток": "Asia/Vladivostok",
-}
-
-
-def local_now(city: str | None, now: datetime) -> datetime:
-    """Местное время человека. Город не из списка — Москва, как у остальных пушей."""
-    try:
-        return now.astimezone(ZoneInfo(CITY_TZ.get(city or "", "Europe/Moscow")))
-    except Exception:  # noqa: BLE001 — tzdata в образе есть; фолбэк лишь бы не слать ночью
-        return push_service.local_now(city, now=now)
+#: Часовые пояса и местное время живут в `geo` (волна 0 SWAP 2.0, §3.3); имена оставлены здесь
+#: реэкспортом — на них смотрят тесты окна 9–11.
 
 
 def _day_key(uid: int, day: str) -> str:

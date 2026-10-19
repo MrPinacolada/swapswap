@@ -19,13 +19,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.core.db import atomic
 from app.core.errors import AppError
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
 from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services import analytics
-from app.services.points_service import atomic, grant_signup_bonus
+from app.services.points_service import grant_signup_bonus
 
 
 @dataclass(frozen=True)
@@ -57,9 +58,14 @@ async def get_or_create_user(
     verification (the one time SIGNUP_BONUS is credited). consent_required = no consent on file
     OR a stale version (→ the mobile ConsentGate fires)."""
     async with atomic(sm) as session:
-        await session.execute(
-            pg_insert(User).values(phone=phone).on_conflict_do_nothing(index_elements=["phone"])
-        )
+        created = (
+            await session.execute(
+                pg_insert(User)
+                .values(phone=phone)
+                .on_conflict_do_nothing(index_elements=["phone"])
+                .returning(User.id)
+            )
+        ).scalar_one_or_none() is not None
         row = (
             await session.execute(
                 select(User.id, User.consent_given_at, User.consent_version).where(
@@ -69,10 +75,16 @@ async def get_or_create_user(
         ).one_or_none()
         if row is None:  # unreachable after the upsert; keeps types honest
             raise AppError("user_create_failed", "Не удалось создать профиль.", 500)
-        bonus = await grant_signup_bonus(session, row.id, signup_bonus)
-        analytics.emit(session, "sms_verified", props={"is_new_user": bonus.applied})
+        # SWAP 2.0 (волна 0, §3.5): баллы — метрика линии Даром; с её закрытием бонус за
+        # регистрацию не начисляется. Пока Даром жив, «новичок» по-прежнему = бонус применён
+        # (идемпотентно на номер, D-01), после — строка `users` создана этим запросом.
+        if get_settings().darom_enabled:
+            is_new = (await grant_signup_bonus(session, row.id, signup_bonus)).applied
+        else:
+            is_new = created
+        analytics.emit(session, "sms_verified", props={"is_new_user": is_new})
         consent_required = row.consent_given_at is None or row.consent_version != consent_version
-        return row.id, bonus.applied, consent_required
+        return row.id, is_new, consent_required
 
 
 async def deleted_user_id(sm: async_sessionmaker[AsyncSession], phone: str) -> int | None:
@@ -109,13 +121,20 @@ async def get_token_version(sm: async_sessionmaker[AsyncSession], user_id: int) 
         return await session.scalar(select(User.token_version).where(User.id == user_id)) or 0
 
 
-async def bump_token_version(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
+async def bump_token_version(
+    sm: async_sessionmaker[AsyncSession], user_id: int, *, only_if: int | None = None
+) -> None:
     """Revoke the whole refresh-token family (detected reuse/theft, logout-all): bumping `tv` makes
-    every outstanding refresh fail its version check (B-07)."""
+    every outstanding refresh fail its version check (B-07).
+
+    `only_if` — бампать, только если текущая версия равна этой (одним условным UPDATE, без гонки
+    «прочитал — записал»). Нужно повтору refresh: отзывать стоит только ЖИВУЮ семью.
+    """
+    stmt = update(User).where(User.id == user_id)
+    if only_if is not None:
+        stmt = stmt.where(User.token_version == only_if)
     async with sm() as session, session.begin():
-        await session.execute(
-            update(User).where(User.id == user_id).values(token_version=User.token_version + 1)
-        )
+        await session.execute(stmt.values(token_version=User.token_version + 1))
 
 
 async def rotate_refresh(
@@ -137,7 +156,11 @@ async def rotate_refresh(
     ttl = max(1, claims.exp - int(time.time()))  # spend the old jti for its remaining life
     claimed = await redis.set(spent_key, "1", nx=True, ex=ttl)
     if not claimed:
-        await bump_token_version(sm, claims.user_id)  # replay of a rotated-away token → revoke all
+        # Повтор отработанного токена = кража, отзываем семью. Но только ЖИВУЮ (HR5 2026-10-19,
+        # M-1): токен из уже отозванной семьи (прежняя кража, «выйти везде») иначе бампал бы
+        # версию при каждом повторе — постоянный принудительный выход по одному старому токену
+        # весь его 30-дневный срок, а «выйти везде» переставало бы помогать.
+        await bump_token_version(sm, claims.user_id, only_if=claims.token_version)
         raise AppError(
             "token_reuse", "Сессия отозвана из соображений безопасности. Войди заново.", 401
         )

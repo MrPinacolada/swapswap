@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -29,6 +30,18 @@ SessionFactory: async_sessionmaker[AsyncSession] = async_sessionmaker(
     expire_on_commit=False,
     autoflush=False,
 )
+
+
+@asynccontextmanager
+async def atomic(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
+    """Одна транзакция на мутацию и связанную с ней смену статусов.
+
+    Жила в `points_service` (D-07: строка журнала баллов и смена статуса сделки коммитятся вместе),
+    но ею давно пользуются вход и чат, а в SWAP 2.0 — бюджеты и подписки; баллы при этом уходят
+    вместе с Даром. Переехала сюда (волна 0, §3.2), `points_service.atomic` остаётся реэкспортом.
+    """
+    async with sm() as session, session.begin():
+        yield session
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:

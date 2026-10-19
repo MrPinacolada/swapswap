@@ -2351,3 +2351,23 @@ async def test_core_users_dump_fills_person_fields_with_keys(
     assert person["activity_30d"]["sessions"] is None and person["top_screens"] is None
     assert off["meta"]["actor_events"]["on"] is False
     assert "без ANALYTICS_ACTOR_KEY" in off["meta"]["no_data"]["product_opens"]
+
+
+async def test_nested_props_are_dropped_even_without_actor_keys(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HR5 2026-10-19 (data M-6, surface L-2): форма props проверяется при любом режиме. Без ключей
+    D-183 вложенный объект раньше проходил, а денилист ПД смотрит только на верхний уровень —
+    `{"x": {"phone": …}}` ложился в базу."""
+    s = get_settings()
+    monkeypatch.setattr(s, "analytics_actor_key", "")
+    monkeypatch.setattr(s, "subid_key", "")
+    uid = await _user(sm, "+79995583199")
+    await _batch(
+        api,
+        uid,
+        "launch-v2-nested-1",
+        [_ev(990, props={"x": {"phone": "+79990000000"}}), _ev(991, props={"ok": "flat"})],
+    )
+    rows = await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")
+    assert [r.props.get("ok") if r.props else None for r in rows] == ["flat"]

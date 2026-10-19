@@ -11,11 +11,24 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
+from app.api.deps import (
+    ActiveUser,
+    CurrentUser,
+    RedisDep,
+    SessionDep,
+    SessionmakerDep,
+    StorageDep,
+    require_darom_enabled,
+)
 from app.api.shop import require_shop_enabled
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import UserReportQuotaExceeded, enforce_user_report_quota
+from app.core.ratelimit import (
+    UserReportQuotaExceeded,
+    Window,
+    enforce,
+    enforce_user_report_quota,
+)
 from app.models.category import Category
 from app.models.enums import ItemStatus, TelegramLinkState
 from app.models.item import Item
@@ -207,7 +220,12 @@ async def public_profile(
     )
 
 
-@router.get("/users/{user_id}/items", response_model=list[FeedItemRead])
+# SWAP 2.0 (§1.1): вещи Даром в профиле — линия Даром.
+@router.get(
+    "/users/{user_id}/items",
+    response_model=list[FeedItemRead],
+    dependencies=[Depends(require_darom_enabled)],
+)
 async def public_user_items(
     user_id: int,
     viewer: CurrentUser,
@@ -314,10 +332,19 @@ async def my_blocked(
 
 
 @router.post("/users/{user_id}/block", status_code=204, response_class=Response)
-async def block_user(user_id: int, user: CurrentUser, session: SessionDep) -> Response:
+async def block_user(
+    user_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
     """D-63: block a user. Idempotent (re-block = 204, ON CONFLICT DO NOTHING); 404 only for a
     truly-nonexistent id (hidden/deleted targets stay blockable); self → 422. Enforcement is
-    symmetric but silent — live deals + chat deliberately survive (BA FR-1.3/1.5)."""
+    symmetric but silent — live deals + chat deliberately survive (BA FR-1.3/1.5).
+
+    Окно на человека (HR5 2026-10-19, M-5): без него «заблокировать подряд по id» было
+    оракулом существования аккаунтов (404 против 204)."""
+    await enforce(
+        redis,
+        [Window(f"rl:block:{user.id}", get_settings().user_block_per_hour, 3600)],
+    )
     await user_block_service.block(session, blocker_id=user.id, target_id=user_id)
     return Response(status_code=204)
 

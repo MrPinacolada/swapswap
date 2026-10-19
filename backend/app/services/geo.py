@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import math
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 # Top-30 RF cities (D-17 manual fallback set) WITH centroids (B-46: coordinate→city). Insertion
 # order = the picker's display order. SUPPORTED_CITIES derives from this — one source of truth.
@@ -164,3 +166,62 @@ def obfuscate_point(
     dlat = (d * math.cos(theta)) / _M_PER_DEG_LAT
     dlon = (d * math.sin(theta)) / (_M_PER_DEG_LAT * math.cos(math.radians(true_lat)))
     return round(true_lat + dlat, 6), round(true_lon + dlon, 6), _DISPLAY_RADIUS_M
+
+
+# ── Местное время по городу (SWAP 2.0, волна 0, §3.3) ───────────────────────────────────────
+# Часовые пояса городов `CITY_CENTERS`. Переехали сюда из `shop_saved_push` (окно пушей 9–11
+# «по городу человека»): местная дата нужна теперь и образу дня, и бюджетам 2.0, а правило
+# обязано быть одно. Тихие часы пушей по правилам проекта считаются по Москве и живут на своей
+# карте (`push_service._CITY_TZ`) — эту карту они не читают. Новый город в `CITY_CENTERS` без
+# пояса здесь уходит в Москву; тест `test_shop_saved_push` держит, чтобы такого не было.
+CITY_TZ: dict[str, str] = {
+    "Москва": "Europe/Moscow",
+    "Санкт-Петербург": "Europe/Moscow",
+    "Казань": "Europe/Moscow",
+    "Нижний Новгород": "Europe/Moscow",
+    "Ростов-на-Дону": "Europe/Moscow",
+    "Краснодар": "Europe/Moscow",
+    "Воронеж": "Europe/Moscow",
+    "Ярославль": "Europe/Moscow",
+    "Махачкала": "Europe/Moscow",
+    "Сочи": "Europe/Moscow",
+    "Волгоград": "Europe/Volgograd",
+    "Саратов": "Europe/Saratov",
+    "Самара": "Europe/Samara",
+    "Тольятти": "Europe/Samara",
+    "Ижевск": "Europe/Samara",
+    "Ульяновск": "Europe/Ulyanovsk",
+    "Уфа": "Asia/Yekaterinburg",
+    "Екатеринбург": "Asia/Yekaterinburg",
+    "Челябинск": "Asia/Yekaterinburg",
+    "Пермь": "Asia/Yekaterinburg",
+    "Тюмень": "Asia/Yekaterinburg",
+    "Оренбург": "Asia/Yekaterinburg",
+    "Омск": "Asia/Omsk",
+    "Новосибирск": "Asia/Novosibirsk",
+    "Томск": "Asia/Tomsk",
+    "Барнаул": "Asia/Barnaul",
+    "Кемерово": "Asia/Novokuznetsk",
+    "Красноярск": "Asia/Krasnoyarsk",
+    "Иркутск": "Asia/Irkutsk",
+    "Хабаровск": "Asia/Vladivostok",
+    "Владивосток": "Asia/Vladivostok",
+}
+_MSK_FALLBACK = timezone(timedelta(hours=3), "MSK")
+
+
+def local_now(city: str | None, now: datetime) -> datetime:
+    """Местное время человека по его городу. Город не из списка — Москва."""
+    try:
+        return now.astimezone(ZoneInfo(CITY_TZ.get(city or "", "Europe/Moscow")))
+    except Exception:  # noqa: BLE001 — tzdata в образе есть; фолбэк — фиксированный UTC+3
+        return now.astimezone(_MSK_FALLBACK)
+
+
+def local_day(city: str | None, now: datetime) -> date:
+    """Местная дата человека: «сегодня» образа дня и суточных потолков 2.0.
+
+    До волны 0 образ дня жил по UTC: у Владивостока «новый день» наступал в 10 утра, у Москвы —
+    в 3 ночи. В 00:00–03:00 МСК местная дата обгоняет UTC у всех городов.
+    """
+    return local_now(city, now).date()

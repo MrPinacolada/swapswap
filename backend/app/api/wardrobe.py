@@ -99,6 +99,7 @@ from app.services import (
     analytics,
     billing_service,
     daily_look_service,
+    geo,
     look_caption,
     look_service,
     look_tryon,
@@ -1111,8 +1112,8 @@ async def daily_slate(
     """§3.3 «Образ дня»: что надеть сегодня из того, что уже в шкафу.
 
     Считается один раз за день и дальше отдаётся как есть — человек, вернувшийся в обед, обязан
-    увидеть тот же комплект, что утром. Дата берётся по UTC заодно с остальной системой; смещение
-    часовых поясов на подбор не влияет — окно погоды и так скользящее.
+    увидеть тот же комплект, что утром. Дата — местная по городу человека (волна 0 SWAP 2.0, §3.3;
+    до неё была UTC, и у Владивостока «новый день» наступал в 10 утра). Окно погоды скользящее.
 
     Погода необязательна во всех смыслах: провайдер лёг — подбор идёт без отсева, а не падает.
     """
@@ -1120,7 +1121,7 @@ async def daily_slate(
     # Сырые условия, а не готовые баллы по группам (D-118): подбор считает балл НА ВЕЩЬ, с учётом
     # её утепления, и словарь по группам был бы прямым запретом на этот сигнал.
     c = weather_score.conditions_from(snap) if snap is not None else None
-    today = datetime.now(UTC).date()
+    today = geo.local_day(user.city, datetime.now(UTC))
 
     orphaned: list[str] = []
     picked = await daily_look_service.slate(
@@ -1246,7 +1247,7 @@ async def mark_daily_look_revealed(user: CurrentUser, session: SessionDep) -> Re
     выдаче слейта нельзя: слейт запрашивается и тогда, когда человек просто зашёл в гардероб, и
     единственный за сутки показ сгорал бы, ни разу не показавшись.
     """
-    today = datetime.now(UTC).date()
+    today = geo.local_day(user.city, datetime.now(UTC))
     user.daily_look_revealed_on = today
     # D-138 (draft): показ — на КОНКРЕТНЫХ образах дня, а не только на человеке. Поле на юзере
     # перезаписывается каждый день без истории, а строки образов живут 14 дней — поэтому факт

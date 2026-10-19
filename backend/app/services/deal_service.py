@@ -39,6 +39,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.core.db import atomic
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.chat_message import ChatMessage
@@ -69,7 +70,6 @@ from app.services import (
 from app.services.points_service import (
     InsufficientPoints,
     apply_ledger_entry,
-    atomic,
     get_balance,
     get_committed,
 )

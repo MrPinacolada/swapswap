@@ -31,6 +31,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.db import atomic
 from app.core.ratelimit import forget_referral_token_phone
 from app.models.enums import PointsTxType, ReferralClaimStatus, ReferralStatus
 from app.models.points_transaction import PointsTransaction
@@ -360,7 +361,7 @@ async def confirm(
     и той же операции, а не от гонки разных. Формулировка «три независимых уровня» давала ложное
     чувство запаса и возвращалась бы в код как «по спеке».
     """
-    async with points_service.atomic(sm) as session:
+    async with atomic(sm) as session:
         user = await session.get(User, user_id)
         if user is None:  # pragma: no cover — пользователь удалён между auth и обработчиком
             return None

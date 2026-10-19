@@ -8,9 +8,9 @@ from __future__ import annotations
 import contextlib
 import logging
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 
-from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep
+from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep, require_darom_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.models.enums import InteractionOutcome
@@ -18,7 +18,8 @@ from app.schemas.item import MissedItemRead
 from app.schemas.swipe import SwipeLeftIn, SwipeRightIn
 from app.services import favorite_service, feed_deck, feed_signal_service, swipe_service
 
-router = APIRouter(prefix="/swipes", tags=["swipes"])
+# SWAP 2.0 (волна 0, §1.1): весь роутер — линия Даром, `DAROM_ENABLED=false` → 404.
+router = APIRouter(prefix="/swipes", tags=["swipes"], dependencies=[Depends(require_darom_enabled)])
 _settings = get_settings()
 _log = logging.getLogger(__name__)
 

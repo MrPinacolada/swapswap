@@ -48,7 +48,16 @@ jest.mock('../../api/client', () => ({
   },
 }));
 
-import { checkAppUpdate, decideUpdate, openStore, STORE_URL } from '../appUpdate';
+import {
+  checkAppUpdate,
+  checkUpdateWall,
+  decideUpdate,
+  decideWall,
+  openStore,
+  STORE_URL,
+  wallFromStored,
+  wallStoreUrl,
+} from '../appUpdate';
 
 beforeEach(() => {
   osName = 'android';
@@ -148,5 +157,50 @@ describe('openStore', () => {
     osName = 'ios';
     await openStore('https://apps.apple.com/app/id6793574252');
     expect(opened).toEqual(['https://apps.apple.com/app/id6793574252']);
+  });
+});
+
+
+// ── SWAP 2.0, волна 0 (§1.3): стена обновления ──────────────────────────────────────────────
+
+describe('стена обновления', () => {
+  it('стоит только у сборок ниже стены, и стена не новее latest', () => {
+    expect(decideWall('0.1.4', { latest: '2.0.0', min_supported: '2.0.0' })).toBe('2.0.0');
+    expect(decideWall('2.0.0', { latest: '2.0.0', min_supported: '2.0.0' })).toBeNull();
+    expect(decideWall('2.1.0', { latest: '2.1.0', min_supported: '2.0.0' })).toBeNull();
+    // опечатка в env: стена новее latest — заперла бы и обновившихся
+    expect(decideWall('2.0.0', { latest: '2.0.0', min_supported: '2.0.1' })).toBeNull();
+    // пусто / нет latest / дев-режим без версии — стены нет
+    expect(decideWall('0.1.4', { latest: '2.0.0', min_supported: '' })).toBeNull();
+    expect(decideWall('0.1.4', { latest: '', min_supported: '2.0.0' })).toBeNull();
+    expect(decideWall(null, { latest: '2.0.0', min_supported: '2.0.0' })).toBeNull();
+    // старый бэк без поля — стены нет
+    expect(decideWall('0.1.4', { latest: '0.1.4' })).toBeNull();
+  });
+
+  it('без сети держится по сохранённому ответу, а новую сборку не запирает', () => {
+    expect(wallFromStored('0.1.3', '2.0.0')).toBe(true);
+    expect(wallFromStored('2.0.0', '2.0.0')).toBe(false);
+    expect(wallFromStored('0.1.3', null)).toBe(false);
+    expect(wallFromStored(null, '2.0.0')).toBe(false);
+  });
+
+  it('сеть упала — undefined (держим известное), пустая стена — null (снять)', async () => {
+    runtime = '0.1.3';
+    response = { latest: '2.0.0', url: 'https://evil.example', min_supported: '2.0.0' };
+    expect(await checkUpdateWall()).toBe('2.0.0');
+    response = { latest: '2.0.0', url: '', min_supported: '' };
+    expect(await checkUpdateWall()).toBeNull();
+    apiThrows = true;
+    expect(await checkUpdateWall()).toBeUndefined();
+  });
+
+  it('кнопка стены ведёт только в константу магазина, не по ссылке из ответа', () => {
+    osName = 'ios';
+    expect(wallStoreUrl()).toBe(STORE_URL.ios);
+    osName = 'android';
+    expect(wallStoreUrl()).toBe(STORE_URL.android);
+    osName = 'web';
+    expect(wallStoreUrl()).toBeNull();
   });
 });

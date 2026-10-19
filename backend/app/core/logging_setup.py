@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from collections.abc import Mapping
 
 from app.core.config import get_settings
@@ -124,6 +125,35 @@ class _RedactSecrets(logging.Filter):
         return self._mask(value) if isinstance(value, str) else value
 
 
+_QUERY_VALUE = re.compile(r"=[^&]*")
+
+
+class _StripAccessQuery(logging.Filter):
+    """HR5 2026-10-19 (data M-7): значения query-параметров из строки access-лога — вон.
+
+    `uvicorn.access` пишет `full_path` целиком, а поиск CRM несёт телефон человека в `?q=`
+    (`/admin/users?q=+7999…`, `/admin/notify-targets/candidates?q=…`). Оттуда он уезжал в Loki
+    и наружу через `/admin/logs/dump`, рядом с IP. Имена параметров оставляем — по ним видно,
+    какая ручка с какими фильтрами звалась; значения заменяются на `*`.
+
+    Форма записи сохраняется: `AccessFormatter` распаковывает ровно пять аргументов
+    (client_addr, method, full_path, http_version, status_code) — см. `_RedactSecrets`.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path, sep, query = args[2].partition("?")
+            if sep:
+                record.args = (
+                    args[0],
+                    args[1],
+                    f"{path}?{_QUERY_VALUE.sub('=*', query)}",
+                    *args[3:],
+                )
+        return True
+
+
 def _known_secrets() -> tuple[str, ...]:
     """Значения секретных настроек — по имени поля, а не по списку: новый секрет в config.py
     попадает под маскировку сам, без правки этого файла."""
@@ -155,6 +185,7 @@ def setup_logging() -> None:
         handler.addFilter(redact)
     for name in (*_NOISE_FLOOR_INFO, *_NOISE_FLOOR_WARNING, *_REDACT_ONLY):
         logging.getLogger(name).addFilter(redact)
+    logging.getLogger("uvicorn.access").addFilter(_StripAccessQuery())
     _log_effective_providers()
 
 
@@ -174,7 +205,35 @@ def _log_effective_providers() -> None:
         "on" if s.billing_enabled else "off",
         "on" if s.tg_bot_token else "off",
     )
+    _log_flags()
     _log_analytics_keys()
+
+
+def _onoff(flag: bool) -> str:
+    return "on" if flag else "off"
+
+
+def _log_flags() -> None:
+    """SWAP 2.0 (волна 0, §1.1): флаги лент и релиза одной строкой у backend И worker. Env этих
+    двух процессов в Coolify задаётся раздельно и уже расходился (CLAUDE.md, «Деплой»): кроны
+    сигналов спали в воркере при включённом флаге в API. Здесь расхождение видно сравнением двух
+    строк, без захода в панель. Значения allowlist не печатаем — только размер."""
+    s = get_settings()
+    log = logging.getLogger("swap.startup")
+    log.info(
+        "flags: shop_feed=%s feed_signals=%s feed_deck=%s new_accent=%s allowlist=%d "
+        "demo=%s darom=%s min_supported=%s",
+        _onoff(s.shop_feed_enabled),
+        _onoff(s.feed_signals_enabled),
+        _onoff(s.feed_deck_enabled),
+        _onoff(s.new_accent_enabled),
+        len(s.new_accent_user_id_set),
+        _onoff(s.new_accent_demo_enabled),
+        _onoff(s.darom_enabled),
+        s.app_update_min_supported or "-",
+    )
+    for problem in s.new_accent_problems:
+        log.error("flags: %s", problem)
 
 
 def _key_fingerprint(value: str) -> str:

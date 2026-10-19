@@ -2374,6 +2374,15 @@ def test_2mood_title_sizes_pictures_and_nodes() -> None:
     # `<model>` — размер: слова и заголовок из `<name>`, хвост бренда снят.
     flip = offer(("Обувь", "Сандалии и мюли"), "Вьетнамки 2MOOD", "36")
     assert connector.display_title(flip) == "Вьетнамки"
+    # HR5 2026-10-19 (M-2): хвост снимается линейно — полоса пробелов в названии из фида больше
+    # не вешает воркер (раньше `\s+2mood$` на 200 тыс. пробелов = ~1 мин на один оффер).
+    import time
+
+    t0 = time.perf_counter()
+    long_gap = offer(("Одежда",), "a" + " " * 200_000 + "b")
+    assert connector.display_title(long_gap) == "A b"
+    assert time.perf_counter() - t0 < 0.5
+    assert connector.display_title(offer(("Одежда",), "Платье   миди\t 2mood")) == "Платье миди"
     assert connector.display_title(offer(("Одежда",), "топ на бретелях")) == "Топ на бретелях"
     assert connector.product_key(flip) == "g1"
     assert connector.branch_of(flip) == "women"
@@ -2446,6 +2455,14 @@ def test_2mood_title_sizes_pictures_and_nodes() -> None:
         ]
     )
     assert same.pictures == ["https://x.example/upload/a.jpg"]
+
+    # HR5 2026-10-19 (L-1): кривой остаток («²», 5000 цифр) — остаток неизвестен, а не падение
+    # снятия всего магазина.
+    for junk in ("²", "①", "9" * 5000):
+        odd = connector.normalize(
+            [offer(("Одежда", "Платья"), "Платье", params={"Остаток товара": [junk]})]
+        )
+        assert odd.skus[0].stock is None and odd.available
 
 
 def test_gloria_fixture_end_to_end(gloria_offers: list[RawOffer]) -> None:

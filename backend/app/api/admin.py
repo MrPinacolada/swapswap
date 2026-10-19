@@ -1594,11 +1594,38 @@ async def notify_target_add(
     return out
 
 
+async def _forbid_last_live_target(session: AsyncSession, target: OpsNotifyTarget) -> None:
+    """Последний ВКЛЮЧЁННЫЙ адресат не выключается и не удаляется (tester-gate 2026-08-19): один
+    клик иначе гасит ops-алертинг целиком, и отказ проявляется ТИШИНОЙ."""
+    if not target.enabled:
+        return
+    live = await session.scalar(
+        select(func.count()).select_from(OpsNotifyTarget).where(OpsNotifyTarget.enabled.is_(True))
+    )
+    if (live or 0) <= 1:
+        raise AppError(
+            "notify_target_last_one",
+            "Это последний включённый адресат. Заведи второй, прежде чем выключать или удалять "
+            "этот — иначе служебные уведомления перестанут приходить совсем.",
+            409,
+        )
+
+
 @router.patch("/notify-targets/{target_id}", response_model=OpsNotifyTargetOut)
 async def notify_target_patch(
-    target_id: int, body: OpsNotifyTargetPatch, _mod: ModeratorUser, session: SessionDep
+    target_id: int, body: OpsNotifyTargetPatch, mod: ModeratorUser, session: SessionDep
 ) -> OpsNotifyTargetOut:
+    """Включить или выключить адресата служебных уведомлений.
+
+    Включение — любой модератор. Выключение — как удаление (HR5 2026-10-19, M-4): только
+    супер-админ и не последнего включённого. Раньше PATCH обходил оба гарда DELETE, и
+    приглашённый оператор (или утёкшая сессия) мог молча погасить весь ops-алертинг.
+    """
     target = await ops_notify_admin.get_target(session, target_id)
+    if target.enabled and not body.enabled:
+        if not admin_account_service.is_superadmin(mod, get_settings()):
+            raise AppError("forbidden", "Выключать адресатов может только владелец.", 403)
+        await _forbid_last_live_target(session, target)
     target.enabled = body.enabled
     out = await _target_out(session, target)
     await session.commit()
@@ -1618,19 +1645,7 @@ async def notify_target_delete(
     Тот же гард уже стоит на пасскеях (`passkey_service.delete_key`), здесь его просто не было.
     """
     target = await ops_notify_admin.get_target(session, target_id)
-    if target.enabled:
-        live = await session.scalar(
-            select(func.count())
-            .select_from(OpsNotifyTarget)
-            .where(OpsNotifyTarget.enabled.is_(True))
-        )
-        if (live or 0) <= 1:
-            raise AppError(
-                "notify_target_last_one",
-                "Это последний включённый адресат. Заведи второй, прежде чем удалять этот — "
-                "иначе служебные уведомления перестанут приходить совсем.",
-                409,
-            )
+    await _forbid_last_live_target(session, target)
     audit_service.record(
         session,
         AdminAuditAction.NOTIFY_TARGET_DELETED,

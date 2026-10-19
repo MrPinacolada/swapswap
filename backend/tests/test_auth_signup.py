@@ -59,6 +59,25 @@ async def test_repeat_verify_no_double_bonus(sm: async_sessionmaker[AsyncSession
         assert await get_balance(s, uid1) == 9  # still 9 — bonus granted once
 
 
+async def test_darom_off_no_signup_bonus_but_new_user_still_detected(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SWAP 2.0 (волна 0, §3.5): с закрытием Даром баллов за регистрацию нет, а признак «новичок»
+    (онбординг, аналитика) берётся из того, что строку `users` создал этот вход."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "darom_enabled", False)
+    uid1, new1, _ = await get_or_create_user(
+        sm, "+79990000099", signup_bonus=9, consent_version="1.0"
+    )
+    uid2, new2, _ = await get_or_create_user(
+        sm, "+79990000099", signup_bonus=9, consent_version="1.0"
+    )
+    assert new1 and not new2 and uid1 == uid2
+    async with sm() as s:
+        assert await get_balance(s, uid1) == 0
+
+
 async def test_consent_required_clears_after_submit(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:

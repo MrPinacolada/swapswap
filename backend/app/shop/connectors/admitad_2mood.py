@@ -42,6 +42,7 @@ from app.shop.connectors.admitad_gate31 import jeans_size
 from app.shop.connectors.admitad_love_republic import clean_description
 from app.shop.connectors.base import CategoryResolution, StoreConnector, normalize_text, tokens
 from app.shop.dto import Branch, NetworkKey, NormalizedProduct, NormalizedSku, Placement, RawOffer
+from app.shop.networks.base import parse_int
 
 # Стандартная таблица (магазин свою в фид не отдаёт, сайт с нашей сети недоступен — §6 разбора).
 _APPAREL: dict[str, ItemSize] = {
@@ -68,7 +69,10 @@ _PARAM_ALIASES: dict[str, str] = {
     "Цвет товара": "Цвет",
     "Основной материал": "Материал",
 }
-_BRAND_TAIL_RE = re.compile(r"\s+2mood$", re.IGNORECASE)
+# Хвост бренда в названии («Платье миди 2mood»). Снимается без регэкспа: `\s+2mood$` на сыром
+# названии из фида — квадратичный (40 тыс. пробелов = 2,4 с, ×4 на удвоение) и вешал основной
+# воркер на снятии (security HR5 2026-10-19, M-2; тот же класс, что M-2 SELA 24.09).
+_BRAND_TAIL = " 2mood"
 _MENS_PREFIX = "мужск"
 
 
@@ -182,7 +186,9 @@ class Admitad2MoodConnector(StoreConnector):
         return raw.attrs.get("name") or raw.title
 
     def display_title(self, raw: RawOffer) -> str:
-        title = _BRAND_TAIL_RE.sub("", self.match_title(raw)).strip()
+        title = " ".join(self.match_title(raw).split())  # линейно, схлопывает пробельные полосы
+        if title.lower().endswith(_BRAND_TAIL):
+            title = title[: -len(_BRAND_TAIL)].rstrip()
         return title[:1].upper() + title[1:] if title else raw.title
 
     def description_of(self, raw: RawOffer) -> str | None:
@@ -287,8 +293,10 @@ def with_own_params(raw: RawOffer) -> RawOffer:
             params[dst] = params[src]
     stock = raw.stock
     left = (raw.param("Остаток товара") or "").strip()
-    if stock is None and left.isdigit():
-        stock = int(left)
+    if stock is None:
+        # `str.isdigit()` истинен для «²» и «①», а `int()` на них (и на строке длиннее 4300 цифр)
+        # бросает — один кривой параметр ронял снятие всего магазина (HR5 2026-10-19, L-1).
+        stock = parse_int(left) if left else None
     available = raw.available and (stock is None or stock > 0)
     pictures = list(raw.pictures)
     extra = ad_picture(raw.param("adpicture"))

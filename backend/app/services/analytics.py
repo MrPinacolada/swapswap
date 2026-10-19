@@ -34,7 +34,28 @@ from app.services import activity, push_copy
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
 _FORBIDDEN_PROP_KEYS = frozenset(
-    {"phone", "name", "lat", "lon", "avatar_url", "text", "email", "district", "user_id"}
+    {
+        "phone",
+        "name",
+        "lat",
+        "lon",
+        "avatar_url",
+        "text",
+        "email",
+        "district",
+        "user_id",
+        # SWAP 2.0 (волна 0, §3.6; legal + security 19.10): мерки, дата рождения и знаки — ПД,
+        # в аналитику не уходят никогда, и держаться это должно не на дисциплине схем событий.
+        "birth_day",
+        "birth_month",
+        "birth_year",
+        "height_cm",
+        "size_top",
+        "size_bottom",
+        "size_shoe",
+        "sun_sign",
+        "venus_sign",
+    }
 )
 # D-60 (legal-gate): exact blocklist хрупок к новым именам полей — второй эшелон по подстроке.
 # Особенно страхует tryon_*-события от случайной ссылки на приватное фото (photo/image/url).
@@ -54,6 +75,7 @@ _FORBIDDEN_PROP_SUBSTRINGS = (
     "device",
     "address",
     "name",
+    "birth",  # SWAP 2.0: дата рождения под любым именем (`birthday`, `dob_birth`…)
 )
 # Легитимные ключи, случайно попадающие под подстроки: geo_pd — булев флаг согласия (не гео),
 # platform — android/ios (ловится подстрокой «lat»: p-lat-form).
@@ -841,6 +863,7 @@ CLIENT_TAP_TARGETS = frozenset(
         # D-172: тап «Обновить» на плашке новой версии. До 01.10 плашка тапов не слала вовсе, и
         # проверить гипотезу владельца («висит всегда — не тыкают») было не на чем.
         "update_banner",
+        "update_wall",  # SWAP 2.0, волна 0 (§1.3): кнопка стены обновления
         # ── D-137: «Витрина» + сессия разбора (§7 FR-6) ────────────────────────────────────────
         # Вписаны ПЕРВЫМ коммитом, до того как мобилка начнёт их слать: незнакомый таргет
         # дропается молча (`api/analytics.py`), и именно так уже терялись `wardrobe_add_open`,

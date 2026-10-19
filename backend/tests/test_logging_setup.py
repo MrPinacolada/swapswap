@@ -19,7 +19,16 @@ from app.core.logging_setup import setup_logging
 def _restore_levels() -> None:
     """Тест крутит глобальное состояние logging — возвращаем как было."""
     names = [
-        "", "botocore", "httpcore", "httpx", "PIL", "urllib3", "arq", "swap.tryon", "hpack", "h2"
+        "",
+        "botocore",
+        "httpcore",
+        "httpx",
+        "PIL",
+        "urllib3",
+        "arq",
+        "swap.tryon",
+        "hpack",
+        "h2",
     ]
     saved = {n: logging.getLogger(n).level for n in names}
     yield
@@ -140,3 +149,26 @@ def test_name_declension_debug_never_reaches_the_log() -> None:
 
     setup_logging()
     assert _l.getLogger("pytrovich").level >= _l.WARNING
+
+
+def test_access_log_drops_query_values_but_keeps_shape() -> None:
+    """HR5 2026-10-19 (data M-7): телефон из поиска CRM не уезжает в access-лог и дамп Loki."""
+    from app.core.logging_setup import _StripAccessQuery
+
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("10.0.0.1:5555", "GET", "/admin/users?q=%2B79991234567&page=2", "1.1", 200),
+        None,
+    )
+    assert _StripAccessQuery().filter(record)
+    assert record.args == ("10.0.0.1:5555", "GET", "/admin/users?q=*&page=*", "1.1", 200)
+    assert "7999" not in record.getMessage()
+    plain = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, "%s", ("a", "GET", "/x", "1.1", 200), None
+    )
+    _StripAccessQuery().filter(plain)
+    assert plain.args == ("a", "GET", "/x", "1.1", 200)

@@ -358,10 +358,22 @@ class SmsService:
         if stored is None:
             raise SmsCodeExpired()
 
+        # Security review 2026-10-19 (H-1): попытка списывается ДО сравнения, атомарным INCR.
+        # Раньше счётчик рос только после промаха, и параллельная пачка запросов читала код и
+        # сравнивала его ещё до того, как пятый промах успевал поставить замок: четырёхзначный
+        # код перебирался за один запрос кода (воспроизведено на fakeredis — верный код
+        # проходил последним в пачке из 2000). Теперь сравнить код успевают не больше
+        # `sms_max_verify_attempts` запросов, остальные упираются в замок, в каком бы порядке
+        # их ни обслужили. Бюджет попыток тот же, что и был: пять на один код.
+        att_key = self._k("att", phone)
+        attempts = await self._redis.incr(att_key)
+        await self._redis.expire(att_key, s.sms_code_ttl_sec)
+        if attempts > s.sms_max_verify_attempts:
+            await self._redis.set(lock_key, "1", ex=s.sms_lockout_sec)
+            await self._redis.delete(self._k("code", phone), att_key, self._k("pending", phone))
+            raise SmsRateLimited("Слишком много попыток. Попробуй позже.", s.sms_lockout_sec)
+
         if not hmac.compare_digest(str(stored), code):
-            att_key = self._k("att", phone)
-            attempts = await self._redis.incr(att_key)
-            await self._redis.expire(att_key, s.sms_code_ttl_sec)
             if attempts >= s.sms_max_verify_attempts:
                 await self._redis.set(lock_key, "1", ex=s.sms_lockout_sec)
                 await self._redis.delete(self._k("code", phone), att_key, self._k("pending", phone))

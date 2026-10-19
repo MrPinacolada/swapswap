@@ -408,8 +408,11 @@ async def ingest_batch(
             # ДО схемы: значение, которое не ляжет в строку, не повод ронять событие.
             props.pop("dwell_ms", None)
         reason = _validate_event(ev)
-        if reason is None and actor_on:
+        if reason is None:
             # Форма — первым эшелоном: кривое имя ключа или вложенная структура роняют событие.
+            # При ЛЮБОМ режиме, не только с ключами D-183 (HR5 2026-10-19, data M-6 / surface
+            # L-2): без ключей props старых типов шли без формы и потолка, а денилист ПД смотрит
+            # только на верхний уровень — вложенный `{"x": {"phone": …}}` проходил.
             reason = analytics.actor_props_violation(props)
         if reason is None and (actor_on or ev.type in analytics.CLIENT_CLOSED_TYPES):
             # Волна 2: схема типа. Незнакомый ключ вырезается (счёт — в drop-логе ниже), неверный

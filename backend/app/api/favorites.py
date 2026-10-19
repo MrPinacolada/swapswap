@@ -5,11 +5,18 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
+from app.api.deps import (
+    CurrentUser,
+    RedisDep,
+    SessionDep,
+    SessionmakerDep,
+    StorageDep,
+    require_darom_enabled,
+)
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.models.enums import ItemStatus
@@ -48,12 +55,15 @@ async def list_favorites_all(
 ) -> list[FavoriteEntryRead]:
     """Вещи и товары одним списком по времени сохранения (08-ui-final §1.5, экран 17). Старый
     `GET /favorites` не тронут — клиенты до Shop продолжают читать его. При выключенном
-    `SHOP_FEED_ENABLED` здесь только вещи: товаров для клиента не существует."""
-    views = await favorite_service.list_favorites(session, user_id=user.id)
-    entries: list[FavoriteEntryRead] = [
-        FavoriteEntryRead(kind="item", saved_at=v.saved_at, item=_item_read(v, user, storage))
-        for v in views
-    ]
+    `SHOP_FEED_ENABLED` здесь только вещи: товаров для клиента не существует. При выключенном
+    `DAROM_ENABLED` (день релиза 2.0) — наоборот, только товары: вещей Даром больше нет."""
+    entries: list[FavoriteEntryRead] = []
+    if get_settings().darom_enabled:
+        views = await favorite_service.list_favorites(session, user_id=user.id)
+        entries.extend(
+            FavoriteEntryRead(kind="item", saved_at=v.saved_at, item=_item_read(v, user, storage))
+            for v in views
+        )
     if get_settings().shop_feed_enabled:
         saved = await shop_service.list_saved(session, user_id=user.id, storage=storage)
         entries.extend(
@@ -132,7 +142,13 @@ async def _small_wardrobe(session: AsyncSession, owner_id: int) -> bool:
     return (count or 0) <= _WATCHED_PUSH_MAX_ACTIVE
 
 
-@router.post("/{item_id}", status_code=204, response_class=Response)
+# SWAP 2.0 (§1.1): сердце на вещи Даром — линия Даром.
+@router.post(
+    "/{item_id}",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(require_darom_enabled)],
+)
 async def add_favorite(
     item_id: int, user: CurrentUser, session: SessionDep, sm: SessionmakerDep, redis: RedisDep
 ) -> Response:
@@ -164,7 +180,12 @@ async def add_favorite(
     return Response(status_code=204)
 
 
-@router.delete("/{item_id}", status_code=204, response_class=Response)
+@router.delete(
+    "/{item_id}",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(require_darom_enabled)],
+)
 async def remove_favorite(
     item_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
 ) -> Response:
@@ -231,7 +252,9 @@ def _item_read(
     )
 
 
-@router.get("", response_model=list[FavoriteItemRead])
+@router.get(
+    "", response_model=list[FavoriteItemRead], dependencies=[Depends(require_darom_enabled)]
+)
 async def list_favorites(
     user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> list[FavoriteItemRead]:

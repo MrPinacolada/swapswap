@@ -916,8 +916,77 @@ async def test_mark_published_and_remove(
     seen = _fake_tg(monkeypatch, lambda req: httpx.Response(200, json={"ok": True, "result": True}))
     r = await api.post(f"/admin/autopost/posts/{pid}/remove", headers=h)
     assert r.status_code == 200 and r.json()["status"] == "removed"
+    # HR5 2026-10-19 (M-3): пост, отмеченный вручную, бот из канала не удаляет — сверить, что по
+    # ссылке лежит именно он, нельзя; из канала его убирают руками.
+    assert not seen
+
+
+async def test_remove_deletes_in_telegram_what_the_bot_published(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    autopost_on: None,
+) -> None:
+    api, mod, _ = crm
+    pid = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status, row.tg_chat_id, row.tg_message_id = "published", "-1001234567", 55
+    seen = _fake_tg(monkeypatch, lambda req: httpx.Response(200, json={"ok": True, "result": True}))
+    r = await api.post(f"/admin/autopost/posts/{pid}/remove", headers=_auth(mod))
+    assert r.status_code == 200 and r.json()["status"] == "removed"
     assert seen and seen[0].url.path.endswith("/deleteMessage")
     assert json.loads(seen[0].content) == {"chat_id": "-1001234567", "message_id": 55}
+
+
+async def test_mark_published_accepts_only_links_into_our_channel(
+    crm: tuple[httpx.AsyncClient, int, list[Any]],
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    autopost_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HR5 2026-10-19 (M-3): чужой канал и чужой хост — 422; своя ссылка — id в посте и в аудите."""
+    api, mod, _ = crm
+    h = _auth(mod)
+    monkeypatch.setattr(get_settings(), "tg_channel_username", "swap_style")
+    pid = await _draft(sm, mem_storage)
+    async with sm() as s, s.begin():
+        row = await s.get(AutopostPost, pid)
+        assert row is not None
+        row.status = "failed"
+    for bad in (
+        "https://t.me/other_channel/77",
+        "https://t.me/c/999/77",
+        "https://evil.example/swap_style/77",
+        "https://t.me/swap_style/77/extra",
+    ):
+        r = await api.post(
+            f"/admin/autopost/posts/{pid}/mark-published",
+            json={"tg_message_url": bad},
+            headers=h,
+        )
+        assert r.status_code == 422, bad
+        assert r.json()["error"] == "autopost_foreign_message_url"
+    r = await api.post(
+        f"/admin/autopost/posts/{pid}/mark-published",
+        json={"tg_message_url": "https://t.me/c/1234567/77?single"},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    async with sm() as s:
+        row = await s.get(AutopostPost, pid)
+        assert row is not None and row.tg_message_id == 77
+        reasons = (
+            await s.scalars(
+                select(AdminAuditLog.reason).where(
+                    AdminAuditLog.target_type == "autopost_post", AdminAuditLog.target_id == pid
+                )
+            )
+        ).all()
+        assert "msg:77" in reasons
 
 
 async def test_remove_fails_loudly_when_telegram_refuses(

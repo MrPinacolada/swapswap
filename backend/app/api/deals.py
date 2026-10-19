@@ -11,7 +11,7 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, File, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -23,6 +23,7 @@ from app.api.deps import (
     SessionDep,
     SessionmakerDep,
     StorageDep,
+    require_darom_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -55,7 +56,8 @@ from app.services.images import process_image_full_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 from app.ws.manager import manager
 
-router = APIRouter(prefix="/deals", tags=["deals"])
+# SWAP 2.0 (волна 0, §1.1): весь роутер — линия Даром, `DAROM_ENABLED=false` → 404.
+router = APIRouter(prefix="/deals", tags=["deals"], dependencies=[Depends(require_darom_enabled)])
 _log = logging.getLogger("swap.deals")
 
 

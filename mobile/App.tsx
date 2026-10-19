@@ -22,6 +22,7 @@ import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
 import { DailyLookPromoHost } from './src/components/wardrobe/DailyLookPromoHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { OtaReloadHost } from './src/components/update/OtaReloadHost';
+import { UpdateWallHost } from './src/components/update/UpdateWallHost';
 import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
 import { AppDialog } from './src/components/ui/AppDialog';
 import { AppToast } from './src/components/ui/AppToast';
@@ -207,6 +208,10 @@ export default function App() {
                   спрашивает реестр занятости (store/fullScreen.ts) и молчит, пока чужой
                   полноэкранный на экране. */}
               <OtaReloadHost />
+              {/* SWAP 2.0 (волна 0, §1.3): стена «обнови приложение» для сборок ниже
+                  `min_supported`. После OTA-хоста намеренно: её модалка обязана лечь поверх всего,
+                  включая экран применения OTA. Молчит, пока сервер не выставил стену. */}
+              <UpdateWallHost />
               {/* Листопад рисуется поверх всего и никогда не ловит касания. */}
               <AutumnLeavesOverlay />
               {/* Меню у кнопки «•••» (D-107). Ниже диалога: из меню выбирают действие, а

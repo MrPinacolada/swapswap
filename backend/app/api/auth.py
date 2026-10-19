@@ -11,7 +11,7 @@ from sqlalchemy import update
 from app.api.deps import RedisDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import Window, client_ip, enforce
+from app.core.ratelimit import Window, client_ip, enforce, ip_bucket
 from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User
 from app.schemas.auth import (
@@ -61,6 +61,9 @@ async def request_code(
 ) -> RequestCodeOut:
     # QS-M2 (B-65): per-IP cap — the per-phone cooldown/daily-cap can't stop one host walking many
     # victims' numbers (SMS-pumping). Sits ahead of the per-phone guards in sms_service.
+    # Security review 2026-10-19 (money M-3): второе окно по подсети (/24, /64) — в IPv6 один
+    # /64 даёт неограниченно адресов, и окно по точному адресу его не держит, а каждый запрос
+    # здесь стоит денег (звонок или SMS Sigma).
     ip = client_ip(request, _settings)
     await enforce(
         redis,
@@ -69,7 +72,12 @@ async def request_code(
                 f"rl:reqcode:ip:{ip}",
                 _settings.auth_reqcode_ip_per_window,
                 _settings.auth_reqcode_ip_window_sec,
-            )
+            ),
+            Window(
+                f"rl:reqcode:net:{ip_bucket(ip)}",
+                _settings.auth_reqcode_net_per_window,
+                _settings.auth_reqcode_ip_window_sec,
+            ),
         ],
     )
     code, resend_in = await _sms_service(redis).request_code(body.phone)
@@ -107,6 +115,20 @@ async def request_code(
 async def verify(
     body: VerifyIn, request: Request, sm: SessionmakerDep, redis: RedisDep
 ) -> TokenOut:
+    # Security review 2026-10-19 (H-1): окно по адресу на самой ручке. Бюджет «пять попыток
+    # на код» теперь атомарный в `verify_code`, а это окно держит объём: без него одна машина
+    # гоняла бы Valkey тысячами пустых сравнений по чужим номерам.
+    ip = client_ip(request, _settings)
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:verify:ip:{ip}",
+                _settings.auth_verify_ip_per_window,
+                _settings.auth_verify_ip_window_sec,
+            )
+        ],
+    )
     # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.
     await _sms_service(redis).verify_code(body.phone, body.code)
     # D-60: вторая половина SMS-воронки. Комментарий у `sms_sent` обещает «агрегатный ratio», но

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
+from app.core.flags import new_accent_open
 from app.core.redis import redis as _redis
 from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User, is_admin_phone
@@ -82,8 +83,22 @@ def seed_token_key(user_id: int) -> str:
 # Всё остальное — это либо распоряжение аккаунтом как объектом (удалить себя, переписать
 # согласия), либо чужая зона (админка, касса, вход). Разрешать их значит превращать
 # «доступ к посевному профилю» в универсальный ключ, а он лежит в localStorage админки.
-_SEED_FORBIDDEN_PREFIXES = ("/admin", "/auth", "/billing")
+#
+# SWAP 2.0 (security 19.10): у посева в 2.0 назначения нет — стилист, «Сегодня», стиль, звёзды,
+# мерки и дата рождения ему закрыты (за ними платные вызовы и ПД).
+_SEED_FORBIDDEN_PREFIXES = (
+    "/admin",
+    "/auth",
+    "/billing",
+    "/stylist",
+    "/today",
+    "/style",
+    "/stars",
+    "/me/entitlements",
+)
 _SEED_FORBIDDEN_PATHS = (
+    "/users/me/fit",
+    "/users/me/birth",
     "/users/me/consent",
     "/users/me/tryon-consent",
     "/users/me/trans-border-consent",
@@ -229,6 +244,28 @@ async def get_current_user(
     if payload.get("seed") is not None:
         await _enforce_seed_token(request, redis, user, payload)
     return user
+
+
+async def require_new_accent_enabled(user: User = Depends(get_current_user)) -> User:
+    """Гейт роутеров SWAP 2.0 (волна 0, §1.1): `NEW_ACCENT_ENABLED` или allowlist, иначе 404.
+
+    404, а не 403 — как у магазина (`api/shop.require_shop_enabled`): до релиза ручек 2.0 для
+    остальных не существует. Пользователь кэшируется зависимостями FastAPI, так что ручка, которая
+    сама берёт `CurrentUser`, второй раз токен не разбирает. Настройки читаются на каждом запросе —
+    тесты подменяют синглтон через `get_settings()`.
+    """
+    if not new_accent_open(get_settings(), user_id=user.id, phone=user.phone):
+        raise AppError("not_found", "Не найдено.", 404)
+    return user
+
+
+def require_darom_enabled() -> None:
+    """Гейт роутеров Даром для дня релиза 2.0 (§1.1): `DAROM_ENABLED=false` → 404 без
+    переходного режима (владелец 19.10: покупок ноль, старые сборки упираются в стену
+    обновления). Навешивается на `APIRouter(dependencies=…)` целиком; `/ws`, `/users/me`,
+    `/events`, `/app/*` им не закрываются."""
+    if not get_settings().darom_enabled:
+        raise AppError("not_found", "Не найдено.", 404)
 
 
 async def get_active_user(user: User = Depends(get_current_user)) -> User:

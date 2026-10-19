@@ -79,6 +79,62 @@ export function decideUpdate(
   return { latest, url: remote?.url || STORE_URL[platform] };
 }
 
+/**
+ * Стена обновления (SWAP 2.0, волна 0, §1.3): ниже `min_supported` приложение не работает —
+ * незакрываемый экран «обнови». Уезжает OTA на старые линии ЗАРАНЕЕ и молчит, пока сервер
+ * отдаёт пустое `min_supported`; в день релиза владелец ставит `APP_UPDATE_MIN_SUPPORTED=2.0.0`.
+ *
+ * Стена — только если сборка старше стены И стена не новее `latest`: сервер это уже гасит
+ * (опечатка в env иначе запирала бы всех, включая обновившихся), здесь — второй замок на случай
+ * старого бэка. Возвращает версию стены или `null`.
+ */
+export function decideWall(
+  current: string | null | undefined,
+  remote: { latest?: string | null; min_supported?: string | null } | null | undefined,
+): string | null {
+  if (!current) return null;
+  const wall = remote?.min_supported;
+  const latest = remote?.latest;
+  if (!wall || !latest) return null;
+  if (isNewer(wall, latest)) return null;
+  return isNewer(wall, current) ? wall : null;
+}
+
+/** AsyncStorage: последняя стена, которую отдал сервер. Держит экран без сети (авиарежим стену
+ *  не снимает) и снимается, когда сервер отдал пустую стену. Обновление сборки ключ не стирает,
+ *  но и не мешает: у новой сборки версия не ниже стены. */
+export const WALL_KEY = 'update:wall';
+
+/** Стоит ли стена по сохранённой версии — до ответа сервера и без сети. */
+export function wallFromStored(current: string | null | undefined, stored: string | null): boolean {
+  return !!current && !!stored && isNewer(stored, current);
+}
+
+/**
+ * Спрашивает бэк про стену. `undefined` — сеть/сервер не ответили (оставляем, что знали),
+ * `null` — стены нет (снять сохранённую), строка — версия стены.
+ */
+export async function checkUpdateWall(): Promise<string | null | undefined> {
+  const platform = currentPlatform();
+  const current = Updates.runtimeVersion;
+  if (!platform || !current) return null;
+  try {
+    const out = await api<AppUpdate & { min_supported?: string }>(
+      `/app/version?platform=${platform}`,
+    );
+    return decideWall(current, out);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Куда ведёт кнопка стены: только константа магазина своей платформы, не ссылка из ответа —
+ *  у незакрываемого экрана не должно быть лишней степени свободы (security 19.10). */
+export function wallStoreUrl(): string | null {
+  const platform = currentPlatform();
+  return platform ? STORE_URL[platform] : null;
+}
+
 /** Спрашивает бэк про последнюю нативную сборку СВОЕЙ платформы. */
 export async function checkAppUpdate(): Promise<AppUpdate | null> {
   const platform = currentPlatform();

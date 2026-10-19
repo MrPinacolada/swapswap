@@ -16,6 +16,7 @@ App Store. Плашка теперь ведёт в магазин, а не на 
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Query
@@ -25,6 +26,9 @@ from app.schemas.app_version import AppVersionOut
 
 router = APIRouter(tags=["app"])
 _settings = get_settings()
+_log = logging.getLogger(__name__)
+# Какие пары (стена, latest) уже отругали в лог: ручка публичная и частая, одна ошибка на пару.
+_reported: set[tuple[str, str]] = set()
 
 UpdatePlatform = Literal["android", "ios"]
 
@@ -38,6 +42,38 @@ _STORE_URL: dict[str, str] = {
 }
 
 
+def _version_tuple(value: str) -> tuple[int, ...] | None:
+    """`"0.1.4"` → `(0, 1, 4)`; всё, что не цифры через точку, → `None`."""
+    parts = value.split(".")
+    if not all(p.isascii() and p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def _min_supported(latest: str) -> str:
+    """Стена обновления (волна 0, §1.3) — только если она не новее `latest` этой платформы.
+
+    `APP_UPDATE_MIN_SUPPORTED=2.0.1` при `latest=2.0.0` — опечатка в одну цифру — поставила бы
+    незакрываемую стену всем, включая только что обновившихся, и снять её можно было бы только
+    редеплоем (security 19.10). Поэтому такая пара гасится здесь с ошибкой в лог. Пустой `latest`
+    (плашка платформы выключена) тоже гасит стену: вести стеной некуда.
+    """
+    wall = _settings.app_update_min_supported
+    if not wall:
+        return ""
+    wall_v, latest_v = _version_tuple(wall), _version_tuple(latest)
+    if wall_v is not None and latest_v is not None and wall_v <= latest_v:
+        return wall
+    if (wall, latest) not in _reported:
+        _reported.add((wall, latest))
+        _log.error(
+            "app_version: APP_UPDATE_MIN_SUPPORTED=%s is newer than latest=%r — update wall OFF",
+            wall,
+            latest,
+        )
+    return ""
+
+
 def _resolve(platform: UpdatePlatform) -> AppVersionOut:
     """Версия и ссылка для платформы: новые переменные → legacy → дефолтный магазин.
 
@@ -47,13 +83,17 @@ def _resolve(platform: UpdatePlatform) -> AppVersionOut:
     """
     s = _settings
     if platform == "ios":
+        latest = s.app_update_ios_version
         return AppVersionOut(
-            latest=s.app_update_ios_version,
+            latest=latest,
             url=s.app_update_ios_url or _STORE_URL["ios"],
+            min_supported=_min_supported(latest),
         )
+    latest = s.app_update_android_version or s.android_apk_version
     return AppVersionOut(
-        latest=s.app_update_android_version or s.android_apk_version,
+        latest=latest,
         url=s.app_update_android_url or s.android_apk_url or _STORE_URL["android"],
+        min_supported=_min_supported(latest),
     )
 
 

@@ -18,14 +18,13 @@ they commit atomically with the ledger row.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import atomic as atomic  # реэкспорт: определение в core/db (волна 0, §3.2)
 from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.enums import DealStatus, PointsTxType
@@ -66,13 +65,6 @@ class InsufficientPoints(AppError):
 class LedgerResult:
     balance: int
     applied: bool  # False = idempotent replay (row already existed), nothing changed
-
-
-@asynccontextmanager
-async def atomic(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
-    """Open one transaction for a balance mutation (+ its related-entity status change)."""
-    async with sm() as session, session.begin():
-        yield session
 
 
 async def get_balance(session: AsyncSession, user_id: int) -> int:

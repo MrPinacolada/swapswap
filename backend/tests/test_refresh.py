@@ -49,6 +49,27 @@ async def test_refresh_reuse_revokes_family(
         assert u is not None and u.token_version == 1
 
 
+async def test_replaying_a_token_from_a_revoked_family_does_not_kill_the_live_one(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """HR5 2026-10-19 (M-1): старый токен уже отозванной семьи (tv=0 при user.tv=1) повторяют
+    сколько угодно — версия не растёт, живая сессия человека не выбивается."""
+    uid = await _user(sm, "+79996660012")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.token_version = 1
+    stale = create_refresh_token(uid, token_version=0)
+    live = create_refresh_token(uid, token_version=1)
+    for _ in range(3):
+        r = await api.post("/auth/refresh", json={"refresh_token": stale})
+        assert r.status_code == 401
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.token_version == 1
+    assert (await api.post("/auth/refresh", json={"refresh_token": live})).status_code == 200
+
+
 async def test_refresh_token_version_mismatch_401(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:

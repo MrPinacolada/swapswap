@@ -31,6 +31,9 @@ _ANALYTICS_KEY_MIN_LEN = 32
 _SECRET_NAME_HINTS = ("secret", "password", "token", "salt", "_key")
 
 
+# SWAP 2.0 (волна 0): формат версии для стены обновления — ровно `X.Y.Z` ASCII-цифрами.
+_SEMVER_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
 _NOT_B64 = re.compile(r"[^A-Za-z0-9+/=]")
 _CLEAN_BODY = re.compile(r"[A-Za-z0-9+/=\s]+")
 _PEM_FLAT = re.compile(r"-----BEGIN ([A-Z ]+)-----(.+?)-----END \1-----", re.DOTALL)
@@ -260,6 +263,12 @@ class Settings(BaseSettings):
     app_update_android_url: str = ""  # карточка в Google Play; пусто → дефолт из app_version.py
     app_update_ios_version: str = ""  # версия ПОСЛЕДНЕЙ сборки в App Store
     app_update_ios_url: str = ""  # карточка в App Store; пусто → дефолт из app_version.py
+    # SWAP 2.0 (волна 0, §1.3): стена обновления. Версия ниже этой — незакрываемый экран «обнови
+    # приложение» (клиент со стеной уезжает OTA на старые линии заранее). Пусто = стены нет.
+    # Формат `X.Y.Z`; мусор не роняет старт — error в лог и стены нет. Если значение новее
+    # `latest` своей платформы, `/app/version` отдаёт пусто: опечатка в одну цифру иначе ставит
+    # стену всем, включая только что обновившихся, и снимается только редеплоем (security 19.10).
+    app_update_min_supported: str = ""
 
     # Legacy-имена того же (до 2026-08-31 — единственный источник, ещё живут в проде).
     # Читаются как ЗАПАСНОЙ источник для Android, если новые не заданы: иначе первый же деплой
@@ -1088,6 +1097,17 @@ class Settings(BaseSettings):
     # one host walking many victims' numbers (SMS-pumping / provider cost once a gateway lands).
     auth_reqcode_ip_per_window: int = 15
     auth_reqcode_ip_window_sec: int = 3600
+    # Security review 2026-10-19 (money M-3): то же окно по подсети (/24 IPv4, /64 IPv6) — один
+    # /64 у IPv6-провайдера это неограниченно «разных» адресов по цене одной машины.
+    auth_reqcode_net_per_window: int = 60
+    # HR5 2026-10-19 (M-5): блокировок в час на человека. Живой человек блокирует единицы, а
+    # перебор id через блокировку был оракулом существования аккаунтов.
+    user_block_per_hour: int = Field(30, ge=1)
+    # Security review 2026-10-19 (H-1): окно на /auth/verify по адресу. Легитимный вход — одна-две
+    # попытки; 60 за 15 минут хватает даже подъезду за одним CGNAT-выходом, а перебор держит
+    # атомарный бюджет попыток в `sms_service.verify_code`, это окно лишь режет объём.
+    auth_verify_ip_per_window: int = 60
+    auth_verify_ip_window_sec: int = 900
     # Свой потолок у TG-тикета, а не общий с /auth/request-code (owner-инцидент 2026-08-24).
     # У request-code лимит защищает ДЕНЬГИ: каждый запрос — платная SMS или звонок. Тикет не
     # стоит ничего, и сам по себе бесполезен: код уедет только тому, кто поделится с ботом
@@ -1606,6 +1626,24 @@ class Settings(BaseSettings):
     # Антифлуд на саму регистрацию токена (ротация FCM/APNs — редкое событие).
     push_register_per_hour: int = Field(30, ge=1)
 
+    # ── SWAP 2.0 «новый акцент» (docs/research/new-accent-2026-10-13/07-wave0-spec.md §1.1) ──
+    # Строим рядом со старым за флагом. Выключен → новые роутеры 2.0 отвечают 404 всем, кроме
+    # allowlist ниже, а кроны 2.0, которые тратят деньги, работают только для него. Включается в
+    # день релиза в env И бэка, И воркера (сверка — строка `flags:` в `swap.startup`).
+    new_accent_enabled: bool = False
+    # `users.id` через запятую: кому 2.0 открыт при выключенном флаге — проверка своими на проде
+    # без стейджинга. Читать через `new_accent_user_id_set`. Мусор в значении не роняет старт:
+    # громкий error и пустой allowlist (закрыто всем) — лежащий вход дороже закрытой беты.
+    new_accent_user_ids: str = ""
+    # Демо-логин сторов (`demo_login_phone`) в allowlist — только на время ревью сборки 2.0:
+    # фиксированный код выдан ревьюерам, а за ручками 2.0 стоят платные вызовы (security 19.10).
+    new_accent_demo_enabled: bool = False
+    # Флаг дня релиза 2.0. False → роутеры Даром отвечают 404 (`require_darom_enabled`), кроны
+    # сделок, ленты Даром и вывоза спят, бонус за регистрацию не начисляется. `/ws`,
+    # `/users/me`, `/events`, `/app/*` флаг не трогает. Старые сборки к этому моменту упираются в
+    # стену обновления (`app_update_min_supported`).
+    darom_enabled: bool = True
+
     # ── SWAP Shop (docs/research/shop-transition-2026-09-18/08-ui-final.md §1.1) ────────────
     # Мастер-флаг магазинных лент. Выключен → `/shop/*` отвечает 404, крон снятия фидов спит,
     # мобилка (свой флаг `SHOP_FEED`) экранов не показывает. Включается окружением в Coolify.
@@ -1914,10 +1952,23 @@ class Settings(BaseSettings):
     # строка `swap.startup` (`logging_setup`), чтобы ошибка была видна и после старта, а не
     # только в stderr момента импорта.
     _analytics_key_problems: list[str] = PrivateAttr(default_factory=list)
+    # SWAP 2.0 (волна 0, §1.1): разобранный `NEW_ACCENT_USER_IDS` и что с ним было не так.
+    _new_accent_ids: frozenset[int] = PrivateAttr(default_factory=frozenset)
+    _new_accent_problems: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def is_prod(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
+
+    @property
+    def new_accent_user_id_set(self) -> frozenset[int]:
+        """`NEW_ACCENT_USER_IDS` как множество id; при мусоре в значении — пустое (см. гард)."""
+        return self._new_accent_ids
+
+    @property
+    def new_accent_problems(self) -> tuple[str, ...]:
+        """Что гард флагов 2.0 нашёл на старте — для строки `flags:` в `swap.startup`."""
+        return tuple(self._new_accent_problems)
 
     @property
     def analytics_actor_enabled(self) -> bool:
@@ -2389,6 +2440,38 @@ class Settings(BaseSettings):
                 self.analytics_actor_key = ""
             elif msg.startswith("SUBID_KEY"):
                 self.subid_key = ""
+        return self
+
+    @model_validator(mode="after")
+    def _new_accent_guard(self) -> Settings:
+        """SWAP 2.0, волна 0 (§1.1, §1.3): разбор allowlist и формата стены обновления.
+
+        Громко, но не фатально — как гард ключей аналитики выше. Мусор в `NEW_ACCENT_USER_IDS`
+        закрывает 2.0 всем (fail-closed), мусор в `APP_UPDATE_MIN_SUPPORTED` снимает стену: оба
+        исхода дешевле контейнера, который не поднялся из-за одной опечатки в Coolify.
+        Работает в любом окружении: allowlist нужен и на деве.
+        """
+        import logging  # локальный импорт: config грузится раньше настройки логов
+
+        log = logging.getLogger("swap.startup")
+        parts = [p.strip() for p in self.new_accent_user_ids.split(",") if p.strip()]
+        if all(p.isascii() and p.isdigit() and int(p) > 0 for p in parts):
+            self._new_accent_ids = frozenset(int(p) for p in parts)
+        else:
+            msg = (
+                "NEW_ACCENT_USER_IDS rejected (expected comma-separated positive user ids): "
+                "allowlist is EMPTY, SWAP 2.0 is closed to everyone."
+            )
+            self._new_accent_problems.append(msg)
+            log.error(msg)
+            self._new_accent_ids = frozenset()
+        wall = self.app_update_min_supported.strip()
+        if wall and not _SEMVER_RE.fullmatch(wall):
+            msg = "APP_UPDATE_MIN_SUPPORTED rejected (expected X.Y.Z): update wall is OFF."
+            self._new_accent_problems.append(msg)
+            log.error(msg)
+            wall = ""
+        self.app_update_min_supported = wall
         return self
 
 

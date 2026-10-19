@@ -23,10 +23,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends
 from starlette.requests import Request
 
-from app.api.deps import RedisDep, SessionDep, SessionmakerDep
+from app.api.deps import RedisDep, SessionDep, SessionmakerDep, require_darom_enabled
 from app.core.config import get_settings
 from app.core.ratelimit import (
     RateLimited,
@@ -41,7 +41,10 @@ from app.services import ops_notify, pickup_service
 from app.services.acquisition_service import UtmMarks
 from app.services.captcha_service import CaptchaFailed, CaptchaService
 
-router = APIRouter(prefix="/pickup-requests", tags=["pickup"])
+# SWAP 2.0 (волна 0, §1.1): весь роутер — линия Даром, `DAROM_ENABLED=false` → 404.
+router = APIRouter(
+    prefix="/pickup-requests", tags=["pickup"], dependencies=[Depends(require_darom_enabled)]
+)
 _log = logging.getLogger("swap.pickup")
 _settings = get_settings()
 # Читает настройки лениво (держит объект-синглтон, не срез значений) → флаг капчи можно

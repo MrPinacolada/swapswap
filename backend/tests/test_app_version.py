@@ -17,6 +17,14 @@ PLAY_URL = "https://play.google.com/store/apps/details?id=ru.swap.app"
 APPSTORE_URL = "https://apps.apple.com/app/id6793574252"
 
 
+def _no_wall(r: httpx.Response) -> dict[str, str]:
+    """Тело ответа без поля стены, с проверкой, что стены нет: у этих тестов `min_supported`
+    не задан, а форма `{latest, url}` — то, что читает старый JS (SWAP 2.0, волна 0, §1.3)."""
+    body = dict(r.json())
+    assert body.pop("min_supported") == ""
+    return body
+
+
 @pytest.fixture(autouse=True)
 def _clean_update_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Пустое окружение по умолчанию: тест не должен зависеть от того, что лежит в .env."""
@@ -28,6 +36,7 @@ def _clean_update_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "app_update_ios_url",
         "android_apk_version",
         "android_apk_url",
+        "app_update_min_supported",
     ):
         monkeypatch.setattr(s, name, "")
 
@@ -40,7 +49,7 @@ async def test_version_endpoint_is_public_and_off_by_default(api: httpx.AsyncCli
         r = await api.get("/app/version", params={"platform": platform})
         assert r.status_code == 200, r.text
         # Ссылка на магазин — константа, её отдаём всегда; выключателем служит только версия.
-        assert r.json() == {"latest": "", "url": store}
+        assert _no_wall(r) == {"latest": "", "url": store}
 
 
 @pytest.mark.asyncio
@@ -50,18 +59,22 @@ async def test_version_endpoint_reports_configured_build_per_platform(
     """Платформы разъезжаются: ревью в App Store идёт своим темпом, версии не совпадают."""
     s = get_settings()
     monkeypatch.setattr(s, "app_update_android_version", "0.1.1")
-    monkeypatch.setattr(s, "app_update_android_url", "https://play.google.com/store/apps/details?id=ru.swap.app&hl=ru")
+    monkeypatch.setattr(
+        s,
+        "app_update_android_url",
+        "https://play.google.com/store/apps/details?id=ru.swap.app&hl=ru",
+    )
     monkeypatch.setattr(s, "app_update_ios_version", "0.1.2")
     monkeypatch.setattr(s, "app_update_ios_url", "https://apps.apple.com/ru/app/id6793574252")
 
     r = await api.get("/app/version", params={"platform": "android"})
-    assert r.json() == {
+    assert _no_wall(r) == {
         "latest": "0.1.1",
         "url": "https://play.google.com/store/apps/details?id=ru.swap.app&hl=ru",
     }
 
     r = await api.get("/app/version", params={"platform": "ios"})
-    assert r.json() == {"latest": "0.1.2", "url": "https://apps.apple.com/ru/app/id6793574252"}
+    assert _no_wall(r) == {"latest": "0.1.2", "url": "https://apps.apple.com/ru/app/id6793574252"}
 
 
 @pytest.mark.asyncio
@@ -73,11 +86,11 @@ async def test_version_endpoint_falls_back_to_store_url(
     monkeypatch.setattr(s, "app_update_android_version", "0.1.1")
     monkeypatch.setattr(s, "app_update_ios_version", "0.1.1")
 
-    assert (await api.get("/app/version", params={"platform": "android"})).json() == {
+    assert _no_wall(await api.get("/app/version", params={"platform": "android"})) == {
         "latest": "0.1.1",
         "url": PLAY_URL,
     }
-    assert (await api.get("/app/version", params={"platform": "ios"})).json() == {
+    assert _no_wall(await api.get("/app/version", params={"platform": "ios"})) == {
         "latest": "0.1.1",
         "url": APPSTORE_URL,
     }
@@ -100,12 +113,12 @@ async def test_legacy_env_still_feeds_android(
     monkeypatch.setattr(s, "android_apk_version", "0.1.1")
     monkeypatch.setattr(s, "android_apk_url", "https://swapswap.ru/swap.apk")
 
-    assert (await api.get("/app/version", params={"platform": "android"})).json() == {
+    assert _no_wall(await api.get("/app/version", params={"platform": "android"})) == {
         "latest": "0.1.1",
         "url": "https://swapswap.ru/swap.apk",
     }
     # iOS legacy-переменных не имеет никогда: старая схема была только про APK.
-    assert (await api.get("/app/version", params={"platform": "ios"})).json() == {
+    assert _no_wall(await api.get("/app/version", params={"platform": "ios"})) == {
         "latest": "",
         "url": APPSTORE_URL,
     }
@@ -122,7 +135,7 @@ async def test_new_env_wins_over_legacy(
     monkeypatch.setattr(s, "app_update_android_version", "0.1.2")
     monkeypatch.setattr(s, "app_update_android_url", PLAY_URL)
 
-    assert (await api.get("/app/version", params={"platform": "android"})).json() == {
+    assert _no_wall(await api.get("/app/version", params={"platform": "android"})) == {
         "latest": "0.1.2",
         "url": PLAY_URL,
     }
@@ -137,12 +150,12 @@ async def test_legacy_endpoint_still_serves_android_pair(
     на старой сборке. Он обязан подхватывать и НОВЫЕ переменные тоже."""
     r = await api.get("/app/android-version")
     assert r.status_code == 200, r.text
-    assert r.json() == {"latest": "", "url": PLAY_URL}
+    assert _no_wall(r) == {"latest": "", "url": PLAY_URL}
 
     s = get_settings()
     monkeypatch.setattr(s, "app_update_android_version", "0.1.2")
     monkeypatch.setattr(s, "app_update_android_url", PLAY_URL)
-    assert (await api.get("/app/android-version")).json() == {"latest": "0.1.2", "url": PLAY_URL}
+    assert _no_wall(await api.get("/app/android-version")) == {"latest": "0.1.2", "url": PLAY_URL}
 
     # …и остаётся андроидным: iOS-настройки в него не протекают.
     monkeypatch.setattr(s, "app_update_ios_version", "9.9.9")
@@ -157,7 +170,63 @@ async def test_legacy_endpoint_still_reads_legacy_env(
     s = get_settings()
     monkeypatch.setattr(s, "android_apk_version", "0.1.1")
     monkeypatch.setattr(s, "android_apk_url", "https://swapswap.ru/swap.apk")
-    assert (await api.get("/app/android-version")).json() == {
+    assert _no_wall(await api.get("/app/android-version")) == {
         "latest": "0.1.1",
         "url": "https://swapswap.ru/swap.apk",
     }
+
+
+# ── SWAP 2.0, волна 0 (§1.3): стена обновления ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_wall_is_served_on_both_addresses_when_not_newer_than_latest(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """День релиза: `latest=2.0.0`, стена `2.0.0` — клиенты ниже видят незакрываемый экран.
+    Legacy-адрес отдаёт её тоже (старый JS её не читает, но форма у ручек одна)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "app_update_android_version", "2.0.0")
+    monkeypatch.setattr(s, "app_update_ios_version", "2.0.0")
+    monkeypatch.setattr(s, "app_update_min_supported", "2.0.0")
+    for platform in ("android", "ios"):
+        r = await api.get("/app/version", params={"platform": platform})
+        assert r.json()["min_supported"] == "2.0.0"
+    assert (await api.get("/app/android-version")).json()["min_supported"] == "2.0.0"
+
+
+@pytest.mark.asyncio
+async def test_wall_newer_than_latest_is_switched_off(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Опечатка в одну цифру (`2.0.1` при `latest=2.0.0`) иначе ставила бы стену всем, включая
+    только что обновившихся, и снималась бы только редеплоем (security 19.10)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "app_update_android_version", "2.0.0")
+    monkeypatch.setattr(s, "app_update_min_supported", "2.0.1")
+    with caplog.at_level("ERROR"):
+        r = await api.get("/app/version", params={"platform": "android"})
+    assert r.json()["min_supported"] == ""
+    assert any("APP_UPDATE_MIN_SUPPORTED" in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_wall_without_latest_is_switched_off(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Плашка платформы выключена (`latest` пуст) — вести стеной некуда, стены нет."""
+    s = get_settings()
+    monkeypatch.setattr(s, "app_update_ios_version", "")
+    monkeypatch.setattr(s, "app_update_min_supported", "2.0.0")
+    r = await api.get("/app/version", params={"platform": "ios"})
+    assert r.json()["min_supported"] == ""
+
+
+def test_wall_setting_rejects_garbage_without_failing_start() -> None:
+    """Мусор в `APP_UPDATE_MIN_SUPPORTED` не роняет старт: стены нет, ошибка в строке флагов."""
+    from app.core.config import Settings
+
+    s = Settings(app_update_min_supported="2.0")
+    assert s.app_update_min_supported == ""
+    assert any("APP_UPDATE_MIN_SUPPORTED" in p for p in s.new_accent_problems)
+    assert Settings(app_update_min_supported=" 2.0.0 ").app_update_min_supported == "2.0.0"

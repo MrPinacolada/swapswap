@@ -26,7 +26,7 @@ from app.core.errors import AppError
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.enums import AdminAuditAction, UserReportReason, UserReportResolution
-from app.models.user import User
+from app.models.user import User, is_admin_phone
 from app.models.user_block import UserBlock
 from app.models.user_report import UserReport
 from app.services import audit_service
@@ -57,7 +57,9 @@ async def _require_target(session: AsyncSession, target_id: int) -> User:
     (public_hidden) or soft-deleted target stays blockable/reportable («спрятался ≠
     неприкосновенен»)."""
     target = await session.get(User, target_id)
-    if target is None:
+    # HR5 2026-10-19 (M-5): строка оператора CRM — не пользователь (R-56: админ-строки не
+    # перечисляются), блокировать и жаловаться на неё не на что.
+    if target is None or is_admin_phone(target.phone):
         raise AppError("not_found", "Пользователь не найден.", 404)
     return target
 
@@ -89,16 +91,24 @@ async def list_blocked(
     session: AsyncSession, *, blocker_id: int
 ) -> list[tuple[int, str | None, str | None]]:
     """MY block list, newest-first: (id, name, avatar KEY — presigned in the router). Only the
-    outgoing direction — who blocked ME is never disclosed (anti-enum)."""
+    outgoing direction — who blocked ME is never disclosed (anti-enum).
+
+    Имя и аватар скрытого профиля (#41) и строки оператора CRM (R-56) не отдаются: иначе
+    «заблокировать подряд по id → прочитать список» обходило оба запрета (HR5 2026-10-19, M-5).
+    """
     rows = (
         await session.execute(
-            select(User.id, User.name, User.avatar_url)
+            select(User.id, User.name, User.avatar_url, User.public_hidden, User.phone)
             .join(UserBlock, UserBlock.blocked_id == User.id)
             .where(UserBlock.blocker_id == blocker_id)
             .order_by(UserBlock.id.desc())
         )
     ).all()
-    return [(uid, name, avatar) for uid, name, avatar in rows]
+    out: list[tuple[int, str | None, str | None]] = []
+    for uid, name, avatar, hidden, phone in rows:
+        masked = bool(hidden) or is_admin_phone(phone)
+        out.append((uid, None if masked else name, None if masked else avatar))
+    return out
 
 
 async def validate_report(
