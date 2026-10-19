@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Ждём образ</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@700;800&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#9b3a57}a:hover{color:#7d2c45}
+.ob-pulse{animation:ob-pulse 1.4s ease-in-out infinite}
+@keyframes ob-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+.ob-run{animation:ob-run 1.2s cubic-bezier(.65,0,.35,1) infinite}
+@keyframes ob-run{from{transform:translateX(-48px)}to{transform:translateX(var(--track))}}
+@media (prefers-reduced-motion: reduce){.ob-pulse,.ob-run{animation:none}}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; background: #f4ebef; color: #272128; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+<div style="position: absolute; inset: 0; box-sizing: border-box; padding: 54px 24px 34px; display: flex; flex-direction: column; align-items: center">
+<div style="height: 56px"></div>
+<div style="display: flex; gap: 10px">
+<img src="/_blob/abc6db1bb16956ee6dedeeb31dccce26" alt="Твоё фото" style="width: 200px; height: 300px; border-radius: 20px; object-fit: cover">
+<span style="display: flex; flex-direction: column; gap: 8px"><img src="/_blob/589f71fb2d87bc72341f75c5ebad2786" alt="" style="width: 64px; height: 80px; border-radius: 12px; object-fit: cover"><img src="/_blob/7a7d4e8902affcbe94724a98df56770a" alt="" style="width: 64px; height: 80px; border-radius: 12px; object-fit: cover"><img src="/_blob/0a72ec68ce7fc08c12c021117d674344" alt="" style="width: 64px; height: 80px; border-radius: 12px; object-fit: cover"></span>
+</div>
+<b style="margin-top: 24px; font-size: 17px; line-height: 22px; font-weight: 600">Примеряю на тебе</b>
+<p style="margin: 6px 0 0; max-width: 300px; text-align: center; font-size: 15px; line-height: 21px; color: #6b5e64">Дольше обычного. Можно закрыть приложение, образ дождётся.</p>
+<div role="progressbar" aria-label="Примерка" style="position: relative; margin-top: 18px; width: 180px; height: 4px; border-radius: 2px; background: #e0cfd6; overflow: hidden; --track: 180px"><span class="ob-run" style="position: absolute; left: 0; top: 0; width: 48px; height: 4px; border-radius: 2px; background: #9b3a57"></span></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(39,33,40,.42)"></div>
+<section role="dialog" aria-label="Уведомления" style="position: absolute; left: 0; right: 0; bottom: 0; box-sizing: border-box; padding: 10px 24px 34px; background: #fdf7f9; border-radius: 24px 24px 0 0; display: flex; flex-direction: column">
+<span style="align-self: center; width: 36px; height: 4px; border-radius: 2px; background: #d9c6ce"></span>
+<h2 style="margin: 18px 0 0; font-size: 22px; line-height: 28px; font-weight: 700">Пришлю, когда образ будет готов</h2>
+<p style="margin: 8px 0 0; font-size: 15px; line-height: 21px; color: #6b5e64; text-wrap: pretty">Чтобы не ждать на этом экране. Какие уведомления присылать, настроишь в профиле.</p>
+<div style="height: 22px"></div>
+<a href="Reveal.dc.html" style="width: 100%; height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; color: #ffffff; text-decoration: none; font-size: 16px; font-weight: 600; box-shadow: 0 2px 6px rgba(44,42,38,.06), 0 24px 50px -20px rgba(124,51,80,.28)">Присылай</a>
+<a href="Reveal.dc.html" style="margin-top: 8px; width: 100%; height: 48px; display: flex; align-items: center; justify-content: center; border-radius: 13px; box-shadow: inset 0 0 0 1.5px #9b3a57; text-decoration: none; font-size: 15px; font-weight: 600; color: #9b3a57">Не надо</a>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

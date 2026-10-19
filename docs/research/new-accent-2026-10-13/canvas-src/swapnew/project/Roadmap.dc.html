@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Дорожная карта</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@700;800&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#9b3a57}a:hover{color:#7d2c45}
+</style>
+</helmet>
+<div style="width: 1600px; height: 1100px; box-sizing: border-box; padding: 64px; display: flex; flex-direction: column; background: #f4ebef; color: #272128; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+
+<h1 style="margin: 0; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; font-size: 44px; line-height: 1.05; letter-spacing: -0.03em">Дорожная карта</h1>
+<p style="margin: 12px 0 0; max-width: 980px; font-size: 18px; line-height: 27px; color: #6b5e64; text-wrap: pretty">Ориентир по неделям. Сначала согласуем этот визуал, потом каждый шаг проходит гейты и собирается. Шаги выкатываются по одному, у каждого своё мерило.</p>
+
+<div style="position: relative; margin-top: 32px; height: 14px">
+<div style="position: absolute; left: 6px; right: 0; top: 6px; height: 2px; background: #dccbd2"></div>
+<div style="position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 28px">
+<span style="width: 14px; height: 14px; border-radius: 7px; background: #9b3a57"></span>
+<span style="width: 14px; height: 14px; border-radius: 7px; background: #9b3a57"></span>
+<span style="width: 14px; height: 14px; border-radius: 7px; background: #9b3a57"></span>
+<span style="width: 14px; height: 14px; border-radius: 7px; background: #9b3a57"></span>
+<span style="width: 14px; height: 14px; border-radius: 7px; background: #9b3a57"></span>
+</div>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 28px; margin-top: 16px; height: 480px">
+
+<section style="display: flex; flex-direction: column; gap: 12px; padding: 20px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<span style="font-size: 13px; line-height: 18px; font-weight: 600; color: #9b3a57">Недели 1–2</span>
+<h2 style="margin: 0; font-size: 21px; line-height: 26px; font-weight: 700">Перестановка</h2>
+<ul style="margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 20px">
+<li>Главный экран «Сегодня» вместо ленты</li>
+<li>Вкладки: Сегодня, Шкаф, плюс, Стиль, Магазины</li>
+<li>Лента живёт во вкладке «Магазины» рядом с каталогом</li>
+<li>Гасим Даром: стоп новому, доводим сделки, вещи в шкаф</li>
+<li>Новая подача на лендинге, в сторах и в рекламе</li>
+</ul>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; background: #ece0e5; border-radius: 12px; font-size: 13px; line-height: 18px"><b style="display: block; font-size: 12px; line-height: 16px; color: #6b5e64">Мерило</b>Доля новых с 5 вещами в шкафу за 48 часов. Сейчас медиана шкафа 2 вещи.</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 12px; padding: 20px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<span style="font-size: 13px; line-height: 18px; font-weight: 600; color: #9b3a57">Недели 2–4</span>
+<h2 style="margin: 0; font-size: 21px; line-height: 26px; font-weight: 700">Призмы и профиль</h2>
+<ul style="margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 20px">
+<li>Вход «Как тебе подбирать образы?»</li>
+<li>Один стиль-профиль: палитра, силуэты, стоп-лист</li>
+<li>Мудборд встаёт призмой, когда будет готов</li>
+<li>Звёзды встают призмой, когда будут готовы</li>
+</ul>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; background: #ece0e5; border-radius: 12px; font-size: 13px; line-height: 18px"><b style="display: block; font-size: 12px; line-height: 16px; color: #6b5e64">Мерило</b>Доля новых, дошедших до первого образа в день установки.</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 12px; padding: 20px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<span style="font-size: 13px; line-height: 18px; font-weight: 600; color: #9b3a57">Недели 4–6</span>
+<h2 style="margin: 0; font-size: 21px; line-height: 26px; font-weight: 700">Образ дня через призму</h2>
+<ul style="margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 20px">
+<li>«Почему так» от выбранной призмы</li>
+<li>Ты в образе на своём фото, примерка готовится заранее</li>
+<li>«Нравится» / «Не очень» и утренний пуш</li>
+<li>«Не хватает» ведёт в магазины</li>
+</ul>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; background: #ece0e5; border-radius: 12px; font-size: 13px; line-height: 18px"><b style="display: block; font-size: 12px; line-height: 16px; color: #6b5e64">Мерило</b>возврат на 2–3-й день; «Нравится» 3 раза за 14 дней; уходы в магазин из образа.</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 12px; padding: 20px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<span style="font-size: 13px; line-height: 18px; font-weight: 600; color: #9b3a57">Недели 5–8</span>
+<h2 style="margin: 0; font-size: 21px; line-height: 26px; font-weight: 700">Лента как в TikTok</h2>
+<ul style="margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 20px">
+<li>Вертикальная лента вместо свайп-карточек</li>
+<li>Учится на профиле и на досмотре карточки</li>
+<li>Справа: сохранить, в шкаф, примерить</li>
+<li>«Почему тебе» под каждой вещью</li>
+</ul>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; background: #ece0e5; border-radius: 12px; font-size: 13px; line-height: 18px"><b style="display: block; font-size: 12px; line-height: 16px; color: #6b5e64">Мерило</b>Уходы в магазин на 100 просмотренных карточек против нынешней ленты.</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 12px; padding: 20px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<span style="font-size: 13px; line-height: 18px; font-weight: 600; color: #9b3a57">Недели 8–12</span>
+<h2 style="margin: 0; font-size: 21px; line-height: 26px; font-weight: 700">ИИ-стилист и деньги</h2>
+<ul style="margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 20px">
+<li>ИИ-стилист: разбор шкафа, вопросы про свои вещи</li>
+<li>Разбор по призме за разовый платёж</li>
+<li>Pro: образы без лимита и примерка</li>
+</ul>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; background: #ece0e5; border-radius: 12px; font-size: 13px; line-height: 18px"><b style="display: block; font-size: 12px; line-height: 16px; color: #6b5e64">Мерило</b>Вопросы стилисту на активного в неделю; выручка на одного активного. Живой стилист на будущее.</div>
+</section>
+
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; margin-top: 28px; flex: 1">
+
+<section style="padding: 22px 24px; box-sizing: border-box; background: #232323; color: #ffffff; border-radius: 20px">
+<h2 style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 700">Гейты после согласования визуала</h2>
+<ul style="margin: 12px 0 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 20px; color: #ece4e8">
+<li>Продукт и бизнес-анализ: механика, метрики, порядок шагов</li>
+<li>UX и impeccable: каждый экран до кода</li>
+<li>Контент: positioning.md, подача уходит от Shop-first</li>
+<li>Юрист: закрытие Даром и баллов, дата и место рождения как ПД, эзотерика в рекламе</li>
+<li>Tester и security на каждом выкате</li>
+</ul>
+</section>
+
+<section style="padding: 22px 24px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<h2 style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 700">Делается отдельно и встраивается</h2>
+<ul style="margin: 12px 0 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 20px">
+<li>Мудборд: анкета, 14 направлений, цвет у лица, животные, растения</li>
+<li>Звёзды: натальная карта и небо дня</li>
+<li>Лента как в TikTok: механика отдельно</li>
+<li>Цветотип по селфи, позже</li>
+</ul>
+<p style="margin: 10px 0 0; font-size: 13px; line-height: 18px; color: #6b5e64">Здесь только место, куда они встают: призма в «Стиле» и строки в профиле.</p>
+</section>
+
+<section style="padding: 22px 24px; box-sizing: border-box; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px">
+<h2 style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 700">Не делаем в этом цикле</h2>
+<ul style="margin: 12px 0 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 20px">
+<li>Маркетплейс стилистов и оплату им через нас</li>
+<li>Новые ленты сверх магазинов</li>
+<li>Перерисовку бренда</li>
+<li>Закупку трафика до первого замера</li>
+</ul>
+</section>
+
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

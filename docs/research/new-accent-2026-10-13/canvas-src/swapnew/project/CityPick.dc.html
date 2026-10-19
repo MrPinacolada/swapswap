@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Город: выбрать самой</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@700;800&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#9b3a57}a:hover{color:#7d2c45}
+#city-search::placeholder{color:#6b5e64}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; background: #f4ebef; color: #272128; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+
+<div style="position: absolute; inset: 0; background: rgba(39,33,40,.42)"></div>
+
+<section role="dialog" aria-label="Выбор города" style="position: absolute; left: 0; right: 0; bottom: 0; top: 120px; box-sizing: border-box; padding: 10px 24px 34px; background: #fdf7f9; border-radius: 24px 24px 0 0; display: flex; flex-direction: column">
+<span style="align-self: center; width: 36px; height: 4px; border-radius: 2px; background: #d9c6ce"></span>
+<h2 style="margin: 18px 0 0; font-size: 22px; line-height: 28px; font-weight: 700">Выбери город</h2>
+<p style="margin: 6px 0 0; font-size: 15px; line-height: 21px; color: #6b5e64">Без геолокации тоже можно. Поменять город можно в профиле.</p>
+
+<div style="position: relative; margin-top: 14px">
+<label for="city-search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap">Найти город</label>
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 14px; top: 14px; fill: none; stroke: #6b5e64; stroke-width: 2; stroke-linecap: round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="city-search" type="search" placeholder="Любой город России" style="width: 100%; height: 48px; box-sizing: border-box; padding: 0 16px 0 44px; border: 1px solid #8f7a83; border-radius: 14px; background: #f4ebef; font: inherit; font-size: 16px; color: #272128">
+</div>
+
+<div role="radiogroup" aria-label="Город" style="display: flex; flex-direction: column; margin-top: 8px; flex: 1; overflow: hidden">
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Казань</button>
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Москва</button>
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Санкт-Петербург</button>
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Екатеринбург</button>
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Новосибирск</button>
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Нижний Новгород</button>
+<button type="button" role="radio" aria-checked="false" style="display: flex; align-items: center; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid #e6d6dc; background: transparent; font: inherit; font-size: 16px; color: #272128; text-align: left">Самара</button>
+<p style="margin: 12px 4px 0; font-size: 13px; line-height: 18px; color: #6b5e64">Начни вводить, и найду любой город России.</p>
+</div>
+
+<a href="WaitFigure.dc.html" aria-disabled="true" style="margin-top: 12px; width: 100%; height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; opacity: .35; color: #ffffff; text-decoration: none; font-size: 16px; font-weight: 600">Готово</a>
+</section>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

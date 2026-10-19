@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Твой стиль: мудборд</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@700;800&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#9b3a57}a:hover{color:#7d2c45}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; padding: 54px 24px 34px; display: flex; flex-direction: column; background: #f4ebef; color: #272128; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+
+<div style="display: flex; align-items: center; justify-content: space-between; margin-top: 12px">
+<div style="display: flex; gap: 6px" aria-label="Шаг 1 из 4">
+<div style="width: 24px; height: 3px; border-radius: 2px; background: #9b3a57"></div>
+<div style="width: 24px; height: 3px; border-radius: 2px; background: #e0cfd6"></div>
+<div style="width: 24px; height: 3px; border-radius: 2px; background: #e0cfd6"></div>
+<div style="width: 24px; height: 3px; border-radius: 2px; background: #e0cfd6"></div>
+</div>
+<span style="font-size: 13px; line-height: 18px; font-weight: 600; color: #6b5e64">2 из 14</span>
+</div>
+
+<span style="margin-top: 16px; font-size: 13px; line-height: 18px; font-weight: 600; color: #9b3a57">Твой стиль</span>
+<h1 style="margin: 4px 0 0; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; font-size: 26px; line-height: 30px; letter-spacing: -0.02em">Что тебе ближе?</h1>
+<p style="margin: 6px 0 0; font-size: 14px; line-height: 20px; color: #6b5e64; text-wrap: pretty">14 направлений, это и есть твой мудборд. Вправо моё, влево не моё, вверх нейтрально.</p>
+
+<div style="position: relative; margin: 14px auto 0; width: 316px; height: 474px">
+<img src="/_blob/6f2927fa089a530d9f1ecfd8890b7e54" alt="" aria-hidden="true" style="position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 20px; object-fit: cover; transform: rotate(3.5deg) translateY(6px); opacity: .5">
+<img src="/_blob/6e7d04ae7de5ece1dd69dce2001edab5" alt="Мудборд «Тихая роскошь»: сдержанность, мягкие фактуры, нейтральная палитра" style="position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 20px; object-fit: cover; box-shadow: 0 2px 6px rgba(44,42,38,.06), 0 24px 50px -20px rgba(124,51,80,.28)">
+</div>
+
+<div style="flex: 1"></div>
+
+<div role="group" aria-label="Оценка направления" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+<button type="button" style="height: 52px; border: 0; border-radius: 13px; background: #ece0e5; color: #272128; font: inherit; font-size: 15px; font-weight: 600">Не моё</button>
+<button type="button" style="height: 52px; border: 0; border-radius: 13px; background: transparent; box-shadow: inset 0 0 0 1.5px #cdbcc3; color: #272128; font: inherit; font-size: 15px; font-weight: 600">Нейтрально</button>
+<a href="QuizBirth.dc.html" style="height: 52px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 600">Моё</a>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

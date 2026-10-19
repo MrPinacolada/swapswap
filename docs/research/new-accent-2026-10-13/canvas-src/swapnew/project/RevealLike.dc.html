@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Нравится: образ в Шкаф, дальше «Сегодня»</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@700;800&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#9b3a57}a:hover{color:#7d2c45}
+.lk-today{animation:lk-today 5s linear infinite}
+.lk-photo{opacity:0;animation:lk-photo 5s infinite}
+.lk-ui{opacity:0;animation:lk-ui 5s linear infinite}
+.lk-pill{animation:lk-pill 5s cubic-bezier(.16,1,.3,1) infinite}
+.lk-heart{animation:lk-heart 5s cubic-bezier(.16,1,.3,1) infinite}
+.lk-spark{opacity:0;animation:lk-spark 5s cubic-bezier(.16,1,.3,1) infinite}
+.lk-mini{opacity:0;transform-origin:50% 50%;animation:lk-mini 5s infinite}
+.lk-ping{opacity:0;animation:lk-ping 5s cubic-bezier(.16,1,.3,1) infinite}
+.lk-curtain{opacity:0;animation:lk-curtain 5s linear infinite}
+@keyframes lk-today{0%,20%{opacity:0}22%,93%{opacity:1}96%,100%{opacity:0}}
+@keyframes lk-photo{0%,22%{opacity:1;clip-path:inset(0 0 0 0);animation-timing-function:cubic-bezier(.16,1,.3,1)}30%,36%{opacity:1;clip-path:inset(0 0 124px 0)}42%,93%{opacity:0;clip-path:inset(0 0 124px 0)}96%,100%{opacity:1;clip-path:inset(0 0 0 0)}}
+@keyframes lk-ui{0%,14%{opacity:1}19%,93%{opacity:0}96%,100%{opacity:1}}
+@keyframes lk-pill{0%,12%{transform:none}15%{transform:scale(.96)}18.6%,100%{transform:none}}
+@keyframes lk-heart{0%,12.5%{transform:none}15.5%{transform:scale(1.25)}19%,100%{transform:none}}
+@keyframes lk-spark{0%,13%{opacity:0;transform:translate(0,0) scale(.4)}15%{opacity:1}26%,100%{opacity:0;transform:translate(var(--dx),var(--dy)) scale(1)}}
+@keyframes lk-mini{0%,24%{opacity:0;transform:none}26%{opacity:1;transform:none;animation-timing-function:cubic-bezier(.16,1,.3,1)}40%{opacity:1;transform:translate(-75px,413px) scale(.4)}43%,100%{opacity:0;transform:translate(-75px,413px) scale(.4)}}
+@keyframes lk-ping{0%,40%{opacity:0;transform:scale(.6)}42%{opacity:1;transform:scale(.6)}54%,100%{opacity:0;transform:scale(1.5)}}
+@keyframes lk-curtain{0%,90%{opacity:0}94%,96%{opacity:1}100%{opacity:0}}
+.lk-photo,.lk-ui,.lk-spark,.lk-mini,.lk-ping,.lk-curtain{pointer-events:none}
+@media (prefers-reduced-motion: reduce){.lk-today,.lk-photo,.lk-ui,.lk-pill,.lk-heart,.lk-spark,.lk-mini,.lk-ping,.lk-curtain{animation:none}}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; background: #f4ebef; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+
+<div class="lk-today" style="position: absolute; inset: 0">
+<dc-import name="TodayNew" hint-size="390px,844px"></dc-import>
+</div>
+
+<div class="lk-photo" style="position: absolute; left: 0; top: 0; width: 390px; height: 844px; overflow: hidden; background: #141113">
+<img src="/_blob/3dabc10d9ef8d613548a5db428c94e77" alt="" aria-hidden="true" style="width: 390px; height: 844px; object-fit: cover; object-position: 50% 18%">
+</div>
+
+<img class="lk-mini" src="/_blob/3dabc10d9ef8d613548a5db428c94e77" alt="" aria-hidden="true" style="position: absolute; left: 167px; top: 330px; width: 56px; height: 76px; border-radius: 8px; object-fit: cover; object-position: 50% 18%; box-shadow: 0 0 0 2px #fdf7f9">
+<span class="lk-ping" aria-hidden="true" style="position: absolute; left: 106px; top: 767px; width: 28px; height: 28px; box-sizing: border-box; border: 2px solid #a8425f; border-radius: 14px"></span>
+
+<div class="lk-ui" aria-hidden="true" style="position: absolute; inset: 0; color: #ffffff">
+<div style="position: absolute; left: 0; top: 0; width: 390px; height: 150px; background: linear-gradient(rgba(20,17,19,.55), rgba(20,17,19,0))"></div>
+<div style="position: absolute; left: 0; bottom: 0; width: 390px; height: 400px; background: linear-gradient(rgba(20,17,19,0), rgba(20,17,19,.86) 58%)"></div>
+<div style="position: absolute; left: 24px; right: 24px; bottom: 34px; display: flex; flex-direction: column">
+<div style="font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; font-size: 30px; line-height: 34px; letter-spacing: -0.02em">Это ты</div>
+<div style="margin-top: 6px; font-size: 14px; line-height: 20px; color: rgba(255,255,255,.82)">Свитер, прямые джинсы, пальто. Из того, что ты отметила.</div>
+<div style="margin-top: 26px; font-size: 17px; line-height: 22px; font-weight: 600">Как тебе?</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 10px; margin-top: 14px">
+<span style="height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: rgba(255,255,255,.12); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.32); font-size: 16px; font-weight: 600">Не очень</span>
+<span class="lk-pill" style="height: 56px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 13px; background: #a8425f; color: #ffffff; font-size: 17px; font-weight: 700; box-shadow: inset 0 0 0 1.5px rgba(245,198,166,.55), 0 2px 6px rgba(0,0,0,.2)"><svg class="lk-heart" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" style="fill: #ffffff; stroke: none"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>Нравится</span>
+</div>
+</div>
+</div>
+
+<svg class="lk-spark" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 211px; top: 774px; --dx: -38px; --dy: -64px; fill: #f5c6a6"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>
+<svg class="lk-spark" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 213px; top: 776px; --dx: 6px; --dy: -86px; fill: #ffffff"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>
+<svg class="lk-spark" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 210px; top: 773px; --dx: 48px; --dy: -70px; fill: #d2718e"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>
+<svg class="lk-spark" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 213px; top: 776px; --dx: -66px; --dy: -24px; fill: #d2718e"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>
+<svg class="lk-spark" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 212px; top: 775px; --dx: 74px; --dy: -22px; fill: #f5c6a6"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>
+<svg class="lk-spark" width="10" height="10" viewBox="0 0 24 24" aria-hidden="true" style="position: absolute; left: 214px; top: 777px; --dx: 26px; --dy: -112px; fill: #ffffff"><path d="M12 21s-7.5-4.7-7.5-10.6A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.8C19.5 16.3 12 21 12 21Z"/></svg>
+
+<div class="lk-curtain" aria-hidden="true" style="position: absolute; inset: 0; background: #141113"></div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

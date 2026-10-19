@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Сегодня: «Не очень»</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@700;800&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#9b3a57}a:hover{color:#7d2c45}
+.ob-pulse{animation:ob-pulse 1.4s ease-in-out infinite}
+@keyframes ob-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+@media (prefers-reduced-motion: reduce){.ob-pulse{animation:none}}
+.td-in{animation:td-in 600ms cubic-bezier(.16,1,.3,1) both}
+@keyframes td-in{from{transform:scale(1.04)}to{transform:none}}
+.td-ask{animation:td-ask 320ms cubic-bezier(.16,1,.3,1) 400ms backwards}
+@keyframes td-ask{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.td-like{animation:td-breath 600ms cubic-bezier(.16,1,.3,1) 1100ms 1}
+@keyframes td-breath{0%,100%{transform:none}50%{transform:scale(1.04)}}
+@media (prefers-reduced-motion: reduce){.td-in,.td-like{animation:none}.td-ask{animation:td-fade 320ms linear 400ms backwards}}
+@keyframes td-fade{from{opacity:0}to{opacity:1}}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; background: #141113; color: #ffffff; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+<img src="/_blob/3dabc10d9ef8d613548a5db428c94e77" alt="Ты в образе на сегодня" style="position: absolute; left: 0; top: 0; width: 390px; height: 720px; object-fit: cover; object-position: 50% 18%">
+<div style="position: absolute; left: 0; top: 0; width: 390px; height: 140px; background: linear-gradient(rgba(20,17,19,.6), rgba(20,17,19,0))"></div><div style="position: absolute; left: 0; top: 340px; width: 390px; height: 380px; background: linear-gradient(rgba(20,17,19,0), rgba(20,17,19,.86) 58%)"></div>
+<a href="Today.dc.html" aria-label="Закрыть" style="position: absolute; inset: 0; background: rgba(20,17,19,.42)"></a>
+<section role="dialog" aria-label="Что не так" style="position: absolute; left: 0; right: 0; bottom: 0; box-sizing: border-box; padding: 10px 24px 34px; background: #fdf7f9; color: #272128; border-radius: 24px 24px 0 0; display: flex; flex-direction: column">
+<span style="align-self: center; width: 36px; height: 4px; border-radius: 2px; background: #d9c6ce"></span>
+<h2 style="margin: 18px 0 0; font-size: 22px; line-height: 28px; font-weight: 700">Что не так?</h2>
+<p style="margin: 4px 0 0; font-size: 14px; line-height: 20px; color: #6b5e64">Можно не отвечать, завтра учту.</p>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px"><button type="button" aria-pressed="false" style="height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: #fdf7f9; box-shadow: inset 0 0 0 1.5px #e6d6dc; color: #272128; font: inherit; font-size: 14px; font-weight: 600">Не мой стиль</button><button type="button" aria-pressed="false" style="height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: #fdf7f9; box-shadow: inset 0 0 0 1.5px #e6d6dc; color: #272128; font: inherit; font-size: 14px; font-weight: 600">Не по погоде</button><button type="button" aria-pressed="false" style="height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: #fdf7f9; box-shadow: inset 0 0 0 1.5px #e6d6dc; color: #272128; font: inherit; font-size: 14px; font-weight: 600">Слишком смело</button><button type="button" aria-pressed="false" style="height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: #fdf7f9; box-shadow: inset 0 0 0 1.5px #e6d6dc; color: #272128; font: inherit; font-size: 14px; font-weight: 600">Нет таких вещей</button></div>
+<b style="margin-top: 20px; font-size: 16px; line-height: 21px">Другие сочетания</b>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px"><button type="button" aria-pressed="true" style="padding: 0; border: 0; background: transparent; display: flex; flex-direction: column"><span style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 4px; height: 132px; box-sizing: border-box; padding: 5px; background: #ece0e5; border-radius: 14px; box-shadow: 0 0 0 2px #fdf7f9, 0 0 0 4px #9b3a57"><img src="/_blob/a956b220fa45aaa35e527409d83d8c89" alt="" style="grid-row: 1 / 3; width: 100%; height: 100%; border-radius: 9px; object-fit: cover"><img src="/_blob/0a72ec68ce7fc08c12c021117d674344" alt="" style="width: 100%; height: 100%; border-radius: 9px; object-fit: cover"><img src="/_blob/792fab438d94d35c2989830ebb2f2799" alt="" style="width: 100%; height: 100%; border-radius: 9px; object-fit: cover"></span></button><button type="button" aria-pressed="false" style="padding: 0; border: 0; background: transparent; display: flex; flex-direction: column"><span style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 4px; height: 132px; box-sizing: border-box; padding: 5px; background: #ece0e5; border-radius: 14px; box-shadow: inset 0 0 0 1px #e6d6dc"><img src="/_blob/589f71fb2d87bc72341f75c5ebad2786" alt="" style="grid-row: 1 / 3; width: 100%; height: 100%; border-radius: 9px; object-fit: cover"><img src="/_blob/7a7d4e8902affcbe94724a98df56770a" alt="" style="width: 100%; height: 100%; border-radius: 9px; object-fit: cover"><img src="/_blob/f458f0d800ba983fb410c173e8e2d6ef" alt="" style="width: 100%; height: 100%; border-radius: 9px; object-fit: cover"></span></button><button type="button" aria-pressed="false" style="padding: 0; border: 0; background: transparent; display: flex; flex-direction: column"><span style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 4px; height: 132px; box-sizing: border-box; padding: 5px; background: #ece0e5; border-radius: 14px; box-shadow: inset 0 0 0 1px #e6d6dc"><img src="/_blob/0a72ec68ce7fc08c12c021117d674344" alt="" style="grid-row: 1 / 3; width: 100%; height: 100%; border-radius: 9px; object-fit: cover"><img src="/_blob/7a7d4e8902affcbe94724a98df56770a" alt="" style="width: 100%; height: 100%; border-radius: 9px; object-fit: cover"><img src="/_blob/792fab438d94d35c2989830ebb2f2799" alt="" style="width: 100%; height: 100%; border-radius: 9px; object-fit: cover"></span></button></div>
+<a href="TodayRetry.dc.html" style="margin-top: 18px; height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; color: #ffffff; text-decoration: none; font-size: 16px; font-weight: 600; box-shadow: 0 2px 6px rgba(44,42,38,.06), 0 24px 50px -20px rgba(124,51,80,.28)">Примерить это сочетание</a>
+<p style="margin: 10px 0 0; text-align: center; font-size: 13px; line-height: 18px; color: #6b5e64">Можно примерить ещё одно, остальное завтра</p>
+<p style="margin: 10px 0 0; text-align: center; font-size: 13px; line-height: 18px; color: #6b5e64">Можно примерить ещё одно, остальное завтра</p>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
