@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { getLegalDocuments } from '../api/legal';
+import { getConsentVersion, getLegalDocuments } from '../api/legal';
 
 /** Fallback when the legal API is unreachable at the consent gate. The backend rejects a
  * stale value with `consent_version_mismatch`; we prefer the live version (see `loadVersion`). */
@@ -59,7 +59,8 @@ interface ConsentState {
  * (`test_the_version_the_client_will_send_matches_the_one_the_server_expects`).
  *
  * Правильное решение — отдавать `settings.consent_version` отдельным полем и читать его, а не
- * угадывать по первому документу. Лежит в техдолге. */
+ * угадывать по первому документу. Сделано в волне 1 SWAP 2.0: `GET /legal/consent-version`
+ * (`loadVersion` ниже), угадывание осталось запасным путём для сервера без этой ручки. */
 function pickVersion(docs: { version: string }[]): string {
   return docs[0]?.version ?? FALLBACK_VERSION;
 }
@@ -70,6 +71,16 @@ export const useConsent = create<ConsentState>((set) => ({
   setFlag: (key, value) => set((s) => ({ flags: { ...s.flags, [key]: value } })),
   reset: () => set({ flags: initialConsent }),
   loadVersion: async () => {
+    // SWAP 2.0, волна 1 (§1.3): сначала отдельная ручка версии. Угадывание по первому документу
+    // ниже — только запасной путь, пока на сервере нет ручки (OTA на старые линии может
+    // приехать раньше бэка): иначе бамп версии в день релиза запер бы вход.
+    try {
+      const { version } = await getConsentVersion();
+      set({ version });
+      return;
+    } catch {
+      // нет ручки (старый сервер) — угадываем, как раньше
+    }
     try {
       const docs = await getLegalDocuments();
       set({ version: pickVersion(docs) });

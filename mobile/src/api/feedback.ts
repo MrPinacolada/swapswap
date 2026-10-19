@@ -1,7 +1,8 @@
 import { api } from './client';
 
 /** Mirrors backend models/enums.FeedbackKind. */
-export type FeedbackKind = 'BUG' | 'WISH' | 'OTHER';
+// AI_IMAGE — «Пожаловаться на картинку» на кадре примерки (2.0, волна 1, требование Google Play).
+export type FeedbackKind = 'BUG' | 'WISH' | 'OTHER' | 'AI_IMAGE';
 
 /** Mirrors backend models/enums.FeedbackStatus — forward-only NEW → SEEN → DONE. */
 export type FeedbackStatus = 'NEW' | 'SEEN' | 'DONE';

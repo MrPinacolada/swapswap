@@ -16,6 +16,8 @@ import {
 } from '../api/client';
 import type { TokenOut } from '../types/auth';
 import { useConsent } from './consent';
+import { useEntryConsent } from './entryConsent';
+import { clearCachedToday } from '../lib/todayCache';
 import { useOnboarding } from './onboarding';
 
 const RT_KEY = 'swap.refresh_token';
@@ -116,8 +118,11 @@ export const useAuth = create<AuthState>((set) => ({
     // И галки согласий: они живут в памяти приложения, а не в аккаунте. Без сброса гейт
     // открывался бы следующему уже отмеченным — согласие за него дал бы предыдущий владелец.
     useConsent.getState().reset();
+    useEntryConsent.getState().reset();
     // L9: ждущие повторы свайпов — решения ЭТОГО человека; с токеном следующего им не место.
     swipeQueue.clear();
+    // 2.0: офлайн-копия «Сегодня» — образ на ЭТОМ человеке; следующему на устройстве её не видеть.
+    clearCachedToday();
     set({
       accessToken: null,
       refreshToken: null,

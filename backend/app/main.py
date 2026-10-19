@@ -38,10 +38,12 @@ from app.api import entitlements as entitlements_api
 from app.api import events as events_api
 from app.api import favorites as favorites_api
 from app.api import feedback as feedback_api
+from app.api import fit as fit_api
 from app.api import geo as geo_api
 from app.api import items as items_api
 from app.api import legal as legal_api
 from app.api import moodboard as moodboard_api
+from app.api import onboarding2 as onboarding2_api
 from app.api import ops as ops_api
 from app.api import pickup as pickup_api
 from app.api import points as points_api
@@ -52,6 +54,7 @@ from app.api import referrals as referrals_api
 from app.api import shop as shop_api
 from app.api import swipes as swipes_api
 from app.api import tg as tg_api
+from app.api import today as today_api
 from app.api import tryon as tryon_api
 from app.api import users as users_api
 from app.api import vision as vision_api
@@ -323,3 +326,6 @@ app.include_router(ops_api.router)  # D-74: /health/deep (UptimeRobot) + /admin/
 app.include_router(tg_api.router)  # D-73: Telegram-фолбэк кода входа
 app.include_router(ws_api.router)
 app.include_router(entitlements_api.router)  # SWAP 2.0, волна 0: тариф и допуски (за NEW_ACCENT)
+app.include_router(onboarding2_api.router)  # SWAP 2.0, волна 1: онбординг (за NEW_ACCENT)
+app.include_router(fit_api.router)  # SWAP 2.0, волна 1: мерки и дата рождения (за NEW_ACCENT)
+app.include_router(today_api.router)  # SWAP 2.0, волна 1: «Сегодня» (за NEW_ACCENT)

@@ -1,0 +1,91 @@
+/**
+ * Онбординг SWAP 2.0 (волна 1, `08-wave1-spec.md` §2). Зеркало `backend/app/schemas/onboarding2.py`
+ * — менять парой.
+ */
+export type OnboardingStep = 'deck' | 'photo' | 'wait' | 'reveal' | 'done';
+
+export type TryonStatus =
+  | 'none'
+  | 'queued'
+  | 'rendering'
+  | 'ready'
+  | 'partial'
+  | 'failed'
+  | 'consent_missing';
+
+/** Почему примерки входа нет: грант номера потрачен, собрать не из чего, нет своего фото,
+ * выключено, суточный потолок. */
+export type TryonReason = 'grant_used' | 'no_items' | 'no_photo' | 'disabled' | 'daily_cap';
+
+export interface OnboardingTryon {
+  look_id: number | null;
+  status: TryonStatus;
+  reason: TryonReason | null;
+  attempts: number;
+  can_retry: boolean;
+  /** Все вещи из сердец колоды — «Из того, что ты отметила», иначе «Подобрано для тебя». */
+  all_hearted: boolean;
+  titles: string[];
+  result_url: string | null;
+  video_status: string | null;
+  video_url: string | null;
+}
+
+export interface OnboardingState {
+  required: boolean;
+  step: OnboardingStep;
+  deck_done: boolean;
+  photo_skipped: boolean;
+  hearts: number;
+  has_body_photo: boolean;
+  city: string | null;
+  fit_done: boolean;
+  birth_done: boolean;
+  started_at: string | null;
+  tryon: OnboardingTryon | null;
+  /** Через сколько опросить снова; `null` — статус конечный. */
+  poll_after_ms: number | null;
+}
+
+export interface OnboardingStatePatch {
+  step: 'photo' | 'done';
+  deck_done?: boolean;
+  photo_skipped?: boolean;
+}
+
+// `refused` — модель отказалась разбирать снимок: не принимается, без «Всё равно использовать».
+export type PhotoCheckReason = 'none' | 'many' | 'crop' | 'cover' | 'dark' | 'mirror' | 'refused';
+
+export interface PhotoBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PhotoCheck {
+  ok: boolean;
+  reasons: PhotoCheckReason[];
+  boxes: PhotoBox[];
+  check: 'done' | 'skipped';
+  check_id: string | null;
+  allow_anyway: boolean;
+}
+
+/** Мерки и дата рождения (§3). Зеркало `FitRead` / `BirthRead` из `schemas/user.py`. */
+export type Figure = 'shoulders' | 'hips' | 'hourglass' | 'straight' | 'round' | 'unknown';
+
+export interface Fit {
+  figure: Figure | null;
+  height_cm: number | null;
+  size_top: string | null;
+  size_bottom: string | null;
+  size_shoe: string | null;
+}
+
+export interface Birth {
+  day: number | null;
+  month: number | null;
+  year: number | null;
+  sun_sign: string | null;
+}

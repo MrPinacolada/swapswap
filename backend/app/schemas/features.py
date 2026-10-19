@@ -37,3 +37,6 @@ class Features(BaseModel):
     #: Когда можно пересобрать мудборд; `None` — ещё не собран или уже можно.
     mood_rebuild_at: datetime | None = None
     queue_priority: bool = False
+    #: SWAP 2.0, волна 1 (§2.1): пройти онбординг 2.0. Отдельно от `UserRead.onboarding_required`
+    #: старого клиента: тот пишет версию 2 и иначе зацикливался бы на онбординге v2.
+    onboarding2_required: bool = False

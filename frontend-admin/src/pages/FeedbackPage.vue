@@ -25,7 +25,12 @@ const sending = reactive<Record<number, boolean>>({})
 // смены статуса, и набранный, но не отправленный текст не должен исчезать вместе со строкой.
 const drafts = reactive<Record<number, string>>({})
 
-const KIND: Record<FeedbackKind, string> = { BUG: 'Баг', WISH: 'Пожелание', OTHER: 'Другое' }
+const KIND: Record<FeedbackKind, string> = {
+  BUG: 'Баг',
+  WISH: 'Пожелание',
+  OTHER: 'Другое',
+  AI_IMAGE: 'Жалоба на картинку',
+}
 const STATUS: Record<FeedbackStatus, string> = { NEW: 'Новое', SEEN: 'В работе', DONE: 'Закрыто' }
 
 function draft(r: AdminFeedbackItem): string {
@@ -123,6 +128,7 @@ async function send(r: AdminFeedbackItem): Promise<void> {
         <option value="BUG">Баги</option>
         <option value="WISH">Пожелания</option>
         <option value="OTHER">Другое</option>
+        <option value="AI_IMAGE">Жалобы на картинку</option>
       </select>
     </div>
   </div>

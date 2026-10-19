@@ -286,10 +286,18 @@ async def delete_account(
             )
             if k is not None  # is_not(None) уже отфильтровал; сужение типа для mypy
         ]
+        # SWAP 2.0, волна 1 (§2.5): видео образа на её фото — то же лицо и тело.
+        tryon_keys += [
+            k
+            for k in await session.scalars(
+                select(Look.video_key).where(Look.user_id == user_id, Look.video_key.is_not(None))
+            )
+            if k is not None
+        ]
         await session.execute(
             update(Look)
             .where(Look.user_id == user_id)
-            .values(tryon_result_key=None, tryon_failed_slot=None)
+            .values(tryon_result_key=None, tryon_failed_slot=None, video_key=None)
         )
         # Одиночные примерки с 2026-07-31 тоже persist'ятся (аудит 2.4) — и точно так же несут
         # лицо и фигуру юзера. Оферта п. 6.8 обещает удаление вместе с учётной записью.

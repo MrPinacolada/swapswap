@@ -93,9 +93,10 @@ look → «из любимых» (кэш, 0 ₽) → раскладка; `budget
 ## 4. Контракты API (BA): только добавочные изменения
 
 Волна 0: `GET /me/entitlements`, в `look/tryon` поля `cached`, `budget_state`; старый путь с кредитами D-55 остаётся.
-Волна 1: `GET/PUT /onboarding/state`, `PUT /users/me/fit`, `PUT /users/me/birth`, `POST /today` (рендер при открытии),
-`POST /looks/{id}/reaction`; `/auth/request-code` принимает два согласия, старый клиент с одним не получает 422; поля
-бонуса остаются со значением 0. Волна 2: `gesture` в `ShopSkipIn`, `ui=vertical`, `POST /shop/views`, `LOOK_ONLY` у
+Волна 1 (уточнено спекой 08, 19.10): `GET/PUT /onboarding/state`, `PATCH /users/me/fit`, `PUT` и `DELETE /users/me/birth`,
+`POST /today` (рендер при открытии), `POST /wardrobe/looks/{id}/reaction`, `GET /legal/consent-version`; согласие с экрана
+номера приходит в `/auth/verify` (не в `request-code`: до кода номер не доказан), старый клиент без него не получает 422;
+поля бонуса остаются со значением 0. Волна 2: `gesture` в `ShopSkipIn`, `ui=vertical`, `POST /shop/views`, `LOOK_ONLY` у
 вещей образа, `GET /shop/missed` → пустой 200. Волна 3: `/mood/*` под `user_id`, `/stars/*`. Волна 4:
 `/stylist/messages` со статусами, `GET /stylist/memory`, `DELETE /stylist/thread`, WS `stylist:*` (проверить, что
 `useRealtime` старых клиентов игнорирует незнакомые типы). Волна 6: `/billing/subscription` (создать, отменить,

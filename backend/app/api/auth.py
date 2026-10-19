@@ -15,6 +15,7 @@ from app.core.ratelimit import Window, client_ip, enforce, ip_bucket
 from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User
 from app.schemas.auth import (
+    EntryConsentIn,
     ReactivateIn,
     RefreshIn,
     RefreshOut,
@@ -23,7 +24,13 @@ from app.schemas.auth import (
     TokenOut,
     VerifyIn,
 )
-from app.services import acquisition_service, analytics, auth_service, tg_bot_service
+from app.services import (
+    acquisition_service,
+    analytics,
+    auth_service,
+    legal_service,
+    tg_bot_service,
+)
 from app.services.sms_service import DevSmsProvider, SigmaSmsProvider, SmsProvider, SmsService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -111,6 +118,29 @@ async def request_code(
     )
 
 
+def _entry_consent(consent: EntryConsentIn | None) -> auth_service.ConsentCapture | None:
+    """SWAP 2.0, волна 1 (§1.1): галки экрана номера → согласие для журнала. Обе галки и
+    актуальная версия — иначе `None`, и человек увидит гейт согласия после входа (422 на verify не
+    бывает: вход дороже). Одна галка ПД ставит три цели — ПД, гео и передачу за рубеж (владелец
+    13.10 и 14.10; риск legal принят владельцем 19.10); в журнале это три отдельных флага, и отзыв
+    каждого отключает своё (`consent_gate`). Хэши документов — серверные."""
+    if consent is None or not (consent.pd and consent.terms):
+        return None
+    if consent.version != _settings.consent_version:
+        return None
+    return auth_service.ConsentCapture(
+        version=consent.version,
+        phone_pd=True,
+        geo_pd=True,
+        trans_border=True,
+        age18=True,
+        tos=True,
+        platform=consent.platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+        doc_hash_tos=legal_service.document_hash("tos"),
+    )
+
+
 @router.post("/verify", response_model=TokenOut)
 async def verify(
     body: VerifyIn, request: Request, sm: SessionmakerDep, redis: RedisDep
@@ -166,6 +196,7 @@ async def verify(
         body.phone,
         signup_bonus=_settings.signup_bonus_points,
         consent_version=_settings.consent_version,
+        entry_consent=_entry_consent(body.consent),
     )
     # Атрибуция «с какой рекламы пришла» (owner 2026-08-12): для НОВОГО юзера ищем клик
     # «скачать» с того же IP на лендинге за 72ч (см. acquisition_service — почему только IP и

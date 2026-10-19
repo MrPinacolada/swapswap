@@ -82,6 +82,9 @@ interface ProfileState {
    *  (`lib/onboardingV2.shouldShowOnboarding`). НЕ fail-safe-булево, как соседи: «не показать»
    *  здесь не дешевле, чем «показать» — существующим проход обязателен. */
   onboardingRequired: boolean | null;
+  /** Вход 2.0 (`08-wave1-spec.md` §2.1): `features.onboarding2_required`. `null` — блока
+   *  `features` нет (2.0 закрыт этому человеку или старый бэк). */
+  onboarding2Required: boolean | null;
   /** Слайд-анонс первым (аккаунт старше суток). Default false: без ответа новичковый набор. */
   onboardingExisting: boolean;
   /** Слайд «Твой город» последним (ни города, ни координат). Default false. */
@@ -130,6 +133,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   hintShopSwitcherSeen: true,
   hintFreeDiscSeen: true,
   onboardingRequired: null,
+  onboarding2Required: null,
   onboardingExisting: false,
   onboardingNeedsCity: false,
   accountNew: false,
@@ -207,6 +211,10 @@ export const useProfile = create<ProfileState>((set, get) => ({
       // Онбординг v2: булево берём только явное, остальное — «сервер не сказал».
       onboardingRequired:
         typeof me.onboarding_required === 'boolean' ? me.onboarding_required : null,
+      onboarding2Required:
+        typeof me.features?.onboarding2_required === 'boolean'
+          ? me.features.onboarding2_required
+          : null,
       onboardingExisting: me.onboarding_existing === true,
       onboardingNeedsCity: me.onboarding_needs_city === true,
       accountNew: me.onboarding_existing === false,

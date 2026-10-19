@@ -84,7 +84,7 @@ interface ChromeSubject {
   title: string;
   /** Ключ ресайкла полосы: по предмету, без номера кадра (B-82). */
   recyclingKey: string;
-  pill: { kind: 'points' | 'price'; label: string };
+  pill: { kind: 'points' | 'price'; label: string } | null;
   /** Подпись ручки «Подробнее» скринридеру: «о вещи» / «о товаре». */
   handleLabel: string;
   /** Чип хозяйки (вещь) — нужен весь `FeedItem` ради `OwnerAvatar`. */
@@ -156,6 +156,8 @@ type Props = CardSubjectProps & {
   onStoreFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
   /** Фрейм всего инфо-блока в координатах карточки — тап по нему открывает второй экран. */
   onInfoLayout?: (frame: { x: number; y: number; w: number; h: number }) => void;
+  /** Колода входа 2.0: товар без магазина и цены. */
+  anonymous?: boolean;
 };
 
 /**
@@ -241,7 +243,9 @@ export function CardChrome(props: Props) {
   const fit = windowFit(width);
   const count = props.kind === 'product' ? productPhotoCount(props.product) : props.item.photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
-  const subject = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
+  const base = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
+  // Колода входа 2.0 (`08-wave1-spec.md` §2.2): без магазина и цены — выбирают вкус, не покупку.
+  const subject: ChromeSubject = props.anonymous ? { ...base, store: null, pill: null } : base;
   const { facts, defects, hasTryOn } = subject;
 
   // Кадр для стекла: серверная полоса (только у товара, `pictures_meta[idx]`) и blurhash текущего
@@ -372,15 +376,19 @@ export function CardChrome(props: Props) {
       >
         {/* Пилюля: баллы розой у вещи, цена графитом у товара (материал «настоящие деньги»,
             обход §7). Метрики одни, отличается только заливка; текст белый на обеих. */}
-        <View style={[styles.pointsPill, subject.pill.kind === 'price' && styles.pricePill]}>
-          <Text
-            style={styles.pointsText}
-            numberOfLines={1}
-            maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
-          >
-            {subject.pill.label}
-          </Text>
-        </View>
+        {subject.pill ? (
+          <View style={[styles.pointsPill, subject.pill.kind === 'price' && styles.pricePill]}>
+            <Text
+              style={styles.pointsText}
+              numberOfLines={1}
+              maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
+            >
+              {subject.pill.label}
+            </Text>
+          </View>
+        ) : (
+          <View />
+        )}
         {/* D-46: try-on affordance on fit-relevant groups. Visual only — тап ловит жест деки. */}
         {hasTryOn ? <TryOnBadge compact={fit.tryOnCompact} tone={FIXED_TONE} /> : null}
       </View>

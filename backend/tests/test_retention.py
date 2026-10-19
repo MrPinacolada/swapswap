@@ -821,6 +821,7 @@ async def test_run_retention_actually_invokes_every_pass(
         "purge_session_analytics": "analytics",
         "purge_orphan_tryon_src": "tryon_src_orphans",
         "purge_orphan_tryon_composites": "tryon_composite_orphans",
+        "purge_orphan_tryon_videos": "tryon_video_orphans",
         "purge_feedback": "feedback",
         "purge_pickup_requests": "pickup_requests",
         "purge_moodboard": "moodboard",  # D-182
@@ -920,6 +921,30 @@ async def test_orphan_tryon_composites_go_but_referenced_frames_stay(
     assert "tryon/just-now.jpg" in mem_storage.store, "кадр ещё заливается — не сирота"
     assert "tryon-src/body.jpg" in mem_storage.store, "свип залез в чужой префикс"
     assert "tryon-model/figure.jpg" in mem_storage.store, "свип залез в чужой префикс"
+
+
+async def test_orphan_tryon_videos_go_but_referenced_stay(
+    sm: async_sessionmaker, mem_storage: MemoryStorageProvider
+) -> None:
+    """SWAP 2.0 (security 19.10 HIGH-1): видео на ней без строки образа — сирота с лицом и телом.
+    Удаление образа входа глушит ошибку хранилища, и без свипа ключ терялся навсегда."""
+    from app.models.look import Look
+
+    old = datetime.now(UTC) - timedelta(days=30)
+    uid = await _user(sm, "+79997770111")
+    async with sm() as s, s.begin():
+        s.add(Look(user_id=uid, kind="onboarding", video_key="tryon-video/live.mp4"))
+    for key in ("tryon-video/live.mp4", "tryon-video/lost.mp4", "tryon-video/just-now.mp4"):
+        await mem_storage.put(key, b"video", "video/mp4")
+    await mem_storage.put("tryon/frame.jpg", b"frame", "image/jpeg")
+    for key in ("tryon-video/live.mp4", "tryon-video/lost.mp4", "tryon/frame.jpg"):
+        mem_storage.put_at[key] = old
+
+    assert await retention.purge_orphan_tryon_videos(sm, mem_storage, hours=24) == 1
+    assert "tryon-video/lost.mp4" not in mem_storage.store
+    assert "tryon-video/live.mp4" in mem_storage.store
+    assert "tryon-video/just-now.mp4" in mem_storage.store
+    assert "tryon/frame.jpg" in mem_storage.store, "свип залез в чужой префикс"
 
 
 async def test_a_failing_composite_sweep_does_not_take_the_passes_after_it(

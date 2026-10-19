@@ -49,6 +49,7 @@ import { useDeals } from '../store/deals';
 import { pushCopyFor } from './pushCopy';
 import { pushNative } from './pushNative';
 import { pushEnvelopeFrom, type PushEnvelope } from './pushPayload';
+import { NEW_ACCENT } from './newAccent';
 import { routeForPush, type PushRoute } from './pushRouting';
 import { installPushTokenListener, registerForPush } from './registerForPush';
 import { track } from './telemetry';
@@ -143,6 +144,11 @@ function whenNavigatorReady(): Promise<boolean> {
 function applyRoute(route: PushRoute): void {
   switch (route.kind) {
     case 'deals':
+      if (NEW_ACCENT) {
+        // 2.0: вкладки «Избранное» нет, сделки живут отдельным экраном до выпила Даром.
+        navigationRef.navigate('Swaps');
+        break;
+      }
       // Сегмент выставляем ДО навигации: экран читает его из стора на монтировании.
       useDeals.getState().setFavTab('deals');
       navigationRef.navigate('Tabs', { screen: 'Favorites' });
@@ -168,8 +174,12 @@ function applyRoute(route: PushRoute): void {
       // `source` — для `client:product_open`, его шлёт сам экран товара (аналитика v2, волна 2).
       navigationRef.navigate('ShopProduct', { id: route.productId, source: 'push' });
       break;
+    case 'today':
+      navigationRef.navigate('Tabs', { screen: 'Today' });
+      break;
     case 'feed':
-      navigationRef.navigate('Tabs', { screen: 'Feed' });
+      // 2.0: ленты Даром нет, домашний экран для незнакомого — «Сегодня».
+      navigationRef.navigate('Tabs', { screen: NEW_ACCENT ? 'Today' : 'Feed' });
       break;
   }
 }
@@ -196,10 +206,14 @@ async function handleTap(data: unknown): Promise<void> {
   // До логина вести некуда: табов ещё нет, а `navigate` в несмонтированный навигатор — это
   // предупреждение в консоль и ничего больше. Человек и так попадёт куда надо после входа.
   if (!useAuth.getState().signedIn) return;
+  // 2.0: вход ещё идёт — вкладки под ним, уводить туда нельзя; экраны входа сами ловят готовность
+  // примерки по сокету и опросу.
+  if (NEW_ACCENT && navigationRef.getRootState()?.routes.some((r) => r.name === 'Onboarding2')) return;
   try {
     applyRoute(routeForPush(envelope.eventType, envelope.entityId, {
       wardrobeEnabled: WARDROBE_ENABLED,
       shopEnabled: SHOP_FEED,
+      newAccent: NEW_ACCENT,
     }));
   } catch {
     // навигация не должна валить приложение из-за уведомления

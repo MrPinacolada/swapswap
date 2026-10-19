@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { CodeScreen } from '../screens/auth/CodeScreen';
 import { PhoneScreen } from '../screens/auth/PhoneScreen';
+import { ConsentGate2Screen } from '../screens/consent/ConsentGate2Screen';
 import { ConsentGate } from '../screens/consent/ConsentScreen';
 import { DealChatScreen } from '../screens/deal/DealChatScreen';
 import { EventDetailScreen } from '../screens/events/EventDetailScreen';
@@ -14,12 +15,15 @@ import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { OnboardingV2Screen } from '../screens/onboarding/OnboardingV2Screen';
+import { Onboarding2Navigator } from '../screens/onboarding2/Onboarding2Navigator';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
+import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { ShopProductScreen } from '../screens/shop/ShopProductScreen';
 import { ShopLookScreen } from '../screens/shop/ShopLookScreen';
 import { ShopStoreScreen } from '../screens/shop/ShopStoreScreen';
 import { SplashScreen } from '../screens/SplashScreen';
+import { NEW_ACCENT } from '../lib/newAccent';
 import { ONBOARDING_PROFILE_WAIT_MS, shouldShowOnboarding } from '../lib/onboardingV2';
 import { SHOP_FEED } from '../lib/shopFeed';
 import { SortSession } from '../components/wardrobe/SortSession';
@@ -29,7 +33,9 @@ import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
 import { useProfile } from '../store/profile';
 import { navigationRef } from './ref';
+import { useWsConnection } from '../ws/useWsConnection';
 import { TabNavigator } from './TabNavigator';
+import { TabNavigator2 } from './TabNavigator2';
 import type { RootStackParamList } from './types';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -45,11 +51,19 @@ export function RootNavigator() {
   const profileLoaded = useProfile((s) => s.loaded);
   const profileUserId = useProfile((s) => s.userId);
   const onboardingRequired = useProfile((s) => s.onboardingRequired);
+  const onboarding2Required = useProfile((s) => s.onboarding2Required);
+  // SWAP 2.0 (`08-wave1-spec.md` §2.4): сокет на всю залогиненную ветку — вход ждёт готовность
+  // примерки ещё до вкладок. Без 2.0 сокетом по-прежнему владеют вкладки (`useRealtime`).
+  useWsConnection(NEW_ACCENT && signedIn);
+  // Вход 2.0 решает только сервер (`features.onboarding2_required`); локальных отметок нет:
+  // незавершённый вход возобновляется на своём шаге с любого устройства.
+  const showOnboarding2 = NEW_ACCENT && onboarding2Required === true;
   // B-10: show onboarding only once the persisted flag is read AND it's unseen — a returning user
   // (seen persisted) goes straight to Tabs with no interstitial flash on cold start.
   // D-0.29 (за `SHOP_FEED`): показ решает сервер (`onboarding_required` из `/users/me`), чтобы
   // существующие увидели единый проход после обновления; локальные отметки — страховка.
-  const showOnboarding = shouldShowOnboarding({
+  // 2.0 ведёт свой вход (`Onboarding2`), прежний онбординг v2 под ним не показывается.
+  const showOnboarding = !NEW_ACCENT && shouldShowOnboarding({
     shopFeed: SHOP_FEED,
     hydrated: onboardingHydrated,
     seen: onboardingSeen,
@@ -73,12 +87,17 @@ export function RootNavigator() {
     !profileWaitOver &&
     !v2Confirmed &&
     v2DoneUserId == null;
+  // 2.0: вход решает только сервер, поэтому сплэш ждёт профиль на каждом холодном старте (не
+  // дольше того же таймера) — иначе вошедшая мелькнула бы «Сегодня» до подъёма входа.
+  const holdForProfile2 =
+    NEW_ACCENT && signedIn && !consentRequired && !profileLoaded && !profileWaitOver;
+  const holding = holdForProfile || holdForProfile2;
   useEffect(() => {
-    if (!holdForProfile) return;
+    if (!holding) return;
     void useProfile.getState().refresh();
     const t = setTimeout(() => setProfileWaitOver(true), ONBOARDING_PROFILE_WAIT_MS);
     return () => clearTimeout(t);
-  }, [holdForProfile]);
+  }, [holding]);
 
   // D-0.29: ответ сервера пришёл, когда табы уже стоят (истёк таймер выше, или другой аккаунт
   // вошёл на этой установке). Стек при добавлении экрана в список СВОИ маршруты не меняет
@@ -90,9 +109,18 @@ export function RootNavigator() {
     }
   }, [showOnboarding]);
 
+  // То же для входа 2.0: сервер сказал «нужен», когда вкладки уже стоят (поздний ответ профиля).
+  useEffect(() => {
+    if (!showOnboarding2 || !navigationRef.isReady()) return;
+    const current = navigationRef.getCurrentRoute()?.name;
+    if (current !== 'ConsentGate' && navigationRef.getRootState()?.routes[0]?.name !== 'Onboarding2') {
+      navigationRef.resetRoot({ index: 0, routes: [{ name: 'Onboarding2' }] });
+    }
+  }, [showOnboarding2]);
+
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
-      {!authHydrated || holdForProfile ? (
+      {!authHydrated || holdForProfile || holdForProfile2 ? (
         // B-07: hold on the splash while the persisted refresh token revives the session, so we
         // don't flash the phone screen before a returning user is restored into the app.
         <Stack.Screen name="Splash" component={SplashScreen} />
@@ -104,9 +132,17 @@ export function RootNavigator() {
           {consentRequired ? (
             <Stack.Screen
               name="ConsentGate"
-              component={ConsentGate}
+              component={NEW_ACCENT ? ConsentGate2Screen : ConsentGate}
               options={{ gestureEnabled: false }}
             />
+          ) : NEW_ACCENT ? (
+            showOnboarding2 ? (
+              <Stack.Screen
+                name="Onboarding2"
+                component={Onboarding2Navigator}
+                options={{ gestureEnabled: false }}
+              />
+            ) : null
           ) : showOnboarding ? (
             // D-0.29: под флагом единый проход v2 (магазины, примерка, даром, баллы, город);
             // без него прежние четыре слайда. Жест назад выключен в обоих: уйти в середине нельзя.
@@ -116,7 +152,8 @@ export function RootNavigator() {
               options={{ gestureEnabled: false }}
             />
           ) : null}
-          <Stack.Screen name="Tabs" component={TabNavigator} />
+          <Stack.Screen name="Tabs" component={NEW_ACCENT ? TabNavigator2 : TabNavigator} />
+          {NEW_ACCENT ? <Stack.Screen name="Me" component={ProfileScreen} /> : null}
           <Stack.Screen name="DealChat" component={DealChatScreen} />
           {/* Примерка favorites-2026-09-15 §4в: список сделок своим экраном, из лотка «Свопы». */}
           <Stack.Screen name="Swaps" component={SwapsScreen} />

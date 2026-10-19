@@ -33,6 +33,8 @@ export type PushRoute =
   | { kind: 'shopLook' }
   /** Экран товара Shop: подешевевшая сохранённая или похожая на пропавшую (05.10). */
   | { kind: 'shopProduct'; productId: number }
+  /** SWAP 2.0: «Сегодня» — утренний образ и готовая примерка образа дня, недели, входа. */
+  | { kind: 'today' }
   /** Лента — домашний экран и приют для всего незнакомого. */
   | { kind: 'feed' };
 
@@ -43,6 +45,8 @@ export interface RouteOptions {
   /** Экраны Shop зарегистрированы только под `SHOP_FEED` (`RootNavigator`): без него пуши `shop:*`
    *  ведут в ленту, а не в несуществующий маршрут (tester 07.10, L-1). */
   shopEnabled?: boolean;
+  /** SWAP 2.0 (`08-wave1-spec.md` §5.7): `today:*` и примерка образа ведут на «Сегодня». */
+  newAccent?: boolean;
 }
 
 /**
@@ -53,8 +57,15 @@ export interface RouteOptions {
 export function routeForPush(
   eventType: string,
   entityId: number | null,
-  { wardrobeEnabled = true, shopEnabled = true }: RouteOptions = {},
+  { wardrobeEnabled = true, shopEnabled = true, newAccent = false }: RouteOptions = {},
 ): PushRoute {
+  // 2.0: утренний образ и готовая примерка — «Сегодня». Вид образа конверт не несёт (в нём только
+  // маршрут), поэтому `look:*` целиком: примерка своих образов из конструктора в 2.0 тоже начинается
+  // с «Сегодня», а Шкаф — соседняя вкладка.
+  if (newAccent && (eventType.startsWith('today:') || eventType.startsWith('look:'))) {
+    return { kind: 'today' };
+  }
+
   // Ответ команды на обращение живёт в «Сообщениях» вместе с чатом, но экран у него свой.
   if (eventType === 'feedback:replied') return { kind: 'feedback' };
 

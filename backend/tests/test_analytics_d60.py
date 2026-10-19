@@ -574,8 +574,17 @@ def test_screen_allowlist_covers_the_whole_navigation() -> None:
     nav = Path(__file__).resolve().parents[2] / "mobile/src/navigation/RootNavigator.tsx"
     if not nav.exists():  # бэкенд собирается и без мобилки рядом
         pytest.skip("mobile/ рядом нет")
-    routes = set(re.findall(r'name="([A-Za-z]+)"', nav.read_text()))
-    routes.discard("Tabs")  # контейнер: getCurrentRoute отдаёт лист, а не его
+    routes = set(re.findall(r'name="([A-Za-z0-9]+)"', nav.read_text()))
+    # SWAP 2.0: вкладки и стек входа живут своими навигаторами.
+    for extra in (
+        "mobile/src/navigation/TabNavigator2.tsx",
+        "mobile/src/screens/onboarding2/Onboarding2Navigator.tsx",
+    ):
+        path = Path(__file__).resolve().parents[2] / extra
+        if path.exists():
+            routes |= set(re.findall(r'name="([A-Za-z0-9]+)"', path.read_text()))
+    # Контейнеры: getCurrentRoute отдаёт лист, а не их. «Add» — слот диска «+», на него не уходят.
+    routes -= {"Tabs", "Onboarding2", "Add"}
     routes |= {"Feed", "Favorites", "Give", "Wardrobe", "Profile"}  # вкладки
     missing = routes - CLIENT_SCREENS
     assert not missing, f"экраны шлются, но дропаются как unknown_screen: {sorted(missing)}"

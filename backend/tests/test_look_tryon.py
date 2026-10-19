@@ -548,6 +548,7 @@ async def test_worker_full_chain_charges(
         assert look is not None and look.tryon_result_key is not None
         assert look.tryon_result_key.startswith("tryon/")
         assert look.tryon_failed_slot is None
+        assert look.render_state == "ready"  # волна 1: статус в базе, а не только метка в Valkey
 
 
 @pytest.mark.asyncio
@@ -607,6 +608,7 @@ async def test_worker_partial_after_deleted_garment_keeps_the_charge(
         # Частичный кадр тоже персистится — с пометкой, какой слот не сел.
         assert look is not None and look.tryon_result_key is not None
         assert look.tryon_failed_slot == "TOP"
+        assert look.render_state == "partial"
 
 
 @pytest.mark.asyncio
@@ -635,6 +637,8 @@ async def test_worker_first_step_failure(
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.wardrobe_tryon_used == 0  # рефанд резерва
+        look = await s.get(Look, look_id)
+        assert look is not None and look.render_state == "failed"  # волна 1: провал виден в базе
 
 
 class _ExplodingProvider:
@@ -1194,3 +1198,39 @@ async def test_a_stock_figure_chain_runs_without_any_consent(
             "стоковую фигуру не дорисовали, хотя согласия она не требует"
         )
     assert ws_events[-1]["type"] == "look:tryon_done"
+
+
+@pytest.mark.asyncio
+async def test_worker_usage_part_and_funding_for_onboarding(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """SWAP 2.0, волна 1 (§2.4 п. 5): вход пишет строки расхода своей частью и источником оплаты —
+    иначе «Деньги» записали бы примерку входа как образ на ней за D-55."""
+    from sqlalchemy import select
+
+    from app.models.feature_usage import FeatureUsage
+
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["garment-BOTTOM"] = b"g1"
+    storage.store["garment-TOP"] = b"g2"
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP"),
+        charge="",
+        kind="onboarding_look",
+        generation_mode="quality",
+        usage={"part": "onboarding", "funding": "free"},
+    )
+    async with sm() as s:
+        rows = (await s.scalars(select(FeatureUsage).where(FeatureUsage.user_id == uid))).all()
+    assert [(r.feature, r.part, r.funding, r.credits) for r in rows] == [
+        ("onboarding_look", "onboarding", "free", 3),
+        ("onboarding_look", "onboarding", "free", 3),
+    ]

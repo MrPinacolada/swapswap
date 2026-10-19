@@ -1,0 +1,633 @@
+"""«Сегодня» SWAP 2.0 (волна 1, `08-wave1-spec.md` §5).
+
+Поверх нынешнего слейта образа дня (`daily_look_service.slate`): тот же advisory-лок и одна строка
+образа на день, что у старого `GET /wardrobe/daily`. Добавлено то, чего у старого пути нет:
+
+- день по поясу города (без города — Москва), закреплённый за строкой образа: новый день — только
+  если местная дата позже последней И с прошлого образа дня прошло ≥ 12 часов (смена города не даёт
+  второе утро, BA 15, security M-4);
+- день 1 — образ входа: его показ и есть показ дня 1, второго раскрытия в тот же день нет (§19);
+- рендер на ней — только со своим фото, при выключателе «образ на мне» и согласии; у бесплатных —
+  пока не кончились открытия (05 §3–§4). Открытие засчитывает воркер по ГОТОВОМУ кадру
+  (`free_grants.bump_opening`), упавший рендер утро не тратит;
+- стена без кассы: открытия кончились — образ вещами и любимый образ на ней из кэша (§5.3);
+- вещь магазина в каждом системном образе (§27): `catalog_fill` на слот «не хватает» или «к
+  образу»;
+- образ недели в субботу (не открыла — в воскресенье) тем, кто открывал ≥ 3 раз за неделю.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
+
+from redis.asyncio import Redis
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.models.enums import LookSlot, ShopProductStatus, WardrobeSourceType
+from app.models.look import Look
+from app.models.look_item import LookItem
+from app.models.shop import ShopFavorite, ShopProduct
+from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
+from app.services import (
+    analytics,
+    catalog_fill,
+    consent_gate,
+    daily_look_service,
+    entitlements,
+    free_grants,
+    look_render,
+    look_service,
+    onboarding2_service,
+    outfit_service,
+    tryon_model,
+    wardrobe_service,
+)
+from app.services.geo import local_day
+from app.services.storage import StorageProvider
+from app.services.weather_score import Conditions
+
+#: Город по умолчанию для дня и тихих часов, когда город не указан (9ж).
+DEFAULT_CITY = "Москва"
+#: Новый «день» не раньше чем через столько после прошлого образа дня (смена пояса).
+MIN_DAY_GAP = timedelta(hours=12)
+#: Образ недели — тем, кто открывал «Сегодня» хотя бы столько дней из последних семи.
+WEEK_MIN_OPENS = 3
+WEEK_MIN_ITEMS = 3
+#: «Без фото» после стольких дней с регистрации — свёрнутая строка вместо карточки (8г).
+NO_PHOTO_LATER_DAYS = 3
+
+Screen = Literal[
+    "first_day", "first_day_meh", "no_photo", "no_photo_later", "day", "week", "wall", "empty"
+]
+TryonState = Literal["ready", "pending", "failed", "none", "wall"]
+
+
+@dataclass
+class TodayState:
+    day: date
+    screen: Screen
+    look: Look | None
+    members: list[tuple[LookItem, WardrobeItem]]
+    tryon: TryonState
+    source: Literal["fresh", "favorite", "flatlay"]
+    reveal: bool
+    wall_hint: bool
+    hero: Look | None
+    shop_product: ShopProduct | None
+    shop_role: Literal["missing", "to_look"] | None
+    shop_group: str | None
+    created: bool
+    #: Ключи кадров старых слейтов — вызывающий удаляет их после commit.
+    orphaned: list[str] | None = None
+    #: Вещи, перенесённые сегодня ростом Шкафа: вызывающий ставит им вырезку фона после commit.
+    grown: list[int] | None = None
+
+
+def today_of(user: User, settings: Settings, now: datetime) -> date:
+    """Местная дата «Сегодня» по городу (без города — Москва). На деве — со сдвигом
+    `DEV_TODAY_OFFSET_DAYS`, чтобы проверить второй, третий и четвёртый день (DoD); в проде
+    сдвига нет никогда."""
+    day = local_day(user.city or DEFAULT_CITY, now)
+    if settings.environment == "dev" and settings.dev_today_offset_days:
+        day += timedelta(days=settings.dev_today_offset_days)
+    return day
+
+
+async def _last_day_look(session: AsyncSession, user_id: int) -> Look | None:
+    look: Look | None = await session.scalar(
+        select(Look)
+        .where(
+            Look.user_id == user_id,
+            Look.kind.in_(daily_look_service.DAY_KINDS),
+            Look.daily_on.is_not(None),
+        )
+        .order_by(Look.daily_on.desc(), Look.id.desc())
+        .limit(1)
+    )
+    return look
+
+
+#: Сколько последних дней открытия «Сегодня» помнить (образ недели смотрит 7, пуш — 7).
+_OPENS_KEEP = 14
+
+
+async def note_open(session: AsyncSession, user: User, day: date) -> None:
+    """Настоящее открытие «Сегодня» человеком. Отдельной отметкой, а не по строкам образов дня:
+    слейт собирает и утренний пуш, и по строкам пуш считал бы «открывала» сам себя — и не
+    замолкал бы никогда (tester 19.10 M-5)."""
+    st = user.onboarding_state or {}
+    opens = sorted({*(st.get("today_opens") or []), day.isoformat()})[-_OPENS_KEEP:]
+    if opens != st.get("today_opens"):
+        await onboarding2_service.merge_state(session, user, {"today_opens": opens})
+
+
+def opened_since(user: User, since: date, until: date | None = None) -> int:
+    """Сколько разных дней открывала «Сегодня» в [since, until)."""
+    lo, hi = since.isoformat(), (until.isoformat() if until else "9999-12-31")
+    return sum(1 for d in (user.onboarding_state or {}).get("today_opens") or [] if lo <= d < hi)
+
+
+async def _opens_last_week(session: AsyncSession, user: User, day: date) -> int:
+    return opened_since(user, day - timedelta(days=6), day)
+
+
+def _wants_week(
+    day: date, opens_before: int, has_photo: bool, items: int, last: Look | None
+) -> bool:
+    """Суббота, а если в субботу не открывала — воскресенье (на понедельник не переносим)."""
+    if not has_photo or items < WEEK_MIN_ITEMS or opens_before + 1 < WEEK_MIN_OPENS:
+        return False
+    if day.weekday() == 5:
+        return True
+    if day.weekday() == 6:
+        saturday = day - timedelta(days=1)
+        return last is None or last.daily_on != saturday
+    return False
+
+
+async def _free_openings(
+    session: AsyncSession, settings: Settings, user: User
+) -> tuple[int, int] | None:
+    """(потрачено, положено) утр «образ на ней» у бесплатного тарифа; `None` — тариф платный."""
+    state = await entitlements.plan_of(session, user.id)
+    if state.plan != "free":
+        return None
+    used = await free_grants.counter(session, settings, phone=user.phone, name="openings_used")
+    return used, entitlements.free_openings(user.own_items_added)
+
+
+async def _hero(session: AsyncSession, user: User, seen: list[int]) -> Look | None:
+    """Героиня стены: любимый образ на ней (копия с «Нравится», с кадром), каждый — один раз;
+    любимых нет — образ входа, если он не «Не очень»."""
+    liked: Look | None = await session.scalar(
+        select(Look)
+        .where(
+            Look.user_id == user.id,
+            Look.kind == "manual",
+            Look.src_look_id.is_not(None),
+            Look.tryon_result_key.is_not(None),
+            Look.id.not_in(seen or [0]),
+        )
+        .order_by(Look.id.desc())
+        .limit(1)
+    )
+    if liked is not None:
+        return liked
+    onb = await onboarding2_service.onboarding_look(session, user.id)
+    if onb is not None and onb.reaction != "meh" and onb.tryon_result_key and onb.id not in seen:
+        return onb
+    return None
+
+
+async def _wall_hero(session: AsyncSession, user: User, day: date) -> Look | None:
+    """Героиня стены закреплена за днём: «каждый любимый один раз» — по утрам, а не по запросам.
+    Без закрепления каждый заход на вкладку (и двойной запрос холодного старта) показывал бы
+    другой «любимый» и выжигал пул за минуты (impeccable 19.10)."""
+    st = user.onboarding_state or {}
+    pin = st.get("wall_hero") or {}
+    if pin.get("day") == day.isoformat() and pin.get("id"):
+        pinned = await session.get(Look, int(pin["id"]))
+        if pinned is not None and pinned.user_id == user.id and pinned.tryon_result_key:
+            return pinned
+    seen = list(st.get("wall_seen") or [])
+    hero = await _hero(session, user, seen)
+    if hero is not None:
+        await onboarding2_service.merge_state(
+            session,
+            user,
+            {
+                "wall_seen": [*seen, hero.id][-30:],
+                "wall_hero": {"day": day.isoformat(), "id": hero.id},
+            },
+        )
+    return hero
+
+
+async def _fill_shop_slot(
+    session: AsyncSession, user: User, look: Look, members: list[tuple[LookItem, WardrobeItem]]
+) -> None:
+    """§27: вещь магазина в образе. Нет обуви — «Не хватает: обувь»; иначе «к образу» (сумка,
+    аксессуар, верхний слой). Только товары с пэкшотом; вчерашняя — не повторяется."""
+    slots = {li.slot for li, _wi in members}
+    groups = [wi.group_key for _li, wi in members if wi.group_key]
+    missing = LookSlot.FOOTWEAR if LookSlot.FOOTWEAR not in slots else None
+    yesterday = await session.scalar(
+        select(Look.shop_slot_product_id)
+        .where(
+            Look.user_id == user.id,
+            Look.kind.in_(daily_look_service.DAY_KINDS),
+            Look.id != look.id,
+            Look.shop_slot_product_id.is_not(None),
+        )
+        .order_by(Look.id.desc())
+        .limit(1)
+    )
+    res = await catalog_fill.fill(
+        session,
+        user,
+        groups,
+        missing_slot=missing,
+        limit=6,
+        exclude_ids=[int(yesterday)] if yesterday else [],
+    )
+    for prod in res.products:
+        if onboarding2_service.has_packshot(prod):
+            look.shop_slot_product_id = prod.id
+            return
+    # Знаменатель цели «≥ 95 % образов дня с вещью магазина» (§5.4, tester 19.10 M-7).
+    analytics.emit(
+        session,
+        "catalog_fill",
+        props={
+            "result": "none",
+            "reason": "no_packshot" if res.products else "no_products",
+            "slot": "missing" if missing is not None else "to_look",
+        },
+        actor=user.id,
+    )
+
+
+def _render_allowed(user: User) -> bool:
+    if not onboarding2_service.has_body_photo(user) or not user.daily_on_me_enabled:
+        return False
+    return consent_gate.foreign_allowed(user, "tryon_body", body_key=user.tryon_model_key)
+
+
+def tryon_of(look: Look) -> TryonState:
+    if look.tryon_result_key:
+        return "ready"
+    if look.render_state in ("queued", "rendering"):
+        return "pending"
+    if look.render_state in ("failed", "partial", "consent_missing"):
+        return "failed"
+    return "none"
+
+
+#: Пока своих вещей меньше — Шкаф растёт из отмеченного по одной вещи в день (§5.1, BA 14.10).
+GROW_UNTIL_OWN = 3
+#: Сколько последних сердец смотреть в поисках вещи с пэкшотом, которой ещё нет в Шкафу.
+_SAVED_SCAN = 30
+
+
+@dataclass(frozen=True)
+class Grown:
+    """Итог роста Шкафа: сколько своих вещей и какие вещи магазина перенесены сегодня (им после
+    commit ставится вырезка фона, tester 19.10 N-1)."""
+
+    own: int
+    added: list[int]
+
+
+async def grow_wardrobe(
+    session: AsyncSession,
+    storage: StorageProvider | None,
+    settings: Settings,
+    user: User,
+    day: date,
+) -> Grown:
+    """§5.1 «рост со Шкафом»: пока своих вещей меньше 3, Шкаф растёт из отмеченного по вещи в день
+    (нет подходящего отмеченного — добор каталога с пэкшотом). Без этого у новенькой после входа в
+    Шкафу три вещи образа входа, из них один состав, и со второго дня «Сегодня» пуст (H-1).
+
+    Вещь берётся не «последняя отмеченная», а та, с которой собирается новый образ (N-2): одинокий
+    верх к образу на платье или вторая сумка ничего не дают. Если из Шкафа не собирается ни одного
+    образа (отложила фото и вход прошёл без примерки), переносится целый состав тем же подборщиком,
+    что образ входа, без рендера.
+
+    Один перенос в день: отметка `grow_day` ставится до попытки, чтобы сбой картинки магазина не
+    превращался в попытку на каждое открытие."""
+    rows = await wardrobe_service.list_items(session, user_id=user.id)
+    own = sum(1 for r in rows if r.source_type == WardrobeSourceType.OWN)
+    if storage is None or own >= GROW_UNTIL_OWN:
+        return Grown(own, [])
+    if (user.onboarding_state or {}).get("grow_day") == day.isoformat():
+        return Grown(own, [])
+    await onboarding2_service.merge_state(session, user, {"grow_day": day.isoformat()})
+    have = {int(r.shop_product_id) for r in rows if r.shop_product_id}
+    wearable = await wardrobe_service.wearable_items(session, user_id=user.id, rows=rows)
+
+    picks: list[ShopProduct] = []
+    if not outfit_service.generate(wearable, None, count=1):
+        st = onboarding2_service.state_of(user)
+        hearts = await onboarding2_service.hearted(session, user.id, list(st["deck_ids"]))
+        comp = await onboarding2_service.compose(session, user, hearts)
+        for _slot, pid in comp.members if comp is not None else []:
+            prod = await session.get(ShopProduct, int(pid))
+            if prod is not None and prod.id not in have:
+                picks.append(prod)
+    else:
+        for prod in await _grow_candidates(session, user, rows, have):
+            group = await onboarding2_service._group_of(session, prod)
+            if not group:
+                continue
+            trial = [*wearable, onboarding2_service._transient(prod, group, user.id)]
+            outfits = outfit_service.generate(trial, None, count=8)
+            if any(wi.id == -prod.id for o in outfits for _slot, wi in o.members):
+                picks = [prod]
+                break
+
+    added: list[int] = []
+    for prod in picks:
+        try:
+            wi, created = await wardrobe_service.add_shop_product(
+                session,
+                storage,
+                user_id=user.id,
+                product=prod,
+                max_dim=settings.image_max_dimension,
+                max_photo_bytes=settings.max_photo_bytes,
+            )
+        except AppError:
+            continue  # картинка магазина не отдалась — завтра следующая
+        if created:
+            added.append(wi.id)
+    return Grown(own, added)
+
+
+async def _grow_candidates(
+    session: AsyncSession, user: User, rows: list[WardrobeItem], have: set[int]
+) -> list[ShopProduct]:
+    """Кандидаты роста: сначала отмеченное (последнее первым), потом добор каталога под основные
+    слоты и «к образу». Только с пэкшотом и чего ещё нет в Шкафу."""
+    out: list[ShopProduct] = []
+    saved = await session.scalars(
+        select(ShopProduct)
+        .join(ShopFavorite, ShopFavorite.product_id == ShopProduct.id)
+        .where(
+            ShopFavorite.user_id == user.id,
+            ShopProduct.status == ShopProductStatus.ACTIVE,
+        )
+        .order_by(ShopFavorite.created_at.desc())
+        .limit(_SAVED_SCAN)
+    )
+    out.extend(saved)
+    groups = [r.group_key for r in rows if r.group_key]
+    # Под каждый основной слот, включая уже занятые: второе пальто к платью — тоже новый образ.
+    for slot in (
+        LookSlot.BOTTOM,
+        LookSlot.TOP,
+        LookSlot.DRESS,
+        LookSlot.OUTERWEAR,
+        LookSlot.FOOTWEAR,
+        None,
+    ):
+        res = await catalog_fill.fill(
+            session, user, groups, missing_slot=slot, limit=3, exclude_ids=list(have)
+        )
+        out.extend(res.products)
+    seen: set[int] = set()
+    picked: list[ShopProduct] = []
+    for prod in out:
+        if prod.id in have or prod.id in seen or not onboarding2_service.has_packshot(prod):
+            continue
+        seen.add(prod.id)
+        picked.append(prod)
+    return picked
+
+
+async def open_today(
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    *,
+    render: look_render.DailyRenderEnqueuer,
+    c: Conditions | None,
+    now: datetime | None = None,
+    allow_render: bool = True,
+    storage: StorageProvider | None = None,
+) -> TodayState:
+    """`allow_render=False` — утренний пуш (§5.7): собрать образ вещами (слейт, 0 ₽) без
+    примерки; примерка — при открытии."""
+    now = now or datetime.now(UTC)
+    day = today_of(user, settings, now)
+    has_photo = onboarding2_service.has_body_photo(user)
+    if allow_render:
+        await note_open(session, user, day)
+
+    # День 1 — образ входа (§19): его показ и есть показ первого дня.
+    onb = await onboarding2_service.onboarding_look(session, user.id)
+    if onb is not None and local_day(user.city or DEFAULT_CITY, onb.created_at) >= day:
+        members = (await look_service.members_for(session, [onb.id])).get(onb.id, [])
+        return TodayState(
+            day=day,
+            screen="first_day_meh" if onb.reaction == "meh" else "first_day",
+            look=onb,
+            members=list(members),
+            tryon=tryon_of(onb),
+            source="fresh",
+            reveal=False,
+            wall_hint=False,
+            hero=None,
+            shop_product=None,
+            shop_role=None,
+            shop_group=None,
+            created=False,
+        )
+
+    last = await _last_day_look(session, user.id)
+    if (
+        last is not None
+        and last.daily_on is not None
+        and day > last.daily_on
+        and now - last.created_at < MIN_DAY_GAP
+    ):
+        day = last.daily_on  # смена пояса: прошлый образ ещё «сегодняшний»
+
+    own = GROW_UNTIL_OWN
+    grown: list[int] = []
+    if not await daily_look_service.existing(session, user.id, day):
+        g = await grow_wardrobe(session, storage, settings, user, day)
+        own, grown = g.own, g.added
+    orphaned: list[str] = []
+    picked = await daily_look_service.slate(
+        session,
+        user_id=user.id,
+        on_date=day,
+        c=c,
+        orphaned_keys=orphaned,
+        min_variety=1 if own < GROW_UNTIL_OWN else daily_look_service.MIN_VARIETY,
+    )
+    look = picked.looks[0] if picked.looks else None
+    if look is None:
+        screen: Screen = "no_photo" if not has_photo else "empty"
+        return TodayState(
+            day=day,
+            screen=screen,
+            look=None,
+            members=[],
+            tryon="none",
+            source="flatlay",
+            reveal=False,
+            wall_hint=False,
+            hero=None,
+            shop_product=None,
+            shop_role=None,
+            shop_group=None,
+            created=False,
+            grown=grown,
+        )
+
+    members = list((await look_service.members_for(session, [look.id])).get(look.id, []))
+    if picked.created:
+        opens = await _opens_last_week(session, user, day)
+        in_wardrobe = await session.scalar(
+            select(func.count()).select_from(WardrobeItem).where(WardrobeItem.user_id == user.id)
+        )
+        if _wants_week(day, opens, has_photo, int(in_wardrobe or 0), last):
+            look.kind = "week"
+        await _fill_shop_slot(session, user, look, members)
+
+    tryon = tryon_of(look)
+    wall_hint = False
+    hero: Look | None = None
+    screen = "week" if look.kind == "week" else "day"
+    if not has_photo:
+        registered = user.created_at.date() if user.created_at else day
+        screen = "no_photo_later" if (day - registered).days > NO_PHOTO_LATER_DAYS else "no_photo"
+        tryon = "none"
+    elif tryon == "none" and look.render_state is None:
+        if not allow_render or not _render_allowed(user):
+            tryon = "none"
+        else:
+            openings = await _free_openings(session, settings, user)
+            if openings is not None and openings[0] >= openings[1]:
+                tryon = "wall"
+                screen = "wall"
+                hero = await _wall_hero(session, user, day)
+            else:
+                source = tryon_model.resolve(user, settings)
+                if source is not None and not source.is_preset:
+                    outcome = await look_render.enqueue_renders(
+                        session, redis, [look], source, render
+                    )
+                    tryon = "pending" if look.id in outcome.pending else "none"
+                if openings is not None and openings[0] + 1 >= openings[1]:
+                    wall_hint = True  # это последнее бесплатное утро
+
+    reveal = tryon == "ready" and user.daily_look_revealed_on != day
+    if reveal and allow_render:
+        # Проявление — один раз в день: повторный заход и опрос показывают кадр статично (L-2).
+        user.daily_look_revealed_on = day
+    shop = (
+        await session.get(ShopProduct, look.shop_slot_product_id)
+        if look.shop_slot_product_id
+        else None
+    )
+    shop_group = None
+    if shop is not None:
+        shop_group = await onboarding2_service._group_of(session, shop)
+    has_footwear = any(li.slot == LookSlot.FOOTWEAR for li, _wi in members)
+    role: Literal["missing", "to_look"] | None = None
+    if shop is not None:
+        role = "missing" if not has_footwear and shop_group == "FOOTWEAR" else "to_look"
+    return TodayState(
+        day=day,
+        screen=screen,
+        look=look,
+        members=members,
+        tryon=tryon,
+        source="flatlay" if tryon in ("none", "wall", "failed") else "fresh",
+        reveal=reveal,
+        wall_hint=wall_hint,
+        hero=hero,
+        shop_product=shop,
+        shop_role=role,
+        shop_group=shop_group,
+        created=picked.created,
+        orphaned=orphaned,
+        grown=grown,
+    )
+
+
+# ── Подписи и строка П4 ──────────────────────────────────────────────────────────────────────
+
+_MISSING_WORD = {
+    "FOOTWEAR": "обуви",
+    "OUTERWEAR": "верхнего слоя",
+    "BAGS": "сумки",
+    "ACCESSORIES": "аксессуара",
+    "TOPS": "верха",
+    "BOTTOMS": "низа",
+    "DRESSES": "платья",
+}
+_TO_LOOK_NOUN = {
+    "FOOTWEAR": "обувь",
+    "OUTERWEAR": "верхний слой",
+    "BAGS": "сумка",
+    "ACCESSORIES": "аксессуар",
+    "TOPS": "верх",
+    "BOTTOMS": "низ",
+    "DRESSES": "платье",
+}
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def composition(
+    members: list[tuple[LookItem, WardrobeItem]],
+    shop_role: str | None,
+    shop_group: str | None,
+) -> str:
+    """Подпись полосы «Что на тебе ›» (README §19 п. 4): рост Шкафа виден на первом экране —
+    «3 вещи из отмеченного» → «1 твоя · 2 из отмеченного» → «3 твои · не хватает обуви»."""
+    own = sum(1 for _li, wi in members if wi.source_type == WardrobeSourceType.OWN)
+    other = len(members) - own
+    if own == 0:
+        text = f"{other} {_plural(other, 'вещь', 'вещи', 'вещей')} из отмеченного"
+    elif other == 0:
+        text = f"{own} {_plural(own, 'твоя', 'твои', 'твоих')}"
+    else:
+        text = f"{own} {_plural(own, 'твоя', 'твои', 'твоих')} · {other} из отмеченного"
+    if shop_role == "missing" and shop_group in _MISSING_WORD:
+        text += f" · не хватает {_MISSING_WORD[shop_group]}"
+    elif shop_role == "to_look" and shop_group in _TO_LOOK_NOUN:
+        text += f" · к образу: {_TO_LOOK_NOUN[shop_group]} из магазина"
+    return text
+
+
+#: П4: не чаще раза в 3 дня, не больше трёх раз (README §25.1).
+PUSH_ROW_EVERY = timedelta(days=3)
+PUSH_ROW_MAX = 3
+
+
+def push_row(user: User, day: date, screen: str) -> bool:
+    """Показать ли строку «Утренний образ пушем?»: не на первом дне (там шторка П1), не после
+    «Больше не предлагать», не когда утренние уже включены, раз в 3 дня, максимум трижды."""
+    if screen not in ("day", "week", "wall"):
+        return False
+    st = dict(user.push_ask_state or {})
+    if st.get("never") or st.get("morning") or int(st.get("shown", 0)) >= PUSH_ROW_MAX:
+        return False
+    last = st.get("last")
+    if last:
+        try:
+            if day - date.fromisoformat(str(last)) < PUSH_ROW_EVERY:
+                return False
+        except ValueError:
+            return True
+    return True
+
+
+def note_push_row(user: User, day: date, action: str) -> None:
+    st = dict(user.push_ask_state or {})
+    if action == "shown":
+        st["shown"] = int(st.get("shown", 0)) + 1
+        st["last"] = day.isoformat()
+    elif action == "dismissed":
+        st["never"] = True
+    elif action == "enabled":
+        st["morning"] = True
+    user.push_ask_state = st

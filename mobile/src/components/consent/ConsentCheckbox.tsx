@@ -13,6 +13,9 @@ interface Props {
   links?: ReactNode;
   /** Optional «по желанию» tag for recommended-but-not-required rows (geo / trans-border). */
   optional?: boolean;
+  /** SWAP 2.0, волна 1 (ux): подсветить неотмеченную обязательную галку после тапа по неактивной
+   * кнопке. Рамка цвета ошибки, без текста: что отметить, видно по самой строке. */
+  invalid?: boolean;
 }
 
 /** Drawn checkmark — no icon-font dependency (matches src/components/ui/icons.tsx). */
@@ -31,7 +34,15 @@ function Check() {
  * Owner-баг 2026-07-27: links живут ВНЕ тогл-Pressable — вложенный Pressable-в-Pressable на
  * ссылках глотал тапы («не тыкаются»), сам ряд при этом тоглился нормально.
  */
-export function ConsentCheckbox({ checked, onToggle, label, sublabel, links, optional }: Props) {
+export function ConsentCheckbox({
+  checked,
+  onToggle,
+  label,
+  sublabel,
+  links,
+  optional,
+  invalid,
+}: Props) {
   const toggle = () => {
     haptics.tick();
     onToggle(!checked);
@@ -47,7 +58,13 @@ export function ConsentCheckbox({ checked, onToggle, label, sublabel, links, opt
         accessibilityLabel={label}
         accessibilityHint={sublabel}
       >
-        <View style={[styles.box, checked ? styles.boxChecked : null]}>
+        <View
+          style={[
+            styles.box,
+            checked ? styles.boxChecked : null,
+            invalid && !checked ? styles.boxInvalid : null,
+          ]}
+        >
           {checked ? <Check /> : null}
         </View>
         <View style={styles.text}>
@@ -80,6 +97,7 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   boxChecked: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
+  boxInvalid: { borderColor: color.accentDeep },
   check: { width: 14, height: 12, alignItems: 'center', justifyContent: 'center' },
   // A tick built from two bars meeting at the heel — short up-left, long up-right.
   checkShort: {

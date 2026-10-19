@@ -12,11 +12,22 @@ export interface RequestCodeOut {
   channel: 'voice' | 'flashcall' | 'dev';
 }
 
+/** SWAP 2.0, волна 1 (§1.1): галки экрана номера. Хэши документов клиент не шлёт — их считает
+ * сервер. Mirrors backend `EntryConsentIn` (extra="forbid"). */
+export interface EntryConsentIn {
+  version: string;
+  pd: boolean;
+  terms: boolean;
+  platform: 'ios' | 'android';
+}
+
 export interface VerifyIn {
-  // No consent here (B-08): we authenticate first, then capture consent post-login via
-  // POST /users/me/consent. The server returns `consent_required` so the gate knows to show.
+  // Старый путь (B-08): вход без согласия, потом гейт и POST /users/me/consent. Клиент 2.0
+  // шлёт галки экрана номера в `consent`; сервер пишет их при входе и отвечает
+  // `consent_required: false`.
   phone: string;
   code: string;
+  consent?: EntryConsentIn;
 }
 
 export interface TokenOut {

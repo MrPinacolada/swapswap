@@ -8,7 +8,6 @@ import contextlib
 import json
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Annotated, Any, cast
@@ -22,9 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import (
     ActiveUser,
     BgRemovalEnqueueDep,
+    BodyCheckDep,
     CurrentUser,
     DailyRenderEnqueueDep,
-    DailyRenderEnqueuer,
     FeedBgRemovalEnqueueDep,
     LookTryOnEnqueueDep,
     RedisDep,
@@ -32,14 +31,14 @@ from app.api.deps import (
     SessionmakerDep,
     StorageDep,
     get_weather_provider,
+    require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.flags import new_accent_open
 from app.core.ratelimit import (
-    DailyLookRenderQuotaExceeded,
     Window,
     enforce,
-    enforce_daily_look_render_quota,
     enforce_look_tryon_quota,
     enforce_tryon_model_photo_quota,
     enforce_wardrobe_feed_quota,
@@ -72,6 +71,8 @@ from app.schemas.wardrobe import (
     ItemsOrderIn,
     LookItemRead,
     LookLayout,
+    LookReactionIn,
+    LookReactionOut,
     LookRead,
     LookTryOnAccepted,
     ModelPresetRead,
@@ -98,15 +99,18 @@ from app.schemas.wardrobe import (
 from app.services import (
     analytics,
     billing_service,
+    body_photo,
+    body_photo_check,
     consent_gate,
     daily_look_service,
     geo,
     look_caption,
+    look_reaction,
+    look_render,
     look_service,
     look_tryon,
     model_presets,
     outfit_service,
-    quota_hits,
     render_cache,
     shop_service,
     tg_bot_service,
@@ -781,110 +785,6 @@ async def create_look(
     return _look_to_read(look, [], storage, given_ids)  # freshly created → no members yet
 
 
-@dataclass(frozen=True)
-class _RenderOutcome:
-    """Чем кончилась попытка заказать кадры: кому картинка едет и упёрлись ли мы в дневной кап."""
-
-    #: id образов, у которых цепочка действительно поставлена (→ `DailyLookRead.tryon_pending`).
-    pending: set[int]
-    #: Дневной кап отрисовок исчерпан (→ `DailySlateRead.tryon_quota_reached`). Отдельно от пустого
-    #: `pending`, потому что пустота бывает по трём разным причинам, а объяснить человеку надо
-    #: именно эту: она временная и сама пройдёт в полночь UTC.
-    quota_reached: bool
-
-
-async def _enqueue_renders(
-    session: SessionDep,
-    redis: RedisDep,
-    looks: list[Look],
-    source: tryon_model.ModelSource,
-    render: DailyRenderEnqueuer,
-) -> _RenderOutcome:
-    """Поставить отрисовку образов слейта — по одному разу на образ. Возвращает id тех, у кого
-    картинка действительно ЕДЕТ, и признак упора в дневной кап.
-
-    План строится тем же `build_plan`, что у ручной примерки: расхождение означало бы, что карточка
-    и примерка рисуют разные образы. Оба денежных предохранителя ручного пути тоже здесь: длина
-    цепочки и дневной кап.
-
-    Упор в кап — не ошибка запроса: слейт человек получает как обычно, просто без новой картинки.
-    Тот же принцип, что у отказа по трансграничному согласию (см. `daily_slate`; с D-122 он бьёт
-    только по своему фото).
-
-    ⚠️ И ровно поэтому набор возвращается наружу. «Отдадим слейт без картинки» — половина решения:
-    вторая половина в том, что клиент обязан ОТЛИЧИТЬ её от «картинка едет». Он этого не умел и
-    рисовал спиннер «Образ готовится» на любой карточке с пустым кадром, то есть при упоре в кап
-    человек смотрел на вечную загрузку того, что не приедет никогда, до самой смены суток. Здесь и
-    только здесь известно, чем кончилась попытка, — отсюда `DailyLookRead.tryon_pending`.
-    """
-    pending = [lk for lk in looks if lk.tryon_result_key is None]
-    if not pending:
-        return _RenderOutcome(set(), False)
-    # Выключатель отрисовки (`DAILY_LOOK_RENDER_ENABLED=false`). До маркера и до квоты: ни то, ни
-    # другое трогать нельзя, иначе после включения первое открытие упёрлось бы в «уже поставлено»
-    # или в сожжённый впустую бакет. Наружу — «кадра не будет, и это не кап»: клиент рисует
-    # раскладку вещей, а не спиннер и не подпись про лимит.
-    if not _settings.daily_look_render_enabled:
-        return _RenderOutcome(set(), False)
-    enqueued: set[int] = set()
-    members = await look_service.members_for(session, [lk.id for lk in pending])
-    for lk in pending:
-        plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members.get(lk.id, [])])
-        if not plan:
-            continue  # нечего надевать (например, только сумка) — платить не за что
-        # Тот же кап длины цепочки, что у ручной примерки (`start_look_tryon` → 422
-        # look_tryon_too_many). Шаг цепочки — это ПЛАТНЫЙ вызов fashn, а слоистый образ (D-98:
-        # платье поверх верха и низа, плюс верхняя одежда и обувь) даёт пять шагов при капе в
-        # четыре. Кап стоял только на ручном пути, хотя план строит один и тот же `build_plan`.
-        #
-        # Здесь режем, а не отвергаем: образ собрали МЫ, человек его не выбирал, и отказ означал бы
-        # «предложили комплект, но показывать не будем». Режется ХВОСТ — порядок цепочки идёт от
-        # тела наружу, и обрезать голову значит надевать пальто на голое тело.
-        plan = plan[: _settings.wardrobe_tryon_chain_max_garments]
-        # Маркер «уже поставлено». `nx` — атомарная защита от двух параллельных открытий экрана;
-        # срок заведомо длиннее цепочки (она идёт минуты), чтобы повтор не удвоил счёт, но и не
-        # вечный — иначе сорвавшийся рендер никогда бы не попробовали заново.
-        if not await redis.set(_RENDER_MARK.format(look_id=lk.id), "1", nx=True, ex=1800):
-            # Маркер уже стоит — цепочку поставил предыдущий запрос, и она идёт прямо сейчас.
-            # Для клиента это «картинка едет», а не «её не будет»: карточка ждёт по делу.
-            enqueued.add(lk.id)
-            continue
-        # Дневной кап — ПОСЛЕ маркера и ДО постановки. Порядок не косметика: бакет считает только
-        # допущенные, а до маркера мы ещё не знаем, будет ли новая цепочка вообще. Человек,
-        # заглянувший в гардероб пять раз за утро, доходит сюда все пять раз — проверка выше сожгла
-        # бы бюджет за четыре рендера, которых не было.
-        try:
-            await enforce_daily_look_render_quota(redis, _settings, user_id=lk.user_id)
-        except DailyLookRenderQuotaExceeded:
-            # Маркер снимаем: он значит «отрисовка поставлена», а её не поставили. Оставить —
-            # значит запретить рендер этого образа ещё на полчаса и после того, как кап перестанет
-            # быть при чём (сутки сменились, человек сменил фигуру).
-            with contextlib.suppress(Exception):
-                await redis.delete(_RENDER_MARK.format(look_id=lk.id))
-            # D-138 (draft): отказ проглочен и до обработчика ошибок не дойдёт — «упёрлись в
-            # лимит» пишем здесь сами (BA 02 AC-12). Своей сессией, а не сессией запроса: в ней
-            # сейчас несохранённый слейт, и коммит посреди выдачи — не место для учёта.
-            await quota_hits.record_detached(lk.user_id, "daily_look")
-            # `enqueued` намеренно не пополняем — ни этим образом, ни теми, до кого не дошли:
-            # кап дневной и общий на юзера, остальным он откажет так же. Пустое место в наборе и
-            # есть тот самый сигнал «картинки не будет», ради которого он возвращается.
-            #
-            # А вот ПОЧЕМУ её не будет, из пустого места не следует: ровно так же выглядят «своё
-            # фото без согласия на трансграничную передачу» и «в образе нечего надевать». Для
-            # человека это три разных новости — одна чинится согласием, вторая не чинится никак,
-            # третья пройдёт сама в полночь UTC. Отсюда отдельный признак наружу.
-            return _RenderOutcome(enqueued, True)
-        await render(
-            lk.user_id,
-            lk.id,
-            source.key,
-            [dict(step.__dict__) for step in plan],
-            source.generation_mode,
-        )
-        enqueued.add(lk.id)
-    return _RenderOutcome(enqueued, False)
-
-
 def _note_of(
     members: list[tuple[LookItem, WardrobeItem]], snap: WeatherSnapshot | None
 ) -> str | None:
@@ -1018,9 +918,7 @@ async def set_tryon_model_preset(
     key = model_presets.key_of(body.preset_id)
     if key is None:
         raise AppError("model_preset_unknown", "Такой фигуры нет.", 422)
-    old = user.tryon_model_key
-    user.tryon_model_key = key
-    stale_frames = await _purge_frames_of(session, user.id, old)
+    old, stale_frames = await body_photo.adopt_model(session, user=user, key=key)
     await session.commit()
     await render_cache.drop_objects(storage, stale_frames)
     # Сегодняшние кадры НЕ сбрасываем (D-123, решение владельца): «смена фигуры в пределах суток
@@ -1035,7 +933,7 @@ async def set_tryon_model_preset(
     # Кадр при этом не «замораживается» насовсем: если его ещё НЕТ (цепочка сорвалась, маркер
     # истёк, упёрлись в дневной кап), следующее открытие гардероба честно пробует снова — и уже
     # на текущей фигуре, потому что она берётся в момент постановки.
-    await _drop_own_photo(storage, old)
+    await body_photo.drop_own_photo(storage, old)
     return _model_read(user, storage)
 
 
@@ -1045,6 +943,7 @@ async def set_tryon_model_photo(
     session: SessionDep,
     storage: StorageDep,
     redis: RedisDep,
+    checker: BodyCheckDep,
     photo: Annotated[UploadFile, File()],
 ) -> TryOnModelRead:
     """Загрузить СВОЁ фото как модель.
@@ -1060,39 +959,43 @@ async def set_tryon_model_photo(
     # D-142: бакет СВОЙ, а не общий со шкафом. Общим он был исторически, и от этого отказ на смене
     # фигуры съедал бюджет пополнения гардероба, хотя в очередь эта ручка не ставит ничего.
     await enforce_tryon_model_photo_quota(redis, _settings, user_id=user.id)
-    raw = await read_upload_capped(photo, _settings.max_photo_bytes)
-    if not raw or len(raw) > _settings.max_photo_bytes:
-        raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
-    data, content_type, ext = await process_image_async(raw, _settings.image_max_dimension)
-    key = storage_key(ext, "tryon-model")
-    await storage.put(key, data, content_type)
-
-    old = user.tryon_model_key
-    user.tryon_model_key = key
-    stale_frames = await _purge_frames_of(session, user.id, old)
+    data, content_type, ext = await body_photo.read_photo(photo, _settings)
+    if new_accent_open(_settings, user_id=user.id, phone=user.phone):
+        await _check_body_photo_2_0(session, checker, user, data, content_type)
+    key = await body_photo.put_model_photo(storage, data, content_type, ext)
+    old, stale_frames = await body_photo.adopt_model(session, user=user, key=key)
     await session.commit()
-    await render_cache.drop_objects(storage, stale_frames)
     # Сегодняшние кадры не сбрасываем — та же причина, что у выбора готовой фигуры (D-123).
-    await _drop_own_photo(storage, old)
+    await body_photo.after_switch(storage, old, stale_frames)
     return _model_read(user, storage)
 
 
-async def _purge_frames_of(session: AsyncSession, user_id: int, old_key: str | None) -> list[str]:
-    """SWAP 2.0, волна 0 (§2.4): прежнее СВОЁ фото уходит — уходят и кадры кэша цепочки,
-    нарисованные на нём (производные фото тела, ПД). Кадры на готовой фигуре — наш сток, их не
-    трогаем: вернувшись к той же фигуре, человек снова попадёт в кэш."""
-    if not old_key or model_presets.is_preset_key(old_key):
-        return []
-    return await render_cache.purge_user(session, user_id)
-
-
-async def _drop_own_photo(storage: StorageProvider, key: str | None) -> None:
-    """Убрать прежнее СВОЁ фото. Готовые фигуры не трогаем — они общие. Best-effort: не удалилось
-    — не повод валить запрос, объект подберёт ретеншн."""
-    if not key or model_presets.is_preset_key(key):
-        return
-    with contextlib.suppress(Exception):
-        await storage.delete(key)
+async def _check_body_photo_2_0(
+    session: AsyncSession, checker: Any, user: User, data: bytes, content_type: str
+) -> None:
+    """2.0: своё фото тела проходит ту же проверку, что на входе (§2.3) — иначе снимок с чужими
+    людьми, переснятый с «Сегодня», становился бы моделью и уходил в fashn (security 19.10 M-3).
+    «Всё равно использовать» здесь нет: отказ — 422 с причиной, экран предлагает другое фото."""
+    if consent_gate.is_demo_2_0(user):
+        raise AppError("demo_body_photo", "В демо-аккаунте примерка только на готовой фигуре.", 403)
+    if not consent_gate.foreign_allowed(user, "body_check"):
+        raise AppError("consent_required", "Нужно согласие на передачу фото.", 403)
+    result = await checker.check(image=data, mime=content_type)
+    if result.check == "done":
+        session.add(
+            FeatureUsage(
+                feature="body_check", user_id=user.id, calls=1, part="photo", funding="free"
+            )
+        )
+        await session.commit()
+    if not result.ok:
+        first = result.reasons[0] if result.reasons else body_photo_check.REFUSED
+        raise AppError(
+            "photo_check_failed",
+            body_photo_check.REASON_TEXT.get(first, body_photo_check.REASON_TEXT["none"]),
+            422,
+            details={"reasons": list(result.reasons)},
+        )
 
 
 def _model_read(user: User, storage: StorageProvider) -> TryOnModelRead:
@@ -1198,10 +1101,14 @@ async def daily_slate(
     # карточки, и различать их обязан сервер: клиент видит только пустое поле и до этой правки
     # рисовал на нём вечный спиннер. Без согласия набор пуст целиком, и это правильно — рендера
     # не будет, значит и ждать нечего.
-    rendering = _RenderOutcome(set(), False)
+    rendering = look_render.RenderOutcome(set(), False)
     source = tryon_model.resolve_or_default(user, _settings)
-    if looks and tryon_model.foreign_render_allowed(user, source):
-        rendering = await _enqueue_renders(session, redis, looks, source, render)
+    # SWAP 2.0, волна 1 (§5.1, architect 7): людям 2.0 рендер ставит только «Сегодня»
+    # (`POST /today`) — там счётчик открытий, стена и выключатель «образ на мне». Этот старый путь
+    # ставил бы цепочку мимо всех трёх: обход стены и двойной расход. Слейт он по-прежнему отдаёт.
+    old_path_renders = not new_accent_open(_settings, user_id=user.id, phone=user.phone)
+    if looks and old_path_renders and tryon_model.foreign_render_allowed(user, source):
+        rendering = await look_render.enqueue_renders(session, redis, looks, source, render)
 
     members = await look_service.members_for(session, [lk.id for lk in looks])
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
@@ -1337,11 +1244,11 @@ async def rename_look(
 async def delete_look(
     look_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> Response:
-    tryon_key = await look_service.delete_look(session, user_id=user.id, look_id=look_id)
+    keys = await look_service.delete_look(session, user_id=user.id, look_id=look_id)
     await session.commit()
-    if tryon_key:  # best-effort ПОСЛЕ commit: строка уже удалена, файл не должен осиротеть
+    for key in keys:  # best-effort ПОСЛЕ commit: строка уже удалена, файл не должен осиротеть
         with contextlib.suppress(Exception):
-            await storage.delete(tryon_key)
+            await storage.delete(key)
     return Response(status_code=204)
 
 
@@ -1433,6 +1340,54 @@ async def save_daily_look(
     return await _read_look(session, storage, copy, given_ids)
 
 
+@router.post(
+    "/looks/{look_id}/reaction",
+    response_model=LookReactionOut,
+    dependencies=[Depends(require_new_accent_enabled)],
+)
+async def react_to_look(
+    look_id: int,
+    body: LookReactionIn,
+    user: ActiveUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+) -> LookReactionOut:
+    """SWAP 2.0, волна 1 (§4): «Нравится / Не очень» на образе входа, дня или недели. На чужой
+    образ — 404; та же реакция — no-op. «Нравится» на образе дня кладёт копию в Шкаф (кадр
+    копируется под новым ключом, как у «Сохранить»); «Отменить» снимает только свою копию."""
+    await enforce(redis, [Window(f"rl:look_reaction:{user.id}", 30, 60)])
+    res = await look_reaction.react(
+        session,
+        user_id=user.id,
+        look_id=look_id,
+        reaction=body.reaction,
+        reasons=body.reasons,
+        max_looks=_settings.wardrobe_max_looks,
+    )
+    if res.copy is not None and res.copy_src_key and res.copy.tryon_result_key is None:
+        ext = res.copy_src_key.rsplit(".", 1)[-1] if "." in res.copy_src_key else "jpg"
+        dst = storage_key(ext, "tryon")
+        copied = False
+        with contextlib.suppress(Exception):
+            await storage.copy(res.copy_src_key, dst)
+            copied = True
+        if copied:
+            res.copy.tryon_result_key = dst
+            res.copy.tryon_failed_slot = None
+    await session.commit()
+    for key in res.doomed_keys:
+        with contextlib.suppress(Exception):
+            await storage.delete(key)
+    look = res.look
+    return LookReactionOut(
+        look_id=look.id,
+        reaction=look.reaction,
+        reasons=list(look.reaction_reasons or []),
+        saved_look_id=res.copy.id if res.copy is not None else None,
+    )
+
+
 @router.put("/looks/{look_id}/mannequin", response_model=LookRead)
 async def set_look_mannequin(
     look_id: int,
@@ -1480,10 +1435,6 @@ async def set_look_layout(
 # Страховочный TTL in-flight-лока примерки: цепочка ≤ ~3×60с; лок снимает воркер в finally,
 # TTL спасает только от жёсткой смерти воркера (иначе юзер залипнет навсегда).
 _TRYON_INFLIGHT_TTL_SEC = 15 * 60
-
-#: §3.3: «отрисовка этого образа уже поставлена». Не в БД, потому что это состояние очереди, а не
-#: продукта: живёт минуты, самовосстанавливается по сроку и не переживает смысла.
-_RENDER_MARK = "look:daily_render:{look_id}"
 
 
 @router.post("/looks/{look_id}/tryon", response_model=LookTryOnAccepted, status_code=202)
@@ -1684,3 +1635,10 @@ async def remove_look_item(
     await session.commit()
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
     return await _read_look(session, storage, look, given_ids)
+
+
+# SWAP 2.0, волна 1 (§5): «Сегодня» рисует образ так же, как Шкаф, — одной сборкой карточки и
+# одной строкой «почему так». Публичные имена для `api/today.py`, чтобы не дублировать сборку.
+look_to_read = _look_to_read
+note_of = _note_of
+

@@ -342,9 +342,16 @@ class SmsService:
         return code, s.sms_resend_cooldown_sec
 
     async def _store_code(self, phone: str, code: str) -> None:
-        """Живой код + свежий бюджет попыток. Вытесняет метку «сессия без кода»: код есть."""
-        await self._redis.set(self._k("code", phone), code, ex=self._s.sms_code_ttl_sec)
-        await self._redis.delete(self._k("att", phone), self._k("pending", phone))
+        """Живой код + свежий бюджет попыток. Вытесняет метку «сессия без кода»: код есть.
+
+        Одной транзакцией MULTI/EXEC (волна 1 SWAP 2.0, §1.4): раньше код писался ДО сброса
+        счётчика, и запросы, успевшие в этот зазор, списывали попытку со старого счётчика, а
+        сравнивали уже новый код — до 10 сравнений на свежий код на стенде `h1_reissue_probe.py`.
+        """
+        async with self._redis.pipeline(transaction=True) as tx:
+            tx.delete(self._k("att", phone), self._k("pending", phone))
+            tx.set(self._k("code", phone), code, ex=self._s.sms_code_ttl_sec)
+            await tx.execute()
 
     async def verify_code(self, phone: str, code: str) -> None:
         """Raise on lockout / expiry / mismatch. Success burns the code + counters."""
@@ -354,28 +361,37 @@ class SmsService:
             wait = await self._ttl(lock_key)
             raise SmsRateLimited("Слишком много попыток. Попробуй позже.", wait)
 
-        # Security review 2026-10-19 (H-1, доработка по подписи волны 0): попытка списывается
-        # атомарным INCR ДО того, как код вообще прочитан, а счётчик на замке НЕ стирается.
-        # Первая правка читала код до INCR и стирала счётчик на замке: запрос, прочитавший код
-        # раньше замка, получал свежий счётчик и сравнивал свою старую копию — поток запросов
-        # со сдвигом давал 46–142 сравнения на код вместо пяти (стенд security-reviewer).
-        # Теперь каждое сравнение стоит после собственного INCR монотонного счётчика: сравнить
-        # код успевают не больше `sms_max_verify_attempts` запросов, в каком бы порядке их ни
-        # обслужили. Счётчик живёт, пока жив код (TTL обновляется), и сбрасывается только новым
-        # кодом (`_store_code`) или успешным входом.
+        # Security review 2026-10-19 (H-1, доработка по подписи волны 0 и её повторной проверке).
+        # Каждое сравнение стоит после СОБСТВЕННОГО атомарного INCR монотонного счётчика и
+        # сравнивает код, прочитанный ПОСЛЕ этого INCR: сравнить код успевают не больше
+        # `sms_max_verify_attempts` запросов, в каком бы порядке их ни обслужили. Счётчик на
+        # замке не стирается; сбрасывается только новым кодом (`_store_code`) или успешным входом.
+        #
+        # Волна 1 SWAP 2.0 (§1.4): без `DECR`. Раньше попытку без живого кода возвращали
+        # декрементом, и если между INCR и DECR новый код успевал сбросить счётчик, тот уходил в
+        # −1 — до 7–9 сравнений на свежий код (стенд `h1_reissue_probe.py`). Теперь сначала
+        # проверяем, что код вообще есть: без кода попытка не тратится, потому что её и не
+        # списывали, и возвращать нечего.
+        code_key = self._k("code", phone)
+        if not await self._redis.exists(code_key):
+            raise SmsCodeExpired()
         att_key = self._k("att", phone)
-        attempts = await self._redis.incr(att_key)
-        await self._redis.expire(att_key, s.sms_code_ttl_sec)
+        # INCR и чтение кода — одной транзакцией (security 19.10 L-3): перевыпуск кода между ними
+        # сравнил бы попытки старой серии с новым кодом.
+        pipe = self._redis.pipeline(transaction=True)
+        pipe.incr(att_key)
+        pipe.expire(att_key, s.sms_code_ttl_sec)
+        pipe.get(code_key)
+        attempts, _expired, stored = await pipe.execute()
+        attempts = int(attempts)
         if attempts > s.sms_max_verify_attempts:
             await self._redis.set(lock_key, "1", ex=s.sms_lockout_sec)
-            await self._redis.delete(self._k("code", phone), self._k("pending", phone))
+            await self._redis.delete(code_key, self._k("pending", phone))
             raise SmsRateLimited("Слишком много попыток. Попробуй позже.", s.sms_lockout_sec)
 
-        stored = await self._redis.get(self._k("code", phone))
         if stored is None:
-            # Кода нет — сравнения не было, попытку возвращаем: иначе догадки по номеру без
-            # живого кода сжигали бы бюджет следующего кода (security 2026-09-30, остаток H-1).
-            await self._redis.decr(att_key)
+            # Код истёк между проверкой и чтением. Попытка уже списана, и это честно: возврат
+            # декрементом и был той дырой, которую закрываем.
             raise SmsCodeExpired()
 
         if not hmac.compare_digest(str(stored), code):
@@ -418,7 +434,13 @@ async def code_for_verified_telegram(redis: Redis, s: Settings, phone: str) -> s
     if not await redis.getdel(SmsService._k("pending", phone)):
         return None
     fresh = f"{secrets.randbelow(10**s.sms_code_length):0{s.sms_code_length}d}"
-    if not await redis.set(code_key, fresh, ex=s.sms_code_ttl_sec, nx=True):
+    # Новый код — свежий бюджет попыток, как в `_store_code`. Безопасно: вызывающий уже доказал
+    # владение номером через Telegram. Без сброса попытки по прошлому коду съели бы бюджет этого.
+    async with redis.pipeline(transaction=True) as tx:
+        tx.delete(SmsService._k("att", phone))
+        tx.set(code_key, fresh, ex=s.sms_code_ttl_sec, nx=True)
+        _, stored = await tx.execute()
+    if not stored:
         # Гонка с параллельным /request-code: он успел завести свой код — отдаём его.
         raced = await redis.get(code_key)
         return str(raced) if raced is not None else None

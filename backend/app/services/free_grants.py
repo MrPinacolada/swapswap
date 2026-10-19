@@ -133,3 +133,61 @@ async def counter(
         return 0
     granted = await session.scalar(select(FreeGrant.granted).where(FreeGrant.phone_hmac == marker))
     return int((granted or {}).get(name, 0))
+
+
+async def release(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    kind: GrantKind,
+) -> None:
+    """Вернуть грант `kind`, выданный, но не потраченный (SWAP 2.0, волна 1, §2.4 п. 7): примерка
+    входа сорвалась ДО вызова провайдера — отозванное согласие, ошибка постановки, ни одной
+    вещи. Без возврата сбой нашей очереди сжигал бы человеку бесплатный вход навсегда."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return
+    row = await session.scalar(
+        select(FreeGrant).where(FreeGrant.phone_hmac == marker).with_for_update()
+    )
+    if row is None or kind not in (row.granted or {}):
+        return
+    row.granted = {k: v for k, v in (row.granted or {}).items() if k != kind}
+
+
+async def bump_opening(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    day: str,
+) -> int:
+    """Засчитать утро «образ на ней» за день `day` (ISO) — один раз на день (волна 1, §5.2).
+
+    Засчитывает воркер по ГОТОВОМУ кадру: упавший рендер утро не тратит, а повтор после истёкшей
+    метки не тратит второе (BA 14, architect 9). Возвращает `openings_used` после засчёта. Без
+    соли (дев) — 0, счётчик не ведётся."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return 0
+    await session.execute(
+        pg_insert(FreeGrant)
+        .values(phone_hmac=marker, granted={})
+        .on_conflict_do_nothing(index_elements=["phone_hmac"])
+    )
+    row = await session.scalar(
+        select(FreeGrant).where(FreeGrant.phone_hmac == marker).with_for_update()
+    )
+    if row is None:  # недостижимо после upsert
+        return 0
+    granted = dict(row.granted or {})
+    days = [str(d) for d in granted.get("openings_days", [])]
+    used = int(granted.get("openings_used", 0))
+    if day in days:
+        return used
+    # Хвост из последних дат: идемпотентности нужен только недавний день, а журнал не растёт.
+    granted["openings_days"] = [*days, day][-14:]
+    granted["openings_used"] = used + 1
+    row.granted = granted
+    return used + 1

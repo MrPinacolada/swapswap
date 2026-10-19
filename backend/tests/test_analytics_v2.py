@@ -1161,7 +1161,7 @@ async def test_crm_activity_counts_shop_and_ignores_daily_looks(
     mod = await _user(sm, "+79995583152", is_moderator=True)
     async with sm() as s, s.begin():
         s.add(ShopInteraction(user_id=shopper, outcome=ShopInteractionOutcome.HEART, lane="ADULT"))
-        s.add(Look(user_id=daily, title="Образ дня", daily_on=date.today()))
+        s.add(Look(user_id=daily, title="Образ дня", daily_on=date.today(), kind="daily"))
         s.add(Look(user_id=shopper, title="Свой"))
         for _ in range(2):
             s.add(
@@ -1247,7 +1247,9 @@ async def test_active_people_one_definition_everywhere(
                 created_at=_msk(today - timedelta(days=30), 23, 59),
             )
         )
-        s.add(Look(user_id=daily, title="Образ дня", daily_on=today, created_at=now_msk))
+        s.add(
+            Look(user_id=daily, title="Образ дня", daily_on=today, kind="daily", created_at=now_msk)
+        )
         s.add(ShopInteraction(user_id=seed, outcome=ShopInteractionOutcome.SKIP, lane="ADULT"))
         s.add(ShopOutIntent(user_id=crm))
         s.add(
@@ -1362,7 +1364,7 @@ async def test_one_rule_who_counts_everywhere(
             s.add(heart(uid, now))
         s.add(heart(shopper, now - timedelta(days=5)))
         s.add(heart(gone, now - timedelta(days=10)))
-        s.add(Look(user_id=daily, title="Образ дня", daily_on=today, created_at=now))
+        s.add(Look(user_id=daily, title="Образ дня", daily_on=today, kind="daily", created_at=now))
     want = (1, 2, 3)  # день, 7 дней, 30 дней: normal; + shopper; + gone
 
     # 1. Модуль.
@@ -1859,6 +1861,7 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ("client:daily_seen", {"state": "rotation_exhausted", "count": 0, "own": 2}),
     ("client:daily_seen", {"state": "absent", "count": 0, "own": 0}),
     ("client:push_primer_shown", {"trigger": "first_item"}),
+    ("client:push_primer_shown", {"trigger": "onboarding_wait"}),
     ("client:push_primer_shown", {"trigger": "shop_heart", "kind": "ask", "step": 1, "cycle": 0}),
     ("client:push_permission", {"granted": False, "trigger": "banner"}),
     (
@@ -1992,14 +1995,20 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
 
 # SWAP 2.0, волна 0 (§3.9): события клиента 2.0 — заведены заранее, мобилка 2.0 шлёт их по волнам.
 MOBILE_PAYLOADS += [
-    ("client:onboarding_step", {"step": 3}),
+    ("client:onboarding_step", {"step": 3, "t": "5_15"}),
     ("client:onboarding_photo", {"ok": False, "reason": "dark"}),
     ("client:reveal_shown", {"kind": "video"}),
-    ("client:reveal_reaction", {"reaction": "meh", "reasons": "fit,color"}),
+    (
+        "client:reveal_reaction",
+        {"reaction": "meh", "reasons": "fit,color", "layout": 1, "t": "lt5"},
+    ),
     ("client:today_open", {"open_count": 2, "cached": False, "source": "fresh"}),
-    ("client:look_shown", {"kind": "daily", "has_shop_slot": True}),
-    ("client:look_reaction", {"kind": "week", "reaction": "like"}),
-    ("client:wall_shown", {"trigger": "openings", "open_count": 3, "plan": "free"}),
+    ("client:look_shown", {"kind": "daily", "has_shop_slot": True, "shop_slot": "missing"}),
+    ("client:look_reaction", {"kind": "week", "reaction": "like", "surface": "today"}),
+    (
+        "client:wall_shown",
+        {"trigger": "openings", "open_count": 3, "plan": "free", "zero_liked": False},
+    ),
     ("client:wall_dismissed", {"trigger": "openings"}),
     ("client:tryon_counter_shown", {"left": 2, "total": 4, "surface": "feed"}),
     ("client:new_item_rendered", {"reserve": True, "own_item_n": 3}),

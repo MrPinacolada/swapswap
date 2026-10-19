@@ -36,10 +36,12 @@ from app.models.item import Item
 from app.models.user import User, is_admin_phone
 from app.schemas.item import FeedItemRead
 from app.schemas.user import (
+    BirthRead,
     BlockedUserRead,
     ConsentIn,
     FeedPositionIn,
     FeedPositionRead,
+    FitRead,
     OnboardingFacts,
     PublicProfileRead,
     TelegramConsentIn,
@@ -184,6 +186,14 @@ async def me(
     settings = get_settings()
     if new_accent_open(settings, user_id=user.id, phone=user.phone):
         out.features = await entitlements_view.build(session, redis, sm, settings, user)
+        # Волна 1 (§3): мерки и дата — только себе и только людям 2.0.
+        out.fit = FitRead.model_validate(user, from_attributes=True)
+        out.birth = BirthRead(
+            day=user.birth_day,
+            month=user.birth_month,
+            year=user.birth_year,
+            sun_sign=user.sun_sign,
+        )
     return out
 
 

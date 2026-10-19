@@ -332,3 +332,9 @@ class User(Base, IdCreatedMixin):
     own_items_added: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # ── SWAP 2.0, волна 1 (w1-m1) ──
+    # Серверный шаг онбординга 2.0: `{step, deck_done, photo_skipped, photo_rejects, look_id,
+    # started_at}` (`services/onboarding2_service.py`). Пишет только API, условным UPDATE.
+    onboarding_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Строка П4 «Утренний образ пушем?» и флаг утренних пушей: `{shown, last, never, morning}`.
+    push_ask_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

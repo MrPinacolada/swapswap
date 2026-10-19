@@ -572,6 +572,7 @@ async def test_old_slates_take_their_rendered_frames_with_them(
             # Местная дата города человека, а НЕ date.today() и не UTC: с волны 0 SWAP 2.0 подбор
             # живёт по ней (§3.3), а с полуночи до трёх ночи МСК UTC отстаёт на сутки.
             daily_on=_today() - timedelta(days=daily_look_service.LOOKBACK_DAYS + 1),
+            kind="daily",
             tryon_result_key=stale_key,
         )
         s.add(lk)
@@ -1374,7 +1375,7 @@ async def test_a_five_piece_layered_look_is_still_cut_to_the_paid_chain_cap(
         LookSlot.FOOTWEAR: await _add(api, uid, "FOOTWEAR"),
     }
     async with sm() as s, s.begin():
-        look = Look(user_id=uid, daily_on=_today())
+        look = Look(user_id=uid, daily_on=_today(), kind="daily")
         s.add(look)
         await s.flush()
         for slot, item_id in by_slot.items():
@@ -2169,3 +2170,80 @@ async def test_the_render_switch_turns_off_frames_but_not_the_slate(
     on = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert len(renders.jobs) == 1, "после включения кадр не заказан"
     assert on["looks"][0]["tryon_pending"] is True
+
+
+# ── SWAP 2.0, волна 1 (§5.1): шов со «Сегодня» ──────────────────────────────────────────────
+
+
+async def test_old_daily_path_does_not_render_for_people_on_2_0(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    renders: _Renders,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Людям 2.0 рендер ставит только «Сегодня»: там счётчик открытий, стена и выключатель «образ
+    на мне». Старый `GET /wardrobe/daily` (его зовёт нынешний экран Шкафа) иначе ставил бы
+    цепочку мимо всех трёх. Слейт он по-прежнему отдаёт. Остальным — всё как было."""
+    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
+    uid = await _user(sm, "+79995551901")
+    for group in ("TOPS", "TOPS", "BOTTOMS"):
+        await _add(api, uid, group)
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert body["looks"] != []
+    assert renders.jobs == []
+    monkeypatch.setattr(get_settings(), "new_accent_enabled", False)
+    other = await _user(sm, "+79995551902")
+    for group in ("TOPS", "TOPS", "BOTTOMS"):
+        await _add(api, other, group)
+    await api.get("/wardrobe/daily", headers=_auth(other))
+    assert [j[0] for j in renders.jobs] == [other]
+    async with sm() as s:
+        state = await s.scalar(
+            text("SELECT render_state FROM looks WHERE user_id = :u AND daily_on IS NOT NULL"),
+            {"u": other},
+        )
+    assert state == "queued"  # волна 1: «поставлено» видно в базе
+
+
+async def test_week_look_is_the_days_look_and_onboarding_look_counts_as_shown(
+    sm: async_sessionmaker,
+) -> None:
+    """Образ недели заменяет образ дня, а не становится вторым (architect 8). Образ входа — без
+    `daily_on`, но его состав уже «показан»: иначе на второй день человеку собрали бы ровно то, в
+    чём он себя уже видел."""
+    from app.models.enums import WardrobeSourceType
+    from app.models.look import Look
+    from app.models.look_item import LookItem
+    from app.models.wardrobe_item import WardrobeItem
+    from app.services import daily_look_service
+
+    uid = await _user(sm, "+79995551903")
+    today = _today()
+    async with sm() as s, s.begin():
+        items = [
+            WardrobeItem(
+                user_id=uid, source_type=WardrobeSourceType.OWN, original_photo_key=f"k{i}"
+            )
+            for i in range(2)
+        ]
+        s.add_all(items)
+        await s.flush()
+        week = Look(user_id=uid, daily_on=today, kind="week")
+        onb = Look(user_id=uid, kind="onboarding")
+        manual = Look(user_id=uid, daily_on=today, kind="manual")
+        s.add_all([week, onb, manual])
+        await s.flush()
+        s.add_all(
+            [
+                LookItem(look_id=onb.id, wardrobe_item_id=items[0].id, slot="TOP"),
+                LookItem(look_id=onb.id, wardrobe_item_id=items[1].id, slot="BOTTOM"),
+            ]
+        )
+        week_id = week.id
+        combo = frozenset(wi.id for wi in items)
+    async with sm() as s:
+        existing = await daily_look_service._existing(s, uid, today)
+        shown = await daily_look_service._shown_combos(s, uid, today)
+    assert [lk.id for lk in existing] == [week_id]
+    assert combo in shown

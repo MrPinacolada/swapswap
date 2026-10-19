@@ -33,7 +33,7 @@ from typing import Any
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import FASHN_VIDEO_CREDITS, Settings
 from app.models.deal import Deal
 from app.models.enums import DealStatus, PaymentStatus
 from app.models.feature_usage import FeatureUsage
@@ -318,6 +318,11 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
     mod = _neuro_pass_rub(s.max_photos, s, fx)
     det = _detect_call_rub(s, fx)
     chain = s.wardrobe_tryon_chain_max_garments
+    # SWAP 2.0, волна 1 (§2.4): образ входа — две вещи на ней в `quality`, проверка фото — один
+    # кадр Sonnet (оценка: треть прохода модерации на три кадра).
+    onb_call = credit * fashn_credits.credits_for(s.tryon_generation_mode_onboarding, s)
+    onb_chain = s.onboarding_chain_max_garments
+    body_check = _neuro_pass_rub(1, s, fx)
 
     return [
         FeatureCost(
@@ -403,6 +408,40 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             ceiling_rub=round(s.daily_look_renders_max_per_day * chain * call, 2),
             ceiling_kind="day",
             note="единственная фича, которая тратит деньги без действия человека",
+        ),
+        FeatureCost(
+            key="onboarding_look",
+            title="Образ входа на ней",
+            what=(
+                f"до {onb_chain} вызовов fashn ({s.tryon_generation_mode_onboarding}: "
+                f"{fashn_credits.credits_for(s.tryon_generation_mode_onboarding, s)} кр.)"
+            ),
+            unit_rub=round(onb_chain * onb_call, 2),
+            free="один раз на номер, за всю жизнь",
+            cap=f"{s.onboarding_tryon_daily_cap} в сутки на всех",
+            ceiling_rub=round(onb_chain * onb_call, 2),
+            ceiling_kind="lifetime",
+            note="SWAP 2.0: повтор после сбоя провайдера оплачиваем мы, человеку не считается",
+        ),
+        FeatureCost(
+            key="onboarding_video",
+            title="Видео образа входа",
+            what="вызов fashn image-to-video (5 с, 720p)",
+            unit_rub=round(credit * FASHN_VIDEO_CREDITS, 2),
+            free="один раз на номер, вместе с образом входа",
+            cap="выключатель ONBOARDING_VIDEO_ENABLED",
+            ceiling_rub=round(credit * FASHN_VIDEO_CREDITS, 2),
+            ceiling_kind="lifetime",
+        ),
+        FeatureCost(
+            key="body_check",
+            title="Проверка фото на входе",
+            what="вызов Sonnet по одному кадру (оценка)",
+            unit_rub=round(body_check, 2),
+            free="каждая загрузка фото на входе",
+            cap=f"{s.tryon_model_photo_max_per_day} в сутки",
+            ceiling_rub=round(s.tryon_model_photo_max_per_day * body_check, 2),
+            ceiling_kind="day",
         ),
         FeatureCost(
             key="login_code",

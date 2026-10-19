@@ -9,6 +9,7 @@ import { forwardRef, useCallback } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { PrimerTrigger } from '../../store/push';
 import { color, font, space } from '../../theme';
 import { Button } from '../ui/Button';
 
@@ -20,6 +21,8 @@ interface Props {
   /** Шторку закрыли любым способом, включая свайп. Свайп — тоже ответ, и его надо записать. */
   onDismiss?: () => void;
   busy?: boolean;
+  /** Повод показа: у ожидания примерки входа 2.0 свой текст (П1, `08-wave1-spec.md` §3). */
+  trigger?: PrimerTrigger;
 }
 
 /**
@@ -48,7 +51,7 @@ interface Props {
  * второго шанса объяснить не будет.
  */
 export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPrePrompt(
-  { onAllow, onNotNow, onDismiss, busy },
+  { onAllow, onNotNow, onDismiss, busy, trigger },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -68,6 +71,13 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
   const body =
     'Заявку могут подтвердить не сразу, а твою вещь захотят забрать в любой момент - скорее всего, ' +
     'когда приложение уже закрыто. Пришлём уведомление, чтобы ты не проверяла вручную.';
+  // Исключение — ожидание примерки 2.0 (холст `PushAsk`): там один повод и одно обещание, пуш о
+  // готовом образе; утренние включаются отдельной строкой на «Сегодня» (П4).
+  const tryonWait = trigger === 'onboarding_wait';
+  const shownTitle = tryonWait ? 'Пришлю, когда образ будет готов' : title;
+  const shownBody = tryonWait
+    ? 'Один пуш, когда примерка закончится. Ночью не пишу, тихие часы с 22 до 9.'
+    : body;
   // Глагол обязан совпадать с тем, что произойдёт: следом поднимается системный диалог, где
   // разрешение и выдаётся. Заголовок «Уведомления почти включены» и кнопка «Включить
   // уведомления» жили здесь ради режима `consent` (диалога нет, собираем только галку) — режим
@@ -90,11 +100,11 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
         <View style={styles.bell}>
           <Ionicons name="notifications-outline" size={26} color={color.accentDeep} />
         </View>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.body}>{body}</Text>
+        <Text style={styles.title}>{shownTitle}</Text>
+        <Text style={styles.body}>{shownBody}</Text>
 
         <Button
-          label="Разрешить уведомления"
+          label={tryonWait ? 'Включить пуши' : 'Разрешить уведомления'}
           onPress={onAllow}
           loading={busy}
           style={styles.cta}

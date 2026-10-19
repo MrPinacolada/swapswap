@@ -1,0 +1,76 @@
+"""Контракт онбординга SWAP 2.0 (волна 1, `08-wave1-spec.md` §2). Источник правды для TS-зеркала
+`mobile/src/types/onboarding.ts`."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+TryonStatus = Literal[
+    "none", "queued", "rendering", "ready", "partial", "failed", "consent_missing"
+]
+#: Почему примерки входа нет: грант номера уже потрачен, собрать не из чего, нет своего фото,
+#: выключено, суточный потолок.
+TryonReason = Literal["grant_used", "no_items", "no_photo", "disabled", "daily_cap"]
+
+
+class OnboardingStatePatch(BaseModel):
+    """Переход клиента: колода пройдена (`photo`) или «Потом» на фото (`done`). Остальное пишет
+    сервер; `look_id`, счётчики и статусы клиенту недоступны (`extra="forbid"`, security M-6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step: Literal["photo", "done"]
+    deck_done: bool | None = None
+    photo_skipped: bool | None = None
+
+
+class OnboardingTryonOut(BaseModel):
+    look_id: int | None = None
+    status: TryonStatus = "none"
+    reason: TryonReason | None = None
+    #: Сколько повторов уже было и можно ли попросить ещё (кнопка «Попробовать ещё раз»).
+    attempts: int = 0
+    can_retry: bool = False
+    #: Подпись состава: все вещи из сердец колоды — «Из того, что ты отметила», иначе «Подобрано».
+    all_hearted: bool = True
+    #: Названия вещей образа «от тела наружу» — подпись «Свитер, прямые джинсы, пальто».
+    titles: list[str] = Field(default_factory=list)
+    result_url: str | None = None
+    video_status: str | None = None
+    video_url: str | None = None
+
+
+class OnboardingStateOut(BaseModel):
+    required: bool
+    step: Literal["deck", "photo", "wait", "reveal", "done"]
+    deck_done: bool
+    photo_skipped: bool
+    #: Сколько карточек колоды отмечено сердцем.
+    hearts: int
+    #: Своё фото тела выбрано — булево, без ключа и ссылки (security M-6).
+    has_body_photo: bool
+    city: str | None
+    fit_done: bool
+    birth_done: bool
+    started_at: str | None
+    tryon: OnboardingTryonOut | None
+    #: Через сколько опросить снова; `None` — опрашивать нечего (статус конечный).
+    poll_after_ms: int | None
+
+
+class PhotoCheckOut(BaseModel):
+    ok: bool
+    reasons: list[str] = Field(default_factory=list)
+    boxes: list[dict[str, float]] = Field(default_factory=list)
+    check: Literal["done", "skipped"] = "done"
+    #: Одноразовый тикет «Всё равно использовать» (10 минут); есть только вместе с `allow_anyway`.
+    check_id: str | None = None
+    allow_anyway: bool = False
+
+
+class PhotoAcceptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    check_id: str = Field(min_length=8, max_length=64)

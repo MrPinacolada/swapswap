@@ -12,10 +12,15 @@ from datetime import date
 from app.core.errors import AppError
 from app.models.enums import ItemSize
 from app.models.user import User
-from app.services import model_presets, stars
+from app.services import stars
 
 UNKNOWN = "unknown"
-_FIGURES = frozenset(p.id for p in model_presets.PRESETS)
+#: Форма фигуры — пять силуэтов экрана «Пока примеряю» (README §15, волна 1 §3), названия по
+#: пропорциям, без оценки и без «фруктов»: плечи шире бёдер, бёдра шире плеч, равны с заметной
+#: талией, равны с мягкой талией, округлая линия в талии. «Не знаю» — `unknown`. Это НЕ готовые
+#: фигуры примерки (`model_presets`): те про размер стоковой модели, а здесь — про пропорции.
+FIGURES: tuple[str, ...] = ("shoulders", "hips", "hourglass", "straight", "round")
+_FIGURES = frozenset((*FIGURES, UNKNOWN))
 _SIZES = frozenset(s.value for s in ItemSize)
 
 

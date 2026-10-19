@@ -21,12 +21,14 @@ interface Props {
   /** §4.2 (ревью 2026-08-28): шторка закрывает карточку — dwell-часы деки должны стоять.
    * present() зовёт родитель прямо на ref модалки, поэтому «открылась» ловим через onChange. */
   onVisibleChange?: (visible: boolean) => void;
+  /** Подзаголовок под «Выбери город»; вход 2.0 говорит своё (холст `CityPick`). */
+  subtitle?: string;
 }
 
 /** Manual city choice (D-17, top-30 RF). Imperative: the parent holds the ref and calls
  * `ref.present()` on tap. Drag-to-close + backdrop fade + scrollable list. */
 export const GeoPicker = forwardRef<BottomSheetModal, Props>(function GeoPicker(
-  { onPicked, onVisibleChange },
+  { onPicked, onVisibleChange, subtitle = 'Покажем вещи в твоём городе.' },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -100,7 +102,7 @@ export const GeoPicker = forwardRef<BottomSheetModal, Props>(function GeoPicker(
       {/* Pinned header — stays put while the list scrolls (pattern for all sheets). */}
       <View style={styles.header}>
         <Text style={styles.title}>Выбери город</Text>
-        <Text style={styles.body}>Покажем вещи в твоём городе.</Text>
+        <Text style={styles.body}>{subtitle}</Text>
       </View>
       <BottomSheetScrollView
         style={styles.scroll}

@@ -22,6 +22,10 @@ export type RootStackParamList = {
   // B-08: consent is a post-login gate now (shown only while consent_required), not pre-login.
   ConsentGate: undefined;
   Onboarding: undefined;
+  // SWAP 2.0 (`08-wave1-spec.md` §2, §6): вход своим стеком, возобновление по `GET /onboarding/state`.
+  Onboarding2: undefined;
+  // SWAP 2.0: профиль открывается аватаром из шапки «Сегодня», вкладки у него нет.
+  Me: undefined;
   // B-12: nested params so a pushed screen (e.g. «Мои вещи» empty-state) can pop back and select a tab.
   Tabs: NavigatorScreenParams<TabParamList>;
   DealChat: { deal: Deal };
@@ -124,4 +128,18 @@ export type TabParamList = {
   // react-navigation без нового стора. Монотонное число, чтобы повторный тап отличался.
   Wardrobe: { addSeq?: number } | undefined;
   Profile: undefined;
+  // SWAP 2.0 (`08-wave1-spec.md` §6, `TabNavigator2`): Сегодня · Шкаф · [+ Вещь] · Стиль · Магазины.
+  // Шкаф — тот же роут `Wardrobe`; «+» — кнопка-действие поверх слота `Add`.
+  Today: undefined;
+  Add: undefined;
+  Style: undefined;
+  Shops: undefined;
+};
+
+export type Onboarding2ParamList = {
+  OnbDeck: undefined;
+  // `retake` — «Переснять фото» с раскрытия (7г): новое фото рендерится завтра, примерки сейчас нет.
+  OnbPhoto: { retake?: boolean } | undefined;
+  OnbWait: undefined;
+  OnbReveal: undefined;
 };

@@ -121,6 +121,16 @@ _REGISTRY: dict[str, PushCopy] = {
     ),
 }
 
+# SWAP 2.0: ключи по волнам живут в `push_copy_2_0` и подключаются сюда (импорт внутри — модуль
+# 2.0 сам импортирует `PushCopy` отсюда).
+def _with_2_0() -> None:
+    from app.services import push_copy_2_0
+
+    _REGISTRY.update(push_copy_2_0.WAVE_1)
+
+
+_with_2_0()
+
 _FALLBACK = PushCopy("SWAP", "Есть что-то новое. Открой приложение.")
 
 

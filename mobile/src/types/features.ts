@@ -32,4 +32,6 @@ export interface Features {
   /** Когда можно пересобрать мудборд. */
   mood_rebuild_at: string | null;
   queue_priority: boolean;
+  /** Волна 1 (§2.1): пройти онбординг 2.0 (отдельно от `onboarding_required` старого клиента). */
+  onboarding2_required: boolean;
 }

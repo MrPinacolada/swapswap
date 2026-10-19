@@ -114,7 +114,14 @@
         }
       ],
       "./plugins/withPushNativeGuards.js",
-      "./plugins/withAppMetricaAndroidModules.js"
+      "./plugins/withAppMetricaAndroidModules.js",
+      [
+        "expo-video",
+        {
+          "supportsBackgroundPlayback": false,
+          "supportsPictureInPicture": false
+        }
+      ]
     ],
     "extra": {
       "_buildNotes": {

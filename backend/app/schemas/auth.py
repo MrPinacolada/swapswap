@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, field_validator
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.sms_service import normalize_phone
 
@@ -25,11 +27,27 @@ class RequestCodeOut(BaseModel):
     channel: str = "dev"
 
 
+class EntryConsentIn(BaseModel):
+    """SWAP 2.0, волна 1 (§1.1): две галки экрана номера. Пишутся сервером при успешном verify,
+    только человеку 2.0 и только когда согласие ему нужно. Хэши документов клиент НЕ шлёт: их
+    считает сервер (`legal_service.document_hash`), иначе журнал согласий можно подделать."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(max_length=32)
+    #: «Согласна на обработку персональных данных».
+    pd: bool
+    #: «Принимаю условия и политику, мне есть 18».
+    terms: bool
+    platform: Literal["ios", "android"]
+
+
 class VerifyIn(BaseModel):
-    # No consent here (B-08): we authenticate first (phone = ст.6 ч.1 п.5 contract basis), then
-    # capture 152-ФЗ consent post-login via POST /users/me/consent. See schemas/user.ConsentIn.
+    # Старый клиент согласия здесь не шлёт (B-08): вход, потом `POST /users/me/consent`. Клиент 2.0
+    # шлёт галки экрана номера в `consent` (волна 1, §1.1); его отсутствие — прежний путь.
     phone: str
     code: str
+    consent: EntryConsentIn | None = None
 
     @field_validator("phone")
     @classmethod

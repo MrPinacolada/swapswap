@@ -293,7 +293,9 @@ async def test_показ_образа_дня_идемпотентен(
     uid = await _user(sm, "+79997770106")
     today = datetime.now(UTC).date()
     async with sm() as s, s.begin():
-        today_look = Look(user_id=uid, daily_on=today, tryon_result_key="tryon/ready.jpg")
+        today_look = Look(
+            user_id=uid, daily_on=today, kind="daily", tryon_result_key="tryon/ready.jpg"
+        )
         saved = Look(user_id=uid, title="мой")  # сохранённый образ — не образ дня
         s.add_all([today_look, saved])
         await s.flush()
@@ -318,7 +320,7 @@ async def test_показ_образа_дня_параллельно_одна_с
     uid = await _user(sm, "+79997770113")
     today = datetime.now(UTC).date()
     async with sm() as s, s.begin():
-        look = Look(user_id=uid, daily_on=today, tryon_result_key="tryon/ready.jpg")
+        look = Look(user_id=uid, daily_on=today, kind="daily", tryon_result_key="tryon/ready.jpg")
         s.add(look)
         await s.flush()
         look_id = look.id

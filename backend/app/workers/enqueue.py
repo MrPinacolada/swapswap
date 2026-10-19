@@ -124,6 +124,25 @@ async def enqueue_daily_render(
     await pool.enqueue_job("run_daily_look_render", user_id, look_id, model_key, plan, mode)
 
 
+async def enqueue_onboarding_tryon(user_id: int, look_id: int, members: list[list[object]]) -> None:
+    """SWAP 2.0, волна 1 (§2.4): примерка входа. Перенос вещей магазина в Шкаф и цепочка — в
+    воркере под локом образа дня (`workers/onboarding.py`)."""
+    pool = await _get_pool()
+    await pool.enqueue_job("run_onboarding_tryon", user_id, look_id, members)
+
+
+async def enqueue_look_video(user_id: int, look_id: int) -> None:
+    """SWAP 2.0, волна 1 (§2.5): видео первого образа — медиа-очередь, одно на образ (`_job_id`)."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "run_look_video",
+        user_id,
+        look_id,
+        _job_id=f"look_video:{look_id}",
+        _queue_name=_settings.arq_media_queue,
+    )
+
+
 async def enqueue_autopost_send(post_id: int, version: int, at: datetime) -> None:
     """D-175/D-176: отправка одобренного поста в канал ровно в его слот (`scheduled_for`).
 

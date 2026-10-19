@@ -9,6 +9,7 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
 - purge_chats: delete ChatMessage 90d after the deal reached COMPLETED/CANCELLED.
 - purge_orphan_chat_photos: свип `chat/` — объект лёг в S3, строка не появилась.
 - purge_orphan_tryon_composites: свип `tryon/` — кадр примерки без единой ссылки на него.
+- purge_orphan_tryon_videos: свип `tryon-video/` (2.0) — видео на ней без строки образа.
 - purge_deleted_user_signals: сырьё вкуса, оба агрегата вкуса (по категории и по магазину),
   закладки и намерения «ушла в магазин» удалённых аккаунтов — soft-delete не даёт сработать
   CASCADE, подобрать их больше некому.
@@ -74,6 +75,7 @@ from app.models.wardrobe_item import WardrobeItem
 from app.services import (
     acquisition_service,
     analytics,
+    body_photo,
     moodboard_service,
     referral_service,
     render_cache,
@@ -913,6 +915,34 @@ async def purge_orphan_tryon_composites(
     return purged
 
 
+async def purge_orphan_tryon_videos(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, hours: int
+) -> int:
+    """SWAP 2.0 (§2.5): видео первого образа на ней — тот же класс ПД, что кадр `tryon/`, и то же
+    правило: сирота — объект без ссылки из `Look.video_key`, возрастной порог — только защита от
+    гонки между `storage.put` и записью ключа. Путь к сироте детерминированный (security 19.10
+    HIGH-1): образ входа удаляют из Шкафа, удаление файла после commit глушит ошибку хранилища.
+    """
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    async with sm() as session:
+        referenced = set(
+            (await session.scalars(select(Look.video_key).where(Look.video_key.is_not(None)))).all()
+        )
+    purged = 0
+    for key, modified in await storage.list_keys("tryon-video/"):
+        if key in referenced:
+            continue
+        ts = modified if modified.tzinfo is not None else modified.replace(tzinfo=UTC)
+        if ts >= cutoff:
+            continue
+        try:
+            await storage.delete(key)
+            purged += 1
+        except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
+            _log.warning("retention: failed to purge orphan tryon video %s", key)
+    return purged
+
+
 async def purge_feedback(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
     """D-72 (BA-gate): «Написать нам» holds free-text UGC tied to a user, so DONE rows get a
     retention window like every other PD-bearing table — purge N days after resolution. Alpha
@@ -1296,6 +1326,13 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     # сироты `tryon-cache/` без строки (грейс сутки). Свой проход, а не `tryon/`: там слушают
     # другие ссылки, и смешивать префиксы значило бы удалять чужое.
     render_cache_rows = await _pass("render_cache", _render_cache_sweep(storage))
+    # SWAP 2.0, волна 1 (§2.3): отклонённые снимки тела из онбординга — не дольше часа.
+    check_photos = await _pass("tryon_check", body_photo.sweep_check_photos(storage))
+    # SWAP 2.0, волна 1 (§2.5): видео на ней без строки образа (security 19.10 HIGH-1).
+    tryon_videos = await _pass(
+        "tryon_video_orphans",
+        purge_orphan_tryon_videos(SessionFactory, storage, hours=settings.tryon_orphan_grace_hours),
+    )
     result = {
         "photos": photos,
         "acq_daily_rollup": acq_rollup,
@@ -1311,10 +1348,12 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "tryon_src_orphans": tryon_src,
         "tryon_model_orphans": tryon_models,
         "tryon_composite_orphans": tryon_composites,
+        "tryon_video_orphans": tryon_videos,
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
         "moodboard": moodboard_rows,
         "moodboard_photo_orphans": moodboard_orphans,
+        "tryon_check_photos": check_photos,
         "referral_claims": referral_claims,
         "wardrobes": wardrobes,
         "deleted_user_signals": signal_rows,

@@ -17,7 +17,7 @@ from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import StyleProfile, StylistMessage
 from app.models.user import User
 from app.schemas.features import Features
-from app.services import budget, entitlements, fashn_credits, free_grants
+from app.services import budget, entitlements, fashn_credits, free_grants, onboarding2_service
 from app.services.entitlements import LIMITS, PlanState
 
 
@@ -121,4 +121,5 @@ async def build(
         video_left=video_left,
         mood_rebuild_at=rebuild_at if rebuild_at and rebuild_at > now else None,
         queue_priority=limits.queue_priority,
+        onboarding2_required=onboarding2_service.required(user, settings),
     )

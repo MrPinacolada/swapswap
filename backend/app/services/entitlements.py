@@ -156,9 +156,13 @@ def free_allowance(part: str, *, own_items_added: int) -> int:
     return 0
 
 
+#: Сколько утр сверху дают новые свои вещи у бесплатных (+1 за вещь).
+OWN_ITEM_OPENINGS_MAX = 2
+
+
 def free_openings(own_items_added: int) -> int:
     """Утра «образ на ней» у бесплатных: 2 + 1 за каждую новую свою вещь, до 2 сверху."""
-    return 2 + min(own_items_added, 2)
+    return 2 + min(own_items_added, OWN_ITEM_OPENINGS_MAX)
 
 
 def total_credits(state: PlanState, part: str, *, own_items_added: int) -> int:

@@ -99,6 +99,8 @@ interface Props {
    * без неё. Свайп вставки не решение по товару — ни `onSwipe`, ни часов внимания. Кнопки «мимо /
    * сохранить» на время вставки гаснут, но место держат, чтобы колода не прыгала. */
   inserts?: readonly DeckInsert[];
+  /** Колода входа 2.0 (`08-wave1-spec.md` §2.2): карточки без магазина и цены. */
+  anonymous?: boolean;
 }
 
 export interface DeckInsert {
@@ -278,9 +280,10 @@ const Card = forwardRef<
     dragProgress: SharedValue<number>;
     /** S-LOG: сменился кадр / был пинч-зум — сигналы верхней карточки. */
     onSignal?: (kind: 'photo' | 'zoom') => void;
+    anonymous?: boolean;
   }
 >(function Card(
-  { product, active, onSwiped, onPress, onStorePress, onTryOn, dragProgress, onSignal },
+  { product, active, onSwiped, onPress, onStorePress, onTryOn, dragProgress, onSignal, anonymous },
   ref,
 ) {
   const { width } = useWindowDimensions();
@@ -445,7 +448,9 @@ const Card = forwardRef<
     opacity: active ? interpolate(tx.value, [-threshold, 0], [1, 0], 'clamp') : 0,
   }));
 
-  const a11yLabel = `${product.title}, ${formatRub(product.price)}, ${product.store.name}`;
+  const a11yLabel = anonymous
+    ? product.title
+    : `${product.title}, ${formatRub(product.price)}, ${product.store.name}`;
 
   return (
     <GestureDetector gesture={Gesture.Race(pan, tap)}>
@@ -497,6 +502,7 @@ const Card = forwardRef<
           onInfoLayout={onInfoLayout}
           onStoreFrame={hasStore ? onStoreFrame : undefined}
           onZoom={onZoom}
+          anonymous={anonymous}
         />
         <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
           <View style={[styles.badge, styles.take]}>
@@ -527,6 +533,7 @@ export function ShopSwipeDeck({
   paused,
   dividers,
   inserts,
+  anonymous,
 }: Props) {
   const [cursor, setCursor] = useState(0);
   const dragProgress = useSharedValue(0);
@@ -690,7 +697,14 @@ export function ShopSwipeDeck({
               {peek.node}
             </InsertPeek>
           ) : next && !showInsert ? (
-            <Card key={next.id} product={next} active={false} onSwiped={onSwiped} dragProgress={dragProgress} />
+            <Card
+              key={next.id}
+              product={next}
+              active={false}
+              onSwiped={onSwiped}
+              dragProgress={dragProgress}
+              anonymous={anonymous}
+            />
           ) : null}
           <Card
             key={current.id}
@@ -703,6 +717,7 @@ export function ShopSwipeDeck({
             onTryOn={onTryOn}
             dragProgress={dragProgress}
             onSignal={onCardSignal}
+            anonymous={anonymous}
           />
           {showInsert && insert ? (
             <InsertCard key={insert.key} insert={insert} dragProgress={dragProgress} onGone={onInsertGone} />

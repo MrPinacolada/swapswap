@@ -40,7 +40,9 @@ from app.services import (
     billing_service,
     budget,
     consent_gate,
+    entitlements,
     fashn_credits,
+    free_grants,
     model_presets,
     push_service,
     render_cache,
@@ -235,6 +237,9 @@ async def process_look_tryon(
     persist_model: bool = False,  # §3.3: модель ПОСТОЯННАЯ — не удалять после прогона
     generation_mode: str | None = None,  # §3.3: режим на вызов; None — из настроек
     kind: str = "tryon_look",  # D-138 (draft): строка листа «Фичи» — tryon_look | daily_look
+    # SWAP 2.0, волна 1 (§2.4 п. 5): часть и источник оплаты в строке расхода для потоков без
+    # бюджета тарифа — вход (`{"part": "onboarding", "funding": "free"}`). None — как раньше.
+    usage: dict[str, str] | None = None,
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -250,6 +255,7 @@ async def process_look_tryon(
                 persist_model=persist_model,
                 generation_mode=generation_mode,
                 kind=kind,
+                usage=usage,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -266,6 +272,8 @@ async def process_look_tryon(
             _log.exception(
                 "look_tryon crashed user=%s look=%s — возвращаем списание", user_id, look_id
             )
+            with contextlib.suppress(Exception):
+                await _set_render_state(sm, user_id, look_id, "failed")
             if token:
                 try:
                     await _refund(sm, user_id, look_id, token)
@@ -309,6 +317,46 @@ async def process_look_tryon(
                 await redis.delete(inflight_key(user_id))
 
 
+async def _count_opening(user_id: int, look_id: int) -> None:
+    """SWAP 2.0, волна 1 (§5.2): засчитать бесплатное утро «образ на ней» по ГОТОВОМУ кадру, один
+    раз за день образа. Только людям 2.0: старый путь образа дня иначе заранее съел бы им
+    бесплатные утра до релиза. Платным — не считаем (их держит бюджет тарифа). Сбой учёта не
+    роняет готовую примерку."""
+    settings = get_settings()
+    try:
+        async with SessionFactory() as session, session.begin():
+            user = await session.get(User, user_id)
+            look = await session.get(Look, look_id)
+            if user is None or look is None or look.daily_on is None:
+                return
+            if look.render_state not in ("ready", "partial"):
+                return
+            if not new_accent_open(settings, user_id=user.id, phone=user.phone):
+                return
+            if (await entitlements.plan_of(session, user.id)).plan != "free":
+                return
+            await free_grants.bump_opening(
+                session, settings, phone=user.phone, day=look.daily_on.isoformat()
+            )
+    except Exception:  # noqa: BLE001
+        _log.warning("daily look opening not counted user=%s look=%s", user_id, look_id)
+
+
+async def _set_render_state(
+    sm: async_sessionmaker[AsyncSession], user_id: int, look_id: int, state: str
+) -> None:
+    """SWAP 2.0, волна 1 (§2.4 п. 6): статус примерки в `looks.render_state`. Раньше «идёт» жило
+    только меткой в Valkey, а провал на первом шаге вообще не оставлял следа в базе — экранам
+    входа и «Сегодня» (9д / 9л) нечего было читать. `user_id` в условии — по той же причине, что
+    у записи кадра: задача приходит снаружи."""
+    async with sm() as session, session.begin():
+        await session.execute(
+            update(Look)
+            .where(Look.id == look_id, Look.user_id == user_id)
+            .values(render_state=state)
+        )
+
+
 async def _process_look_tryon(
     sm: async_sessionmaker[AsyncSession],
     storage: StorageProvider,
@@ -322,6 +370,7 @@ async def _process_look_tryon(
     generation_mode: str | None = None,
     kind: str = "tryon_look",
     budget_ctx: dict[str, Any] | None = None,
+    usage: dict[str, str] | None = None,
 ) -> None:
     """`budget_ctx` — поток SWAP 2.0 (волна 0, §2.3): `{part, period_key, plan, allowance,
     expire_at}`. Тогда каждый шаг списывается из бюджета тарифа ПЕРЕД вызовом провайдера, а строки
@@ -339,6 +388,10 @@ async def _process_look_tryon(
     recorded = 0
     credits_per_call = fashn_credits.credits_for(generation_mode, settings)
     funding = "budget" if budget_ctx else _funding(charge)
+    usage_part = "look"
+    if usage is not None and budget_ctx is None:
+        funding = usage.get("funding", funding)
+        usage_part = usage.get("part", usage_part)
     _log.info(
         "look_tryon start user=%s look=%s steps=%s charge=%s",
         user_id,
@@ -357,6 +410,8 @@ async def _process_look_tryon(
     # отказал провайдер. HR5 2026-10-19 (auth M-2): частичный кадр при этом отдаётся, и возврат
     # списания делал примерку бесплатной ручным «удалить вещь посреди цепочки».
     garment_gone = False
+    with contextlib.suppress(Exception):
+        await _set_render_state(sm, user_id, look_id, "rendering")
     try:
         body = await storage.get(body_key)
         model_bytes, model_mime = body, _mime_for_key(body_key)
@@ -477,7 +532,7 @@ async def _process_look_tryon(
                 credits_per_call=credits_per_call,
                 model=settings.tryon_model_id,
                 funding=funding,
-                part=str(budget_ctx["part"]) if budget_ctx else "look",
+                part=str(budget_ctx["part"]) if budget_ctx else usage_part,
                 plan=str(budget_ctx["plan"]) if budget_ctx else None,
                 period_key=str(budget_ctx["period_key"]) if budget_ctx else None,
             ):
@@ -542,7 +597,7 @@ async def _process_look_tryon(
             credits_per_call=credits_per_call,
             model=settings.tryon_model_id,
             funding=funding,
-            part=str(budget_ctx["part"]) if budget_ctx else "look",
+            part=str(budget_ctx["part"]) if budget_ctx else usage_part,
             plan=str(budget_ctx["plan"]) if budget_ctx else None,
             period_key=str(budget_ctx["period_key"]) if budget_ctx else None,
         )
@@ -585,6 +640,8 @@ async def _process_look_tryon(
         # значит по §4.1 это бесплатно, как и любой другой неполный успех. Возврат идемпотентен.
         if charge:
             await _refund(sm, user_id, look_id, charge)
+        with contextlib.suppress(Exception):
+            await _set_render_state(sm, user_id, look_id, "consent_missing")
         _log.info(
             "look_tryon stale user=%s look=%s: согласие на трансграничную "
             "передачу отозвано, бросили на шаге %s/%s",
@@ -601,6 +658,8 @@ async def _process_look_tryon(
         )
         if charge:
             await _refund(sm, user_id, look_id, charge)  # полный провал — бесплатно (§4.1)
+        with contextlib.suppress(Exception):
+            await _set_render_state(sm, user_id, look_id, "failed")
         async with sm() as session, session.begin():
             analytics.emit(
                 session,
@@ -668,6 +727,7 @@ async def _process_look_tryon(
                     # человек меняет, а кадр переживает смену (D-123). Читает CRM «Образы дня»:
                     # композит на своём фото наружу не отдаётся (security review 2026-09-04).
                     rendered_on_preset=model_presets.is_preset_key(body_key),
+                    render_state="ready" if full else "partial",
                 )
             )
             if user is not None:
@@ -694,6 +754,8 @@ async def _process_look_tryon(
         # цепочка как раз и есть тот случай, когда сюда можно попасть с живым списанием.
         if charge:
             await _refund(sm, user_id, look_id, charge)
+        with contextlib.suppress(Exception):
+            await _set_render_state(sm, user_id, look_id, "consent_missing")
         _log.info(
             "look_tryon stale user=%s look=%s: согласие отозвали на последнем шаге, кадр выброшен",
             user_id,
@@ -832,6 +894,7 @@ async def run_daily_look_render(
             generation_mode=mode,
             kind="daily_look",  # D-138 (draft): в журнале расхода это «Образ дня», не примерка
         )
+        await _count_opening(user_id, look_id)
     finally:
         # Снимаем при ЛЮБОМ исходе: упавшая цепочка не имеет права держать очередь до TTL.
         if redis is not None:

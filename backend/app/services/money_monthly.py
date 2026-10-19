@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import ColumnElement, Select, case, distinct, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import FASHN_VIDEO_CREDITS, Settings
 from app.core.errors import AppError
 from app.models.analytics_event import AnalyticsEvent
 from app.models.enums import WardrobeSourceType
@@ -46,7 +46,7 @@ from app.models.tryon_result import TryOnResult
 from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_money import ChannelTotals
-from app.services import activity, money, money_tables
+from app.services import activity, fashn_credits, money, money_tables
 from app.services.fx import FxRate
 
 TZ = "Europe/Moscow"
@@ -96,6 +96,9 @@ FEATURE_KEYS = (
     "tryon_feed",
     "tryon_look",
     "daily_look",
+    "onboarding_look",
+    "onboarding_video",
+    "body_check",
     "login_code",
     "autopost_packshot",
     "autopost_stylist",
@@ -117,6 +120,8 @@ SERVICE_FEATURE_TITLES: dict[str, str] = {
 AUTOPOST_PACKSHOT_SINCE = date(2026, 10, 7)
 AUTOPOST_STYLIST_SINCE = date(2026, 10, 7)
 AUTOPOST_GPT_IMAGE_SINCE = date(2026, 10, 8)
+#: SWAP 2.0, волна 1: образ входа и проверка фото пишутся в журнал со сборки волны 1.
+ONBOARDING2_SINCE = date(2026, 10, 19)
 
 #: Маппинг `feature_quota_hits.feature` → строка листа. У «Примерки образа» два источника:
 #: дневной кап (429) и пустой кошелёк (402) — в сетке сумма. У кода входа квота по номеру ДО
@@ -752,6 +757,13 @@ async def features_grid(
         "tryon_feed": await _tryon_feed_by_month(session, include_seed=include_seed),
         "tryon_look": await _tryon_look_by_month(session, include_seed=include_seed),
         "daily_look": await _usage_by_month(session, "daily_look", include_seed=include_seed),
+        "onboarding_look": await _usage_by_month(
+            session, "onboarding_look", include_seed=include_seed
+        ),
+        "onboarding_video": await _usage_by_month(
+            session, "onboarding_video", include_seed=include_seed
+        ),
+        "body_check": await _usage_by_month(session, "body_check", include_seed=include_seed),
         "login_code": await _events_by_month(session, "sms_sent"),
         # Без человека (`user_id` NULL) — фильтр посевных и учёток CRM его не задевает.
         "autopost_packshot": await _usage_by_month(
@@ -817,6 +829,27 @@ async def features_grid(
                 "цепочки), дальше их пишет воркер"
             ),
             daily_day,
+        ),
+        "onboarding_look": (
+            r.fashn_call_rub * fashn_credits.credits_for(s.tryon_generation_mode_onboarding, s),
+            (
+                f"за вызов fashn ({s.tryon_generation_mode_onboarding}, "
+                f"{fashn_credits.credits_for(s.tryon_generation_mode_onboarding, s)} кр.)"
+            ),
+            "SWAP 2.0: примерка входа, до двух вещей на ней; по журналу расхода",
+            ONBOARDING2_SINCE.isoformat(),
+        ),
+        "onboarding_video": (
+            r.fashn_call_rub * FASHN_VIDEO_CREDITS,
+            f"за видео fashn ({FASHN_VIDEO_CREDITS} кр., 5 с 720p)",
+            "SWAP 2.0: видео первого образа; по журналу расхода",
+            ONBOARDING2_SINCE.isoformat(),
+        ),
+        "body_check": (
+            round(money._neuro_pass_rub(1, s, fx), 4),
+            "за вызов Sonnet (оценка, один кадр)",
+            "SWAP 2.0: проверка фото в полный рост перед примеркой входа; рубли — оценка",
+            ONBOARDING2_SINCE.isoformat(),
         ),
         "login_code": (r.sms_rub, "за код", "", None),
         "autopost_packshot": (

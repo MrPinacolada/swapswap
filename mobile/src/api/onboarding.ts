@@ -1,0 +1,60 @@
+import type {
+  Birth,
+  Fit,
+  OnboardingState,
+  OnboardingStatePatch,
+  OnboardingTryon,
+  PhotoCheck,
+} from '../types/onboarding';
+import type { ShopProductCard } from '../types/shop';
+import { api, apiForm } from './client';
+
+/** Онбординг 2.0 (волна 1, §2): все ручки за флагом 2.0 на бэке. */
+export function getOnboardingState(): Promise<OnboardingState> {
+  return api<OnboardingState>('/onboarding/state');
+}
+
+export function putOnboardingState(body: OnboardingStatePatch): Promise<void> {
+  return api<void>('/onboarding/state', { method: 'PUT', body: JSON.stringify(body) });
+}
+
+export function getOnboardingDeck(): Promise<ShopProductCard[]> {
+  return api<ShopProductCard[]>('/onboarding/deck');
+}
+
+/** Фото в полный рост с проверкой. Ожидание до 20 с: проверка у модели идёт 2–5 с, плюс загрузка. */
+export function postOnboardingPhoto(photo: { uri: string; name: string; type: string }): Promise<PhotoCheck> {
+  const form = new FormData();
+  form.append('photo', photo as unknown as Blob);
+  return apiForm<PhotoCheck>('/onboarding/photo', form, false, 20_000);
+}
+
+export function acceptOnboardingPhoto(checkId: string): Promise<PhotoCheck> {
+  return api<PhotoCheck>('/onboarding/photo/accept', {
+    method: 'POST',
+    body: JSON.stringify({ check_id: checkId }),
+  });
+}
+
+export function startOnboardingTryon(): Promise<OnboardingTryon> {
+  return api<OnboardingTryon>('/onboarding/tryon', { method: 'POST' });
+}
+
+export function completeOnboarding(): Promise<void> {
+  return api<void>('/onboarding/complete', { method: 'POST' });
+}
+
+/** Каждый ответ «Пока примеряю» сохраняется сразу — только присланные поля. */
+export function patchFit(body: Partial<Fit>): Promise<Fit> {
+  return api<Fit>('/users/me/fit', { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function putBirth(
+  body: { day: number; month: number; year?: number | null } | { sun_sign: string },
+): Promise<Birth> {
+  return api<Birth>('/users/me/birth', { method: 'PUT', body: JSON.stringify(body) });
+}
+
+export function deleteBirth(): Promise<void> {
+  return api<void>('/users/me/birth', { method: 'DELETE' });
+}

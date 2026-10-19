@@ -51,14 +51,19 @@ def test_birth_rules() -> None:
 def test_fit_validates_scale_codes_and_unknown() -> None:
     u = User(phone="+7")
     fit_service.set_fit(
-        u, figure="m", height_cm=168, size_top="APPAREL_44", size_bottom="unknown", size_shoe=None
+        u,
+        figure="hourglass",
+        height_cm=168,
+        size_top="APPAREL_44",
+        size_bottom="unknown",
+        size_shoe=None,
     )
     assert (u.size_top, u.size_bottom, u.size_shoe) == ("APPAREL_44", "unknown", None)
     with pytest.raises(AppError):
         fit_service.set_fit(
-            u, figure="m", height_cm=168, size_top="44", size_bottom=None, size_shoe=None
+            u, figure="hips", height_cm=168, size_top="44", size_bottom=None, size_shoe=None
         )
     with pytest.raises(AppError):
         fit_service.set_fit(
-            u, figure="xxl", height_cm=168, size_top=None, size_bottom=None, size_shoe=None
+            u, figure="m", height_cm=168, size_top=None, size_bottom=None, size_shoe=None
         )

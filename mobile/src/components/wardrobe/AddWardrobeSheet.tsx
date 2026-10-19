@@ -14,6 +14,8 @@ import { ApiClientError } from '../../api/client';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
 import type { VisualAttrs } from '../../api/vision';
+import { getFavoriteEntries } from '../../api/favorites';
+import { NEW_ACCENT } from '../../lib/newAccent';
 import { track } from '../../lib/telemetry';
 import { addOwnWardrobeItem, getWardrobeCategories } from '../../api/wardrobe';
 import { nativeCameraAvailable } from '../../lib/nativeCamera';
@@ -27,6 +29,8 @@ import {
 import {
   BUCKET_LABEL,
   collapseToBucket,
+  favoriteImportCandidates,
+  favoriteImportRows,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
 import { confirmDialog, notifyDialog } from '../../store/dialog';
@@ -167,6 +171,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   // D-94: полки юзера — для пикера и подписи селекта; рефетч на каждое открытие шторки.
   const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // 2.0 («+ Вещь», холст `AddSheet`): сколько сохранённого можно перенести в Шкаф.
+  const [savedCount, setSavedCount] = useState<number | null>(null);
   const titleTouched = useRef(false);
   const detectSeq = useRef(0);
   const detectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -450,6 +456,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         getWardrobeCategories()
           .then(setCustoms)
           .catch(() => undefined);
+        if (NEW_ACCENT && onImportPress != null) {
+          getFavoriteEntries()
+            .then((e) => setSavedCount(favoriteImportCandidates(favoriteImportRows(e)).length))
+            .catch(() => setSavedCount(null));
+        }
         // Плитка-источник на пустом шкафу («Витрина», §5): человек уже ответил на вопрос «откуда
         // фото», и переспрашивать его тем же вопросом внутри шторки — лишний тап ровно там, где
         // стоит единственный измеренный обрыв воронки (первая вещь, 8,1%). Шторка при этом
@@ -458,7 +469,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         else if (opts.source === 'camera') void shoot({ auto: true });
       },
     }),
-    [reset, pick, shoot],
+    [reset, pick, shoot, onImportPress],
   );
 
   /** Поворот кадра на 90°. В ленте он есть с августа («снятое боком нечем было поправить»), в
@@ -659,10 +670,13 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       keyboardBlurBehavior="restore"
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
-      backgroundStyle={styles.bg}
+      backgroundStyle={NEW_ACCENT ? styles.bg2 : styles.bg}
     >
       <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
         <Text style={styles.title}>{batch.length > 1 ? 'Добавить вещи' : 'Добавить вещь'}</Text>
+        {NEW_ACCENT && photo == null && batch.length <= 1 ? (
+          <Text style={styles.sub2}>Уберу фон и подпишу вещь, поправить можно потом.</Text>
+        ) : null}
 
         {batch.length > 1 ? (
           // §3.1 батч: лёгкий грид-превью + одна кнопка. Ни чипов, ни названий по каждой вещи —
@@ -737,6 +751,24 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
                       кнопки в половину ширины дают ей настоящий тач-таргет и настоящий вес, но
                       иерархию не ломают: заливка против контура читается мгновенно и
                       однозначно. */}
+                  {NEW_ACCENT ? (
+                    <View>
+                      <SourceRow icon="camera-outline" label="Снять" strong onPress={() => void shoot()} />
+                      <SourceRow icon="images-outline" label="Из галереи" onPress={() => void pick()} />
+                      {onImportPress != null ? (
+                        <SourceRow
+                          icon="heart-outline"
+                          label="Из сохранённого"
+                          count={savedCount}
+                          onPress={() => {
+                            dismiss();
+                            onImportPress();
+                          }}
+                        />
+                      ) : null}
+                    </View>
+                  ) : (
+                  <>
                   <Button label="Выбрать из галереи" onPress={() => void pick()} />
                   <View style={styles.altRow}>
                     <Button
@@ -757,6 +789,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
                       />
                     ) : null}
                   </View>
+                  </>
+                  )}
                 </>
               )}
             </View>
@@ -835,8 +869,61 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   );
 });
 
+/** Строка источника в шторке 2.0 (холст `AddSheet`): квадрат-иконка 40, подпись, число справа. */
+function SourceRow({
+  icon,
+  label,
+  count,
+  strong = false,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  count?: number | null;
+  strong?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={count != null ? `${label}, ${count}` : label}
+      style={({ pressed }) => [styles.srcRow, pressed && styles.srcPressed]}
+    >
+      <View style={[styles.srcIcon, strong && styles.srcIconStrong]}>
+        <Ionicons name={icon} size={20} color={strong ? color.surface : color.ink} />
+      </View>
+      <Text style={[styles.srcLabel, strong && styles.srcLabelStrong]}>{label}</Text>
+      {count != null ? <Text style={styles.srcCount}>{count}</Text> : null}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   bg: { backgroundColor: color.bg },
+  bg2: { backgroundColor: color.surface },
+  sub2: { marginTop: -6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
+  srcRow: {
+    minHeight: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: color.line,
+  },
+  srcPressed: { opacity: 0.7 },
+  srcIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: color.surfaceSunk,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  srcIconStrong: { backgroundColor: color.btnBg },
+  srcLabel: { flex: 1, fontFamily: font.semibold, fontSize: 16, lineHeight: 21, color: color.ink },
+  srcLabelStrong: { fontFamily: font.bold },
+  srcCount: { fontFamily: font.semibold, fontSize: 14, lineHeight: 20, color: color.muted },
   indicator: { backgroundColor: color.line, width: 40 },
   content: { paddingHorizontal: space.gutter, paddingTop: 6, gap: 12 },
   title: { fontFamily: font.display, fontSize: 20, letterSpacing: -0.5, color: color.ink },

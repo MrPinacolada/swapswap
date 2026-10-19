@@ -81,7 +81,10 @@ export type PushEventType =
   | 'look:tryon_done'
   | 'look:tryon_partial'
   | 'look:tryon_failed'
-  | 'billing:credited';
+  | 'billing:credited'
+  // SWAP 2.0, волна 1 (§5.7): утренний образ — канал примерки (`billing`), набор каналов не растёт
+  | 'today:ready'
+  | 'today:week';
 
 export interface PushCopy {
   title: string;
@@ -247,6 +250,18 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   'billing:credited': {
     title: 'Оплата прошла',
     body: 'Примерки уже в гардеробе.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  // SWAP 2.0, волна 1 (§5.7): образ собран (слейт, 0 ₽), примерка на ней — при открытии. Текст
+  // обещает ровно это, а не готовый кадр (ux 19.10). Зеркало `backend/app/services/push_copy_2_0.py`.
+  'today:ready': {
+    title: 'Образ на сегодня собран',
+    body: 'Примерю на тебе, как откроешь.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'today:week': {
+    title: 'Образ на выходные собран',
+    body: 'Примерю на тебе, как откроешь.',
     channel: PUSH_CHANNEL.billing,
   },
 };

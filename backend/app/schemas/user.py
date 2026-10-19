@@ -18,6 +18,25 @@ class OnboardingFacts(BaseModel):
     deals: int  # завершённых сделок (обе роли)
 
 
+class FitRead(BaseModel):
+    """Мерки (ПД): форма фигуры (`fit_service.FIGURES` или `unknown`), рост, коды шкалы D-52."""
+
+    figure: str | None = None
+    height_cm: int | None = None
+    size_top: str | None = None
+    size_bottom: str | None = None
+    size_shoe: str | None = None
+
+
+class BirthRead(BaseModel):
+    """Дата рождения (ПД) и знак Солнца. Год необязателен; знак без даты — «Знаю знак»."""
+
+    day: int | None = None
+    month: int | None = None
+    year: int | None = None
+    sun_sign: str | None = None
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -107,6 +126,10 @@ class UserRead(BaseModel):
     # SWAP 2.0 (волна 0, §2.2): тариф и счётчики — только тем, кому 2.0 открыт (флаг или
     # allowlist); остальным `None`. Считает сервер (`services/entitlements_view`).
     features: Features | None = None
+    #: SWAP 2.0, волна 1 (§3): мерки и дата рождения — только себе и только когда 2.0 открыт,
+    #: иначе `null` (старый клиент их не читает).
+    fit: FitRead | None = None
+    birth: BirthRead | None = None
 
 
 FeedPosition = Literal["main", "kids", "free"]

@@ -46,6 +46,9 @@ const RELEASE_1: PushEventType[] = [
   'look:tryon_partial',
   'look:tryon_failed',
   'billing:credited',
+  // SWAP 2.0, волна 1 (§5.7): утренний образ и образ недели.
+  'today:ready',
+  'today:week',
 ];
 
 describe('реестр текстов', () => {

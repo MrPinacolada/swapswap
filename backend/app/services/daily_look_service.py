@@ -21,10 +21,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -66,27 +66,45 @@ MIN_VARIETY = 2
 #: Сколько лишних вариантов просить у подбора, чтобы было из чего выбрать свежий состав.
 _COMBO_SPARE = 8
 
+#: SWAP 2.0, волна 1 (§5.1, architect 8): виды образов, которые занимают «день». Образ недели в
+#: субботу заменяет образ дня, а не становится вторым; копии (`manual`) и образ входа днём не
+#: являются — у них нет `daily_on`, но фильтр по виду держит это явно, а не совпадением.
+DAY_KINDS: tuple[str, ...] = ("daily", "week")
+
+
+def _shown_window(on_date: date) -> ColumnElement[bool]:
+    """Что считается «уже показанным» для ротации и запрета повтора состава: образы дня и недели за
+    окно до сегодняшнего дня плюс образ входа (у него нет `daily_on`, а без него на второй день
+    человеку собрали бы ровно тот состав, в котором он себя уже видел)."""
+    since = on_date - timedelta(days=LOOKBACK_DAYS)
+    return or_(
+        and_(Look.kind.in_(DAY_KINDS), Look.daily_on >= since, Look.daily_on < on_date),
+        and_(
+            Look.kind == "onboarding",
+            Look.created_at >= datetime.combine(since, time.min, tzinfo=UTC),
+        ),
+    )
+
+
+async def existing(session: AsyncSession, user_id: int, on_date: date) -> list[Look]:
+    """Образы дня на дату (публично для `today_service`: расти Шкафу только до сборки дня)."""
+    return await _existing(session, user_id, on_date)
+
 
 async def _existing(session: AsyncSession, user_id: int, on_date: date) -> list[Look]:
     rows = await session.scalars(
         select(Look)
-        .where(Look.user_id == user_id, Look.daily_on == on_date)
+        .where(Look.user_id == user_id, Look.daily_on == on_date, Look.kind.in_(DAY_KINDS))
         .order_by(Look.id.asc())
     )
     return list(rows)
 
 
 async def _recently_shown(session: AsyncSession, user_id: int, on_date: date) -> frozenset[int]:
-    since = on_date - timedelta(days=LOOKBACK_DAYS)
     rows = await session.scalars(
         select(LookItem.wardrobe_item_id)
         .join(Look, Look.id == LookItem.look_id)
-        .where(
-            Look.user_id == user_id,
-            Look.daily_on.is_not(None),
-            Look.daily_on >= since,
-            Look.daily_on < on_date,
-        )
+        .where(Look.user_id == user_id, _shown_window(on_date))
     )
     return frozenset(rows)
 
@@ -102,16 +120,10 @@ async def _shown_combos(session: AsyncSession, user_id: int, on_date: date) -> s
     Окно то же, что у ротации: через две недели состав снова считается свежим. Это и есть то, что
     делает правило конечным, а не выключающим фичу навсегда у маленького шкафа.
     """
-    since = on_date - timedelta(days=LOOKBACK_DAYS)
     rows = await session.execute(
         select(Look.id, LookItem.wardrobe_item_id)
         .join(LookItem, LookItem.look_id == Look.id)
-        .where(
-            Look.user_id == user_id,
-            Look.daily_on.is_not(None),
-            Look.daily_on >= since,
-            Look.daily_on < on_date,
-        )
+        .where(Look.user_id == user_id, _shown_window(on_date))
     )
     by_look: dict[int, set[int]] = {}
     for look_id, item_id in rows.all():
@@ -131,14 +143,18 @@ async def _prune(session: AsyncSession, user_id: int, on_date: date) -> list[str
     хранилище навсегда: по кадру в день на человека, и никто бы не заметил.
     """
     cutoff = on_date - timedelta(days=LOOKBACK_DAYS)
-    stale = select(Look.id, Look.tryon_result_key).where(
-        Look.user_id == user_id, Look.daily_on.is_not(None), Look.daily_on < cutoff
+    stale = select(Look.id, Look.tryon_result_key, Look.video_key).where(
+        Look.user_id == user_id,
+        Look.kind.in_(DAY_KINDS),
+        Look.daily_on.is_not(None),
+        Look.daily_on < cutoff,
     )
     rows = list(await session.execute(stale))
     if not rows:
         return []
     await session.execute(delete(Look).where(Look.id.in_([r[0] for r in rows])))
-    return [r[1] for r in rows if r[1]]
+    # Волна 1: видео образа (неделя) уходит вместе с кадром — то же правило «после коммита».
+    return [key for r in rows for key in (r[1], r[2]) if key]
 
 
 class Slate(NamedTuple):
@@ -179,6 +195,7 @@ async def slate(
     c: Conditions | None,
     size: int = SLATE_SIZE,
     orphaned_keys: list[str] | None = None,
+    min_variety: int = MIN_VARIETY,
 ) -> Slate:
     """Образы дня на дату и признак «только что создали». Второй вызов в тот же день вернёт ТЕ ЖЕ
     строки, а не новую тасовку.
@@ -256,7 +273,9 @@ async def slate(
     #
     # Считается БЕЗ ротации и БЕЗ погоды: это свойство шкафа, а не сегодняшнего дня. С погодой
     # порог мигал бы — в дождь шкаф «переставал годиться», хотя вещей в нём не убавилось.
-    if len(outfit_service.generate(items, None, count=MIN_VARIETY, seed=seed)) < MIN_VARIETY:
+    # SWAP 2.0 (§5.1): у новенькой, пока своих вещей меньше 3, Шкаф растёт по одной вещи из
+    # отмеченного в день, и порог снижен до одного образа (`today_service.grow_wardrobe`).
+    if len(outfit_service.generate(items, None, count=min_variety, seed=seed)) < min_variety:
         # Наружу — отдельным флагом, а не общей пустотой. Это САМАЯ частая причина пустого слейта
         # (медиана шкафа — две вещи, то есть одна комбинация), и до флага она уезжала под чужим
         # объяснением: `missing_groups` пуст, погода есть — значит клиент винил погоду. Человек

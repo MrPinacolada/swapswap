@@ -40,6 +40,7 @@ import {
   leafGestureStart,
 } from './src/components/delight/AutumnLeaves';
 import { navigationRef } from './src/navigation/ref';
+import { NEW_ACCENT } from './src/lib/newAccent';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 import { initYandexMaps } from './src/lib/maps';
@@ -175,11 +176,12 @@ export default function App() {
 
               {/* D-120: «собрали образ на сегодня». Сосед церемонии, не её вид: бумага вместо
                   заливки, картинка вместо Lottie, `arrive` вместо `moment`. */}
-              <DailyLookHost />
+              {/* 2.0: образ дня живёт на «Сегодня» (§5.1) — старые анонсы не всплывают. */}
+              {NEW_ACCENT ? null : <DailyLookHost />}
               {/* D-125: анонс образа дня тем, у кого гардероба нет. Пустая версия сцены D-120 —
                   тот же графит и та же плита, но вместо чужого образа лекало с выносками «верх ·
                   низ · обувь». Один раз за жизнь аккаунта, момент решает store/dailyLookPromo. */}
-              <DailyLookPromoHost />
+              {NEW_ACCENT ? null : <DailyLookPromoHost />}
               {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы
                   форма отдачи под ним оставалась живой (иначе фото и текст пропадают). */}
               <TransBorderConsentHost />

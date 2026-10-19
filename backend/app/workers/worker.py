@@ -16,6 +16,7 @@ from app.core.logging_setup import setup_logging
 from app.core.redis import redis
 from app.services import push, push_service
 from app.services.bg_removal import make_bg_removal_provider
+from app.services.body_photo import run_check_photo_sweep
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.packshot import make_packshot_provider
@@ -49,7 +50,13 @@ from app.workers.feed_stats import feed_stats_daily
 from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import run_daily_look_render, run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
-from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
+from app.workers.moderation import (
+    moderate_item,
+    remoderate_item,
+    run_wardrobe_bg_sweep,
+    sweep_stuck_pending,
+)
+from app.workers.onboarding import run_onboarding_tryon
 from app.workers.retention import run_retention
 from app.workers.shop import (
     MEDIA_JOB_TIMEOUT_SEC,
@@ -66,6 +73,7 @@ from app.workers.shop import (
 )
 from app.workers.shop_out_context import flush_shop_out_context
 from app.workers.shop_saved_push import send_shop_saved_pushes
+from app.workers.today_push import today_morning_push
 from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
 
@@ -194,6 +202,7 @@ class WorkerSettings:
         remove_background,
         run_look_tryon,
         run_daily_look_render,
+        run_onboarding_tryon,
         # SWAP Shop (08-ui-final §1.4): снятие фида одного магазина — свой бюджет времени,
         # общий `job_timeout` считан под модерацию и файл Admitad в него не укладывается.
         # Ставится кроном `shop_sync_all` и вручную из CRM; идемпотентно (upsert + Valkey-лок).
@@ -237,6 +246,10 @@ class WorkerSettings:
         cron(_darom_only(flush_signal_aggregates), minute=set(range(1, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
+        # SWAP 2.0, волна 1 (§5.7): утренний пуш «Сегодня», 9:00 по поясу города каждого.
+        cron(today_morning_push, minute={0, 15, 30, 45}),
+        # SWAP 2.0, волна 1 (§2.3): отклонённые снимки тела — не дольше 15 минут.
+        cron(run_check_photo_sweep, minute={7, 22, 37, 52}),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
         cron(_darom_only(heal_feed_counters_cron), hour=3, minute=15),
         # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.
@@ -248,6 +261,8 @@ class WorkerSettings:
         cron(_darom_only(recompute_coec_baseline), weekday=0, hour=3, minute=40),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
         cron(_darom_only(sweep_stuck_pending), minute={0, 30}),
+        # Зависшие вырезки фона Шкафа — и без Даром (2.0: вещи в Шкаф переносит и сервер).
+        cron(run_wardrobe_bg_sweep, minute={15, 45}),
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —
         # оферта п. 2.5 обещает зачисление «не позднее 1 часа», и это единственная страховка.
         cron(reconcile_payments, minute=set(range(2, 60, 5))),

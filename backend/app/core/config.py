@@ -20,6 +20,9 @@ _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 
 # шаг цепочки примерки и примерка из ленты (`services/fashn_credits.credits_for`).
 FASHN_CREDITS_1K: dict[str, int] = {"fast": 1, "balanced": 2, "quality": 3}
 _PACKSHOT_CREDITS = FASHN_CREDITS_1K
+# Видео fashn `image-to-video`, 5 с 720p без звука = 3 кредита (README §11; звук удваивает цену и
+# не берётся). SWAP 2.0, волна 1 §2.5.
+FASHN_VIDEO_CREDITS = 3
 _DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
 # P2.7 (legal-гейт §2.1): ключ HMAC для хэша IP в acquisition_clicks.
 # Дев-дефолт, прод предупреждает.
@@ -738,6 +741,29 @@ class Settings(BaseSettings):
     # «как это сидит на мне»: сравнение двух режимов прогонялось глазами 2026-08-25. Своё фото
     # рендерится в `tryon_generation_mode`: там человек смотрит на СЕБЯ, и качество окупается.
     tryon_generation_mode_preset: str = "fast"
+    # ── SWAP 2.0, волна 1: онбординг (`08-wave1-spec.md` §2.3–§2.5) ──
+    # Примерка входа — в `quality` (README §11, владелец 13.10: «чтобы точно без огрехов»), общий
+    # `tryon_generation_mode` не трогаем.
+    tryon_generation_mode_onboarding: str = "quality"
+    # Вещей на ней в образе входа (владелец 19.10: «две вещи»): третья вещь образа — пэкшотом в
+    # полосе. Две вещи в quality ≈ 39 ₽ против ≈ 58 ₽ за три.
+    onboarding_chain_max_garments: int = 2
+    # Выключатель примерки входа и суточный потолок на всех (предохранитель от волны новых номеров:
+    # SMS 1,89 ₽ против ≈ 57 ₽ первого образа, BA 19.10). Потолок — по московским суткам.
+    onboarding_tryon_enabled: bool = True
+    onboarding_tryon_daily_cap: int = 300
+    # Видео 5 с 720p у первого образа (владелец 19.10: «я хотел видео для новых»). Выключатель
+    # без деплоя кода — сменой env (бэк и воркер; проверяет воркер).
+    onboarding_video_enabled: bool = True
+    # Проверка фото тела перед примеркой входа (Sonnet через KZ-прокси, отдельная цель согласия
+    # `body_check`). Выключатель: проверка пропускается, фото принимается (с отметкой в событии).
+    body_photo_check_enabled: bool = True
+    # Пусто — модель модерации (`neuro_model_id`, у anthropic по умолчанию Sonnet).
+    body_photo_check_model_id: str = ""
+    body_photo_check_timeout_sec: int = 12
+    # Только дев (`environment == "dev"`): сдвиг «Сегодня» на N дней вперёд — проверить второй,
+    # третий и четвёртый день (стену) без ожидания суток (DoD волны 1). В проде игнорируется.
+    dev_today_offset_days: int = 0
     tryon_resolution: str = "1k"  # "1k" | "2k" | "4k" — тоже двигает кредиты, не трогать бездумно
     tryon_timeout_sec: int = 60  # run+poll budget; timeout → user-facing retry (no charge kept)
     tryon_no_train: bool = True  # foreign provider MUST NOT train on body photos

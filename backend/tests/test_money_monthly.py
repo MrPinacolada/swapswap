@@ -384,7 +384,15 @@ class TestFeaturesGrid:
                     created_at=aug,
                 )
             )
-            s.add(Look(user_id=daily, title="Образ дня", daily_on=aug.date(), created_at=aug))
+            s.add(
+                Look(
+                    user_id=daily,
+                    title="Образ дня",
+                    daily_on=aug.date(),
+                    kind="daily",
+                    created_at=aug,
+                )
+            )
             for uid in (owner, team):
                 s.add(
                     ShopInteraction(

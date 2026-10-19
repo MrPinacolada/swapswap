@@ -120,6 +120,13 @@ async def sweep_stuck_pending(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) 
     return {"swept": swept, "wardrobe_bg": bg_swept}
 
 
+async def run_wardrobe_bg_sweep(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) -> int:
+    """Свип зависших вырезок фона — своим кроном, без привязки к Даром (tester 19.10 N-1): в 2.0
+    Даром выключен, а вещи в Шкаф переносит и сервер (вход, рост Шкафа). Идемпотентен, повтор
+    рядом с `sweep_stuck_pending` безвреден."""
+    return await sweep_stuck_wardrobe_bg(SessionFactory, minutes=_STUCK_BG_MINUTES)
+
+
 async def sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession], *, minutes: int) -> int:
     """Гардероб (D-66): застрявший bg-removal → FAILED, чтобы у юзера появился «Повторить»
     вместо вечного скелетона. Тот же fail-closed-принцип, что и вещи в sweep_stuck_pending."""

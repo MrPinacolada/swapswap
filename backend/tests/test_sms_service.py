@@ -426,7 +426,8 @@ async def test_staggered_stream_cannot_exceed_attempt_budget() -> None:
 
         def __getattr__(self, name: str) -> object:
             attr = getattr(self._inner, name)
-            if not callable(attr):
+            # `pipeline()` у redis.asyncio синхронная фабрика: задержку получат её команды.
+            if not callable(attr) or name == "pipeline":
                 return attr
 
             async def call(*a: object, **kw: object) -> object:
@@ -456,6 +457,34 @@ async def test_staggered_stream_cannot_exceed_attempt_budget() -> None:
         await asyncio.gather(*[attempt(i * 0.00005) for i in range(200)])
         assert compared <= s.sms_max_verify_attempts, (seed, compared)
 
+    # Волна 1 (§1.4, повторная проверка security 19.10): поток догадок сквозь выдачу нового кода.
+    # Раньше возврат попытки декрементом уводил счётчик в −1, а код писался раньше сброса
+    # счётчика — до 10 сравнений на свежий код. Теперь без DECR и выдача одной транзакцией.
+    for seed in range(3):
+        random.seed(seed)
+        raw = FakeRedis(decode_responses=True)
+        svc = SmsService(_Laggy(raw), DevSmsProvider(), s)  # type: ignore[arg-type]
+        compared = 0
+
+        async def guess(delay: float, svc: SmsService = svc) -> None:
+            nonlocal compared
+            await asyncio.sleep(delay)
+            try:
+                await svc.verify_code(PHONE, "0000")
+            except SmsCodeInvalid:
+                compared += 1
+            except (SmsRateLimited, SmsCodeExpired):
+                pass
+            else:
+                compared += 1
+
+        async def issue(svc: SmsService = svc) -> None:
+            await asyncio.sleep(0.03)
+            await svc.request_code(PHONE)
+
+        await asyncio.gather(issue(), *[guess(i * 0.0005) for i in range(200)])
+        assert compared <= s.sms_max_verify_attempts, ("reissue", seed, compared)
+
 
 async def test_lock_keeps_the_attempt_counter() -> None:
     """Замок не стирает счётчик: запрос, прошедший проверку замка до его установки, всё равно
@@ -469,5 +498,8 @@ async def test_lock_keeps_the_attempt_counter() -> None:
             await svc.verify_code(PHONE, _flip(code))
     assert int(await redis.get(f"sms:att:{PHONE}")) == s.sms_max_verify_attempts
     await redis.delete(f"sms:lock:{PHONE}")  # запрос, проскочивший проверку замка раньше
-    with pytest.raises(SmsRateLimited):
+    # Код на замке стёрт, поэтому сравнивать нечего: отказ «код истёк» или «лимит», но не вход.
+    # Волна 1 (§1.4): попытку без кода больше не списывают и не возвращают — счётчик не трогается.
+    with pytest.raises((SmsRateLimited, SmsCodeExpired)):
         await svc.verify_code(PHONE, code)
+    assert int(await redis.get(f"sms:att:{PHONE}")) == s.sms_max_verify_attempts

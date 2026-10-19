@@ -25,6 +25,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    SmallInteger,
     String,
     func,
     text,
@@ -115,8 +116,16 @@ class Look(Base, IdCreatedMixin):
     shop_slot_product_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL")
     )
-    # Видео образа недели (приватный бакет).
+    # Видео образа (вход и образ недели; приватный `tryon-video/`).
     video_key: Mapped[str | None] = mapped_column(String(128))
+    # ── SWAP 2.0, волна 1 (w1-m1) ── статус примерки, пишет воркер цепочки. NULL — рендер не
+    # заказывали (сохранённые образы, старые строки). Из него выводятся экраны входа и «Сегодня».
+    render_state: Mapped[str | None] = mapped_column(String(16))
+    # Повторы примерки входа после сбоя провайдера (не больше 2, спека §2.4 п. 7).
+    render_attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+    video_state: Mapped[str | None] = mapped_column(String(12))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -146,4 +155,14 @@ class Look(Base, IdCreatedMixin):
             "reaction IS NULL OR reaction IN ('like', 'meh')", name="ck_looks_reaction"
         ),
         Index("ix_looks_user_kind_created", "user_id", "kind", "created_at"),
+        CheckConstraint(
+            "render_state IS NULL OR render_state IN "
+            "('queued', 'rendering', 'ready', 'partial', 'failed', 'consent_missing')",
+            name="ck_looks_render_state",
+        ),
+        CheckConstraint(
+            "video_state IS NULL OR video_state IN "
+            "('off', 'queued', 'rendering', 'ready', 'failed')",
+            name="ck_looks_video_state",
+        ),
     )

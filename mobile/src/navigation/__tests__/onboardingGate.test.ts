@@ -82,7 +82,8 @@ describe('с флагом — решает сервер', () => {
   });
 
   it('сплэш держится, пока /users/me не ответил, но не дольше таймера и не после первого подтверждённого прохода', () => {
-    expect(NAV).toMatch(/!authHydrated \|\| holdForProfile \?/);
+    // 2.0 держит сплэш своим условием (`holdForProfile2`): вход решает только сервер.
+    expect(NAV).toMatch(/!authHydrated \|\| holdForProfile \|\| holdForProfile2 \?/);
     expect(NAV).toMatch(
       /!profileLoaded &&\s*!profileWaitOver &&\s*!v2Confirmed &&\s*v2DoneUserId == null/,
     );

@@ -80,6 +80,7 @@ import {
 } from '../../lib/wardrobeLooks';
 import batchLoaderAnim from '../../assets/lottie/wardrobe-loading.json';
 import { haptics } from '../../lib/haptics';
+import { NEW_ACCENT } from '../../lib/newAccent';
 import {
   WARDROBE_BUCKETS,
   bucketOf,
@@ -107,6 +108,7 @@ import {
   type WardrobeFilter,
 } from '../../lib/wardrobeHome';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { useTab2 } from '../../store/tab2';
 import { color, font, radius, space, type } from '../../theme';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type {
@@ -117,6 +119,12 @@ import type {
   WardrobeItem,
   WardrobePage,
 } from '../../types/wardrobe';
+
+/** 2.0: образ дня живёт на «Сегодня» (`08-wave1-spec.md` §5.1). Старая лента слейт не запрашивает:
+ *  людям 2.0 сервер его не рендерит, а второй вход в образ дня обходил бы правила открытий. */
+function loadSlate(): Promise<DailySlate | null> {
+  return NEW_ACCENT ? Promise.resolve(null) : getDailySlate();
+}
 
 const POLL_MS = 4000; // gentle refetch while any garment's background is still being removed
 const BATCH_ANIM = batchLoaderAnim as unknown as AnimationObject;
@@ -285,7 +293,7 @@ export function WardrobeScreen() {
   const [slateFailure, setSlateFailure] = useState<WardrobeFetchFailure | null>(null);
   /** Ответ пришёл: он же снимает признак отказа — иначе «Повторить» осталось бы висеть после
    *  удачного повтора. */
-  const applySlate = useCallback((s: DailySlate) => {
+  const applySlate = useCallback((s: DailySlate | null) => {
     setSlate(s);
     setSlateFailure(null);
   }, []);
@@ -342,7 +350,7 @@ export function WardrobeScreen() {
       .catch(() => setLooksFailed(true));
     // Слейт считается на сервере раз в день, поэтому повторный вызов дёшев и возвращает те же
     // образы — экран можно перезагружать без страха, что комплект «перекрутится» под рукой.
-    getDailySlate()
+    loadSlate()
       .then(applySlate)
       .catch(failSlate);
     getTryOnModel()
@@ -463,6 +471,8 @@ export function WardrobeScreen() {
   }, [batchActive]);
   useFocusEffect(
     useCallback(() => {
+      // 2.0: метка «1» на вкладке после «Нравится» на образе входа гаснет, когда Шкаф открыт.
+      useTab2.getState().clearWardrobe();
       if (!focusedOnce.current) {
         focusedOnce.current = true;
         return;
@@ -531,7 +541,7 @@ export function WardrobeScreen() {
       setTryOnModelPreset(presetId)
         .then((m: TryOnModel) => {
           setModel(m);
-          return getDailySlate();
+          return loadSlate();
         })
         .then(applySlate)
         .catch(() => showToast('Не получилось выбрать. Попробуй ещё раз.'))
@@ -590,7 +600,7 @@ export function WardrobeScreen() {
   );
 
   const refreshSlate = useCallback(() => {
-    getDailySlate()
+    loadSlate()
       .then(applySlate)
       .catch(failSlate);
   }, [applySlate, failSlate]);
@@ -1218,6 +1228,8 @@ export function WardrobeScreen() {
                     </View>
                   ) : (
                     <>
+                      {/* 2.0: образ дня — на «Сегодня» (§5.1); в Шкафу остаются свои образы. */}
+                      {NEW_ACCENT ? null : (
                       <TodayStrip
                         layout="card"
                         title={null}
@@ -1235,6 +1247,7 @@ export function WardrobeScreen() {
                         model={model}
                         onPickModel={openModelPicker}
                       />
+                      )}
                       {looks != null && looks.length > 0 ? (
                         <View style={styles.lookGrid}>
                           {looks.map((lk, i) => (
@@ -1602,7 +1615,7 @@ export function WardrobeScreen() {
         exampleBadUri={model?.photo_guide?.bad_url}
         onSaved={(m) => {
           setModel(m);
-          getDailySlate()
+          loadSlate()
             .then(applySlate)
             .catch(failSlate);
         }}

@@ -20,6 +20,8 @@ interface Props {
   /** Фрейм чипа магазина в координатах карточки — деке для тап-зоны «в магазин». */
   onStoreFrame?: (frame: Frame) => void;
   onZoom?: () => void;
+  /** Колода входа 2.0: без магазина и цены. */
+  anonymous?: boolean;
 }
 
 export function ShopSwipeCard({
@@ -29,6 +31,7 @@ export function ShopSwipeCard({
   onInfoLayout,
   onStoreFrame,
   onZoom,
+  anonymous,
 }: Props) {
   return (
     <SwipeCard
@@ -39,6 +42,7 @@ export function ShopSwipeCard({
       onInfoLayout={onInfoLayout}
       onStoreFrame={onStoreFrame}
       onZoom={onZoom}
+      anonymous={anonymous}
     />
   );
 }

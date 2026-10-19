@@ -21,6 +21,7 @@ from app.core.redis import redis as _redis
 from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User, is_admin_phone
 from app.services import admin_account_service, passkey_service
+from app.services.body_photo_check import BodyCheckProvider, make_body_check_provider
 from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
 from app.services.weather import WeatherProvider, make_weather_provider
@@ -32,6 +33,7 @@ from app.workers.enqueue import (
     enqueue_daily_render,
     enqueue_look_tryon,
     enqueue_moderation,
+    enqueue_onboarding_tryon,
     enqueue_remoderation,
     enqueue_shop_photos,
     enqueue_shop_sync_store,
@@ -50,6 +52,8 @@ ModerationEnqueuer = Callable[[int], Awaitable[None]]
 LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 # §3.3: (user_id, look_id, model_key, plan, generation_mode) → отрисовка образа дня.
 DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+#: SWAP 2.0, волна 1 (§2.4): (user_id, look_id, [[slot, product_id], …]) → задача входа.
+OnboardingTryonEnqueuer = Callable[[int, int, list[list[object]]], Awaitable[None]]
 # D-0.36: (connector_key) → ручное снятие фида магазина из CRM; False = arq задачу не принял.
 ShopSyncEnqueuer = Callable[[str], Awaitable[bool]]
 # Владелец 21.09: (product_id) → доготовить ОСТАЛЬНЫЕ кадры карточки по сигналу из ленты.
@@ -99,6 +103,8 @@ _SEED_FORBIDDEN_PREFIXES = (
     # (`/users/me/fit/…`) закрыты посеву без правки этого списка.
     "/users/me/fit",
     "/users/me/birth",
+    # Волна 1 (§2.3, security M-2): онбординг 2.0 — фото тела и бесплатная примерка входа.
+    "/onboarding",
 )
 _SEED_FORBIDDEN_PATHS = (
     "/users/me/consent",
@@ -425,6 +431,17 @@ def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
     return enqueue_daily_render
 
 
+def get_onboarding_tryon_enqueuer() -> OnboardingTryonEnqueuer:
+    """SWAP 2.0, волна 1 (§2.4): примерка входа. Зависимостью, чтобы тесты подменяли очередь."""
+    return enqueue_onboarding_tryon
+
+
+def get_body_check_provider() -> BodyCheckProvider:
+    """SWAP 2.0, волна 1 (§2.3): проверка фото тела. Собирается на запрос из настроек — это
+    дёшево; зависимостью, чтобы тесты подменяли провайдер."""
+    return make_body_check_provider(get_settings())
+
+
 def get_shop_sync_enqueuer() -> ShopSyncEnqueuer:
     """D-0.36: ручное снятие фида из CRM (`POST /admin/shop/stores/{key}/sync`). Зависимость,
     а не прямой импорт: тесты подменяют её, как и остальные постановщики, — в живой ARQ из
@@ -469,6 +486,10 @@ BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enque
 FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
+OnboardingTryonEnqueueDep = Annotated[
+    OnboardingTryonEnqueuer, Depends(get_onboarding_tryon_enqueuer)
+]
+BodyCheckDep = Annotated[BodyCheckProvider, Depends(get_body_check_provider)]
 ShopSyncEnqueueDep = Annotated[ShopSyncEnqueuer, Depends(get_shop_sync_enqueuer)]
 ShopPhotosEnqueueDep = Annotated[ShopPhotosEnqueuer, Depends(get_shop_photos_enqueuer)]
 AutopostSendEnqueueDep = Annotated[AutopostSendEnqueuer, Depends(get_autopost_send_enqueuer)]

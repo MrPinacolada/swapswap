@@ -605,7 +605,10 @@ async def test_delete_item(
 ) -> None:
     uid = await _user(sm, "+79995550041")
     r = await api.post(
-        "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
     )
     wid = r.json()["id"]
 
@@ -614,6 +617,16 @@ async def test_delete_item(
     assert lr.json() == []
     # SWAP 2.0 (§3.6): счётчик своих вещей монотонный — удаление его не уменьшает, иначе «удалил
     # и добавил ту же» давало бы ещё одно бесплатное утро на ней.
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.own_items_added == 1
+    # Вещь без распознанной группы («Другое») бесплатного утра не даёт (§5.2, BA 19).
+    await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("y.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "OTHER"},
+    )
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.own_items_added == 1

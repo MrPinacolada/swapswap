@@ -8,6 +8,7 @@ audit row + denormalized snapshot are written, all inside one atomic transaction
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,12 +22,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import atomic
 from app.core.errors import AppError
+from app.core.flags import new_accent_open
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
 from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services import analytics, render_cache
 from app.services.points_service import grant_signup_bonus
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,7 @@ async def get_or_create_user(
     *,
     signup_bonus: int,
     consent_version: str,
+    entry_consent: ConsentCapture | None = None,
 ) -> tuple[int, bool, bool]:
     """Return (user_id, is_new_user, consent_required). No consent is captured here (B-08):
     the user authenticates first (phone = contract basis, ст.6 ч.1 п.5); 152-ФЗ consent is
@@ -84,6 +89,21 @@ async def get_or_create_user(
             is_new = created
         analytics.emit(session, "sms_verified", props={"is_new_user": is_new})
         consent_required = row.consent_given_at is None or row.consent_version != consent_version
+        # SWAP 2.0, волна 1 (§1.1): галки экрана номера пишутся ЗДЕСЬ, той же транзакцией, что и
+        # пользователь, — только человеку 2.0 и только когда согласие ему нужно (иначе каждый вход
+        # добавлял бы строку в журнал, а сборку 2.0 могут поставить люди вне allowlist). Своим
+        # SAVEPOINT: сбой записи согласия не роняет вход — человек увидит гейт согласия.
+        if (
+            entry_consent is not None
+            and consent_required
+            and new_accent_open(get_settings(), user_id=row.id, phone=phone)
+        ):
+            try:
+                async with session.begin_nested():
+                    await write_consent(session, user_id=row.id, capture=entry_consent)
+                consent_required = False
+            except Exception:  # noqa: BLE001
+                _log.warning("entry consent not stored user=%s", row.id, exc_info=True)
         return row.id, is_new, consent_required
 
 
@@ -186,61 +206,70 @@ async def submit_consent(
     snapshot (denormalized consent_given_at/version + trans_border/geo gates), atomically. The
     handler has already enforced required flags + version. Re-submitting (e.g. granting geo
     later) just appends another audit row and re-stamps the snapshot — gate reads the snapshot."""
-    now = datetime.now(UTC)
     async with atomic(sm) as session:
-        session.add(
-            UserConsent(
-                user_id=user_id,
-                consent_version=capture.version,
-                phone_pd=capture.phone_pd,
-                geo_pd=capture.geo_pd,
-                trans_border=capture.trans_border,
-                # Одна трансграничная цель — одна отметка в журнале (owner 2026-08-31, D-129):
-                # доставка пушей больше не отдельное согласие, и строка обязана говорить это
-                # прямо, а не оставлять `false` у человека, которому мы уведомления шлём.
-                push_transborder=capture.trans_border,
-                age18=capture.age18,
-                tos=capture.tos,
-                doc_hash_pp=capture.doc_hash_pp,
-                doc_hash_tos=capture.doc_hash_tos,
-                platform=capture.platform,
-            )
+        return await write_consent(session, user_id=user_id, capture=capture)
+
+
+async def write_consent(
+    session: AsyncSession, *, user_id: int, capture: ConsentCapture
+) -> list[str]:
+    """Тело `submit_consent` в открытой транзакции вызывающего (волна 1, §1.1: запись согласия с
+    экрана номера идёт одной транзакцией с созданием пользователя). Возвращает ключи кадров кэша
+    рендера, которые вызывающий удаляет после commit (при отзыве трансграничного согласия)."""
+    now = datetime.now(UTC)
+    session.add(
+        UserConsent(
+            user_id=user_id,
+            consent_version=capture.version,
+            phone_pd=capture.phone_pd,
+            geo_pd=capture.geo_pd,
+            trans_border=capture.trans_border,
+            # Одна трансграничная цель — одна отметка в журнале (owner 2026-08-31, D-129):
+            # доставка пушей больше не отдельное согласие, и строка обязана говорить это
+            # прямо, а не оставлять `false` у человека, которому мы уведомления шлём.
+            push_transborder=capture.trans_border,
+            age18=capture.age18,
+            tos=capture.tos,
+            doc_hash_pp=capture.doc_hash_pp,
+            doc_hash_tos=capture.doc_hash_tos,
+            platform=capture.platform,
         )
+    )
+    await session.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(
+            consent_given_at=now,
+            consent_version=capture.version,
+            trans_border_consent=capture.trans_border,
+            geo_consent=capture.geo_pd,
+        )
+    )
+    if not capture.geo_pd:
+        # M1 (security-audit / D-43 promise «при отзыве геосогласия точка удаляется»): a geo
+        # consent withdrawal purges the private pickup point on the user's still-pinned items,
+        # so the obfuscated circle stops being emitted at once (retention covers terminal ones).
         await session.execute(
-            update(User)
-            .where(User.id == user_id)
-            .values(
-                consent_given_at=now,
-                consent_version=capture.version,
-                trans_border_consent=capture.trans_border,
-                geo_consent=capture.geo_pd,
-            )
+            update(Item)
+            .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))
+            .values(lat=None, lon=None, geo_pinned=False)
         )
-        if not capture.geo_pd:
-            # M1 (security-audit / D-43 promise «при отзыве геосогласия точка удаляется»): a geo
-            # consent withdrawal purges the private pickup point on the user's still-pinned items,
-            # so the obfuscated circle stops being emitted at once (retention covers terminal ones).
-            await session.execute(
-                update(Item)
-                .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))
-                .values(lat=None, lon=None, geo_pinned=False)
-            )
-        analytics.emit(
-            session,
-            "consent_granted",
-            props={
-                "version": capture.version,
-                "geo_pd": capture.geo_pd,
-                "trans_border": capture.trans_border,
-                "platform": capture.platform,
-            },
-        )
-        # SWAP 2.0, волна 0 (§2.4, security 19.10): трансграничное согласие снято — кадры тела
-        # в кэше цепочки рендера больше хранить не на что. Строки — здесь, объекты удаляет
-        # вызывающий после commit (ключи возвращаются), остальное добирает свип сирот.
-        stale_frames: list[str] = []
-        if not capture.trans_border:
-            stale_frames = await render_cache.purge_user(session, user_id)
+    analytics.emit(
+        session,
+        "consent_granted",
+        props={
+            "version": capture.version,
+            "geo_pd": capture.geo_pd,
+            "trans_border": capture.trans_border,
+            "platform": capture.platform,
+        },
+    )
+    # SWAP 2.0, волна 0 (§2.4, security 19.10): трансграничное согласие снято — кадры тела
+    # в кэше цепочки рендера больше хранить не на что. Строки — здесь, объекты удаляет
+    # вызывающий после commit (ключи возвращаются), остальное добирает свип сирот.
+    stale_frames: list[str] = []
+    if not capture.trans_border:
+        stale_frames = await render_cache.purge_user(session, user_id)
     return stale_frames
 
 

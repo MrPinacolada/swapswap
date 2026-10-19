@@ -1,3 +1,5 @@
+import type { Features } from './features';
+import type { Birth, Fit } from './onboarding';
 /** Mirrors backend schemas/user.py: UserRead. */
 export interface User {
   id: number;
@@ -73,6 +75,10 @@ export interface User {
   /** Три факта слайда-анонса: вещей выложено, баланс, сделок в работе. Нули, когда онбординг
    *  не нужен (сервер не считает лишнего). */
   onboarding_facts?: OnboardingFacts;
+  /** SWAP 2.0: тариф и допуски, мерки и дата — только когда 2.0 открыт, иначе `null`. */
+  features?: Features | null;
+  fit?: Fit | null;
+  birth?: Birth | null;
 }
 
 /** Mirrors backend schemas/user.py: OnboardingFacts. */

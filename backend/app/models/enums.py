@@ -540,6 +540,9 @@ class FeedbackKind(enum.StrEnum):
     BUG = "BUG"
     WISH = "WISH"
     OTHER = "OTHER"
+    # SWAP 2.0, волна 1: «Пожаловаться на картинку» — кадр примерки на входе и на «Сегодня»
+    # (требование Google Play к ИИ-генерации). `look_id` — в тексте обращения.
+    AI_IMAGE = "AI_IMAGE"
 
 
 class FeedbackPlatform(enum.StrEnum):

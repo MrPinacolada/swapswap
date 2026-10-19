@@ -21,8 +21,11 @@ import type { ChatMessage, TrustProfile } from '../types/deal';
 import { connectWs, disconnectWs, onWsMessage } from './socket';
 
 /** Connect the WS while signed in and route server events into the stores.
- * Mounted once inside the tabs (which only render when signed in). */
-export function useRealtime(): void {
+ * Mounted once inside the tabs (which only render when signed in).
+ *
+ * `connect: false` — сокетом владеет корень (SWAP 2.0, `useWsConnection`: вход слушает
+ * `look:tryon_*` ещё до вкладок, `08-wave1-spec.md` §2.4); здесь остаётся только разбор событий. */
+export function useRealtime({ connect = true }: { connect?: boolean } = {}): void {
   const token = useAuth((s) => s.accessToken);
   const onRequested = useDeals((s) => s.onRequested);
   const reconcile = useDeals((s) => s.reconcile);
@@ -40,10 +43,12 @@ export function useRealtime(): void {
     // B-79: сокету передаём не снимок токена, а доступ к живому. Переподключение по бэкоффу
     // обязано брать АКТУАЛЬНЫЙ access (эффект пересоздаётся только на смене токена в сторе, а
     // рукопожатие отбивают раньше) и уметь его обновить тем же одиночным рефрешем, что и REST.
-    connectWs({
-      current: () => useAuth.getState().accessToken,
-      ensureFresh: ensureFreshAccess,
-    });
+    if (connect) {
+      connectWs({
+        current: () => useAuth.getState().accessToken,
+        ensureFresh: ensureFreshAccess,
+      });
+    }
     // A: pull requests that arrived while I was offline (deal:requested WS is live-only) so the
     // accept-card surfaces them on (re)connect. RECONCILE (not append) so requests that were
     // accepted/declined/removed server-side also drop off → no stuck phantom card.
@@ -253,9 +258,10 @@ export function useRealtime(): void {
     });
     return () => {
       off();
-      disconnectWs();
+      if (connect) disconnectWs();
     };
   }, [
+    connect,
     token,
     onRequested,
     reconcile,

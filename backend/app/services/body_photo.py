@@ -1,0 +1,106 @@
+"""Своё фото тела как модель примерки (§3.3; SWAP 2.0, волна 1 §2.3).
+
+Вынесено из `api/wardrobe.py` без смены поведения (architect 19.10): той же дорогой фото
+тела приходит со Шкафа (`POST /wardrobe/model/photo`) и из онбординга 2.0
+(`POST /onboarding/photo`, после проверки).
+
+⚠️ Это ПД другого класса, чем аватар: снимок в полный рост, человек узнаваем целиком. Поэтому
+приватный бакет, EXIF/GPS-strip и собственный префикс `tryon-model/`, а не `tryon-src/`: тот
+подчищается ретеншн-свипом через сутки, и выбранная модель исчезала бы каждый день.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.models.user import User
+from app.services import model_presets, render_cache
+from app.services.images import process_image_async, read_upload_capped
+from app.services.storage import StorageProvider, storage_key
+
+MODEL_PREFIX = "tryon-model"
+
+
+async def read_photo(photo: UploadFile, settings: Settings) -> tuple[bytes, str, str]:
+    """Прочитать загрузку с потолком и обработать: ресайз + EXIF/GPS-strip. → (байты, тип, ext)."""
+    raw = await read_upload_capped(photo, settings.max_photo_bytes)
+    if not raw or len(raw) > settings.max_photo_bytes:
+        raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
+    return await process_image_async(raw, settings.image_max_dimension)
+
+
+async def put_model_photo(
+    storage: StorageProvider, data: bytes, content_type: str, ext: str
+) -> str:
+    key = storage_key(ext, MODEL_PREFIX)
+    await storage.put(key, data, content_type)
+    return key
+
+
+async def adopt_model(
+    session: AsyncSession, *, user: User, key: str
+) -> tuple[str | None, list[str]]:
+    """Сделать `key` моделью человека в открытой транзакции. → (прежний ключ, кадры кэша к
+    удалению). Вызывающий коммитит и потом зовёт `after_switch`: файлы живут вне транзакции."""
+    old = user.tryon_model_key
+    user.tryon_model_key = key
+    return old, await purge_frames_of(session, user.id, old)
+
+
+async def after_switch(storage: StorageProvider, old: str | None, stale_frames: list[str]) -> None:
+    """После commit: убрать кадры кэша прежнего своего фото и само прежнее фото. Сегодняшние
+    кадры образов не сбрасываем (D-123)."""
+    await render_cache.drop_objects(storage, stale_frames)
+    await drop_own_photo(storage, old)
+
+
+async def purge_frames_of(session: AsyncSession, user_id: int, old_key: str | None) -> list[str]:
+    """SWAP 2.0, волна 0 (§2.4): прежнее СВОЁ фото уходит — уходят и кадры кэша цепочки,
+    нарисованные на нём (производные фото тела, ПД). Кадры на готовой фигуре — наш сток, их не
+    трогаем: вернувшись к той же фигуре, человек снова попадёт в кэш."""
+    if not old_key or model_presets.is_preset_key(old_key):
+        return []
+    return await render_cache.purge_user(session, user_id)
+
+
+async def drop_own_photo(storage: StorageProvider, key: str | None) -> None:
+    """Убрать прежнее СВОЁ фото. Готовые фигуры не трогаем — они общие. Best-effort: не удалилось
+    — не повод валить запрос, объект подберёт ретеншн."""
+    if not key or model_presets.is_preset_key(key):
+        return
+    with contextlib.suppress(Exception):
+        await storage.delete(key)
+
+
+#: Временный префикс снимков, не прошедших проверку (тикет «Всё равно использовать», 10 минут).
+CHECK_PREFIX = "tryon-check"
+CHECK_MAX_AGE = timedelta(minutes=15)
+
+
+async def sweep_check_photos(storage: StorageProvider, *, now: datetime | None = None) -> int:
+    """Ретеншн (волна 1, §2.3): отклонённые снимки тела живут не дольше 15 минут (тикет на них —
+    10 минут). Крон каждые 15 минут, а не суточный ретеншн: иначе снимок лежал бы до 25 часов
+    (security 19.10 L-5)."""
+    now = now or datetime.now(UTC)
+    try:
+        listed = await storage.list_keys(f"{CHECK_PREFIX}/")
+    except Exception:  # noqa: BLE001 — хранилище не отдало список; следующий проход повторит
+        return 0
+    doomed = [k for k, modified in listed if modified is None or modified < now - CHECK_MAX_AGE]
+    for key in doomed:
+        with contextlib.suppress(Exception):
+            await storage.delete(key)
+    return len(doomed)
+
+
+
+async def run_check_photo_sweep(ctx: dict[str, Any]) -> int:
+    """Крон воркера: `sweep_check_photos` каждые 15 минут."""
+    return await sweep_check_photos(ctx["storage"])

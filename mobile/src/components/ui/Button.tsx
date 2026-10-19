@@ -10,6 +10,12 @@ interface Props {
   // and the app's colour law (rose = беру, зелёный = отдаю). Filled → white label for contrast.
   variant?: 'primary' | 'ghost' | 'give';
   disabled?: boolean;
+  /**
+   * Выглядит неактивной, но тап доходит до `onPress` (SWAP 2.0, волна 1 §1.1, ux): «Получить
+   * код» без отмеченных галок не должна молчать на тап — экран подсвечивает, чего не хватает.
+   * Скринридер слышит её как недоступную.
+   */
+  looksDisabled?: boolean;
   loading?: boolean;
   style?: StyleProp<ViewStyle>;
   /**
@@ -26,6 +32,7 @@ export function Button({
   onPress,
   variant = 'primary',
   disabled,
+  looksDisabled,
   loading,
   style,
   accessibilityRole,
@@ -33,17 +40,19 @@ export function Button({
 }: Props) {
   const filled = variant !== 'ghost'; // primary + give both carry a white label
   const fill = variant === 'give' ? styles.give : variant === 'primary' ? styles.primary : styles.ghost;
+  const dim = disabled || looksDisabled;
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
       accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel}
+      accessibilityState={looksDisabled ? { disabled: true } : undefined}
       style={({ pressed }) => [
         styles.base,
         fill,
-        pressed && !disabled ? styles.pressed : null,
-        disabled ? styles.disabled : null,
+        pressed && !dim ? styles.pressed : null,
+        dim ? styles.disabled : null,
         style,
       ]}
     >

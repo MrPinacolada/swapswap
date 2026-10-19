@@ -18,8 +18,13 @@ from app.services import model_presets
 
 #: Цели зарубежной передачи. Все покрыты трансграничным согласием (Цель 4, D-131); отдельной
 #: галки ни у одной нет — но цель называется, чтобы место проверки было видно по коду.
-Purpose = Literal["tryon_body", "vision", "stylist", "mood_generation"]
-_PURPOSES: frozenset[str] = frozenset({"tryon_body", "vision", "stylist", "mood_generation"})
+#:
+#: `body_check` (волна 1, §2.3) — проверка фото тела перед примеркой входа (Sonnet). Отдельно от
+#: `vision`: та — про фото вещей, а здесь человек в полный рост (license 19.10).
+Purpose = Literal["tryon_body", "vision", "stylist", "mood_generation", "body_check"]
+_PURPOSES: frozenset[str] = frozenset(
+    {"tryon_body", "vision", "stylist", "mood_generation", "body_check"}
+)
 
 
 def foreign_allowed(user: User | None, purpose: str, *, body_key: str | None = None) -> bool:
@@ -32,13 +37,18 @@ def foreign_allowed(user: User | None, purpose: str, *, body_key: str | None = N
         return False
     if purpose == "tryon_body" and body_key and model_presets.is_preset_key(body_key):
         return True
-    if purpose == "tryon_body" and _is_demo_2_0(user):
+    if purpose in ("tryon_body", "body_check") and _is_demo_2_0(user):
         # Условие 19.10 (security L-7): демо-логин сторов в 2.0 — только на готовой фигуре.
         # Код у него фиксированный и выдан ревьюерам: своё фото тела под общим аккаунтом —
         # чужие снимки в одном кэше кадров и платные вызовы на всех. Сборки 0.1.x не трогаем:
         # там демо-аккаунт живёт по старым правилам.
         return False
     return bool(user.trans_border_consent)
+
+
+def is_demo_2_0(user: User) -> bool:
+    """Демо-логин сторов в 2.0: своё фото тела ему закрыто (условие 19.10, security L-7)."""
+    return _is_demo_2_0(user)
 
 
 def _is_demo_2_0(user: User) -> bool:

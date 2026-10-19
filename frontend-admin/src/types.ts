@@ -206,7 +206,8 @@ export interface AdminUserReportItem {
 
 // ── D-72: обратная связь «Написать нам» (зеркало backend/app/schemas/feedback.py) ───────────
 
-export type FeedbackKind = 'BUG' | 'WISH' | 'OTHER'
+// AI_IMAGE — жалоба на картинку примерки из приложения 2.0 (номер образа в тексте обращения).
+export type FeedbackKind = 'BUG' | 'WISH' | 'OTHER' | 'AI_IMAGE'
 export type FeedbackPlatform = 'IOS' | 'ANDROID'
 export type FeedbackStatus = 'NEW' | 'SEEN' | 'DONE'
 

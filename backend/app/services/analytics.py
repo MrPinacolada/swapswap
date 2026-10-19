@@ -678,6 +678,8 @@ SERVER_ACTOR_EVENTS = frozenset(
         "shop_feed_loaded",
         "onboarding_completed",
         "chat_photo_sent",
+        # SWAP 2.0, волна 1 (§5.4): образ дня без вещи магазина — знаменатель цели ≥ 95 %.
+        "catalog_fill",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────
@@ -944,8 +946,10 @@ class PropSchema:
     required: frozenset[str] = frozenset()
 
 
-def _closed(keys: dict[str, _Rule]) -> PropSchema:
-    """Схема типа, заведённого закрытым: все ключи обязательны."""
+def _closed(keys: dict[str, _Rule], more: dict[str, _Rule] | None = None) -> PropSchema:
+    """Схема типа, заведённого закрытым: все ключи обязательны. `more` — ключи, дописанные позже
+    (волна 1): у событий 2.0 старых клиентов нет, поэтому и они обязательны."""
+    keys = {**keys, **(more or {})}
     return PropSchema(keys, frozenset(keys))
 
 
@@ -957,7 +961,17 @@ _MS = _Int(0, _MS_MAX)
 _SMALL = _Int(0, 1000)
 _WARDROBE_BUCKETS = frozenset({"0", "1-2", "3-5", "6-11", "12+"})
 _PUSH_TRIGGERS = frozenset(
-    {"first_item", "first_request", "second_chance", "banner", "shop_heart", "unknown"}
+    {
+        "first_item",
+        "first_request",
+        "second_chance",
+        "banner",
+        "shop_heart",
+        "unknown",
+        # SWAP 2.0, волна 1: шторка П1 на ожидании примерки и строка П4 на «Сегодня».
+        "onboarding_wait",
+        "today_row",
+    }
 )
 _PUSH_VIA = frozenset({"button", "swipe"})
 #: Откуда открыт полный экран товара Shop (контракт мобильной линии 12.10).
@@ -1223,8 +1237,10 @@ _SURFACES = frozenset(
     {"feed", "today", "look", "missing", "stylist", "stars", "saved", "search", "wardrobe"}
 )
 _WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
+#: Волна 1 (PM 19.10): время шага и до ответа — бакетом, без миллисекунд (как `feed_view`).
+_T_BUCKET = frozenset({"lt5", "5_15", "15_30", "30_60", "gt60"})
 EVENTS_2_0: dict[str, PropSchema] = {
-    "client:onboarding_step": _closed({"step": _SMALL}),
+    "client:onboarding_step": _closed({"step": _SMALL}, {"t": _T_BUCKET}),
     "client:onboarding_photo": _closed(
         {"ok": _BOOL, "reason": frozenset({"ok", "dark", "crop", "many", "none", "other"})}
     ),
@@ -1237,7 +1253,10 @@ EVENTS_2_0: dict[str, PropSchema] = {
             "reasons": re.compile(
                 r"none|(?:fit|color|style|photo|other)(?:,(?:fit|color|style|photo|other)){0,4}"
             ),
-        }
+        },
+        # Волна 1 (README §12): версия раскладки кнопок и время до ответа — долю «Нравится»
+        # сравниваем только внутри одной версии.
+        {"layout": _SMALL, "t": _T_BUCKET},
     ),
     "client:today_open": _closed(
         {
@@ -1246,9 +1265,20 @@ EVENTS_2_0: dict[str, PropSchema] = {
             "source": frozenset({"fresh", "favorite", "flatlay"}),
         }
     ),
-    "client:look_shown": _closed({"kind": _LOOK_KINDS, "has_shop_slot": _BOOL}),
-    "client:look_reaction": _closed({"kind": _LOOK_KINDS, "reaction": frozenset({"like", "meh"})}),
-    "client:wall_shown": _closed({"trigger": _WALL_TRIGGERS, "open_count": _SMALL, "plan": _PLANS}),
+    "client:look_shown": _closed(
+        {"kind": _LOOK_KINDS, "has_shop_slot": _BOOL},
+        # Волна 1 (§5.4): знаменатель доли образов дня с вещью магазина (цель ≥ 95 %).
+        {"shop_slot": frozenset({"missing", "to_look", "none"})},
+    ),
+    # `surface: today` — ответ на «Сегодня», метрика возврата PM (сессия с просмотром и ответом).
+    "client:look_reaction": _closed(
+        {"kind": _LOOK_KINDS, "reaction": frozenset({"like", "meh"})},
+        {"surface": frozenset({"today", "reveal", "wardrobe"})},
+    ),
+    "client:wall_shown": _closed(
+        {"trigger": _WALL_TRIGGERS, "open_count": _SMALL, "plan": _PLANS},
+        {"zero_liked": _BOOL},
+    ),
     "client:wall_dismissed": _closed({"trigger": _WALL_TRIGGERS}),
     "client:tryon_counter_shown": _closed({"left": _SMALL, "total": _SMALL, "surface": _SURFACES}),
     "client:new_item_rendered": _closed({"reserve": _BOOL, "own_item_n": _SMALL}),
@@ -1282,6 +1312,8 @@ CLIENT_PROP_SCHEMAS.update(EVENTS_2_0)
 #: Экраны 2.0 (навигация волны 1): сервер заранее, мобилка добавит по мере волн.
 CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     {"Today", "Style", "Stars", "Stylist", "Subscription", "UpdateWall", "Fit"}
+    # Волна 1: стек входа 2.0, вкладка «Магазины» и профиль по аватару «Сегодня».
+    | {"OnbDeck", "OnbPhoto", "OnbWait", "OnbReveal", "Shops", "Me"}
 )
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых

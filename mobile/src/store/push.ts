@@ -40,7 +40,13 @@ export type PrimerOutcome = 'granted' | 'denied_os' | 'postponed';
 export type PrimerRole = 'giver' | 'taker';
 /** `banner` — не момент воронки, а явный тап человека по плашке над лентой. Он отличается от
  *  остальных тем, что не спрашивает разрешения у политики показов: человек сам попросил. */
-export type PrimerTrigger = 'first_item' | 'first_request' | 'second_chance' | 'banner';
+export type PrimerTrigger =
+  | 'first_item'
+  | 'first_request'
+  | 'second_chance'
+  | 'banner'
+  // SWAP 2.0 (`08-wave1-spec.md` §3, П1): ожидание примерки входа, «пришлю, когда образ готов».
+  | 'onboarding_wait';
 
 /**
  * ⚠️ `PrimerNeed` / `primerNeed()` УДАЛЕНЫ 31.08.2026 (владелец, D-129), и это не уборка мёртвого

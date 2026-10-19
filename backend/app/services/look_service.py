@@ -32,7 +32,7 @@ async def _looks_count(session: AsyncSession, user_id: int) -> int:
     total = await session.scalar(
         select(func.count())
         .select_from(Look)
-        .where(Look.user_id == user_id, Look.daily_on.is_(None))
+        .where(Look.user_id == user_id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
     )
     return total or 0
 
@@ -104,7 +104,8 @@ async def list_looks(session: AsyncSession, *, user_id: int) -> list[Look]:
     видеть в своей коллекции тридцать вчерашних подсказок он не должен."""
     rows = await session.scalars(
         select(Look)
-        .where(Look.user_id == user_id, Look.daily_on.is_(None))
+        # Волна 1 (§4): скрытый образ входа («Не очень») в лукбуке не показываем.
+        .where(Look.user_id == user_id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
         .order_by(Look.id.desc())
     )
     return list(rows)
@@ -141,7 +142,7 @@ async def rename_look(
     return look
 
 
-async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> str | None:
+async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> list[str]:
     """Удаляет лук; возвращает S3-ключ примерочного композита (лицо/тело юзера на кадре) —
     роут обязан best-effort удалить его из storage ПОСЛЕ commit (security-review MEDIUM:
     likeness не живёт дольше своей ссылки, D-15-дисциплина как у delete_item).
@@ -149,9 +150,10 @@ async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> s
     Образ дня сюда не пускается вовсе (`_editable_look`, D-121): его строка — память ротации, и
     удалить её значит и предложить отвергнутое заново, и оплатить сборку нового слейта."""
     look = await _editable_look(session, user_id, look_id)
-    tryon_key = look.tryon_result_key
+    # 2.0: у образа входа есть ещё видео на ней (`tryon-video/`) — тот же класс ПД, что и кадр.
+    keys = [k for k in (look.tryon_result_key, look.video_key) if k]
     await session.delete(look)  # LookItem FKs CASCADE → slots free with it
-    return tryon_key
+    return keys
 
 
 async def set_hidden(session: AsyncSession, *, user_id: int, look_id: int, hidden: bool) -> Look:

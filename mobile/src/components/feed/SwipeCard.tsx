@@ -113,6 +113,8 @@ type Props = CardSubjectProps & {
   infoOpen?: boolean;
   onBackPillFrame?: (frame: Frame) => void;
   onOwnerRowFrame?: (frame: Frame) => void;
+  /** Колода входа 2.0 (`08-wave1-spec.md` §2.2): товар без магазина и цены. */
+  anonymous?: boolean;
 };
 
 /** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom.
@@ -301,6 +303,7 @@ export function SwipeCard(props: Props) {
               onOwnerFrame={onOwnerFrame}
               onStoreFrame={onStoreFrame}
               onInfoLayout={onInfoLayout}
+              anonymous={props.anonymous}
             />
           </>
         )}

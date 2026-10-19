@@ -90,3 +90,20 @@ describe('пуши по сохранённому в Shop (05.10)', () => {
     expect(routeForPush('shop:look', 0, { wardrobeEnabled: false })).toEqual({ kind: 'feed' });
   });
 });
+
+describe('SWAP 2.0: «Сегодня» (волна 1, §5.7)', () => {
+  const on = { newAccent: true };
+
+  it('утренний образ и готовая примерка ведут на «Сегодня»', () => {
+    expect(routeForPush('today:ready', 5, on)).toEqual({ kind: 'today' });
+    expect(routeForPush('today:week', 5, on)).toEqual({ kind: 'today' });
+    expect(routeForPush('look:tryon_done', 9, on)).toEqual({ kind: 'today' });
+    expect(routeForPush('look:tryon_failed', 9, on)).toEqual({ kind: 'today' });
+  });
+
+  it('без 2.0 примерка по-прежнему ведёт в гардероб, остальное не трогаем', () => {
+    expect(routeForPush('look:tryon_done', 9)).toEqual({ kind: 'wardrobe' });
+    expect(routeForPush('billing:credited', 0, on)).toEqual({ kind: 'wardrobe' });
+    expect(routeForPush('shop:price_drop', 42, on)).toEqual({ kind: 'shopProduct', productId: 42 });
+  });
+});

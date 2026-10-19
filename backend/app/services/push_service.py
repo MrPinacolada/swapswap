@@ -48,7 +48,7 @@ from app.core.ratelimit import RateLimited, Window, enforce
 from app.core.redis import redis
 from app.models.device_token import DeviceToken
 from app.models.user import User
-from app.services import analytics, push_copy
+from app.services import analytics, geo, push_copy
 from app.services.push import (
     NO_TRANSPORT,
     PushOutcome,
@@ -119,14 +119,10 @@ async def aclose_providers() -> None:
 
 
 # ── Тихие часы ───────────────────────────────────────────────────────────────────────────────
-# Все три города MVP — UTC+3, сдвиг один. Но час считается через zoneinfo ЯВНО: совпадение
-# офсетов — свойство сегодняшнего списка городов, а не закон природы, и фиксированный
-# `timedelta(hours=3)` (как в ops_notify) переживёт добавление четвёртого города молча.
-_CITY_TZ: dict[str, str] = {
-    "Москва": "Europe/Moscow",
-    "Санкт-Петербург": "Europe/Moscow",
-    "Казань": "Europe/Moscow",
-}
+# Час считается через zoneinfo ЯВНО по полной карте поясов 31 города (`geo.CITY_TZ`). Раньше
+# здесь была своя карта на три города MVP, и у Новосибирска или Владивостока тихие часы шли по
+# Москве — утренний пуш «Сегодня» (волна 1 SWAP 2.0, §5.7) приходил бы ночью. Без города — Москва.
+_CITY_TZ: dict[str, str] = geo.CITY_TZ
 _DEFAULT_TZ = "Europe/Moscow"
 
 

@@ -3,6 +3,9 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { reactivate, requestCode, verify } from '../../api/auth';
+import { NEW_ACCENT } from '../../lib/newAccent';
+import { useConsent } from '../../store/consent';
+import { entryConsentPayload } from '../../store/entryConsent';
 import { ApiClientError } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
@@ -54,9 +57,13 @@ export function CodeScreen({ route }: Props) {
     setBusy(true);
     setError(null);
     try {
-      // B-08: verify carries only phone+code. Consent is captured after login on the ConsentGate;
-      // RootNavigator routes there when the token reports consent_required.
-      const token = await verify({ phone, code });
+      // B-08: старый путь — verify только phone+code, согласие на гейте после входа. SWAP 2.0,
+      // волна 1 (§1.1): галки экрана номера едут сюда, и сервер пишет их при входе. Без обеих
+      // галок (или вне 2.0) не шлём ничего — сервер оставит гейт, `consent_required` это скажет.
+      const consent = NEW_ACCENT
+        ? entryConsentPayload(useConsent.getState().version)
+        : undefined;
+      const token = await verify(consent ? { phone, code, consent } : { phone, code });
       // QS-L3 (D-33 gate): this number belongs to a soft-deleted account — no tokens were issued.
       // Legal requires an EXPLICIT «Восстановить аккаунт?» confirmation (no silent reactivation); on
       // confirm we redeem the one-shot ticket, which restores the account with forced re-consent.

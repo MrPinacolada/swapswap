@@ -103,6 +103,7 @@ export function PushPrimerHost() {
       onNotNow={onNotNow}
       onDismiss={onDismiss}
       busy={busy}
+      trigger={trigger}
     />
   );
 }

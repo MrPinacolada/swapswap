@@ -1,15 +1,20 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { requestCode } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
+import { ConsentCheckbox } from '../../components/consent/ConsentCheckbox';
 import { LegalLink } from '../../components/consent/LegalLink';
 import { grantAppMetricaConsent } from '../../lib/appMetrica';
+import { haptics } from '../../lib/haptics';
+import { NEW_ACCENT } from '../../lib/newAccent';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { SwapLogo } from '../../components/ui/SwapLogo';
 import type { RootStackParamList } from '../../navigation/types';
+import { useConsent } from '../../store/consent';
+import { useEntryConsent } from '../../store/entryConsent';
 import { color, font, radius, space } from '../../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Phone'>;
@@ -44,9 +49,25 @@ export function PhoneScreen({ navigation }: Props) {
   const [error, setError] = useState<string | null>(null);
   const phone = `+7${digits}`; // E.164, backend contract
   const valid = digits.length === LOCAL_LEN;
+  // SWAP 2.0, волна 1 (§1.1): две неотмеченные галки, «Получить код» — когда отмечены обе.
+  const pd = useEntryConsent((st) => st.pd);
+  const terms = useEntryConsent((st) => st.terms);
+  const setBox = useEntryConsent((st) => st.set);
+  const boxesOk = !NEW_ACCENT || (pd && terms);
+  const [nudge, setNudge] = useState(false);
+  // Версия согласий нужна уже на экране кода (галки уходят в verify) — тянем заранее.
+  useEffect(() => {
+    if (NEW_ACCENT) void useConsent.getState().loadVersion();
+  }, []);
 
   const submit = async () => {
     if (!valid) return;
+    if (!boxesOk) {
+      // ux 19.10: тап по неактивной кнопке не молчит — подсвечиваем неотмеченную галку.
+      haptics.oops();
+      setNudge(true);
+      return;
+    }
     // D-165: нажатие «Получить код» и есть принятие документов под кнопкой — с этого момента
     // установка видна рекламе (политика ПД, п. 3.14). До запроса кода: отказ SMS-канала согласия
     // не отменяет.
@@ -105,7 +126,9 @@ export function PhoneScreen({ navigation }: Props) {
           <SwapLogo />
         </View>
         <Text style={styles.h1}>Вход по телефону</Text>
-        <Text style={styles.sub}>Пришлём короткий код. Паролей нет.</Text>
+        <Text style={styles.sub}>
+          {NEW_ACCENT ? 'Позвоним или пришлём код. Паролей нет.' : 'Пришлём короткий код. Паролей нет.'}
+        </Text>
         <TextInput
           style={styles.input}
           value={formatPhone(digits)}
@@ -114,9 +137,40 @@ export function PhoneScreen({ navigation }: Props) {
           textContentType="telephoneNumber"
           maxLength={18}
         />
+        {NEW_ACCENT ? (
+          <View style={styles.boxes}>
+            <ConsentCheckbox
+              checked={pd}
+              onToggle={(v) => setBox('pd', v)}
+              label="Согласна на обработку персональных данных"
+              invalid={nudge}
+              links={<LegalLink slug="pd-consent" label="Согласие на обработку" />}
+            />
+            <ConsentCheckbox
+              checked={terms}
+              onToggle={(v) => setBox('terms', v)}
+              label="Принимаю условия и политику, мне есть 18"
+              invalid={nudge}
+              links={
+                <>
+                  <LegalLink slug="tos" label="Условия" />
+                  <LegalLink slug="privacy" label="Политика" />
+                </>
+              }
+            />
+          </View>
+        ) : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <Button label="Получить код" onPress={submit} loading={busy} disabled={!valid} />
-        {/* Guideline 1.2: условия принимаются до входа; LegalDoc публичен (без авторизации). */}
+        <Button
+          label="Получить код"
+          onPress={submit}
+          loading={busy}
+          disabled={!valid}
+          looksDisabled={!boxesOk}
+        />
+        {/* Guideline 1.2: условия принимаются до входа; LegalDoc публичен (без авторизации).
+            В 2.0 их принимает вторая галка выше, строка не нужна. */}
+        {NEW_ACCENT ? null : (
         <View style={styles.terms}>
           <Text style={styles.termsText}>Продолжая, ты принимаешь</Text>
           <LegalLink slug="tos" label="Пользовательское соглашение" />
@@ -128,6 +182,7 @@ export function PhoneScreen({ navigation }: Props) {
           {/* D-165: с этого нажатия работает AppMetrica, а она описана в политике (п. 3.14). */}
           <LegalLink slug="privacy" label="Политику конфиденциальности" />
         </View>
+        )}
       </ScrollView>
     </Screen>
   );
@@ -136,6 +191,7 @@ export function PhoneScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
   logo: { alignItems: 'center', marginBottom: 12 },
+  boxes: { gap: 4, marginTop: 4 },
   terms: {
     flexDirection: 'row',
     flexWrap: 'wrap',

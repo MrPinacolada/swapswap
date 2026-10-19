@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import (
     BgStatus,
@@ -521,3 +521,20 @@ class LookTryOnAccepted(BaseModel):
     total: int
     promo: bool  # промо-запуск — бесплатный, счётчик не тратится
     free_looks_left: int  # ДО этого запуска (списание — только по успеху, в воркере)
+
+
+class LookReactionIn(BaseModel):
+    """SWAP 2.0, волна 1 (§4): «Нравится / Не очень» с причинами; `null` — «Отменить»."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reaction: Literal["like", "meh"] | None
+    reasons: list[str] = Field(default_factory=list, max_length=4)
+
+
+class LookReactionOut(BaseModel):
+    look_id: int
+    reaction: Literal["like", "meh"] | None
+    reasons: list[str]
+    #: Копия «В Шкафу» после «Нравится» на образе дня; `None` — копии нет (образ входа, отмена).
+    saved_look_id: int | None = None
