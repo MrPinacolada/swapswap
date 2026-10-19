@@ -55,6 +55,8 @@ _FORBIDDEN_PROP_KEYS = frozenset(
         "size_shoe",
         "sun_sign",
         "venus_sign",
+        # Тип фигуры — физическая характеристика, как рост и размеры (security L-4, 19.10).
+        "figure",
     }
 )
 # D-60 (legal-gate): exact blocklist хрупок к новым именам полей — второй эшелон по подстроке.
@@ -1142,7 +1144,10 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
     # Старые бандлы; `grid` — сетка магазина до D-0.36 финала.
     "client:shop_card_tap": PropSchema({"source": PRODUCT_OPEN_SOURCES | {"grid"}}),
     # `dwell_ms` ingest снимает ДО проверки (гейт 25.09), поэтому его здесь нет.
-    "client:shop_swipe_left": PropSchema({}),
+    # SWAP 2.0 (04 §3, приложение А спеки волны 0): `scroll` — пролистнула (скрытие 3 дня),
+    # `dismiss` — крестик (7 дней), как `shop_swipes_left.gesture`. Нет ключа — старый клиент,
+    # свайп колоды.
+    "client:shop_swipe_left": PropSchema({"gesture": frozenset({"scroll", "dismiss"})}),
     "client:shop_filter_applied": PropSchema(
         {
             "categories": _COUNT,
@@ -1207,6 +1212,78 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
     "client:look_tryon_result_viewed": _closed({"partial": _BOOL}),
     "client:chat_open": _closed({"role": frozenset({"giver", "receiver"})}),
 }
+# ── SWAP 2.0, волна 0 (§3.9, приложение А спеки): события клиента 2.0 ──────────────────────
+# Заводятся заранее, иначе клиент 2.0 шлёт, а сервер молча дропает незнакомый тип
+# (`api/analytics._validate_event`). Все закрытые: старых клиентов у них нет. Пропсы плоские и
+# короткие, без миллисекунд у `feed_view` (бакеты; join-ключ псевдоним → человек закрыт 25.09).
+# Имена зеркалятся в мобилке — менять парой.
+_PLANS = frozenset({"free", "basic", "pro"})
+_LOOK_KINDS = frozenset({"manual", "daily", "week", "onboarding", "stylist", "stars"})
+_SURFACES = frozenset(
+    {"feed", "today", "look", "missing", "stylist", "stars", "saved", "search", "wardrobe"}
+)
+_WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
+EVENTS_2_0: dict[str, PropSchema] = {
+    "client:onboarding_step": _closed({"step": _SMALL}),
+    "client:onboarding_photo": _closed(
+        {"ok": _BOOL, "reason": frozenset({"ok", "dark", "crop", "many", "none", "other"})}
+    ),
+    "client:reveal_shown": _closed({"kind": frozenset({"photo", "video"})}),
+    # `reasons` — как в приложении А (tester MINOR-5): причины «не то» через запятую, до пяти
+    # разных, плоской строкой (пропсы плоские); `none` — только одна.
+    "client:reveal_reaction": _closed(
+        {
+            "reaction": frozenset({"like", "meh"}),
+            "reasons": re.compile(
+                r"none|(?:fit|color|style|photo|other)(?:,(?:fit|color|style|photo|other)){0,4}"
+            ),
+        }
+    ),
+    "client:today_open": _closed(
+        {
+            "open_count": _SMALL,
+            "cached": _BOOL,
+            "source": frozenset({"fresh", "favorite", "flatlay"}),
+        }
+    ),
+    "client:look_shown": _closed({"kind": _LOOK_KINDS, "has_shop_slot": _BOOL}),
+    "client:look_reaction": _closed({"kind": _LOOK_KINDS, "reaction": frozenset({"like", "meh"})}),
+    "client:wall_shown": _closed({"trigger": _WALL_TRIGGERS, "open_count": _SMALL, "plan": _PLANS}),
+    "client:wall_dismissed": _closed({"trigger": _WALL_TRIGGERS}),
+    "client:tryon_counter_shown": _closed({"left": _SMALL, "total": _SMALL, "surface": _SURFACES}),
+    "client:new_item_rendered": _closed({"reserve": _BOOL, "own_item_n": _SMALL}),
+    "client:video_played": _closed({"kind": frozenset({"week", "reveal"})}),
+    "client:feed_view": _closed(
+        {
+            "bucket": frozenset({"lt05", "05_12", "12_3", "gt3"}),
+            "gesture": frozenset({"scroll", "dismiss", "tap"}),
+            "source": _SURFACES,
+        }
+    ),
+    "client:stylist_open": _closed(
+        {"entry": frozenset({"style", "today", "item", "push", "profile"})}
+    ),
+    "client:stylist_send": _closed({"kind": frozenset({"text", "chip", "photo"})}),
+    "client:stylist_answer": _closed({"model": frozenset({"haiku", "sonnet", "human"})}),
+    "client:stylist_report": _closed({}),
+    "client:mood_step": _closed({"step": _SMALL}),
+    "client:mood_built": _closed({}),
+    "client:mood_refine": _closed({"kind": frozenset({"plant", "place", "phrase"})}),
+    "client:stars_set": _closed({"has_year": _BOOL}),
+    "client:stars_tryon": _closed({}),
+    "client:subscription_wall": _closed({"trigger": _WALL_TRIGGERS, "plan": _PLANS}),
+    "client:subscription_start": _closed({"plan": frozenset({"basic", "pro"})}),
+    "client:subscription_cancel": _closed({}),
+    "client:fit_set": _closed({}),
+    "client:consent_renewed": _closed({}),
+}
+CLIENT_EVENT_ALLOWLIST = CLIENT_EVENT_ALLOWLIST | frozenset(EVENTS_2_0)
+CLIENT_PROP_SCHEMAS.update(EVENTS_2_0)
+#: Экраны 2.0 (навигация волны 1): сервер заранее, мобилка добавит по мере волн.
+CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
+    {"Today", "Style", "Stars", "Stylist", "Subscription", "UpdateWall", "Fit"}
+)
+
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых
 #: клиентов, которых она могла бы сломать).
 CLIENT_CLOSED_TYPES = frozenset(
@@ -1219,6 +1296,7 @@ CLIENT_CLOSED_TYPES = frozenset(
         "client:tryon_photo_picked",
         "client:look_tryon_result_viewed",
         "client:chat_open",
+        *EVENTS_2_0,
     }
 )
 

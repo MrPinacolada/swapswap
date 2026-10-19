@@ -201,9 +201,13 @@ async def test_wall_newer_than_latest_is_switched_off(
 ) -> None:
     """Опечатка в одну цифру (`2.0.1` при `latest=2.0.0`) иначе ставила бы стену всем, включая
     только что обновившихся, и снималась бы только редеплоем (security 19.10)."""
+    from app.api import app_version
+
     s = get_settings()
     monkeypatch.setattr(s, "app_update_android_version", "2.0.0")
     monkeypatch.setattr(s, "app_update_min_supported", "2.0.1")
+    # Ругань в лог — одна на пару за процесс; чужой тест с той же парой не должен её съесть.
+    monkeypatch.setattr(app_version, "_reported", set())
     with caplog.at_level("ERROR"):
         r = await api.get("/app/version", params={"platform": "android"})
     assert r.json()["min_supported"] == ""

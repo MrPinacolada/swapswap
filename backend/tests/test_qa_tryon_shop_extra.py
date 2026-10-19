@@ -81,6 +81,15 @@ async def test_product_provider_failure_refunds_credit_and_day_slot(
         ).one()
     assert failed.props is not None and failed.props["source"] == "shop"
     assert "product_id" not in failed.props
+    # Волна 0 SWAP 2.0 (§2.1, tester MINOR-6): кредит человеку вернули, а вызов fashn оплачен —
+    # строка расхода записана ДО вызова и откат запроса её не унёс; результата нет, `ref_id` пуст.
+    from app.models.feature_usage import FeatureUsage
+
+    async with sm() as s:
+        usage = (
+            await s.scalars(select(FeatureUsage).where(FeatureUsage.feature == "tryon_feed"))
+        ).all()
+    assert [(u.user_id, u.calls, u.ref_id, u.funding) for u in usage] == [(uid, 1, None, "d55")]
 
 
 async def test_no_credits_refuses_before_touching_the_store_cdn(

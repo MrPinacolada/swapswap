@@ -25,7 +25,7 @@ from app.core.security import create_access_token, create_refresh_token, decode_
 from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
-from app.services import analytics
+from app.services import analytics, render_cache
 from app.services.points_service import grant_signup_bonus
 
 
@@ -181,7 +181,7 @@ async def rotate_refresh(
 
 async def submit_consent(
     sm: async_sessionmaker[AsyncSession], *, user_id: int, capture: ConsentCapture
-) -> None:
+) -> list[str]:
     """Persist post-login 152-ФЗ consent (B-08, D-28): append the audit row + refresh the User
     snapshot (denormalized consent_given_at/version + trans_border/geo gates), atomically. The
     handler has already enforced required flags + version. Re-submitting (e.g. granting geo
@@ -235,6 +235,13 @@ async def submit_consent(
                 "platform": capture.platform,
             },
         )
+        # SWAP 2.0, волна 0 (§2.4, security 19.10): трансграничное согласие снято — кадры тела
+        # в кэше цепочки рендера больше хранить не на что. Строки — здесь, объекты удаляет
+        # вызывающий после commit (ключи возвращаются), остальное добирает свип сирот.
+        stale_frames: list[str] = []
+        if not capture.trans_border:
+            stale_frames = await render_cache.purge_user(session, user_id)
+    return stale_frames
 
 
 async def grant_tryon_consent(

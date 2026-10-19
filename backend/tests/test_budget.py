@@ -1,0 +1,186 @@
+"""SWAP 2.0, волна 0 (§2.2–§2.3): допуски тарифов и бюджеты в Valkey.
+
+Ошибиться дорого в обе стороны: недосчитать — подписка в минусе (05 §3), пересчитать — человек
+упирается в стену, за которую заплатил. Тест держит числа 05 v5.3, темп по неделям только у образа
+на ней, пересборку из журнала только по `funding='budget'`, откат при переборе и fail-closed.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fakeredis.aioredis import FakeRedis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.models.feature_usage import FeatureUsage
+from app.models.user import User
+from app.services import budget, entitlements
+from app.services.entitlements import PlanState
+
+NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+EXPIRE = NOW + timedelta(days=40)
+
+
+def _paid(plan: str, start: datetime) -> PlanState:
+    return PlanState(plan, start, start + timedelta(days=30), start.date().isoformat())  # type: ignore[arg-type]
+
+
+FREE = PlanState("free", None, None, None)
+
+
+def test_limits_match_05_v5_3() -> None:
+    basic, pro, free = (entitlements.LIMITS[p] for p in ("basic", "pro", "free"))
+    assert (basic.look_credits, basic.new_item_credits, basic.tryon_credits) == (20, 4, 8)
+    assert (pro.look_credits, pro.new_item_credits, pro.tryon_credits) == (32, 4, 20)
+    assert (basic.stylist_answers, pro.stylist_answers, free.stylist_answers) == (60, None, 5)
+    assert (basic.mood_rebuild_days, pro.mood_rebuild_days, free.mood_rebuild_days) == (30, 7, 90)
+    assert pro.queue_priority and not basic.queue_priority
+
+
+def test_free_tier_grows_with_own_items() -> None:
+    assert [entitlements.free_openings(n) for n in (0, 1, 2, 5)] == [2, 3, 4, 4]
+    assert entitlements.free_allowance("tryon", own_items_added=2) == 2
+    assert entitlements.free_allowance("tryon", own_items_added=3) == 4
+    assert entitlements.free_allowance("tryon_sign", own_items_added=0) == 2
+
+
+def test_weekly_pace_only_for_look_and_whole_calls() -> None:
+    start = NOW - timedelta(days=2)  # первая неделя периода
+    basic = _paid("basic", start)
+    # образ на ней: ceil(20/4) = 5 на неделю → до целых вызовов balanced (2) = 4
+    assert entitlements.allowance(20, part="look", state=basic, now=NOW, credits_per_call=2) == 4
+    # резерв новой вещи и примерки — сразу целиком (иначе кнопка врёт «осталось 2»)
+    assert entitlements.allowance(4, part="new_item", state=basic, now=NOW, credits_per_call=2) == 4
+    assert entitlements.allowance(8, part="tryon", state=basic, now=NOW, credits_per_call=2) == 8
+    late = _paid("basic", NOW - timedelta(days=22))  # четвёртая неделя
+    assert entitlements.allowance(20, part="look", state=late, now=NOW, credits_per_call=2) == 20
+    assert entitlements.allowance(12, part="look", state=FREE, now=NOW, credits_per_call=2) == 12
+
+
+def test_period_keys() -> None:
+    reg = NOW - timedelta(days=65)
+    basic = _paid("basic", NOW - timedelta(days=3))
+    assert (
+        entitlements.period_key(basic, "look", registered_at=reg, now=NOW)
+        == basic.budget_period_key
+    )
+    assert entitlements.period_key(FREE, "look", registered_at=reg, now=NOW) == "life"
+    assert entitlements.period_key(FREE, "stylist", registered_at=reg, now=NOW) == "r30-2"
+    assert entitlements.period_key(FREE, "mood", registered_at=reg, now=NOW) == "r90-0"
+
+
+async def _user(sm: async_sessionmaker) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone="+79995550701")
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def _charge(sm: async_sessionmaker, redis: FakeRedis, uid: int, allowance: int) -> int:
+    """Как воркер: списание из бюджета, затем строка расхода с `funding='budget'`."""
+    value = await budget.take(
+        redis,
+        sm,
+        user_id=uid,
+        period_key="life",
+        part="look",
+        credits=2,
+        allowance=allowance,
+        expire_at=EXPIRE,
+    )
+    async with sm() as s, s.begin():
+        s.add(
+            FeatureUsage(
+                feature="daily_look",
+                user_id=uid,
+                calls=1,
+                credits=2,
+                part="look",
+                period_key="life",
+                funding="budget",
+            )
+        )
+    return value
+
+
+async def test_take_rebuilds_from_journal_counting_only_budget_funding(
+    sm: async_sessionmaker,
+) -> None:
+    uid = await _user(sm)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                FeatureUsage(
+                    feature="daily_look",
+                    user_id=uid,
+                    calls=1,
+                    credits=2,
+                    part="look",
+                    period_key="life",
+                    funding="budget",
+                ),
+                # оплачено пакетом D-55 — бюджет тарифа не съедает
+                FeatureUsage(
+                    feature="tryon_look",
+                    user_id=uid,
+                    calls=1,
+                    credits=2,
+                    part="look",
+                    period_key="life",
+                    funding="d55",
+                ),
+            ]
+        )
+    redis = FakeRedis(decode_responses=True)
+    assert await _charge(sm, redis, uid, 6) == 4
+    assert await _charge(sm, redis, uid, 6) == 6
+    with pytest.raises(budget.BudgetExceeded):
+        await _charge(sm, redis, uid, 6)
+    # перебор откатан и пересчитан из журнала — ключ ровно на допуске
+    assert int(await redis.get(budget.budget_key(uid, "life", "look"))) == 6
+    # ключ пропал (Valkey перезапущен) — пересборка из журнала, а не «всё заново»
+    await redis.delete(budget.budget_key(uid, "life", "look"))
+    with pytest.raises(budget.BudgetExceeded):
+        await _charge(sm, redis, uid, 6)
+
+
+async def test_hanging_increment_is_healed_by_resync(sm: async_sessionmaker) -> None:
+    """Процесс умер между INCRBY и DECRBY — ключ завышен. Перебор один раз пересчитывает из
+    журнала, и честное списание проходит."""
+    uid = await _user(sm)
+    redis = FakeRedis(decode_responses=True)
+    await redis.set(budget.budget_key(uid, "life", "tryon"), 2)  # висящий инкремент, в журнале 0
+    assert (
+        await budget.take(
+            redis,
+            sm,
+            user_id=uid,
+            period_key="life",
+            part="tryon",
+            credits=2,
+            allowance=2,
+            expire_at=EXPIRE,
+        )
+        == 2
+    )
+
+
+async def test_valkey_down_is_fail_closed(sm: async_sessionmaker) -> None:
+    class _Down(FakeRedis):
+        async def exists(self, *_a: object, **_k: object) -> int:  # type: ignore[override]
+            raise RedisConnectionError("down")
+
+    with pytest.raises(budget.BudgetUnavailable):
+        await budget.take(
+            _Down(decode_responses=True),
+            sm,
+            user_id=1,
+            period_key="life",
+            part="look",
+            credits=2,
+            allowance=12,
+            expire_at=EXPIRE,
+        )

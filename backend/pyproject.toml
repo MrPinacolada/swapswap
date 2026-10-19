@@ -38,6 +38,7 @@ dependencies = [
     # гарантирована. Без неё код свалился бы в фиксированный офсет — то есть в ровно то
     # допущение «у нас всё UTC+3», от которого D-129 отказался сознательно.
     "tzdata>=2024.1",
+    "astronomy-engine==2.1.19",
 ]
 
 [dependency-groups]
@@ -104,6 +105,12 @@ ignore_missing_imports = true
 # trip disallow_untyped_calls.
 [[tool.mypy.overrides]]
 module = ["pytrovich.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+# astronomy-engine (знаки по дате рождения, SWAP 2.0 волна 0) — без стабов и py.typed.
+[[tool.mypy.overrides]]
+module = ["astronomy", "astronomy.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

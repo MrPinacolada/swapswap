@@ -128,6 +128,54 @@ async def test_switching_to_a_preset_removes_the_body_photo(
     assert own not in mem_storage.store
 
 
+@pytest.mark.parametrize("switch_to", ["preset", "photo"])
+async def test_leaving_an_own_photo_drops_its_cached_frames(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    mem_storage: MemoryStorageProvider,
+    switch_to: str,
+) -> None:
+    """SWAP 2.0, волна 0 (§2.4): кадры кэша цепочки — производные прежнего фото тела. Ушёл с
+    него на фигуру или на новое фото — строки и объекты кэша уходят следом."""
+    from app.models.new_accent import RenderCache
+    from app.services import render_cache
+
+    uid = await _user(sm, f"+7999444001{0 if switch_to == 'preset' else 1}")
+    await api.post(
+        "/wardrobe/model/photo",
+        headers=_auth(uid),
+        files={"photo": ("me.jpg", _jpeg(), "image/jpeg")},
+    )
+    frame = "tryon-cache/frame.jpg"
+    await mem_storage.put(frame, b"x", "image/jpeg")
+    async with sm() as s, s.begin():
+        s.add(
+            RenderCache(
+                user_id=uid,
+                body_hash="b" * 64,
+                model_id="tryon-max",
+                generation_mode="balanced",
+                prefix_key=render_cache.prefix_key([(1, "g", "tops")]),
+                item_ids=[1],
+                steps=1,
+                s3_key=frame,
+            )
+        )
+    if switch_to == "preset":
+        r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "s"})
+    else:
+        r = await api.post(
+            "/wardrobe/model/photo",
+            headers=_auth(uid),
+            files={"photo": ("me2.jpg", _jpeg(), "image/jpeg")},
+        )
+    assert r.status_code == 200, r.text
+    assert frame not in mem_storage.store
+    async with sm() as s:
+        assert (await s.scalars(select(RenderCache).where(RenderCache.user_id == uid))).all() == []
+
+
 async def test_replacing_a_photo_removes_the_previous_one(
     api: httpx.AsyncClient,
     sm: async_sessionmaker,

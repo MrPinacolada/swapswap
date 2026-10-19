@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
@@ -29,11 +29,22 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
+from app.core.flags import new_accent_open
+from app.core.redis import redis as _budget_redis
 from app.models.enums import CreditWallet
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.user import User
-from app.services import analytics, billing_service, model_presets, push_service
+from app.services import (
+    analytics,
+    billing_service,
+    budget,
+    consent_gate,
+    fashn_credits,
+    model_presets,
+    push_service,
+    render_cache,
+)
 from app.services.look_tryon import inflight_key
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import make_tryon_provider
@@ -133,9 +144,8 @@ def _render_permitted(user: User | None, body_key: str) -> bool:
     образ не трогает вовсе, второй цепочки не бывает — и выбросить результат означало бы оставить
     человека вообще без картинки на сутки, уже за неё заплатив.
     """
-    if user is None:
-        return False
-    return model_presets.is_preset_key(body_key) or user.trans_border_consent
+    # Волна 0 SWAP 2.0 (§3.7): одно правило на все зарубежные пути — `consent_gate`.
+    return consent_gate.foreign_allowed(user, "tryon_body", body_key=body_key)
 
 
 async def _render_still_permitted(
@@ -146,9 +156,29 @@ async def _render_still_permitted(
         return _render_permitted(await session.get(User, user_id), body_key)
 
 
+def _funding(charge: str) -> str:
+    """Чем оплачен прогон (волна 0, `feature_usage.funding`): `d55` — списан платный лук,
+    `free` — бесплатный лук и образ дня, `promo` — промо-окно. Пересборка бюджетов 2.0 суммирует
+    только `budget`, поэтому вызовы, оплаченные пакетами D-55, бюджет тарифа не съедают."""
+    if charge.startswith("spend:"):
+        return "d55"
+    return "free" if charge in ("quota", "") else "promo"
+
+
 async def _record_usage(
-    sm: async_sessionmaker[AsyncSession], *, kind: str, user_id: int, look_id: int, calls: int
-) -> None:
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    kind: str,
+    user_id: int,
+    look_id: int,
+    calls: int,
+    credits_per_call: int = 0,
+    model: str | None = None,
+    funding: str | None = None,
+    part: str = "look",
+    plan: str | None = None,
+    period_key: str | None = None,
+) -> bool:
     """D-138 (draft): строка журнала расхода — сколько вызовов fashn РЕАЛЬНО ушло за эту цепочку.
 
     Пишется при любом исходе, включая `stale` и частичный провал: деньги провайдеру уже
@@ -160,14 +190,36 @@ async def _record_usage(
     возврат честно потраченного кредита компенсацией в `process_look_tryon`.
     """
     if calls <= 0:
-        return
+        return True
+    settings = get_settings()
+    credits = calls * credits_per_call
     try:
         async with sm() as session, session.begin():
-            session.add(FeatureUsage(feature=kind, user_id=user_id, calls=calls, ref_id=look_id))
+            session.add(
+                FeatureUsage(
+                    feature=kind,
+                    user_id=user_id,
+                    calls=calls,
+                    ref_id=look_id,
+                    # Волна 0 SWAP 2.0 (§2.1): кредиты, провайдер и часть бюджета пишутся сразу.
+                    provider="fashn" if credits_per_call else None,
+                    model=model,
+                    credits=credits,
+                    part=part,
+                    plan=plan,
+                    period_key=period_key,
+                    funding=funding,
+                    cost_usd_micro=fashn_credits.cost_usd_micro(credits, settings)
+                    if credits
+                    else None,
+                )
+            )
     except Exception:  # noqa: BLE001
         _log.exception(
             "look_tryon: учёт расхода не записан kind=%s look=%s calls=%s", kind, look_id, calls
         )
+        return False
+    return True
 
 
 async def process_look_tryon(
@@ -269,12 +321,24 @@ async def _process_look_tryon(
     persist_model: bool = False,
     generation_mode: str | None = None,
     kind: str = "tryon_look",
+    budget_ctx: dict[str, Any] | None = None,
 ) -> None:
+    """`budget_ctx` — поток SWAP 2.0 (волна 0, §2.3): `{part, period_key, plan, allowance,
+    expire_at}`. Тогда каждый шаг списывается из бюджета тарифа ПЕРЕД вызовом провайдера, а строки
+    расхода несут `funding='budget'`, тариф и период. Старые потоки (`charge` D-55, квота, промо,
+    образ дня до 2.0) идут без него, как раньше."""
     settings = get_settings()
     provider = make_tryon_provider(settings)
     total = len(plan)
     started = time.monotonic()
     calls_made = 0  # D-138 (draft): сколько раз реально позвали провайдера (включая упавший шаг)
+    # Волна 0 SWAP 2.0 (§2.1): строка расхода на КАЖДЫЙ вызов и ДО вызова — кредит уплачен по
+    # факту отправки, а редеплой или `CancelledError` посреди двадцатисекундного вызова (урок
+    # 2026-08-25) не теряют строку. `recorded` — сколько вызовов уже легло в журнал; остаток
+    # (запись упала) досверяется в `finally` одной строкой.
+    recorded = 0
+    credits_per_call = fashn_credits.credits_for(generation_mode, settings)
+    funding = "budget" if budget_ctx else _funding(charge)
     _log.info(
         "look_tryon start user=%s look=%s steps=%s charge=%s",
         user_id,
@@ -288,10 +352,64 @@ async def _process_look_tryon(
     done_steps = 0
     failed_slot: str | None = None
     stale = False
+    cache_hit_steps = 0
+    # Цепочка встала, потому что вещь удалили (человек сам, посреди примерки), а не потому, что
+    # отказал провайдер. HR5 2026-10-19 (auth M-2): частичный кадр при этом отдаётся, и возврат
+    # списания делал примерку бесплатной ручным «удалить вещь посреди цепочки».
+    garment_gone = False
     try:
         body = await storage.get(body_key)
         model_bytes, model_mime = body, _mime_for_key(body_key)
+        # Волна 0 SWAP 2.0 (§2.4): кэш цепочки. Новый образ стартует с самого длинного уже
+        # нарисованного префикса «тело + первые k вещей» и не платит за него. Ключ — тело (sha
+        # байтов), модель, режим и упорядоченные (вещь, файл, категория) шагов.
+        mode = generation_mode or settings.tryon_generation_mode
+        body_sha = render_cache.body_hash(body)
+        own_photo = not model_presets.is_preset_key(body_key)
+        # Подпись волны 0 (security L-3): кэш кадров тела — только тем, кому 2.0 уже открыт, до
+        # строки о сроке кэша в privacy (юр-тексты — в конце 2.0). С релизом открыт всем.
+        async with sm() as session:
+            owner = await session.get(User, user_id)
+        cache_on = owner is not None and new_accent_open(
+            settings, user_id=owner.id, phone=owner.phone
+        )
+        # Подпись волны 0 (tester MAJOR-2б): кадры пишем только с ПОСТОЯННОГО тела (образ дня на
+        # выбранной фигуре). Ручная примерка идёт на разовом фото `tryon-src/`, которое удаляется
+        # сразу после прогона (D-37): его кадры пригодились бы только при повторной загрузке
+        # байт-в-байт того же снимка, а лежали бы 14 дней. Читать кэш ей можно: на готовой
+        # фигуре байты совпадают с образом дня, и это честная экономия.
+        cache_write = cache_on and persist_model
+        step_ids = [
+            (int(p.get("wardrobe_item_id") or 0), str(p["garment_key"]), str(p["fashn_category"]))
+            for p in plan
+        ]
+        prefixes = [render_cache.prefix_key(step_ids[: n + 1]) for n in range(total)]
+        # Подпись волны 0 (tester MAJOR-2а): оплаченный прогон (кредит D-55 или квота) последний
+        # шаг рисует ВСЕГДА. Полное попадание отдавало бы прежний кадр за списанный кредит, а
+        # раньше за те же деньги рисовался новый. Префикс до последнего шага по-прежнему берём из
+        # кэша. Бюджет 2.0 (`budget_ctx`) списывает пошагово — там полное попадание просто ничего
+        # не стоит.
+        lookup_keys = prefixes[: total - 1] if charge else prefixes
+        hit = (
+            await render_cache.lookup(
+                sm,
+                storage,
+                user_id=user_id,
+                body=body_sha,
+                model_id=settings.tryon_model_id,
+                mode=mode,
+                prefix_keys=lookup_keys,
+            )
+            if cache_on
+            else None
+        )
+        if hit is not None:
+            cache_hit_steps, frame = hit
+            model_bytes, model_mime = frame, _result_meta(frame)[1]
+            done_steps = cache_hit_steps
         for i, step in enumerate(plan):
+            if i < cache_hit_steps:
+                continue  # шаг уже нарисован и лежит в кэше — в fashn не ходим, не платим
             # Согласие под СВОИМ фото отозвали, пока цепочка шла — дальше платить и передавать
             # за границу не за что (§3.3, D-122). Проверка перед КАЖДЫМ шагом, включая первый:
             # задача могла пролежать в отложенной очереди минуты (`run_daily_look_render`,
@@ -329,8 +447,41 @@ async def _process_look_tryon(
                 garment = await storage.get(str(step["garment_key"]))
             except Exception:  # noqa: BLE001 — вещь удалили между постановкой и прогоном
                 failed_slot = str(step["slot"])
+                garment_gone = True
                 break
+            if budget_ctx is not None:
+                # Списание из бюджета — после того как вещь прочитана и перед провайдером: шаг,
+                # не дошедший до провайдера, бюджет не тратит. Не влезло — цепочка стоп, кадр
+                # частичный; API до постановки проверяет «хватит ли на вызов», так что это гонка.
+                try:
+                    await budget.take(
+                        _budget_redis,
+                        sm,
+                        user_id=user_id,
+                        period_key=str(budget_ctx["period_key"]),
+                        part=str(budget_ctx["part"]),
+                        credits=credits_per_call,
+                        allowance=int(budget_ctx["allowance"]),
+                        expire_at=datetime.fromisoformat(str(budget_ctx["expire_at"])),
+                    )
+                except budget.BudgetExceeded:
+                    failed_slot = str(step["slot"])
+                    break
             calls_made += 1
+            if await _record_usage(
+                sm,
+                kind=kind,
+                user_id=user_id,
+                look_id=look_id,
+                calls=1,
+                credits_per_call=credits_per_call,
+                model=settings.tryon_model_id,
+                funding=funding,
+                part=str(budget_ctx["part"]) if budget_ctx else "look",
+                plan=str(budget_ctx["plan"]) if budget_ctx else None,
+                period_key=str(budget_ctx["period_key"]) if budget_ctx else None,
+            ):
+                recorded += 1
             try:
                 output = await provider.run(
                     garment=garment,
@@ -346,6 +497,26 @@ async def _process_look_tryon(
             model_bytes = output  # output шага N = model шага N+1 (в памяти, не в S3)
             model_mime = _result_meta(output)[1]  # снифаем реальный формат (tester LOW-3)
             done_steps = i + 1
+            # Кадр шага — в кэш (§2.4). Согласие на своё фото перечитывается в транзакции
+            # вставки (`render_cache.store`): провайдер работал ~20 с, и кадр тела, снятого с
+            # согласия за это время, хранить не на что.
+            if cache_write:
+                ext, ctype = _result_meta(output)
+                await render_cache.store(
+                    sm,
+                    storage,
+                    user_id=user_id,
+                    body=body_sha,
+                    model_id=settings.tryon_model_id,
+                    mode=mode,
+                    prefix=prefixes[i],
+                    item_ids=[sid[0] for sid in step_ids[: i + 1]],
+                    frame=output,
+                    ext=ext,
+                    content_type=ctype,
+                    own_photo=own_photo,
+                    body_key=body_key,
+                )
     finally:
         # delete-after-fetch: сырое фото тела не живёт дольше одной задачи (ст.18 ч.5 / D-37).
         #
@@ -362,9 +533,41 @@ async def _process_look_tryon(
         # ARQ или редеплой посреди цепочки — инцидент 2026-08-25, когда fashn всё равно списал
         # кредит). `finally` отрабатывает и на `BaseException`; сама запись под `try/except`
         # внутри, цепочку не роняет.
-        await _record_usage(sm, kind=kind, user_id=user_id, look_id=look_id, calls=calls_made)
+        await _record_usage(
+            sm,
+            kind=kind,
+            user_id=user_id,
+            look_id=look_id,
+            calls=calls_made - recorded,
+            credits_per_call=credits_per_call,
+            model=settings.tryon_model_id,
+            funding=funding,
+            part=str(budget_ctx["part"]) if budget_ctx else "look",
+            plan=str(budget_ctx["plan"]) if budget_ctx else None,
+            period_key=str(budget_ctx["period_key"]) if budget_ctx else None,
+        )
 
     duration = round(time.monotonic() - started, 1)
+    # §2.4/§3.9: сколько шагов дал кэш — замер «вызовов на образ ≤ 1,2» (план §7). Событием в
+    # журнал аналитики (tester MINOR-5: раньше только строкой лога) и без человека: метрика
+    # агрегатная, связывать её с кем-то незачем. Замер — украшение, цепочку не роняет.
+    _log.info(
+        "look_render_cache user=%s look=%s hit_steps=%s total_steps=%s calls=%s",
+        user_id,
+        look_id,
+        cache_hit_steps,
+        total,
+        calls_made,
+    )
+    try:
+        async with sm() as session, session.begin():
+            analytics.emit(
+                session,
+                "look_render_cache",
+                props={"hit_steps": cache_hit_steps, "total_steps": total, "calls": calls_made},
+            )
+    except Exception:  # noqa: BLE001
+        _log.warning("look_render_cache: событие не записалось look=%s", look_id)
 
     if stale:
         # Ни кадра, ни события. `tryon_result_key` остаётся пустым — образ снова «ждёт отрисовки»,
@@ -424,9 +627,10 @@ async def _process_look_tryon(
     await storage.put(result_key, model_bytes, ct)
     full = done_steps == total
 
-    if not full and charge:
-        # Частичный успех — бесплатный кадр (§4.1): возвращаем списание (квоту или LOOK-кредит).
-        # Полный успех оставляет списание — инкремента здесь больше нет.
+    if not full and charge and not garment_gone:
+        # Частичный успех по вине провайдера — бесплатный кадр (§4.1): возвращаем списание
+        # (квоту или LOOK-кредит). Полный успех оставляет списание. Вещь удалили посреди цепочки
+        # — списание тоже остаётся: кадр отдан, и вызовы fashn до удаления оплачены (HR5 M-2).
         await _refund(sm, user_id, look_id, charge)
 
     remaining: int | None = None

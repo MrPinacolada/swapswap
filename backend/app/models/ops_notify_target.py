@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -26,6 +26,22 @@ from app.models.enums import OpsNotifyTargetKind
 
 class OpsNotifyTarget(IdCreatedMixin, Base):
     __tablename__ = "ops_notify_targets"
+    # Волна 0 SWAP 2.0: индексы живут в базе с давней миграции, а модель о них не знала —
+    # `alembic check` показывал дрейф. Описаны здесь, в базе ничего не меняется.
+    __table_args__ = (
+        Index(
+            "uq_ops_notify_targets_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("user_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_ops_notify_targets_chat",
+            "chat_id",
+            unique=True,
+            postgresql_where=text("chat_id IS NOT NULL"),
+        ),
+    )
 
     kind: Mapped[OpsNotifyTargetKind] = mapped_column(
         Enum(OpsNotifyTargetKind, name="ops_notify_target_kind"), nullable=False

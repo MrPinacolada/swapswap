@@ -54,6 +54,17 @@ from app.models.item_features import ItemFeatures
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.new_accent import (
+    FeedDailyStat,
+    FreeGrant,
+    RenderCache,
+    ShopView,
+    StyleProfile,
+    StylistMemory,
+    StylistMessage,
+    Subscription,
+    SubscriptionPayment,
+)
 from app.models.ops_notify_target import OpsNotifyTarget
 from app.models.payment import Payment
 from app.models.pickup_request import PickupRequest
@@ -233,4 +244,13 @@ __all__ = [
     "FashionTrendOverride",
     # D-182
     "MoodboardApplication",
+    "FeedDailyStat",
+    "FreeGrant",
+    "RenderCache",
+    "ShopView",
+    "StyleProfile",
+    "StylistMemory",
+    "StylistMessage",
+    "Subscription",
+    "SubscriptionPayment",
 ]

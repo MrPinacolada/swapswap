@@ -108,4 +108,12 @@ class Deal(Base, IdCreatedMixin):
             unique=True,
             postgresql_where=text("status <> 'CANCELLED'"),
         ),
+        # Волна 0 SWAP 2.0: индекс живёт в базе с давней миграции, а модель о нём не знала —
+        # `alembic check` показывал дрейф. Описан здесь, в базе ничего не меняется.
+        Index(
+            "ix_deals_cancelled_by",
+            "cancelled_by",
+            "cancelled_at",
+            postgresql_where=text("cancelled_by IS NOT NULL"),
+        ),
     )

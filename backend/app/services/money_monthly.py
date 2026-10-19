@@ -28,11 +28,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Select, case, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, case, distinct, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -536,13 +536,14 @@ async def _quota_hits_by_month(
     return out
 
 
-def _utc_day_start(now: datetime | None = None) -> datetime:
-    """Полночь UTC текущих UTC-суток: окно показа образа дня живёт по UTC-суткам (`daily_on`,
-    `daily_look_revealed_on` в `api/wardrobe.py`), значит и «день прошёл» судим по ним же — иначе
-    рендер в 23:00 МСК в 00:01 МСК уже «впустую», хотя открыть его можно до 03:00 МСК (ревью 14
-    N-2). Единственное место раздела, где часы не московские, — и оно про чужой инвариант."""
-    d = (now or datetime.now(UTC)).astimezone(UTC).date()
-    return datetime(d.year, d.month, d.day, tzinfo=UTC)
+def _waste_cutoff(now: datetime | None = None) -> datetime:
+    """Граница «день образа прошёл» для «рендеров впустую»: сутки назад.
+
+    Окно показа образа дня — МЕСТНЫЕ сутки города (`daily_on`, волна 0 SWAP 2.0 §3.3; до неё
+    были UTC-сутки, ревью 14 N-2). Рендер делается в свои же местные сутки, значит его окно
+    закрывается не позже чем через 24 часа — в любом из 31 города. Граница «сутки назад» не
+    зависит от пояса и не считает «впустую» образ, который ещё можно открыть."""
+    return (now or datetime.now(UTC)).astimezone(UTC) - timedelta(days=1)
 
 
 async def _daily_waste_by_month(
@@ -565,7 +566,10 @@ async def _daily_waste_by_month(
     )
     rows = (
         await session.execute(
-            select(m, func.count(), func.sum(FeatureUsage.calls))
+            # Образов — `count(distinct ref_id)`: с волны 0 строка расхода пишется на КАЖДЫЙ шаг
+            # цепочки, и `count()` завышал «впустую» до трёх раз (tester MINOR-3). Рубли — по
+            # Σ вызовов, как и были.
+            select(m, func.count(distinct(FeatureUsage.ref_id)), func.sum(FeatureUsage.calls))
             .where(
                 FeatureUsage.feature == "daily_look",
                 FeatureUsage.created_at >= _since_utc(USAGE_SINCE),
@@ -783,10 +787,18 @@ async def features_grid(
             ),
             None,
         ),
-        "tryon_feed": (r.fashn_call_rub, "за вызов fashn", tables_note, None),
+        # Волна 0 SWAP 2.0: вызов примерки — кредиты режима (balanced = 2), не один кредит. Образ
+        # дня на готовой фигуре дешевле (fast), но сетка этого не различает — считает по режиму
+        # примерки, то есть с запасом; точные кредиты пишутся в журнал с волны 0.
+        "tryon_feed": (
+            r.tryon_call_rub,
+            f"за вызов fashn ({r.tryon_credits} кр.)",
+            tables_note,
+            None,
+        ),
         "tryon_look": (
-            r.fashn_call_rub,
-            "за вызов fashn (шаг цепочки)",
+            r.tryon_call_rub,
+            f"за вызов fashn ({r.tryon_credits} кр., шаг цепочки)",
             (
                 f"до {usage_day} — по событиям прогона (дата прогона × шагов) минус рендеры "
                 f"образа дня, восстановленные в журнал с {daily_day}; события не различают "
@@ -796,8 +808,8 @@ async def features_grid(
             None,
         ),
         "daily_look": (
-            r.fashn_call_rub,
-            "за вызов fashn (шаг цепочки)",
+            r.tryon_call_rub,
+            f"за вызов fashn (до {r.tryon_credits} кр., шаг цепочки)",
             (
                 f"до {daily_day} образы дня уже вычищены (строки живут 14 дней), их рендеры "
                 f"сидят в «Примерке образа». С {daily_day} — по журналу: рендеры до {usage_day} "
@@ -865,7 +877,7 @@ async def features_grid(
         "учтён"
     )
     waste_r, waste_c = await _daily_waste_by_month(
-        session, include_seed=include_seed, before=_utc_day_start(now)
+        session, include_seed=include_seed, before=_waste_cutoff(now)
     )
 
     active = [
@@ -952,7 +964,7 @@ async def features_grid(
             waste_lost.append(None)
         else:
             waste_renders.append(waste_r.get(m, 0))
-            waste_lost.append(waste_c.get(m, 0) * r.fashn_call_rub)
+            waste_lost.append(waste_c.get(m, 0) * r.tryon_call_rub)
 
     return FeaturesGrid(
         months=window,

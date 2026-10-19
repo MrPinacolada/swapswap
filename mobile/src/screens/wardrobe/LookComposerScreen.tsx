@@ -38,7 +38,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptics } from '../../lib/haptics';
 import { layoutPayload } from '../../lib/lookLayout';
 import { track } from '../../lib/telemetry';
-import { BUCKET_LABEL, derivedSlot, WARDROBE_PICKER_BUCKETS } from '../../lib/wardrobe';
+import {
+  BUCKET_LABEL,
+  derivedSlot,
+  TRYON_CHAIN_MAX,
+  TRYON_CHAIN_ORDER,
+  WARDROBE_PICKER_BUCKETS,
+} from '../../lib/wardrobe';
 import { chipDrawerKeys, drawerKeyOf, groupLookItems } from '../../lib/wardrobeLooks';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, showDialog } from '../../store/dialog';
@@ -74,11 +80,8 @@ interface DrawerSection {
   items: WardrobeItem[];
 }
 
-/** Зеркало серверного `look_tryon._CHAIN_ORDER` — порядок шагов примерки «от тела наружу».
- * ДЕРЖАТЬ В СИНХРОНЕ с бэком: превью шагов в шторке примерки строится здесь, а исполняет их
- * воркер по своему списку; разъезд = юзеру показали не тот порядок (BA-гейт D-98).
- * D-98: DRESS ПОСЛЕ TOP — платье надевается поверх верха/низа. */
-const CHAIN_ORDER: LookSlot[] = ['BOTTOM', 'TOP', 'DRESS', 'OUTERWEAR', 'FOOTWEAR'];
+/** Порядок цепочки примерки и её кап — зеркала бэка в `lib/wardrobe.ts` (TRYON_CHAIN_*). */
+const CHAIN_ORDER = TRYON_CHAIN_ORDER;
 
 /** Пауза перед записью раскладки, мс. Считается от последнего жеста. */
 const LAYOUT_FLUSH_MS = 600;
@@ -86,10 +89,6 @@ const LAYOUT_FLUSH_MS = 600;
 /** Вещь на своём автоместе. База, к которой применяется точечная правка (вынос вперёд). */
 const FLAT: LookLayout = { dx: 0, dy: 0, scale: 1, deg: 0, z: null };
 
-/** Зеркало серверного `wardrobe_tryon_chain_max_garments` (config.py) — сервер авторитетен
- * (422 look_tryon_too_many), клиент лишь предупреждает заранее, чтобы тап по «Примерить» не
- * упирался в отказ. */
-const TRYON_CHAIN_MAX = 4;
 /** Ожидание вырезок после «Примерить в гардеробе» с карточки образа (05.10). */
 const PREP_POLL_MS = 3000;
 const PREP_MAX_MS = 90_000;
@@ -692,9 +691,8 @@ export function LookComposerScreen() {
   // шагов в шторке примерки, и условие показа пилюли «Примерить» (план непуст).
   const previewSlots = useMemo<LookSlot[]>(() => {
     const present = new Set([...desired.values()].map((d) => d.slot));
-    const s = CHAIN_ORDER.filter((c) => present.has(c));
-    if (s.length === 1 && s[0] === 'FOOTWEAR') return []; // обувь без одежды — нечего надевать
-    return s;
+    // Обувь в цепочку не входит, поэтому одинокая обувь даёт пустой план — нечего надевать.
+    return CHAIN_ORDER.filter((c) => present.has(c));
   }, [desired]);
 
   const tryOnRef = useRef<LookTryOnHandle>(null);
@@ -1242,15 +1240,14 @@ export function LookComposerScreen() {
             pointerEvents="box-none"
           >
             {previewSlots.length > TRYON_CHAIN_MAX ? (
-              // D-98: слоистые образы всё ещё перебирают кап цепочки — предупреждаем ДО тапа,
-              // чтобы «Примерить» не упиралось в серверный отказ. Кап поднят до 4 (owner
-              // 2026-08-26), и это закрыло верх+низ+верхнюю+обувь; платье поверх верха и низа с
-              // теми же двумя — пять надеваемых, тут подсказка и остаётся нужной. Молча резать
-              // хвост на ЭТОМ пути нельзя: состав собрал человек, и списание ушло бы за не тот
-              // образ, что он выбрал (BA).
+              // D-98: слоистые образы перебирают кап цепочки — предупреждаем ДО тапа, чтобы
+              // «Примерить» не упиралось в серверный отказ. С волны 0 SWAP 2.0 кап 3 и обувь вне
+              // цепочки: верх+низ+верхняя проходят, платье поверх верха и низа с верхней — уже
+              // четыре. Молча резать хвост на ЭТОМ пути нельзя: состав собрал человек, и списание
+              // ушло бы за не тот образ, что он выбрал (BA).
               <View style={styles.capHint}>
                 <Text style={styles.capHintText}>
-                  Примерка берёт до {TRYON_CHAIN_MAX} вещей — сними лишнее
+                  Примерка берёт до {TRYON_CHAIN_MAX} вещей, обувь не считается. Сними лишнее
                 </Text>
               </View>
             ) : null}

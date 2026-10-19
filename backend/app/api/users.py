@@ -23,6 +23,7 @@ from app.api.deps import (
 from app.api.shop import require_shop_enabled
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.flags import new_accent_open
 from app.core.ratelimit import (
     UserReportQuotaExceeded,
     Window,
@@ -54,6 +55,7 @@ from app.services import (
     account_service,
     auth_service,
     daily_look_service,
+    entitlements_view,
     favorite_service,
     feed_deck,
     feed_log,
@@ -61,6 +63,7 @@ from app.services import (
     legal_service,
     onboarding_service,
     rating_service,
+    render_cache,
     shop_profile,
     tg_bot_service,
     user_block_service,
@@ -168,8 +171,20 @@ def _validate_consent(body: ConsentIn) -> ConsentCapture:
 
 
 @router.get("/users/me", response_model=UserRead)
-async def me(user: CurrentUser, session: SessionDep, storage: StorageDep) -> UserRead:
-    return await _user_read(session, user, storage=storage)
+async def me(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    sm: SessionmakerDep,
+) -> UserRead:
+    out = await _user_read(session, user, storage=storage)
+    # SWAP 2.0 (волна 0, §2.2): тариф и счётчики — только тем, кому 2.0 уже открыт; остальным
+    # поле приходит `null` (старый клиент его не читает, и считать его на каждом входе незачем).
+    settings = get_settings()
+    if new_accent_open(settings, user_id=user.id, phone=user.phone):
+        out.features = await entitlements_view.build(session, redis, sm, settings, user)
+    return out
 
 
 @router.get("/users/{user_id}/public", response_model=PublicProfileRead)
@@ -515,7 +530,8 @@ async def submit_consent(
     on success consent_required becomes false and the mobile ConsentGate clears. Re-submittable
     (e.g. granting geo later) — each call appends an audit row and re-stamps the snapshot."""
     capture = _validate_consent(body)
-    await auth_service.submit_consent(sm, user_id=user.id, capture=capture)
+    stale_frames = await auth_service.submit_consent(sm, user_id=user.id, capture=capture)
+    await render_cache.drop_objects(storage, stale_frames)  # волна 0: кадры тела при отзыве
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:  # authed user vanished mid-request → treat as gone

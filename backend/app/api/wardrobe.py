@@ -98,6 +98,7 @@ from app.schemas.wardrobe import (
 from app.services import (
     analytics,
     billing_service,
+    consent_gate,
     daily_look_service,
     geo,
     look_caption,
@@ -106,6 +107,7 @@ from app.services import (
     model_presets,
     outfit_service,
     quota_hits,
+    render_cache,
     shop_service,
     tg_bot_service,
     tryon_model,
@@ -1018,7 +1020,9 @@ async def set_tryon_model_preset(
         raise AppError("model_preset_unknown", "Такой фигуры нет.", 422)
     old = user.tryon_model_key
     user.tryon_model_key = key
+    stale_frames = await _purge_frames_of(session, user.id, old)
     await session.commit()
+    await render_cache.drop_objects(storage, stale_frames)
     # Сегодняшние кадры НЕ сбрасываем (D-123, решение владельца): «смена фигуры в пределах суток
     # не вызывает перерисовки, новая применится в новые сутки». Человек, увидевший образ на
     # средней фигуре и выбравший свою, до вечера смотрит на среднюю — и это нормальное поведение,
@@ -1065,10 +1069,21 @@ async def set_tryon_model_photo(
 
     old = user.tryon_model_key
     user.tryon_model_key = key
+    stale_frames = await _purge_frames_of(session, user.id, old)
     await session.commit()
+    await render_cache.drop_objects(storage, stale_frames)
     # Сегодняшние кадры не сбрасываем — та же причина, что у выбора готовой фигуры (D-123).
     await _drop_own_photo(storage, old)
     return _model_read(user, storage)
+
+
+async def _purge_frames_of(session: AsyncSession, user_id: int, old_key: str | None) -> list[str]:
+    """SWAP 2.0, волна 0 (§2.4): прежнее СВОЁ фото уходит — уходят и кадры кэша цепочки,
+    нарисованные на нём (производные фото тела, ПД). Кадры на готовой фигуре — наш сток, их не
+    трогаем: вернувшись к той же фигуре, человек снова попадёт в кэш."""
+    if not old_key or model_presets.is_preset_key(old_key):
+        return []
+    return await render_cache.purge_user(session, user_id)
 
 
 async def _drop_own_photo(storage: StorageProvider, key: str | None) -> None:
@@ -1498,7 +1513,7 @@ async def start_look_tryon(
     # трогает вовсе, так что «на стоке» примерить нельзя даже при желании: развилки нет, значит
     # нет и второй ветки. Появится вход на сохранённой фигуре — здесь обязан появиться
     # `tryon_model.foreign_render_allowed`, а не второй ответ на тот же вопрос.
-    if not user.trans_border_consent:
+    if not consent_gate.foreign_allowed(user, "tryon_body"):  # волна 0 (§3.7): одно правило
         raise AppError(
             "trans_border_consent_required",
             "Чтобы примерить образ, включи согласие на обработку фото за рубежом.",

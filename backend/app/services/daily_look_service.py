@@ -31,7 +31,7 @@ from app.core.config import get_settings
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
-from app.services import analytics, outfit_service, wardrobe_service
+from app.services import analytics, outfit_service, render_cache, wardrobe_service
 from app.services.weather_score import Conditions
 
 # Свой класс advisory-лока, чтобы не пересекаться с кассой (0x55D). 0x33 ≈ «§3.3».
@@ -268,8 +268,15 @@ async def slate(
     # Просим С ЗАПАСОМ и отбрасываем уже показанные составы: первый же свежий и есть образ на
     # сегодня. Запас нужен потому, что `generate` не знает про историю СОСТАВОВ — она знает только
     # про вещи, и без запаса весь ответ мог бы оказаться повторами.
+    # Волна 0 SWAP 2.0 (§2.4): среди равных по погоде — тот, что дешевле дорисовать из кэша.
+    cached = await render_cache.cached_prefixes(session, user_id)
     candidates = outfit_service.generate(
-        items, c, count=size + _COMBO_SPARE, recently_shown=shown, seed=seed
+        items,
+        c,
+        count=size + _COMBO_SPARE,
+        recently_shown=shown,
+        seed=seed,
+        cached_prefixes=cached,
     )
     outfits = [o for o in candidates if frozenset(wi.id for _, wi in o.members) not in combos][
         :size
@@ -303,7 +310,15 @@ async def slate(
     for outfit in outfits:
         # B-77 этап 2: флаг ослабленного прохода едет в строку — без него честная подпись
         # умирала между генератором и клиентом.
-        look = Look(user_id=user_id, daily_on=on_date, title=None, off_weather=outfit.off_weather)
+        # Волна 0 SWAP 2.0: `kind='daily'` — как у бэкфилла m7; без него новые образы дня
+        # ложились `manual`, и волна 1 получила бы смешанные данные (tester MINOR-2).
+        look = Look(
+            user_id=user_id,
+            daily_on=on_date,
+            title=None,
+            off_weather=outfit.off_weather,
+            kind="daily",
+        )
         session.add(look)
         await session.flush()
         for slot, wi in outfit.members:

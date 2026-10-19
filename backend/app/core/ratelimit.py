@@ -696,6 +696,10 @@ MOODBOARD_GLOBAL_PER_DAY_NO_CAPTCHA = 20
 # что 120 в минуту человек не наберёт и в спешке. Фото — тяжёлая обработка Pillow: пять слотов с
 # заменами укладываются в 30 в час с большим запасом. Отправка — платная проверка капчи у Яндекса.
 MOODBOARD_PATCH_PER_MINUTE = 120
+# HR5 2026-10-19 (surface M-1): часовой потолок сохранений. Минутного окна мало: черновик живёт
+# трое суток, и один посетитель после одной капчи переписывал JSONB до 100 КБ 120 раз в минуту —
+# гигабайты WAL в сутки на общем Postgres. Вся анкета — около сотни сохранений.
+MOODBOARD_PATCH_PER_HOUR = 300
 MOODBOARD_PHOTO_PER_HOUR = 30
 MOODBOARD_SUBMIT_PER_HOUR = 10
 # Security H-1 / tester M1: одна загрузка фото на заявку за раз. Лок снимается в `finally`;
@@ -784,12 +788,16 @@ async def enforce_moodboard_application_quota(
 ) -> None:
     """Анти-DoS на одну заявку: `patch` (сохранения и удаление фото), `photo` (загрузка — Pillow на
     кадре до 8 МБ), `submit` (отправка — платная проверка капчи у Яндекса)."""
-    limit, window = {
-        "patch": (MOODBOARD_PATCH_PER_MINUTE, 60),
-        "photo": (MOODBOARD_PHOTO_PER_HOUR, 3_600),
-        "submit": (MOODBOARD_SUBMIT_PER_HOUR, 3_600),
+    key = f"rl:moodboard:app:{action}:{application_id}"
+    windows = {
+        "patch": [
+            Window(key, MOODBOARD_PATCH_PER_MINUTE, 60),
+            Window(f"{key}:hour", MOODBOARD_PATCH_PER_HOUR, 3_600),
+        ],
+        "photo": [Window(key, MOODBOARD_PHOTO_PER_HOUR, 3_600)],
+        "submit": [Window(key, MOODBOARD_SUBMIT_PER_HOUR, 3_600)],
     }[action]
-    await enforce(redis, [Window(f"rl:moodboard:app:{action}:{application_id}", limit, window)])
+    await enforce(redis, windows)
 
 
 class MoodboardUploadBusy(RateLimited):

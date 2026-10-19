@@ -208,7 +208,10 @@ def apply_patch(app: MoodboardApplication, body: MoodboardPatchIn) -> None:
             merged = {**app.answers, **sections}
             if len(json.dumps(merged, ensure_ascii=False)) > MAX_ANSWERS_CHARS:
                 raise AppError("moodboard_too_large", "Ответы не помещаются. Сократи тексты.", 422)
-            app.answers = merged
+            # HR5 2026-10-19 (surface M-1): тот же ответ повторно не переписывает строку — новая
+            # версия JSONB и WAL на каждое «сохранение без изменений» ничего не дают.
+            if merged != app.answers:
+                app.answers = merged
     if body.events:
         now = datetime.now(UTC)
         fresh = [e for e in body.events if now - EVENT_MAX_PAST <= e.at <= now + EVENT_MAX_FUTURE]

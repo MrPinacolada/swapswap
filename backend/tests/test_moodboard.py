@@ -359,6 +359,18 @@ async def test_patch_quota_429(api: httpx.AsyncClient, monkeypatch: pytest.Monke
     assert r.status_code == 429
 
 
+async def test_patch_hourly_quota_429(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HR5 2026-10-19 (surface M-1): часового окна сохранений не было — после одной капчи
+    черновик переписывался 120 раз в минуту трое суток."""
+    monkeypatch.setattr(ratelimit, "MOODBOARD_PATCH_PER_HOUR", 1)
+    _r, token = await _create(api)
+    assert (await _req(api, "PATCH", "/moodboard/application", token, json={})).status_code == 200
+    r = await _req(api, "PATCH", "/moodboard/application", token, json={})
+    assert r.status_code == 429
+
+
 async def test_failed_captcha_does_not_spend_global_cap(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, captcha_on: list[str]
 ) -> None:
@@ -1589,3 +1601,21 @@ async def test_admin_package_states(
     assert not [n for n in z.namelist() if "/photo/" in n]
     r = await api.get("/admin/moodboard/applications/99/package", headers=_auth(owner))
     assert r.status_code == 404
+
+
+def test_same_answers_do_not_rewrite_the_jsonb() -> None:
+    """HR5 2026-10-19 (surface M-1): повтор того же ответа не переназначает `answers` — SQLAlchemy
+    не пишет новую версию JSONB на каждое «сохранение без изменений»."""
+    from app.schemas.moodboard import MoodboardPatchIn
+
+    app = MoodboardApplication(answers={}, events=[], step=1)
+    body = MoodboardPatchIn.model_validate({"answers": {"colors": {"avoid": "оранжевый"}}})
+    svc.apply_patch(app, body)
+    first = app.answers
+    assert first["colors"]["avoid"] == "оранжевый"
+    svc.apply_patch(app, body)
+    assert app.answers is first
+    svc.apply_patch(
+        app, MoodboardPatchIn.model_validate({"answers": {"colors": {"avoid": "серый"}}})
+    )
+    assert app.answers is not first and app.answers["colors"]["avoid"] == "серый"

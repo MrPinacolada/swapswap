@@ -32,7 +32,7 @@ from app.models.feature_quota_hit import FeatureQuotaHit
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.user import User
-from app.services import quota_hits
+from app.services import fashn_credits, quota_hits
 from app.services.storage import MemoryStorageProvider
 from app.services.vision_detect import VisionDetection
 from app.workers import look_tryon as look_tryon_worker
@@ -367,8 +367,15 @@ async def test_воркер_пишет_полную_цепочку_по_виду
         charge="",
         kind="daily_look",
     )
+    # Волна 0 SWAP 2.0 (§2.1): строка на КАЖДЫЙ вызов, с кредитами режима и частью бюджета.
     rows = await _usage_rows(sm, "daily_look")
-    assert [(r.user_id, r.calls, r.ref_id) for r in rows] == [(uid, 2, look_id)]
+    assert [(r.user_id, r.calls, r.ref_id) for r in rows] == [(uid, 1, look_id), (uid, 1, look_id)]
+    credits = fashn_credits.credits_for(None, get_settings())
+    assert all(
+        (r.provider, r.credits, r.part, r.funding) == ("fashn", credits, "look", "free")
+        and r.cost_usd_micro == fashn_credits.cost_usd_micro(credits, get_settings())
+        for r in rows
+    )
     assert await _usage_rows(sm, "tryon_look") == []
 
     # По умолчанию — ручная примерка.
@@ -516,3 +523,37 @@ async def test_сбой_журнала_не_роняет_цепочку(
         assert look is not None and look.tryon_result_key is not None  # кадр сохранён
         n = await s.scalar(select(func.count()).select_from(FeatureUsage))
         assert n == 0
+
+
+@pytest.mark.asyncio
+async def test_строка_расхода_пишется_до_вызова_и_переживает_отмену(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Волна 0 SWAP 2.0 (§2.1, урок 2026-08-25): редеплой или `CancelledError` посреди вызова
+    fashn — кредит уже списан провайдером. Строка расхода пишется ДО вызова, поэтому отмена её
+    не теряет, и досверка в `finally` не пишет вторую."""
+    import asyncio
+
+    uid = await _user(sm, "+79997770119", trans_border_consent=True)
+    look_id = await _look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["g-BOTTOM"] = b"g1"
+
+    class _Hangs:
+        async def run(self, **_: object) -> bytes:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(look_tryon_worker, "make_tryon_provider", lambda _s: _Hangs())
+    with pytest.raises(asyncio.CancelledError):
+        await look_tryon_worker._process_look_tryon(
+            sm,
+            storage,
+            user_id=uid,
+            look_id=look_id,
+            body_key="body.jpg",
+            plan=_plan("BOTTOM"),
+            charge="spend:abc",
+        )
+    rows = await _usage_rows(sm, "tryon_look")
+    assert [(r.calls, r.funding) for r in rows] == [(1, "d55")]

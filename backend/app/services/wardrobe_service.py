@@ -33,6 +33,7 @@ from app.models.enums import (
 )
 from app.models.item import Item
 from app.models.shop import ShopProduct
+from app.models.user import User
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
@@ -516,6 +517,13 @@ async def add_own_item(
     )
     session.add(wi)
     await session.flush()
+    # SWAP 2.0, волна 0 (§2.2, §3.6): счётчик своих вещей за всё время. Монотонный — удаление
+    # вещи его не уменьшает; от него растут бесплатные допуски («+1 утро за новую вещь»), и
+    # «удалил и добавил ту же» не должно давать второй рендер. Атомарным UPDATE в этой же
+    # транзакции, без чтения строки: параллельные добавления не теряют инкремент.
+    await session.execute(
+        update(User).where(User.id == user_id).values(own_items_added=User.own_items_added + 1)
+    )
     # D-115: до этого гардероб не эмитил НИ ОДНОГО события — ни на бэке, ни на клиенте. То есть
     # нельзя было ответить даже на «сколько вещей реально завели» иначе как прямым SQL по
     # таблице, и уж точно нельзя было отличить источник. Пишем ФАКТ создания, а не намерение:

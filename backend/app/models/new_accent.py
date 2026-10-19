@@ -1,0 +1,360 @@
+"""Таблицы SWAP 2.0, волна 0 (docs/research/new-accent-2026-10-13/07-wave0-spec.md §1.2).
+
+Одним модулем, потому что это фундамент одной волны: просмотры вертикальной ленты и дневная
+сводка колоды (m1–m2), подписки и их платежи (m4), кэш цепочки рендера (m5), тред и память
+стилиста Нити (m9), стиль-профиль (m10), маркер бесплатных грантов (m11).
+
+Статусы и виды — `String` + CHECK (на маленьких таблицах), не PG-enum: волны 4–6 расширяют их
+без `ALTER TYPE`. FK `CASCADE` / `SET NULL` здесь — страховка на физический purge: удаление
+аккаунта мягкое (`account_service.delete_account`), настоящий каскад — явные `DELETE` там же.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Final
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy import text as sa_text  # `text` занято колонкой `StylistMessage.text`
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, IdCreatedMixin
+
+# ── m1: просмотры вертикальной ленты (04-feed-vertical-signals.md §5) ─────────────────────────
+
+
+class ShopView(Base, IdCreatedMixin):
+    """Пролёты и повторные проходы по товару в вертикальной ленте: всё, что видно ≥ 80 %, но не
+    дошло до решения. Движок ранжирования эту таблицу НЕ читает (иначе исключение в
+    `compute_profile_pop` и рост чтения профиля под гейт задержки). Ретенция 90 / 14 дней.
+    Удаление аккаунта чистит строки человека явно (security 19.10)."""
+
+    __tablename__ = "shop_views"
+
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    product_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("shop_products.id", ondelete="CASCADE"), nullable=False
+    )
+    session_seq: Mapped[int | None] = mapped_column(SmallInteger)
+    visible_ms: Mapped[int | None] = mapped_column(Integer)
+    gesture: Mapped[str | None] = mapped_column(String(12))
+    returns: Mapped[int | None] = mapped_column(SmallInteger)
+    ui: Mapped[str | None] = mapped_column(String(8))
+
+    __table_args__ = (
+        Index("ix_shop_views_created", "created_at"),
+        Index("ix_shop_views_user", "user_id"),
+    )
+
+
+# ── m2: дневная сводка колоды без людей (решение 9, 04 §6–§7) ────────────────────────────────
+
+#: Строка уходов в магазин: у `shop_out_clicks` нет позиции и ε, поэтому сентинелы в PK.
+FEED_STATS_ALL: Final = "all"
+
+
+class FeedDailyStat(Base):
+    """База нынешней колоды для сравнения с вертикальной лентой после релиза. Без `user_id` по
+    построению: ε и позиции в `shop_interactions` обнуляются через 14 дней, сводка их переживает.
+    Отношение к ε по уходам недоступно (у `shop_out_clicks` нет признака ε) — принято."""
+
+    __tablename__ = "feed_daily_stats"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    ui: Mapped[str] = mapped_column(String(8), primary_key=True)
+    explore: Mapped[bool] = mapped_column(Boolean, primary_key=True)
+    depth_bucket: Mapped[str] = mapped_column(String(6), primary_key=True)
+    page_seq: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    shows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    hearts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    skips: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    wardrobe: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    out_clicks: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    dwell_fast_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    dwell_ms_sum: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    exhausted_shows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    exhausted_shows_nofilter: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+
+
+# ── m4: подписки (05-subscription.md v5.3; каркас, платёжная логика — волна 6) ───────────────
+
+SUBSCRIPTION_PLANS: Final = ("basic", "pro")
+SUBSCRIPTION_STATUSES: Final = ("pending", "active", "past_due", "cancelled", "expired")
+#: Живая подписка — одна на человека (частичный уникальный индекс).
+SUBSCRIPTION_LIVE_WHERE: Final = "status IN ('pending', 'active', 'past_due')"
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class Subscription(Base, IdCreatedMixin):
+    """Подписка Basic / Pro. План человека — план живой строки, иначе `free` (строк у бесплатных
+    нет). `payment_method_id` — токен рекуррента ЮKassa: ни в одной `*Out`-схеме и CRM-DTO, в
+    логах только `external_id` (security 19.10)."""
+
+    __tablename__ = "subscriptions"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    plan: Mapped[str] = mapped_column(String(8), nullable=False)
+    plan_next: Mapped[str | None] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Ключ периода бюджетов: стабилен при апгрейде («бюджет Pro минус потраченное»).
+    budget_period_key: Mapped[str | None] = mapped_column(String(10))
+    cancel_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancel_reason: Mapped[str | None] = mapped_column(String(16))
+    retry_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    grace_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    amount_kop: Mapped[int | None] = mapped_column(Integer)
+    channel: Mapped[str | None] = mapped_column(String(8))
+    provider: Mapped[str] = mapped_column(String(16), nullable=False, server_default="yookassa")
+    payment_method_id: Mapped[str | None] = mapped_column(String(64))  # SECRET-ish: токен
+    autopay_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    autopay_doc_hash: Mapped[str | None] = mapped_column(String(64))
+    external_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(_in("plan", SUBSCRIPTION_PLANS), name="ck_subscriptions_plan"),
+        CheckConstraint(
+            f"plan_next IS NULL OR {_in('plan_next', SUBSCRIPTION_PLANS)}",
+            name="ck_subscriptions_plan_next",
+        ),
+        CheckConstraint(_in("status", SUBSCRIPTION_STATUSES), name="ck_subscriptions_status"),
+        Index(
+            "uq_subscription_live_user",
+            "user_id",
+            unique=True,
+            postgresql_where=sa_text(SUBSCRIPTION_LIVE_WHERE),
+        ),
+        Index("ix_subscriptions_user", "user_id"),
+    )
+
+
+class SubscriptionPayment(Base):
+    """Платёж продления или первой оплаты подписки. Отдельно от `payments` (D-55): там пакеты
+    с `product_key` и `credits`, здесь периоды, чеки и частичные возвраты."""
+
+    __tablename__ = "subscription_payments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)  # uuid4 = Idempotence-Key
+    subscription_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("subscriptions.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    amount_kop: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    yookassa_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    receipt_id: Mapped[str | None] = mapped_column(String(64))
+    refunded_kop: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_subscription_payments_sub", "subscription_id"),)
+
+
+# ── m5: кэш цепочки рендера (§2.4) ───────────────────────────────────────────────────────────
+
+
+class RenderCache(Base, IdCreatedMixin):
+    """Промежуточный кадр цепочки примерки: тело + первые `steps` вещей. Новый образ стартует с
+    самого длинного совпавшего префикса и не платит за него. Кадры — производные фото тела, лежат
+    в приватном `tryon-cache/`; чистятся при смене тела, отзыве согласий, удалении аккаунта и
+    свипом по `last_hit_at`."""
+
+    __tablename__ = "render_cache"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    body_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    generation_mode: Mapped[str] = mapped_column(String(8), nullable=False)
+    #: sha256 упорядоченного списка (wardrobe_item_id, garment_key, fashn_category) шагов.
+    prefix_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: Те же шаги id-шками: из sha кортежи не восстановить, а подборщику они нужны.
+    item_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), nullable=False)
+    steps: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    s3_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    bytes: Mapped[int | None] = mapped_column(Integer)
+    #: NOT NULL с now(): иначе свип по давности пропускал бы строки без единого попадания.
+    last_hit_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_render_cache_prefix",
+            "user_id",
+            "body_hash",
+            "model_id",
+            "generation_mode",
+            "prefix_key",
+            unique=True,
+        ),
+        Index("ix_render_cache_user", "user_id"),
+        Index("ix_render_cache_last_hit", "last_hit_at"),
+    )
+
+
+# ── m9: стилист Нить (README §23) ────────────────────────────────────────────────────────────
+
+STYLIST_AUTHORS: Final = ("user", "nit", "human")
+STYLIST_KINDS: Final = ("text", "look", "chips", "system")
+STYLIST_STATUSES: Final = ("queued", "answering", "done", "failed")
+STYLIST_TEXT_MAX_BYTES: Final = 8000
+STYLIST_PAYLOAD_MAX_BYTES: Final = 65536
+
+
+class StylistMessage(Base, IdCreatedMixin):
+    """Тред человека со стилистом. `author_kind='human'` — место под живых стилистов следующего
+    MVP. Отправка идемпотентна по `(user_id, client_msg_id)`."""
+
+    __tablename__ = "stylist_messages"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    author_kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    text: Mapped[str | None] = mapped_column(Text)
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    client_msg_id: Mapped[str | None] = mapped_column(String(36))
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(48))
+
+    __table_args__ = (
+        CheckConstraint(_in("author_kind", STYLIST_AUTHORS), name="ck_stylist_messages_author"),
+        CheckConstraint(_in("kind", STYLIST_KINDS), name="ck_stylist_messages_kind"),
+        CheckConstraint(_in("status", STYLIST_STATUSES), name="ck_stylist_messages_status"),
+        CheckConstraint(
+            f"octet_length(text) <= {STYLIST_TEXT_MAX_BYTES}", name="ck_stylist_messages_text_len"
+        ),
+        CheckConstraint(
+            f"pg_column_size(payload) <= {STYLIST_PAYLOAD_MAX_BYTES}",
+            name="ck_stylist_messages_payload_size",
+        ),
+        Index(
+            "uq_stylist_messages_client_msg",
+            "user_id",
+            "client_msg_id",
+            unique=True,
+            postgresql_where=sa_text("client_msg_id IS NOT NULL"),
+        ),
+        Index("ix_stylist_messages_user_created", "user_id", "created_at"),
+    )
+
+
+class StylistMemory(Base):
+    """Выжимка всего, о чём человек говорил с Нитью: уходит с каждым новым запросом, чтобы через
+    неделю стилист помнил разговор (README §23.1)."""
+
+    __tablename__ = "stylist_memory"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    summary: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    facts: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
+    )
+    last_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"octet_length(summary) <= {STYLIST_TEXT_MAX_BYTES}", name="ck_stylist_memory_summary"
+        ),
+        CheckConstraint(
+            f"pg_column_size(facts) <= {STYLIST_PAYLOAD_MAX_BYTES}", name="ck_stylist_memory_facts"
+        ),
+    )
+
+
+# ── m10: стиль-профиль (мудборд в приложении, README §24) ────────────────────────────────────
+
+
+class StyleProfile(Base):
+    """Ответы анкеты «Стиля» и собранный профиль: палитра, силуэты, настроение, «не предлагаю».
+    Слагаемые подбора образов и вкуса ленты. Отдельно от `moodboard_applications` (анкета
+    лендинга, анонимная по cookie, своя ретенция)."""
+
+    __tablename__ = "style_profiles"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="1")
+    answers: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
+    )
+    palette: Mapped[list[Any] | None] = mapped_column(JSONB)
+    silhouettes: Mapped[list[Any] | None] = mapped_column(JSONB)
+    moods: Mapped[list[Any] | None] = mapped_column(JSONB)
+    avoid: Mapped[list[Any] | None] = mapped_column(JSONB)
+    animal: Mapped[str | None] = mapped_column(String(24))
+    words: Mapped[list[Any] | None] = mapped_column(JSONB)
+    collage_key: Mapped[str | None] = mapped_column(String(128))
+    built_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rebuilt_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+# ── m11: маркер бесплатных грантов (§3.5) ────────────────────────────────────────────────────
+
+
+class FreeGrant(Base):
+    """Что номер уже получил бесплатно (вау на входе, утра на ней, примерка, сборка мудборда).
+    Ключ — HMAC номера на ключе рефералки, как `referrals.phone_hmac`: переживает удаление
+    аккаунта и 30-дневную псевдонимизацию (D-32), иначе каждая перерегистрация давала бы новую
+    «новенькую» за ≈ 120 ₽."""
+
+    __tablename__ = "free_grants"
+
+    phone_hmac: Mapped[str] = mapped_column(String(64), primary_key=True)
+    granted: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

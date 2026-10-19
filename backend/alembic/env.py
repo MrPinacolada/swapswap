@@ -61,7 +61,16 @@ def _do_run_migrations(connection: Connection) -> None:
     # Без коммита `context.begin_transaction()` ниже упал бы на «transaction already begun»
     # (тот же приём, что в рецепте alembic про search_path).
     connection.commit()
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    # `transaction_per_migration`: каждая ревизия — своя транзакция (HR5 2026-10-19, P-1). Без
+    # него все ожидающие ревизии шли ОДНОЙ транзакцией, вопреки комментарию выше: упавшая пятая
+    # откатывала четыре удачные, и повторный деплой начинал цепочку заново под тем же локом.
+    # Волна 0 SWAP 2.0 кладёт двенадцать ревизий разом — тем более важно.
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        transaction_per_migration=True,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

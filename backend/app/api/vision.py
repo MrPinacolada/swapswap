@@ -23,7 +23,7 @@ from app.core.errors import AppError
 from app.core.ratelimit import enforce_vision_detect_quota
 from app.models.feature_usage import FeatureUsage
 from app.schemas.vision import VisionDetectRead
-from app.services import analytics, wardrobe_service
+from app.services import analytics, consent_gate, wardrobe_service
 from app.services.images import InvalidImage, process_image_async, read_upload_capped
 
 router = APIRouter(prefix="/vision", tags=["vision"])
@@ -50,7 +50,7 @@ async def detect(
         raise AppError("invalid_flow", "Неизвестный сценарий.", 422)
     # No trans-border consent → the photo must not leave РФ. Same flag for both flows (feed's
     # Purpose 4 IS trans_border_consent). Empty, no call, no quota spent.
-    if not user.trans_border_consent:
+    if not consent_gate.foreign_allowed(user, "vision"):  # волна 0 (§3.7): одно правило
         return _EMPTY
 
     # read_upload_capped, не голый photo.read() (security review 2026-08-19, M-6): без потолка

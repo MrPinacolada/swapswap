@@ -246,3 +246,91 @@ async def test_deleting_an_account_takes_the_model_photo_but_spares_the_shared_f
         u.tryon_model_key = "models/m.jpg"
     await account_service.delete_account(sm, user_id=shared, storage=mem_storage)
     assert "models/m.jpg" in mem_storage.store, "общая фигура удалена — сломана у всех"
+
+
+async def test_deleting_an_account_purges_everything_2_0_knows(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """SWAP 2.0, волна 0 (§3.8): удаление мягкое, FK CASCADE новых таблиц не срабатывают, поэтому
+    кэш рендера (кадры тела), тред и память Нити, стиль-профиль с коллажем, журнал просмотров
+    ленты и живая подписка обязаны уйти явно. Мерки и дата рождения — ПД, обнуляются."""
+    from sqlalchemy import select
+
+    from app.models.enums import ShopNetwork, ShopPlacement
+    from app.models.new_accent import (
+        RenderCache,
+        ShopView,
+        StyleProfile,
+        StylistMemory,
+        StylistMessage,
+        Subscription,
+    )
+    from app.models.shop import ShopProduct, ShopStore
+    from app.services import account_service
+
+    uid, _, _ = await get_or_create_user(sm, "+79992220051", signup_bonus=9, consent_version="1.0")
+    await mem_storage.put("tryon-cache/a.jpg", b"frame", "image/jpeg")
+    await mem_storage.put("style/collage.jpg", b"collage", "image/jpeg")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.height_cm, u.size_top, u.birth_day, u.birth_month, u.sun_sign = 168, "M", 3, 4, "aries"
+        u.own_items_added = 5
+        store = ShopStore(
+            connector_key="admitad_x",
+            network=ShopNetwork.ADMITAD,
+            external_id="1",
+            name="Магазин",
+            placement=ShopPlacement.MAIN,
+        )
+        s.add(store)
+        await s.flush()
+        product = ShopProduct(
+            store_id=store.id,
+            external_key="p1",
+            title="Платье",
+            price=2990,
+            out_url="https://ad.example/g/?subid={subid}",
+        )
+        s.add(product)
+        await s.flush()
+        s.add_all(
+            [
+                RenderCache(
+                    user_id=uid,
+                    body_hash="b" * 64,
+                    model_id="tryon-max",
+                    generation_mode="balanced",
+                    prefix_key="p" * 64,
+                    item_ids=[1],
+                    steps=1,
+                    s3_key="tryon-cache/a.jpg",
+                ),
+                StylistMessage(user_id=uid, author_kind="user", kind="text", status="done"),
+                StylistMemory(user_id=uid, summary="любит зелёный"),
+                StyleProfile(user_id=uid, collage_key="style/collage.jpg"),
+                ShopView(user_id=uid, product_id=product.id, visible_ms=300),
+                Subscription(user_id=uid, plan="basic", status="active"),
+            ]
+        )
+
+    await account_service.delete_account(sm, user_id=uid, storage=mem_storage)
+
+    assert "tryon-cache/a.jpg" not in mem_storage.store
+    assert "style/collage.jpg" not in mem_storage.store
+    async with sm() as s:
+        for model in (RenderCache, StylistMessage, StylistMemory, StyleProfile, ShopView):
+            assert (await s.scalars(select(model).where(model.user_id == uid))).all() == [], model
+        sub = await s.scalar(select(Subscription).where(Subscription.user_id == uid))
+        assert sub is not None and sub.status == "cancelled"
+        assert sub.cancel_reason == "account_deleted"
+        u = await s.get(User, uid)
+        assert u is not None
+        assert (u.height_cm, u.size_top, u.birth_day, u.birth_month, u.sun_sign) == (
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        assert u.own_items_added == 5  # маркер бесплатных грантов живёт по номеру, не здесь

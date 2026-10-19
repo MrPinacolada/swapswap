@@ -33,7 +33,7 @@ from app.models.enums import BgStatus, WardrobeSourceType
 from app.models.feature_usage import FeatureUsage
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics
+from app.services import analytics, fashn_credits
 from app.services.bg_removal import BgRemovalProvider
 from app.services.packshot import GarmentHint, PackshotProvider
 from app.services.storage import StorageProvider, storage_key
@@ -217,9 +217,20 @@ async def process_bg_removal(
                 # D-138: журнал расхода — в момент оплаты кадра, а не по `bg_packshot` задним
                 # числом: вещь удалят (человек или ретеншн) — и «расход за август» худел бы
                 # (ревью 14 W-4). Сетка «Фичи» после `USAGE_SINCE` читает эту строку.
+                settings = get_settings()
+                credits = settings.packshot_credits
                 session.add(
                     FeatureUsage(
-                        feature=usage_feature, user_id=item.user_id, calls=1, ref_id=item.id
+                        feature=usage_feature,
+                        user_id=item.user_id,
+                        calls=1,
+                        ref_id=item.id,
+                        # Волна 0 SWAP 2.0 (§2.1): кредиты по режиму пэкшота.
+                        provider="fashn",
+                        credits=credits,
+                        part="packshot",
+                        funding="free",
+                        cost_usd_micro=fashn_credits.cost_usd_micro(credits, settings),
                     )
                 )
             # Две линии в аналитике — «доля вырезов через пэкшот» и «доля откатов». Вторая и есть

@@ -229,6 +229,10 @@ class DealCancelReason(enum.StrEnum):
     OWNER_WITHDREW = "OWNER_WITHDREW"
     RECEIVER_WITHDRAW = "RECEIVER_WITHDRAW"
     MODERATOR_TAKEDOWN = "MODERATOR_TAKEDOWN"
+    #: SWAP 2.0 (волна 0, m12): день релиза — линия Даром закрыта, живые сделки отменяются через
+    #: `deal_service` с возвратом холдов и без штрафа рейтингу. Значение заводится заранее:
+    #: `ALTER TYPE … ADD VALUE` нельзя использовать в той же транзакции, где его добавили.
+    PLATFORM_SHUTDOWN = "PLATFORM_SHUTDOWN"
 
 
 class PostDisputeOutcome(enum.StrEnum):
@@ -681,6 +685,12 @@ class AdminAuditAction(enum.StrEnum):
     #: пока фото смотрит только человек, это не биометрия, и кто смотрел, должно быть видно. В
     #: `reason` — только слоты (`front,profile,full`), без контактов.
     MOODBOARD_PHOTO_VIEW = "MOODBOARD_PHOTO_VIEW"
+    #: HR5 2026-10-19 (auth M-4): адресат ops-алертов включён или выключен из CRM. Выключение —
+    #: как удаление: только супер-админ и не последнего включённого; `reason` — `on` / `off`.
+    NOTIFY_TARGET_TOGGLED = "NOTIFY_TARGET_TOGGLED"
+    #: HR5 2026-10-19 (data M-5): оператор CRM открыл фото чужого гардероба (интерьеры, D-66) в
+    #: отчёте образов дня. Журнал просмотров по образцу `MOODBOARD_PHOTO_VIEW`.
+    WARDROBE_PHOTO_VIEW = "WARDROBE_PHOTO_VIEW"
 
 
 class AutopostKind(enum.StrEnum):

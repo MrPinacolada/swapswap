@@ -23,7 +23,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from sqlalchemy import and_, func, or_, select, text
 
 from app.api.deps import (
@@ -35,11 +35,13 @@ from app.api.deps import (
     SuperAdminUser,
 )
 from app.core.config import get_settings
+from app.core.ratelimit import client_ip
 from app.models.acquisition_click import AcquisitionClick
 from app.models.acquisition_spend import AcquisitionSpend
 from app.models.analytics_event import AnalyticsEvent
 from app.models.deal import Deal
 from app.models.enums import (
+    AdminAuditAction,
     CreditWallet,
     ItemStatus,
     PaymentStatus,
@@ -83,7 +85,15 @@ from app.schemas.admin_analytics import (
     TelegramConnectedOut,
     TimeseriesRow,
 )
-from app.services import acquisition_service, activity, fx, money, money_tables, paid_analytics
+from app.services import (
+    acquisition_service,
+    activity,
+    audit_service,
+    fx,
+    money,
+    money_tables,
+    paid_analytics,
+)
 from app.services.admin_user_service import telegram_stats
 from app.services.analytics import liquidity_cohort_sql
 from app.services.quota_hits import msk_today
@@ -805,9 +815,10 @@ async def events(
 
 @router.get("/daily-looks", response_model=list[DailyLookRow])
 async def daily_looks(
-    _mod: ModeratorUser,
+    mod: ModeratorUser,
     session: SessionDep,
     storage: StorageDep,
+    request: Request,
     days: int = 14,
     page: int = 1,
     limit: int = 30,
@@ -930,6 +941,19 @@ async def daily_looks(
                 ],
             )
         )
+    # HR5 2026-10-19 (data M-5): фото чужих шкафов (интерьеры, D-66) — в журнал просмотров, как
+    # фото мудборда. Одна строка на страницу: кто, когда, сколько людей и образов увидел.
+    if out:
+        audit_service.record(
+            session,
+            AdminAuditAction.WARDROBE_PHOTO_VIEW,
+            moderator_id=mod.id,
+            moderator_ip=client_ip(request, get_settings()),
+            target_type="daily_looks",
+            target_id=page,
+            reason=f"looks:{len(out)} users:{len({r.user_id for r in out})} days:{days}",
+        )
+        await session.commit()
     return out
 
 

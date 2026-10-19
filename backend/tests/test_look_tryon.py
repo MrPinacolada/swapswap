@@ -109,18 +109,14 @@ def test_plan_order_body_out() -> None:
     plan = look_tryon.build_plan(
         [
             (LookSlot.TOP, top),
-            (LookSlot.FOOTWEAR, shoe),  # обувь в цепочке (owner 2026-07-24) — последним шагом
+            # Обувь ВНЕ цепочки (владелец 2026-10-19, SWAP 2.0): показывается пэкшотом рядом.
+            (LookSlot.FOOTWEAR, shoe),
             (LookSlot.OUTERWEAR, outer),
             (LookSlot.BOTTOM, bottom),
         ]
     )
-    assert [p.slot for p in plan] == [
-        LookSlot.BOTTOM,
-        LookSlot.TOP,
-        LookSlot.OUTERWEAR,
-        LookSlot.FOOTWEAR,
-    ]
-    assert [p.garment_key for p in plan] == ["k-bottom", "k-top", "k-outer", "k-shoe"]
+    assert [p.slot for p in plan] == [LookSlot.BOTTOM, LookSlot.TOP, LookSlot.OUTERWEAR]
+    assert [p.garment_key for p in plan] == ["k-bottom", "k-top", "k-outer"]
 
 
 def test_plan_footwear_only_is_empty() -> None:
@@ -578,16 +574,19 @@ async def test_worker_promo_no_charge(
 
 
 @pytest.mark.asyncio
-async def test_worker_partial_no_charge(
+async def test_worker_partial_after_deleted_garment_keeps_the_charge(
     sm: async_sessionmaker, ws_events: list[dict[str, Any]]
 ) -> None:
+    """HR5 2026-10-19 (auth M-2): вещь удалили посреди цепочки — частичный кадр отдаётся, но
+    списание остаётся. Раньше возврат делал примерку бесплатной ручным «удалить вещь». Отказ
+    провайдера по-прежнему возвращает списание (`test_worker_provider_exception_partial`)."""
     uid = await _seed_worker_user(sm)
     look_id = await _bare_look(sm, uid)
     await _set_used(sm, uid, 1)  # резерв эндпоинта
     storage = MemoryStorageProvider()
     storage.store["body.jpg"] = b"body"
     storage.store["garment-BOTTOM"] = b"g1"
-    # garment-TOP отсутствует → шаг 2 падает → частичный результат, резерв ВОЗВРАЩЁН (§4.1)
+    # garment-TOP отсутствует (вещь удалили) → шаг 2 не дошёл до провайдера → частичный кадр
     await look_tryon_worker.process_look_tryon(
         sm,
         storage,
@@ -600,11 +599,10 @@ async def test_worker_partial_no_charge(
     assert ws_events[-1]["type"] == "look:tryon_partial"
     assert ws_events[-1]["steps_done"] == 1
     assert ws_events[-1]["failed_slot"] == "TOP"
-    assert ws_events[-1]["remaining"] == get_settings().wardrobe_tryon_free_looks  # после возврата
     assert "body.jpg" not in storage.store
     async with sm() as s:
         u = await s.get(User, uid)
-        assert u is not None and u.wardrobe_tryon_used == 0  # рефанд резерва
+        assert u is not None and u.wardrobe_tryon_used == 1  # резерв не возвращён
         look = await s.get(Look, look_id)
         # Частичный кадр тоже персистится — с пометкой, какой слот не сел.
         assert look is not None and look.tryon_result_key is not None

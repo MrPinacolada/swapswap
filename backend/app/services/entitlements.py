@@ -1,0 +1,201 @@
+"""Что человеку положено по тарифу (SWAP 2.0, волна 0, спека §2.2; 05-subscription.md v5.3).
+
+Единственный источник «сколько осталось»: клиент только показывает, ничего не считает. Числа —
+константами с пометкой `# 05 v5.3`, без env: они меняются релизом вместе с офертой (волна 6
+сверяет их с текстом оферты, как `scripts/check_prices.py` — цены пакетов).
+
+Единицы. Бюджет — в кредитах fashn (balanced = 2 за вызов); счётчики на кнопках — в вызовах
+(`credits // credits_for(mode)`). Кошелёк D-55 — в вызовах, он отдельный и тратится ПОСЛЕ
+бюджета (`budget.py`).
+
+Периоды (`period_key`): у платных — 30 дней от оплаты (`subscriptions.budget_period_key`), все
+части; у бесплатных периода нет — разовые счётчики на всю жизнь (`life`), кроме Нити (5 ответов
+на каждые 30 дней от регистрации, `r30-<n>`) и пересборки мудборда (раз в 90 дней, `r90-<n>`).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Final, Literal
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.new_accent import SUBSCRIPTION_LIVE_WHERE, Subscription
+from app.models.user import User
+
+Plan = Literal["free", "basic", "pro"]
+Part = Literal["look", "new_item", "tryon", "tryon_sign", "video", "stylist", "mood"]
+
+PAID_PERIOD: Final = timedelta(days=30)
+LIFE: Final = "life"
+
+
+@dataclass(frozen=True)
+class PlanLimits:
+    """Потолки тарифа за период. `None` — без потолка (только технический)."""
+
+    #: Образ на ней. У бесплатных — предохранитель: стену ведут открытия, не кредиты.
+    look_credits: int
+    #: Резерв «увидеть новую вещь на себе»; у бесплатных входит в `look`.
+    new_item_credits: int
+    #: Примерки из магазинов и карты знака.
+    tryon_credits: int
+    #: Первый образ под знак на себе — отдельная разовая попытка у бесплатных.
+    tryon_sign_credits: int
+    #: Ответы Нити за период (чипы бесплатно); `None` — без потолка, техн. 60 в сутки.
+    stylist_answers: int | None
+    #: Видео образа недели за период.
+    video_per_period: int
+    #: Пересборка мудборда — раз в столько дней.
+    mood_rebuild_days: int
+    #: Образов на ней в день по местной дате — кап по счёту, не по кредитам.
+    daily_look_cap: int
+    queue_priority: bool
+
+
+LIMITS: Final[dict[str, PlanLimits]] = {
+    # 05 v5.3: 2 утра на ней (+1 за новую свою вещь, до 2), 1 примерка из магазина на всю жизнь
+    # (+1 за третью свою вещь), первый образ под знак отдельно, Нить 5 за 30 дней от регистрации.
+    # 12 кредитов — предохранитель на 4 утра при холодном кэше и запас на 2–3 вызова (BA 19.10).
+    "free": PlanLimits(
+        look_credits=12,
+        new_item_credits=0,
+        tryon_credits=2,
+        tryon_sign_credits=2,
+        stylist_answers=5,
+        video_per_period=0,
+        mood_rebuild_days=90,
+        daily_look_cap=3,
+        queue_priority=False,
+    ),
+    # 05 v5.3: Basic 399 ₽ — 20 образ (≈ 10 новых пар) + 4 резерв новых вещей + 8 (4 примерки),
+    # Нить 60 (61-й коротко), видео образа недели раз в период, мудборд раз в 30 дней.
+    "basic": PlanLimits(
+        look_credits=20,
+        new_item_credits=4,
+        tryon_credits=8,
+        tryon_sign_credits=0,
+        stylist_answers=60,
+        video_per_period=1,
+        mood_rebuild_days=30,
+        daily_look_cap=3,
+        queue_priority=False,
+    ),
+    # 05 v5.3: Pro 699 ₽ — 32 + 4 + 20 (10 примерок, целый образ из магазина), Нить без потолка,
+    # видео каждую субботу, мудборд раз в 7 дней, очередь рендера первой.
+    "pro": PlanLimits(
+        look_credits=32,
+        new_item_credits=4,
+        tryon_credits=20,
+        tryon_sign_credits=0,
+        stylist_answers=None,
+        video_per_period=5,
+        mood_rebuild_days=7,
+        daily_look_cap=3,
+        queue_priority=True,
+    ),
+}
+
+#: Части, которые у платных идут темпом по неделям (BA 19.10: темп только у образа на ней —
+#: резерв новой вещи и примерки иначе врали бы на кнопке «осталось 2» в первую неделю).
+PACED_PARTS: Final = frozenset({"look"})
+
+
+@dataclass(frozen=True)
+class PlanState:
+    plan: Plan
+    #: Начало и конец периода у платных; у бесплатных — `None`.
+    period_start: datetime | None
+    period_end: datetime | None
+    budget_period_key: str | None
+
+
+async def plan_of(session: AsyncSession, user_id: int) -> PlanState:
+    """Тариф = план живой подписки (`active` / `past_due`; `pending` — ещё бесплатный), иначе
+    `free`. Строк у бесплатных нет."""
+    sub = await session.scalar(
+        select(Subscription).where(Subscription.user_id == user_id, text(SUBSCRIPTION_LIVE_WHERE))
+    )
+    if sub is None or sub.status == "pending" or sub.plan not in ("basic", "pro"):
+        return PlanState("free", None, None, None)
+    key = sub.budget_period_key or (
+        sub.period_start.date().isoformat() if sub.period_start else None
+    )
+    plan: Plan = "pro" if sub.plan == "pro" else "basic"
+    return PlanState(plan, sub.period_start, sub.period_end, key)
+
+
+def period_key(state: PlanState, part: str, *, registered_at: datetime, now: datetime) -> str:
+    """Ключ периода бюджета части: у платных — период подписки, у бесплатных — `life` или
+    скользящее окно от регистрации для Нити (`r30-<n>`) и мудборда (`r90-<n>`)."""
+    if state.plan != "free" and state.budget_period_key:
+        return state.budget_period_key
+    if part == "stylist":
+        return f"r30-{_window_index(registered_at, now, 30)}"
+    if part == "mood":
+        return f"r90-{_window_index(registered_at, now, 90)}"
+    return LIFE
+
+
+def _window_index(registered_at: datetime, now: datetime, days: int) -> int:
+    return max(0, (now - registered_at).days // days)
+
+
+def free_allowance(part: str, *, own_items_added: int) -> int:
+    """Потолки бесплатного тарифа с ростом от своих вещей (05 §4; BA 19.10)."""
+    base = LIMITS["free"]
+    if part == "tryon":
+        return base.tryon_credits + (2 if own_items_added >= 3 else 0)
+    if part == "tryon_sign":
+        return base.tryon_sign_credits
+    if part == "look":
+        return base.look_credits
+    return 0
+
+
+def free_openings(own_items_added: int) -> int:
+    """Утра «образ на ней» у бесплатных: 2 + 1 за каждую новую свою вещь, до 2 сверху."""
+    return 2 + min(own_items_added, 2)
+
+
+def total_credits(state: PlanState, part: str, *, own_items_added: int) -> int:
+    """Потолок части в кредитах за период."""
+    if state.plan == "free":
+        return free_allowance(part, own_items_added=own_items_added)
+    limits = LIMITS[state.plan]
+    return {
+        "look": limits.look_credits,
+        "new_item": limits.new_item_credits,
+        "tryon": limits.tryon_credits,
+    }.get(part, 0)
+
+
+def allowance(
+    total: int,
+    *,
+    part: str,
+    state: PlanState,
+    now: datetime,
+    credits_per_call: int,
+) -> int:
+    """Допуск на сейчас. У платных образ на ней идёт темпом: `ceil(total / 4)` на каждую начатую
+    неделю периода, чтобы бюджет не сгорел в первые три дня и «из любимых» наступало позже (csm).
+    Остальные части и бесплатный тариф — весь потолок сразу. Округление вниз до целых вызовов:
+    половина вызова fashn не бывает."""
+    value = total
+    if state.plan != "free" and part in PACED_PARTS and state.period_start is not None:
+        weeks = max(0, (now - state.period_start).days // 7)
+        value = min(total, math.ceil(total / 4) * (weeks + 1))
+    step = max(1, credits_per_call)
+    return (value // step) * step
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def user_registered_at(user: User) -> datetime:
+    return user.created_at

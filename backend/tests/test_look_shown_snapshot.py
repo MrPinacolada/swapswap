@@ -253,6 +253,20 @@ async def test_admin_sees_the_stored_line_not_a_recount(
     assert row["shown_at"] is not None
     assert row["items"], "состав нужен для разбора"
     assert all(i["score"] is not None for i in row["items"]), "баллы приходят из снимка"
+    # HR5 2026-10-19 (data M-5): фото чужих шкафов в CRM — в журнал просмотров.
+    from app.models.admin_audit_log import AdminAuditLog
+    from app.models.enums import AdminAuditAction
+
+    async with sm() as s:
+        views = (
+            await s.scalars(
+                select(AdminAuditLog).where(
+                    AdminAuditLog.action == AdminAuditAction.WARDROBE_PHOTO_VIEW
+                )
+            )
+        ).all()
+    assert len(views) == 1 and views[0].moderator_id == mod_id
+    assert views[0].reason is not None and views[0].reason.startswith("looks:")
 
 
 async def test_admin_hides_frames_rendered_on_the_persons_own_photo(

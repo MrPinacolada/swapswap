@@ -15,9 +15,11 @@ from pydantic import Field, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
-# Кредитов fashn за один пэкшот по `generation_mode` (owner 2026-09-12: fast 1, дальше +1).
-# Читается через `Settings.packshot_credits`; в отчёте денег пэкшот стоит столько кредитов.
-_PACKSHOT_CREDITS: dict[str, int] = {"fast": 1, "balanced": 2, "quality": 3}
+# Кредитов fashn за ОДИН вызов по `generation_mode` при разрешении 1k (owner 2026-09-12: fast 1,
+# дальше +1; подтверждено 19.10). Одна таблица на всё: пэкшот (`Settings.packshot_credits`),
+# шаг цепочки примерки и примерка из ленты (`services/fashn_credits.credits_for`).
+FASHN_CREDITS_1K: dict[str, int] = {"fast": 1, "balanced": 2, "quality": 3}
+_PACKSHOT_CREDITS = FASHN_CREDITS_1K
 _DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
 # P2.7 (legal-гейт §2.1): ключ HMAC для хэша IP в acquisition_clicks.
 # Дев-дефолт, прод предупреждает.
@@ -1010,7 +1012,9 @@ class Settings(BaseSettings):
     # ~36 ₽ → ~48 ₽ за самый длинный лук, +33% к потолку одной цепочки. Второе, неденежное: каждый
     # проход берёт кадр предыдущего как `model_image`, и лицо с позой деградируют с каждым шагом —
     # четвёртый проход к качеству ничего не добавляет, он про полноту комплекта.
-    wardrobe_tryon_chain_max_garments: int = 4
+    # SWAP 2.0 (владелец 2026-10-19): обувь вне цепочки, кап 4 → 3 — низ, верх или платье,
+    # верхняя одежда. Слоистый образ D-98 (платье поверх верха и низа) теряет верхнюю одежду.
+    wardrobe_tryon_chain_max_garments: int = 3
     # Ретеншн-свип осиротевших фото тела tryon-src/ (жёсткая смерть между put и enqueue):
     # цепочка живёт минуты, сутки — с запасом. Прогоняется дневным run_retention.
     #
@@ -1058,10 +1062,10 @@ class Settings(BaseSettings):
     cost_infra_monthly_rub: float = 2800.0
     # ОБЯЗАТЕЛЬНАЯ на человека: вход по номеру. Sigma берёт одинаково за флэш-звонок и за SMS.
     cost_sms_unit_rub: float = 1.89
-    # ПЕРЕМЕННЫЕ. fashn: один вызов = один кредит (примерка, шаг образа). Пэкшот — по режиму:
-    # `packshot_credits` ниже читает `bg_removal_packshot_generation_mode` и отдаёт fast=1,
-    # balanced=2, quality=3 (owner 2026-09-12: «fast 1 кредит и далее +1»). Раньше пэкшот везде
-    # считался одним кредитом, и при переключении режима отчёт денег молча занижал бы расход.
+    # ПЕРЕМЕННЫЕ. fashn: цена ОДНОГО кредита. Вызов стоит кредитов по режиму (fast 1, balanced 2,
+    # quality 3 — `FASHN_CREDITS_1K`): пэкшот по `bg_removal_packshot_generation_mode`, примерка и
+    # шаг цепочки по `tryon_generation_mode` (`services/fashn_credits`). До волны 0 SWAP 2.0
+    # примерка считалась одним кредитом, и на balanced отчёт денег занижал fashn вдвое.
     cost_fashn_credit_usd: float = 0.075
     # Anthropic, $/1M токенов. Модерация — claude-sonnet-5 (NEURO_MODEL_ID на проде), текстовый
     # прескрин и детект — claude-haiku-4-5. Публичный прайс на 2026-09-07.
@@ -1133,6 +1137,8 @@ class Settings(BaseSettings):
     # попытки; 60 за 15 минут хватает даже подъезду за одним CGNAT-выходом, а перебор держит
     # атомарный бюджет попыток в `sms_service.verify_code`, это окно лишь режет объём.
     auth_verify_ip_per_window: int = 60
+    # То же окно по подсети (/24, /64): один IPv6 /64 — неограниченно «разных» адресов.
+    auth_verify_net_per_window: int = 240
     auth_verify_ip_window_sec: int = 900
     # Свой потолок у TG-тикета, а не общий с /auth/request-code (owner-инцидент 2026-08-24).
     # У request-code лимит защищает ДЕНЬГИ: каждый запрос — платная SMS или звонок. Тикет не

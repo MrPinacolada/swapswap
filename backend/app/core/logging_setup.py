@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import re
 from collections.abc import Mapping
 
 from app.core.config import get_settings
@@ -125,7 +124,11 @@ class _RedactSecrets(logging.Filter):
         return self._mask(value) if isinstance(value, str) else value
 
 
-_QUERY_VALUE = re.compile(r"=[^&]*")
+def _mask_query(query: str) -> str:
+    """`a=1&b=2` → `a=*&b=*`; кусок без `=` (`?+7999…`) целиком → `*` (security L-6, 19.10)."""
+    return "&".join(
+        f"{part.partition('=')[0]}=*" if "=" in part else "*" for part in query.split("&")
+    )
 
 
 class _StripAccessQuery(logging.Filter):
@@ -148,7 +151,7 @@ class _StripAccessQuery(logging.Filter):
                 record.args = (
                     args[0],
                     args[1],
-                    f"{path}?{_QUERY_VALUE.sub('=*', query)}",
+                    f"{path}?{_mask_query(query)}",
                     *args[3:],
                 )
         return True

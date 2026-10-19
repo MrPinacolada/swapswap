@@ -156,7 +156,22 @@ export function derivedSlot(group: string | null | undefined): LookSlot {
   }
 }
 
-/** Слоты, которые реально надеваются в цепочке примерки (§4.1, зеркало серверного _CHAIN_ORDER). */
+/** Зеркало серверного `look_tryon._CHAIN_ORDER` — порядок шагов примерки «от тела наружу».
+ * ДЕРЖАТЬ В СИНХРОНЕ с бэком: превью шагов в шторке примерки строится здесь, а исполняет их
+ * воркер по своему списку; разъезд = юзеру показали не тот порядок (BA-гейт D-98).
+ * D-98: DRESS ПОСЛЕ TOP — платье надевается поверх верха/низа.
+ * SWAP 2.0, волна 0 (07-wave0-spec §2.1): обувь из цепочки вынесена — шаг обуви стоил вызов fashn
+ * и почти не читался на кадре. Обувь в образе остаётся, просто не рисуется на ней. */
+export const TRYON_CHAIN_ORDER: readonly LookSlot[] = ['BOTTOM', 'TOP', 'DRESS', 'OUTERWEAR'];
+
+/** Зеркало серверного `wardrobe_tryon_chain_max_garments` (config.py) — сервер авторитетен
+ * (422 look_tryon_too_many), клиент лишь предупреждает заранее, чтобы тап по «Примерить» не
+ * упирался в отказ. Волна 0 SWAP 2.0: 4 → 3 вместе с выносом обуви из цепочки. */
+export const TRYON_CHAIN_MAX = 3;
+
+/** Надеваемые слоты конструктора образа: шкафы с ними идут рулетками, а не чипами (§4.1).
+ * Не путать с цепочкой примерки: с волны 0 SWAP 2.0 обувь в ней не рисуется (CHAIN_ORDER в
+ * LookComposerScreen), а в конструкторе остаётся надеваемой вещью образа. */
 export const WEARABLE_SLOTS: ReadonlySet<LookSlot> = new Set<LookSlot>([
   'TOP',
   'BOTTOM',
@@ -173,7 +188,8 @@ export const TRYON_SLOT_LABEL: Record<string, string> = {
   BOTTOM: 'Низ',
   DRESS: 'Платье',
   OUTERWEAR: 'Верхний слой',
-  FOOTWEAR: 'Обувь', // в цепочке с 2026-07-24 (owner): последний шаг поверх аутфита
+  // Была в цепочке с 2026-07-24 по волну 0 SWAP 2.0; имя держим для шагов, принятых до выката.
+  FOOTWEAR: 'Обувь',
 };
 
 export function tryonSlotLabel(slot: string): string {

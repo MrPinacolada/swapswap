@@ -119,6 +119,19 @@ class ShopInteraction(Base, IdCreatedMixin):
     policy_version: Mapped[str | None] = mapped_column(String(24))
     client_version: Mapped[str | None] = mapped_column(String(20))
     cold_start_variant: Mapped[str | None] = mapped_column(String(16))
+    # SWAP 2.0, вертикальная лента (04-feed-vertical-signals.md §5; волна 0, m1). НЕ в
+    # `POSITION_COLUMNS`: переживают 14-дневное обнуление. NULL — старый клиент (= колода).
+    # Значения валидирует Pydantic, CHECK на эту большую таблицу не ставим (расширение в волнах
+    # 2–4 было бы DROP+ADD со сканом).
+    ui: Mapped[str | None] = mapped_column(String(8))  # deck | vertical
+    # scroll | dismiss у скипа, button | double_tap у сердца
+    gesture: Mapped[str | None] = mapped_column(String(12))
+    source: Mapped[str | None] = mapped_column(String(16))  # лента, поиск, «Похожие», образ…
+    view_ms_total: Mapped[int | None] = mapped_column(Integer)
+    returns: Mapped[int | None] = mapped_column(SmallInteger)
+    exit: Mapped[str | None] = mapped_column(String(8))  # медленный протяг, флик, пролёт
+    photos_total: Mapped[int | None] = mapped_column(SmallInteger)
+    info_kind: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
         CheckConstraint("lane IN ('ADULT', 'KIDS_SHOP')", name="ck_shop_interactions_lane"),

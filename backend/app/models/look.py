@@ -17,7 +17,18 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -90,6 +101,22 @@ class Look(Base, IdCreatedMixin):
     # утепление или категорию, и пересчёт задним числом соврал бы про принятое решение.
     shown_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     shown_as: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # ── SWAP 2.0, волна 0 (m7) ──
+    # Откуда образ: собран руками, образ дня, образ недели, онбординг, Нить, образ под знак.
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual"
+    )
+    # «Нравится / Не очень» и причины «не очень» (8а): источник «из любимых» при исчерпанном
+    # бюджете и сигнал подборщику.
+    reaction: Mapped[str | None] = mapped_column(String(8))
+    reaction_reasons: Mapped[list[str] | None] = mapped_column(JSONB)
+    reacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # «К образу» — вещь магазина в системном образе (README §27, мостик в партнёрку).
+    shop_slot_product_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL")
+    )
+    # Видео образа недели (приватный бакет).
+    video_key: Mapped[str | None] = mapped_column(String(128))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -111,4 +138,12 @@ class Look(Base, IdCreatedMixin):
             "daily_on",
             postgresql_where=text("daily_on IS NOT NULL"),
         ),
+        CheckConstraint(
+            "kind IN ('manual', 'daily', 'week', 'onboarding', 'stylist', 'stars')",
+            name="ck_looks_kind",
+        ),
+        CheckConstraint(
+            "reaction IS NULL OR reaction IN ('like', 'meh')", name="ck_looks_reaction"
+        ),
+        Index("ix_looks_user_kind_created", "user_id", "kind", "created_at"),
     )

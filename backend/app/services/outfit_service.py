@@ -239,9 +239,7 @@ WET_MM_H = 0.2
 COMFORT_GATE = 62.0
 
 
-_BADGE_GROUPS: frozenset[str] = frozenset(
-    {"TOPS", "OUTERWEAR", "BOTTOMS", "DRESSES", "FOOTWEAR"}
-)
+_BADGE_GROUPS: frozenset[str] = frozenset({"TOPS", "OUTERWEAR", "BOTTOMS", "DRESSES", "FOOTWEAR"})
 
 
 def weather_badge(items: Iterable[WardrobeItem], c: Conditions) -> tuple[str, str]:
@@ -330,6 +328,7 @@ def generate(
     count: int,
     recently_shown: frozenset[int] = frozenset(),
     seed: int = 0,
+    cached_prefixes: frozenset[tuple[int, ...]] = frozenset(),
 ) -> list[Outfit]:
     """До `count` разных комбинаций. Меньше — значит больше из этого шкафа не собирается.
 
@@ -418,7 +417,11 @@ def generate(
     # сохраняется порядок ротации, а не всплывает случайный образ. Равенство после D-118 стало
     # реже (тепло разводит вещи одной группы), но никуда не делось — у вещей без распознанного
     # тепла балл групповой.
-    outfits.sort(key=lambda o: -o.weather_score)
+    #
+    # Волна 0 SWAP 2.0 (§2.4): вторичный ключ — сколько шагов цепочки уже нарисовано в кэше
+    # (`cached_prefixes` — префиксы id-шками от тела наружу). Среди РАВНЫХ по погоде впереди тот,
+    # что дешевле дорисовать. Погода и ротация главнее: кэш не фильтрует и не навязывает.
+    outfits.sort(key=lambda o: (-o.weather_score, -_cache_depth(o, cached_prefixes)))
 
     # Ослабленный проход. Жёсткий отсев на бедном шкафе выдаёт пустоту, а пустота не помогает
     # (owner 2026-08-25: «не обязательно 1 в 1 по погоде, если у человека нет вещей»). Добираем
@@ -434,7 +437,12 @@ def generate(
         # Имя не `extra`: оно занято выше под вещь-аксессуар, и переиспользование сделало бы
         # тип переменной союзом двух несвязанных сущностей.
         for fallback in generate(
-            items, None, count=count, recently_shown=recently_shown, seed=seed
+            items,
+            None,
+            count=count,
+            recently_shown=recently_shown,
+            seed=seed,
+            cached_prefixes=cached_prefixes,
         ):
             if len(outfits) >= count:
                 break
@@ -449,6 +457,23 @@ def generate(
                 )
             )
     return outfits
+
+
+#: Слоты, которые идут в цепочку примерки (обувь — вне её с волны 0 SWAP 2.0).
+_CHAIN_SLOTS: frozenset[LookSlot] = frozenset(
+    {LookSlot.BOTTOM, LookSlot.TOP, LookSlot.DRESS, LookSlot.OUTERWEAR}
+)
+
+
+def _cache_depth(outfit: Outfit, cached: frozenset[tuple[int, ...]]) -> int:
+    """Длина самого длинного закэшированного префикса цепочки образа (0 — ничего)."""
+    if not cached:
+        return 0
+    chain = tuple(wi.id for slot, wi in outfit.members if slot in _CHAIN_SLOTS)
+    for k in range(len(chain), 0, -1):
+        if chain[:k] in cached:
+            return k
+    return 0
 
 
 #: Порядок слоёв «от тела наружу» — зеркало `look_tryon._CHAIN_ORDER`, расширенное неносимыми

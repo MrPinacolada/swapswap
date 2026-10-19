@@ -98,6 +98,10 @@ class ShopOutIntent(Base, IdCreatedMixin):
     )
     # Снимок `shop_products.category_key` в момент ухода (без FK — см. докстринг модуля).
     category_key: Mapped[str | None] = mapped_column(String(40))
+    # SWAP 2.0 (волна 0, m1): поверхность ухода. Без `look_id` (подпись волны 0, security M-2):
+    # через `looks.shop_slot_product_id` образ раскрывает товар, и намерение снова сводилось бы с
+    # конкретным товаром — то, что D-60/D-183 здесь закрыли (`product_token`, не id).
+    surface: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
         # Ночной пересчёт читает «намерения человека за окно», ретеншн — «старше N дней» по

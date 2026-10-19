@@ -6,7 +6,18 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, Integer, String
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -42,6 +53,22 @@ class User(Base, IdCreatedMixin):
         # приписывает действия несуществующему оператору.
         CheckConstraint(
             "phone NOT LIKE 'admin:%' OR is_moderator", name="ck_users_admin_phone_is_moderator"
+        ),
+        # Волна 0 SWAP 2.0: индекс живёт в базе с давней миграции, а модель о нём не знала —
+        # `alembic check` показывал дрейф. Описан здесь, в базе ничего не меняется.
+        Index("ix_users_seed", "id", postgresql_where=text("is_seed")),
+        # SWAP 2.0 (m6): диапазоны мерок и даты; в миграции — NOT VALID + VALIDATE.
+        CheckConstraint(
+            "birth_day IS NULL OR birth_day BETWEEN 1 AND 31", name="ck_users_birth_day"
+        ),
+        CheckConstraint(
+            "birth_month IS NULL OR birth_month BETWEEN 1 AND 12", name="ck_users_birth_month"
+        ),
+        CheckConstraint(
+            "birth_year IS NULL OR birth_year BETWEEN 1900 AND 2020", name="ck_users_birth_year"
+        ),
+        CheckConstraint(
+            "height_cm IS NULL OR height_cm BETWEEN 120 AND 220", name="ck_users_height_cm"
         ),
     )
 
@@ -278,5 +305,30 @@ class User(Base, IdCreatedMixin):
     # Refresh-token family version (B-07). Bumped on detected refresh-token reuse (theft) → every
     # outstanding refresh for this user fails its `tv` check → forced re-login. Stateless revoke.
     token_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
+    # ── SWAP 2.0, волна 0 (m6; §3.6): мерки, дата рождения, знаки ─────────────────────────────
+    # ПД: в аналитику не уходят (`analytics._FORBIDDEN_PROP_KEYS`), в зарубежные модели — тоже,
+    # обнуляются при удалении аккаунта. Размеры: `unknown` = «не знаю», NULL = не заполнено.
+    figure: Mapped[str | None] = mapped_column(String(16))
+    height_cm: Mapped[int | None] = mapped_column(SmallInteger)
+    # Коды шкалы D-52 (`APPAREL_44`, `SHOES_38`), как у `items.size` и SKU магазина.
+    size_top: Mapped[str | None] = mapped_column(String(16))
+    size_bottom: Mapped[str | None] = mapped_column(String(16))
+    size_shoe: Mapped[str | None] = mapped_column(String(16))
+    # День и месяц — для знака Солнца, год — для Венеры; младше 18 не сохраняем вовсе.
+    birth_day: Mapped[int | None] = mapped_column(SmallInteger)
+    birth_month: Mapped[int | None] = mapped_column(SmallInteger)
+    birth_year: Mapped[int | None] = mapped_column(SmallInteger)
+    sun_sign: Mapped[str | None] = mapped_column(String(12))
+    venus_sign: Mapped[str | None] = mapped_column(String(12))
+    # Выключатель «образ на мне по утрам» (профиль 2.0).
+    daily_on_me_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    # Сколько своих вещей человек добавил за всё время. Монотонный: +1 в транзакции создания
+    # `WardrobeItem OWN`, удаление не уменьшает — от него растут бесплатные допуски (§2.2).
+    own_items_added: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )

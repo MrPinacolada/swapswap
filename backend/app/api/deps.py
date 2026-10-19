@@ -95,10 +95,12 @@ _SEED_FORBIDDEN_PREFIXES = (
     "/style",
     "/stars",
     "/me/entitlements",
-)
-_SEED_FORBIDDEN_PATHS = (
+    # Префиксом, а не точным путём (security L-7): подпути мерок и даты рождения из волн 1–3
+    # (`/users/me/fit/…`) закрыты посеву без правки этого списка.
     "/users/me/fit",
     "/users/me/birth",
+)
+_SEED_FORBIDDEN_PATHS = (
     "/users/me/consent",
     "/users/me/tryon-consent",
     "/users/me/trans-border-consent",

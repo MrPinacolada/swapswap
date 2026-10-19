@@ -570,6 +570,18 @@ async def test_r42_super_only_routes_forbid_invited_with_passkey(
     for method, path, body in routes:
         r = await api.request(method, path, headers=super_hdr, json=body)
         assert r.status_code in (200, 204), (path, r.text)
+    # Выключение адресата оставляет след в аудите: кто, какого, в какую сторону.
+    async with sm() as s:
+        toggled = (
+            await s.scalars(
+                select(AdminAuditLog).where(
+                    AdminAuditLog.action == AdminAuditAction.NOTIFY_TARGET_TOGGLED
+                )
+            )
+        ).all()
+    assert [(a.target_type, a.target_id, a.reason) for a in toggled] == [
+        ("notify_target", target_id, "off")
+    ]
     # …и последнего включённого не выключает даже супер-админ (тот же гард, что на DELETE).
     r = await api.patch(
         f"/admin/notify-targets/{keeper_id}", headers=super_hdr, json={"enabled": False}

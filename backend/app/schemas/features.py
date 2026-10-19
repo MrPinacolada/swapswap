@@ -1,0 +1,39 @@
+"""Что человеку положено и сколько осталось (SWAP 2.0, волна 0, спека §2.2).
+
+Зеркалится TS-типом `Features` в мобилке (`mobile/src/types/features.ts`); менять парой. Клиент
+только показывает: числа считает сервер (`services/entitlements_view.py`).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel
+
+
+class Features(BaseModel):
+    plan: Literal["free", "basic", "pro"]
+    #: Конец оплаченного периода; у бесплатных — `None`.
+    period_end: datetime | None = None
+    #: Образ на ней: осталось вызовов в текущем допуске (у платных — темпом по неделям).
+    look_left: int
+    #: Когда допуск образа снова вырастет («покажу на тебе с…»); `None` — не ждёт.
+    look_next_at: datetime | None = None
+    #: Бесплатные утра «образ на ней» (стена — на нуле); у платных — `None`.
+    on_me_openings_left: int | None = None
+    #: Пора показать стену: бесплатные утра кончились.
+    wall: bool = False
+    #: Последнее бесплатное утро — вечером накануне закрываемое предупреждение.
+    wall_tomorrow: bool = False
+    #: Счётчик на кнопке примерки (вызовы): осталось из всего за период.
+    tryon_left: int
+    tryon_total: int
+    #: Первая бесплатная попытка «образ под знак на себе»; у платных — `None` (входит в примерки).
+    tryon_sign_left: int | None = None
+    #: Ответы Нити: осталось за период; `None` — без потолка (Pro).
+    stylist_left: int | None = None
+    video_left: int = 0
+    #: Когда можно пересобрать мудборд; `None` — ещё не собран или уже можно.
+    mood_rebuild_at: datetime | None = None
+    queue_priority: bool = False

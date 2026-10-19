@@ -128,13 +128,15 @@ class TestReport:
             rep = await money.report(s, _settings(), RATE)
         row = next(r for r in rep.rows if r.user_id == uid)
         assert row.tryons == 2
-        assert row.fashn_rub == pytest.approx(2 * rep.rates.fashn_call_rub, abs=0.01)
+        # Волна 0 SWAP 2.0: вызов примерки — кредиты режима (balanced = 2), не один кредит.
+        assert rep.rates.tryon_credits == 2
+        assert row.fashn_rub == pytest.approx(2 * rep.rates.tryon_call_rub, abs=0.01)
 
     async def test_пэкшот_в_строке_человека_идёт_по_ставке_режима(
         self, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Цифра в строке человека обязана сходиться с прайс-листом: примерка — один кредит,
-        # пэкшот — столько, сколько задаёт режим. Иначе одна из таблиц врёт.
+        # Цифра в строке человека обязана сходиться с прайс-листом: примерка и пэкшот — столько
+        # кредитов, сколько задаёт их режим (волна 0 SWAP 2.0). Иначе одна из таблиц врёт.
         monkeypatch.setattr(_settings(), "bg_removal_packshot_generation_mode", "balanced")
         uid = await _user(sm, "+79990000033")
         async with sm() as s, s.begin():
@@ -154,9 +156,9 @@ class TestReport:
         assert (row.tryons, row.packshots) == (1, 1)
         assert rep.rates.packshot_credits == 2
         assert row.fashn_rub == pytest.approx(
-            rep.rates.fashn_call_rub + rep.rates.packshot_rub, abs=0.01
+            rep.rates.tryon_call_rub + rep.rates.packshot_rub, abs=0.01
         )
-        assert row.fashn_rub == pytest.approx(3 * rep.rates.fashn_call_rub, abs=0.01)
+        assert row.fashn_rub == pytest.approx(4 * rep.rates.fashn_call_rub, abs=0.01)
 
     async def test_сортировка_по_убыванию_трат(self, sm: async_sessionmaker) -> None:
         # Вопрос «на кого уходят деньги» должен читаться с первой строки, а не со скролла.

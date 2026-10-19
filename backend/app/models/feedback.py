@@ -43,7 +43,8 @@ class Feedback(Base, IdCreatedMixin):
         Enum(FeedbackStatus, name="feedback_status"),
         default=FeedbackStatus.NEW,
         server_default=FeedbackStatus.NEW.value,
-        index=True,
+        # Без `index=True`: одиночный индекс по статусу ни одна миграция не создавала (дрейф,
+        # `alembic check`), а фильтр по статусу покрывает составной `ix_feedback_status_id`.
         nullable=False,
     )
     seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

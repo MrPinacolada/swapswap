@@ -45,6 +45,7 @@ from app.workers.feed_signals import (
     recompute_coec_baseline,
     recompute_taste_profiles,
 )
+from app.workers.feed_stats import feed_stats_daily
 from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import run_daily_look_render, run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
@@ -274,6 +275,10 @@ class WorkerSettings:
         # Пуши по сохранённому в Shop (05.10): раз в час, отправка — тем, у кого сейчас 9–11 по
         # городу. Минута 13 свободна (чётные заняты бэкфиллом медиа, кратные 5 — остальными).
         cron(send_shop_saved_pushes, minute=13),
+        # SWAP 2.0, волна 0 (§3.10): дневная сводка ленты магазинов без людей — база колоды до
+        # релиза вертикальной ленты. 00:33 UTC = 03:33 МСК, после закрытия московских суток;
+        # минута 33 свободна. Первый запуск на пустой таблице добирает 14 живых дней.
+        cron(feed_stats_daily, hour=0, minute=33),
         # D-175/D-176, автопостинг в Telegram-канал (`workers/autopost.py`). Спека ставит 04:00 и
         # 04:10 UTC, но минуты :00 и :10 заняты кронами «каждые 5 минут» — сдвиг на 9 минут, в
         # единственный свободный ряд (:x9). Образ дня 04:09 (07:09 МСК), сделки 04:19 (07:19 МСК).

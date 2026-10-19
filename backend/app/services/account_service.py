@@ -10,7 +10,7 @@ import contextlib
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, delete, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, exists, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import Update
@@ -28,6 +28,14 @@ from app.models.enums import (
 )
 from app.models.item import Item
 from app.models.look import Look
+from app.models.new_accent import (
+    SUBSCRIPTION_LIVE_WHERE,
+    ShopView,
+    StyleProfile,
+    StylistMemory,
+    StylistMessage,
+    Subscription,
+)
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.telegram_link import TelegramLink
@@ -37,7 +45,7 @@ from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics, model_presets
+from app.services import analytics, model_presets, render_cache
 from app.services.storage import StorageProvider
 
 _log = logging.getLogger(__name__)
@@ -103,6 +111,50 @@ def unpin_geo_stmt(*where: ColumnElement[bool]) -> Update:
         .where(Item.geo_pinned.is_(True), *where)
         .values(lat=None, lon=None, geo_pinned=False)
     )
+
+
+async def _purge_new_accent(session: AsyncSession, user: User, user_id: int) -> list[str]:
+    """SWAP 2.0, волна 0 (§3.8): всё, что 2.0 знает о человеке, уходит в момент удаления.
+
+    - кэш цепочки рендера — производные фото тела (`tryon-cache/`): строки и объекты;
+    - тред и память стилиста, стиль-профиль (+ объект коллажа);
+    - журнал просмотров ленты: иначе строки с `user_id` жили бы 90 дней после удаления, тогда
+      как решения ленты чистятся сразу (security 19.10);
+    - живая подписка → `cancelled` (`account_deleted`): автосписание останавливается в волне 6;
+    - мерки, дата рождения, знаки — обнуляются. `own_items_added` не трогаем: маркер бесплатных
+      грантов живёт по номеру (`free_grants`), а не здесь.
+
+    Возвращает ключи объектов S3 — удаляются после commit, как остальные.
+    """
+    keys = await render_cache.purge_user(session, user_id)
+    collage = await session.scalar(
+        select(StyleProfile.collage_key).where(StyleProfile.user_id == user_id)
+    )
+    if collage:
+        keys.append(collage)
+    await session.execute(delete(StylistMessage).where(StylistMessage.user_id == user_id))
+    await session.execute(delete(StylistMemory).where(StylistMemory.user_id == user_id))
+    await session.execute(delete(StyleProfile).where(StyleProfile.user_id == user_id))
+    await session.execute(delete(ShopView).where(ShopView.user_id == user_id))
+    await session.execute(
+        update(Subscription)
+        .where(Subscription.user_id == user_id, text(SUBSCRIPTION_LIVE_WHERE))
+        .values(status="cancelled", cancelled_at=func.now(), cancel_reason="account_deleted")
+    )
+    for field in (
+        "figure",
+        "height_cm",
+        "size_top",
+        "size_bottom",
+        "size_shoe",
+        "birth_day",
+        "birth_month",
+        "birth_year",
+        "sun_sign",
+        "venus_sign",
+    ):
+        setattr(user, field, None)
+    return keys
 
 
 async def delete_account(
@@ -310,11 +362,20 @@ async def delete_account(
         from app.services.autopost.service import on_account_deleted
 
         autopost_keys = await on_account_deleted(session, user_id)
+        # SWAP 2.0, волна 0 (§3.8): удаление мягкое, FK CASCADE новых таблиц не срабатывают —
+        # чистим явно, в этой же транзакции.
+        new_accent_keys = await _purge_new_accent(session, user, user_id)
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
     if old_avatar and not old_avatar.startswith("http"):
         with contextlib.suppress(Exception):
             await storage.delete(old_avatar)
-    for key in tryon_keys + wardrobe_keys + autopost_keys + ([old_model] if old_model else []):
+    for key in (
+        tryon_keys
+        + wardrobe_keys
+        + autopost_keys
+        + new_accent_keys
+        + ([old_model] if old_model else [])
+    ):
         with contextlib.suppress(Exception):
             await storage.delete(key)

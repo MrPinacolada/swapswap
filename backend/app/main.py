@@ -34,6 +34,7 @@ from app.api import billing as billing_api
 from app.api import categories as categories_api
 from app.api import client_logs as client_logs_api
 from app.api import deals as deals_api
+from app.api import entitlements as entitlements_api
 from app.api import events as events_api
 from app.api import favorites as favorites_api
 from app.api import feedback as feedback_api
@@ -321,3 +322,4 @@ app.include_router(client_logs_api.router)
 app.include_router(ops_api.router)  # D-74: /health/deep (UptimeRobot) + /admin/logs/dump (Loki)
 app.include_router(tg_api.router)  # D-73: Telegram-фолбэк кода входа
 app.include_router(ws_api.router)
+app.include_router(entitlements_api.router)  # SWAP 2.0, волна 0: тариф и допуски (за NEW_ACCENT)

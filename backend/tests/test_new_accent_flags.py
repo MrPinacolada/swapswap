@@ -165,9 +165,41 @@ async def test_darom_crons_are_noop_when_flag_off(monkeypatch: pytest.MonkeyPatc
         "size_shoe",
         "sun_sign",
         "venus_sign",
+        "figure",
     ],
 )
 def test_fit_and_birth_keys_are_forbidden_in_analytics_props(key: str) -> None:
     from app.services import analytics
 
     assert analytics.prop_key_forbidden(key)
+
+
+def test_demo_login_in_2_0_tries_on_only_the_stock_figure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Условие 19.10 (security L-7): демо-логин сторов в 2.0 — без своего фото тела. Пока 2.0
+    демо не открыт (ревью 0.1.x), правила для него прежние."""
+    from app.core.config import get_settings
+    from app.models.user import User
+    from app.services import consent_gate
+
+    s = get_settings()
+    monkeypatch.setattr(s, "demo_login_phone", "+79990000001")
+    monkeypatch.setattr(s, "new_accent_enabled", False)
+    monkeypatch.setattr(s, "new_accent_demo_enabled", False)
+    demo = User(id=7, phone="+79990000001", trans_border_consent=True)
+    own, stock = "tryon-model/a.jpg", "models/m.jpg"
+    assert consent_gate.foreign_allowed(demo, "tryon_body", body_key=own)
+    monkeypatch.setattr(s, "new_accent_demo_enabled", True)
+    assert not consent_gate.foreign_allowed(demo, "tryon_body", body_key=own)
+    assert consent_gate.foreign_allowed(demo, "tryon_body", body_key=stock)
+    assert consent_gate.foreign_allowed(demo, "stylist")  # Нить демо доступна
+    other = User(id=8, phone="+79990000002", trans_border_consent=True)
+    monkeypatch.setattr(s, "new_accent_enabled", True)
+    assert consent_gate.foreign_allowed(other, "tryon_body", body_key=own)
+    assert not consent_gate.foreign_allowed(demo, "tryon_body", body_key=own)
+
+
+@pytest.mark.parametrize("path", ["/users/me/fit", "/users/me/fit/history", "/users/me/birth/x"])
+def test_seed_cannot_reach_fit_and_birth_subpaths(path: str) -> None:
+    from app.api.deps import _seed_path_allowed
+
+    assert not _seed_path_allowed("PUT", path)

@@ -172,3 +172,31 @@ def test_access_log_drops_query_values_but_keeps_shape() -> None:
     )
     _StripAccessQuery().filter(plain)
     assert plain.args == ("a", "GET", "/x", "1.1", 200)
+
+
+@pytest.mark.parametrize(
+    ("path", "masked"),
+    [
+        # Кусок без `=` — целиком звёздочка (security L-6): `?+7999…` иначе уезжал как есть.
+        ("/admin/users?+79991234567", "/admin/users?*"),
+        ("/admin/users?q=1&+79991234567&q=2", "/admin/users?q=*&*&q=*"),
+        ("/x?", "/x?*"),
+    ],
+)
+def test_access_log_masks_valueless_and_repeated_query_parts(path: str, masked: str) -> None:
+    from app.core.logging_setup import _StripAccessQuery
+
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, "%s", ("a", "GET", path, "1.1", 200), None
+    )
+    _StripAccessQuery().filter(record)
+    assert record.args == ("a", "GET", masked, "1.1", 200)
+
+
+def test_access_query_filter_is_attached_by_setup() -> None:
+    from app.core.logging_setup import _StripAccessQuery, setup_logging
+
+    setup_logging()
+    assert any(
+        isinstance(f, _StripAccessQuery) for f in logging.getLogger("uvicorn.access").filters
+    )

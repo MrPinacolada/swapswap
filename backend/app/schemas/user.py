@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import UserReportReason
+from app.schemas.features import Features
 
 
 class OnboardingFacts(BaseModel):
@@ -103,6 +104,9 @@ class UserRead(BaseModel):
     # Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26). `free` у всех до переворота;
     # после онбординга v2 клиент ставит `main` (`PUT /users/me/feed-position`).
     feed_position: str
+    # SWAP 2.0 (волна 0, §2.2): тариф и счётчики — только тем, кому 2.0 открыт (флаг или
+    # allowlist); остальным `None`. Считает сервер (`services/entitlements_view`).
+    features: Features | None = None
 
 
 FeedPosition = Literal["main", "kids", "free"]

@@ -71,7 +71,13 @@ from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import acquisition_service, analytics, moodboard_service, referral_service
+from app.services import (
+    acquisition_service,
+    analytics,
+    moodboard_service,
+    referral_service,
+    render_cache,
+)
 from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
@@ -1095,6 +1101,11 @@ async def _pass(label: str, coro: Coroutine[Any, Any, int]) -> int:
         return _FAILED
 
 
+async def _render_cache_sweep(storage: StorageProvider) -> int:
+    out = await render_cache.sweep(SessionFactory, storage)
+    return out["stale"] + out["orphans"]
+
+
 async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
     """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts.
 
@@ -1281,6 +1292,10 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
             SessionFactory, storage, hours=settings.tryon_orphan_grace_hours
         ),
     )
+    # SWAP 2.0, волна 0 (§2.4): кэш цепочки рендера — кадры тела старше 14 дней без попаданий и
+    # сироты `tryon-cache/` без строки (грейс сутки). Свой проход, а не `tryon/`: там слушают
+    # другие ссылки, и смешивать префиксы значило бы удалять чужое.
+    render_cache_rows = await _pass("render_cache", _render_cache_sweep(storage))
     result = {
         "photos": photos,
         "acq_daily_rollup": acq_rollup,
@@ -1306,6 +1321,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "admin_audit": audit_rows,
         "chat_photos": chat_photos,
         "chat_photo_orphans": chat_orphans,
+        "render_cache": render_cache_rows,
     }
     failed = [k for k, v in result.items() if v == _FAILED]
     if failed:

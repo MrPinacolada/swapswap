@@ -57,4 +57,8 @@ class UserConsent(Base, IdCreatedMixin):
     # Audit: SHA-256 of the Privacy Policy / ToS text at the accepted version.
     doc_hash_pp: Mapped[str | None] = mapped_column(String(64))
     doc_hash_tos: Mapped[str | None] = mapped_column(String(64))
+    # SWAP 2.0 (волна 0, m8): оферта подписки — своя цель и свой хэш текста. NULL — строки до
+    # подписки (оферта тогда не предлагалась). Возраст — существующая `age18`, дубль не заводим.
+    oferta: Mapped[bool | None] = mapped_column(Boolean)
+    doc_hash_oferta: Mapped[str | None] = mapped_column(String(64))
     platform: Mapped[str | None] = mapped_column(String(20))  # 'android' | 'ios' | 'web'

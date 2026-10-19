@@ -4499,3 +4499,59 @@ async def test_autopost_caps_zero_means_unlimited(
     monkeypatch.setattr(s, "autopost_gpt_images_per_day", 7)
     with pytest.raises(ratelimit.AutopostQuotaExceeded):
         await ratelimit.enforce_autopost_gpt_images(redis_client, s)
+
+
+async def test_m13_flags_only_posts_whose_live_publication_was_marked_by_hand(sm: SM) -> None:
+    """Подпись волны 0 (security L-5): посты, отмеченные опубликованными вручную ДО правки,
+    получают `marked_manually` по журналу аудита — «Снять» у них не зовёт `deleteMessage` по id
+    из вставленной оператором ссылки. Пост, который после снятия отправил сам бот, флага не
+    получает: его сообщение наше."""
+    from sqlalchemy import text
+
+    from app.models.admin_audit_log import AdminAuditLog
+    from app.models.enums import AdminAuditAction
+
+    mod = _load_migration("*_w0_autopost_marked_manually.py", "w0_autopost_marked_manually")
+    t0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    async with sm() as s, s.begin():
+        posts = {
+            "marked": AutopostPost(
+                kind="daily_look", status="published", for_date=date(2026, 10, 1)
+            ),
+            "re_sent": AutopostPost(
+                kind="daily_look", status="published", for_date=date(2026, 10, 2)
+            ),
+            "bot": AutopostPost(kind="daily_look", status="published", for_date=date(2026, 10, 3)),
+            "removed": AutopostPost(
+                kind="daily_look", status="removed", for_date=date(2026, 10, 4)
+            ),
+        }
+        s.add_all(posts.values())
+        await s.flush()
+
+        def audit(post: str, action: AdminAuditAction, minutes: int) -> AdminAuditLog:
+            return AdminAuditLog(
+                action=action,
+                target_type="autopost_post",
+                target_id=posts[post].id,
+                created_at=t0 + timedelta(minutes=minutes),
+            )
+
+        s.add_all(
+            [
+                audit("marked", AdminAuditAction.AUTOPOST_POST_MARK_PUBLISHED, 0),
+                audit("re_sent", AdminAuditAction.AUTOPOST_POST_MARK_PUBLISHED, 0),
+                audit("re_sent", AdminAuditAction.AUTOPOST_POST_REMOVE, 5),
+                audit("removed", AdminAuditAction.AUTOPOST_POST_MARK_PUBLISHED, 0),
+            ]
+        )
+        ids = {k: p.id for k, p in posts.items()}
+    async with sm() as s, s.begin():
+        await s.execute(text(mod.BACKFILL_SQL))
+    async with sm() as s:
+        flagged = {
+            k
+            for k, pid in ids.items()
+            if ((await s.get(AutopostPost, pid)) or AutopostPost()).data.get("marked_manually")
+        }
+    assert flagged == {"marked"}

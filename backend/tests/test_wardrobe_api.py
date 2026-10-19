@@ -612,6 +612,11 @@ async def test_delete_item(
     assert (await api.delete(f"/wardrobe/items/{wid}", headers=_auth(uid))).status_code == 204
     lr = await api.get("/wardrobe/items", headers=_auth(uid))
     assert lr.json() == []
+    # SWAP 2.0 (§3.6): счётчик своих вещей монотонный — удаление его не уменьшает, иначе «удалил
+    # и добавил ту же» давало бы ещё одно бесплатное утро на ней.
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.own_items_added == 1
 
 
 async def test_retry_bg_only_when_failed(

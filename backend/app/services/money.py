@@ -30,20 +30,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.deal import Deal
 from app.models.enums import DealStatus, PaymentStatus
+from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
 from app.models.look import Look
-from app.models.look_item import LookItem
 from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
 from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import activity
+from app.services import activity, fashn_credits
 from app.services.fx import FxRate
 
 #: Оценка выходных токенов одного vision-прохода: модель возвращает форс-тул с десятком коротких
@@ -102,7 +102,11 @@ class Rates:
     usd_rub_at: str | None
     usd_rub_markup_pct: float
     sms_rub: float
+    #: Цена ОДНОГО кредита fashn (имя историческое: до волны 0 вызов считался за кредит).
     fashn_call_rub: float
+    #: Кредитов за вызов примерки в текущем `tryon_generation_mode` (balanced = 2) и его цена.
+    tryon_credits: int
+    tryon_call_rub: float
     #: Пэкшот — НЕ один вызов fashn: кредитов за него столько, сколько задаёт режим
     #: (`Settings.packshot_credits`: fast 1, balanced 2, quality 3). Отдельной ставкой, чтобы
     #: строки людей, прайс-лист и помесячная сетка брали одно и то же число.
@@ -220,6 +224,8 @@ def rates(s: Settings, fx: FxRate, *, infra_monthly_rub: float | None = None) ->
         usd_rub_markup_pct=fx.markup_pct,
         sms_rub=s.cost_sms_unit_rub,
         fashn_call_rub=round(fashn, 4),
+        tryon_credits=fashn_credits.credits_for(None, s),
+        tryon_call_rub=round(fashn * fashn_credits.credits_for(None, s), 4),
         packshot_credits=s.packshot_credits,
         packshot_rub=round(fashn * s.packshot_credits, 4),
         neuro_pass_rub_est=round(pass_rub, 4),
@@ -303,8 +309,11 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
     Цены за раз берутся из тех же ставок, что и весь отчёт: цифры в этой таблице и в строках
     людей обязаны сходиться, иначе одна из них врёт.
     """
-    call = s.cost_fashn_credit_usd * fx.rate
-    packshot = call * s.packshot_credits
+    credit = s.cost_fashn_credit_usd * fx.rate
+    # Вызов примерки — столько кредитов, сколько стоит режим (balanced = 2): таблица максимумов,
+    # поэтому и образ дня здесь по режиму своего фото, а не дешёвой готовой фигуры.
+    call = credit * fashn_credits.credits_for(None, s)
+    packshot = credit * s.packshot_credits
     # Модерация: по ПОТОЛКУ кадров, а не по типичному — это таблица максимумов.
     mod = _neuro_pass_rub(s.max_photos, s, fx)
     det = _detect_call_rub(s, fx)
@@ -362,7 +371,9 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
         FeatureCost(
             key="tryon_feed",
             title="Примерка вещи из ленты",
-            what="вызов fashn",
+            what=(
+                f"вызов fashn ({s.tryon_generation_mode}: {fashn_credits.credits_for(None, s)} кр.)"
+            ),
             unit_rub=round(call, 2),
             free=f"{s.tryon_welcome_credits} на человека, пожизненно",
             cap="дальше — платный пакет",
@@ -516,30 +527,39 @@ async def report(
         ).all()
     }
 
-    # Шаги образа: один вызов fashn на вещь в образе. У неудачного рендера засчитываем ОДИН вызов
-    # — нижняя граница: цепочка дошла хотя бы до упавшего слота, а сколько шагов успело пройти,
-    # на строке не записано.
-    look_ok: dict[int, int] = {
-        int(uid): int(n)
-        for uid, n in (
-            await session.execute(
-                select(Look.user_id, func.count(LookItem.id))
-                .join(LookItem, LookItem.look_id == Look.id)
-                .where(Look.tryon_result_key.is_not(None))
-                .group_by(Look.user_id)
+    # Шаги образа — по журналу расхода (волна 0 SWAP 2.0, §2.1), а не по составу образов: прежний
+    # счёт брал КАЖДУЮ вещь образа (и сумки, и аксессуары, которые в fashn не ходят) по одному
+    # кредиту. Новые строки несут кредиты сами; у старых (`credits = 0`) — вызовы × кредиты режима:
+    # образ дня на готовой фигуре — дешёвый режим фигуры, всё остальное — режим примерки.
+    # Ручные примерки образа до журнала (D-138) здесь не видны — их единицы, лето 2026.
+    legacy_per_call = case(
+        (
+            (FeatureUsage.feature == "daily_look") & Look.rendered_on_preset.is_(True),
+            fashn_credits.credits_for(s.tryon_generation_mode_preset, s),
+        ),
+        else_=r.tryon_credits,
+    )
+    look_credit_sum = func.sum(
+        case(
+            (FeatureUsage.credits > 0, FeatureUsage.credits),
+            else_=FeatureUsage.calls * legacy_per_call,
+        )
+    )
+    look_calls_by_user: dict[int, int] = {}
+    look_credits_by_user: dict[int, int] = {}
+    for uid, n_calls, n_credits in (
+        await session.execute(
+            select(FeatureUsage.user_id, func.sum(FeatureUsage.calls), look_credit_sum)
+            .outerjoin(Look, Look.id == FeatureUsage.ref_id)
+            .where(
+                FeatureUsage.feature.in_(("tryon_look", "daily_look")),
+                FeatureUsage.user_id.is_not(None),
             )
-        ).all()
-    }
-    look_failed: dict[int, int] = {
-        int(uid): int(n)
-        for uid, n in (
-            await session.execute(
-                select(Look.user_id, func.count())
-                .where(Look.tryon_result_key.is_(None), Look.tryon_failed_slot.is_not(None))
-                .group_by(Look.user_id)
-            )
-        ).all()
-    }
+            .group_by(FeatureUsage.user_id)
+        )
+    ).all():
+        look_calls_by_user[int(uid)] = int(n_calls or 0)
+        look_credits_by_user[int(uid)] = int(n_credits or 0)
 
     packshots: dict[int, int] = {
         int(uid): int(n)
@@ -613,10 +633,14 @@ async def report(
     exact_rub = 0.0
     for u in users:
         neuro_rub, passes, exact = _neuro_cost(metas.get(u.id, []), s, fx)
-        # Пэкшот — по своей ставке (кредитов по режиму), остальные вызовы fashn — по одному
-        # кредиту. Раньше всё шло одним счётом, и на balanced/quality отчёт занижал расход.
-        calls = int(tryons.get(u.id, 0)) + int(look_ok.get(u.id, 0)) + int(look_failed.get(u.id, 0))
-        fashn_rub = calls * r.fashn_call_rub + int(packshots.get(u.id, 0)) * r.packshot_rub
+        # Всё в кредитах (волна 0): примерка из ленты — по режиму примерки, шаги образов — по
+        # журналу, пэкшот — по своему режиму. Раньше вызов считался за кредит, и на balanced
+        # отчёт занижал fashn вдвое.
+        fashn_rub = (
+            int(tryons.get(u.id, 0)) * r.tryon_call_rub
+            + look_credits_by_user.get(u.id, 0) * r.fashn_call_rub
+            + int(packshots.get(u.id, 0)) * r.packshot_rub
+        )
         # Кодов не может быть ноль: аккаунт существует, потому что человек ввёл код. Счётчик
         # заведён 2026-09-07, у всех, кто зарегистрировался раньше, он нулевой — берём минимум.
         sms_count = max(int(u.sms_sent or 0), 1)
@@ -637,7 +661,7 @@ async def report(
                 items=items_by_user.get(u.id, 0),
                 neuro_passes=passes,
                 tryons=int(tryons.get(u.id, 0)),
-                look_calls=int(look_ok.get(u.id, 0)) + int(look_failed.get(u.id, 0)),
+                look_calls=look_calls_by_user.get(u.id, 0),
                 packshots=int(packshots.get(u.id, 0)),
                 deals_period=deals_by_user.get(u.id, 0),
                 mandatory_rub=round(mandatory, 2),

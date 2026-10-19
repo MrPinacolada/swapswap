@@ -1990,6 +1990,37 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ),
 ]
 
+# SWAP 2.0, волна 0 (§3.9): события клиента 2.0 — заведены заранее, мобилка 2.0 шлёт их по волнам.
+MOBILE_PAYLOADS += [
+    ("client:onboarding_step", {"step": 3}),
+    ("client:onboarding_photo", {"ok": False, "reason": "dark"}),
+    ("client:reveal_shown", {"kind": "video"}),
+    ("client:reveal_reaction", {"reaction": "meh", "reasons": "fit,color"}),
+    ("client:today_open", {"open_count": 2, "cached": False, "source": "fresh"}),
+    ("client:look_shown", {"kind": "daily", "has_shop_slot": True}),
+    ("client:look_reaction", {"kind": "week", "reaction": "like"}),
+    ("client:wall_shown", {"trigger": "openings", "open_count": 3, "plan": "free"}),
+    ("client:wall_dismissed", {"trigger": "openings"}),
+    ("client:tryon_counter_shown", {"left": 2, "total": 4, "surface": "feed"}),
+    ("client:new_item_rendered", {"reserve": True, "own_item_n": 3}),
+    ("client:video_played", {"kind": "week"}),
+    ("client:feed_view", {"bucket": "lt05", "gesture": "scroll", "source": "feed"}),
+    ("client:stylist_open", {"entry": "style"}),
+    ("client:stylist_send", {"kind": "chip"}),
+    ("client:stylist_answer", {"model": "haiku"}),
+    ("client:stylist_report", None),
+    ("client:mood_step", {"step": 5}),
+    ("client:mood_built", None),
+    ("client:mood_refine", {"kind": "plant"}),
+    ("client:stars_set", {"has_year": True}),
+    ("client:stars_tryon", None),
+    ("client:subscription_wall", {"trigger": "tryon", "plan": "basic"}),
+    ("client:subscription_start", {"plan": "pro"}),
+    ("client:subscription_cancel", None),
+    ("client:fit_set", None),
+    ("client:consent_renewed", None),
+]
+
 
 def test_every_client_type_has_a_schema() -> None:
     """Security M-1 (волна 2): схема props есть у каждого типа allowlist'а, и ни у одного нет
@@ -2371,3 +2402,34 @@ async def test_nested_props_are_dropped_even_without_actor_keys(
     )
     rows = await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")
     assert [r.props.get("ok") if r.props else None for r in rows] == ["flat"]
+
+
+async def test_2_0_events_are_accepted_with_their_schema(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SWAP 2.0, волна 0 (§3.9): события клиента 2.0 заведены заранее — иначе сервер молча
+    дропает незнакомый тип. Схема закрытая: значение вне перечисления роняет событие."""
+    s = get_settings()
+    monkeypatch.setattr(s, "analytics_actor_key", "")
+    monkeypatch.setattr(s, "subid_key", "")
+    uid = await _user(sm, "+79995583201")
+    await _batch(
+        api,
+        uid,
+        "launch-v2-new-accent",
+        [
+            _ev(
+                995, "client:today_open", props={"open_count": 1, "cached": True, "source": "fresh"}
+            ),
+            _ev(
+                996, "client:today_open", props={"open_count": 1, "cached": True, "source": "bogus"}
+            ),
+            _ev(
+                997,
+                "client:feed_view",
+                props={"bucket": "05_12", "gesture": "scroll", "source": "feed"},
+            ),
+        ],
+    )
+    rows = await _rows(sm, AnalyticsEvent.event_type.in_(("client:today_open", "client:feed_view")))
+    assert sorted(r.event_type for r in rows) == ["client:feed_view", "client:today_open"]

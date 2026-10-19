@@ -39,7 +39,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, ForeignKey, Index, Integer, String, text
+from sqlalchemy import BigInteger, ForeignKey, Index, Integer, SmallInteger, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -60,9 +60,37 @@ class FeatureUsage(Base, IdCreatedMixin):
     #: Факт токенов вызова (`autopost_stylist`, `autopost_gpt_image`); NULL — «за раз» или оценка.
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
+    # ── SWAP 2.0, волна 0 (m3; спека §2.1–§2.3): честный учёт и бюджеты тарифов ──
+    # Строка на КАЖДЫЙ вызов провайдера, до вызова. NULL у старых строк (до волны 0).
+    provider: Mapped[str | None] = mapped_column(String(16))  # fashn | anthropic | openai
+    model: Mapped[str | None] = mapped_column(String(48))
+    #: Кредиты fashn по режиму (fast 1, balanced 2, quality 3); 0 у старых строк — деньги
+    #: считают их по режиму (`money.py`).
+    credits: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+    #: Часть бюджета: look | new_item | tryon | tryon_sign | video | onboarding | stylist | mood |
+    #: packshot.
+    part: Mapped[str | None] = mapped_column(String(16))
+    #: Период бюджета: дата начала периода подписки (ISO) или `life` / `reg+30d` / `reg+90d`.
+    period_key: Mapped[str | None] = mapped_column(String(10))
+    #: Тариф в момент вызова (free | basic | pro): `period_key` его не выдаёт.
+    plan: Mapped[str | None] = mapped_column(String(8))
+    #: Чем оплачен: budget | d55 | free | promo. Пересборка бюджета суммирует только `budget`.
+    funding: Mapped[str | None] = mapped_column(String(8))
+    cost_usd_micro: Mapped[int | None] = mapped_column(BigInteger)
 
     __table_args__ = (
         Index("ix_feature_usage_feature_created", "feature", "created_at"),
+        # Пересборка бюджета из Postgres по (человек, период, часть); частичный — старые строки
+        # без периода в него не входят.
+        Index(
+            "ix_feature_usage_user_period_part",
+            "user_id",
+            "period_key",
+            "part",
+            postgresql_where=text("period_key IS NOT NULL"),
+        ),
         Index(
             DAILY_LOOK_REVEALED_INDEX,
             "feature",

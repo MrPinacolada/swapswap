@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -20,6 +20,16 @@ from app.models.enums import PaymentStatus
 
 class Payment(Base):
     __tablename__ = "payments"
+    # Волна 0 SWAP 2.0: индексы живут в базе с давней миграции, а модель о них не знала —
+    # `alembic check` показывал дрейф. Описаны здесь, в базе ничего не меняется.
+    __table_args__ = (
+        Index(
+            "ix_payments_status_created",
+            "status",
+            "created_at",
+            postgresql_where=text("yookassa_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)  # uuid4 = Idempotence-Key
     user_id: Mapped[int] = mapped_column(

@@ -440,6 +440,9 @@ class ShopSwipeLeft(Base, IdCreatedMixin):
     # «не это из отобранного», а не «не люблю эту категорию», и во вкус идёт с весом
     # `taste_filtered_skip_w`. NULL — клиент не сообщил (старые линии): полный вес.
     filtered: Mapped[bool | None] = mapped_column(Boolean)
+    # SWAP 2.0 (04 §3): `scroll` — пролистнула (скрытие 3 дня), `dismiss` — крестик (7 дней).
+    # NULL — старый клиент = свайп колоды.
+    gesture: Mapped[str | None] = mapped_column(String(12))
 
     __table_args__ = (
         UniqueConstraint("user_id", "product_id", name="uq_shop_swipe_left_user_product"),
@@ -486,6 +489,10 @@ class ShopOutClick(Base, IdCreatedMixin):
     # идентификатор человека. NULL после ретенции (12 мес, security 21.09 M-4): строка остаётся
     # для сверки, псевдоним нет.
     subid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # SWAP 2.0 (волна 0, m1): откуда ушла — лента, образ, «Не хватает», Нить… Мостик в партнёрку
+    # по поверхностям (KPI 05 §7). Без `look_id`: образ знает человека, и клик снова сводился бы
+    # с ним — ровно то, что D-183 здесь закрыл.
+    surface: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
         # Сверка с кабинетом сети идёт по дням.

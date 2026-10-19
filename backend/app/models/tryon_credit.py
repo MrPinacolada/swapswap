@@ -42,4 +42,9 @@ class TryonCredit(Base, IdCreatedMixin):
     # "botbonus:{uid}", "spend:{request_uuid}" (+ ":revert").
     idempotency_key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
 
-    __table_args__ = (Index("ix_tryon_credits_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_tryon_credits_user_created", "user_id", "created_at"),
+        # Волна 0 SWAP 2.0: индекс живёт в базе с давней миграции, а модель о нём не знала —
+        # `alembic check` показывал дрейф. Описан здесь, в базе ничего не меняется.
+        Index("ix_tryon_credits_user_wallet", "user_id", "wallet"),
+    )

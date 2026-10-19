@@ -126,7 +126,13 @@ async def verify(
                 f"rl:verify:ip:{ip}",
                 _settings.auth_verify_ip_per_window,
                 _settings.auth_verify_ip_window_sec,
-            )
+            ),
+            # Подпись волны 0: окно по подсети — IPv6 /64 даёт неограниченно адресов.
+            Window(
+                f"rl:verify:net:{ip_bucket(ip)}",
+                _settings.auth_verify_net_per_window,
+                _settings.auth_verify_ip_window_sec,
+            ),
         ],
     )
     # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.

@@ -136,7 +136,8 @@ async def test_граница_месяца_доезжает_до_сводки(sm
         sep = await money_monthly.summary(s, get_settings(), RATE, month="2026-09", now=NOW)
     assert aug.month_now["active_users"] == 0 and aug.month_now["variable_rub"] == 0.0
     assert sep.month_now["active_users"] == 1
-    assert sep.month_now["variable_rub"] == pytest.approx(sep.rates.fashn_call_rub, abs=0.02)
+    # Вызов примерки — кредиты режима (balanced = 2), волна 0 SWAP 2.0.
+    assert sep.month_now["variable_rub"] == pytest.approx(sep.rates.tryon_call_rub, abs=0.02)
     assert sep.top_feature is not None and sep.top_feature["key"] == "tryon_feed"
     # Дата строки расходов — календарная: 31.08 в августе, 01.09 — в сентябре.
     assert aug.month_now["acq_rub"] == 700 and sep.month_now["acq_rub"] == 300

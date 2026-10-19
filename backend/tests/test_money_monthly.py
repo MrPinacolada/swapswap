@@ -562,16 +562,17 @@ class TestFeaturesGrid:
         assert _by_key(grid, "tryon_feed").estimate_before is None
         assert _by_key(grid, "login_code").estimate_before is None
 
-    async def test_впустую_судится_по_utc_суткам_как_окно_показа(
-        self, sm: async_sessionmaker
-    ) -> None:
-        # Ревью 14 N-2: окно показа образа дня — UTC-сутки (`daily_on`), значит рендер в 23:00
-        # МСК в 00:30 МСК ещё НЕ «впустую» (открыть можно до 03:00 МСК), а рендер за прошлые
-        # UTC-сутки — уже да. Даты — после `USAGE_SINCE`: раньше неё «впустую» не судится (п. 8).
+    async def test_впустую_судится_по_суткам_от_рендера(self, sm: async_sessionmaker) -> None:
+        # Волна 0 SWAP 2.0 (§3.3): окно показа — МЕСТНЫЕ сутки города, рендер делается в них же,
+        # значит окно закрыто не позже чем через 24 часа в любом поясе. Рендер 20 ч назад ещё НЕ
+        # «впустую» (во Владивостоке его можно открыть), 25 ч назад — уже да. Строка расхода
+        # пишется на каждый шаг: три шага одного образа — один рендер впустую, не три
+        # (tester MINOR-3). Даты — после `USAGE_SINCE` (п. 8).
         uid = await _user(sm, "+79990000210")
-        now = datetime(2026, 9, 13, 21, 30, tzinfo=UTC)  # 00:30 МСК 14 сентября
-        await _usage(sm, "daily_look", uid, datetime(2026, 9, 13, 20, 0, tzinfo=UTC), ref_id=201)
-        await _usage(sm, "daily_look", uid, datetime(2026, 9, 12, 23, 30, tzinfo=UTC), ref_id=202)
+        now = datetime(2026, 9, 13, 21, 30, tzinfo=UTC)
+        await _usage(sm, "daily_look", uid, now - timedelta(hours=20), ref_id=201)
+        for _ in range(3):
+            await _usage(sm, "daily_look", uid, now - timedelta(hours=25), ref_id=202)
         async with sm() as s:
             grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=now)
         assert grid.months == ["2026-09"]
@@ -583,7 +584,7 @@ class TestFeaturesGrid:
         # не восстановимы, и рендер без пары «впустую» не считается (п. 8).
         uid = await _user(sm, "+79990000207")
         now = datetime(2026, 9, 14, 9, 0, tzinfo=UTC)
-        yesterday = now - timedelta(days=1)
+        yesterday = now - timedelta(days=1, hours=1)
         await _usage(sm, "daily_look", uid, yesterday, calls=3, ref_id=101)  # впустую
         await _usage(sm, "daily_look", uid, yesterday, calls=2, ref_id=102)
         await _usage(sm, "daily_look_revealed", uid, yesterday, calls=0, ref_id=102)  # показан
@@ -593,7 +594,8 @@ class TestFeaturesGrid:
         async with sm() as s:
             grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=now)
         assert grid.waste_renders == [1]
-        assert grid.waste_lost_rub == [round(3 * grid.rates.fashn_call_rub, 2)]
+        # Волна 0 SWAP 2.0: вызов примерки — кредиты режима (balanced = 2), не один кредит.
+        assert grid.waste_lost_rub == [round(3 * grid.rates.tryon_call_rub, 2)]
         assert _by_key(grid, "daily_look").calls == [9]
         # Журнал начинается 03.09 — «нет данных с 03.09.2026», не с 08.09.
         assert _by_key(grid, "daily_look").no_data_before == "2026-09-03"
@@ -743,7 +745,9 @@ class TestFeaturesGrid:
 # ── бэкфилл образа дня (миграция d5e6f7a8b9c0) ───────────────────────────────────────────────
 
 SINCE_UTC = money_monthly._since_utc(money_monthly.USAGE_SINCE)
-CAP = get_settings().wardrobe_tryon_chain_max_garments
+# Бэкфилл восстанавливает ИСТОРИЮ, когда кап был 4 (обувь в цепочке): миграция передаёт свою
+# константу, а не текущую настройку — с 2026-10-19 (SWAP 2.0) кап 3 и обувь вне цепочки.
+CAP = 4
 
 
 async def _wardrobe_item(sm: async_sessionmaker, uid: int) -> int:
@@ -994,7 +998,7 @@ class TestSummary:
             s.add(MoneySetting(key="capital_rub", value_int=300000))
         async with sm() as s:
             out = await money_monthly.summary(s, get_settings(), RATE, month="2026-08", now=NOW)
-        fashn = out.rates.fashn_call_rub
+        fashn = out.rates.tryon_call_rub  # вызов примерки = кредиты режима (волна 0)
         m = out.month_now
         assert m["fixed_rub"] == 2800 and m["fixed_costs_empty"] is False
         assert m["variable_rub"] == pytest.approx(4 * fashn, abs=0.02)
@@ -1053,14 +1057,16 @@ class TestSummary:
             out = await money_monthly.summary(s, get_settings(), RATE, month="2026-08", now=NOW)
         assert out.rates.fashn_call_rub == pytest.approx(7.31)
         assert out.month_now["active_users"] == 7
-        assert out.month_now["variable_per_active_rub"] == 1.04  # на экране — 2 знака
+        # Вызов примерки на balanced — два кредита (волна 0 SWAP 2.0): 14.62 ₽ на семерых.
+        assert out.rates.tryon_call_rub == pytest.approx(14.62)
+        assert out.month_now["variable_per_active_rub"] == 2.09  # на экране — 2 знака
         by_k = {row["k"]: row for row in out.forecast}
-        excel_x50 = 2800 + 7.31 / 7 * 7 * 50  # = 2800 + 365.5
+        excel_x50 = 2800 + 14.62 / 7 * 7 * 50  # = 2800 + 731
         assert by_k[50]["total_rub"] == pytest.approx(excel_x50, abs=0.005)
-        assert by_k[50]["total_rub"] != pytest.approx(2800 + 1.04 * 350, abs=0.5)
-        assert by_k[50]["variable_rub"] == pytest.approx(365.5, abs=0.005)
+        assert by_k[50]["total_rub"] != pytest.approx(2800 + 2.09 * 350, abs=0.1)
+        assert by_k[50]["variable_rub"] == pytest.approx(731.0, abs=0.005)
         x10 = {f["key"]: f for f in out.forecast_features_x10}
-        assert x10["tryon_feed"]["rub"] == pytest.approx(73.1, abs=0.005)  # не 72.8
+        assert x10["tryon_feed"]["rub"] == pytest.approx(146.2, abs=0.005)  # не 145.6
 
     async def test_срок_жизни_за_горизонтом_не_ломает_сводку(self, sm: async_sessionmaker) -> None:
         # Ревью 14 W-3: fixed=0, один вызов за месяц, капитал 10 млрд → runway ≈ 10⁹ месяцев,

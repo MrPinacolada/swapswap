@@ -15,7 +15,7 @@ from typing import Annotated, Any
 import jwt
 from fastapi import APIRouter, Header, Query, Request, Response
 from redis.asyncio import Redis
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deals import build_chat_message_read
@@ -1599,10 +1599,21 @@ async def _forbid_last_live_target(session: AsyncSession, target: OpsNotifyTarge
     клик иначе гасит ops-алертинг целиком, и отказ проявляется ТИШИНОЙ."""
     if not target.enabled:
         return
-    live = await session.scalar(
-        select(func.count()).select_from(OpsNotifyTarget).where(OpsNotifyTarget.enabled.is_(True))
+    # Подпись волны 0 (security L-8): строки включённых — под FOR UPDATE, а не голый count.
+    # Два параллельных выключения двух последних адресатов иначе оба видели «живых двое» и
+    # оставляли ноль. Второй теперь ждёт первого и пересчитывает уже без выключенного им строки
+    # (READ COMMITTED перепроверяет WHERE у заблокированных строк). Порядок по id — без дедлоков.
+    live = list(
+        await session.scalars(
+            select(OpsNotifyTarget.id)
+            .where(OpsNotifyTarget.enabled.is_(True))
+            .order_by(OpsNotifyTarget.id)
+            .with_for_update()
+        )
     )
-    if (live or 0) <= 1:
+    if target.id not in live:
+        return  # параллельный запрос уже выключил его
+    if len(live) <= 1:
         raise AppError(
             "notify_target_last_one",
             "Это последний включённый адресат. Заведи второй, прежде чем выключать или удалять "
@@ -1613,7 +1624,11 @@ async def _forbid_last_live_target(session: AsyncSession, target: OpsNotifyTarge
 
 @router.patch("/notify-targets/{target_id}", response_model=OpsNotifyTargetOut)
 async def notify_target_patch(
-    target_id: int, body: OpsNotifyTargetPatch, mod: ModeratorUser, session: SessionDep
+    target_id: int,
+    body: OpsNotifyTargetPatch,
+    mod: ModeratorUser,
+    session: SessionDep,
+    request: Request,
 ) -> OpsNotifyTargetOut:
     """Включить или выключить адресата служебных уведомлений.
 
@@ -1626,6 +1641,16 @@ async def notify_target_patch(
         if not admin_account_service.is_superadmin(mod, get_settings()):
             raise AppError("forbidden", "Выключать адресатов может только владелец.", 403)
         await _forbid_last_live_target(session, target)
+    if target.enabled != body.enabled:
+        audit_service.record(
+            session,
+            AdminAuditAction.NOTIFY_TARGET_TOGGLED,
+            moderator_id=mod.id,
+            moderator_ip=_client_ip(request),
+            target_type="notify_target",
+            target_id=target_id,
+            reason="on" if body.enabled else "off",
+        )
     target.enabled = body.enabled
     out = await _target_out(session, target)
     await session.commit()

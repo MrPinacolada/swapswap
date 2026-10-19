@@ -17,7 +17,8 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, UploadFile
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import (
     ActiveUser,
@@ -39,6 +40,8 @@ from app.schemas.tryon import TryOnOut, TryOnResultOut
 from app.services import (
     analytics,
     billing_service,
+    consent_gate,
+    fashn_credits,
     shop_service,
     tg_bot_service,
     wardrobe_service,
@@ -149,6 +152,39 @@ def _result_meta(data: bytes) -> tuple[str, str]:
     return "jpg", "image/jpeg"
 
 
+
+def _feed_usage_row(user_id: int, credits: int, *, ref_id: int | None) -> FeatureUsage:
+    """Строка расхода примерки из ленты. Волна 0 SWAP 2.0 (§2.1): кредиты режима (balanced = 2),
+    часть бюджета «примерка», оплачено кредитом D-55."""
+    s = get_settings()
+    return FeatureUsage(
+        feature="tryon_feed",
+        user_id=user_id,
+        calls=1,
+        ref_id=ref_id,
+        provider="fashn",
+        model=s.tryon_model_id,
+        credits=credits,
+        part="tryon",
+        funding="d55",
+        cost_usd_micro=fashn_credits.cost_usd_micro(credits, s),
+    )
+
+
+async def _usage_before_call(
+    sm: async_sessionmaker[AsyncSession], *, user_id: int, credits: int
+) -> int | None:
+    """Строка расхода до вызова провайдера; `None` — записать не вышло (тогда после успеха)."""
+    try:
+        async with sm() as s, s.begin():
+            row = _feed_usage_row(user_id, credits, ref_id=None)
+            s.add(row)
+            await s.flush()
+            return int(row.id)
+    except Exception:  # noqa: BLE001 — журнал не должен ронять оплаченную примерку
+        _log.warning("tryon: строка расхода до вызова не записалась user=%s", user_id)
+        return None
+
 def _day_cap_key(user_id: int) -> str:
     return f"tryon:day:{user_id}:{datetime.now(UTC).strftime('%Y%m%d')}"
 
@@ -174,7 +210,7 @@ async def run_tryon(
     # neuro-moderation), not a separate point-of-use grant — «не плодить запросы consent». The body
     # photo is still EXIF-stripped, RF-first, delete-after-fetch below; this 403 stays the source of
     # truth. (`tryon_consent`/grant_tryon_consent are retained but no longer the gate.)
-    if not user.trans_border_consent:
+    if not consent_gate.foreign_allowed(user, "tryon_body"):  # волна 0 (§3.7): одно правило
         raise AppError(
             "trans_border_consent_required",
             "Чтобы примерить вещь, включи согласие на обработку фото за рубежом.",
@@ -255,6 +291,13 @@ async def run_tryon(
     # ленивую загрузку, а в async-сессии это MissingGreenlet — и лог отказа терялся (ревью D-76).
     tryon_item_id = target.item_id
     log_ref = target.log_ref
+    # Волна 0 SWAP 2.0 (§2.1, tester MINOR-6): строка расхода — ДО вызова провайдера и своей
+    # транзакцией. fashn берёт кредит за отправку, а упавший или оборванный вызов откатывает
+    # сессию запроса вместе со строкой — и в «Деньгах» такого вызова не было. Привязка к
+    # результату (`ref_id`) — после успеха. Записать заранее не вышло — пишем, как раньше, рядом
+    # с результатом.
+    credits = fashn_credits.credits_for(None, _settings)
+    usage_id = await _usage_before_call(sm, user_id=user.id, credits=credits)
     # Аудит 2.3: компенсируется ВЕСЬ путь после списания, а не только вызов провайдера. Раньше
     # падение на заливке результата в S3 (или отмена задачи) оставляло минус одну оплаченную
     # примерку без картинки — прямое нарушение п. 2.7 и 2.9 оферты. BaseException, а не
@@ -290,10 +333,15 @@ async def run_tryon(
         )
         session.add(saved)
         await session.flush()
-        # D-138: журнал расхода рядом с результатом (ревью 14 W-4): `tryon_results` уходят
+        # D-138: журнал расхода отдельно от результата (ревью 14 W-4): `tryon_results` уходят
         # CASCADE'ом вместе с аккаунтом, а вызов fashn уже оплачен — сетка «Фичи» после
         # `USAGE_SINCE` считает примерки из ленты по этой строке.
-        session.add(FeatureUsage(feature="tryon_feed", user_id=user.id, calls=1, ref_id=saved.id))
+        if usage_id is not None:
+            await session.execute(
+                update(FeatureUsage).where(FeatureUsage.id == usage_id).values(ref_id=saved.id)
+            )
+        else:
+            session.add(_feed_usage_row(user.id, credits, ref_id=saved.id))
         analytics.emit(
             session,
             "tryon_succeeded",

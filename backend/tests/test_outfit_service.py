@@ -511,3 +511,23 @@ def test_comfort_band_survives_items_without_category_or_warmth() -> None:
     """Honest-zero не сломан: вещь без атомика и тепла дельт не получает, полоса «верх+низ» без
     сигналов — весь домен, то есть прежний ответ None, а не падение и не выдумка."""
     assert outfit_service.comfort_band([item("TOPS"), item("BOTTOMS")]) is None
+
+
+# --- волна 0 SWAP 2.0 (§2.4): кэш цепочки как вторичный ключ ----------------------------------
+
+
+def test_cached_prefix_breaks_weather_ties_but_never_overrides_weather() -> None:
+    """Среди равных по погоде впереди образ, у которого часть цепочки уже нарисована: он дешевле.
+    Погода главнее — кэш не вытаскивает вперёд образ хуже по погоде и ничего не отсеивает."""
+    top1, top2 = item("TOPS"), item("TOPS")
+    bottom = item("BOTTOMS")
+    plain = generate([top1, top2, bottom], None, count=2, seed=1)
+    assert len(plain) == 2
+    # Кэшируем префикс второго по порядку образа — он должен выйти первым при равной погоде.
+    second = plain[1]
+    chain = tuple(wi.id for s, wi in second.members if s in (LookSlot.BOTTOM, LookSlot.TOP))
+    cached = generate(
+        [top1, top2, bottom], None, count=2, seed=1, cached_prefixes=frozenset({chain})
+    )
+    assert cached[0].item_ids == second.item_ids
+    assert {o.item_ids for o in cached} == {o.item_ids for o in plain}  # никто не выпал

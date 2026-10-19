@@ -102,4 +102,11 @@ class PickupRequest(Base, IdCreatedMixin):
     __table_args__ = (
         # Очередь CRM: фильтр по статусу + newest-first — (status, id DESC) закрывает скан.
         Index("ix_pickup_request_status_id", "status", "id"),
+        # Волна 0 SWAP 2.0: индекс живёт в базе с давней миграции, а модель о нём не знала —
+        # `alembic check` показывал дрейф. Описан здесь, в базе ничего не меняется.
+        Index(
+            "ix_pickup_conversion_pending",
+            "created_at",
+            postgresql_where=text("ym_client_id IS NOT NULL AND conversion_uploaded_at IS NULL"),
+        ),
     )

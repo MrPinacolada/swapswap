@@ -409,3 +409,65 @@ async def test_parallel_guessing_cannot_exceed_attempt_budget() -> None:
     results = await asyncio.gather(*[attempt(wrong) for _ in range(199)], attempt(code))
     assert results[-1] is not None, "верный код прошёл в хвосте пачки — бюджет не атомарен"
     assert sum(isinstance(r, SmsCodeInvalid) for r in results) <= s.sms_max_verify_attempts
+
+
+async def test_staggered_stream_cannot_exceed_attempt_budget() -> None:
+    """Подпись волны 0 (security H-1): не пачка в ногу, а поток со сдвигом и задержкой Valkey.
+
+    Первая правка читала код до INCR и стирала счётчик на замке — запрос, прочитавший код до
+    замка, получал свежий счётчик, и поток давал десятки сравнений на код. Теперь сравнений —
+    ровно бюджет, при любом сдвиге."""
+    import asyncio
+    import random
+
+    class _Laggy:
+        def __init__(self, inner: FakeRedis) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            attr = getattr(self._inner, name)
+            if not callable(attr):
+                return attr
+
+            async def call(*a: object, **kw: object) -> object:
+                await asyncio.sleep(random.uniform(0.0002, 0.0015))  # noqa: S311
+                return await attr(*a, **kw)
+
+            return call
+
+    s = get_settings()
+    for seed in range(5):
+        random.seed(seed)
+        svc = SmsService(_Laggy(FakeRedis(decode_responses=True)), DevSmsProvider(), s)  # type: ignore[arg-type]
+        code, _ = await svc.request_code(PHONE)
+        wrong = _flip(code)
+        compared = 0
+
+        async def attempt(delay: float, svc: SmsService = svc, wrong: str = wrong) -> None:
+            nonlocal compared
+            await asyncio.sleep(delay)
+            try:
+                await svc.verify_code(PHONE, wrong)
+            except SmsCodeInvalid:
+                compared += 1
+            except (SmsRateLimited, SmsCodeExpired):
+                pass
+
+        await asyncio.gather(*[attempt(i * 0.00005) for i in range(200)])
+        assert compared <= s.sms_max_verify_attempts, (seed, compared)
+
+
+async def test_lock_keeps_the_attempt_counter() -> None:
+    """Замок не стирает счётчик: запрос, прошедший проверку замка до его установки, всё равно
+    упирается в исчерпанный бюджет, а не начинает его заново."""
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, DevSmsProvider(), get_settings())
+    s = get_settings()
+    code, _ = await svc.request_code(PHONE)
+    for _ in range(s.sms_max_verify_attempts):
+        with pytest.raises(SmsCodeInvalid):
+            await svc.verify_code(PHONE, _flip(code))
+    assert int(await redis.get(f"sms:att:{PHONE}")) == s.sms_max_verify_attempts
+    await redis.delete(f"sms:lock:{PHONE}")  # запрос, проскочивший проверку замка раньше
+    with pytest.raises(SmsRateLimited):
+        await svc.verify_code(PHONE, code)
