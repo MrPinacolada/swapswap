@@ -209,13 +209,28 @@ async def record_decision(
     )
 
 
-async def record_views(session: AsyncSession, *, user_id: int, views: Sequence[ShopViewIn]) -> int:
+async def record_views(
+    session: AsyncSession, redis: Redis | None, *, user_id: int, views: Sequence[ShopViewIn]
+) -> int:
     """Строки `shop_views` пакетом (5.1 п. 6). Несуществующие товары молча отбрасываются (FK), а не
     роняют пакет: карточку могли снять из каталога между показом и отправкой. Гард флага сбора —
-    у роутера."""
-    ids = {v.product_id for v in views}
+    у роутера.
+
+    Security 20.10 (M-1, L-1): ε берётся из лога выдачи сервера, а не из пакета — по ε-показам
+    считается общая для всех кривая усталости (COEC), и метка клиента позволяла одному аккаунту её
+    переписать; повтор той же пары (товар, `session_seq`) внутри пакета — одна строка."""
+    unique: dict[tuple[int, int | None], ShopViewIn] = {}
+    for v in views:
+        unique.setdefault((v.product_id, v.session_seq), v)
+    ids = {pid for pid, _seq in unique}
     known = set(
         (await session.scalars(select(ShopProduct.id).where(ShopProduct.id.in_(ids)))).all()
+    )
+    served = await feed_log.lookup_many(
+        redis,
+        user_id=user_id,
+        streams=(feed_log.shop_stream("main"), feed_log.shop_stream("kids")),
+        item_ids=sorted(known),
     )
     rows = [
         ShopView(
@@ -226,13 +241,13 @@ async def record_views(session: AsyncSession, *, user_id: int, views: Sequence[S
             gesture=v.gesture,
             returns=v.returns,
             ui=v.ui,
-            explore=v.explore,
+            explore=served[v.product_id].explore if v.product_id in served else None,
             page=v.page,
             source=v.source,
             reason_kind=v.reason_kind,
             exit_v=v.exit_v,
         )
-        for v in views
+        for v in unique.values()
         if v.product_id in known
     ]
     session.add_all(rows)

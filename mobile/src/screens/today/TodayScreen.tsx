@@ -787,7 +787,7 @@ export function TodayScreen() {
               ? nav.navigate('ShopProduct', { id: it.shop_product_id, from: 'wardrobe', source: 'look' })
               : itemSheet.current?.open(it)
           }
-          onShopProduct={(id) => nav.navigate('ShopProduct', { id, source: 'look' })}
+          onShopProduct={(id) => nav.navigate('ShopProduct', { id, source: 'look', outEntry: 'today_slot' })}
           onAddOwn={addOwn}
           bottomInset={0}
         />

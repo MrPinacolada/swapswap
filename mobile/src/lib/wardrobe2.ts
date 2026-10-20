@@ -74,15 +74,18 @@ export interface Chip<K extends string> {
 /** Порядок чипов «Мои» по холсту: Все · Верх · Низ · Платья · Верхняя одежда · Обувь (· Другое). */
 const OWN_ORDER: WardrobeBucket[] = ['TOPS', 'BOTTOMS', 'DRESSES', 'OUTERWEAR', 'FOOTWEAR', 'OTHER'];
 
-/** Чипы половины «Мои» с числами; пустые группы не показываем. */
-export function ownChips(items: Pick<WardrobeItem, 'group_key'>[]): Chip<WardrobeBucket>[] {
+/** Чипы половины «Мои» с числами; пустые группы не показываем. `allCount` — число своих вещей
+ *  с сервера (то же, что на вкладке), пока список загружен не целиком: «Все» не должно показывать
+ *  размер страницы. Группы — по загруженным: серверные `counts` считают весь Шкаф вместе со
+ *  снимками и товарами магазинов (tester 20.10). */
+export function ownChips(items: Pick<WardrobeItem, 'group_key'>[], allCount?: number): Chip<WardrobeBucket>[] {
   const counts = new Map<WardrobeBucket, number>();
   for (const it of items) {
     const b = bucketOf(it);
     counts.set(b, (counts.get(b) ?? 0) + 1);
   }
   return [
-    { key: 'ALL', label: 'Все', count: items.length },
+    { key: 'ALL', label: 'Все', count: allCount ?? items.length },
     ...OWN_ORDER.filter((b) => (counts.get(b) ?? 0) > 0).map((b) => ({
       key: b,
       label: BUCKET_LABEL[b],

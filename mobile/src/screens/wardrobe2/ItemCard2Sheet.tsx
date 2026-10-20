@@ -34,6 +34,7 @@ import { LookStage } from '../../components/wardrobe/LookStage';
 import { WardrobeCategoryPicker } from '../../components/wardrobe/WardrobeCategoryPicker';
 import { pluralRu } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
+import { track } from '../../lib/telemetry';
 import { BUCKET_LABEL, bucketOf, collapseToBucket, type WardrobePickerBucket } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog } from '../../store/dialog';
@@ -168,6 +169,7 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
     if (!item) return;
     haptics.tick();
     dismiss();
+    track('client:wardrobe_compose_start', { from: 'item' });
     nav.navigate('LookComposer', { prefillItemId: item.id });
   }, [item, dismiss, nav]);
 

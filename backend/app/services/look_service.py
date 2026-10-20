@@ -157,6 +157,17 @@ async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> l
     look = await _editable_look(session, user_id, look_id)
     # 2.0: у образа входа есть ещё видео на ней (`tryon-video/`) — тот же класс ПД, что и кадр.
     keys = [k for k in (look.tryon_result_key, look.video_key) if k]
+    if look.src_look_id is not None:
+        # Копия образа дня (`copy_look` идемпотентен — копия на исходный одна, она же копия
+        # «Нравится»). Убрали её — снимается и «Нравится» у исходного, иначе на «Сегодня» сердце
+        # осталось бы залитым, а повторный лайк не создал бы копию (tester 20.10).
+        src = await session.scalar(
+            select(Look).where(Look.id == look.src_look_id, Look.user_id == user_id)
+        )
+        if src is not None and src.reaction == "like":
+            src.reaction = None
+            src.reaction_reasons = None
+            src.reacted_at = None
     await session.delete(look)  # LookItem FKs CASCADE → slots free with it
     return keys
 

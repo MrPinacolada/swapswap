@@ -13,6 +13,7 @@
  *   429 и 5xx; честный отказ (404 «вещи уже нет», 409, 422) повторять бессмысленно;
  * - повторы строго по одному и по порядку, на первом же отказе очередь ждёт backoff: на
  *   мёртвой сети или под лимитом залп из двадцати запросов ничего не даст;
+ * - запросы по одной карточке идут строго по очереди: следующий ждёт, пока долетит предыдущий;
  * - ключ задачи: второе решение по той же карточке заменяет первое, а не встаёт вторым, — и
  *   снимает его, даже если само прошло с первой попытки (иначе старое «сердце» из очереди
  *   доехало бы ПОСЛЕ нового «мимо» и перевернуло решение); ручные решения вне колоды (снятие
@@ -20,7 +21,8 @@
  * - транспортный отказ (`status 0`, сеть лежит) попытку не тратит: офлайн в метро дольше
  *   нескольких минут не должен выбрасывать свайп. Потолок у такого решения — возраст (`maxAgeMs`,
  *   сутки, внутри 48-часового окна серверного дедупа `interaction_id`); 429 и 5xx тратят попытки;
- * - очередь ограничена сверху, старое вытесняется новым; выход из аккаунта её очищает (`clear`):
+ * - очередь ограничена сверху, старое вытесняется новым, расходное (пакеты просмотров ленты 2.0)
+ *   — раньше решений; выход из аккаунта её очищает (`clear`):
  *   решения одного человека не должны уехать с токеном следующего.
  *
  * Живёт в памяти процесса. Убитое приложение очередь теряет: персист ради редкого случая
@@ -62,6 +64,14 @@ interface Job {
   /** Отказы подряд любого рода — по ним растёт backoff. */
   failures: number;
   createdAt: number;
+  /** Расходная задача (пакет просмотров ленты 2.0): при переполнении вытесняется первой. */
+  expendable: boolean;
+}
+
+export interface RunOptions {
+  /** Вытеснять первой при переполнении: телеметрия дешевле решения по карточке (спека волны 2,
+   *  5.2: «при переполнении первыми отбрасываются `views`»). */
+  expendable?: boolean;
 }
 
 /** `status 0` у `ApiClientError`: запрос не дошёл (нет сети, таймаут транспорта). */
@@ -77,6 +87,10 @@ export class RetryQueue {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
   private readonly inflight = new Set<Promise<unknown>>();
+  /** Поколение решения по ключу: растёт с каждым новым решением и с `drop`. */
+  private readonly gen = new Map<string, number>();
+  /** Хвост запросов по ключу: следующий запрос по карточке ждёт, пока долетит предыдущий. */
+  private readonly tails = new Map<string, Promise<void>>();
   private readonly backoffMs: readonly number[];
   private readonly maxAttempts: number;
   private readonly maxSize: number;
@@ -100,14 +114,18 @@ export class RetryQueue {
    * Отправить решение. Промис — исход ПЕРВОЙ попытки: вызывающий показывает по нему тост или
    * корешок. Если отказ повторяемый, решение уже стоит в очереди, когда промис отклонён.
    */
-  run(key: string, task: () => Promise<void>): Promise<void> {
+  run(key: string, task: () => Promise<void>, opts: RunOptions = {}): Promise<void> {
     // Новое решение по карточке отменяет ждущее старое, как бы ни кончилась его первая попытка.
     this.drop(key);
+    const g = this.bump(key);
     const createdAt = this.now();
-    const first = this.track(task());
+    const expendable = opts.expendable === true;
+    const first = this.track(this.chain(key, task));
     return first.catch((e: unknown) => {
-      if (retryKindOf(e) === 'retry') {
-        this.enqueue({ key, task, attempts: isTransport(e) ? 0 : 1, failures: 1, createdAt });
+      // Решение, которое уже сменило более новое (или ручное `drop`), в очередь не встаёт: иначе
+      // упавший позже крестик вытеснил бы стоящее за ним снятие (security 20.10, N-3).
+      if (retryKindOf(e) === 'retry' && this.gen.get(key) === g) {
+        this.enqueue({ key, task, attempts: isTransport(e) ? 0 : 1, failures: 1, createdAt, expendable });
       }
       throw e;
     });
@@ -116,6 +134,7 @@ export class RetryQueue {
   /** Снять ждущее решение по ключу: человек решил по этой карточке иначе в другом месте. Уже
    * летящий запрос не отменяется — только следующие повторы. */
   drop(key: string): void {
+    this.bump(key);
     const i = this.jobs.findIndex((j) => j.key === key);
     if (i >= 0) this.jobs.splice(i, 1);
     if (this.jobs.length === 0 && this.timer != null) {
@@ -127,6 +146,8 @@ export class RetryQueue {
   /** Выход из аккаунта: ни одно ждущее решение не должно уйти с токеном следующего человека. */
   clear(): void {
     this.jobs = [];
+    // Летящие решения прежнего человека после отказа в очередь не вернутся: их поколения нет.
+    this.gen.clear();
     if (this.timer != null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -183,7 +204,11 @@ export class RetryQueue {
       };
     } else {
       this.jobs.push(job);
-      if (this.jobs.length > this.maxSize) this.jobs.splice(0, this.jobs.length - this.maxSize);
+      // Переполнение: сначала самые старые расходные задачи, потом самые старые решения.
+      while (this.jobs.length > this.maxSize) {
+        const i = this.jobs.findIndex((j) => j.expendable);
+        this.jobs.splice(i >= 0 ? i : 0, 1);
+      }
     }
     this.schedule();
   }
@@ -208,9 +233,11 @@ export class RetryQueue {
         continue;
       }
       try {
-        await job.task();
+        await this.chain(job.key, job.task);
         this.remove(job);
       } catch (e) {
+        // Пока летело, по карточке решили иначе — задачи уже нет, проход идёт дальше.
+        if (!this.jobs.includes(job)) continue;
         if (!isTransport(e)) job.attempts += 1;
         job.failures += 1;
         if (retryKindOf(e) === 'drop' || job.attempts >= this.maxAttempts) {
@@ -223,6 +250,29 @@ export class RetryQueue {
         return;
       }
     }
+  }
+
+  private bump(key: string): number {
+    const g = (this.gen.get(key) ?? 0) + 1;
+    this.gen.set(key, g);
+    return g;
+  }
+
+  /** По одному ключу запросы идут строго друг за другом: снятие крестика не обгоняет летящий
+   *  крестик (иначе сервер ответил бы 404 «снимать нечего», а крестик доехал бы следом и скрыл
+   *  вещь — security 20.10, N-3). Разные карточки друг друга не ждут. */
+  private chain(key: string, task: () => Promise<void>): Promise<void> {
+    const prev = this.tails.get(key);
+    const p = prev ? prev.then(task) : task();
+    const tail = p.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.tails.set(key, tail);
+    void tail.then(() => {
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    });
+    return p;
   }
 
   private remove(job: Job): void {

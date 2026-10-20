@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -37,8 +38,10 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.flags import new_accent_open
 from app.core.ratelimit import (
+    RateLimited,
     Window,
     enforce,
+    enforce_fixed,
     enforce_look_tryon_quota,
     enforce_tryon_model_photo_quota,
     enforce_wardrobe_feed_quota,
@@ -137,6 +140,8 @@ def require_wardrobe_enabled() -> None:
     if not get_settings().wardrobe_enabled:  # read live — flip WARDROBE_ENABLED without a redeploy
         raise AppError("not_found", "Не найдено.", 404)
 
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/wardrobe",
@@ -455,6 +460,25 @@ async def add_feed_item(
     return await _read_item(session, storage, wi)
 
 
+async def _wardrobe_limit(redis: RedisDep, windows: list[Window]) -> None:
+    """Анти-DoS-потолки Шкафа 2.0 (security 20.10: M-2, L-2, перепроверка N-1/N-2). Окна
+    фиксированные и атомарные (`enforce_fixed`): пачка параллельных запросов пропускает ровно
+    `limit`. Best-effort, как `shop._limit`: 429 долетает честно, а упавший Valkey Шкаф не роняет
+    (погода тут же написана так же — гардероб без брокера жить обязан)."""
+    try:
+        await enforce_fixed(redis, windows)
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации Шкафа
+        _log.warning("wardrobe rate-limit skipped: Valkey unavailable")
+
+
+def _home_windows(user_id: int) -> list[Window]:
+    """`GET /wardrobe/home` — тот же потолок, что у `POST /today`: подборщик и погода на вызов,
+    живому человеку хватает единиц за заход (security 20.10, L-2)."""
+    return [Window(f"rl:wardrobe-home:{user_id}", 30, 60)]
+
+
 @router.get(
     "/home",
     response_model=WardrobeHomeRead,
@@ -469,6 +493,7 @@ async def wardrobe_home_state(
 ) -> WardrobeHomeRead:
     """Шкаф 2.0 одной ручкой (`11-wave2-spec.md` шаг 2): ступень по своим вещам, числа половин и
     полки, лесенка (1–2 свои), места образа входа (0 своих), строка «не хватает» (3+)."""
+    await _wardrobe_limit(redis, _home_windows(user.id))
     s = get_settings()
     snap = await weather.get(redis, weather_provider, s, user.city) if s.shop_feed_enabled else None
     c = weather_score.conditions_from(snap) if snap is not None else None
@@ -864,10 +889,26 @@ async def _read_look(
     return _look_to_read(look, members.get(look.id, []), storage, given_ids)
 
 
+def _look_write_windows(user_id: int) -> list[Window]:
+    """Security 20.10 (M-2): потолок числа образов снят (решение 14.10), и он был единственной
+    границей у записи образов. Это анти-DoS-потолок, а не продуктовый лимит: одно сохранение в
+    конструкторе — создание и по запросу на слот (до ~9), поэтому 60 в минуту и 500 в сутки живому
+    человеку не мешают. Общий на создание и состав."""
+    return [
+        Window(f"rl:look-write:min:{user_id}", 60, 60),
+        Window(f"rl:look-write:day:{user_id}", 500, 86_400),
+    ]
+
+
 @router.post("/looks", response_model=LookRead, status_code=201)
 async def create_look(
-    body: CreateLookIn, user: CurrentUser, session: SessionDep, storage: StorageDep
+    body: CreateLookIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
 ) -> LookRead:
+    await _wardrobe_limit(redis, _look_write_windows(user.id))
     look = await look_service.create_look(session, user_id=user.id, title=body.title)
     await session.commit()
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
@@ -1395,7 +1436,9 @@ async def set_look_item(
     user: CurrentUser,
     session: SessionDep,
     storage: StorageDep,
+    redis: RedisDep,
 ) -> LookRead:
+    await _wardrobe_limit(redis, _look_write_windows(user.id))
     look = await look_service.set_item(
         session,
         user_id=user.id,

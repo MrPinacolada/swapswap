@@ -33,6 +33,7 @@ from app.api.deps import (
     ShopPhotosEnqueueDep,
     StorageDep,
     get_weather_provider,
+    require_new_accent_enabled,
 )
 from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
@@ -582,7 +583,13 @@ async def photos(
     return Response(status_code=202)
 
 
-@router.post("/views", status_code=204, response_class=Response)
+@router.post(
+    "/views",
+    status_code=204,
+    response_class=Response,
+    # Security 20.10 (M-1): шлёт только лента 2.0 — до релиза ручки для остальных нет.
+    dependencies=[Depends(require_new_accent_enabled)],
+)
 async def views(
     body: ShopViewsIn, user: CurrentUser, session: SessionDep, redis: RedisDep
 ) -> Response:
@@ -592,7 +599,7 @@ async def views(
     `session_seq`). Собирается только при включённом сборе сигналов (D-127), как журнал решений."""
     await _limit(redis, user.id, "views")
     if body.views and get_settings().feed_signals_enabled:
-        await shop_signal_service.record_views(session, user_id=user.id, views=body.views)
+        await shop_signal_service.record_views(session, redis, user_id=user.id, views=body.views)
         await session.commit()
     return Response(status_code=204)
 

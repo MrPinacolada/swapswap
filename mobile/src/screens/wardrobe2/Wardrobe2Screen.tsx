@@ -310,7 +310,7 @@ export function Wardrobe2Screen() {
   const shelfW = stage === 'empty' ? 140 : 156;
   const shelfH = stage === 'empty' ? 186 : 208;
   const composeFirst = stage !== 'few'; // холст: в 11б плитка «Собрать» в конце полки
-  const chips = half === 'mine' ? ownChips(own) : shopChips(saved);
+  const chips = half === 'mine' ? ownChips(own, ownCursor ? home?.own_count : undefined) : shopChips(saved);
 
   const header = (
     <View style={{ paddingTop: insets.top + 8 }}>
@@ -375,6 +375,7 @@ export function Wardrobe2Screen() {
                   reasonSub: m.reason_sub,
                   anchorPhoto: m.anchor.photo,
                   seq: Date.now(),
+                  origin: 'wardrobe_missing',
                 },
               },
             });

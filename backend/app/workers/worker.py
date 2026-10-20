@@ -258,7 +258,8 @@ class WorkerSettings:
         cron(recompute_taste_profiles, hour=3, minute=20),
         # feed-signals §12.1: недельный COEC-baseline (favorite-rate по бакетам session_seq),
         # понедельник 03:40 — позиции NULL-яются в 14 дней, недельное окно всегда внутри.
-        cron(_darom_only(recompute_coec_baseline), weekday=0, hour=3, minute=40),
+        # С волны 2 кривая считается по ленте магазинов и живёт без Даром (security 20.10).
+        cron(recompute_coec_baseline, weekday=0, hour=3, minute=40),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
         cron(_darom_only(sweep_stuck_pending), minute={0, 30}),
         # Зависшие вырезки фона Шкафа — и без Даром (2.0: вещи в Шкаф переносит и сервер).

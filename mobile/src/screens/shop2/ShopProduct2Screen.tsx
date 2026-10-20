@@ -73,7 +73,7 @@ function outEntry(source: string | undefined): ShopOutEntry {
 export function ShopProduct2Screen() {
   const nav = useNavigation<Nav>();
   const route = useRoute<RouteProp<RootStackParamList, 'ShopProduct'>>();
-  const { id, saved: savedParam, from: entry, source } = route.params;
+  const { id, saved: savedParam, from: entry, source, outEntry: outEntryParam } = route.params;
   const insets = useSafeAreaInsets();
   const { width: winW, height: winH } = useWindowDimensions();
   const showToast = useToast((s) => s.show);
@@ -129,6 +129,19 @@ export function ShopProduct2Screen() {
         showToast('Нет связи. Попробуй ещё раз.');
       });
   }, [product, saved, dispatchUnseen, showToast]);
+
+  // Ушла в магазин — вещь сохраняется на сервере, как в 1.x (`ShopProductScreen`): иначе сердце
+  // залито только на экране, вещи нет в «Из магазинов» и пушей о цене (tester 20.10).
+  const onOut = useCallback(
+    (id: number) => {
+      if (saved) return;
+      setSaved(true);
+      favoriteProduct(id)
+        .then((count) => dispatchUnseen({ type: 'server', count }))
+        .catch(() => setSaved(false));
+    },
+    [saved, dispatchUnseen],
+  );
 
   /** «В шкаф» кладёт в Шкаф и ставит сердце (решение 15.10: товар не теряет пуши о цене). */
   const addToWardrobe = useCallback(() => {
@@ -270,7 +283,7 @@ export function ShopProduct2Screen() {
               <View style={styles.ctas}>
                 <Pressable
                   onPress={() =>
-                    goRef.current?.open({ card: product, detail: product, entry: outEntry(source) })
+                    goRef.current?.open({ card: product, detail: product, entry: outEntryParam ?? outEntry(source) })
                   }
                   accessibilityRole="button"
                   style={({ pressed }) => [styles.go, pressed && styles.pressed]}
@@ -342,7 +355,7 @@ export function ShopProduct2Screen() {
           </>
         ) : null}
       </ScrollView>
-      <ShopGoSheet ref={goRef} onOut={() => setSaved(true)} />
+      <ShopGoSheet ref={goRef} onOut={onOut} />
     </View>
   );
 }

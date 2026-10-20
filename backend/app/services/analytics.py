@@ -1302,6 +1302,8 @@ CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     {"Today", "Style", "Stars", "Stylist", "Subscription", "UpdateWall", "Fit"}
     # Волна 1: стек входа 2.0, вкладка «Магазины» и профиль по аватару «Сегодня».
     | {"OnbDeck", "OnbPhoto", "OnbWait", "OnbReveal", "Shops", "Me"}
+    # Волна 2: карточка образа и «Все образы» Шкафа 2.0.
+    | {"LookCard2", "AllLooks2"}
 )
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых

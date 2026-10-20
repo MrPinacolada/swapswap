@@ -3,7 +3,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { ProductOpenSource } from '../lib/funnelEvents';
 import type { Deal } from '../types/deal';
 import type { LegalSlug } from '../types/legal';
-import type { PostLookSource, ShopWardrobeEntry } from '../types/shopApi';
+import type { PostLookSource, ShopOutEntry, ShopWardrobeEntry } from '../types/shopApi';
 
 export type RootStackParamList = {
   // B-07: shown while the session is restored from the persisted refresh token on cold start.
@@ -105,6 +105,8 @@ export type RootStackParamList = {
     drop?: number | null;
     from?: ShopWardrobeEntry;
     source: ProductOpenSource;
+    /** Метка ухода в магазин, когда вход точнее `source` (слот «Сегодня», лента с опорой). */
+    outEntry?: ShopOutEntry;
   };
   // D-0.36: экран магазина (кадр 14) в грамматике публичного профиля (D-0.23).
   ShopStore: { id: number };
@@ -164,6 +166,9 @@ export interface ShopsQuery {
   /** Миниатюра опоры в шапке. */
   anchorPhoto?: string;
   seq?: number;
+  /** Откуда пришла выдача с опорой — метка ухода в магазин (5.1 п. 8): строка «не хватает» Шкафа
+   *  или по умолчанию лента с опорой (`feed2_query`). */
+  origin?: 'wardrobe_missing';
 }
 
 export type Onboarding2ParamList = {

@@ -476,3 +476,44 @@ async def test_similar_feed_has_header_title(api: httpx.AsyncClient, sm: SM, on:
     assert all(it["id"] != ids["a2"] for it in body["items"])
     plain = (await api.get("/shop/feed", headers=_auth(uid))).json()
     assert plain["title"] is None
+
+
+async def test_look_writes_and_home_are_rate_limited(
+    api: httpx.AsyncClient, sm: SM, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 20.10 (M-2, L-2): потолок числа образов снят, поэтому у записи образов и у
+    `GET /wardrobe/home` свои анти-DoS-окна. Окно в тесте длинное: у фиксированного окна стык
+    минуты посреди теста обнулил бы счёт."""
+    from app.api import wardrobe as wardrobe_api
+    from app.core.ratelimit import Window
+
+    big = 10**9
+    monkeypatch.setattr(
+        wardrobe_api, "_look_write_windows", lambda uid: [Window(f"rl:look-write:t:{uid}", 2, big)]
+    )
+    monkeypatch.setattr(
+        wardrobe_api, "_home_windows", lambda uid: [Window(f"rl:wardrobe-home:t:{uid}", 2, big)]
+    )
+    uid = await _user(sm, "+79995572900")
+    codes = []
+    for _ in range(3):
+        r = await api.post("/wardrobe/looks", headers=_auth(uid), json={})
+        codes.append(r.status_code)
+    assert codes == [201, 201, 429]
+    home = [(await api.get("/wardrobe/home", headers=_auth(uid))).status_code for _ in range(3)]
+    assert home == [200, 200, 429]
+
+
+async def test_wardrobe_survives_a_dead_valkey_limiter(
+    api: httpx.AsyncClient, sm: SM, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Перепроверка security 20.10 (N-1): лимитер — не ядро. Упавший Valkey Шкаф не роняет."""
+    from app.api import wardrobe as wardrobe_api
+
+    async def dead(*_a: object, **_k: object) -> None:
+        raise ConnectionError("valkey down")
+
+    monkeypatch.setattr(wardrobe_api, "enforce_fixed", dead)
+    uid = await _user(sm, "+79995572901")
+    assert (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).status_code == 201
+    assert (await api.get("/wardrobe/home", headers=_auth(uid))).status_code == 200

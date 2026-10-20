@@ -105,6 +105,23 @@ async def test_like_on_daily_saves_a_copy_and_undo_removes_it(
     assert "tryon/day.jpg" in mem_storage.store  # кадр образа дня не тронут
 
 
+async def test_removing_the_liked_copy_clears_the_like_on_the_daily_look(
+    api: httpx.AsyncClient, sm: SM, accent_on: None
+) -> None:
+    """«Убрать образ» у копии «Нравится» снимает и «Нравится» у образа дня (tester 20.10): иначе
+    на «Сегодня» сердце залито, а повторный лайк копию не создаёт."""
+    uid = await _user(sm, "+79990100009")
+    look_id = await _look(sm, uid, "daily", daily_on=_today())
+    saved = (await _react(api, uid, look_id, "like")).json()["saved_look_id"]
+    r = await api.delete(f"/wardrobe/looks/{saved}", headers=_auth(uid))
+    assert r.status_code in (200, 204), r.text
+    async with sm() as s:
+        src = await s.get(Look, look_id)
+        assert src is not None and (src.reaction, src.reacted_at) == (None, None)
+    again = await _react(api, uid, look_id, "like")
+    assert again.json()["saved_look_id"] is not None
+
+
 async def test_meh_reasons_are_per_surface(api: httpx.AsyncClient, sm: SM, accent_on: None) -> None:
     uid = await _user(sm, "+79990100005")
     daily = await _look(sm, uid, "daily", daily_on=_today())

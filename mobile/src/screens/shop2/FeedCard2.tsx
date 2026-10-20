@@ -134,7 +134,8 @@ export interface FeedCard2Props {
   onWardrobe: () => void;
   onGo: () => void;
   onInfo: () => void;
-  onStatus: () => void;
+  /** Нет — строка состояния подпись, а не кнопка (опора 13к). */
+  onStatus?: () => void;
 }
 
 interface Rect {
@@ -413,7 +414,12 @@ export const FeedCard2 = memo(function FeedCard2(p: FeedCard2Props) {
           </Text>
         </Pressable>
         {p.status ? (
-          <Pressable onPress={p.onStatus} accessibilityRole="button" style={styles.statusRow}>
+          <Pressable
+            onPress={p.onStatus}
+            disabled={!p.onStatus}
+            accessibilityRole={p.onStatus ? 'button' : 'text'}
+            style={styles.statusRow}
+          >
             {thumbs.length > 0 ? (
               <View style={styles.thumbs}>
                 {thumbs.map((t, i) => (

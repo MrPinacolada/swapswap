@@ -468,7 +468,8 @@ async def _mut_no_photo(sm: SM, deal_id: int) -> None:
 
 
 async def _mut_city(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "giver", city="Тверь")
+    # Город вне списка (`geo.CITY_CENTERS`): Тверь вошла в топ-50 20.10.
+    await _set_user(sm, deal_id, "giver", city="Урюпинск")
 
 
 async def _mut_already_posted(sm: SM, deal_id: int) -> None:

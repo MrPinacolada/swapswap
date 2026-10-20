@@ -50,6 +50,11 @@ describe('Шкаф 2.0: подписи', () => {
     ]);
   });
 
+  it('чипы «Мои» при неполном списке — «Все» как на вкладке, группы по загруженным', () => {
+    const page = [{ group_key: 'TOPS' }, { group_key: 'BOTTOMS' }];
+    expect(ownChips(page, 75).map((c) => `${c.label} ${c.count}`)).toEqual(['Все 75', 'Верх 1', 'Низ 1']);
+  });
+
   it('чипы «Из магазинов» не считают раскупленное', () => {
     const products = [
       { group_key: 'DRESSES', sold_out: false },

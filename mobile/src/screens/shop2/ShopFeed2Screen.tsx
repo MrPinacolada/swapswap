@@ -114,6 +114,7 @@ import type {
   ShopFilters,
   ShopFilterWithout,
   ShopLookCard,
+  ShopOutEntry,
   ShopRelaxChip,
 } from '../../types/shopApi';
 import { FeedCard2, type FeedStatus } from './FeedCard2';
@@ -133,6 +134,9 @@ const EXPO = Easing.bezier(...easeOut);
 /** Лента заходит под бар на глубину выемки под диском «+» (`TabNavigator2`): всё, что стоит от
  *  низа, отсчитывается от кромки бара. */
 const UNDER_BAR = NOTCH_R;
+/** Номер пакета просмотров в процессе — ключ задачи в очереди повторов (на экран не завязан:
+ *  повторное открытие ленты не должно заменить ждущий пакет прошлого захода). */
+let viewBatchSeq = 0;
 
 /** Тишина в ленте дольше этого — новая сессия вставок (как в колоде 1.x). */
 const INSERT_SESSION_GAP_MS = 30 * 60 * 1000;
@@ -207,6 +211,8 @@ export function ShopFeed2Screen() {
   const list = useRef<FlatList<Row>>(null);
   const tryOn = useRef<TryOnSheetHandle>(null);
   const go = useRef<ShopGoHandle>(null);
+  /** Товар → его вещь в Шкафу (ответ «В шкаф»): строка «Лежит в Шкафу» открывает с ней конструктор. */
+  const wardrobeIds = useRef(new Map<number, number>());
   const tracker = useRef(new ViewTracker(nextFeedSessionSeq));
   // Мета карточек (страница, позиция, ε, «почему»): состояние — для рендера, ref — для обработчиков.
   const [metaMap, setMetaMap] = useState<ReadonlyMap<number, CardMeta>>(new Map());
@@ -328,12 +334,20 @@ export function ShopFeed2Screen() {
 
   const flushViews = useCallback(() => {
     const batch = views.current.splice(0, 50);
-    if (batch.length > 0) void postShopViews(batch).catch(() => undefined);
+    // Через очередь повторов, как решения (5.2): офлайн копит, при переполнении пакет просмотров
+    // уходит первым. Ключ — свой у каждого пакета: пакеты друг друга не заменяют.
+    if (batch.length > 0) {
+      void swipeQueue
+        .run(`views:${++viewBatchSeq}`, () => postShopViews(batch), { expendable: true })
+        .catch(() => undefined);
+    }
   }, []);
 
+  /** `force` — всё накопленное; `keepCurrent` — кроме вещи на экране (перед следующей страницей:
+   *  её ещё могут отметить). */
   const sendDue = useCallback(
-    (force: boolean) => {
-      const due = tracker.current.due(currentRef.current, force);
+    (force: boolean, keepCurrent = false) => {
+      const due = tracker.current.due(currentRef.current, force, keepCurrent);
       for (const rec of due.skips) {
         const exitV = rec.exitV;
         const signals = decision(rec.id, {
@@ -364,8 +378,9 @@ export function ShopFeed2Screen() {
       if (next && loadingMore.current) return;
       const seq = next ? loadSeq.current : ++loadSeq.current;
       loadingMore.current = true;
-      // Перед следующей страницей — всё накопленное (5.2: иначе сервер собрал бы её без них).
-      if (next) sendDue(false);
+      // Перед следующей страницей — всё накопленное, кроме вещи на экране (5.2: иначе сервер
+      // собрал бы страницу без них).
+      if (next) sendDue(true, true);
       flushViews();
       try {
         const page = await getShopFeed({
@@ -440,8 +455,14 @@ export function ShopFeed2Screen() {
     setCursor(null);
     setLoading(true);
   }
+  // Хвост выдачи (1–2 последние вещи) уходит с режимом, в котором её показывали: отправка — в
+  // очистке эффекта, а `sendDue` берётся из последнего отрисованного кадра прежнего режима
+  // (очистки эффектов идут раньше их тел, ref ещё не обновлён). Уход из ленты — та же очистка.
+  const sendDueRef = useRef(sendDue);
   useEffect(() => {
-    sendDue(true);
+    sendDueRef.current = sendDue;
+  });
+  useEffect(() => {
     tracker.current.reset();
     meta.current.clear();
     pageNo.current = 0;
@@ -454,6 +475,7 @@ export function ShopFeed2Screen() {
     currentInsert.current = null;
     void load(null);
     list.current?.scrollToOffset({ offset: 0, animated: false });
+    return () => sendDueRef.current(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- перезагрузка только по смене режима
   }, [scopeKey]);
 
@@ -690,7 +712,9 @@ export function ShopFeed2Screen() {
           return s;
         });
         tracker.current.markDismissed(p.id, false);
-        void reclaimShopMissed(p.id).catch(() => undefined);
+        // Тем же ключом карточки, что и скип: снятие заменяет ждущий в очереди скип (сеть
+        // лежала — скип не доехал и уже не доедет) и само повторяется, пока связи нет.
+        void swipeQueue.run(`shop:${p.id}`, () => reclaimShopMissed(p.id)).catch(() => undefined);
         return;
       }
       haptics.oops();
@@ -729,7 +753,8 @@ export function ShopFeed2Screen() {
       setInWardrobe((prev) => new Set(prev).add(p.id));
       tracker.current.markPlus(p.id, 'heart');
       addProductToWardrobe(p.id, 'feed')
-        .then(() => {
+        .then((r) => {
+          if (r.wardrobe_item_id != null) wardrobeIds.current.set(p.id, r.wardrobe_item_id);
           // «В шкаф» ставит и сердце (решение 15.10): товар не теряет пуши о цене.
           if (!saved.has(p.id)) {
             setSaved((prev) => new Set(prev).add(p.id));
@@ -752,17 +777,64 @@ export function ShopFeed2Screen() {
     [inWardrobe, saved, decision, dispatchUnseen, showToast, nav],
   );
 
+  /** 13д: «Лежит в Шкафу · собери с ним образ» → конструктор с этой вещью. Вещь лежала в Шкафу ещё
+   *  до ленты — её id даёт тот же идемпотентный «В шкаф» (повтор ничего не пишет и не ставит в
+   *  очередь, только возвращает вещь). */
+  const composeWith = useCallback(
+    (p: ShopProductCard) => {
+      const open = (itemId: number): void => {
+        track('client:wardrobe_compose_start', { from: 'item' });
+        nav.navigate('LookComposer', { prefillItemId: itemId });
+      };
+      const known = wardrobeIds.current.get(p.id);
+      if (known != null) {
+        open(known);
+        return;
+      }
+      addProductToWardrobe(p.id, 'feed')
+        .then((r) => {
+          if (r.wardrobe_item_id == null) throw new Error('no_wardrobe_item');
+          wardrobeIds.current.set(p.id, r.wardrobe_item_id);
+          open(r.wardrobe_item_id);
+        })
+        .catch((e: unknown) => showToast(shopWardrobeAddError(e instanceof ApiClientError ? e : null)));
+    },
+    [nav, showToast],
+  );
+
+  /** Ушла в магазин — вещь сохраняется на сервере, как в 1.x: иначе сердце залито только на
+   *  экране, вещи нет в «Из магазинов» и пушей о цене (tester 20.10). */
+  const onOut = useCallback(
+    (id: number) => {
+      if (saved.has(id)) return;
+      tracker.current.markPlus(id, 'heart');
+      setSaved((prev) => new Set(prev).add(id));
+      favoriteProduct(id, decision(id, {}))
+        .then((count) => dispatchUnseen({ type: 'server', count }))
+        .catch(() =>
+          setSaved((prev) => {
+            const s = new Set(prev);
+            s.delete(id);
+            return s;
+          }),
+        );
+    },
+    [saved, decision, dispatchUnseen],
+  );
+
+  // Метка ухода в магазин (5.1 п. 8): лента, лента с опорой 13к или вход, откуда опора пришла.
+  const goEntry: ShopOutEntry = mode === 'missing' ? (query?.origin ?? 'feed2_query') : 'feed2';
   const openGo = useCallback(
     (p: ShopProductCard) => {
       tracker.current.markPlus(p.id, 'other');
       tracker.current.setPaused(true, Date.now());
       go.current?.open({
         card: p,
-        entry: mode === 'missing' ? 'feed2_query' : 'feed2',
+        entry: goEntry,
         explore: meta.current.get(p.id)?.explore,
       });
     },
-    [mode],
+    [goEntry],
   );
 
   const openSimilar = useCallback(
@@ -1129,11 +1201,25 @@ export function ShopFeed2Screen() {
           }}
           onWardrobe={() => toWardrobe(p)}
           onGo={() => openGo(p)}
-          onInfo={() => nav.navigate('ShopProduct', { id: p.id, saved: saved.has(p.id), from: 'feed', source: 'feed' })}
-          onStatus={() => {
+          onInfo={() =>
+            nav.navigate('ShopProduct', {
+              id: p.id,
+              saved: saved.has(p.id),
+              from: 'feed',
+              source: 'feed',
+              outEntry: goEntry,
+            })
+          }
+          onStatus={(() => {
+            // Строка нажимается, только когда ей есть куда вести: «почему» — карточка образа,
+            // «Лежит в Шкафу» — конструктор с вещью (13д). Опора 13к — подпись, не кнопка.
+            // Порядок тот же, что у `statusOf`.
+            if (query) return undefined;
             const reason = metaMap.get(p.id)?.reason;
-            if (reason) nav.navigate('LookCard2', { lookId: reason.look_id });
-          }}
+            if (reason) return () => nav.navigate('LookCard2', { lookId: reason.look_id });
+            if (inWardrobe.has(p.id)) return () => composeWith(p);
+            return undefined;
+          })()}
         />
       );
     },
@@ -1152,6 +1238,9 @@ export function ShopFeed2Screen() {
       toWardrobe,
       openGo,
       statusOf,
+      composeWith,
+      query,
+      goEntry,
       nav,
       metaMap,
       insertBusy,
@@ -1323,9 +1412,7 @@ export function ShopFeed2Screen() {
       <TryOnSheet ref={tryOn} onVisibleChange={(v) => tracker.current.setPaused(v, Date.now())} />
       <ShopGoSheet
         ref={go}
-        onOut={(id) => {
-          if (!saved.has(id)) setSaved((prev) => new Set(prev).add(id));
-        }}
+        onOut={onOut}
         onClose={() => tracker.current.setPaused(false, Date.now())}
       />
     </View>

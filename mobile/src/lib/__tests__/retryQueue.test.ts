@@ -129,6 +129,77 @@ describe('RetryQueue', () => {
     expect(q.size).toBe(2);
   });
 
+  it('по одной карточке запросы идут по очереди: снятие не обгоняет летящий крестик', async () => {
+    // Security 20.10 (N-3): быстрый повторный тап по крестику — снятие долетало раньше крестика,
+    // получало 404, а крестик доезжал следом и прятал вещь на 7 дней.
+    const order: string[] = [];
+    let release!: () => void;
+    const q = new RetryQueue();
+    const skip = q.run(
+      'shop:1',
+      () =>
+        new Promise<void>((resolve) => {
+          order.push('skip:start');
+          release = () => {
+            order.push('skip:done');
+            resolve();
+          };
+        }),
+    );
+    const reclaim = q.run('shop:1', async () => {
+      order.push('reclaim');
+    });
+    const other = q.run('shop:2', async () => {
+      order.push('other');
+    });
+    await other;
+    expect(order).toEqual(['skip:start', 'other']); // другая карточка не ждёт
+    release();
+    await skip;
+    await reclaim;
+    expect(order).toEqual(['skip:start', 'other', 'skip:done', 'reclaim']);
+  });
+
+  it('упавший позже крестик не вытесняет стоящее за ним снятие', async () => {
+    // Security 20.10 (N-3), плохая сеть: крестик падает уже после того, как его сменило снятие.
+    const sent: string[] = [];
+    let online = false;
+    let failSkip!: () => void;
+    const q = new RetryQueue();
+    const skip = q.run(
+      'shop:1',
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          failSkip = () => reject(apiError(0));
+        }),
+    );
+    const reclaim = q.run('shop:1', () =>
+      online ? (sent.push('reclaim'), Promise.resolve()) : Promise.reject(apiError(0)),
+    );
+    failSkip();
+    await expect(skip).rejects.toMatchObject({ status: 0 });
+    await expect(reclaim).rejects.toMatchObject({ status: 0 });
+    expect(q.size).toBe(1);
+    online = true;
+    q.flush();
+    await jest.runAllTimersAsync();
+    expect(sent).toEqual(['reclaim']);
+  });
+
+  it('при переполнении первыми уходят расходные задачи (пакеты просмотров), а не решения', async () => {
+    // Спека волны 2, 5.2: офлайн копит всё, но решение по карточке дороже телеметрии.
+    const server = fakeServer();
+    const q = new RetryQueue({ maxSize: 2 });
+    await q.run('views:1', server.send('views:1'), { expendable: true }).catch(() => undefined);
+    await q.run('shop:1', server.send('skip:1')).catch(() => undefined);
+    await q.run('shop:2', server.send('skip:2')).catch(() => undefined);
+    expect(q.size).toBe(2);
+    server.setOnline(true);
+    q.flush();
+    await jest.runAllTimersAsync();
+    expect(server.received).toEqual(['skip:1', 'skip:2']);
+  });
+
   it('новое решение по карточке снимает ждущее старое, даже если само прошло с первой попытки', async () => {
     // Офлайн «сердце», потом связь вернулась и «мимо» по той же карточке ушло сразу. Старое сердце
     // из очереди не должно доехать ПОСЛЕ и перевернуть решение.

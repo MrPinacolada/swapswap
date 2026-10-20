@@ -148,11 +148,13 @@ export class ViewTracker {
     return { first: rec.firstDwell ?? live, total: rec.totalMs + live };
   }
 
-  /** Что пора отправить. `currentIndex` — индекс текущей вещи; `force` — всё (уход, фон, страница). */
-  due(currentIndex: number, force: boolean): Due {
+  /** Что пора отправить. `currentIndex` — индекс текущей вещи; `force` — всё (уход, фон, смена
+   *  режима); `keepCurrent` с `force` — всё, кроме вещи на экране (перед следующей страницей: её
+   *  ещё могут отметить, 5.2). */
+  due(currentIndex: number, force: boolean, keepCurrent = false): Due {
     const out: Due = { skips: [], views: [] };
     for (const rec of this.recs.values()) {
-      if (rec.id === this.current && !force) continue;
+      if (rec.id === this.current && (!force || keepCurrent)) continue;
       const farEnough = force || rec.index <= currentIndex - SEND_DISTANCE;
       if (rec.dismissed || rec.plus === 'heart') continue;
       if (rec.plus === 'other') {

@@ -80,6 +80,9 @@ _COEC_BUCKETS: list[tuple[str, int, int | None]] = [
 #: Ниже стольких показов в бакете новое значение не пишем — держим прежнее (гейт data-scientist
 #: 20.10): на старте вертикальной ленты иначе фактор стал бы 1,0 или шумом. Константа, не env.
 COEC_MIN_N = 200
+#: Security 20.10 (M-1): потолок вклада одного человека в бакет за окно. ε-показов у живого
+#: человека за неделю — единицы на бакет; 30 — вчетверо меньше порога `COEC_MIN_N`.
+COEC_USER_BUCKET_CAP = 30
 
 # §12.3: веса лесенки. Глубочайшая стадия на пару (user, item), не сумма; негативный исход
 # сторнирует позитив своей цепочки (вердикт пары = вес её стадии, не разность).
@@ -1308,14 +1311,20 @@ async def compute_coec_baseline(session: AsyncSession, r: Redis) -> dict[str, in
     решения или просмотр без решения (`shop_views`: пролёты, повторные проходы). Только
     вертикальная лента, вход «лента» (не поиск, не «Похожие», не «Не хватает»), без скипов под
     фильтром. Порог `COEC_MIN_N` на бакет: ниже — прежнее значение остаётся, ключ не стирается
-    (до набора данных — значения колоды как стартовые)."""
+    (до набора данных — значения колоды как стартовые).
+
+    Security 20.10 (M-1): кривая общая для всех, поэтому один аккаунт не должен её двигать.
+    Решения — только по карточкам из лога выдачи (`page_seq` есть: ε знает сервер, а не метка
+    клиента); пара (человек, товар) — один показ, решение важнее просмотра, сердце важнее скипа;
+    вклад человека в бакет — не больше `COEC_USER_BUCKET_CAP`."""
     settings = get_settings()
     cutoff = datetime.now(UTC) - timedelta(days=settings.coec_baseline_window_days)
     si = ShopInteraction
     decisions = (
         await session.execute(
-            select(si.session_seq, si.outcome).where(
+            select(si.user_id, si.product_id, si.session_seq, si.outcome).where(
                 si.session_seq.is_not(None),
+                si.page_seq.is_not(None),
                 si.created_at >= cutoff,
                 si.explore.is_(True),
                 si.ui == "vertical",
@@ -1333,7 +1342,7 @@ async def compute_coec_baseline(session: AsyncSession, r: Redis) -> dict[str, in
     ).all()
     views = (
         await session.execute(
-            select(ShopView.session_seq).where(
+            select(ShopView.user_id, ShopView.product_id, ShopView.session_seq).where(
                 ShopView.session_seq.is_not(None),
                 ShopView.created_at >= cutoff,
                 ShopView.explore.is_(True),
@@ -1342,20 +1351,29 @@ async def compute_coec_baseline(session: AsyncSession, r: Redis) -> dict[str, in
             )
         )
     ).all()
-    counts: dict[str, list[int]] = {name: [0, 0] for name, _lo, _hi in _COEC_BUCKETS}  # [fav, n]
+    # Пара (человек, товар) → (глубина показа, сердце). Сердце перекрывает скип той же пары,
+    # просмотр без решения пару не перекрывает.
+    shows: dict[tuple[int, int], tuple[int, bool]] = {}
+    for uid, pid, seq, outcome in decisions:
+        heart = outcome == ShopInteractionOutcome.HEART
+        prev = shows.get((uid, pid))
+        if prev is None or (heart and not prev[1]):
+            shows[(uid, pid)] = (seq, heart)
+    for uid, pid, seq in views:
+        shows.setdefault((uid, pid), (seq, False))
 
-    def bump(seq: int, fav: bool) -> None:
+    counts: dict[str, list[int]] = {name: [0, 0] for name, _lo, _hi in _COEC_BUCKETS}  # [fav, n]
+    per_user: dict[tuple[int, str], int] = {}
+    for (uid, _pid), (seq, hearted) in shows.items():
         for name, lo, hi in _COEC_BUCKETS:
             if seq >= lo and (hi is None or seq <= hi):
+                if per_user.get((uid, name), 0) >= COEC_USER_BUCKET_CAP:
+                    break
+                per_user[(uid, name)] = per_user.get((uid, name), 0) + 1
                 counts[name][1] += 1
-                if fav:
+                if hearted:
                     counts[name][0] += 1
-                return
-
-    for seq, outcome in decisions:
-        bump(seq, outcome == ShopInteractionOutcome.HEART)
-    for (seq,) in views:
-        bump(seq, False)
+                break
     mapping: dict[str, str] = {}
     written = 0
     for name, (fav, n) in counts.items():

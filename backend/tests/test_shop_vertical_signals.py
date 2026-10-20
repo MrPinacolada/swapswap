@@ -30,7 +30,7 @@ from app.models.enums import ShopInteractionOutcome, TasteLane
 from app.models.new_accent import ShopView
 from app.models.shop import ShopFavorite, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
-from app.services import feed_profile
+from app.services import feed_log, feed_profile
 from app.services.feed_profile import Ev, RewardCtx
 from app.workers import feed_signals
 from tests.test_shop_api import _auth, _feed_ids, _seed_shop, _user
@@ -43,6 +43,25 @@ def on(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
     monkeypatch.setattr(s, "shop_feed_enabled", True)
     monkeypatch.setattr(s, "feed_signals_enabled", True)
+
+
+@pytest.fixture
+def views_on(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`POST /shop/views` шлёт только лента 2.0 — до релиза ручка за флагом 2.0 (security 20.10)."""
+    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
+
+
+async def _served(uid: int, pid: int, *, explore: bool, stream: str = "main") -> None:
+    """Карточка в логе выдачи сервера, как после страницы ленты."""
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await r.hset(
+            feed_log.meta_key(uid, feed_log.shop_stream(stream)),
+            str(pid),
+            feed_log._pack(1, 0, explore, 0.1 if explore else None, "treatment", "shop-v2-1", None),
+        )
+    finally:
+        await r.aclose()
 
 
 async def _rows(sm: SM, uid: int) -> list[ShopInteraction]:
@@ -297,10 +316,11 @@ def test_unskip_cancels_the_skip_of_the_pair() -> None:
 
 
 async def test_views_batch_keeps_known_products_and_clamps_garbage(
-    api: httpx.AsyncClient, sm: SM, on: None
+    api: httpx.AsyncClient, sm: SM, views_on: None
 ) -> None:
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995571008")
+    await _served(uid, ids["a1"], explore=True)
     r = await api.post(
         "/shop/views",
         headers=_auth(uid),
@@ -317,7 +337,16 @@ async def test_views_batch_keeps_known_products_and_clamps_garbage(
                     "source": "feed",
                     "exit_v": 99_999,
                 },
-                {"product_id": ids["a3"], "ui": "carousel", "source": "?", "returns": "2"},
+                # Метка ε от клиента без лога выдачи — не верим (security 20.10 M-1).
+                {
+                    "product_id": ids["a3"],
+                    "ui": "carousel",
+                    "source": "?",
+                    "returns": "2",
+                    "explore": True,
+                },
+                # Повтор той же пары внутри пакета — одна строка (L-1).
+                {"product_id": ids["a1"], "session_seq": 4, "visible_ms": 900},
                 {"product_id": 999_999_999},
             ]
         },
@@ -332,10 +361,10 @@ async def test_views_batch_keeps_known_products_and_clamps_garbage(
         20_000,
         "scroll",
     )
-    assert (rows[1].ui, rows[1].source, rows[1].returns) == (None, None, 2)
+    assert (rows[1].ui, rows[1].source, rows[1].returns, rows[1].explore) == (None, None, 2, None)
 
 
-async def test_views_batch_is_capped(api: httpx.AsyncClient, sm: SM, on: None) -> None:
+async def test_views_batch_is_capped(api: httpx.AsyncClient, sm: SM, views_on: None) -> None:
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995571009")
     body = {"views": [{"product_id": ids["a1"]}] * 51}
@@ -347,12 +376,28 @@ async def test_views_are_not_written_while_signals_are_off(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995571010")
     r = await api.post(
         "/shop/views", headers=_auth(uid), json={"views": [{"product_id": ids["a1"]}]}
     )
     assert r.status_code == 204
+    async with sm() as s:
+        assert (await s.scalars(select(ShopView))).all() == []
+
+
+async def test_views_endpoint_is_closed_until_new_accent(
+    api: httpx.AsyncClient, sm: SM, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 20.10 (M-1): до релиза 2.0 ручки нет — 404, строк нет."""
+    monkeypatch.setattr(get_settings(), "new_accent_enabled", False)
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995571013")
+    r = await api.post(
+        "/shop/views", headers=_auth(uid), json={"views": [{"product_id": ids["a1"]}]}
+    )
+    assert r.status_code == 404
     async with sm() as s:
         assert (await s.scalars(select(ShopView))).all() == []
 
@@ -380,23 +425,59 @@ async def test_under_a_filter_scrolled_comes_back_last_and_dismissed_never(
 # ── Кривая усталости ─────────────────────────────────────────────────────────────────────────
 
 
-async def _seed_coec(sm: SM, uid: int, pid: int, n: int, *, explore: bool, hearts: int) -> None:
+async def _decide(
+    sm: SM,
+    uid: int,
+    pid: int,
+    *,
+    heart: bool,
+    seq: int = 5,
+    explore: bool = True,
+    served: bool = True,
+) -> None:
+    """Строка решения ленты 2.0. `served` — карточка была в логе выдачи (`page_seq` есть)."""
     async with sm() as s, s.begin():
-        for i in range(n):
-            s.add(
-                ShopInteraction(
-                    user_id=uid,
-                    product_id=pid,
-                    outcome=ShopInteractionOutcome.HEART
-                    if i < hearts
-                    else ShopInteractionOutcome.SKIP,
-                    lane="ADULT",
-                    session_seq=5,
-                    explore=explore,
-                    ui="vertical",
-                    source="feed",
-                )
+        s.add(
+            ShopInteraction(
+                user_id=uid,
+                product_id=pid,
+                outcome=ShopInteractionOutcome.HEART if heart else ShopInteractionOutcome.SKIP,
+                lane="ADULT",
+                session_seq=seq,
+                explore=explore,
+                page_seq=1 if served else None,
+                ui="vertical",
+                source="feed",
             )
+        )
+
+
+async def _view(sm: SM, uid: int, pid: int, *, seq: int = 5) -> None:
+    async with sm() as s, s.begin():
+        s.add(
+            ShopView(
+                user_id=uid,
+                product_id=pid,
+                session_seq=seq,
+                explore=True,
+                ui="vertical",
+                source="feed",
+            )
+        )
+
+
+async def _compute_coec(sm: SM, preset: dict[str, str]) -> dict[str, str]:
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        key = feed_signals.COEC_BASELINE_KEY
+        await r.delete(key)
+        if preset:
+            await r.hset(key, mapping=preset)
+        async with sm() as s:
+            await feed_signals.compute_coec_baseline(s, r)
+        return await r.hgetall(key)
+    finally:
+        await r.aclose()
 
 
 async def test_coec_counts_only_epsilon_shop_impressions_above_the_threshold(
@@ -404,34 +485,125 @@ async def test_coec_counts_only_epsilon_shop_impressions_above_the_threshold(
 ) -> None:
     monkeypatch.setattr(feed_signals, "COEC_MIN_N", 10)
     ids = await _seed_shop(sm)
-    uid = await _user(sm, "+79995571012")
-    await _seed_coec(sm, uid, ids["a1"], 8, explore=True, hearts=2)
-    async with sm() as s, s.begin():
-        for _ in range(4):
-            s.add(
-                ShopView(
-                    user_id=uid,
-                    product_id=ids["a1"],
-                    session_seq=5,
-                    explore=True,
-                    ui="vertical",
-                    source="feed",
-                )
-            )
-    await _seed_coec(sm, uid, ids["a3"], 30, explore=False, hearts=30)  # ранжированные — мимо
+    users = [await _user(sm, f"+7999557120{i:02d}") for i in range(16)]
+    # 8 решений ε по картам из лога выдачи (2 сердца) и 4 просмотра — 12 показов разных людей.
+    for i, uid in enumerate(users[:8]):
+        await _decide(sm, uid, ids["a1"], heart=i < 2)
+    for uid in users[8:12]:
+        await _view(sm, uid, ids["a1"])
+    # Мимо: повтор той же пары (человек, товар), ранжированные показы, ε только по метке клиента.
+    for _ in range(5):
+        await _decide(sm, users[2], ids["a1"], heart=False)
+        await _view(sm, users[3], ids["a1"])
+    for _ in range(30):
+        await _decide(sm, users[12], ids["a3"], heart=True, explore=False)
+    for uid in users[13:16]:
+        await _decide(sm, uid, ids["a3"], heart=True, served=False)
 
-    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    try:
-        key = feed_signals.COEC_BASELINE_KEY
-        await r.delete(key)
-        await r.hset(key, mapping={"rate:11_30": "0.200000", "n:11_30": "500"})
-        async with sm() as s:
-            await feed_signals.compute_coec_baseline(s, r)
-        got = await r.hgetall(key)
-    finally:
-        await r.aclose()
-    # 8 решений + 4 просмотра ε в бакете 1–10: 2 сердца из 12.
+    got = await _compute_coec(sm, {"rate:11_30": "0.200000", "n:11_30": "500"})
     assert got["n:1_10"] == "12" and float(got["rate:1_10"]) == pytest.approx(2 / 12, abs=1e-6)
     # Бакет без данных не стёрт: прежнее значение держится до набора.
     assert got["rate:11_30"] == "0.200000"
     assert "n:31_60" not in got
+
+
+async def test_coec_caps_one_person_per_bucket(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Security 20.10 (M-1): один аккаунт кривую всех не переписывает — его вклад в бакет
+    ограничен."""
+    monkeypatch.setattr(feed_signals, "COEC_MIN_N", 1)
+    monkeypatch.setattr(feed_signals, "COEC_USER_BUCKET_CAP", 2)
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995571300")
+    other = await _user(sm, "+79995571301")
+    for key in ("a1", "a2", "a3", "a4"):
+        await _view(sm, uid, ids[key])
+    await _decide(sm, other, ids["a1"], heart=True)
+
+    got = await _compute_coec(sm, {})
+    assert got["n:1_10"] == "3" and float(got["rate:1_10"]) == pytest.approx(1 / 3, abs=1e-6)
+
+
+async def test_coec_deep_buckets_replace_the_deck_tail(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Бакеты 31–60 и 61+ ленты 2.0 заменяют хвост колоды `31_plus`: двойного счёта нет."""
+    monkeypatch.setattr(feed_signals, "COEC_MIN_N", 1)
+    ids = await _seed_shop(sm)
+    a = await _user(sm, "+79995571310")
+    b = await _user(sm, "+79995571311")
+    await _view(sm, a, ids["a1"], seq=45)
+    await _decide(sm, b, ids["a1"], heart=True, seq=70)
+
+    got = await _compute_coec(sm, {"rate:31_plus": "0.100000", "n:31_plus": "300"})
+    assert (got["n:31_60"], got["rate:31_60"]) == ("1", "0.000000")
+    assert (got["n:61_plus"], got["rate:61_plus"]) == ("1", "1.000000")
+    assert "rate:31_plus" not in got and "n:31_plus" not in got
+
+
+# ── Пробелы DoD по подписи tester 20.10 ──────────────────────────────────────────────────────
+
+
+async def test_duel_is_gone(api: httpx.AsyncClient, sm: SM, on: None) -> None:
+    """«Дуэль» снята (волна 2): ручки нет."""
+    await _seed_shop(sm)
+    uid = await _user(sm, "+79995571320")
+    r = await api.get("/shop/duel?fresh=1", headers=_auth(uid))
+    assert r.status_code == 404
+
+
+async def test_skip_has_its_own_window(api: httpx.AsyncClient, sm: SM, on: None) -> None:
+    """Пролистывание шлёт скип на каждую вещь дольше 0,5 с: у скипа своё окно (180 в минуту),
+    общий потолок действий (60) его не режет."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995571321")
+    pids = sorted(ids.values())
+    codes = set()
+    for i in range(61):
+        r = await api.post(f"/shop/products/{pids[i % len(pids)]}/skip", headers=_auth(uid))
+        codes.add(r.status_code)
+    assert codes == {204}
+
+
+def test_epoch_norms_are_split_by_ui(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Нормы по (линия, `ui`): до 2.0 в эпохе только колода, с 2.0 — только вертикальная лента;
+    Даром — всегда."""
+    s = get_settings()
+    base = {
+        "uid": 1,
+        "src": feed_profile.SRC_SHOP,
+        "kind": "SKIP",
+        "pair": 1,
+        "ts": datetime.now(UTC),
+        "cat": "DRESSES",
+        "grp": "DRESSES",
+        "lane": "ADULT",
+    }
+    deck = Ev(**base)  # type: ignore[arg-type]
+    vertical = Ev(**{**base, "ui": "vertical"})  # type: ignore[arg-type]
+    darom = Ev(**{**base, "src": feed_profile.SRC_DAROM})  # type: ignore[arg-type]
+    monkeypatch.setattr(s, "new_accent_enabled", False)
+    assert feed_profile.in_epoch(deck, s) and not feed_profile.in_epoch(vertical, s)
+    monkeypatch.setattr(s, "new_accent_enabled", True)
+    assert feed_profile.in_epoch(vertical, s) and not feed_profile.in_epoch(deck, s)
+    assert feed_profile.in_epoch(darom, s)
+
+
+def test_coec_reads_deep_buckets_without_the_deck_tail() -> None:
+    legacy = feed_profile.parse_pop(
+        {}, {"rate:1_10": "0.2", "n:1_10": "100", "rate:31_plus": "0.1", "n:31_plus": "100"}
+    )
+    assert "31_plus" in legacy.coec
+    assert legacy.coec_factor(70) == pytest.approx(0.1 / 0.15)  # хвост колоды для 61+
+    new = feed_profile.parse_pop(
+        {},
+        {
+            "rate:1_10": "0.2",
+            "n:1_10": "100",
+            "rate:31_60": "0.1",
+            "n:31_60": "100",
+            "rate:31_plus": "0.05",
+            "n:31_plus": "100",
+        },
+    )
+    assert "31_plus" not in new.coec  # без двойного счёта
+    assert new.coec_factor(45) == pytest.approx(0.1 / 0.15)

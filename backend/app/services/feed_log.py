@@ -271,6 +271,32 @@ async def lookup_any(
     return None
 
 
+async def lookup_many(
+    redis: Redis | None, *, user_id: int, streams: Sequence[str], item_ids: Sequence[int]
+) -> dict[int, ServedMeta]:
+    """Мета пакета карточек (пакет просмотров): по одному HMGET на поток, первая найденная среди
+    потоков. Нет меты — карточки нет в ответе (ε у такой строки пустое: метке клиента не верим,
+    security 20.10 M-1)."""
+    if redis is None or not item_ids:
+        return {}
+    ids = list(item_ids)
+    try:
+        pipe = redis.pipeline(transaction=False)
+        for stream in streams:
+            pipe.hmget(meta_key(user_id, stream), [str(i) for i in ids])
+        per_stream = await pipe.execute()
+    except Exception:  # noqa: BLE001 — телеметрия не важнее пакета
+        return {}
+    out: dict[int, ServedMeta] = {}
+    for raws in per_stream:
+        for iid, raw in zip(ids, raws, strict=True):
+            if raw and iid not in out:
+                meta = _unpack(str(raw))
+                if meta is not None:
+                    out[iid] = meta
+    return out
+
+
 async def client_version(session: AsyncSession, user_id: int) -> str | None:
     """Версия приложения — по последнему зарегистрированному устройству (регистрация пуш-токена
     её присылает). Клиент в запросах ленты версию не шлёт, а менять контракт ради лога нельзя
@@ -306,6 +332,7 @@ __all__ = [
     "holdout_bucket",
     "lookup",
     "lookup_any",
+    "lookup_many",
     "meta_key",
     "policy_version",
     "record_page",

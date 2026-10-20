@@ -57,15 +57,22 @@ export const ShopGoSheet = forwardRef<ShopGoHandle, Props>(function ShopGoSheet(
   const [detail, setDetail] = useState<ShopProductDetail | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Чья шторка сейчас: ответ о прошлом товаре, пришедший после быстрого переключения, не должен
+  // подменить пометку рекламы, erid и домен у нового (security 20.10, L-3).
+  const openFor = useRef<number | null>(null);
+
   useImperativeHandle(ref, () => ({
     open: (next) => {
+      openFor.current = next.card.id;
       setReq(next);
       setDetail(next.detail ?? null);
       sheet.current?.present();
       track('client:shop_go_sheet', { surface: next.entry });
       if (!next.detail) {
         getShopProduct(next.card.id)
-          .then(setDetail)
+          .then((d) => {
+            if (openFor.current === next.card.id && d.id === next.card.id) setDetail(d);
+          })
           .catch(() => undefined);
       }
     },
