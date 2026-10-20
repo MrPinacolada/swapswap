@@ -113,3 +113,27 @@ async def test_patch_me_coords_out_of_range_leaves_district(
         uid = u.id
     r = await api.patch("/users/me", json={"lat": 48.8566, "lon": 2.3522}, headers=_auth(uid))
     assert r.status_code == 200 and r.json()["district"] is None
+
+
+def test_resolve_city_top50() -> None:
+    """Топ-50 (владелец 20.10): Тула и Нижний Тагил — свои города, Химки — по-прежнему Москва."""
+    assert resolve_city(54.19, 37.62) == "Тула"
+    assert resolve_city(57.91, 59.98) == "Нижний Тагил"
+    assert resolve_city(55.89, 37.43) == "Москва"  # Химки
+
+
+async def test_patch_me_accepts_a_top50_city(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79993330006")
+    r = await api.patch("/users/me", json={"district": "Тула"}, headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["district"] == "Тула"
+
+
+async def test_patch_me_keeps_a_legacy_city(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Город, которого уже нет в списке, остаётся валидным: повторное сохранение — не 422."""
+    uid = await _user(sm, "+79993330007", district="Атлантида")
+    r = await api.patch("/users/me", json={"district": "Атлантида"}, headers=_auth(uid))
+    assert r.status_code == 200

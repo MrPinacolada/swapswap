@@ -282,7 +282,7 @@ def test_city_forms_cover_all_cities() -> None:
     assert wording.city_in("Казань") == "в Казани"
     assert wording.city_from("Нижний Новгород") == "из Нижнего Новгорода"
     assert wording.city_in("Владивосток") == "во Владивостоке"
-    assert wording.city_in("Тверь") is None
+    assert wording.city_in("Урюпинск") is None
 
 
 @pytest.mark.parametrize(

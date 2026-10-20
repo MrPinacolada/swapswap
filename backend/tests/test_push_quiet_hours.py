@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.models.device_token import DeviceToken
 from app.models.user import User
-from app.services import push_service
+from app.services import geo, push_service
 from app.services.push import NoopPushProvider
 
 
@@ -70,7 +70,8 @@ def test_local_hour_survives_missing_tzdata(monkeypatch: pytest.MonkeyPatch) -> 
         def __init__(self, *_a: object, **_kw: object) -> None:
             raise KeyError("no tzdata")
 
-    monkeypatch.setattr(push_service, "ZoneInfo", _Boom)
+    # Пояс считает общий `geo.city_tz` (20.10): подменяем там.
+    monkeypatch.setattr(geo, "ZoneInfo", _Boom)
     assert push_service.local_hour("Москва", now=_msk(23)) == 23
 
 

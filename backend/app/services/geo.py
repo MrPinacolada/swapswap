@@ -1,101 +1,96 @@
-"""Geo: feed scope + coordinate→city resolution (D-03 / B-46) + справочник всех городов РФ.
+"""Geo: feed scope + coordinate→city resolution (D-03 / B-46).
 
 Alpha granularity (owner, B-46): the feed is CITY-level. A granted GPS point resolves to the
-NEAREST city (no external geocoder — a city-centroid table + planar distance); `User.district`
-stores that city name (same field the geo-denied manual picker fills, D-17), so the feed WHERE
-`district IN feed_districts(...)` is unchanged. District-level rings (the `_ADJACENCY` binary
-below) are prepared but dormant until a later, denser phase.
+NEAREST supported city (no external geocoder — a small city-centroid table + planar distance);
+`User.district` stores that city name (same field the geo-denied manual picker fills, D-17), so
+the feed WHERE `district IN feed_districts(...)` is unchanged. District-level rings (the
+`_ADJACENCY` binary below) are prepared but dormant until a later, denser phase.
 
-Города (владелец 20.10.2026: «надо все города РФ»): справочник `app/data/cities.json` — 1117
-городов из hflabs/city (CC BY-SA 4.0, атрибуция в `app/data/cities.LICENSE.md`, сборка
-`scripts/build_cities.py`). Из него берутся и центроиды 31 популярного города: смешивать
-справочник с OSM-центроидами (ODbL) нельзя — share-alike двух лицензий несовместимы
-(license-гейт 20.10). Ключ города — его название, ровно как в справочнике.
+City centroids are © OpenStreetMap contributors (ODbL) — reference points for nearest-match, not
+precise geometry. `_CITY_MATCH_KM` guards against matching a point that's far from every city.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import math
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-
-@dataclass(frozen=True)
-class City:
-    """Строка справочника: название (ключ), регион для подписи, центр, сдвиг UTC, население."""
-
-    name: str
-    region: str
-    lat: float
-    lon: float
-    utc_offset: int
-    population: int
-
-
-_CITIES_FILE = Path(__file__).resolve().parent.parent / "data" / "cities.json"
-#: Все города РФ, крупные первыми (порядок файла — по населению).
-ALL_CITIES: dict[str, City] = {
-    row[0]: City(*row) for row in json.loads(_CITIES_FILE.read_text(encoding="utf-8"))
-}
-
-# Популярные города: top-30 RF (D-17) + Сочи (owner 2026-09-15). Порядок — порядок шторки без
-# поиска. На них держатся падежи в копии (`autopost/wording.CITY_FORMS`, mobile `cityCase.ts`),
-# точные пояса `CITY_TZ`, часовая погода и CRM «города магазина»; остальные города справочника
-# валидны везде, но без падежей и с погодой реже. Центроиды — из справочника (см. шапку).
-_POPULAR: tuple[str, ...] = (
-    "Москва",
-    "Санкт-Петербург",
-    "Новосибирск",
-    "Екатеринбург",
-    "Казань",
-    "Нижний Новгород",
-    "Челябинск",
-    "Красноярск",
-    "Самара",
-    "Уфа",
-    "Ростов-на-Дону",
-    "Краснодар",
-    "Омск",
-    "Воронеж",
-    "Пермь",
-    "Волгоград",
-    "Саратов",
-    "Тюмень",
-    "Тольятти",
-    "Барнаул",
-    "Ижевск",
-    "Ульяновск",
-    "Иркутск",
-    "Хабаровск",
-    "Махачкала",
-    "Ярославль",
-    "Владивосток",
-    "Оренбург",
-    "Томск",
-    "Кемерово",
-    "Сочи",
-)
+# RF cities (D-17 manual fallback set) WITH centroids (B-46: coordinate→city). Insertion order =
+# the picker's display order. SUPPORTED_CITIES derives from this — one source of truth. Top-30 by
+# population, then Сочи (owner 2026-09-15), then the rest of the top-50 (owner 2026-10-20) — each
+# block keeps its population order. The 120 km match radius must not reach an unrelated region
+# (Сочи↔Краснодар = 172 km); between two listed cities the nearest wins. Mirror every change in
+# mobile `lib/cityCenters.ts` and the case tables (`autopost/wording.py`, mobile `cityCase.ts`).
 CITY_CENTERS: dict[str, tuple[float, float]] = {
-    name: (ALL_CITIES[name].lat, ALL_CITIES[name].lon) for name in _POPULAR
+    "Москва": (55.7558, 37.6173),
+    "Санкт-Петербург": (59.9391, 30.3159),
+    "Новосибирск": (55.0084, 82.9357),
+    "Екатеринбург": (56.8389, 60.6057),
+    "Казань": (55.7963, 49.1088),
+    "Нижний Новгород": (56.3269, 44.0059),
+    "Челябинск": (55.1644, 61.4368),
+    "Красноярск": (56.0153, 92.8932),
+    "Самара": (53.1959, 50.1002),
+    "Уфа": (54.7388, 55.9721),
+    "Ростов-на-Дону": (47.2357, 39.7015),
+    "Краснодар": (45.0355, 38.9753),
+    "Омск": (54.9885, 73.3242),
+    "Воронеж": (51.6608, 39.2003),
+    "Пермь": (58.0105, 56.2502),
+    "Волгоград": (48.7080, 44.5133),
+    "Саратов": (51.5336, 46.0343),
+    "Тюмень": (57.1522, 65.5272),
+    "Тольятти": (53.5078, 49.4204),
+    "Барнаул": (53.3481, 83.7798),
+    "Ижевск": (56.8527, 53.2118),
+    "Ульяновск": (54.3142, 48.4031),
+    "Иркутск": (52.2870, 104.2890),
+    "Хабаровск": (48.4802, 135.0719),
+    "Махачкала": (42.9849, 47.5047),
+    "Ярославль": (57.6261, 39.8845),
+    "Владивосток": (43.1155, 131.8855),
+    "Оренбург": (51.7682, 55.0969),
+    "Томск": (56.4847, 84.9482),
+    "Кемерово": (55.3547, 86.0873),
+    "Сочи": (43.5855, 39.7231),
+    # Топ-50 по населению (владелец 20.10: «может, возьмём топ-50» вместо всех городов РФ) —
+    # следующие 20 после нынешних. Спутников Москвы в топ-50 нет; Севастополь не взят: Крым под
+    # санкциями сторов, решение за владельцем. Падежи — `autopost/wording.CITY_FORMS` и mobile
+    # `cityCase.ts`, пояса — `CITY_TZ` ниже.
+    "Новокузнецк": (53.7576, 87.136),
+    "Рязань": (54.6292, 39.7364),
+    "Астрахань": (46.3479, 48.0336),
+    "Пенза": (53.1959, 45.0183),
+    "Набережные Челны": (55.7436, 52.3958),
+    "Липецк": (52.6031, 39.5708),
+    "Тула": (54.1931, 37.6177),
+    "Киров": (58.6036, 49.668),
+    "Чебоксары": (56.1322, 47.2519),
+    "Улан-Удэ": (51.8335, 107.5841),
+    "Калининград": (54.7104, 20.4522),
+    "Брянск": (53.2434, 34.364),
+    "Курск": (51.7373, 36.1874),
+    "Иваново": (57.0004, 40.9739),
+    "Магнитогорск": (53.4072, 58.9791),
+    "Тверь": (56.8587, 35.9176),
+    "Ставрополь": (45.0448, 41.9691),
+    "Нижний Тагил": (57.9101, 59.9813),
+    "Белгород": (50.5997, 36.5983),
+    "Архангельск": (64.5393, 40.5187),
 }
 
-# Geo-denied MANUAL fallback (D-17): the picker offers top-30 RF cities — a district means nothing
+# Geo-denied MANUAL fallback (D-17): the picker offers top-50 RF cities — a district means nothing
 # to a user who turned geolocation off. PATCH /users/me validates against this set, so a client
 # can't self-assign an arbitrary geo. Derived from CITY_CENTERS (no drift).
 SUPPORTED_CITIES: list[str] = list(CITY_CENTERS)
 
-# B-46: a point farther than this from every city centre resolves to NO city → the client falls
-# back to the manual picker. Со всеми городами РФ ближайший почти всегда рядом; дальше 100 км —
-# это море, тайга или заграница, и молча назначать город там нельзя (BA-гейт 20.10).
-_CITY_MATCH_KM = 100.0
-# Агломерация: точка в 40 км от популярного города — это он, а не ближайший пригород: житель
-# Химок или Мытищ видит магазины, события и погоду Москвы, а не пустые «Химки» (20.10).
-_METRO_KM = 40.0
+# B-46: a point farther than this from every city centre resolves to NO city (outside our launch
+# geography) → the client falls back to the manual picker. 120 km covers metro sprawl without
+# reaching an unrelated region (RF cities are far enough apart).
+_CITY_MATCH_KM = 120.0
 
 _ADJACENCY: dict[str, list[str]] = {
     # District rings — DORMANT at alpha (city-level feed, B-46). Kept as the D-03 target shape;
@@ -114,56 +109,16 @@ def _approx_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 6371.0 * math.hypot(dx, dy)
 
 
-def _nearest_popular(lat: float, lon: float, within_km: float) -> str | None:
-    """Ближайший популярный город в радиусе `within_km` или None."""
+def resolve_city(lat: float, lon: float) -> str | None:
+    """Nearest supported city to a GPS point, or None if the point is far from all of them
+    (outside our launch geography → manual picker fallback, D-17). Alpha city-level (B-46)."""
     best: str | None = None
-    best_km = within_km
+    best_km = _CITY_MATCH_KM
     for name, (clat, clon) in CITY_CENTERS.items():
         km = _approx_km(lat, lon, clat, clon)
         if km < best_km:
             best_km, best = km, name
     return best
-
-
-def resolve_city(lat: float, lon: float) -> str | None:
-    """Город для точки GPS: популярный, если точка в его агломерации (`_METRO_KM`), иначе
-    ближайший город справочника в пределах `_CITY_MATCH_KM`, иначе None (ручной выбор, D-17)."""
-    metro = _nearest_popular(lat, lon, _METRO_KM)
-    if metro is not None:
-        return metro
-    best: str | None = None
-    best_km = _CITY_MATCH_KM
-    for city in ALL_CITIES.values():
-        km = _approx_km(lat, lon, city.lat, city.lon)
-        if km < best_km:
-            best_km, best = km, city.name
-    return best
-
-
-def is_known_city(name: str | None) -> bool:
-    """Город из справочника — его можно выбрать и сохранить."""
-    return bool(name) and name in ALL_CITIES
-
-
-def _norm(s: str) -> str:
-    return s.lower().replace("ё", "е").strip()
-
-
-def search_cities(query: str, *, limit: int = 20) -> list[City]:
-    """Поиск для шторки города: сначала названия с начала строки, потом с начала любого слова
-    («новгород» → «Нижний Новгород», «Великий Новгород»); внутри — крупные первыми."""
-    q = _norm(query)
-    if not q:
-        return []
-    head: list[City] = []
-    word: list[City] = []
-    for city in ALL_CITIES.values():
-        n = _norm(city.name)
-        if n.startswith(q):
-            head.append(city)
-        elif any(part.startswith(q) for part in n.replace("-", " ").replace(",", " ").split()):
-            word.append(city)
-    return (head + word)[:limit]
 
 
 def neighbor_districts(district: str | None) -> list[str]:
@@ -239,11 +194,10 @@ def obfuscate_point(
 
 
 # ── Местное время по городу (SWAP 2.0, волна 0, §3.3) ───────────────────────────────────────
-# Зоны IANA популярных городов `CITY_CENTERS`. Переехали сюда из `shop_saved_push` (окно пушей
-# 9–11 «по городу человека»): местная дата нужна и образу дня, и бюджетам 2.0, и тихим часам
-# пушей — правило одно, `city_tz`. Остальные города РФ берут сдвиг из справочника. Новый
-# популярный город без зоны здесь ушёл бы на сдвиг справочника; тест `test_shop_saved_push`
-# держит, чтобы у популярных была точная зона.
+# Часовые пояса городов `CITY_CENTERS`. Переехали сюда из `shop_saved_push` (окно пушей 9–11
+# «по городу человека»): местная дата нужна теперь и образу дня, и бюджетам 2.0, и тихим часам
+# пушей — правило одно, `city_tz`. Новый город в `CITY_CENTERS` без
+# пояса здесь уходит в Москву; тест `test_shop_saved_push` держит, чтобы такого не было.
 CITY_TZ: dict[str, str] = {
     "Москва": "Europe/Moscow",
     "Санкт-Петербург": "Europe/Moscow",
@@ -276,27 +230,41 @@ CITY_TZ: dict[str, str] = {
     "Иркутск": "Asia/Irkutsk",
     "Хабаровск": "Asia/Vladivostok",
     "Владивосток": "Asia/Vladivostok",
+    "Новокузнецк": "Asia/Novokuznetsk",
+    "Рязань": "Europe/Moscow",
+    "Астрахань": "Europe/Astrakhan",
+    "Пенза": "Europe/Moscow",
+    "Набережные Челны": "Europe/Moscow",
+    "Липецк": "Europe/Moscow",
+    "Тула": "Europe/Moscow",
+    "Киров": "Europe/Kirov",
+    "Чебоксары": "Europe/Moscow",
+    "Улан-Удэ": "Asia/Irkutsk",
+    "Калининград": "Europe/Kaliningrad",
+    "Брянск": "Europe/Moscow",
+    "Курск": "Europe/Moscow",
+    "Иваново": "Europe/Moscow",
+    "Магнитогорск": "Asia/Yekaterinburg",
+    "Тверь": "Europe/Moscow",
+    "Ставрополь": "Europe/Moscow",
+    "Нижний Тагил": "Asia/Yekaterinburg",
+    "Белгород": "Europe/Moscow",
+    "Архангельск": "Europe/Moscow",
 }
 _MSK_FALLBACK = timezone(timedelta(hours=3), "MSK")
 
 
 def city_tz(city: str | None) -> tzinfo:
-    """Пояс города: у 31 популярного — зона IANA, у остальных — сдвиг из справочника (в РФ нет
-    перехода на летнее время с 2014-го), у неизвестных и пустых — Москва."""
-    zone = CITY_TZ.get(city or "")
-    if zone is not None:
-        try:
-            return ZoneInfo(zone)
-        except Exception:  # noqa: BLE001 — tzdata в образе есть; фолбэк — фиксированный UTC+3
-            return _MSK_FALLBACK
-    known = ALL_CITIES.get(city or "")
-    if known is not None:
-        return timezone(timedelta(hours=known.utc_offset))
-    return _MSK_FALLBACK
+    """Пояс города по `CITY_TZ`; город не из списка — Москва. Одно правило для местной даты,
+    окна пушей и тихих часов (`push_service`)."""
+    try:
+        return ZoneInfo(CITY_TZ.get(city or "", "Europe/Moscow"))
+    except Exception:  # noqa: BLE001 — tzdata в образе есть; фолбэк — фиксированный UTC+3
+        return _MSK_FALLBACK
 
 
 def local_now(city: str | None, now: datetime) -> datetime:
-    """Местное время человека по его городу. Город неизвестен — Москва."""
+    """Местное время человека по его городу. Город не из списка — Москва."""
     return now.astimezone(city_tz(city))
 
 

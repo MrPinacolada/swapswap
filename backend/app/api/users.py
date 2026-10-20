@@ -61,7 +61,6 @@ from app.services import (
     favorite_service,
     feed_deck,
     feed_log,
-    geo,
     item_service,
     legal_service,
     onboarding_service,
@@ -74,7 +73,7 @@ from app.services import (
 )
 from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
-from app.services.geo import distance_bucket, resolve_city
+from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
 from app.services.images import process_image_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 
@@ -448,9 +447,9 @@ async def update_me(
 
     if "district" in fields:
         # Manual geo-fallback is city-level (D-17), server-validated (no arbitrary self-assignment).
-        # Любой город РФ из справочника (20.10). Старое значение, которого в справочнике нет,
-        # остаётся валидным: повторное сохранение того же не даёт 422 (BA-гейт 20.10).
-        if not geo.is_known_city(body.district) and body.district != user.district:
+        # Старое значение, которого уже нет в списке, остаётся валидным: повторное сохранение
+        # того же не даёт 422 (BA-гейт 20.10).
+        if body.district not in SUPPORTED_CITIES and body.district != user.district:
             raise AppError("invalid_city", "Этот город пока не поддерживается.", 422)
         user.district = body.district
         # D-49: keep `city` in lock-step (the GPS path already sets both, line ~198). Without this a

@@ -424,3 +424,26 @@ async def test_onecall_v3_stays_a_single_call(monkeypatch: pytest.MonkeyPatch) -
     )
     await OpenWeatherProvider("k", 6, None, version="3.0").fetch(lat=55.75, lon=37.61)
     assert seen == ["https://api.openweathermap.org/data/3.0/onecall"]
+
+
+async def test_daily_budget_serves_fresh_stale_then_nothing(
+    redis: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Топ-50 (20.10): раз в час на город это больше бесплатных 1000 вызовов в сутки. Сверх
+    бюджета провайдер не трогаем: снимок не старше 6 ч, иначе образ без погоды."""
+    s = get_settings()
+    # Ровно одно обновление: на 4.0 оно стоит два вызова (`current` и `timeline`).
+    monkeypatch.setattr(s, "weather_daily_call_budget", weather._calls_per_fetch(s))
+    async for k in redis.scan_iter(match="weather:calls:*"):
+        await redis.delete(k)
+    p = _Counting()
+    assert await weather.get(redis, p, s, CITY) is not None  # единственное обновление бюджета
+    await redis.delete(f"weather:city:{CITY}")  # свежий кэш истёк
+
+    got = await weather.get(redis, p, s, CITY)
+    assert got is not None and p.calls == 1  # снимок, а не провайдер
+
+    # Снимок старше 6 ч — честнее без погоды, чем «Дождь и +8» вчерашним утром.
+    await redis.expire(f"stale:weather:city:{CITY}", weather._stale_keep_sec(s) - 7 * 3600)
+    assert await weather.get(redis, p, s, CITY) is None
+    assert p.calls == 1
