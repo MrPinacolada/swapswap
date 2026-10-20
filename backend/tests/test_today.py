@@ -84,7 +84,10 @@ async def _add(api: httpx.AsyncClient, uid: int, group: str) -> None:
 
 
 async def _wardrobe(api: httpx.AsyncClient, uid: int) -> None:
-    for group in ("TOPS", "TOPS", "BOTTOMS", "BOTTOMS"):
+    # Четыре на четыре: составы не повторяются две недели (владелец 26.08), а тестам стены нужно
+    # до четырёх утр подряд. Из 2 × 2 свежий состав на третье утро выходил не при каждом зерне
+    # подбора — зерно от даты, и тесты падали по календарю (20.10), а не по коду.
+    for group in ("TOPS",) * 4 + ("BOTTOMS",) * 4:
         await _add(api, uid, group)
 
 
@@ -278,16 +281,87 @@ def test_composition_labels() -> None:
 
     own = (LookItem(), wi(WardrobeSourceType.OWN))
     shop = (LookItem(), wi(WardrobeSourceType.SHOP_PRODUCT))
-    assert today_service.composition([shop, shop, shop], None, None) == "3 вещи из отмеченного"
+    assert (
+        today_service.composition([shop, shop, shop], "to_look", "BAGS")
+        == "из отмеченного · своих пока нет"
+    )
     assert today_service.composition([own, shop, shop], None, None) == "1 твоя · 2 из отмеченного"
     assert (
         today_service.composition([own, own, own], "missing", "FOOTWEAR")
         == "3 твои · не хватает обуви"
     )
     assert (
-        today_service.composition([own, own, own], "to_look", "BAGS")
-        == "3 твои · к образу: сумка из магазина"
+        today_service.composition([own, own, own], "to_look", "BAGS") == "3 твои · к образу: сумка"
     )
+
+
+def test_why_line_says_weather_top_layer_and_source() -> None:
+    """Строка «почему так» (холст `TodayDay2`, `TodayFirstItem`, `TodayNoCity`): раньше на
+    обычный день она молчала — `weather_note` говорит только про промах мимо погоды."""
+    from app.models.enums import WardrobeSourceType
+    from app.models.look_item import LookItem
+    from app.models.wardrobe_item import WardrobeItem
+    from app.services.weather import WeatherSnapshot
+
+    def wi(src: WardrobeSourceType, group: str, cat: str) -> tuple[LookItem, WardrobeItem]:
+        item = WardrobeItem(
+            source_type=src, original_photo_key="k", group_key=group, category_key=cat
+        )
+        return LookItem(), item
+
+    shop, own = WardrobeSourceType.SHOP_PRODUCT, WardrobeSourceType.OWN
+    coat = wi(shop, "OUTERWEAR", "OUTERWEAR_COATS")
+    sweater = wi(shop, "TOPS", "TOPS_SWEATERS")
+    jeans = wi(own, "BOTTOMS", "BOTTOMS_JEANS")
+    rain = WeatherSnapshot(temp_c=8.2, feels_like_c=6.0, wind_ms=3.0, condition="rain")
+
+    assert (
+        today_service.why_line(
+            [coat, sweater, wi(shop, "BOTTOMS", "BOTTOMS_JEANS")], rain, has_city=True
+        )
+        == "Дождь и +8: пальто сверху. Собрано из того, что ты отметила."
+    )
+    assert (
+        today_service.why_line([coat, sweater, jeans], rain, has_city=True)
+        == "Дождь и +8: пальто сверху. Твои джинсы, остальное из отмеченного."
+    )
+    mine = [wi(own, "OUTERWEAR", "OUTERWEAR_COATS"), wi(own, "TOPS", "TOPS_SWEATERS"), jeans]
+    assert today_service.why_line(mine, rain, has_city=True) == "Дождь и +8: пальто сверху."
+    assert (
+        today_service.why_line(mine, None, has_city=False)
+        == "Пальто сверху. С погодой подберу точнее."
+    )
+    # Летнее платье в мороз — не «можно без верхней одежды», а честное «будет прохладно».
+    frost = WeatherSnapshot(temp_c=-12.0, feels_like_c=-18.0, wind_ms=5.0, condition="snow")
+    dress = [wi(own, "DRESSES", "DRESSES_SUNDRESSES"), wi(own, "FOOTWEAR", "FOOTWEAR_SANDALS")]
+    assert today_service.why_line(dress, frost, has_city=True) == "Снег и −12: будет прохладно."
+    assert today_service.why_line([], rain, has_city=True) is None
+
+
+def test_items_line_lists_the_look_top_down() -> None:
+    """9д (холст `TodayLoading`): «Пальто, свитер и джинсы. Примеряю на тебе.» — раньше вместо
+    состава там стояла подпись полосы «4 вещи из отмеченного · к образу: аксессуар из магазина»."""
+    from app.models.enums import WardrobeSourceType
+    from app.models.look_item import LookItem
+    from app.models.wardrobe_item import WardrobeItem
+
+    def wi(group: str, cat: str | None) -> tuple[LookItem, WardrobeItem]:
+        item = WardrobeItem(
+            source_type=WardrobeSourceType.OWN,
+            original_photo_key="k",
+            group_key=group,
+            category_key=cat,
+        )
+        return LookItem(), item
+
+    look = [
+        wi("BOTTOMS", "BOTTOMS_JEANS"),
+        wi("OUTERWEAR", "OUTERWEAR_COATS"),
+        wi("TOPS", "TOPS_SWEATERS"),
+    ]
+    assert today_service.items_line(look) == "Пальто, свитер и джинсы"
+    assert today_service.items_line([wi("DRESSES", "DRESSES_DRESSES")]) == "Платье"
+    assert today_service.items_line([wi("TOPS", None)]) is None
 
 
 async def test_alternatives_are_flat_combos(
@@ -589,3 +663,130 @@ async def test_growth_skips_a_saved_item_that_makes_no_new_look(
         }
     assert ids["top"] not in have  # одинокий верх к платью образа не даёт
     assert len(have) == 3
+
+
+# ── Вещь магазина по погоде (владелец 19.10: «летняя панама в конце октября») ─────────────────
+
+
+def test_product_warmth_reads_sonnet_then_feed_season_then_title() -> None:
+    from app.models.enums import WardrobeWarmth as W
+    from app.models.shop import ShopProduct
+    from app.models.shop_product_features import ShopProductFeatures
+    from app.services.shop_features import product_warmth
+
+    def prod(title: str, season: str | None = None) -> ShopProduct:
+        return ShopProduct(title=title, attrs={"season": season} if season is not None else {})
+
+    assert product_warmth(ShopProductFeatures(warmth="WARM"), prod("Летняя панама")) == W.WARM
+    assert product_warmth(None, prod("Шапка", "Зима")) == W.WARM
+    assert product_warmth(None, prod("Шапка", "Демисезон,Зима")) == W.WARM
+    assert product_warmth(None, prod("Сандалии", "Лето")) == W.LIGHT
+    assert product_warmth(None, prod("Куртка", "Демисезон")) == W.MID
+    # Всесезонное и «лето + демисезон» о тепле молчат — дальше название.
+    assert product_warmth(None, prod("Сумка", "Лето,Всесезонный")) is None
+    assert product_warmth(None, prod("Двусторонняя летняя панама", "")) == W.LIGHT
+    assert product_warmth(None, prod("Утеплённые ботинки")) == W.WARM
+    assert product_warmth(None, prod("Кроссовки")) is None
+
+
+def test_fits_weather_keeps_summer_out_of_cold_and_winter_out_of_heat() -> None:
+    from app.models.enums import WardrobeWarmth as W
+    from app.services.weather_score import Conditions
+
+    cold, mild, hot = Conditions(t_ref=6), Conditions(t_ref=15), Conditions(t_ref=25)
+    assert not today_service.fits_weather(W.LIGHT, cold)
+    assert today_service.fits_weather(W.LIGHT, hot)
+    assert not today_service.fits_weather(W.WARM, hot)
+    assert today_service.fits_weather(W.WARM, cold)
+    assert all(today_service.fits_weather(w, mild) for w in (W.LIGHT, W.MID, W.WARM))
+    assert today_service.fits_weather(None, cold) and today_service.fits_weather(W.LIGHT, None)
+
+
+async def test_shop_slot_skips_summer_item_in_the_cold(
+    sm: SM, mem_storage: MemoryStorageProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models.shop import ShopProduct
+    from app.services.weather_score import Conditions
+    from tests.test_onboarding2 import _catalog
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    summer, sneakers = await _catalog(
+        sm, mem_storage, [("FOOTWEAR_SANDALS", "FOOTWEAR"), ("FOOTWEAR_SNEAKERS", "FOOTWEAR")]
+    )
+    uid = await _user(sm, "+79990110031")
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopProduct).where(ShopProduct.id == summer).values(title="Летние сандалии")
+        )
+        user = await s.get(User, uid)
+        assert user is not None
+        look = Look(user_id=uid, title="Образ дня", kind="daily")
+        s.add(look)
+        await s.flush()
+        await today_service._fill_shop_slot(s, user, look, [], Conditions(t_ref=6))
+        assert look.shop_slot_product_id == sneakers
+        # В жару летнее снова уместно — его и предложим, если оно первое в подборе.
+        look.shop_slot_product_id = None
+        await today_service._fill_shop_slot(s, user, look, [], Conditions(t_ref=25))
+        assert look.shop_slot_product_id in {summer, sneakers}
+
+
+async def test_shop_slot_looks_past_a_saved_summer_item(
+    sm: SM, mem_storage: MemoryStorageProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сохранённое — первый уровень подбора: летняя вещь в сохранённом не должна оставлять образ
+    без вещи магазина, подбор спрашивается снова без неё."""
+    from app.models.shop import ShopFavorite, ShopProduct
+    from app.services.weather_score import Conditions
+    from tests.test_onboarding2 import _catalog
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    summer, sneakers = await _catalog(
+        sm, mem_storage, [("FOOTWEAR_SANDALS", "FOOTWEAR"), ("FOOTWEAR_SNEAKERS", "FOOTWEAR")]
+    )
+    uid = await _user(sm, "+79990110032")
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopProduct).where(ShopProduct.id == summer).values(title="Летние сандалии")
+        )
+        s.add(ShopFavorite(user_id=uid, product_id=summer, saved_price=1990))
+        user = await s.get(User, uid)
+        assert user is not None
+        look = Look(user_id=uid, title="Образ дня", kind="daily")
+        s.add(look)
+        await s.flush()
+        await today_service._fill_shop_slot(s, user, look, [], Conditions(t_ref=3))
+        assert look.shop_slot_product_id == sneakers
+
+
+async def test_no_photo_days_count_from_entry_not_registration(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, renders: _Renders
+) -> None:
+    """Старый аккаунт прошёл вход 2.0 сегодня — это 8в, а не 8г (владелец 19.10)."""
+    uid = await _user(sm, "+79990110033")
+    await _wardrobe(api, uid)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(User)
+            .where(User.id == uid)
+            .values(
+                created_at=now - timedelta(days=60),
+                onboarding_state={"step": "done", "started_at": now.isoformat()},
+            )
+        )
+    body = (await api.post("/today", headers=_auth(uid))).json()
+    assert body["screen"] == "no_photo", body
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(User)
+            .where(User.id == uid)
+            .values(
+                onboarding_state={
+                    "step": "done",
+                    "started_at": (now - timedelta(days=5)).isoformat(),
+                }
+            )
+        )
+    body = (await api.post("/today", headers=_auth(uid))).json()
+    assert body["screen"] == "no_photo_later", body

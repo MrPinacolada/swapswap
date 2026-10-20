@@ -28,10 +28,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import LookSlot, ShopProductStatus, WardrobeSourceType
+from app.models.enums import LookSlot, ShopProductStatus, WardrobeSourceType, WardrobeWarmth
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.shop import ShopFavorite, ShopProduct
+from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import (
@@ -45,12 +46,16 @@ from app.services import (
     look_service,
     onboarding2_service,
     outfit_service,
+    shop_features,
     tryon_model,
     wardrobe_service,
+    weather_score,
 )
+from app.services.autopost import wording
 from app.services.geo import local_day
 from app.services.storage import StorageProvider
-from app.services.weather_score import Conditions
+from app.services.weather import WeatherSnapshot
+from app.services.weather_score import Conditions, default_warmth
 
 #: Город по умолчанию для дня и тихих часов, когда город не указан (9ж).
 DEFAULT_CITY = "Москва"
@@ -87,6 +92,19 @@ class TodayState:
     orphaned: list[str] | None = None
     #: Вещи, перенесённые сегодня ростом Шкафа: вызывающий ставит им вырезку фона после commit.
     grown: list[int] | None = None
+
+
+def _entry_day(user: User) -> date | None:
+    """День входа 2.0 — с него считаются дни 8в → 8г. Старые аккаунты проходят новый вход заново
+    (владелец 13.10), и по дате регистрации 8г показывался им в первый же день (владелец 19.10)."""
+    raw = (user.onboarding_state or {}).get("started_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        started = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return local_day(user.city or DEFAULT_CITY, started)
 
 
 def today_of(user: User, settings: Settings, now: datetime) -> date:
@@ -209,11 +227,33 @@ async def _wall_hero(session: AsyncSession, user: User, day: date) -> Look | Non
     return hero
 
 
+#: Летнее не предлагаем купить в холод, зимнее — в жару (владелец 19.10: «летняя панама в конце
+#: октября»). Прямое правило, а не порог `weather_score`: у аксессуаров модель погоды почти не
+#: различает тепло (летняя панама при +6 — 43 из 100, выше порога шкафа), а здесь мы зовём купить.
+LIGHT_BELOW_C = 12.0
+WARM_ABOVE_C = 18.0
+#: Сколько раз переспрашивать подбор, если погода отсеяла всё, что он дал.
+SLOT_ROUNDS = 3
+
+
+def fits_weather(warmth: WardrobeWarmth | None, c: Conditions | None) -> bool:
+    if c is None or warmth is None or warmth == WardrobeWarmth.MID:
+        return True
+    if warmth == WardrobeWarmth.LIGHT:
+        return c.t_ref >= LIGHT_BELOW_C
+    return c.t_ref <= WARM_ABOVE_C
+
+
 async def _fill_shop_slot(
-    session: AsyncSession, user: User, look: Look, members: list[tuple[LookItem, WardrobeItem]]
+    session: AsyncSession,
+    user: User,
+    look: Look,
+    members: list[tuple[LookItem, WardrobeItem]],
+    c: Conditions | None = None,
 ) -> None:
     """§27: вещь магазина в образе. Нет обуви — «Не хватает: обувь»; иначе «к образу» (сумка,
-    аксессуар, верхний слой). Только товары с пэкшотом; вчерашняя — не повторяется."""
+    аксессуар, верхний слой). Только товары с пэкшотом и по погоде (`fits_weather`); вчерашняя —
+    не повторяется."""
     slots = {li.slot for li, _wi in members}
     groups = [wi.group_key for _li, wi in members if wi.group_key]
     missing = LookSlot.FOOTWEAR if LookSlot.FOOTWEAR not in slots else None
@@ -228,25 +268,53 @@ async def _fill_shop_slot(
         .order_by(Look.id.desc())
         .limit(1)
     )
-    res = await catalog_fill.fill(
-        session,
-        user,
-        groups,
-        missing_slot=missing,
-        limit=6,
-        exclude_ids=[int(yesterday)] if yesterday else [],
-    )
-    for prod in res.products:
-        if onboarding2_service.has_packshot(prod):
+    # Подбор идёт по уровням (сохранённое → вкус → свежее) и отдаёт первый непустой. Если погода
+    # отсеяла всё, что он дал, — исключаем отсеянное и спрашиваем снова: иначе одна летняя вещь в
+    # сохранённом оставляла образ без вещи магазина (владелец 19.10).
+    excluded = [int(yesterday)] if yesterday else []
+    seen_any = off_weather = False
+    for _round in range(SLOT_ROUNDS):
+        res = await catalog_fill.fill(
+            session,
+            user,
+            groups,
+            missing_slot=missing,
+            limit=12,
+            exclude_ids=excluded,
+            packshot_only=True,
+        )
+        if not res.products:
+            break
+        seen_any = True
+        rows = {
+            r.product_id: r
+            for r in (
+                await session.scalars(
+                    select(ShopProductFeatures).where(
+                        ShopProductFeatures.product_id.in_([p.id for p in res.products])
+                    )
+                )
+            ).all()
+        }
+        for prod in res.products:
+            if not onboarding2_service.has_packshot(prod):
+                continue
+            warmth = shop_features.product_warmth(rows.get(prod.id), prod) or default_warmth(
+                prod.category_key
+            )
+            if not fits_weather(warmth, c):
+                off_weather = True
+                continue
             look.shop_slot_product_id = prod.id
             return
+        excluded.extend(p.id for p in res.products)
     # Знаменатель цели «≥ 95 % образов дня с вещью магазина» (§5.4, tester 19.10 M-7).
     analytics.emit(
         session,
         "catalog_fill",
         props={
             "result": "none",
-            "reason": "no_packshot" if res.products else "no_products",
+            "reason": ("weather" if off_weather else "no_packshot" if seen_any else "no_products"),
             "slot": "missing" if missing is not None else "to_look",
         },
         actor=user.id,
@@ -378,7 +446,13 @@ async def _grow_candidates(
         None,
     ):
         res = await catalog_fill.fill(
-            session, user, groups, missing_slot=slot, limit=3, exclude_ids=list(have)
+            session,
+            user,
+            groups,
+            missing_slot=slot,
+            limit=3,
+            exclude_ids=list(have),
+            packshot_only=True,
         )
         out.extend(res.products)
     seen: set[int] = set()
@@ -437,6 +511,8 @@ async def open_today(
         and last.daily_on is not None
         and day > last.daily_on
         and now - last.created_at < MIN_DAY_GAP
+        # Дев-сдвиг дня (`DEV_TODAY_OFFSET_DAYS`) — нарочно «новый день»: защита пояса его съедала.
+        and not (settings.environment == "dev" and settings.dev_today_offset_days)
     ):
         day = last.daily_on  # смена пояса: прошлый образ ещё «сегодняшний»
 
@@ -482,15 +558,15 @@ async def open_today(
         )
         if _wants_week(day, opens, has_photo, int(in_wardrobe or 0), last):
             look.kind = "week"
-        await _fill_shop_slot(session, user, look, members)
+        await _fill_shop_slot(session, user, look, members, c)
 
     tryon = tryon_of(look)
     wall_hint = False
     hero: Look | None = None
     screen = "week" if look.kind == "week" else "day"
     if not has_photo:
-        registered = user.created_at.date() if user.created_at else day
-        screen = "no_photo_later" if (day - registered).days > NO_PHOTO_LATER_DAYS else "no_photo"
+        since = _entry_day(user) or (user.created_at.date() if user.created_at else day)
+        screen = "no_photo_later" if (day - since).days > NO_PHOTO_LATER_DAYS else "no_photo"
         tryon = "none"
     elif tryon == "none" and look.render_state is None:
         if not allow_render or not _render_allowed(user):
@@ -582,20 +658,136 @@ def composition(
     shop_group: str | None,
 ) -> str:
     """Подпись полосы «Что на тебе ›» (README §19 п. 4): рост Шкафа виден на первом экране —
-    «3 вещи из отмеченного» → «1 твоя · 2 из отмеченного» → «3 твои · не хватает обуви»."""
+    «из отмеченного · своих пока нет» → «1 твоя · 2 из отмеченного» →
+    «3 твои · не хватает обуви»."""
     own = sum(1 for _li, wi in members if wi.source_type == WardrobeSourceType.OWN)
     other = len(members) - own
+    # Подпись делит полосу с четырьмя миниатюрами: ~20 знаков в строке, две строки. Длиннее —
+    # обрезалась до «4 вещи из отмеченно…» (19.10), поэтому коротко, как на холсте.
+    missing = _MISSING_WORD.get(shop_group or "") if shop_role == "missing" else None
     if own == 0:
-        text = f"{other} {_plural(other, 'вещь', 'вещи', 'вещей')} из отмеченного"
-    elif other == 0:
-        text = f"{own} {_plural(own, 'твоя', 'твои', 'твоих')}"
-    else:
-        text = f"{own} {_plural(own, 'твоя', 'твои', 'твоих')} · {other} из отмеченного"
-    if shop_role == "missing" and shop_group in _MISSING_WORD:
-        text += f" · не хватает {_MISSING_WORD[shop_group]}"
+        return f"из отмеченного · {f'не хватает {missing}' if missing else 'своих пока нет'}"
+    mine = f"{own} {_plural(own, 'твоя', 'твои', 'твоих')}"
+    if other:
+        return f"{mine} · {other} из отмеченного"
+    text = mine
+    if missing:
+        text += f" · не хватает {missing}"
     elif shop_role == "to_look" and shop_group in _TO_LOOK_NOUN:
-        text += f" · к образу: {_TO_LOOK_NOUN[shop_group]} из магазина"
+        text += f" · к образу: {_TO_LOOK_NOUN[shop_group]}"
     return text
+
+
+#: Род слова вещи для «Твой / Твоя / Твоё / Твои». Чего нет в списках — мужской.
+_FEM = frozenset(
+    {"футболка", "рубашка", "юбка", "куртка", "сумка", "шапка", "пижама", "домашняя обувь"}
+)
+_NEUT = frozenset({"пальто", "платье", "худи", "украшение"})
+_PLUR = frozenset(
+    "джинсы брюки шорты легинсы кроссовки ботинки туфли босоножки перчатки очки".split()
+)
+_RAINY = frozenset({"rain", "drizzle", "thunderstorm"})
+#: Порог «дождь будет» за окно прогноза — тот же, что у подбора (ресёрч §3).
+_RAIN_MM_H = 0.2
+
+
+def _word(wi: WardrobeItem) -> str | None:
+    return wording.CATEGORY_SINGULAR.get(wi.category_key or "")
+
+
+def _yours(word: str) -> str:
+    if word in _PLUR:
+        return "Твои"
+    if word in _FEM:
+        return "Твоя"
+    if word in _NEUT:
+        return "Твоё"
+    return "Твой"
+
+
+def _weather_head(snap: WeatherSnapshot) -> str:
+    """«Дождь и +8», «Снег и −3», «Сухо и +4». Дождь — и когда он только обещан на окно: человек
+    решает на весь день, и «сухо» при ливне в 15:00 было бы неправдой (как у подбора)."""
+    cond = (snap.condition or "").lower()
+    if cond == "snow":
+        sky = "Снег"
+    elif cond in _RAINY or snap.precip_max_mm_h >= _RAIN_MM_H:
+        sky = "Дождь"
+    else:
+        sky = "Сухо"
+    t = round(snap.temp_c)
+    return f"{sky} и {'+' if t > 0 else '−' if t < 0 else ''}{abs(t)}"
+
+
+def _source_line(members: list[tuple[LookItem, WardrobeItem]]) -> str | None:
+    """Откуда вещи: рост Шкафа словами (холст `TodayDay2`, `TodayFirstItem`). Всё своё — молчим."""
+    own = [wi for _li, wi in members if wi.source_type == WardrobeSourceType.OWN]
+    if not own:
+        return "Собрано из того, что ты отметила."
+    if len(own) == len(members):
+        return None
+    words = [w for w in (_word(wi) for wi in own) if w]
+    if len(own) == 1:
+        lead = f"{_yours(words[0])} {words[0]}" if words else "Твоя вещь"
+        return f"{lead}, остальное из отмеченного."
+    if len(own) == 2 and len(words) == 2:
+        return f"Твои {words[0]} и {words[1]}, остальное из отмеченного."
+    return "Твои вещи и немного из отмеченного."
+
+
+#: Порядок слов в составе: верхний слой, верх, платье, низ, обувь, остальное.
+_DRESS_ORDER = ("OUTERWEAR", "TOPS", "DRESSES", "BOTTOMS", "FOOTWEAR", "BAGS", "ACCESSORIES")
+
+
+def dressed(
+    members: list[tuple[LookItem, WardrobeItem]],
+) -> list[tuple[LookItem, WardrobeItem]]:
+    """Вещи образа сверху вниз, как одеваются (холст `TodayScroll`: пальто, свитер, джинсы): в
+    этом порядке их видят сетка, полоса и «В образе». Сортировка устойчивая."""
+    order = {g: i for i, g in enumerate(_DRESS_ORDER)}
+    return sorted(members, key=lambda m: order.get(m[1].group_key or "", len(order)))
+
+
+def items_line(members: list[tuple[LookItem, WardrobeItem]]) -> str | None:
+    """Состав словами для 9д (холст `TodayLoading`): «Пальто, свитер и джинсы» — сверху вниз,
+    как одеваются. Вещи без слова пропускаем; ни одного слова — `None`, и экран молчит о составе."""
+    words = list(dict.fromkeys(w for _li, wi in dressed(members) if (w := _word(wi))))
+    if not words:
+        return None
+    text = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} и {words[-1]}"
+    return text[0].upper() + text[1:]
+
+
+def why_line(
+    members: list[tuple[LookItem, WardrobeItem]],
+    snap: WeatherSnapshot | None,
+    *,
+    has_city: bool,
+) -> str | None:
+    """Строка «почему так» под заголовком (спека 08 §5.1, холст `TodayDay2`): погода, что сверху
+    и откуда вещи — «Дождь и +8: пальто сверху. Собрано из того, что ты отметила.»
+
+    Мимо погоды (`weather_note`) — честно «будет прохладно / жарко» вместо совета. Без города —
+    совет без погоды и «С погодой подберу точнее» (холст `TodayNoCity`). Коротко: две фразы,
+    больше владелец считает простынёй (19.10)."""
+    if not members:
+        return None
+    outer = next(
+        (w for _li, wi in members if (wi.group_key or "") == "OUTERWEAR" and (w := _word(wi))),
+        None,
+    )
+    advice = f"{outer} сверху" if outer else None
+    if snap is not None:
+        note = outfit_service.weather_note(
+            (wi for _, wi in members), weather_score.conditions_from(snap).t_ref
+        )
+        head = f"{_weather_head(snap)}: {note or advice or 'можно без верхней одежды'}."
+    elif advice:
+        head = f"{advice[0].upper()}{advice[1:]}."
+    else:
+        head = None
+    tail = _source_line(members) if has_city else "С погодой подберу точнее."
+    return " ".join(x for x in (head, tail) if x) or None
 
 
 #: П4: не чаще раза в 3 дня, не больше трёх раз (README §25.1).

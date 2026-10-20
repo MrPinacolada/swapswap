@@ -4,8 +4,8 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { requestCode } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
-import { ConsentCheckbox } from '../../components/consent/ConsentCheckbox';
-import { LegalLink } from '../../components/consent/LegalLink';
+import { ConsentCheckbox, ConsentLine } from '../../components/consent/ConsentCheckbox';
+import { LegalInline, LegalLink } from '../../components/consent/LegalLink';
 import { grantAppMetricaConsent } from '../../lib/appMetrica';
 import { haptics } from '../../lib/haptics';
 import { NEW_ACCENT } from '../../lib/newAccent';
@@ -46,6 +46,7 @@ function formatPhone(d: string): string {
 export function PhoneScreen({ navigation }: Props) {
   const [digits, setDigits] = useState('');
   const [busy, setBusy] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const phone = `+7${digits}`; // E.164, backend contract
   const valid = digits.length === LOCAL_LEN;
@@ -110,6 +111,70 @@ export function PhoneScreen({ navigation }: Props) {
       setBusy(false);
     }
   };
+
+  if (NEW_ACCENT) {
+    // Вход 2.0 по холсту `Login` (владелец 19.10: «проверять все против холста»): вордмарк 54 слева,
+    // заголовок Unbounded, подпись над полем, две строки согласия со ссылками внутри фразы,
+    // «Получить код» прижата книзу.
+    return (
+      <Screen>
+        <ScrollView
+          contentContainerStyle={styles.body2}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.logo2}>
+            <SwapLogo size={54} />
+          </View>
+          <Text style={styles.h1v2} accessibilityRole="header">
+            Вход по телефону
+          </Text>
+          <Text style={styles.sub2}>Позвоним или пришлём код. Паролей нет.</Text>
+          <Text style={styles.label2}>Номер телефона</Text>
+          <TextInput
+            style={[styles.input2, focused && styles.input2Focus]}
+            value={formatPhone(digits)}
+            onChangeText={(t) => setDigits(localDigits(t))}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            keyboardType="phone-pad"
+            textContentType="telephoneNumber"
+            maxLength={18}
+            accessibilityLabel="Номер телефона"
+          />
+          <View style={styles.lines}>
+            <ConsentLine
+              checked={pd}
+              onToggle={(v) => setBox('pd', v)}
+              invalid={nudge}
+              label="Согласна на обработку персональных данных"
+            >
+              Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />
+            </ConsentLine>
+            <ConsentLine
+              checked={terms}
+              onToggle={(v) => setBox('terms', v)}
+              invalid={nudge}
+              label="Принимаю условия и политику, мне есть 18"
+            >
+              Принимаю <LegalInline slug="tos" label="условия" /> и{' '}
+              <LegalInline slug="privacy" label="политику" />, мне есть 18
+            </ConsentLine>
+          </View>
+          <View style={styles.spacer} />
+          {error ? <Text style={[styles.error, styles.error2]}>{error}</Text> : null}
+          <Button
+            label="Получить код"
+            onPress={submit}
+            loading={busy}
+            disabled={!valid}
+            looksDisabled={!boxesOk}
+          />
+        </ScrollView>
+      </Screen>
+    );
+  }
 
   return (
     <Screen>
@@ -189,6 +254,37 @@ export function PhoneScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
+  // ── Вход 2.0 (холст `Login`) ──
+  body2: { flexGrow: 1, paddingHorizontal: space.gutter, paddingTop: 40, paddingBottom: 16 },
+  logo2: { alignSelf: 'flex-start' },
+  h1v2: {
+    // 40 на холсте от глифов; у вордмарка строка выше глифов на ~10 — отсюда 30.
+    marginTop: 30,
+    fontFamily: font.display,
+    fontSize: 26,
+    lineHeight: 30,
+    letterSpacing: -0.52,
+    color: color.ink,
+  },
+  sub2: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
+  label2: { marginTop: 24, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
+  input2: {
+    marginTop: 6,
+    height: 56,
+    paddingHorizontal: 16,
+    backgroundColor: color.surface,
+    borderWidth: 1.5,
+    borderColor: color.line,
+    borderRadius: 14,
+    fontFamily: font.medium,
+    fontSize: 18,
+    letterSpacing: 0,
+    color: color.ink,
+  },
+  input2Focus: { borderColor: color.ink },
+  lines: { marginTop: 16, gap: 4 },
+  spacer: { flex: 1, minHeight: 24 },
+  error2: { marginBottom: 12 },
   body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
   logo: { alignItems: 'center', marginBottom: 12 },
   boxes: { gap: 4, marginTop: 4 },

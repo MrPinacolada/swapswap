@@ -41,6 +41,10 @@
   Расширять географию дальше сорока — это отдельное решение по деньгам, а не молчаливый коммит в
   список городов.
 
+  20.10 владелец решил: все города РФ. Деньги держит суточный предохранитель вызовов
+  (`weather_daily_call_budget`, ~800): 31 популярный город — раз в час, остальные — раз в 3 часа,
+  сверх бюджета — снимок не старше 6 ч или образ без погоды (`_reserve_calls`, гейты PM/BA 20.10).
+
 Владелец выставил в кабинете суточный лимит 2000 — это буфер на всплеск, а не план расхода.
 
 ⚠️ **Обязательства, принятые вместе с вендором:** ODbL требует ВИДИМОЙ атрибуции там, где виден
@@ -86,6 +90,7 @@ import httpx
 from redis.asyncio import Redis
 
 from app.core.config import Settings
+from app.services import geo
 from app.services.geo import CITY_CENTERS
 
 _log = logging.getLogger("swap.weather")
@@ -494,23 +499,18 @@ async def get(
             _warned_no_city.add(True)
             _log.warning("weather: профиль без города — подбор идёт БЕЗ погоды (проверить D-49)")
         return None
-    center = CITY_CENTERS.get(city)
-    if center is None:
-        # Не наш город — гадать по названию нечего, погоды не будет. В норме ветка НЕДОСТИЖИМА:
-        # ручной выбор валидируется против SUPPORTED_CITIES, а GPS-путь либо ставит ближайший
-        # город из CITY_CENTERS, либо не трогает поле вовсе (`resolve_city → None`). Живой она
-        # становится в день, когда город УБЕРУТ из списка, а у людей он уже в профиле — тогда эта
-        # строка единственная отличит «сузили географию» от «погода молчит непонятно почему»
-        # (уточнение владельца к разбору прод-логов 2026-08-29). Ворнинг РАЗ НА ГОРОД за жизнь
-        # процесса: клиент гардероба дёргает /daily по пять раз за минуту.
+    known = geo.ALL_CITIES.get(city)
+    if known is None:
+        # Не город справочника — гадать по названию нечего, погоды не будет. В норме ветка
+        # НЕДОСТИЖИМА: выбор валидируется по справочнику, GPS ставит город только из него. Живой
+        # она становится, если в профиле осталось старое значение, которого в справочнике нет
+        # (BA-гейт 20.10: такое значение остаётся валидным, просто без погоды) — эта строка отличит
+        # его от «погода молчит непонятно почему». Ворнинг РАЗ НА ГОРОД за жизнь процесса.
         if city not in _warned_cities:
             _warned_cities.add(city)
-            _log.warning(
-                "weather: город %r вне CITY_CENTERS — подбор идёт БЕЗ погоды (расширить географию "
-                "или закрыть онбордингом)",
-                city,
-            )
+            _log.warning("weather: город %r не из справочника — подбор идёт БЕЗ погоды", city)
         return None
+    popular = city in CITY_CENTERS
 
     key = _CACHE_KEY.format(city=city)
     try:
@@ -523,9 +523,11 @@ async def get(
         except (ValueError, TypeError):
             pass  # формат поменялся между выкатами — считаем промахом кэша
 
-    lat, lon = center
+    calls = 0 if isinstance(provider, StubWeatherProvider) else _calls_per_fetch(s)
+    if calls and not await _reserve_calls(redis, s, calls):
+        return await _stale(redis, key, s, max_age_sec=_BUDGET_STALE_MAX_SEC)
     try:
-        snap = await provider.fetch(lat=lat, lon=lon)
+        snap = await provider.fetch(lat=known.lat, lon=known.lon)
     except Exception as e:  # noqa: BLE001 — любой отказ провайдера
         # Код ответа, а не только тип исключения. 2026-08-27: у ключа кончилась суточная квота,
         # погода пропала у всех, и в логе стояло только `HTTPStatusError` — неотличимо от протухшего
@@ -538,13 +540,14 @@ async def get(
             type(e).__name__,
             f" {code}" if code is not None else "",
         )
-        return await _stale(redis, key)
+        return await _stale(redis, key, s)
 
     try:
         # Кэш переживает TTL: `stale:` хранится дольше и подстилает соломку, когда провайдер лёг.
         payload = json.dumps(asdict(snap))
-        await redis.set(key, payload, ex=s.weather_cache_ttl_sec)
-        await redis.set(f"stale:{key}", payload, ex=s.weather_cache_ttl_sec * 24)
+        ttl = s.weather_cache_ttl_sec if popular else s.weather_other_cache_ttl_sec
+        await redis.set(key, payload, ex=ttl)
+        await redis.set(f"stale:{key}", payload, ex=_stale_keep_sec(s))
     except Exception as e:  # noqa: BLE001 — не записали в кэш, но ответ у нас на руках
         # Не молча: незаписанный кэш означает лишний внешний вызов на каждое обращение, а это
         # уже деньги по тарифу — такое обязано быть видно в логах.
@@ -552,10 +555,65 @@ async def get(
     return snap
 
 
-async def _stale(redis: Redis, key: str) -> WeatherSnapshot | None:
-    """Протухший ответ, когда живой не получен. Погода часовой давности полезнее её отсутствия."""
+#: Сверх суточного бюджета показываем снимок не старше 6 ч: дальше «Дождь и +8» перестаёт быть
+#: правдой про сегодня, и честнее образ без погоды (PM-гейт 20.10).
+_BUDGET_STALE_MAX_SEC = 6 * 3600
+_CALLS_KEY = "weather:calls:{day}"
+_WARN_FRACTION = 0.7
+
+
+def _stale_keep_sec(s: Settings) -> int:
+    return s.weather_cache_ttl_sec * 24
+
+
+def _calls_per_fetch(s: Settings) -> int:
+    """Внешних вызовов на одно обновление: 3.0 — один `onecall`, 4.0 — `current` и `timeline`."""
+    return 2 if s.weather_onecall_version.startswith("4") else 1
+
+
+async def _reserve_calls(redis: Redis, s: Settings, calls: int) -> bool:
+    """Занять `calls` из суточного бюджета (московские сутки). `False` — бюджет исчерпан, идти к
+    провайдеру нельзя. Счётчик недоступен — пропускаем: без Valkey и кэша нет, и это авария
+    другого масштаба, чем перерасход."""
+    day = geo.local_day("Москва", datetime.now(UTC)).isoformat()
+    key = _CALLS_KEY.format(day=day)
+    try:
+        used = int(await redis.incrby(key, calls))
+        if used == calls:
+            await redis.expire(key, 2 * 86400)
+        if used > s.weather_daily_call_budget:
+            await redis.decrby(key, calls)
+            if await redis.set(f"{key}:over", "1", nx=True, ex=2 * 86400):
+                _log.warning(
+                    "weather: суточный бюджет %d вызовов исчерпан — дальше снимки до 6 ч или без "
+                    "погоды",
+                    s.weather_daily_call_budget,
+                )
+            return False
+        if used >= s.weather_daily_call_budget * _WARN_FRACTION and await redis.set(
+            f"{key}:warn", "1", nx=True, ex=2 * 86400
+        ):
+            _log.warning(
+                "weather: израсходовано %d из %d вызовов за сутки (70 %%)",
+                used,
+                s.weather_daily_call_budget,
+            )
+    except Exception:  # noqa: BLE001
+        return True
+    return True
+
+
+async def _stale(
+    redis: Redis, key: str, s: Settings, *, max_age_sec: int | None = None
+) -> WeatherSnapshot | None:
+    """Протухший ответ, когда живой не получен. Погода часовой давности полезнее её отсутствия.
+    С `max_age_sec` — только если снимок не старше (возраст — по остатку срока хранения)."""
     try:
         raw = await redis.get(f"stale:{key}")
+        if raw and max_age_sec is not None:
+            left = int(await redis.ttl(f"stale:{key}"))
+            if left < 0 or _stale_keep_sec(s) - left > max_age_sec:
+                return None
     except Exception:  # noqa: BLE001
         return None
     if not raw:

@@ -4,7 +4,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
 import { Animated, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { formatEventShort } from '../../lib/eventTime';
+import { EVENT_WORDS, formatEventShort } from '../../lib/eventTime';
 import type { RootStackParamList } from '../../navigation/types';
 import { useEvents } from '../../store/events';
 import { color, font, radius, space } from '../../theme';
@@ -48,7 +48,7 @@ export function EventBanner() {
         style={styles.row}
         onPress={() => nav.navigate('EventDetail', { eventId: event.id })}
         accessibilityRole="button"
-        accessibilityLabel={`Офлайн-своп: ${event.title}. Открыть детали.`}
+        accessibilityLabel={`${EVENT_WORDS.label}: ${event.title}. Открыть детали.`}
       >
         <View style={styles.icon}>
           <Ionicons name="calendar-outline" size={16} color={color.accentDeep} />

@@ -19,6 +19,7 @@ import type { Onboarding2ParamList } from '../../navigation/types';
 import { useOnboarding2 } from '../../store/onboarding2';
 import { useToast } from '../../store/toast';
 import { color, font } from '../../theme';
+import type { OnboardingDeckCard } from '../../types/onboarding';
 import type { ShopProductCard } from '../../types/shop';
 import { OnbBody, OnbHeader, OnbTitle } from './parts';
 
@@ -27,7 +28,7 @@ type Props = NativeStackScreenProps<Onboarding2ParamList, 'OnbDeck'>;
 export function OnbDeckScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
   const showToast = useToast((s) => s.show);
-  const [cards, setCards] = useState<ShopProductCard[] | null>(null);
+  const [cards, setCards] = useState<OnboardingDeckCard[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [seen, setSeen] = useState(0);
   const leaving = useRef(false);
@@ -79,10 +80,8 @@ export function OnbDeckScreen({ navigation }: Props) {
   return (
     <View style={[styles.root, { paddingTop: insets.top + 4, paddingBottom: insets.bottom + 8 }]}>
       <View style={styles.pad}>
-        <OnbHeader
-          left={<Text style={styles.counter}>{counter}</Text>}
-          onLater={() => void toPhoto(false)}
-        />
+        {/* «Потом» на колоде нет (владелец 19.10): 10 карточек проходятся целиком. */}
+        <OnbHeader left={<Text style={styles.counter}>{counter}</Text>} />
         <OnbTitle>Что из этого твоё?</OnbTitle>
         <OnbBody>10 вещей, разных по цвету и стилю. Вправо нравится, влево не моё.</OnbBody>
       </View>
@@ -121,7 +120,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: color.bg },
   pad: { paddingHorizontal: 24 },
   counter: { fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
-  deck: { flex: 1, marginTop: 16 },
+  // Колода сама даёт карточке поля 12; ещё 12 — и карточка встаёт в поля 24, как на холсте.
+  deck: { flex: 1, marginTop: 16, paddingHorizontal: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   failText: { fontFamily: font.regular, fontSize: 15, color: color.muted, textAlign: 'center' },
   retry: { marginTop: 16, alignSelf: 'stretch' },

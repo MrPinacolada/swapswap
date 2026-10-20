@@ -2,6 +2,8 @@
  * Онбординг SWAP 2.0 (волна 1, `08-wave1-spec.md` §2). Зеркало `backend/app/schemas/onboarding2.py`
  * — менять парой.
  */
+import type { ShopProductCard } from './shop';
+
 export type OnboardingStep = 'deck' | 'photo' | 'wait' | 'reveal' | 'done';
 
 export type TryonStatus =
@@ -16,6 +18,18 @@ export type TryonStatus =
 /** Почему примерки входа нет: грант номера потрачен, собрать не из чего, нет своего фото,
  * выключено, суточный потолок. */
 export type TryonReason = 'grant_used' | 'no_items' | 'no_photo' | 'disabled' | 'daily_cap';
+
+/** Карточка колоды входа: зеркало `OnboardingDeckCard` — карточка ленты плюс чипы «цвет · стиль»
+ *  (холст `QuizSwipe`). */
+export interface OnboardingDeckCard extends ShopProductCard {
+  tags: string[];
+}
+
+/** «Другие сочетания» на «Не очень» раскрытия (7г): зеркало `OnboardingAlternative`. */
+export interface OnboardingAlternative {
+  caption: string;
+  items: { product_id: number; photo: string }[];
+}
 
 export interface OnboardingTryon {
   look_id: number | null;

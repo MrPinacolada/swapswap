@@ -121,7 +121,8 @@
           "supportsBackgroundPlayback": false,
           "supportsPictureInPicture": false
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "extra": {
       "_buildNotes": {

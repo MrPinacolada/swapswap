@@ -24,7 +24,12 @@ const SHEET = stripComments(read('components/wardrobe/WardrobeItemSheet.tsx'));
 
 describe('экран товара: «В магазин» остаётся главным призывом', () => {
   it('залитая кнопка на экране ровно одна, и это «В магазин» в доке', () => {
-    expect([...PRODUCT.matchAll(/<Button\b/g)]).toHaveLength(1);
+    const buttons = [...PRODUCT.matchAll(/<Button\b[\s\S]*?\/>/g)].map((m) => m[0]);
+    expect(buttons.filter((b) => !b.includes('variant="ghost"'))).toHaveLength(1);
+    // Контурная — только «У меня есть похожий» из образа (7в, 2.0): она не спорит с «В магазин».
+    const ghosts = buttons.filter((b) => b.includes('variant="ghost"'));
+    expect(ghosts.length).toBeLessThanOrEqual(1);
+    ghosts.forEach((g) => expect(g).toContain('label="У меня есть похожий"'));
     expect(PRODUCT).toMatch(/<Button\s+label=\{toStoreLabel\(pick\?\.size_label\)\}/);
     expect(PRODUCT).toMatch(/style=\{styles\.cta\}/);
   });

@@ -1,12 +1,13 @@
 import type {
+  OnboardingAlternative,
   Birth,
   Fit,
   OnboardingState,
   OnboardingStatePatch,
   OnboardingTryon,
+  OnboardingDeckCard,
   PhotoCheck,
 } from '../types/onboarding';
-import type { ShopProductCard } from '../types/shop';
 import { api, apiForm } from './client';
 
 /** Онбординг 2.0 (волна 1, §2): все ручки за флагом 2.0 на бэке. */
@@ -18,8 +19,12 @@ export function putOnboardingState(body: OnboardingStatePatch): Promise<void> {
   return api<void>('/onboarding/state', { method: 'PUT', body: JSON.stringify(body) });
 }
 
-export function getOnboardingDeck(): Promise<ShopProductCard[]> {
-  return api<ShopProductCard[]>('/onboarding/deck');
+export function getOnboardingAlternatives(): Promise<OnboardingAlternative[]> {
+  return api<OnboardingAlternative[]>('/onboarding/alternatives');
+}
+
+export function getOnboardingDeck(): Promise<OnboardingDeckCard[]> {
+  return api<OnboardingDeckCard[]>('/onboarding/deck');
 }
 
 /** Фото в полный рост с проверкой. Ожидание до 20 с: проверка у модели идёт 2–5 с, плюс загрузка. */

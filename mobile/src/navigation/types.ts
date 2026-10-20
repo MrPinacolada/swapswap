@@ -140,6 +140,8 @@ export type Onboarding2ParamList = {
   OnbDeck: undefined;
   // `retake` — «Переснять фото» с раскрытия (7г): новое фото рендерится завтра, примерки сейчас нет.
   OnbPhoto: { retake?: boolean } | undefined;
-  OnbWait: undefined;
+  // Без параметров — ждём примерку входа. `photoSkipped` — примерки нет (фото отложено или примерить
+  // не из чего): те же мерки и день рождения, потом «Сегодня» (владелец 19.10: «Потом» пропускает шаг).
+  OnbWait: { photoSkipped: boolean } | undefined;
   OnbReveal: undefined;
 };

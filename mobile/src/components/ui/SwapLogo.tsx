@@ -16,14 +16,15 @@ const TRACKING_RATIO = -2.7 / 60;
 // однажды обрезала букву на баннере.
 const WORD_RATIO = 3.75
 
-export function SwapLogo() {
+/** `size` — кегль вордмарка явно (вход 2.0 по холсту `Login`: 54); без него — по ширине экрана. */
+export function SwapLogo({ size: fixed }: { size?: number } = {}) {
   const { width } = useWindowDimensions();
   // Кегль СЧИТАЕМ, а не отдаём `adjustsFontSizeToFit`. Тот API на iOS схлопывал вордмарк до
   // нечитаемых пикселей — воспроизведено на экране кода 2026-08-18, снимок с симулятора: с ним
   // логотип в несколько пикселей, без него рисуется верно. Расчёт ещё и детерминирован: размер
   // не зависит от того, сколько раз экран перерисовался.
   const avail = Math.max(160, width - space.gutter * 2 - 2);
-  const size = Math.min(SIZE, Math.floor(avail / (WORD_RATIO + STAGGER_RATIO)));
+  const size = fixed ?? Math.min(SIZE, Math.floor(avail / (WORD_RATIO + STAGGER_RATIO)));
   const word = {
     fontSize: size,
     lineHeight: Math.round(size * LH_RATIO),

@@ -27,11 +27,15 @@ interface ConnectivityState {
   offline: boolean;
   /** Транспорт только что вернулся — плашка доигрывает «Связь вернулась» и уходит. */
   recovered: boolean;
+  /** Экран сам говорит про связь своей плашкой («Сегодня», холст `TodayOffline`) — общий чип
+   *  «Нет связи» молчит, иначе две плашки и чип наезжает на дату (20.10). Ставит и снимает экран. */
+  chipMuted: boolean;
 }
 
 export const useConnectivity = create<ConnectivityState>(() => ({
   offline: false,
   recovered: false,
+  chipMuted: false,
 }));
 
 let showTimer: ReturnType<typeof setTimeout> | null = null;

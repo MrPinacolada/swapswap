@@ -52,7 +52,17 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from PIL import Image, ImageOps
-from sqlalchemy import BigInteger, BindParameter, String, bindparam, func, select, text
+from sqlalchemy import (
+    BigInteger,
+    BindParameter,
+    ColumnElement,
+    String,
+    bindparam,
+    func,
+    literal_column,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -277,6 +287,17 @@ def frame_flags(prod: ShopProduct) -> dict[str, Any]:
 def _fit(flags: dict[str, Any], src: str, key: str) -> int | None:
     entry = flags.get(src)
     return _score(entry.get(key)) if isinstance(entry, dict) else None
+
+
+def has_packshot_sql() -> ColumnElement[bool]:
+    """SQL-зеркало `wardrobe_frame(...).packshot`: у товара есть кадр с `packshot_fit` не ниже
+    `WARDROBE_PACKSHOT_MIN`. Для выборок 2.0 (колода входа, добор каталога): пэкшот — у малой доли
+    каталога (на деве 46 из 23 тыс.), и отбор после `limit` возвращал пусто. Путь `lax`: товар без
+    разбора кадров даёт false, а не ошибку."""
+    return func.jsonb_path_exists(
+        ShopProduct.frame_analysis,
+        literal_column(f"'$.frames.* ? (@.packshot_fit >= {WARDROBE_PACKSHOT_MIN})'::jsonpath"),
+    )
 
 
 def wardrobe_frame(prod: ShopProduct, settings: Settings | None = None) -> WardrobeFrame | None:

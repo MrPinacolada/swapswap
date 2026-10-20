@@ -28,6 +28,9 @@ class TodayShopSlot(BaseModel):
     role: Literal["missing", "to_look"]
     group_key: str | None
     product: ShopProductCard
+    #: Подпись строки в «В образе»: «в магазинах Москвы» (родительный падеж с сервера, где есть
+    #: формы городов); без города — «в магазинах».
+    where: str = "в магазинах"
 
 
 class TodayLook(BaseModel):
@@ -35,8 +38,10 @@ class TodayLook(BaseModel):
     look: LookRead
     #: Подпись полосы «Что на тебе ›»: «3 твои · не хватает обуви», «1 твоя · 2 из отмеченного».
     composition: str
-    #: Строка «почему так» (погода и слои); `None` — сказать нечего (нет погоды).
+    #: Строка «почему так»: погода, что сверху и откуда вещи (`today_service.why_line`).
     why: str | None
+    #: Состав словами для 9д: «Пальто, свитер и джинсы» (холст `TodayLoading`). `None` — слов нет.
+    items_line: str | None = None
     tryon: Literal["ready", "pending", "failed", "none", "wall"]
     video_url: str | None = None
     reaction: Literal["like", "meh"] | None = None

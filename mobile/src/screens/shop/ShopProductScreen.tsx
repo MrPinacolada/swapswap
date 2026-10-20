@@ -41,6 +41,7 @@ import { reportAppMetricaEvent } from '../../lib/appMetrica';
 import { OnceLatch, openKey, productOpenProps } from '../../lib/funnelEvents';
 import { blurCacheKey } from '../../lib/glassBand';
 import { haptics } from '../../lib/haptics';
+import { NEW_ACCENT } from '../../lib/newAccent';
 import { productBlurhashes, productPhotoCount, productRecyclingKey } from '../../lib/shopCard';
 import {
   adMarkLine,
@@ -69,6 +70,8 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'ShopProduct'>;
 
 /** Кнопка «В магазин» (спек §2.3): 56 pt графитом. */
 const CTA_H = 56;
+/** «У меня есть похожий» — вторая, контурная кнопка дока (холст `RevealWhere`). */
+const SIMILAR_H = 48;
 
 /** `client:product_open` — один раз на маршрут и товар (см. `OnceLatch`). На модуле, а не в ref:
  * переживает и повторный монтаж того же маршрута. */
@@ -283,7 +286,10 @@ export function ShopProductScreen() {
   const attrs = attrsLine(product?.attrs);
   const colors = colorsLine(product?.attrs);
   const description = descriptionText(product?.description);
-  const dockH = CTA_H + 8 + 12 + insets.bottom + 12;
+  // 7в (`08-wave1-spec.md`, холст `RevealWhere`): из образа рядом с магазином — «У меня есть похожий»:
+  // своя похожая вещь вместо покупки ведёт в съёмку своей вещи. Только 2.0 и только из образа.
+  const similarOwn = NEW_ACCENT && source === 'look' && WARDROBE_ENABLED;
+  const dockH = CTA_H + 8 + 12 + insets.bottom + 12 + (similarOwn ? SIMILAR_H + 8 : 0);
 
   return (
     <View style={styles.root}>
@@ -505,6 +511,15 @@ export function ShopProductScreen() {
               : toStoreLabel(pick?.size_label)
           }
         />
+        {similarOwn ? (
+          <Button
+            label="У меня есть похожий"
+            icon="camera-outline"
+            variant="ghost"
+            onPress={() => nav.navigate('Tabs', { screen: 'Wardrobe', params: { addSeq: Date.now() } })}
+            style={styles.similar}
+          />
+        ) : null}
         {product ? (
           <Pressable
             onLongPress={copyErid}
@@ -606,6 +621,7 @@ const styles = StyleSheet.create({
     backgroundColor: color.bg,
   },
   cta: { minHeight: CTA_H, ...shadow.float },
+  similar: { marginTop: 8, minHeight: SIMILAR_H },
   // Одна строка 8,5 pt `muted` на 55 %, без переноса (D-0.31): пометка есть, но не спорит с кнопкой.
   ad: {
     marginTop: 8,

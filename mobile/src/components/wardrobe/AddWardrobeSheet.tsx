@@ -672,8 +672,16 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       handleIndicatorStyle={styles.indicator}
       backgroundStyle={NEW_ACCENT ? styles.bg2 : styles.bg}
     >
-      <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
-        <Text style={styles.title}>{batch.length > 1 ? 'Добавить вещи' : 'Добавить вещь'}</Text>
+      {/* 2.0 (холст `AddSheet`): заголовок Golos, как у остальных шторок; снизу ровно безопасная зона. */}
+      <BottomSheetView
+        style={[
+          styles.content,
+          { paddingBottom: NEW_ACCENT ? Math.max(insets.bottom, 16) : insets.bottom + space.lg },
+        ]}
+      >
+        <Text style={NEW_ACCENT ? styles.title2 : styles.title}>
+          {batch.length > 1 ? 'Добавить вещи' : 'Добавить вещь'}
+        </Text>
         {NEW_ACCENT && photo == null && batch.length <= 1 ? (
           <Text style={styles.sub2}>Уберу фон и подпишу вещь, поправить можно потом.</Text>
         ) : null}
@@ -754,7 +762,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
                   {NEW_ACCENT ? (
                     <View>
                       <SourceRow icon="camera-outline" label="Снять" strong onPress={() => void shoot()} />
-                      <SourceRow icon="images-outline" label="Из галереи" onPress={() => void pick()} />
+                      <SourceRow icon="image-outline" label="Из галереи" onPress={() => void pick()} />
                       {onImportPress != null ? (
                         <SourceRow
                           icon="heart-outline"
@@ -927,6 +935,7 @@ const styles = StyleSheet.create({
   indicator: { backgroundColor: color.line, width: 40 },
   content: { paddingHorizontal: space.gutter, paddingTop: 6, gap: 12 },
   title: { fontFamily: font.display, fontSize: 20, letterSpacing: -0.5, color: color.ink },
+  title2: { fontFamily: font.bold, fontSize: 22, lineHeight: 28, color: color.ink },
   photoRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   photoCol: { gap: 10 },
   thumbWrap: { width: 96, height: 120 },

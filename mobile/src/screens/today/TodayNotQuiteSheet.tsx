@@ -15,9 +15,12 @@ import { forwardRef, useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { getOnboardingAlternatives } from '../../api/onboarding';
 import { getTodayAlternatives } from '../../api/today';
+import { Img } from '../../components/ui/Img';
 import { haptics } from '../../lib/haptics';
 import { color, font } from '../../theme';
+import type { OnboardingAlternative } from '../../types/onboarding';
 import type { TodayAlternative } from '../../types/today';
 import { ItemsGrid } from './ItemsGrid';
 
@@ -32,24 +35,36 @@ const CHIPS: { key: TodayMehReason; label: string }[] = [
 
 interface Props {
   chips: boolean;
+  /** 8а: сочетания из отмеченного в колоде — в шкафу на первый день только вещи образа входа. */
+  onboarding?: boolean;
   reasons: TodayMehReason[];
   onReasons: (next: TodayMehReason[]) => void;
 }
 
 export const TodayNotQuiteSheet = forwardRef<BottomSheetModal, Props>(function TodayNotQuiteSheet(
-  { chips, reasons, onReasons },
+  { chips, onboarding = false, reasons, onReasons },
   ref,
 ) {
   const insets = useSafeAreaInsets();
   const [alts, setAlts] = useState<TodayAlternative[] | null>(null);
+  const [onbAlts, setOnbAlts] = useState<OnboardingAlternative[] | null>(null);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(() => {
     setFailed(false);
+    if (onboarding) {
+      getOnboardingAlternatives()
+        .then((a) => {
+          setOnbAlts(a);
+          setAlts([]);
+        })
+        .catch(() => setFailed(true));
+      return;
+    }
     getTodayAlternatives()
       .then(setAlts)
       .catch(() => setFailed(true));
-  }, []);
+  }, [onboarding]);
 
   const renderBackdrop = useCallback(
     (p: BottomSheetBackdropProps) => (
@@ -106,14 +121,34 @@ export const TodayNotQuiteSheet = forwardRef<BottomSheetModal, Props>(function T
           <View style={styles.state}>
             <ActivityIndicator color={color.primaryDeep} />
           </View>
+        ) : onbAlts && onbAlts.length ? (
+          <View style={styles.alts}>
+            {onbAlts.map((a) => (
+              <View key={a.caption + a.items.map((i) => i.product_id).join('-')} style={styles.alt}>
+                <View style={[styles.altGrid, styles.onbGrid]} accessibilityLabel={a.caption}>
+                  <Img uri={a.items[0]?.photo} style={styles.onbBig} contentFit="cover" />
+                  <View style={styles.onbCol}>
+                    {a.items.slice(1, 3).map((it) => (
+                      <Img key={it.product_id} uri={it.photo} style={styles.onbSmall} contentFit="cover" />
+                    ))}
+                  </View>
+                </View>
+                <Text style={styles.altCaption} numberOfLines={2}>
+                  {a.caption}
+                </Text>
+              </View>
+            ))}
+          </View>
         ) : alts.length === 0 ? (
           <Text style={styles.body}>Пока не из чего. Сними ещё пару своих вещей.</Text>
         ) : (
           <View style={styles.alts}>
             {alts.map((a) => (
-              <View key={a.look.id} style={styles.alt}>
+              // Сочетания временные, у всех `look.id = 0`: ключ — состав (красная ошибка ключей 20.10).
+              <View key={a.look.items.map((li) => li.item.id).join('-')} style={styles.alt}>
                 <ItemsGrid
                   items={a.look.items.map((li) => li.item)}
+                  limit={3}
                   style={styles.altGrid}
                   radius={9}
                   gap={4}
@@ -153,4 +188,9 @@ const styles = StyleSheet.create({
   alts: { flexDirection: 'row', gap: 10, marginTop: 10 },
   alt: { flex: 1, maxWidth: '33%' },
   altGrid: { height: 132, padding: 5, borderRadius: 14, backgroundColor: color.surfaceSunk },
+  onbGrid: { flexDirection: 'row', gap: 4 },
+  onbBig: { flex: 1.2, borderRadius: 9 },
+  onbCol: { flex: 1, gap: 4 },
+  onbSmall: { flex: 1, borderRadius: 9 },
+  altCaption: { marginTop: 6, fontFamily: font.semibold, fontSize: 12, lineHeight: 16, color: color.ink },
 });

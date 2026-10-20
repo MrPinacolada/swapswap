@@ -38,7 +38,23 @@ export function LegalLink({ slug, label }: Props) {
   );
 }
 
+/** Ссылка внутри фразы (вход 2.0, холст `Login`: «Согласна на <обработку персональных данных>»).
+ *  Вложенный `Text` с `onPress`: тап по ссылке открывает документ, а не переключает галку. */
+export function LegalInline({ slug, label }: Props) {
+  const nav = useSafeNavigation();
+  const open = () => {
+    if (safeNavigate(nav, 'LegalDoc', { slug })) return;
+    useToast.getState().show('Не получилось открыть документ. Попробуй ещё раз.');
+  };
+  return (
+    <Text onPress={open} accessibilityRole="link" style={styles.inline}>
+      {label}
+    </Text>
+  );
+}
+
 const styles = StyleSheet.create({
+  inline: { color: color.primaryDeep, textDecorationLine: 'underline' },
   link: {
     fontFamily: font.semibold,
     fontSize: 13,

@@ -18,6 +18,48 @@ interface Props {
   invalid?: boolean;
 }
 
+/**
+ * Строка согласия входа 2.0 (холст `Login`): галка 22, фраза 14/20 со ссылками внутри
+ * (`LegalInline`). Тап по фразе переключает галку, тап по ссылке открывает документ.
+ */
+export function ConsentLine({
+  checked,
+  onToggle,
+  label,
+  invalid,
+  children,
+}: {
+  checked: boolean;
+  onToggle: (next: boolean) => void;
+  /** Для скринридера — фраза без ссылок. */
+  label: string;
+  invalid?: boolean;
+  children: ReactNode;
+}) {
+  const toggle = () => {
+    haptics.tick();
+    onToggle(!checked);
+  };
+  return (
+    <View style={styles.line}>
+      <Pressable
+        onPress={toggle}
+        hitSlop={11}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked }}
+        accessibilityLabel={label}
+      >
+        <View style={[styles.lineBox, checked ? styles.boxChecked : null, invalid && !checked ? styles.boxInvalid : null]}>
+          {checked ? <Check /> : null}
+        </View>
+      </Pressable>
+      <Text style={styles.lineText} onPress={toggle} suppressHighlighting>
+        {children}
+      </Text>
+    </View>
+  );
+}
+
 /** Drawn checkmark — no icon-font dependency (matches src/components/ui/icons.tsx). */
 function Check() {
   return (
@@ -82,6 +124,18 @@ export function ConsentCheckbox({
 
 const styles = StyleSheet.create({
   row: { paddingVertical: 4 },
+  line: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, minHeight: 44 },
+  lineBox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: color.muted,
+    backgroundColor: color.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lineText: { flex: 1, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.ink },
   pressArea: { flexDirection: 'row', gap: 14, alignItems: 'flex-start', minHeight: 44 },
   // Выравнивание ссылок под текстовой колонкой: ширина чекбокса 26 + gap 14.
   linksIndent: { marginLeft: 40 },

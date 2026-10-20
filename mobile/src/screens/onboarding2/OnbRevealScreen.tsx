@@ -26,6 +26,7 @@ import {
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { getOnboardingAlternatives } from '../../api/onboarding';
 import { reactToLook } from '../../api/today';
 import { getLook } from '../../api/wardrobe';
 import { RevealVideo } from '../../components/onboarding2/RevealVideo';
@@ -42,6 +43,7 @@ import { useOnboarding2 } from '../../store/onboarding2';
 import { useTab2 } from '../../store/tab2';
 import { useToast } from '../../store/toast';
 import { color, easeOut, font } from '../../theme';
+import type { OnboardingAlternative } from '../../types/onboarding';
 import type { Look } from '../../types/wardrobe';
 import { OnbBody, OnbHeader, OnbTitle } from './parts';
 
@@ -96,6 +98,7 @@ export function OnbRevealScreen({ navigation }: Props) {
   const [look, setLook] = useState<Look | null>(null);
   const [reasons, setReasons] = useState<MehReason[]>([]);
   const [flying, setFlying] = useState(false);
+  const [alts, setAlts] = useState<OnboardingAlternative[]>([]);
   // Время монтирования ставит эффект: в рендере `Date.now()` нечист (react-hooks/purity).
   const shownAt = useRef(0);
   useEffect(() => {
@@ -106,6 +109,14 @@ export function OnbRevealScreen({ navigation }: Props) {
   const [ask] = useState(() => new Animated.Value(0));
   const [breath] = useState(() => new Animated.Value(0));
   const [fly] = useState(() => new Animated.Value(0));
+
+  // «Другие сочетания» (7г) — картинками, без примерки (владелец 19.10); грузим, когда открылся 7г.
+  useEffect(() => {
+    if (view !== 'meh') return;
+    getOnboardingAlternatives()
+      .then(setAlts)
+      .catch(() => undefined);
+  }, [view]);
 
   useEffect(() => {
     if (lookId == null) return;
@@ -271,6 +282,36 @@ export function OnbRevealScreen({ navigation }: Props) {
               />
             </View>
           ) : null}
+          {alts.length ? (
+            <>
+              <View style={styles.altHead}>
+                <Text style={styles.altTitle}>Другие сочетания</Text>
+                <Text style={styles.altNote}>{source === 'Подобрано для тебя.' ? 'подобрано для тебя' : 'из того, что ты отметила'}</Text>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.altRow}
+                contentContainerStyle={styles.altRowContent}
+              >
+                {alts.map((a) => (
+                  <View key={a.caption + a.items.map((i) => i.product_id).join('-')} style={styles.altCard}>
+                    <View style={styles.altTiles} accessibilityLabel={a.caption}>
+                      <Img uri={a.items[0]?.photo} style={styles.altBig} contentFit="cover" />
+                      <View style={styles.altCol}>
+                        {a.items.slice(1, 3).map((it) => (
+                          <Img key={it.product_id} uri={it.photo} style={styles.altSmall} contentFit="cover" />
+                        ))}
+                      </View>
+                    </View>
+                    <Text style={styles.altCaption} numberOfLines={2}>
+                      {a.caption}
+                    </Text>
+                  </View>
+                ))}
+              </ScrollView>
+            </>
+          ) : null}
         </ScrollView>
         {reasons.length ? (
           <View style={styles.pad}>
@@ -317,7 +358,8 @@ export function OnbRevealScreen({ navigation }: Props) {
       <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { opacity: uiOpacity }]}>
         <View pointerEvents="none" style={styles.shadeTop} />
         <View pointerEvents="none" style={styles.shadeBottom} />
-        <View pointerEvents="box-none" style={[styles.copy, { bottom: insets.bottom + 34 }]}>
+        {/* Холст `Reveal`: 34 от низа артборда — это и есть безопасная зона, не сверх неё. */}
+        <View pointerEvents="box-none" style={[styles.copy, { bottom: Math.max(insets.bottom, 16) }]}>
           <Text style={styles.title} accessibilityRole="header">
             Это ты
           </Text>
@@ -517,5 +559,26 @@ const styles = StyleSheet.create({
   chipText: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
   chipTextOn: { color: color.white },
   retakeBox: { marginTop: 22 },
+  // «Другие сочетания» (холст `RevealMeh`): карточки 160 × 212, крупная слева и две справа.
+  altHead: { marginTop: 24, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 },
+  altTitle: { fontFamily: font.bold, fontSize: 16, lineHeight: 21, color: color.ink },
+  altNote: { fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: color.muted },
+  altRow: { marginTop: 12, marginRight: -24 },
+  altRowContent: { gap: 12, paddingRight: 24 },
+  altCard: { width: 160, gap: 8 },
+  altTiles: {
+    height: 212,
+    padding: 6,
+    flexDirection: 'row',
+    gap: 4,
+    backgroundColor: color.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  altBig: { width: 92, borderRadius: 12 },
+  altCol: { flex: 1, gap: 4 },
+  altSmall: { flex: 1, borderRadius: 12 },
+  altCaption: { fontFamily: font.semibold, fontSize: 14, lineHeight: 20, color: color.ink },
   retakeText: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
 });

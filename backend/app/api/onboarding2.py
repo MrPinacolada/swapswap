@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Response, UploadFile
+from sqlalchemy import select
 
 from app.api.deps import (
     ActiveUser,
@@ -27,15 +28,18 @@ from app.core.errors import AppError
 from app.core.ratelimit import Window, enforce, enforce_tryon_model_photo_quota
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
+from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
 from app.schemas.onboarding2 import (
+    OnboardingAlternative,
+    OnboardingAlternativeItem,
+    OnboardingDeckCard,
     OnboardingStateOut,
     OnboardingStatePatch,
     OnboardingTryonOut,
     PhotoAcceptIn,
     PhotoCheckOut,
 )
-from app.schemas.shop import ShopProductCard
 from app.services import (
     analytics,
     body_photo,
@@ -43,8 +47,10 @@ from app.services import (
     free_grants,
     look_service,
     onboarding2_service,
+    shop_features,
     shop_service,
 )
+from app.services.autopost.wording import CATEGORY_SINGULAR
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon_video import MEDIA_TTL_SEC
 
@@ -138,7 +144,14 @@ async def _tryon_out(
     session: Any, storage: StorageProvider, look: Look, st: dict[str, Any]
 ) -> OnboardingTryonOut:
     members = await look_service.members_for(session, [look.id])
-    titles = [wi.title for _li, wi in members.get(look.id, []) if wi.title]
+    # Состав коротко, как на холсте («Свитер, джинсы, пальто»): вещь в единственном числе по
+    # атомику, а не длинное название товара («Футболка свободного кроя из…» не влезала в плашку).
+    names = [
+        CATEGORY_SINGULAR.get(wi.category_key or "") or wi.title
+        for _li, wi in members.get(look.id, [])
+        if wi.title or wi.category_key
+    ]
+    titles = [n[:1].upper() + n[1:] if i == 0 else n for i, n in enumerate(n for n in names if n)]
     status = _status(look)
     ready = status in ("ready", "partial") and look.tryon_result_key is not None
     return OnboardingTryonOut(
@@ -173,10 +186,10 @@ async def put_state(body: OnboardingStatePatch, user: ActiveUser, session: Sessi
     return Response(status_code=204)
 
 
-@router.get("/deck", response_model=list[ShopProductCard])
+@router.get("/deck", response_model=list[OnboardingDeckCard])
 async def get_deck(
     user: ActiveUser, session: SessionDep, storage: StorageDep, redis: RedisDep
-) -> list[ShopProductCard]:
+) -> list[OnboardingDeckCard]:
     """10 вещей, разных по цвету и стилю, только с пэкшотом. Второе устройство видит ту же
     колоду. Окно 20 в минуту: при пустом каталоге колода пересобирается на каждый вызов
     (security 19.10 LOW)."""
@@ -187,7 +200,47 @@ async def get_deck(
     done = await onboarding2_service.decided(session, user.id, ids)
     ids = [i for i in ids if i not in done]
     hydrated = await shop_service._hydrate(session, ids)
-    return shop_service.cards_for(storage, hydrated, ids)
+    cards = shop_service.cards_for(storage, hydrated, ids)
+    # Чипы «цвет · стиль» под названием (холст `QuizSwipe`).
+    rows = {
+        r.product_id: r
+        for r in (
+            await session.scalars(
+                select(ShopProductFeatures).where(ShopProductFeatures.product_id.in_(ids or [0]))
+            )
+        ).all()
+    }
+    out: list[OnboardingDeckCard] = []
+    for card in cards:
+        prod = hydrated.products.get(card.id)
+        tags = shop_features.deck_tags(rows.get(card.id), prod) if prod is not None else []
+        out.append(OnboardingDeckCard(**card.model_dump(), tags=tags))
+    return out
+
+
+@router.get("/alternatives", response_model=list[OnboardingAlternative])
+async def get_alternatives(
+    user: ActiveUser, session: SessionDep, storage: StorageDep, redis: RedisDep
+) -> list[OnboardingAlternative]:
+    """«Другие сочетания» на «Не очень» раскрытия (7г): картинками, без примерки."""
+    await enforce(redis, [Window(f"rl:onb2:alt:{user.id}", 20, 60)])
+    st = onboarding2_service.state_of(user)
+    hearts = await onboarding2_service.hearted(session, user.id, st["deck_ids"])
+    entry = {int(pid) for _slot, pid in (st.get("members") or [])}
+    combos = await onboarding2_service.alternatives(session, user, hearts, entry)
+    out: list[OnboardingAlternative] = []
+    for combo in combos:
+        items: list[OnboardingAlternativeItem] = []
+        for _slot, prod in combo:
+            pics = shop_service._picture_meta(storage, prod)
+            pic = next((p for p in pics if p.wardrobe), pics[0] if pics else None)
+            if pic is not None:
+                items.append(OnboardingAlternativeItem(product_id=prod.id, photo=pic.url))
+        names = [CATEGORY_SINGULAR.get(p.category_key or "") or p.title for _s, p in combo]
+        caption = ", ".join(n if i else n[:1].upper() + n[1:] for i, n in enumerate(names))
+        if len(items) >= 2:
+            out.append(OnboardingAlternative(caption=caption, items=items))
+    return out
 
 
 @router.post("/photo", response_model=PhotoCheckOut)

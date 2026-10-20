@@ -20,6 +20,8 @@ export interface TodayShopSlot {
   role: 'missing' | 'to_look';
   group_key: string | null;
   product: ShopProductCard;
+  /** «в магазинах Москвы»: падеж с сервера. Необязательное: OTA раньше бэка. */
+  where?: string;
 }
 
 export interface TodayLook {
@@ -27,6 +29,8 @@ export interface TodayLook {
   look: Look;
   composition: string;
   why: string | null;
+  /** Состав словами для 9д: «Пальто, свитер и джинсы». Необязательное: OTA раньше бэка. */
+  items_line?: string | null;
   tryon: TodayTryon;
   video_url: string | null;
   reaction: 'like' | 'meh' | null;

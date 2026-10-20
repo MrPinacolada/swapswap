@@ -129,3 +129,11 @@ async def test_bag_already_in_look_is_not_doubled(sm: async_sessionmaker) -> Non
         assert user is not None
         r = await catalog_fill.fill(s, user, ["TOPS", "BOTTOMS", "BAGS"])
     assert (r.products, r.reason) == ([], "stock")
+
+
+def test_complement_groups_respect_dress_replacing_top_and_bottom() -> None:
+    """Владелец 19.10: к платью с пуховиком подбор предлагал футболку."""
+    groups = catalog_fill._groups_for(["DRESSES", "OUTERWEAR", "FOOTWEAR"], None)
+    assert "TOPS" not in groups and "BOTTOMS" not in groups and "DRESSES" not in groups
+    assert groups[:2] == ["BAGS", "ACCESSORIES"]
+    assert "DRESSES" not in catalog_fill._groups_for(["TOPS", "BOTTOMS"], None)

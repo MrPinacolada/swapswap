@@ -6,7 +6,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from '
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { markEventSeen } from '../../api/events';
-import { formatEventWhen } from '../../lib/eventTime';
+import { EVENT_WORDS, formatEventWhen } from '../../lib/eventTime';
 import { haptics } from '../../lib/haptics';
 import { navigationRef } from '../../navigation/ref';
 import { useDailyLookPromo } from '../../store/dailyLookPromo';
@@ -100,7 +100,7 @@ export function EventAnnouncementHost() {
         style={[styles.sheet, { paddingTop: insets.top + space.md, paddingBottom: insets.bottom + space.lg }]}
         onPress={dismiss}
         accessibilityViewIsModal
-        accessibilityLabel={`Офлайн-своп: ${current.title}. Коснись, чтобы закрыть.`}
+        accessibilityLabel={`${EVENT_WORDS.label}: ${current.title}. Коснись, чтобы закрыть.`}
       >
         <Pressable
           // top живёт здесь, а не в styles.close: кнопка позиционирована абсолютно, а вертикальный
@@ -119,7 +119,7 @@ export function EventAnnouncementHost() {
         <Animated.View style={[styles.body, enterStyle]} pointerEvents="box-none">
           <View style={styles.kicker}>
             <Ionicons name="location-outline" size={14} color={color.accentDeep} />
-            <Text style={styles.kickerText}>Офлайн-своп поблизости</Text>
+            <Text style={styles.kickerText}>{EVENT_WORDS.kicker}</Text>
           </View>
 
           <View style={styles.hero}>

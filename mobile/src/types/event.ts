@@ -13,6 +13,8 @@ export interface EventCard {
   ends_at: string;
   /** Server-side, per-user (EventSeen). The overlay fires only while false; the banner ignores it. */
   seen: boolean;
+  /** Публичная площадка — строка анонса на «Сегодня» (холст `TodayEvent`). Необязательное: OTA раньше бэка. */
+  address?: string | null;
 }
 
 export type EventStatus = 'DRAFT' | 'PUBLISHED' | 'ENDED' | 'CANCELLED';

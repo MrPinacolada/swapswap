@@ -1,6 +1,6 @@
 /**
- * Мерки «Пока примеряю» (холст `WaitFigure`, `08-wave1-spec.md` §3): силуэты фигуры и «Не знаю»,
- * лента роста с числом, чипы размеров. Без выбора по умолчанию; каждый ответ уходит сразу.
+ * Мерки «Пока примеряю» (холст `WaitFigure`, `08-wave1-spec.md` §3): силуэты фигуры (без «Не знаю»,
+ * владелец 19.10), лента роста с числом, чипы размеров. Без выбора по умолчанию; каждый ответ уходит сразу.
  * Профиль (волна 7) возьмёт эти же куски.
  */
 import { useRef, useState } from 'react';
@@ -65,16 +65,8 @@ export function FigureTiles({ value, onChange }: { value: Figure | null; onChang
       </View>
       <View style={styles.figureFoot}>
         <Text style={styles.figureCaption} numberOfLines={1}>
-          {picked?.label ?? (value === 'unknown' ? 'Не знаю' : ' ')}
+          {picked?.label ?? ' '}
         </Text>
-        <Pressable
-          onPress={() => onChange('unknown')}
-          hitSlop={8}
-          accessibilityRole="radio"
-          accessibilityState={{ checked: value === 'unknown' }}
-        >
-          <Text style={[styles.unknown, value === 'unknown' && styles.unknownOn]}>Не знаю</Text>
-        </Pressable>
       </View>
     </View>
   );
@@ -158,14 +150,34 @@ export function HeightRuler({ value, onChange }: { value: number | null; onChang
             </View>
           ))}
         </ScrollView>
+        {/* Края гаснут в фон экрана (холст `WaitFigure`: 48 pt). */}
+        <View pointerEvents="none" style={[styles.rulerFade, styles.rulerFadeLeft]} />
+        <View pointerEvents="none" style={[styles.rulerFade, styles.rulerFadeRight]} />
         <View pointerEvents="none" style={[styles.needle, { left: width / 2 - 1 }]} />
       </View>
     </View>
   );
 }
 
-export const SIZES_TOP = ['XS', 'S', 'M', 'L', 'XL', 'XXL'] as const;
-export const SIZES_BOTTOM = ['40', '42', '44', '46', '48', '50'] as const;
+export interface SizeOption {
+  label: string;
+  /** Код шкалы D-52 (`ItemSize`): бэк принимает только его, «XS» или «40» как есть — 422. */
+  code: string;
+}
+
+/** Буква → российский размер по той же таблице, что `category_service._APPAREL_LETTER`. */
+export const SIZES_TOP: readonly SizeOption[] = [
+  { label: 'XS', code: 'APPAREL_42' },
+  { label: 'S', code: 'APPAREL_44' },
+  { label: 'M', code: 'APPAREL_46' },
+  { label: 'L', code: 'APPAREL_48' },
+  { label: 'XL', code: 'APPAREL_50' },
+  { label: 'XXL', code: 'APPAREL_52' },
+];
+export const SIZES_BOTTOM: readonly SizeOption[] = ['40', '42', '44', '46', '48', '50'].map((n) => ({
+  label: n,
+  code: `APPAREL_${n}`,
+}));
 
 export function SizeRow({
   label,
@@ -174,28 +186,28 @@ export function SizeRow({
   onChange,
 }: {
   label: string;
-  options: readonly string[];
+  options: readonly SizeOption[];
   value: string | null;
-  onChange: (v: string) => void;
+  onChange: (code: string) => void;
 }) {
   return (
     <View style={styles.sizeRow} accessibilityRole="radiogroup" accessibilityLabel={label}>
       <Text style={styles.sizeLabel}>{label}</Text>
       {options.map((o) => {
-        const on = value === o;
+        const on = value === o.code;
         return (
           <Pressable
-            key={o}
+            key={o.code}
             onPress={() => {
               haptics.tick();
-              onChange(o);
+              onChange(o.code);
             }}
             accessibilityRole="radio"
             accessibilityState={{ checked: on }}
             style={[styles.size, on && styles.sizeOn]}
           >
             <Text style={[styles.sizeText, on && styles.sizeTextOn]} maxFontSizeMultiplier={1.2}>
-              {o}
+              {o.label}
             </Text>
           </Pressable>
         );
@@ -234,8 +246,6 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   figureCaption: { flex: 1, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.ink },
-  unknown: { fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
-  unknownOn: { color: color.ink, textDecorationLine: 'underline' },
   heightValue: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
   heightNum: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: color.ink },
   heightUnit: { fontFamily: font.semibold, fontSize: 14, lineHeight: 20, color: color.muted },
@@ -260,6 +270,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: color.muted,
   },
+  rulerFade: { position: 'absolute', top: 0, bottom: 0, width: 48 },
+  rulerFadeLeft: { left: 0, experimental_backgroundImage: `linear-gradient(90deg, ${color.bg}, rgba(244,235,239,0))` },
+  rulerFadeRight: { right: 0, experimental_backgroundImage: `linear-gradient(270deg, ${color.bg}, rgba(244,235,239,0))` },
   needle: {
     position: 'absolute',
     top: 0,

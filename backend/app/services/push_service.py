@@ -36,9 +36,8 @@ import contextlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -119,23 +118,15 @@ async def aclose_providers() -> None:
 
 
 # ── Тихие часы ───────────────────────────────────────────────────────────────────────────────
-# Час считается через zoneinfo ЯВНО по полной карте поясов 31 города (`geo.CITY_TZ`). Раньше
-# здесь была своя карта на три города MVP, и у Новосибирска или Владивостока тихие часы шли по
-# Москве — утренний пуш «Сегодня» (волна 1 SWAP 2.0, §5.7) приходил бы ночью. Без города — Москва.
-_CITY_TZ: dict[str, str] = geo.CITY_TZ
-_DEFAULT_TZ = "Europe/Moscow"
+# Час считается по поясу города получателя (`geo.city_tz`): у 31 популярного — зона IANA, у
+# остальных городов РФ — сдвиг из справочника (20.10). Раньше здесь была своя карта на три
+# города MVP, и у Новосибирска или Владивостока тихие часы шли по Москве — утренний пуш
+# «Сегодня» (волна 1 SWAP 2.0, §5.7) приходил бы ночью. Без города — Москва.
 
 
 def local_now(city: str | None, *, now: datetime | None = None) -> datetime:
-    """Момент в местном времени получателя. Через zoneinfo ЯВНО: одинаковый офсет трёх городов
-    MVP — свойство сегодняшнего списка, а не закон природы."""
-    moment = now or datetime.now(UTC)
-    try:
-        return moment.astimezone(ZoneInfo(_CITY_TZ.get(city or "", _DEFAULT_TZ)))
-    except Exception:  # noqa: BLE001 — tzdata может отсутствовать в python:3.12-slim
-        # Фолбэк теоретический (tzdata объявлена в зависимостях), но молчаливая ошибка здесь
-        # означала бы «пуши всю ночь», а это хуже приблизительного часа.
-        return moment.astimezone(timezone(timedelta(hours=3)))
+    """Момент в местном времени получателя."""
+    return (now or datetime.now(UTC)).astimezone(geo.city_tz(city))
 
 
 def local_hour(city: str | None, *, now: datetime | None = None) -> int:

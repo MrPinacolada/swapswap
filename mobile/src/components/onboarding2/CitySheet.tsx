@@ -109,7 +109,8 @@ export const CitySheet = forwardRef<CitySheetHandle, Props>(function CitySheet({
           if (!handedOver.current) done(false);
         }}
       >
-        <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
+        {/* Холст `CityAsk`: снизу ровно безопасная зона (padding 34 = home indicator), без лишних 24. */}
+        <BottomSheetView style={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) }]}>
           <Text style={styles.title}>Определим твой город?</Text>
           <Text style={styles.body}>
             Покажу магазины, которые возят к тебе, и погоду в следующих образах. Спросим один раз.
@@ -125,6 +126,7 @@ export const CitySheet = forwardRef<CitySheetHandle, Props>(function CitySheet({
       </BottomSheetModal>
       <GeoPicker
         ref={picker}
+        v2
         subtitle="Без геолокации тоже можно. Поменять город можно в профиле."
         onPicked={(city) => {
           useProfile.getState().setDistrict(city);

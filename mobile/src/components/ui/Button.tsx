@@ -1,4 +1,6 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import type { ComponentProps } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AccessibilityRole, StyleProp, ViewStyle } from 'react-native';
 
 import { color, font, radius } from '../../theme';
@@ -25,6 +27,8 @@ interface Props {
    */
   accessibilityRole?: AccessibilityRole;
   accessibilityLabel?: string;
+  /** Иконка слева от подписи (холст 2.0: камера у «Сфотографироваться»). */
+  icon?: ComponentProps<typeof Ionicons>['name'];
 }
 
 export function Button({
@@ -37,6 +41,7 @@ export function Button({
   style,
   accessibilityRole,
   accessibilityLabel,
+  icon,
 }: Props) {
   const filled = variant !== 'ghost'; // primary + give both carry a white label
   const fill = variant === 'give' ? styles.give : variant === 'primary' ? styles.primary : styles.ghost;
@@ -59,9 +64,12 @@ export function Button({
       {loading ? (
         <ActivityIndicator color={filled ? color.white : color.primaryDeep} />
       ) : (
-        <Text style={[styles.label, { color: filled ? color.white : color.primaryDeep }]}>
-          {label}
-        </Text>
+        <View style={styles.row}>
+          {icon ? <Ionicons name={icon} size={20} color={filled ? color.white : color.primaryDeep} /> : null}
+          <Text style={[styles.label, { color: filled ? color.white : color.primaryDeep }]}>
+            {label}
+          </Text>
+        </View>
       )}
     </Pressable>
   );
@@ -80,5 +88,6 @@ const styles = StyleSheet.create({
   ghost: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: color.primaryDeep },
   pressed: { opacity: 0.85 },
   disabled: { opacity: 0.4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   label: { fontFamily: font.semibold, fontSize: 16 },
 });

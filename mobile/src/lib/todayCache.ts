@@ -10,6 +10,7 @@ import type { TodayOut } from '../types/today';
 const KEY = 'today2:last';
 const OPENS = 'today2:opens';
 const WALL_LINE = 'today2:wallLineUntil';
+const HIDDEN_EVENTS = 'today2:hiddenEvents';
 /** «Не сейчас» у строки стены прячет её на 3 дня (`08-wave1-spec.md` §5.3). */
 const WALL_LINE_PAUSE_MS = 3 * 24 * 60 * 60 * 1000;
 
@@ -28,7 +29,7 @@ export function writeCachedToday(out: TodayOut): void {
 
 export function clearCachedToday(): void {
   // Выход из сессии не должен падать из-за хранилища: каждый ключ отдельно и молча.
-  for (const key of [KEY, OPENS, WALL_LINE]) {
+  for (const key of [KEY, OPENS, WALL_LINE, HIDDEN_EVENTS]) {
     try {
       void Promise.resolve(AsyncStorage.removeItem(key)).catch(() => undefined);
     } catch {
@@ -58,6 +59,23 @@ export async function wallLinePaused(now: number = Date.now()): Promise<boolean>
   } catch {
     return false;
   }
+}
+
+/** Анонсы событий, скрытые крестиком в «В образе» (холст `TodayEvent`). Только это устройство. */
+export async function hiddenEventIds(): Promise<number[]> {
+  try {
+    const raw = await AsyncStorage.getItem(HIDDEN_EVENTS);
+    const ids: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(ids) ? ids.filter((x): x is number => typeof x === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hideEvent(id: number, hidden: number[]): void {
+  // Хвост в 20 id: событий в городе единицы, а ключ не должен расти вечно.
+  const next = [...hidden.filter((x) => x !== id), id].slice(-20);
+  void Promise.resolve(AsyncStorage.setItem(HIDDEN_EVENTS, JSON.stringify(next))).catch(() => undefined);
 }
 
 export function pauseWallLine(now: number = Date.now()): void {

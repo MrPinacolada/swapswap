@@ -29,6 +29,9 @@ class EventCard(BaseModel):
     starts_at: datetime
     ends_at: datetime
     seen: bool
+    #: Площадка — публичная (D-49, без обфускации): строка анонса на «Сегодня» (холст `TodayEvent`,
+    #: «Кремлёвская, 21 · сб, 14:00»). Необязательное: старые клиенты его не читают.
+    address: str | None = None
 
 
 class EventDetail(BaseModel):

@@ -113,11 +113,12 @@ describe('ручка «Подробнее» (§2)', () => {
     // не подменяют (редакция §4б, 2026-09-10).
     const title =
       // После `numberOfLines` стоят замеры строк — фигура стекла под текстом (28.09).
-      /<Text style=\{\[styles\.title, band\.title\]\} numberOfLines=\{2\}[\s\S]*?>\s*\{subject\.title\}[\s\S]*?<\/Text>/.exec(
+      // Колода входа 2.0 (владелец 19.10) — название целиком; обычная карточка — две строки.
+      /<Text style=\{\[styles\.title, band\.title\]\} numberOfLines=\{props\.anonymous \? undefined : 2\}[\s\S]*?>\s*\{subject\.title\}[\s\S]*?<\/Text>/.exec(
         CHROME,
       );
     expect(title).not.toBeNull(); // мета-замок: пустой разбор прошёл бы toMatch молча
-    expect(title?.[0]).toMatch(/numberOfLines=\{2\}/);
+    expect(title?.[0]).toMatch(/numberOfLines=\{props\.anonymous \? undefined : 2\}/);
     // `subject.title`, не `item.title`: с D-0.20 одежда одна на вещь и товар, название берётся из
     // общей формы предмета (`itemSubject` / `productSubject`), а у вещи это по-прежнему `item.title`.
     expect(title?.[0]).toMatch(/\{subject\.title\}/);

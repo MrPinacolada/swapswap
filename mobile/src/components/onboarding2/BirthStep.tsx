@@ -1,10 +1,11 @@
 /**
  * 6б «Когда у тебя день рождения?» (холст `OnbStars`, `08-wave1-spec.md` §3): ночное полотно,
- * три ленты (день, месяц, год с «не указывать»), живая строка знака, «Знаю знак, выберу сама».
+ * три ленты (день, месяц, год с «без года»), живая строка знака, «Знаю знак, выберу сама».
  * Необязательно: «Потом» и «Готово» без касания лент ничего не сохраняют. Младше 18 — сервер
  * отвечает `too_young` и дату не хранит; экран ведёт это как «не указывать» (владелец 19.10).
  */
-import { useMemo, useState } from 'react';
+import { StatusBar } from 'expo-status-bar';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { putBirth } from '../../api/onboarding';
@@ -12,6 +13,7 @@ import { track } from '../../lib/telemetry';
 import { daysIn, MONTHS_SHORT, SIGNS, signLine, signOf } from '../../lib/zodiac';
 import type { SignKey } from '../../lib/zodiac';
 import { font } from '../../theme';
+import { NightSky } from './NightSky';
 import { NIGHT, Reel } from './Wheel';
 
 const THIS_YEAR = new Date().getFullYear();
@@ -21,6 +23,13 @@ const YEARS: readonly (number | null)[] = [
 ];
 const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 
+const renderDay = (d: number) => String(d);
+const renderMonth = (m: number) => MONTHS_SHORT[m - 1] ?? '';
+// «без года», а не «не указывать»: длинная подпись в Unbounded 20 наезжала на соседний год.
+const renderYear = (y: number | null) => (y == null ? 'без года' : String(y));
+/** Небо не перерисовывается от каждого деления ленты: его меняет только список знаков. */
+const Sky = memo(NightSky);
+
 export function BirthStep({
   topInset,
   bottomInset,
@@ -29,8 +38,8 @@ export function BirthStep({
 }: {
   topInset: number;
   bottomInset: number;
-  /** Плашка сверху: «Примеряю на тебе» или «Образ готов». */
-  status: React.ReactNode;
+  /** Плашка сверху: «Примеряю на тебе» или «Образ готов»; `null` — вход без примерки. */
+  status: React.ReactNode | null;
   onDone: () => void;
 }) {
   const [day, setDay] = useState(1);
@@ -69,16 +78,28 @@ export function BirthStep({
     void save({ day: Math.min(day, days.length), month, year });
   };
 
-  const touch = <T,>(set: (v: T) => void) => (v: T) => {
+  // Стабильные обработчики и подписи: ленты не перерисовываются от соседних лент и строки знака.
+  const onDay = useCallback((v: number) => {
     setTouched(true);
-    set(v);
-  };
+    setDay(v);
+  }, []);
+  const onMonth = useCallback((v: number) => {
+    setTouched(true);
+    setMonth(v);
+  }, []);
+  const onYear = useCallback((v: number | null) => {
+    setTouched(true);
+    setYear(v);
+  }, []);
 
   return (
     <View style={[styles.root, { paddingTop: topInset + 4, paddingBottom: bottomInset + 16 }]}>
+      {/* Ночь требует светлых часов и батареи; компонент стековый, на уходе стиль вернётся. */}
+      <StatusBar style="light" />
+      <Sky quiet={pickSign} />
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
-          {status}
+          {status ?? <View />}
           <Pressable onPress={onDone} hitSlop={8} accessibilityRole="button" style={styles.later}>
             <Text style={styles.laterText}>Потом</Text>
           </Pressable>
@@ -87,7 +108,7 @@ export function BirthStep({
           Когда у тебя день рождения?
         </Text>
         <Text style={styles.body}>
-          Пока образ примеряется. Необязательно: соберу образы и в духе твоего знака.
+          {status != null ? 'Пока образ примеряется. ' : ''}Необязательно: соберу образы и в духе твоего знака.
         </Text>
 
         {pickSign ? (
@@ -113,25 +134,25 @@ export function BirthStep({
                 label="День"
                 values={days}
                 value={Math.min(day, days.length)}
-                render={(d) => String(d)}
-                onChange={touch(setDay)}
+                render={renderDay}
+                onChange={onDay}
                 step={44}
               />
               <Reel
                 label="Месяц"
                 values={MONTHS}
                 value={month}
-                render={(m) => MONTHS_SHORT[m - 1] ?? ''}
-                onChange={touch(setMonth)}
+                render={renderMonth}
+                onChange={onMonth}
                 step={60}
               />
               <Reel
                 label="Год, только для Венеры"
                 values={YEARS}
                 value={year}
-                render={(y) => (y == null ? 'не указывать' : String(y))}
-                onChange={touch(setYear)}
-                step={96}
+                render={renderYear}
+                onChange={onYear}
+                step={104}
               />
             </View>
             <View style={styles.signLine} accessibilityLiveRegion="polite">

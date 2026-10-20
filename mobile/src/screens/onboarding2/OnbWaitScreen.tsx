@@ -3,15 +3,20 @@
  * сверху статус примерки, ниже мерки (каждый ответ сохраняется сразу), город шторкой, затем
  * день рождения (6б) и экран ожидания 6а со шторкой пушей П1. Образ готов раньше — плашка
  * «Образ готов» с «Смотрю образ»; на 6а готовый образ раскрывается сам.
+ *
+ * Без примерки (`photoSkipped`: фото отложено или примерить не из чего) — те же мерки, город и день
+ * рождения без плашки статуса, потом «Сегодня». Просьбы о пуше здесь нет: она обещает пуш о
+ * готовом образе, а утренние пуши спрашивает «Сегодня» (П4). «Потом» на каждом шаге пропускает
+ * только этот шаг (владелец 19.10).
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useReducedMotion } from 'react-native-reanimated';
+import Reanimated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { patchFit } from '../../api/onboarding';
+import { patchFit, putOnboardingState } from '../../api/onboarding';
 import { getLook, getTryOnModel } from '../../api/wardrobe';
 import { BirthStep } from '../../components/onboarding2/BirthStep';
 import { CitySheet, type CitySheetHandle } from '../../components/onboarding2/CitySheet';
@@ -53,8 +58,10 @@ function Pulse({ tint }: { tint: string }) {
   return <Animated.View style={[styles.pulse, { backgroundColor: tint, opacity: reduce ? 1 : v }]} />;
 }
 
-export function OnbWaitScreen({ navigation }: Props) {
+export function OnbWaitScreen({ navigation, route }: Props) {
   useTryonWatch();
+  const noTryon = route.params != null;
+  const photoSkipped = route.params?.photoSkipped ?? false;
   const insets = useSafeAreaInsets();
   const showToast = useToast((s) => s.show);
   const state = useOnboarding2((s) => s.state);
@@ -75,6 +82,7 @@ export function OnbWaitScreen({ navigation }: Props) {
   const cityAsked = useRef(false);
   const [startedAt] = useState(() => Date.now());
   const revealed = useRef(false);
+  const leaving = useRef(false);
 
   // Город — шторкой поверх мерок, один раз и без выбора по умолчанию.
   useEffect(() => {
@@ -123,14 +131,38 @@ export function OnbWaitScreen({ navigation }: Props) {
     void askPushPrimer('onboarding_wait', 'taker');
   }, []);
 
+  /** Вход без примерки закончен: шаг `done` на сервере, затем «Сегодня». */
+  const leave = useCallback(async () => {
+    if (leaving.current) return;
+    leaving.current = true;
+    try {
+      await putOnboardingState({ step: 'done', photo_skipped: photoSkipped });
+    } catch {
+      // 409: шаг уже ушёл дальше на другом устройстве — закрываем вход как есть.
+    }
+    try {
+      await useOnboarding2.getState().finish();
+    } catch {
+      leaving.current = false;
+      showToast('Нет связи. Попробуй ещё раз.');
+    }
+  }, [photoSkipped, showToast]);
+
   const afterFit = useCallback(() => {
-    if (ready) {
-      toReveal();
+    if (noTryon) {
+      if (state?.birth_done) void leave();
+      else setPhase('birth');
       return;
     }
-    if (state?.birth_done) enterHold();
-    else setPhase('birth');
-  }, [enterHold, ready, state?.birth_done, toReveal]);
+    // День рождения не пропускаем из-за готового образа: с живой примеркой (~40 с) он готов раньше
+    // почти всегда, и знак терялся бы. Прыжок к образу — кнопкой «Смотрю образ» в плашке.
+    if (!state?.birth_done) {
+      setPhase('birth');
+      return;
+    }
+    if (ready) toReveal();
+    else enterHold();
+  }, [enterHold, leave, noTryon, ready, state?.birth_done, toReveal]);
 
   const saveFit = useCallback(
     (patch: Partial<Fit>) => {
@@ -149,10 +181,13 @@ export function OnbWaitScreen({ navigation }: Props) {
 
   const statusPlaque = (
     <View style={styles.plaque} accessibilityLiveRegion="polite" accessibilityLabel={ready ? 'Образ готов' : 'Примеряю на тебе'}>
+      {/* Стопка как на холсте: первым — её фото, следом вещи образа. */}
       <View style={styles.stack}>
-        {items.slice(0, 4).map((it, i) => (
-          <Image key={it.id} source={{ uri: it.photo }} style={[styles.stackImg, i > 0 && styles.stackOverlap]} />
-        ))}
+        {[...(modelUrl ? [{ key: 'me', uri: modelUrl }] : []), ...items.map((it) => ({ key: String(it.id), uri: it.photo }))]
+          .slice(0, 4)
+          .map((p, i) => (
+            <Image key={p.key} source={{ uri: p.uri }} style={[styles.stackImg, i > 0 && styles.stackOverlap]} />
+          ))}
       </View>
       <View style={styles.plaqueText}>
         <Text style={styles.plaqueTitle}>{ready ? 'Образ готов' : 'Примеряю на тебе'}</Text>
@@ -172,34 +207,41 @@ export function OnbWaitScreen({ navigation }: Props) {
     </View>
   );
 
-  if (phase === 'birth') {
-    return (
-      <BirthStep
-        topInset={insets.top}
-        bottomInset={insets.bottom}
-        status={
-          ready ? (
-            <Pressable onPress={toReveal} accessibilityRole="button" style={styles.nightStatus}>
-              <Ionicons name="sparkles" size={14} color={NIGHT.gold} />
-              <Text style={[styles.nightStatusText, { color: NIGHT.ink }]}>Образ готов · Смотрю образ</Text>
-            </Pressable>
-          ) : (
-            <View style={styles.nightStatus}>
-              <Pulse tint={NIGHT.accent} />
-              <Text style={styles.nightStatusText}>Примеряю на тебе</Text>
-            </View>
-          )
-        }
-        onDone={() => (ready ? toReveal() : enterHold())}
-      />
-    );
-  }
+  const birthLayer =
+    phase === 'birth' ? (
+      // Переход в ночь плавный (владелец 19.10): ночной слой проявляется поверх мерок, а на уходе
+      // гаснет, открывая светлое ожидание. При «Уменьшении движения» — без анимации (Reanimated).
+      <Reanimated.View style={StyleSheet.absoluteFill} entering={FadeIn.duration(700)} exiting={FadeOut.duration(450)}>
+        <BirthStep
+          topInset={insets.top}
+          bottomInset={insets.bottom}
+          status={
+            noTryon ? null : ready ? (
+              <Pressable onPress={toReveal} accessibilityRole="button" style={styles.nightStatus}>
+                <Ionicons name="sparkles" size={14} color={NIGHT.gold} />
+                <Text style={[styles.nightStatusText, { color: NIGHT.ink }]}>Образ готов · Смотрю образ</Text>
+              </Pressable>
+            ) : (
+              <View style={styles.nightStatus}>
+                <Pulse tint={NIGHT.accent} />
+                <Text style={styles.nightStatusText}>Примеряю на тебе</Text>
+              </View>
+            )
+          }
+          onDone={() => (noTryon ? void leave() : ready ? toReveal() : enterHold())}
+        />
+      </Reanimated.View>
+    ) : null;
 
+  let holdView: ReactNode = null;
   if (phase === 'hold') {
     const slow = elapsed > SLOW_MS;
     const flat = elapsed > FLAT_MS && items.length > 0;
-    return (
-      <View style={[styles.root, styles.holdRoot, { paddingTop: insets.top + 60, paddingBottom: insets.bottom + 24 }]}>
+    holdView = (
+      <Reanimated.View
+        entering={FadeIn.duration(450)}
+        style={[styles.root, styles.holdRoot, { paddingTop: insets.top + 60, paddingBottom: insets.bottom + 24 }]}
+      >
         <View style={styles.holdPics}>
           {modelUrl && !flat ? (
             <Image source={{ uri: modelUrl }} style={styles.holdPhoto} accessibilityLabel="Твоё фото" />
@@ -230,36 +272,53 @@ export function OnbWaitScreen({ navigation }: Props) {
             style={styles.holdNext}
           />
         ) : null}
-      </View>
+      </Reanimated.View>
     );
   }
 
-  return (
-    <View style={[styles.root, { paddingTop: insets.top + 4 }]}>
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <OnbHeader onLater={ready ? toReveal : enterHold} />
-        {statusPlaque}
-        <Text style={styles.title} accessibilityRole="header">
-          Пока примеряю
-        </Text>
-        <Text style={styles.body}>Три ответа, чтобы подбирать вещи, которые сядут.</Text>
-        <FigureTiles value={fit.figure} onChange={(figure) => saveFit({ figure })} />
-        <HeightRuler value={fit.height_cm} onChange={(height_cm) => saveFit({ height_cm })} />
-        <View style={styles.sizesHead}>
-          <Text style={styles.sizesTitle}>Размеры</Text>
+  // Мерки остаются под ночным слоем, пока он проявляется: без перемонтирования и прыжка прокрутки.
+  const covered = phase === 'birth';
+  const fitView =
+    phase === 'hold' ? null : (
+      <View
+        style={[styles.root, { paddingTop: insets.top + 4 }]}
+        pointerEvents={covered ? 'none' : 'auto'}
+        accessibilityElementsHidden={covered}
+        importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}
+      >
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          {/* «Потом» на мерках нет (владелец 19.10): «Готово» и без ответов ведёт дальше. */}
+          <OnbHeader />
+          {noTryon ? null : statusPlaque}
+          <Text style={[styles.title, noTryon && styles.titleAlone]} accessibilityRole="header">
+            {noTryon ? 'Про фигуру и размеры' : 'Пока примеряю'}
+          </Text>
+          <Text style={styles.body}>Три ответа, чтобы подбирать вещи, которые сядут.</Text>
+          <FigureTiles value={fit.figure} onChange={(figure) => saveFit({ figure })} />
+          <HeightRuler value={fit.height_cm} onChange={(height_cm) => saveFit({ height_cm })} />
+          <View style={styles.sizesHead}>
+            <Text style={styles.sizesTitle}>Размеры</Text>
+          </View>
+          <SizeRow label="Верх" options={SIZES_TOP} value={fit.size_top} onChange={(size_top) => saveFit({ size_top })} />
+          <SizeRow
+            label="Низ"
+            options={SIZES_BOTTOM}
+            value={fit.size_bottom}
+            onChange={(size_bottom) => saveFit({ size_bottom })}
+          />
+        </ScrollView>
+        <View style={[styles.footer, { paddingBottom: insets.bottom + 16 }]}>
+          <Button label="Готово" onPress={afterFit} style={styles.cta} />
         </View>
-        <SizeRow label="Верх" options={SIZES_TOP} value={fit.size_top} onChange={(size_top) => saveFit({ size_top })} />
-        <SizeRow
-          label="Низ"
-          options={SIZES_BOTTOM}
-          value={fit.size_bottom}
-          onChange={(size_bottom) => saveFit({ size_bottom })}
-        />
-      </ScrollView>
-      <View style={[styles.footer, { paddingBottom: insets.bottom + 16 }]}>
-        <Button label="Готово" onPress={afterFit} style={styles.cta} />
+        <CitySheet ref={citySheet} onDone={() => undefined} />
       </View>
-      <CitySheet ref={citySheet} onDone={() => undefined} />
+    );
+
+  return (
+    <View style={styles.root}>
+      {fitView}
+      {holdView}
+      {birthLayer}
     </View>
   );
 }
@@ -311,6 +370,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
     color: color.ink,
   },
+  titleAlone: { marginTop: 8 },
   body: { marginTop: 6, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
   sizesHead: { marginTop: 18 },
   sizesTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: color.ink },

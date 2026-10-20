@@ -7,12 +7,33 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.shop import ShopProductCard
+
 TryonStatus = Literal[
     "none", "queued", "rendering", "ready", "partial", "failed", "consent_missing"
 ]
 #: Почему примерки входа нет: грант номера уже потрачен, собрать не из чего, нет своего фото,
 #: выключено, суточный потолок.
 TryonReason = Literal["grant_used", "no_items", "no_photo", "disabled", "daily_cap"]
+
+
+class OnboardingDeckCard(ShopProductCard):
+    """Карточка колоды входа: та же, что в ленте, плюс чипы «цвет · стиль» под названием (холст
+    `QuizSwipe`). Пусто, если о вещи нечего сказать надёжно."""
+
+    tags: list[str] = []
+
+
+class OnboardingAlternativeItem(BaseModel):
+    product_id: int
+    photo: str
+
+
+class OnboardingAlternative(BaseModel):
+    """Другое сочетание из отмеченного (7г): подпись «Футболка, брюки, пуховик» и пэкшоты."""
+
+    caption: str
+    items: list[OnboardingAlternativeItem]
 
 
 class OnboardingStatePatch(BaseModel):

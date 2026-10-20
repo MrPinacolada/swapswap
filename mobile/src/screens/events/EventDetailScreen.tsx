@@ -11,7 +11,7 @@ import { getEvent } from '../../api/events';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { Button } from '../../components/ui/Button';
-import { formatEventWhen } from '../../lib/eventTime';
+import { EVENT_WORDS, formatEventWhen } from '../../lib/eventTime';
 import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space, type as textStyle } from '../../theme';
@@ -132,7 +132,7 @@ export function EventDetailScreen() {
         {event.description ? <Text style={styles.desc}>{event.description}</Text> : null}
 
         {ended ? (
-          <Text style={styles.endedNote}>Спасибо всем, кто пришёл. Следующий своп — скоро.</Text>
+          <Text style={styles.endedNote}>{EVENT_WORDS.ended}</Text>
         ) : null}
       </ScrollView>
 

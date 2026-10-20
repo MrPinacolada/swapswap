@@ -201,9 +201,25 @@ class AnthropicBodyCheckProvider:
         return parse(payload)
 
 
+class DevRejectBodyCheckProvider:
+    """Дев: отказ с мягкими причинами и рамками — экран отказа без платного вызова."""
+
+    async def check(self, *, image: bytes, mime: str) -> BodyCheck:
+        return BodyCheck(
+            ok=False,
+            reasons=("cover", "mirror"),
+            boxes=(
+                {"x": 0.16, "y": 0.41, "w": 0.45, "h": 0.36},
+                {"x": 0.58, "y": 0.03, "w": 0.2, "h": 0.25},
+            ),
+        )
+
+
 def make_body_check_provider(settings: Settings) -> BodyCheckProvider:
     """Единая точка выбора. Живой — при включённой проверке и ключе модерации Anthropic (тот же
     аккаунт, что у модерации и автодетекта); иначе — без проверки."""
+    if settings.environment == "dev" and settings.body_photo_check_dev_fake == "reject":
+        return DevRejectBodyCheckProvider()
     if not (settings.body_photo_check_enabled and settings.neuro_api_key):
         return StubBodyCheckProvider()
     if settings.neuro_provider != "anthropic" and settings.vision_detect_provider != "anthropic":

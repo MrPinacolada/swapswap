@@ -4,7 +4,8 @@
  * не прошло: снимок с обведённым, «Переснять» / «Выбрать другое фото», со второго отказа по
  * мягкой причине — «Всё равно использовать» (только по тикету сервера).
  *
- * «Потом» — без примерки и раскрытия (§2.6): город шторкой и «Сегодня».
+ * «Потом» пропускает только фото (владелец 19.10): дальше мерки, город и день рождения без
+ * примерки (`OnbWait` с `photoSkipped`), потом «Сегодня».
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -17,11 +18,9 @@ import type { PhotoFile } from '../../api/items';
 import {
   acceptOnboardingPhoto,
   postOnboardingPhoto,
-  putOnboardingState,
   startOnboardingTryon,
 } from '../../api/onboarding';
 import { getTryOnModel } from '../../api/wardrobe';
-import { CitySheet, type CitySheetHandle } from '../../components/onboarding2/CitySheet';
 import { Button } from '../../components/ui/Button';
 import { pickItemPhotos, shootItemPhoto } from '../../lib/pickItemPhotos';
 import { tBucket } from '../../lib/tBucket';
@@ -30,7 +29,6 @@ import type { Onboarding2ParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { confirmDialog } from '../../store/dialog';
 import { useOnboarding2 } from '../../store/onboarding2';
-import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font } from '../../theme';
 import type { PhotoCheck, PhotoCheckReason } from '../../types/onboarding';
@@ -80,7 +78,6 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
   const [current, setCurrent] = useState<string | null>(null);
   const [usingCurrent, setUsingCurrent] = useState(false);
   const [accepting, setAccepting] = useState(false);
-  const citySheet = useRef<CitySheetHandle>(null);
   // Время монтирования ставит эффект: в рендере `Date.now()` нечист (react-hooks/purity).
   const startedAt = useRef(0);
   useEffect(() => {
@@ -108,21 +105,15 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
     }
   }, [showToast]);
 
-  /** Дальше без примерки: город (если его нет) и «Сегодня». */
+  /** Дальше без примерки: мерки, город и день рождения, потом «Сегодня». Переснимок с
+   *  раскрытия (`retake`) — сразу «Сегодня». */
   const leaveWithoutTryon = useCallback(
     async (skipped: boolean) => {
       track('client:onboarding_step', { step: 3, t: tBucket(Date.now() - startedAt.current) });
-      if (!retake) {
-        try {
-          await putOnboardingState({ step: 'done', photo_skipped: skipped });
-        } catch {
-          // 409: шаг уже ушёл дальше на другом устройстве — закрываем вход как есть.
-        }
-      }
-      if (!retake && !useProfile.getState().district) citySheet.current?.open();
-      else void finish();
+      if (retake) void finish();
+      else navigation.replace('OnbWait', { photoSkipped: skipped });
     },
-    [finish, retake],
+    [finish, navigation, retake],
   );
 
   const afterAccepted = useCallback(async () => {
@@ -282,7 +273,6 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
             style={styles.ghost}
           />
         </View>
-        <CitySheet ref={citySheet} onDone={() => void finish()} />
       </View>
     );
   }
@@ -355,7 +345,7 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
                 <Text style={styles.rulesHead}>Что мешает</Text>
                 {rejected.check.reasons.map((r) => (
                   <View key={r} style={styles.rule}>
-                    <Ionicons name="alert-circle-outline" size={18} color={color.accentDeep} />
+                    <Ionicons name="close" size={16} color="#8a7880" style={styles.ruleIcon} />
                     <Text style={styles.ruleText}>{REASON_TEXT[r]}</Text>
                   </View>
                 ))}
@@ -363,7 +353,7 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
             ) : (
               RULES.map((r) => (
                 <View key={r} style={styles.rule}>
-                  <Ionicons name="checkmark-circle-outline" size={18} color={color.primaryDeep} />
+                  <Ionicons name="checkmark" size={16} color={color.primaryDeep} style={styles.ruleIcon} />
                   <Text style={styles.ruleText}>{r}</Text>
                 </View>
               ))
@@ -391,6 +381,7 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
       <View style={styles.actions}>
         <Button
           label={rejected ? 'Переснять' : 'Сфотографироваться'}
+          icon="camera-outline"
           onPress={() => void shoot()}
           style={styles.primary}
         />
@@ -413,7 +404,6 @@ export function OnbPhotoScreen({ navigation, route }: Props) {
         ) : null}
       </View>
 
-      <CitySheet ref={citySheet} onDone={() => void finish()} />
     </View>
   );
 }
@@ -456,6 +446,7 @@ const styles = StyleSheet.create({
   rules: { flex: 1, gap: 12 },
   rulesHead: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: color.ink },
   rule: { flexDirection: 'row', gap: 8 },
+  ruleIcon: { marginTop: 2 },
   ruleText: { flex: 1, fontFamily: font.regular, fontSize: 14, lineHeight: 19, color: color.ink },
   note: { marginTop: 14, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   tip: { marginTop: 14, padding: 14, paddingVertical: 12, backgroundColor: color.surfaceSunk, borderRadius: 16 },

@@ -34,7 +34,8 @@ export function OfflineChip() {
   const reduceMotion = useReducedMotion();
   const offline = useConnectivity((s) => s.offline);
   const recovered = useConnectivity((s) => s.recovered);
-  const visible = offline || recovered;
+  const muted = useConnectivity((s) => s.chipMuted);
+  const visible = (offline && !muted) || recovered;
   // `useState`, а не `useRef` — так же, как в AppToast: значение читается прямо в разметке,
   // и ref там линтер справедливо запрещает.
   const [anim] = useState(() => new Animated.Value(0));

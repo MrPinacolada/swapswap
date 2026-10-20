@@ -179,6 +179,9 @@ async def _build_deck(session: AsyncSession, user: User) -> list[int]:
             .where(
                 *shop_service._visible_where("main"),
                 Category.group_key.in_(set(_DECK_ORDER)),
+                # Пэкшот — в SQL: он у малой доли каталога, и отбор после выборки давал пустую
+                # колоду (симулятор 19.10: 46 пэкшотов на 23 тыс. товаров).
+                shop_frames.has_packshot_sql(),
             )
             .order_by(func.md5(func.concat(cast(ShopProduct.id, String), seed)))
             .limit(_DECK_CANDIDATES)
@@ -286,7 +289,12 @@ async def compose(session: AsyncSession, user: User, hearts: list[int]) -> Compo
     if best is None or _worn(best) < 2:
         for slot in _missing_slots(pool):
             fill = await catalog_fill.fill(
-                session, user, [g for _p, g in pool.values()], missing_slot=slot, limit=6
+                session,
+                user,
+                [g for _p, g in pool.values()],
+                missing_slot=slot,
+                limit=6,
+                packshot_only=True,
             )
             extra = [p for p in fill.products if has_packshot(p) and p.id not in pool]
             if extra:
@@ -300,6 +308,37 @@ async def compose(session: AsyncSession, user: User, hearts: list[int]) -> Compo
         members=[(slot, pid) for slot, pid in best],
         all_hearted=all(pid in hearts for _slot, pid in best),
     )
+
+
+async def alternatives(
+    session: AsyncSession, user: User, hearts: list[int], exclude: set[int], limit: int = 3
+) -> list[list[tuple[LookSlot, ShopProduct]]]:
+    """«Другие сочетания» на 7г (владелец 19.10: второй примерки нет, сочетания картинками): до
+    трёх других составов из сердец колоды тем же подборщиком, что образ входа. Без самого образа
+    входа (`exclude` — его товары), без повторов и без составов из одной вещи."""
+    products = await _products(session, hearts)
+    pool = {pid: v for pid, v in products.items() if has_packshot(v[0])}
+    if len(pool) < 2:
+        return []
+    items = [_transient(p, g, user.id) for p, g in pool.values()]
+    seen: set[frozenset[int]] = {frozenset(exclude)}
+    out: list[list[tuple[LookSlot, ShopProduct]]] = []
+    for outfit in outfit_service.generate(items, None, count=30, seed=user.id + 1):
+        members = [(slot, -int(wi.id)) for slot, wi in outfit.members]
+        slots = [s for s, _ in members]
+        if LookSlot.DRESS in slots and (LookSlot.TOP in slots or LookSlot.BOTTOM in slots):
+            continue
+        worn = [m for m in members if m[0] in _GROUP_SLOT.values()]
+        rest = [m for m in members if m[0] not in _GROUP_SLOT.values()]
+        trimmed = (worn + rest)[:LOOK_MAX_MEMBERS]
+        key = frozenset(pid for _s, pid in trimmed)
+        if len(key) < 2 or key in seen:
+            continue
+        seen.add(key)
+        out.append([(slot, pool[pid][0]) for slot, pid in trimmed])
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _worn(members: list[tuple[LookSlot, int]]) -> int:

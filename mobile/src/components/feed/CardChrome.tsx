@@ -245,7 +245,13 @@ export function CardChrome(props: Props) {
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const base = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
   // Колода входа 2.0 (`08-wave1-spec.md` §2.2): без магазина и цены — выбирают вкус, не покупку.
-  const subject: ChromeSubject = props.anonymous ? { ...base, store: null, pill: null } : base;
+  // Чипы колоды — «цвет · стиль» с сервера (`OnboardingDeckCard.tags`, холст `QuizSwipe`), а не факты
+  // товара (размеры и т.п. к выбору вкуса отношения не имеют).
+  const deckTags =
+    props.kind === 'product' ? ((props.product as { tags?: string[] }).tags ?? []) : [];
+  const subject: ChromeSubject = props.anonymous
+    ? { ...base, store: null, pill: null, hasTryOn: false, facts: deckTags }
+    : base;
   const { facts, defects, hasTryOn } = subject;
 
   // Кадр для стекла: серверная полоса (только у товара, `pictures_meta[idx]`) и blurhash текущего
@@ -393,6 +399,9 @@ export function CardChrome(props: Props) {
         {hasTryOn ? <TryOnBadge compact={fit.tryOnCompact} tone={FIXED_TONE} /> : null}
       </View>
 
+      {/* Колода входа: подпись на тёмном градиенте снизу (холст `QuizSwipe`: 240 pt до 66 %),
+          без него белое название и чипы тонули в светлых пэкшотах. */}
+      {props.anonymous ? <View pointerEvents="none" style={styles.deckScrim} /> : null}
       {cardBand() === 'glass' ? (
         // D-0.20: фото под тёмным стеклом. Один `expo-image`, без blur-вью; тапы не ловит.
         // С 28.09 выключено владельцем (`CARD_TEXT_GLASS`): подпись стоит прямо на фото.
@@ -445,7 +454,8 @@ export function CardChrome(props: Props) {
           >
             {/* Стекло фигурой по строкам (владелец 28.09): своя плашка на каждую строку бренда и
                 названия, по её ширине, стык в стык — лишнего справа от короткой строки нет. */}
-            {titleShape.map((rect, i) => (
+            {/* Колода входа: подпись на градиенте карточки, без стекла по строкам (холст `QuizSwipe`). */}
+            {props.anonymous ? null : titleShape.map((rect, i) => (
               <BlurBackdrop
                 key={i}
                 frames={blurFrames}
@@ -488,7 +498,8 @@ export function CardChrome(props: Props) {
                 </Text>
               </View>
             ) : null}
-            <Text style={[styles.title, band.title]} numberOfLines={2}
+            {/* Колода входа: название целиком (владелец 19.10), обычная карточка — две строки. */}
+            <Text style={[styles.title, band.title]} numberOfLines={props.anonymous ? undefined : 2}
               onLayout={(e) => {
                 const { x, y } = e.nativeEvent.layout;
                 spots.current.titleText = { x, y };
@@ -504,6 +515,8 @@ export function CardChrome(props: Props) {
           </View>
           {/* Visual only: тап ловит жест деки по фрейму инфо-блока (как у чипа владелицы и
               «Примерить») — иначе Pressable внутри карточки дрался бы со свайпом. */}
+          {/* Колода входа 2.0: экрана товара нет — и «Подробнее» нет (владелец 19.10). */}
+          {props.anonymous ? null : (
           <Animated.View
             style={[styles.handle, pill.handle, CARD_TEXT_BLUR && styles.handleSolid, handleStyle]}
             accessibilityRole="button"
@@ -517,6 +530,7 @@ export function CardChrome(props: Props) {
             </Text>
             <Ionicons name="chevron-forward" size={HANDLE_CHEVRON} color={CARD_TEXT_BLUR ? color.white : pill.handleFg} />
           </Animated.View>
+          )}
         </View>
         {/* Ряд чипов только когда в нём что-то есть: у товара он пустой всегда, и пустой ряд
             оставлял бы под названием лишние 12 зазора полосы. */}
@@ -747,6 +761,14 @@ const styles = StyleSheet.create({
   handleText: { flexShrink: 0, fontFamily: font.semibold, fontSize: 12 },
   row: { flexDirection: 'row', gap: 8 },
   // Поля 4/6 и 3/5 вместо 5/5 и 4/4: см. комментарий у `pointsPill`, сумма прежняя.
+  deckScrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 240,
+    experimental_backgroundImage: 'linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0.66))',
+  },
   chip: { borderRadius: radius.pill, paddingTop: 4, paddingBottom: 6, paddingHorizontal: 12 },
   chipText: { fontSize: 13, fontFamily: font.semibold, includeFontPadding: false },
   defectChip: { borderRadius: radius.pill, paddingTop: 3, paddingBottom: 5, paddingHorizontal: 11 },

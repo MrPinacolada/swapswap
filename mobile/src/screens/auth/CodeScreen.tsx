@@ -24,6 +24,8 @@ function mmss(s: number): string {
 
 export function CodeScreen({ route }: Props) {
   const { phone, devCode, resendIn, channel } = route.params;
+  // Номер в текстах — читаемым, а не «+79995553434» (вход 2.0).
+  const shown = NEW_ACCENT ? prettyPhone(phone) : phone;
   const setSession = useAuth((s) => s.setSession);
   // D-11: voice = OTPcall (робот диктует код), flashcall = код в последних 6 цифрах номера.
   const voice = channel === 'voice';
@@ -115,25 +117,26 @@ export function CodeScreen({ route }: Props) {
       {/* G4 (App Review, iPad-компат/Display Zoom): скролл вместо фиксированного centered-лейаута —
           иначе number-pad режет «Войти» без возможности доскроллить. */}
       <ScrollView
-        contentContainerStyle={styles.body}
+        contentContainerStyle={NEW_ACCENT ? styles.body2 : styles.body}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.logo}>
-          <SwapLogo />
+        {/* Вход 2.0: та же раскладка, что у экрана номера (холст `Login`). */}
+        <View style={NEW_ACCENT ? styles.logo2 : styles.logo}>
+          <SwapLogo size={NEW_ACCENT ? 54 : undefined} />
         </View>
-        <Text style={styles.h1}>
+        <Text style={[styles.h1, NEW_ACCENT && styles.h1v2]}>
           {channelDown ? 'Код придёт в Telegram' : voice || flashcall ? 'Сейчас позвоним' : 'Код из SMS'}
         </Text>
         <Text style={styles.sub}>
           {channelDown
-            ? `Звонок и СМС сейчас не проходят на ${phone}. Получи код в Telegram: это быстрее и не зависит от оператора.`
+            ? `Звонок и СМС сейчас не проходят на ${shown}. Получи код в Telegram: это быстрее и не зависит от оператора.`
             : voice
-              ? `Звоним на ${phone} — возьми трубку, робот продиктует код. Если звонка нет, через минуту придёт СМС с кодом.`
+              ? `Звоним на ${shown} — возьми трубку, робот продиктует код. Если звонка нет, через минуту придёт СМС с кодом.`
               : flashcall
-                ? `Звоним на ${phone} — отвечать не нужно. Введи последние 4 цифры номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
-                : `Отправили на ${phone}.`}
+                ? `Звоним на ${shown} — отвечать не нужно. Введи последние 4 цифры номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
+                : `Отправили на ${shown}.`}
         </Text>
         {dev ? <Text style={styles.dev}>dev-код: {dev}</Text> : null}
         {/* В `sms_failed` кода у человека НЕТ, и поле ввода первым экраном — обещание, которое
@@ -163,7 +166,7 @@ export function CodeScreen({ route }: Props) {
           </>
         ) : null}
         <TextInput
-          style={styles.input}
+          style={[styles.input, NEW_ACCENT && styles.input2]}
           value={code}
           onChangeText={setCode}
           keyboardType="number-pad"
@@ -222,7 +225,18 @@ export function CodeScreen({ route }: Props) {
   );
 }
 
+function prettyPhone(p: string): string {
+  const d = p.replace(/\D/g, '').replace(/^7/, '');
+  if (d.length !== 10) return p;
+  return `+7 (${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6, 8)}-${d.slice(8, 10)}`;
+}
+
 const styles = StyleSheet.create({
+  // ── Вход 2.0 (как `PhoneScreen`, холст `Login`) ──
+  body2: { flexGrow: 1, paddingHorizontal: space.gutter, paddingTop: 40, paddingBottom: 16, gap: 12 },
+  logo2: { alignSelf: 'flex-start', marginBottom: 18, flexShrink: 0 },
+  h1v2: { fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.52 },
+  input2: { height: 56, paddingVertical: 0, borderRadius: 14, borderWidth: 1.5, borderColor: color.ink },
   body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
   // flexShrink: 0 обязателен. `SwapLogo` внутри тянет `adjustsFontSizeToFit`, а `body` —
   // flex-колонка: в самом длинном состоянии (`sms_failed`: три строки подзаголовка + кнопка +

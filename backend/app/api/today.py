@@ -51,6 +51,7 @@ from app.services import (
     weather,
     weather_score,
 )
+from app.services.autopost import wording
 from app.services.tryon_video import MEDIA_TTL_SEC
 from app.services.weather import WeatherProvider
 
@@ -109,15 +110,22 @@ async def open_today(
             hydrated = await shop_service._hydrate(session, [st.shop_product.id])
             cards = shop_service.cards_for(storage, hydrated, [st.shop_product.id])
             if cards:
+                origin = wording.city_from(user.city)  # «из Москвы»
                 shop_slot = TodayShopSlot(
-                    role=st.shop_role, group_key=st.shop_group, product=cards[0]
+                    role=st.shop_role,
+                    group_key=st.shop_group,
+                    product=cards[0],
+                    where=f"в магазинах {origin.removeprefix('из ')}" if origin else "в магазинах",
                 )
         kind = st.look.kind if st.look.kind in ("onboarding", "daily", "week") else "daily"
         look_out = TodayLook(
             kind=kind,
-            look=wardrobe_api.look_to_read(st.look, st.members, storage, given),
+            look=wardrobe_api.look_to_read(
+                st.look, today_service.dressed(st.members), storage, given
+            ),
             composition=today_service.composition(st.members, st.shop_role, st.shop_group),
-            why=wardrobe_api.note_of(st.members, snap),
+            why=today_service.why_line(st.members, snap, has_city=bool(user.city)),
+            items_line=today_service.items_line(st.members),
             tryon=st.tryon,
             video_url=storage.url(st.look.video_key, ttl_sec=MEDIA_TTL_SEC)
             if st.look.video_key and st.look.video_state == "ready"
@@ -189,10 +197,12 @@ async def alternatives(
         transient = Look(
             id=0, user_id=user.id, kind="daily", mannequin=False, off_weather=outfit.off_weather
         )
-        pairs = [
-            (LookItem(slot=LookSlot(slot), wardrobe_item_id=wi.id), wi)
-            for slot, wi in outfit.members
-        ]
+        pairs = today_service.dressed(
+            [
+                (LookItem(slot=LookSlot(slot), wardrobe_item_id=wi.id), wi)
+                for slot, wi in outfit.members
+            ]
+        )
         out.append(
             TodayAlternative(look=wardrobe_api.look_to_read(transient, pairs, storage, given))
         )

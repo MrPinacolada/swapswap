@@ -424,6 +424,19 @@ const Card = forwardRef<
     });
 
   const cardStyle = useAnimatedStyle(() => {
+    if (!active && anonymous) {
+      // Колода входа (холст `QuizSwipe`): следующая карточка выглядывает стопкой — повёрнута на 3°,
+      // полупрозрачная и чуть меньше; пока верхнюю тянут, выпрямляется и проявляется.
+      return {
+        opacity: withSpring(interpolate(dragProgress.value, [0, 1], [0.5, 1]), SPRING),
+        transform: [
+          // Выше передней (холст: задняя от 0, передняя от 10) — иначе стопку не видно.
+          { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [-26, 2]), SPRING) },
+          { rotate: `${interpolate(dragProgress.value, [0, 1], [3, 0])}deg` },
+          { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.95, 0.99]), SPRING) },
+        ],
+      };
+    }
     if (!active) {
       return {
         transform: [
@@ -440,7 +453,7 @@ const Card = forwardRef<
         { scale: withSpring(1, SPRING) },
       ],
     };
-  }, [active, width]);
+  }, [active, anonymous, width]);
   const takeOpacity = useAnimatedStyle(() => ({
     opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') : 0,
   }));

@@ -30,7 +30,7 @@ from app.models.category import Category
 from app.models.enums import ItemSize, LookSlot
 from app.models.shop import ShopFavorite, ShopProduct, ShopSku, ShopStore, ShopSwipeLeft
 from app.models.user import User
-from app.services import shop_service
+from app.services import shop_frames, shop_service
 
 #: Слот образа → группа каталога.
 SLOT_GROUP: dict[LookSlot, str] = {
@@ -90,11 +90,21 @@ def _in_size(size: ItemSize) -> ColumnElement[bool]:
     )
 
 
+#: Платье заменяет верх и низ: к образу с платьем не предлагаем футболку или брюки, к верху или
+#: низу — платье (владелец 19.10: футболка «к образу» с платьем и пуховиком).
+_REPLACES: dict[str, tuple[str, ...]] = {
+    "DRESSES": ("TOPS", "BOTTOMS"),
+    "TOPS": ("DRESSES",),
+    "BOTTOMS": ("DRESSES",),
+}
+
+
 def _groups_for(look_groups: Iterable[str], missing_slot: LookSlot | None) -> list[str]:
     if missing_slot is not None:
         return [SLOT_GROUP[missing_slot]]
     taken = set(look_groups)
-    return [g for g in COMPLEMENT_ORDER if g not in taken]
+    blocked = {g for t in taken for g in _REPLACES.get(t, ())}
+    return [g for g in COMPLEMENT_ORDER if g not in taken and g not in blocked]
 
 
 async def fill(
@@ -106,8 +116,12 @@ async def fill(
     limit: int = 1,
     exclude_ids: Iterable[int] = (),
     now: datetime | None = None,
+    packshot_only: bool = False,
 ) -> FillResult:
-    """Вещи магазина к образу: под пустой слот (`missing_slot`) или «к образу» (`None`)."""
+    """Вещи магазина к образу: под пустой слот (`missing_slot`) или «к образу» (`None`).
+
+    `packshot_only` (2.0: вход, вещь в образе дня, рост Шкафа) — только товары с готовым пэкшотом,
+    отбором в SQL: пэкшот есть у малой доли каталога, и отбор после `limit` почти всегда пуст."""
     now = now or datetime.now(UTC)
     groups = _groups_for(look_groups, missing_slot)
     if not groups:
@@ -125,6 +139,8 @@ async def fill(
             ShopProduct.id.not_in(skipped),
             ShopProduct.id.not_in(excluded),
         ]
+        if packshot_only:
+            where.append(shop_frames.has_packshot_sql())
         size = _user_size(user, group)
         if sized and size is not None:
             where.append(_in_size(size))

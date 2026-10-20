@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -330,6 +331,82 @@ async def color_family_for(session: AsyncSession, prod: ShopProduct) -> str | No
     """Семья цвета для снимка в журнал решений и счётчик уходов — с порогом доверия
     (`trusted_color`)."""
     return trusted_color(await load_row(session, prod.id), prod)
+
+
+#: Подписи чипов колоды входа (холст `QuizSwipe`: «кэмел · классика»). Те же слова, что в CRM
+#: (`frontend-admin/src/lib/fashion.ts`, `AXIS_VALUES`).
+COLOR_RU: Final[dict[str, str]] = {
+    "BLACK": "чёрный",
+    "WHITE": "белый",
+    "GREY": "серый",
+    "BEIGE": "бежевый",
+    "BROWN": "коричневый",
+    "RED": "красный",
+    "PINK": "розовый",
+    "ORANGE": "оранжевый",
+    "YELLOW": "жёлтый",
+    "GREEN": "зелёный",
+    "BLUE": "синий",
+    "LIGHT_BLUE": "голубой",
+    "PURPLE": "фиолетовый",
+    "DENIM": "джинсовый",
+    "METALLIC": "металлик",
+    "MULTI": "разноцветный",
+}
+STYLE_RU: Final[dict[str, str]] = {
+    "CASUAL": "кэжуал",
+    "CLASSIC": "классика",
+    "SPORTY": "спорт",
+    "ROMANTIC": "романтика",
+    "MINIMAL": "минимализм",
+    "BOLD": "смелый",
+}
+
+
+def deck_tags(row: ShopProductFeatures | None, prod: ShopProduct) -> list[str]:
+    """Чипы карточки колоды: цвет (только надёжный, `trusted_color`) и первый стиль от Sonnet.
+    Нечего сказать — пусто, карточка без чипов."""
+    out: list[str] = []
+    family = trusted_color(row, prod)
+    if family and family in COLOR_RU:
+        out.append(COLOR_RU[family])
+    styles = list(row.style_tags or []) if row is not None and row.source == SOURCE_SONNET else []
+    if styles and styles[0] in STYLE_RU:
+        out.append(STYLE_RU[styles[0]])
+    return out
+
+
+#: Слова названия, по которым видно тепло вещи, когда Sonnet её ещё не разбирал и в фиде нет
+#: сезона (владелец 19.10: «летняя панама в конце октября»). Корни, а не формы слова.
+_TITLE_LIGHT = re.compile(r"летн|пляжн|панам")
+_TITLE_WARM = re.compile(r"зимн|утепл|пухов")
+
+
+def product_warmth(row: ShopProductFeatures | None, prod: ShopProduct) -> WardrobeWarmth | None:
+    """Тепло товара для погоды: ответ Sonnet, иначе сезон из фида («Лето», «Зима», «Демисезон»,
+    списком через запятую), иначе слова названия. `None` — товар о тепле молчит (всесезонное,
+    смешанное «лето + демисезон», пустой фид), и решает умолчание по категории у вызывающего."""
+    if row is not None and row.warmth is not None and row.warmth in WardrobeWarmth.__members__:
+        return WardrobeWarmth(row.warmth)
+    raw = (prod.attrs or {}).get("season")
+    parts = {p.strip() for p in str(raw or "").lower().split(",") if p.strip()}
+    if parts and not any(p.startswith("всесезон") for p in parts):
+        summer = any(p.startswith("лет") for p in parts)
+        winter = any(p.startswith("зим") for p in parts)
+        if summer and not winter and all(p.startswith("лет") for p in parts):
+            return WardrobeWarmth.LIGHT
+        if winter and not summer:
+            return WardrobeWarmth.WARM
+        if not summer and not winter:
+            return WardrobeWarmth.MID  # демисезон, осень, весна
+    title = (prod.title or "").lower()
+    if _TITLE_WARM.search(title):
+        return WardrobeWarmth.WARM
+    if _TITLE_LIGHT.search(title):
+        return WardrobeWarmth.LIGHT
+    if "демисезон" in title:
+        return WardrobeWarmth.MID
+    return None
 
 
 def wardrobe_attrs(

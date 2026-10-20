@@ -120,6 +120,7 @@ async def active_events(
             starts_at=event.starts_at,
             ends_at=event.ends_at,
             seen=seen,
+            address=event.address,
         )
         for event, seen in pairs
     ]
