@@ -51,7 +51,6 @@ from app.services import (
     weather,
     weather_score,
 )
-from app.services.autopost import wording
 from app.services.tryon_video import MEDIA_TTL_SEC
 from app.services.weather import WeatherProvider
 
@@ -110,12 +109,8 @@ async def open_today(
             hydrated = await shop_service._hydrate(session, [st.shop_product.id])
             cards = shop_service.cards_for(storage, hydrated, [st.shop_product.id])
             if cards:
-                origin = wording.city_from(user.city)  # «из Москвы»
                 shop_slot = TodayShopSlot(
-                    role=st.shop_role,
-                    group_key=st.shop_group,
-                    product=cards[0],
-                    where=f"в магазинах {origin.removeprefix('из ')}" if origin else "в магазинах",
+                    role=st.shop_role, group_key=st.shop_group, product=cards[0]
                 )
         kind = st.look.kind if st.look.kind in ("onboarding", "daily", "week") else "daily"
         look_out = TodayLook(

@@ -38,11 +38,13 @@ from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.models.category import Category
 from app.models.enums import ItemSize, LookSlot, ShopInteractionOutcome
+from app.models.shop import ShopProduct
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.shop import (
+    SKIP_GESTURES,
     ShopDecisionIn,
-    ShopDuelRead,
     ShopFavoriteResponse,
     ShopFeedPage,
     ShopFilters,
@@ -57,6 +59,7 @@ from app.schemas.shop import (
     ShopSearchParsed,
     ShopSkipIn,
     ShopStoreRead,
+    ShopViewsIn,
     ShopWardrobeIn,
     ShopWardrobeResponse,
 )
@@ -70,10 +73,12 @@ from app.services import (
     shop_search,
     shop_service,
     shop_signal_service,
+    wardrobe_home,
     wardrobe_service,
     weather,
     weather_score,
 )
+from app.services.autopost import wording
 from app.services.shop_service import FeedFilters
 from app.services.weather import WeatherProvider
 from app.shop.connectors.base import tokens
@@ -105,6 +110,9 @@ async def _limit(redis: RedisDep, user_id: int, action: str) -> None:
     except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации ленты
         _log.warning("shop action rate-limit skipped: Valkey unavailable")
 
+
+#: Группы, которыми лента с опорой (13к) сужает выдачу — те же, что у дополнений образа.
+FeedGroup = Literal["TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "FOOTWEAR", "BAGS", "ACCESSORIES"]
 
 #: Текст запроса едет ЗАГОЛОВКОМ, а не параметром URL (security 04.10, H-1): строку запроса
 #: uvicorn и прокси пишут в access-лог целиком, оттуда она уходит в Loki на 30 дней рядом с
@@ -178,11 +186,31 @@ async def feed(
     # 2 000 ₽» молча продолжалось бы товарами дороже. Новое приложение шлёт `stages=true` всегда.
     stages: Annotated[bool, Query()] = False,
     search_query: SearchHeader = None,
+    # Волна 2, лента с опорой (13к): «Сумка к пальто», «Низ и обувь к свитеру» — группы дополнения
+    # раскрываются в атомики здесь, дальше это обычный фильтр категорий (решения с `filtered`).
+    groups: Annotated[list[FeedGroup] | None, Query(max_length=7)] = None,
+    # Волна 2, «Похожие» (13ж): лента того же атомика, что у товара. Сам товар в выдачу не идёт.
+    similar_to: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
 ) -> ShopFeedPage:
     # Security 24.09 (M-3): каждая страница считает оконную функцию по всему каталогу — чтение
     # под тем же лимитером, что запись, своим действием и своим (щедрее) потолком.
     await _limit(redis, user.id, "feed")
     _no_store(response)
+    similar_title: str | None = None
+    if similar_to is not None:
+        atom = await session.scalar(
+            select(ShopProduct.category_key).where(ShopProduct.id == similar_to)
+        )
+        if atom:
+            categories = list(dict.fromkeys([*(categories or []), atom]))
+            word = wording.category_singular(atom)
+            if word:
+                similar_title = f"Похожие на {wardrobe_home.this_accusative(word)}"
+    if groups:
+        group_atoms = list(
+            await session.scalars(select(Category.key).where(Category.group_key.in_(groups)))
+        )
+        categories = list(dict.fromkeys([*(categories or []), *group_atoms])) or None
     filters = _feed_filters(
         categories=categories,
         sizes=sizes,
@@ -208,6 +236,10 @@ async def feed(
         redis=redis,
         service_account=bool(user.is_seed or user.is_moderator),
     )
+    if similar_to is not None:
+        # «Похожие на это платье» без самого платья: оно уже на экране под шапкой.
+        page.items = [it for it in page.items if it.id != similar_to]
+        page.title = similar_title
     if not cursor:
         await session.commit()  # `shop_feed_loaded` — первая страница = открытие ленты
         # Запрос в профиль — ОТДЕЛЬНОЙ транзакцией после коммита событий (security 04.10, M-1,
@@ -550,6 +582,21 @@ async def photos(
     return Response(status_code=202)
 
 
+@router.post("/views", status_code=204, response_class=Response)
+async def views(
+    body: ShopViewsIn, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    """Пакет показов вертикальной ленты без строки решения (`11-wave2-spec.md` 5.1 п. 6), раз в
+    страницу. Движок ранжирования таблицу не читает — она для реплея весов и отношения к ε. Ретрай
+    пакета может задвоить строки: сводка считает показы с дедупом по (человек, товар,
+    `session_seq`). Собирается только при включённом сборе сигналов (D-127), как журнал решений."""
+    await _limit(redis, user.id, "views")
+    if body.views and get_settings().feed_signals_enabled:
+        await shop_signal_service.record_views(session, user_id=user.id, views=body.views)
+        await session.commit()
+    return Response(status_code=204)
+
+
 @router.post("/products/{product_id}/skip", status_code=204, response_class=Response)
 async def skip(
     product_id: int,
@@ -562,12 +609,30 @@ async def skip(
     # этом не пишется ни в `shop_swipe_lefts`, ни в журнал. Повтор после Retry-After — забота
     # клиента (идемпотентность держит upsert: повтор уже скрытого — не новое решение, строки нет).
     await _limit(redis, user.id, "skip")
+    gesture = body.gesture if body is not None and body.gesture in SKIP_GESTURES else None
+    if gesture == "dismiss":
+        # Крестик на сохранённой (5.1 п. 2): снимаем сердце здесь же, той же транзакцией. Двумя
+        # запросами из клиентской очереди (по ключу карточки) снятие сердца могло потеряться, и
+        # сердце перебивало бы крестик.
+        _n, unhearted = await shop_service.favorite_remove(
+            session, user_id=user.id, product_id=product_id
+        )
+        if unhearted:
+            await shop_signal_service.record_decision(
+                session,
+                user_id=user.id,
+                product_id=product_id,
+                outcome=ShopInteractionOutcome.UNHEART,
+                body=body,
+                redis=redis,
+            )
     # M14: тело необязательное — голый POST старых линий OTA даёт filtered = NULL (полный вес).
     _until, fresh = await shop_service.skip(
         session,
         user_id=user.id,
         product_id=product_id,
         filtered=body.filtered if body is not None else None,
+        gesture=gesture,
     )
     if fresh:
         await shop_signal_service.record_decision(
@@ -582,50 +647,6 @@ async def skip(
         )
     await session.commit()
     return Response(status_code=204)
-
-
-#: Дуэль (05.10): сколько сердечек сессии клиент присылает свежими, и сколько живут показанные
-#: пары. 90 дней: «пара не повторяется» по холсту, а вечный набор на человека — лишняя память.
-DUEL_FRESH_MAX = 10
-DUEL_SEEN_TTL_SEC = 90 * 86_400
-
-
-def _duel_seen_key(user_id: int) -> str:
-    return f"shop:duel:seen:{user_id}"
-
-
-@router.get("/duel", response_model=ShopDuelRead | None)
-async def duel(
-    user: CurrentUser,
-    session: SessionDep,
-    storage: StorageDep,
-    redis: RedisDep,
-    fresh: Annotated[list[StoreId], Query(min_length=1, max_length=DUEL_FRESH_MAX)],
-) -> ShopDuelRead | None:
-    """Пара для карточки-дуэли в колоде Shop (владелец 04–05.10). `fresh` — товары, сохранённые
-    в этой сессии, новые первыми. `null` — пары нет, дуэль не ставится.
-
-    Показанные пары помнятся в Valkey (best-effort, как лимитер): упавший брокер в худшем случае
-    повторит пару, а не уронит ленту."""
-    await _limit(redis, user.id, "duel")
-    key = _duel_seen_key(user.id)
-    try:
-        seen = {m.decode() if isinstance(m, bytes) else str(m) for m in await redis.smembers(key)}  # type: ignore[misc]
-    except Exception:  # noqa: BLE001
-        seen = set()
-    pair = await shop_service.duel_pair(
-        session, user_id=user.id, fresh_ids=fresh, seen=seen, storage=storage
-    )
-    if pair is None:
-        return None
-    left, right = pair
-    try:
-        await redis.sadd(key, shop_service.duel_pair_key(left.id, right.id))  # type: ignore[misc]
-        await redis.expire(key, DUEL_SEEN_TTL_SEC)
-        await _trim_set(redis, key)
-    except Exception:  # noqa: BLE001
-        _log.warning("shop duel: seen pairs not stored, Valkey unavailable")
-    return ShopDuelRead(left=left, right=right)
 
 
 #: Образы, уже унесённые в гардероб с карточки (05.10): «образ уже сохранён — карточку этого
@@ -707,14 +728,12 @@ async def look_card_apply(
     require_wardrobe_enabled()
     await _limit(redis, user.id, "wardrobe")
     s = get_settings()
-    # Сначала всё дешёвое, потом всё дорогое (security 05.10, M-1): кап образов, состав и
+    # Сначала всё дешёвое, потом всё дорогое (security 05.10, M-1): состав и
     # владение своими вещами проверяются ДО того, как товары поедут с CDN магазина в S3 и спишут
     # квоту. Иначе отказ на капе каждый раз оставлял бы в хранилище осиротевшие кадры.
     for m in body.members:
         if (m.wardrobe_item_id is None) == (m.product_id is None):
             raise AppError("look_member_invalid", "Вещь образа задана неверно.", 422)
-    if await look_service._looks_count(session, user.id) >= s.wardrobe_max_looks:
-        raise AppError("wardrobe_looks_full", f"У тебя уже {s.wardrobe_max_looks} образов.", 422)
     own_ids = {m.wardrobe_item_id for m in body.members if m.wardrobe_item_id is not None}
     if own_ids:
         mine = set(
@@ -749,9 +768,7 @@ async def look_card_apply(
             placed.append((wi.id, m.slot))
         elif m.wardrobe_item_id is not None:
             placed.append((m.wardrobe_item_id, m.slot))
-    look = await look_service.create_look(
-        session, user_id=user.id, title=body.title, max_looks=s.wardrobe_max_looks
-    )
+    look = await look_service.create_look(session, user_id=user.id, title=body.title)
     for wi_id, slot in placed:
         await look_service.set_item(
             session,
@@ -783,34 +800,36 @@ async def look_card_apply(
 
 
 @router.get("/missed", response_model=list[ShopMissedRead])
-async def missed(
-    user: CurrentUser, session: SessionDep, storage: StorageDep
-) -> list[ShopMissedRead]:
-    """Полка «Мимо» в избранном (05.10): свежие свайпы влево в ленте Shop, новые первыми. Окно и
-    потолок те же, что у вещей Даром (`GET /swipes/missed`)."""
-    s = get_settings()
-    rows = await shop_service.list_missed(
-        session,
-        user_id=user.id,
-        within_hours=s.swipe_missed_window_hours,
-        limit=s.swipe_missed_max,
-        storage=storage,
-    )
-    return [ShopMissedRead(product=card, swiped_left_at=at) for card, at in rows]
+async def missed(user: CurrentUser) -> list[ShopMissedRead]:
+    """Полка «Мимо» снята (решение владельца 15.10, `04-feed-vertical-signals.md` решение 7):
+    вернуть пролистнутое или убранное крестиком — листнуть назад. Пустой 200 — старым клиентам
+    (`06-build-plan.md` §4), их полка просто пустеет."""
+    _ = user
+    return []
 
 
 @router.post("/products/{product_id}/reclaim", status_code=204, response_class=Response)
 async def reclaim(
     product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
 ) -> Response:
-    """Вернуть смахнутый товар в ленту с полки «Мимо». Без цены, как у вещей; анти-DoS потолок
-    тот же, что у остальных записей Shop (security 05.10, L-1)."""
+    """Снять крестик: вернуть скрытый товар в ленту (2.0 — повторный тап по залитому крестику,
+    листнув назад; 1.x — полка «Мимо»). Анти-DoS потолок тот же, что у остальных записей Shop
+    (security 05.10, L-1). Журнал получает `UNSKIP`: иначе отменённый крестик учил бы профиль с
+    полным весом (гейт data-scientist 20.10)."""
     await _limit(redis, user.id, "reclaim")
     await shop_service.reclaim(
         session,
         user_id=user.id,
         product_id=product_id,
         within_hours=get_settings().swipe_missed_window_hours,
+    )
+    await shop_signal_service.record_decision(
+        session,
+        user_id=user.id,
+        product_id=product_id,
+        outcome=ShopInteractionOutcome.UNSKIP,
+        body=None,
+        redis=redis,
     )
     await session.commit()
     return Response(status_code=204)
@@ -838,6 +857,8 @@ async def out(
         product_id=product_id,
         sku_id=body.sku_id if body else None,
         subid=_subid(token),
+        surface=body.entry if body else None,
+        explore=body.explore if body else None,
     )
     await session.commit()
     # D-0.49 фаза B: намерение «ушла в магазин» пишется ЗДЕСЬ, где `user.id` и так есть, и

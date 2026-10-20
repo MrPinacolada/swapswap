@@ -228,7 +228,7 @@
     "FlowFeed.dc.html": {
       "h": 4896,
       "title": "Магазины: лента",
-      "w": 3954,
+      "w": 5454,
       "x": -120,
       "y": 17724
     },
@@ -1273,6 +1273,38 @@
       "w": 2040,
       "h": 1274,
       "title": "Прибыль в месяц от числа пользователей"
+    },
+    "FeedSavedFirst.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13г′ · Первое сердце",
+      "w": 390,
+      "x": 3750,
+      "y": 19228
+    },
+    "FeedDismiss.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13с · Не моё",
+      "w": 390,
+      "x": 4500,
+      "y": 19228
+    },
+    "FeedLookCard.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13т · Вставка: собрали образ",
+      "w": 390,
+      "x": 3000,
+      "y": 21636
+    },
+    "FeedPushAsk.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13у · Вставка: включить уведомления",
+      "w": 390,
+      "x": 3750,
+      "y": 21636
     }
   },
   "createdOnFiles": {
@@ -1436,6 +1468,8 @@
     "FeedTall.dc.html",
     "FeedNew.dc.html",
     "FeedSaved.dc.html",
+    "FeedSavedFirst.dc.html",
+    "FeedDismiss.dc.html",
     "FeedInWardrobe.dc.html",
     "FeedTryOn.dc.html",
     "FeedTryOnDone.dc.html",
@@ -1448,6 +1482,8 @@
     "FeedSoldOut.dc.html",
     "FeedEnd.dc.html",
     "FeedOffline.dc.html",
+    "FeedLookCard.dc.html",
+    "FeedPushAsk.dc.html",
     "FlowProfile.dc.html",
     "Profile.dc.html",
     "ProfileBottom.dc.html",

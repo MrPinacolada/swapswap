@@ -214,7 +214,8 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
       /export interface FavoriteProduct extends ShopProductCard \{/,
     );
     const own = pyFields(PY, 'FavoriteProductRead');
-    expect(own).toEqual(['saved_price', 'current_price', 'price_drop', 'sold_out', 'seen']);
+    // Волна 2 (Шкаф «Из магазинов»): атомик для чипов групп и сколько образов с вещью.
+    expect(own).toEqual(['saved_price', 'current_price', 'price_drop', 'sold_out', 'seen', 'category_key', 'looks_count']);
     const inherited = pyFields(readPy('schemas/shop.py'), 'ShopProductCard');
     const front = tsFields(TS, 'FavoriteProduct');
     for (const f of [...inherited, ...own]) expect(front).toContain(f);
@@ -247,7 +248,16 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
         kind: 'product',
         saved_at: '2026-09-21T10:00:00Z',
         item: null,
-        product: { ...card, saved_price: 8999, current_price: 7999, price_drop: 1000, sold_out: true, seen: false },
+        product: {
+          ...card,
+          saved_price: 8999,
+          current_price: 7999,
+          price_drop: 1000,
+          sold_out: true,
+          seen: false,
+          category_key: 'OUTERWEAR_COAT',
+          looks_count: 2,
+        },
       },
     ]);
     expect(rows[0]?.product).toEqual({
@@ -257,6 +267,8 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
       price_drop: 1000,
       sold_out: true,
       seen: false,
+      category_key: 'OUTERWEAR_COAT',
+      looks_count: 2,
     });
   });
 });
@@ -297,6 +309,9 @@ describe('терпимый парсер держит полный ответ п�
       erid: '2VtzqxABC',
       store: { id: 3, name: 'магазин', legal_name: 'ООО Магазин', inn: '7700000000', site_url: 'https://shop.example', conditions_text: null },
       destination_host: 'shop.example',
+      // Волна 2: «✓ Твой размер M есть» и сердце с сервера.
+      my_size: { label: 'M' },
+      saved: true,
     };
     expect(parseProductDetail(detail)).toEqual(detail);
   });

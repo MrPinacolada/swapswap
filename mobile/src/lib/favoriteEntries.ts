@@ -39,6 +39,9 @@ export function parseFavoriteProduct(raw: unknown): FavoriteProduct {
     sold_out: r.sold_out === true,
     // `seen` у старого бэка нет; «просмотрен» — безопасный дефолт: он ничего не зажигает.
     seen: r.seen !== false,
+    // Шкаф 2.0, «Из магазинов» (волна 2): чипы категорий и «В образах · N».
+    category_key: str(r.category_key) ?? null,
+    looks_count: int(r.looks_count, 0),
   };
 }
 

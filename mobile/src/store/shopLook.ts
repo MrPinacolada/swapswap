@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { getShopLookCard } from '../api/shop';
-import { duelIndex } from '../lib/shopDuel';
+import { insertIndex } from '../lib/shopInserts';
 import { canLookToday, noteInsertShown } from '../lib/shopInsertQuota';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
@@ -27,7 +27,7 @@ export interface LookSlotState {
  * Карточка образа в колоде Shop (владелец 04–05.10, холст кадры 12–13). Образ собирает сервер
  * (`GET /shop/look-card`); здесь — когда её поставить и что с ней сейчас.
  *
- * Одна за сессию, не раньше 8-й карточки, не ближе пяти товаров к другим вставкам (`duelIndex`).
+ * Одна за сессию, не раньше 8-й карточки, не ближе пяти товаров к другим вставкам (`insertIndex`).
  * Пуш «Новый образ» сюда не ведёт: он открывает отдельный экран `ShopLook` (владелец 07.10:
  * карточка, вставшая через несколько свайпов, после тапа по пушу выглядела как «образа нет»).
  */
@@ -103,7 +103,7 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
         }
         if (get().slot || get().gen !== gen) return;
         noteInsertShown('look');
-        const index = duelIndex(ctx.swipedAt(), ctx.lastInsert());
+        const index = insertIndex(ctx.swipedAt(), ctx.lastInsert());
         ctx.placed(index);
         track('client:shop_look_card_shown', counts(card));
         set({

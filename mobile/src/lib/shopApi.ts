@@ -10,8 +10,8 @@
  */
 import type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from '../types/shop';
 import type {
+  ShopCardReason,
   ShopDetailAxis,
-  ShopDuel,
   ShopLookCard,
   ShopLookMember,
   PostLook,
@@ -45,6 +45,8 @@ export function buildShopFeedQuery(q: ShopFeedQuery): string {
   for (const s of q.sizes ?? []) p.append('sizes', s);
   if (q.price_max != null) p.set('price_max', String(q.price_max));
   for (const id of q.stores ?? []) p.append('stores', String(id));
+  for (const g of q.groups ?? []) p.append('groups', g);
+  if (q.similar_to != null) p.set('similar_to', String(q.similar_to));
   appendScope(p, q);
   // Стадии ослабления (вариант Б) сервер включает только по этому параметру (гейты 04.10, блокер
   // B1). Это технический признак версии приложения, а не согласие человека: сборки до поиска
@@ -223,6 +225,35 @@ export function parseFeedExplore(raw: unknown): Map<number, boolean> {
   return out;
 }
 
+/** Строка «почему» по карточкам (волна 2, 6.2): нет поля — нет строки. */
+/** Заголовок «Похожих» (13ж); пустой или не строка — null, шапка скажет просто «Похожие». */
+export function parseFeedTitle(raw: unknown): string | null {
+  const t = str(obj(raw).title);
+  return t ? t : null;
+}
+
+export function parseFeedReasons(raw: unknown): Map<number, ShopCardReason> {
+  const r = obj(raw);
+  const out = new Map<number, ShopCardReason>();
+  for (const it of Array.isArray(r.items) ? r.items : []) {
+    const c = obj(it);
+    const id = num(c.id);
+    const reason = c.reason != null ? obj(c.reason) : null;
+    const title = reason ? str(reason.title) : null;
+    if (id != null && reason && title) {
+      const thumbs = (Array.isArray(reason.thumbs) ? reason.thumbs : [])
+        .map((t) => obj(t))
+        .flatMap((t) => {
+          const url = str(t.url);
+          return url ? [{ url, own: t.own === true }] : [];
+        })
+        .slice(0, 3);
+      out.set(Math.round(id), { look_id: int(reason.look_id), title, sub: str(reason.sub) ?? '', thumbs });
+    }
+  }
+  return out;
+}
+
 export function parseFeedPage(raw: unknown): ShopFeedPage {
   const r = obj(raw);
   const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
@@ -235,6 +266,7 @@ export function parseFeedPage(raw: unknown): ShopFeedPage {
     total: num(r.total) != null ? int(r.total) : null,
     stage: int(r.stage),
     boundary: b && dropped.length > 0 ? { dropped, next_count: int(b.next_count) } : null,
+    title: parseFeedTitle(raw),
   };
 }
 
@@ -321,6 +353,11 @@ export function parseProductDetail(raw: unknown): ShopProductDetail {
     erid: str(r.erid),
     store: parseStoreDetailBrief(r.store),
     destination_host: str(r.destination_host),
+    my_size: (() => {
+      const label = str(obj(r.my_size).label);
+      return label ? { label } : null;
+    })(),
+    saved: r.saved === true,
   };
 }
 
@@ -405,16 +442,6 @@ export function parseFilters(raw: unknown): ShopFilters {
 export function parseWardrobeToggle(raw: unknown): ShopWardrobeResponse {
   const r = obj(raw);
   return { in_wardrobe: r.in_wardrobe === true, wardrobe_item_id: num(r.wardrobe_item_id) };
-}
-
-/** `GET /shop/missed`: мусорные строки (нет id товара или времени) отбрасываются, а не роняют полку. */
-export function parseShopDuel(raw: unknown): ShopDuel | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.left !== 'object' || r.left === null || typeof r.right !== 'object' || r.right === null) {
-    return null;
-  }
-  return { left: parseProductCard(r.left), right: parseProductCard(r.right) };
 }
 
 const LOOK_KINDS = new Set(['own', 'saved', 'shop']);

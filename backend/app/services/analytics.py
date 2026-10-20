@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.user import User, is_admin_phone
+from app.schemas.shop import SHOP_OUT_ENTRIES
 from app.services import activity, push_copy
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
@@ -472,23 +473,6 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         "client:shop_swipe_left",
         "client:shop_filter_applied",
         "client:shop_view",
-        # Карточка-дуэль в колоде Shop (05.10, холст «Shop: дуэль»). Без id товаров (D-60):
-        #   client:shop_duel_shown — показ; props: {slot: 1|2}
-        #   client:shop_duel_pick  — выбор; props: {side: left|right, cheaper: bool,
-        #                            via: photo|label}
-        #   client:shop_duel_both  — «Обе нравятся»
-        #   client:shop_duel_skip  — свайп пары; props: {dir: left|right}
-        #   client:shop_duel_next  — свайп с карточки итога; props: {dir}. Тут же проигравшая
-        #                            уходит из сохранённых (обычный DELETE favorite).
-        #   client:shop_duel_undo  — «Передумала» на итоге: назад к паре
-        # Уход в магазин с итога — обычный `POST /out` с `entry = duel` (`shop_out_clicks` +
-        # почасовой `shop_out_context`).
-        "client:shop_duel_shown",
-        "client:shop_duel_pick",
-        "client:shop_duel_both",
-        "client:shop_duel_skip",
-        "client:shop_duel_next",
-        "client:shop_duel_undo",
         # Карточка образа в колоде Shop (05.10, холст кадры 12–13). Числа, без id (D-60):
         #   client:shop_look_card_shown — показ; props: {own_items, saved_items, shop_items}
         #   client:shop_look_card_tryon — «Примерить в гардеробе»; props: {saved_items_added}
@@ -973,7 +957,8 @@ _PUSH_TRIGGERS = frozenset(
         "today_row",
     }
 )
-_PUSH_VIA = frozenset({"button", "swipe"})
+# `scroll` — вертикальная лента 2.0 (волна 2): просьбу пролистнули дальше, это её «не сейчас».
+_PUSH_VIA = frozenset({"button", "swipe", "scroll"})
 #: Откуда открыт полный экран товара Shop (контракт мобильной линии 12.10).
 PRODUCT_OPEN_SOURCES = frozenset(
     {
@@ -985,7 +970,6 @@ PRODUCT_OPEN_SOURCES = frozenset(
         "look",
         "search",
         "store",
-        "duel",
         "deeplink",
     }
 )
@@ -1176,18 +1160,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
     "client:shop_view": PropSchema(
         {"position": frozenset({"main", "kids"}), "source": frozenset({"open", "switcher"})}
     ),
-    "client:shop_duel_shown": PropSchema({"slot": _Int(1, 1000)}),
-    "client:shop_duel_pick": PropSchema(
-        {
-            "side": frozenset({"left", "right"}),
-            "cheaper": _BOOL,
-            "via": frozenset({"photo", "label"}),
-        }
-    ),
-    "client:shop_duel_both": PropSchema({}),
-    "client:shop_duel_skip": PropSchema({"dir": frozenset({"left", "right"})}),
-    "client:shop_duel_next": PropSchema({"dir": frozenset({"left", "right"})}),
-    "client:shop_duel_undo": PropSchema({}),
     "client:shop_look_card_shown": PropSchema(
         {"own_items": _COUNT, "saved_items": _COUNT, "shop_items": _COUNT}
     ),
@@ -1237,6 +1209,8 @@ _SURFACES = frozenset(
     {"feed", "today", "look", "missing", "stylist", "stars", "saved", "search", "wardrobe"}
 )
 _WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
+#: Входы ухода в магазин (`schemas.shop.SHOP_OUT_ENTRIES`) — словарь шторки «В магазин».
+_OUT_SURFACES = SHOP_OUT_ENTRIES
 #: Волна 1 (PM 19.10): время шага и до ответа — бакетом, без миллисекунд (как `feed_view`).
 _T_BUCKET = frozenset({"lt5", "5_15", "15_30", "30_60", "gt60"})
 EVENTS_2_0: dict[str, PropSchema] = {
@@ -1306,6 +1280,20 @@ EVENTS_2_0: dict[str, PropSchema] = {
     "client:subscription_cancel": _closed({}),
     "client:fit_set": _closed({}),
     "client:consent_renewed": _closed({}),
+    # Волна 2 (`11-wave2-spec.md` 2.6, 4.2). Шкаф: стадия по своим вещам и числа половин; какая
+    # половина открыта; строка «не хватает» и лесенка; откуда начат образ. Без id вещей.
+    "client:wardrobe_open": _closed(
+        {"stage": frozenset({"empty", "few", "full"}), "own": _SMALL, "shop": _SMALL}
+    ),
+    "client:wardrobe_half": _closed({"half": frozenset({"mine", "shop"})}),
+    "client:wardrobe_missing_shown": _closed({}),
+    "client:wardrobe_missing_tap": _closed({}),
+    "client:wardrobe_ladder_tap": _closed({}),
+    "client:wardrobe_compose_start": _closed({"from": frozenset({"shelf", "all", "item"})}),
+    # Шторка перехода «В магазин» (13и): лишний шаг до магазина — без отдельного счёта отказ на
+    # шторке читался бы как потеря интереса. Без товара: уход к товару с человеком не связываем
+    # (D-60), вход — тот же словарь, что `shop_out_clicks.surface`.
+    "client:shop_go_sheet": _closed({"surface": _OUT_SURFACES}),
 }
 CLIENT_EVENT_ALLOWLIST = CLIENT_EVENT_ALLOWLIST | frozenset(EVENTS_2_0)
 CLIENT_PROP_SCHEMAS.update(EVENTS_2_0)

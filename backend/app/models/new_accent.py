@@ -56,11 +56,24 @@ class ShopView(Base, IdCreatedMixin):
     gesture: Mapped[str | None] = mapped_column(String(12))
     returns: Mapped[int | None] = mapped_column(SmallInteger)
     ui: Mapped[str | None] = mapped_column(String(8))
+    # Волна 2 (w2-m1): без них реплей через 3 недели не соберётся (гейт data-scientist 20.10) —
+    # отношение к ε делится по ε-показам, страницам и входам, «почему» исключается, скорость жеста
+    # — как у решения. Сюда же пишутся показы с плюсом без сердца («Примерить», «Похожие»,
+    # шторка), но не сам уход в магазин (D-60).
+    explore: Mapped[bool | None] = mapped_column(Boolean)
+    page: Mapped[int | None] = mapped_column(SmallInteger)
+    source: Mapped[str | None] = mapped_column(String(16))
+    reason_kind: Mapped[str | None] = mapped_column(String(12))
+    exit_v: Mapped[int | None] = mapped_column(Integer)
 
     __table_args__ = (
         Index("ix_shop_views_created", "created_at"),
         Index("ix_shop_views_user", "user_id"),
     )
+
+
+#: Колонки просмотров, которые живут 14 дней (как `POSITION_COLUMNS` журнала решений).
+SHOP_VIEW_POSITION_COLUMNS: tuple[str, ...] = ("session_seq", "explore", "page")
 
 
 # ── m2: дневная сводка колоды без людей (решение 9, 04 §6–§7) ────────────────────────────────

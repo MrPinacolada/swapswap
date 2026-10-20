@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -24,17 +24,6 @@ from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.wardrobe_item import WardrobeItem
 from app.services import wardrobe_service
-
-
-async def _looks_count(session: AsyncSession, user_id: int) -> int:
-    """Сколько у человека СОХРАНЁННЫХ образов. `daily_on IS NULL` — не фильтр «на всякий
-    случай», а само определение: образы дня в кап не входят."""
-    total = await session.scalar(
-        select(func.count())
-        .select_from(Look)
-        .where(Look.user_id == user_id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
-    )
-    return total or 0
 
 
 async def _owned_look(
@@ -85,30 +74,46 @@ async def _editable_look(
     return look
 
 
-async def create_look(
-    session: AsyncSession, *, user_id: int, title: str | None, max_looks: int
-) -> Look:
-    """Сохранённый образ. Кап считает ТОЛЬКО их: образы дня живут в той же таблице (см. docstring
-    `Look`), и если бы они шли в зачёт, ежедневные подсказки забили бы 20 слотов за три недели и
-    человек перестал бы сохранять свои."""
-    if await _looks_count(session, user_id) >= max_looks:
-        raise AppError("wardrobe_looks_full", f"У тебя уже {max_looks} образов.", 422)
+async def create_look(session: AsyncSession, *, user_id: int, title: str | None) -> Look:
+    """Сохранённый образ. Потолка нет (решение владельца 14.10, волна 2): ежедневные «Нравится»
+    копятся без лимита, хранение и цена — вместе с подпиской."""
     look = Look(user_id=user_id, title=title.strip() if title else None)
     session.add(look)
     await session.flush()
     return look
 
 
-async def list_looks(session: AsyncSession, *, user_id: int) -> list[Look]:
+#: Полка без `limit` (волна 2): потолок образов снят, и без предела список рос бы бесконечно,
+#: а каждый кадр на чтении подписывается (presign). Старые клиенты больше двадцати и не показывали.
+LOOKS_PAGE_MAX = 100
+
+
+async def list_looks(
+    session: AsyncSession, *, user_id: int, limit: int | None = None, before_id: int | None = None
+) -> list[Look]:
     """Лукбук — только сохранённые. Образы дня в него не попадают: человек их не собирал, и
-    видеть в своей коллекции тридцать вчерашних подсказок он не должен."""
-    rows = await session.scalars(
+    видеть в своей коллекции тридцать вчерашних подсказок он не должен. Новые сверху; страница —
+    `limit` образов с id меньше `before_id` (волна 2, «Все образы»)."""
+    q = (
         select(Look)
         # Волна 1 (§4): скрытый образ входа («Не очень») в лукбуке не показываем.
         .where(Look.user_id == user_id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
         .order_by(Look.id.desc())
+        .limit(min(limit or LOOKS_PAGE_MAX, LOOKS_PAGE_MAX))
     )
-    return list(rows)
+    if before_id is not None:
+        q = q.where(Look.id < before_id)
+    return list(await session.scalars(q))
+
+
+async def source_kinds(session: AsyncSession, looks: list[Look]) -> dict[int, str]:
+    """Вид исходного образа у копий «Нравится» (`src_look_id`): день, неделя, вход. Исходный
+    образ уже вычищен — ключа нет, копия просто «Понравился»."""
+    src_ids = {lk.src_look_id for lk in looks if lk.src_look_id is not None}
+    if not src_ids:
+        return {}
+    rows = await session.execute(select(Look.id, Look.kind).where(Look.id.in_(src_ids)))
+    return {int(i): str(k) for i, k in rows.all()}
 
 
 async def get_look(session: AsyncSession, *, user_id: int, look_id: int) -> Look:
@@ -297,7 +302,7 @@ async def set_mannequin(session: AsyncSession, *, user_id: int, look_id: int, on
 
 
 async def copy_look(
-    session: AsyncSession, *, user_id: int, look_id: int, max_looks: int
+    session: AsyncSession, *, user_id: int, look_id: int
 ) -> tuple[Look, str | None]:
     """D-119: положить образ дня к себе. Возвращает новый образ и ключ кадра-ИСТОЧНИКА.
 
@@ -328,9 +333,6 @@ async def copy_look(
     )
     if existing is not None:
         return existing, None  # кадр уже скопирован при первом сохранении
-
-    if await _looks_count(session, user_id) >= max_looks:
-        raise AppError("wardrobe_looks_full", f"У тебя уже {max_looks} образов.", 422)
 
     copy = Look(
         user_id=user_id,

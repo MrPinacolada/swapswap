@@ -75,6 +75,9 @@ export type RootStackParamList = {
   FeedbackCompose: undefined;
   // D-66 слайс-2: сохранённые образы (drill-in из гардероба).
   Looks: undefined;
+  // SWAP 2.0, волна 2: карточка образа (11г) и «Все образы» (11в) Шкафа 2.0.
+  LookCard2: { lookId: number };
+  AllLooks2: undefined;
   // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =
   // draft-режим: лук создаётся на сервере лениво, при первом размещении/имени (Ателье-редизайн).
   // prefillItemId (D-107, §3.7): вход «Собрать образ с этой вещью» из шторки вещи — драфт
@@ -98,6 +101,8 @@ export type RootStackParamList = {
   ShopProduct: {
     id: number;
     saved?: boolean;
+    /** Волна 2: на сколько подешевело с сохранения (из «Из магазинов»), для строки под ценой. */
+    drop?: number | null;
     from?: ShopWardrobeEntry;
     source: ProductOpenSource;
   };
@@ -133,8 +138,33 @@ export type TabParamList = {
   Today: undefined;
   Add: undefined;
   Style: undefined;
-  Shops: undefined;
+  // Волна 2: лента с опорой (13к) — из строки «не хватает» Шкафа, «Подобрать к ней», слота «Сегодня».
+  Shops: { query?: ShopsQuery; similar?: ShopsSimilar } | undefined;
 };
+
+/** Лента 13ж «‹ Похожие на это платье»: тот же атомик, признаки исходной вещи (`fixed`). */
+export interface ShopsSimilar {
+  productId: number;
+  title: string;
+  photo?: string;
+  seq?: number;
+}
+
+/** Лента 13к «‹ Сумка к пальто»: опора — её вещь, группы — чего не хватает. `seq` отличает
+ *  повторный вход с той же опорой. */
+export interface ShopsQuery {
+  anchorId: number;
+  /** Группы выдачи (`GET /shop/feed?groups=`): «Сумка к пальто» — одна, «Низ и обувь» — две. */
+  groups: string[];
+  /** Шапка: «Сумка к пальто». */
+  title: string;
+  /** Строка на карточках: «К твоему пальто» · «её не хватало». */
+  reasonTitle: string;
+  reasonSub?: string;
+  /** Миниатюра опоры в шапке. */
+  anchorPhoto?: string;
+  seq?: number;
+}
 
 export type Onboarding2ParamList = {
   OnbDeck: undefined;

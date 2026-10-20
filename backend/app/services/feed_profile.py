@@ -249,11 +249,25 @@ class PopStats:
         if total_n <= 0:
             return 1.0
         mean = sum(r * n for r, n in self.coec.values()) / total_n
-        bucket = "1_10" if seq <= 10 else ("11_30" if seq <= 30 else "31_plus")
-        hit = self.coec.get(bucket)
+        hit = self.coec.get(coec_bucket(seq))
+        if hit is None and seq > 30:
+            hit = self.coec.get("31_plus")  # кривая до волны 2: один хвостовой бакет
         if hit is None or mean <= 0:
             return 1.0
         return min(max(hit[0] / mean, 0.5), 2.0)
+
+
+#: Бакеты глубины сессии кривой усталости (`04-feed-vertical-signals.md` §3 п. 12): номер показа
+#: в вертикальной ленте растёт быстрее, чем в колоде, поэтому хвост разбит на два.
+COEC_BUCKETS: Final = ("1_10", "11_30", "31_60", "61_plus")
+
+
+def coec_bucket(seq: int) -> str:
+    if seq <= 10:
+        return "1_10"
+    if seq <= 30:
+        return "11_30"
+    return "31_60" if seq <= 60 else "61_plus"
 
 
 def pop_to_mapping(pop: PopStats) -> dict[str, str]:
@@ -282,13 +296,16 @@ def parse_pop(raw: Mapping[str, str], coec_raw: Mapping[str, str]) -> PopStats:
         except ValueError:
             continue
     coec: dict[str, tuple[float, float]] = {}
-    for name in ("1_10", "11_30", "31_plus"):
+    for name in (*COEC_BUCKETS, "31_plus"):
         rate, n = coec_raw.get(f"rate:{name}"), coec_raw.get(f"n:{name}")
         if rate and n:
             try:
                 coec[name] = (float(rate), float(n))
             except ValueError:
                 continue
+    if "31_60" in coec or "61_plus" in coec:
+        # Хвост до волны 2 (`31_plus`) не считаем вместе с новыми бакетами — двойной счёт в среднем.
+        coec.pop("31_plus", None)
     return PopStats(
         rates=rates,
         dwell={k: (dwell_m[k], dwell_p[k]) for k in dwell_m if k in dwell_p},
@@ -360,6 +377,13 @@ class Ev:
     # (`scope_fixed`): они такому решению не кредитуются (правило против петли).
     sattrs: tuple[tuple[str, str], ...] = ()
     fixed: tuple[str, ...] = ()
+    # Вертикальная лента 2.0 (волна 2, 5.1 п. 3): жест скипа (`scroll` / `dismiss`) и скорость
+    # жеста, унёсшего вещь (pt/с). У Даром и старых клиентов — None.
+    gesture: str | None = None
+    exit_v: int | None = None
+    # Эпоха интерфейса строки Shop (`deck` / `vertical`, NULL — колода старого клиента): нормы
+    # внимания считаются только по текущей эпохе (5.1 п. 10, `in_epoch`).
+    ui: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,10 +424,26 @@ def dwell_ref(
     return DwellRef(ln_med=ln_med, sigma=sigma)
 
 
+def shop_vertical_epoch(s: Settings) -> bool:
+    """Эпоха вертикальной ленты: с релизом 2.0 (флаг `new_accent_enabled`) лента магазинов —
+    вертикальная, колода остаётся только во входе. До релиза — колода."""
+    return s.new_accent_enabled
+
+
+def in_epoch(ev: Ev, s: Settings) -> bool:
+    """Строка из текущей эпохи интерфейса (5.1 п. 10, гейт data-scientist 20.10). Колода и
+    вертикальная лента живут с разной длиной взгляда: смесь в норме dwell сдвинула бы внимание
+    всех. Даром эпох не знает."""
+    if ev.src != SRC_SHOP:
+        return True
+    return (ev.ui == "vertical") == shop_vertical_epoch(s)
+
+
 def own_dwell(events: Iterable[Ev], s: Settings) -> tuple[float, float, float] | None:
-    """(ln медианы, ln p75, n) по последним `attention_window` замерам решений (клип сверху)."""
+    """(ln медианы, ln p75, n) по последним `attention_window` замерам решений (клип сверху),
+    только текущей эпохи интерфейса (`in_epoch`)."""
     vals = sorted(
-        (e for e in events if e.dwell is not None and e.kind in _DECISION_KINDS),
+        (e for e in events if e.dwell is not None and e.kind in _DECISION_KINDS and in_epoch(e, s)),
         key=lambda e: e.ts,
     )[-s.attention_window :]
     if not vals:
@@ -469,17 +509,40 @@ class RewardCtx:
     attention_on: Mapping[str, bool]
 
 
+def scroll_weight(exit_v: int | None, s: Settings) -> float:
+    """Вес пролистывания по скорости жеста (5.1 п. 3, владелец 20.10): медленный протяг — 1,0,
+    флик быстрее `shop_scroll_v_fast` — `shop_scroll_w_max`, между ними линейно. Скорость не
+    прислали — медленное. Потолок ниже веса крестика держит проверка в настройках."""
+    if exit_v is None:
+        return 1.0
+    span = s.shop_scroll_v_fast - s.shop_scroll_v_slow
+    frac = min(max((exit_v - s.shop_scroll_v_slow) / span, 0.0), 1.0)
+    return 1.0 + (s.shop_scroll_w_max - 1.0) * frac
+
+
 def _skip_reward(ev: Ev, lane: TasteLane, ctx: RewardCtx) -> tuple[float, float]:
     """(w, y) скипа. Быстрый скип — только конъюнкция a < fast_a И dwell < fast_ms (BA), и
     никогда при засчитанном зуме или втором экране: открыть описание и прочитать его — самый
-    внимательный скип, а не самый резкий (гейт 25.09, Shop)."""
+    внимательный скип, а не самый резкий (гейт 25.09, Shop).
+
+    Вертикальная лента 2.0 (волна 2):
+    - крестик (`dismiss`) — R1, всегда твёрдый минус `shop_dismiss_w`, `y = 0`; проверка ДО
+      флага внимания, иначе при выключенном внимании крестик весил бы как пролистывание;
+    - пролистывание (`scroll`) — вес по скорости жеста (`scroll_weight`), быстрый вес по времени
+      к нему не применяется; внимание смягчает как у обычного скипа (`y = skip_y·a`)."""
     s = ctx.s
+    if ev.gesture == "dismiss":
+        return s.shop_dismiss_w, 0.0
+    scroll = ev.gesture == "scroll"
+    w0 = scroll_weight(ev.exit_v, s) if scroll else 1.0
     if not ctx.attention_on.get(ev.src, False):
-        return 1.0, 0.0
+        return w0, 0.0
     ref = ctx.refs.get(lane)
     a = attention(ev, ref, s) if ref is not None else None
     if a is None:
-        return 1.0, 0.0
+        return w0, 0.0
+    if scroll:
+        return w0, s.attention_skip_y * a
     if (
         a < s.attention_fast_a
         and ev.dwell is not None
@@ -644,6 +707,8 @@ def pair_decision(evs: Sequence[Ev], ctx: RewardCtx) -> Decision | None:
             wardrobe = e
         elif e.kind == "SKIP":
             skip = e
+        elif e.kind == "UNSKIP":
+            skip = None  # крестик сняли (волна 2) — как UNHEART для сердца
     if wardrobe is not None:
         return dec(wardrobe.ts, W_WARDROBE_SHOP, 1.0, wardrobe.seq)
     if heart is not None:
@@ -782,6 +847,9 @@ def _build_events(
                 _nul(Boolean).label("filtered"),
                 _nul(JSONB).label("sattrs"),
                 _nul(ARRAY(String)).label("fixed"),
+                _nul(String).label("gesture"),
+                _nul(Integer).label("exit_v"),
+                _nul(String).label("ui"),
             ).where(
                 *uid_where(ii.user_id),
                 *_between(ii.created_at),
@@ -811,6 +879,9 @@ def _build_events(
                 _nul(Boolean).label("filtered"),
                 _nul(JSONB).label("sattrs"),
                 _nul(ARRAY(String)).label("fixed"),
+                _nul(String).label("gesture"),
+                _nul(Integer).label("exit_v"),
+                _nul(String).label("ui"),
             ).where(
                 wi.source_type == WardrobeSourceType.FEED_ITEM,
                 wi.item_id.is_not(None),
@@ -862,6 +933,9 @@ def _build_events(
                     _nul(Boolean).label("filtered"),
                     _nul(JSONB).label("sattrs"),
                     _nul(ARRAY(String)).label("fixed"),
+                    _nul(String).label("gesture"),
+                    _nul(Integer).label("exit_v"),
+                    _nul(String).label("ui"),
                 )
                 .select_from(Deal)
                 .join(Item, Item.id == Deal.item_id)
@@ -898,6 +972,9 @@ def _build_events(
                 si.filtered.label("filtered"),
                 si.search_axes.label("sattrs"),
                 si.scope_fixed.label("fixed"),
+                si.gesture.label("gesture"),
+                si.exit_v.label("exit_v"),
+                si.ui.label("ui"),
             ).where(
                 *uid_where(si.user_id),
                 *_between(si.created_at),
@@ -977,6 +1054,9 @@ def _row_to_ev(r: Any) -> Ev:
         filtered=r.filtered,
         sattrs=_search_attrs(r.sattrs),
         fixed=tuple(str(f) for f in (r.fixed or ())),
+        gesture=r.gesture,
+        exit_v=r.exit_v,
+        ui=r.ui,
     )
 
 

@@ -1,6 +1,6 @@
 /**
  * Навигатор вкладок SWAP 2.0 (`08-wave1-spec.md` §6): Сегодня · Шкаф · [+ Вещь] · Стиль · Магазины.
- * «Шкаф» — нынешний `WardrobeScreen` (полоса образа дня под `NEW_ACCENT` выключена, §5.1),
+ * «Шкаф» — `Wardrobe2Screen` (волна 2, `11-wave2-spec.md` шаг 2),
  * «Магазины» — нынешняя лента Shop, «Стиль» — заглушка. Профиль открывается аватаром «Сегодня».
  *
  * «+» ведёт в Шкаф параметром `addSeq` (тот же канал, что у диска классического бара): шторка
@@ -12,15 +12,16 @@ import { useEffect, useState } from 'react';
 import { Keyboard, Platform, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ShopFeedScreen } from '../screens/shop/ShopFeedScreen';
+import { ShopFeed2Screen } from '../screens/shop2/ShopFeed2Screen';
 import { StylePlaceholderScreen } from '../screens/style/StylePlaceholderScreen';
 import { TodayScreen } from '../screens/today/TodayScreen';
-import { WardrobeScreen } from '../screens/wardrobe/WardrobeScreen';
+import { Wardrobe2Screen } from '../screens/wardrobe2/Wardrobe2Screen';
 import { useProfile } from '../store/profile';
 import { useTab2 } from '../store/tab2';
+import { color } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
 import { navigationRef } from './ref';
-import { AddDisc, DISC_BELOW_TOP, TAB2_ROW, TabBar2, tab2BottomPad } from './TabBar2';
+import { AddDisc, DISC_BELOW_TOP, NOTCH_R, TAB2_ROW, TabBar2, tab2BottomPad } from './TabBar2';
 import type { Tab2Name } from './TabBar2';
 import type { TabParamList } from './types';
 
@@ -51,6 +52,12 @@ export function TabNavigator2() {
   const keyboardUp = useKeyboardUp();
   const wardrobeBadge = useTab2((s) => s.wardrobeBadge);
   const barHeight = TAB2_ROW + tab2BottomPad(insets.bottom) + 1; // +1 — кромка бара
+  // Бар лежит поверх экранов (выемка под диском, владелец 20.10): вкладка оставляет под него место
+  // сама. Лента магазинов заходит под бар на глубину выемки — в зазоре вокруг диска видно фото;
+  // у остальных вкладок в выемке их собственный фон.
+  const under = keyboardUp ? 0 : barHeight;
+  const sceneStyle = { paddingBottom: under, backgroundColor: color.bg };
+  const feedSceneStyle = { paddingBottom: keyboardUp ? 0 : barHeight - NOTCH_R, backgroundColor: '#141113' };
 
   useEffect(() => {
     void useProfile.getState().refresh();
@@ -79,13 +86,17 @@ export function TabNavigator2() {
       <Tab.Navigator
         initialRouteName="Today"
         tabBar={renderBar}
-        screenOptions={{ headerShown: false, lazy: true }}
+        screenOptions={{ headerShown: false, lazy: true, sceneStyle }}
       >
         <Tab.Screen name="Today" component={TodayScreen} options={{ title: 'Сегодня' }} />
-        <Tab.Screen name="Wardrobe" component={WardrobeScreen} options={{ title: 'Шкаф' }} />
+        <Tab.Screen name="Wardrobe" component={Wardrobe2Screen} options={{ title: 'Шкаф' }} />
         <Tab.Screen name="Add" component={EmptyAdd} options={{ title: 'Добавить вещь' }} />
         <Tab.Screen name="Style" component={StylePlaceholderScreen} options={{ title: 'Стиль' }} />
-        <Tab.Screen name="Shops" component={ShopFeedScreen} options={{ title: 'Магазины' }} />
+        <Tab.Screen
+          name="Shops"
+          component={ShopFeed2Screen}
+          options={{ title: 'Магазины', sceneStyle: feedSceneStyle }}
+        />
       </Tab.Navigator>
       {keyboardUp ? null : (
         <AddDisc

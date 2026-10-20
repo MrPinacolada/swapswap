@@ -60,9 +60,20 @@ describe('client:product_open вместо client:shop_card_tap', () => {
     expect(hits).toEqual([]);
   });
 
-  it('product_open шлёт ровно один исходник — экран товара', () => {
+  it('product_open шлёт только экран товара — 1.x или 2.0 (взаимоисключающие по флагу)', () => {
     const hits = ALL.filter((f) => /['"]client:product_open['"]/.test(f.code)).map((f) => f.rel);
-    expect(hits).toEqual([join('screens', 'shop', 'ShopProductScreen.tsx')]);
+    expect(hits.sort()).toEqual([
+      join('screens', 'shop', 'ShopProductScreen.tsx'),
+      join('screens', 'shop2', 'ShopProduct2Screen.tsx'),
+    ]);
+  });
+
+  it('экран 2.0 тоже шлёт событие один раз на маршрут и товар', () => {
+    const screen = stripComments(read('screens/shop2/ShopProduct2Screen.tsx'));
+    expect(screen).toMatch(/const productOpens = new OnceLatch\(\);/);
+    expect(screen).toMatch(
+      /if \(productOpens\.take\(openKey\(route\.key, id\)\)\) track\('client:product_open', productOpenProps\(source\)\);/,
+    );
   });
 
   it('экран шлёт событие один раз на маршрут и товар, источник — из параметра роута', () => {

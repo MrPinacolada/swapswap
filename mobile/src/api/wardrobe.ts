@@ -13,6 +13,7 @@ import type {
   WardrobeItem,
   WardrobeWarmth,
   TryOnModel,
+  WardrobeHome,
   WardrobePage,
 } from '../types/wardrobe';
 
@@ -327,6 +328,31 @@ export function setTryOnModelPhoto(photo: PhotoFile): Promise<TryOnModel> {
 
 export function getLooks(): Promise<Look[]> {
   return api<Look[]>('/wardrobe/looks');
+}
+
+/** Шкаф 2.0 (волна 2): полка страницей, новые сверху. `cursor` — id последнего образа прошлой
+ *  страницы. Без `limit` сервер отдаёт не больше 100. */
+export function getLooksPage(opts?: { limit?: number; cursor?: number | null }): Promise<Look[]> {
+  const q = new URLSearchParams();
+  if (opts?.limit) q.set('limit', String(opts.limit));
+  if (opts?.cursor) q.set('cursor', String(opts.cursor));
+  const qs = q.toString();
+  return api<Look[]>(`/wardrobe/looks${qs ? `?${qs}` : ''}`);
+}
+
+/** Шкаф 2.0: состояние экрана одной ручкой (ступень, лесенка, «не хватает», места образа входа). */
+export function getWardrobeHome(): Promise<WardrobeHome> {
+  return api<WardrobeHome>('/wardrobe/home');
+}
+
+/** Шкаф 2.0, половина «Мои»: только снятые ею и не отданные (`?source=own`), страницей. */
+export function getOwnWardrobePage(opts?: {
+  limit?: number;
+  cursor?: string | null;
+}): Promise<WardrobePage> {
+  const q = new URLSearchParams({ envelope: '1', source: 'own', limit: String(opts?.limit ?? 60) });
+  if (opts?.cursor) q.set('cursor', opts.cursor);
+  return api<WardrobePage | WardrobeItem[]>(`/wardrobe/items?${q.toString()}`).then(toPage);
 }
 
 export function getLook(id: number): Promise<Look> {

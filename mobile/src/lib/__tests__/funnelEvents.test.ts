@@ -23,7 +23,6 @@ describe('client:product_open — источник', () => {
     expect([...PRODUCT_OPEN_SOURCES].sort()).toEqual(
       [
         'deeplink',
-        'duel',
         'favorites',
         'feed',
         'kids',

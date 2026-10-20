@@ -32,11 +32,8 @@ import { notePushRow, openToday, reactToLook } from '../../api/today';
 import { CitySheet, type CitySheetHandle } from '../../components/onboarding2/CitySheet';
 import { PhotoViewer } from '../../components/ui/PhotoViewer';
 import { ModelPhotoSheet, type ModelPhotoHandle } from '../../components/wardrobe/ModelPhotoSheet';
-import {
-  WardrobeItemSheet,
-  type WardrobeItemHandle,
-} from '../../components/wardrobe/WardrobeItemSheet';
 import { Img } from '../../components/ui/Img';
+import { ItemCard2Sheet, type ItemCard2Handle } from '../wardrobe2/ItemCard2Sheet';
 import { haptics } from '../../lib/haptics';
 import { isNewAccentOffError } from '../../lib/newAccent';
 import { getPushPermission, registerForPush, requestPushPermission } from '../../lib/registerForPush';
@@ -196,7 +193,7 @@ export function TodayScreen() {
 
   const scrollRef = useRef<ScrollView>(null);
   const mehSheet = useRef<BottomSheetModal>(null);
-  const itemSheet = useRef<WardrobeItemHandle>(null);
+  const itemSheet = useRef<ItemCard2Handle>(null);
   const photoSheet = useRef<ModelPhotoHandle>(null);
   const citySheet = useRef<CitySheetHandle>(null);
   // Время монтирования ставит эффект: в рендере `Date.now()` нечист (react-hooks/purity).
@@ -784,7 +781,12 @@ export function TodayScreen() {
             hideEvent(id, hiddenEvents);
             setHiddenEvents((h) => [...h, id]);
           }}
-          onItem={(it) => itemSheet.current?.open(it)}
+          // Волна 2: вещь из магазина — экран товара, своя — карточка вещи 11д (как в Шкафу).
+          onItem={(it) =>
+            it.shop_product_id != null
+              ? nav.navigate('ShopProduct', { id: it.shop_product_id, from: 'wardrobe', source: 'look' })
+              : itemSheet.current?.open(it)
+          }
           onShopProduct={(id) => nav.navigate('ShopProduct', { id, source: 'look' })}
           onAddOwn={addOwn}
           bottomInset={0}
@@ -829,7 +831,7 @@ export function TodayScreen() {
         reasons={reasons}
         onReasons={onReasons}
       />
-      <WardrobeItemSheet ref={itemSheet} onChanged={() => void load()} onDeleted={() => void load()} />
+      <ItemCard2Sheet ref={itemSheet} onChanged={() => void load()} onDeleted={() => void load()} />
       <ModelPhotoSheet ref={photoSheet} onSaved={() => void load()} onBack={() => undefined} />
       <CitySheet ref={citySheet} onDone={(picked) => (picked ? void load() : undefined)} />
       <PhotoViewer

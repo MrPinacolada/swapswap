@@ -154,29 +154,6 @@ async def test_apply_with_foreign_wardrobe_item_is_404_and_leaves_nothing(
     assert bg_enqueued == []
 
 
-async def test_apply_at_look_cap_is_422_and_adds_no_products(
-    api: httpx.AsyncClient,
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    bg_enqueued: list[int],
-    on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(get_settings(), "wardrobe_max_looks", 1)
-    uid, ids = await _world(sm, mem_storage, "+79995557003")
-    await _save(sm, uid, ids["jeans"])
-    async with sm() as s, s.begin():
-        s.add(Look(user_id=uid, title="мой"))
-
-    card = (await api.get("/shop/look-card", headers=_auth(uid))).json()
-    assert card is not None
-    r = await api.post("/shop/look-card/apply", headers=_auth(uid), json=_apply_body(card))
-
-    assert r.status_code == 422 and r.json()["error"] == "wardrobe_looks_full"
-    assert await _counts(sm, uid) == (0, 1)
-    assert bg_enqueued == []
-
-
 async def test_apply_twice_is_idempotent_for_products_but_not_for_looks(
     api: httpx.AsyncClient,
     sm: SM,
@@ -286,15 +263,3 @@ async def test_quiet_drop_is_not_remembered_and_retries_next_hour(
         assert len(calls) == 2 and stats["price_drop"] == 1
     finally:
         await r.aclose()
-
-
-async def test_duel_ignores_unknown_and_dead_fresh_ids(
-    api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider, on: None
-) -> None:
-    uid, ids = await _world(sm, mem_storage, "+79995557011")
-    r = await api.get("/shop/duel?fresh=999999999&fresh=999999998", headers=_auth(uid))
-    assert r.status_code == 200 and r.json() is None
-    # Отрицательные id режет валидация запроса.
-    assert (await api.get("/shop/duel?fresh=-1", headers=_auth(uid))).status_code == 422
-    r = await api.get("/shop/duel?fresh=abc", headers=_auth(uid))
-    assert r.status_code == 422

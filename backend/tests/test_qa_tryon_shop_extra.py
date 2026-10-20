@@ -202,7 +202,7 @@ async def test_old_client_item_tryon_still_answers_without_product(
 # ── «Мимо» ──────────────────────────────────────────────────────────────────────────────────
 
 
-async def test_second_reclaim_is_404_and_reskip_returns_to_shelf(
+async def test_second_reclaim_is_404_and_reskip_can_be_reclaimed(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
     uid = await _user(sm, "+79995559008")
@@ -215,9 +215,9 @@ async def test_second_reclaim_is_404_and_reskip_returns_to_shelf(
     assert first.status_code == 204
     assert second.status_code == 404 and second.json()["error"] == "missed_swipe_not_found"
 
+    # Повторный скип снова скрывает: его можно снять ещё раз.
     await _skip(api, uid, pid)
-    shelf = await api.get("/shop/missed", headers=_auth(uid))
-    assert [x["product"]["id"] for x in shelf.json()] == [pid]
+    assert (await api.post(f"/shop/products/{pid}/reclaim", headers=_auth(uid))).status_code == 204
 
 
 async def test_reclaim_is_behind_the_shop_flag(

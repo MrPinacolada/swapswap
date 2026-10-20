@@ -767,6 +767,9 @@ class ShopInteractionOutcome(enum.StrEnum):
     # Поиск (02.10): сам запрос как решение без товара (`product_id` NULL, оси в `search_axes`);
     # в долях «положительных решений» не участвует (`feed_signals.compute_profile_pop`).
     SEARCH = "SEARCH"
+    # Волна 2: отмена крестика (`reclaim`) — гасит скип пары, как UNHEART гасит сердце; без неё
+    # отменённый крестик учил бы профиль с весом 1,5 (гейт data-scientist 20.10).
+    UNSKIP = "UNSKIP"
 
 
 class TasteSeason(enum.StrEnum):

@@ -56,6 +56,10 @@ export interface ShopProductDetail extends Omit<ShopProductCard, 'store'> {
   store: ShopStoreDetailBrief;
   /** Хост сайта магазина («finn-flare.ru») — подпись под кнопкой, куда уйдёт человек. */
   destination_host: string | null;
+  /** Волна 2 (3.3): «✓ Твой размер M есть» — мерка известна и SKU в наличии; иначе null. */
+  my_size: { label: string } | null;
+  /** Волна 2: товар в её сохранённом (сердце на экране — с сервера, не из параметра). */
+  saved: boolean;
 }
 
 export interface ShopStoreRead {
@@ -156,6 +160,8 @@ export interface ShopFeedPage {
   /** Стадия ослабления этой страницы (0 — точный скоуп). */
   stage: number;
   boundary: ShopFeedBoundary | null;
+  /** Волна 2, «Похожие» (13ж): «Похожие на это платье»; null — слова для атомика нет. */
+  title: string | null;
 }
 
 /** `GET /shop/search/parse?q=…`: как бэк понял запрос. `rest` — слова, которые разбор не
@@ -212,7 +218,17 @@ export interface ShopMissed {
 /** Откуда человек ушёл в магазин (05.10; бэк: `schemas/shop.SHOP_OUT_ENTRIES`): экран товара,
  * открытый одним из четырёх путей, либо кнопка под результатом примерки (`tryon`). Уезжает в
  * событие ухода, чтобы уход из примерки считался отдельно. */
-export type ShopOutEntry = ShopWardrobeEntry | 'tryon' | 'duel';
+export type ShopOutEntry =
+  | ShopWardrobeEntry
+  | 'tryon'
+  // Волна 2 (5.1 п. 8): входы мостика в партнёрку 2.0 — лента, лента с опорой (13к), «Из
+  // магазинов», «где взять» в образе, строка «не хватает» Шкафа, слот «Сегодня».
+  | 'feed2'
+  | 'feed2_query'
+  | 'wardrobe_shop'
+  | 'look_card'
+  | 'wardrobe_missing'
+  | 'today_slot';
 
 /** Вещь карточки образа (05.10): своя из шкафа, сохранённая или товар Shop по вкусу. */
 export interface ShopLookMember {
@@ -273,12 +289,6 @@ export interface PostLook {
  *  последнего поста новой пользовательнице (§6.2, п. 1–4). Уезжает в `client:post_look_open`. */
 export type PostLookSource = 'link' | 'deferred' | 'latest';
 
-/** Пара для карточки-дуэли в колоде Shop (05.10). Стороны расставил сервер. */
-export interface ShopDuel {
-  left: ShopProductCard;
-  right: ShopProductCard;
-}
-
 export interface FavoritesUnseen {
   count: number;
 }
@@ -299,6 +309,19 @@ export interface ShopFeedQuery {
   silhouette?: string[];
   length?: string[];
   q?: string | null;
+  /** Волна 2, лента с опорой (13к): группы дополнения («Сумка к пальто»). */
+  groups?: string[];
+  /** Волна 2, «Похожие» (13ж): атомик этого товара, сам он в выдачу не идёт. */
+  similar_to?: number | null;
+}
+
+/** Строка «почему» на карточке вертикальной ленты (волна 2, 6.2). */
+export interface ShopCardReason {
+  look_id: number;
+  title: string;
+  sub: string;
+  /** Мини-кадры вещей образа (до трёх, холст 13а); `own` — своя вещь, с каймой. */
+  thumbs: { url: string; own: boolean }[];
 }
 
 /** `FeedPositionRead` / `FeedPositionIn` бэка. */

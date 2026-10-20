@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
-import { memo, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { memo, useState, type ReactNode } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
+import Reanimated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 
 import { blurCacheKey, TEXT_BLUR_PT } from '../../lib/glassBand';
 import { color } from '../../theme';
@@ -10,6 +11,29 @@ export interface BlurFrame {
   url: string;
   fit: 'cover' | 'contain';
   position: 'top' | 'center';
+  /** Размер исходника в px, если известен (`pictures_meta`): нужен для честного радиуса на iOS. */
+  w?: number | null;
+  h?: number | null;
+}
+
+/** Исходник без размеров: превью воркера `shop_media` — 1200 px по длинной стороне. */
+const FALLBACK_W = 1200;
+const FALLBACK_H = 1600;
+
+/**
+ * Радиус размытия для expo-image так, чтобы на экране вышло `pt` точек. На iOS expo-image делит
+ * `blurRadius` пополам и размывает декодированный исходник в его пикселях (SDImageBlurTransformer):
+ * кадр 1200 px на ширине 390 pt при «20» давал ~3 pt — сквозь стекло читалось фото (impeccable
+ * 20.10, «как будто вырезали»). На Android размытие идёт после уменьшения в 4 раза и и так крупное.
+ */
+function blurRadiusFor(f: BlurFrame, card: { width: number; height: number }, pt: number): number {
+  if (Platform.OS !== 'ios') return TEXT_BLUR_PT;
+  const sw = f.w && f.w > 0 ? f.w : FALLBACK_W;
+  const sh = f.h && f.h > 0 ? f.h : FALLBACK_H;
+  const kx = card.width / sw;
+  const ky = card.height / sh;
+  const ptPerPx = f.fit === 'contain' ? Math.min(kx, ky) : Math.max(kx, ky);
+  return Math.round((2 * pt) / Math.max(ptPerPx, 0.05));
 }
 
 interface Props {
@@ -25,6 +49,21 @@ interface Props {
   rect?: { x: number; y: number; w: number; h: number } | null;
   /** Стабильный ключ ресайкла по вещи/товару + роль подложки. */
   recyclingKey: string;
+  /**
+   * Кадры листаются вбок под неподвижной подложкой (вертикальная лента 2.0): слои соседних кадров
+   * едут вместе со своими страницами по смещению скролла на UI-потоке, и под стеклом всегда то,
+   * что под ним на фото, — в том числе посреди жеста (владелец 20.10: «размывание остаётся под
+   * блоком с кнопками при листании»). `x` — смещение скролла, `page` — ширина страницы.
+   */
+  slide?: { x: SharedValue<number>; page: number } | null;
+  /** Размытие в pt экрана (лента 2.0, холст: blur 20). Нет — прежний `TEXT_BLUR_PT` как в 1.x. */
+  blurPt?: number;
+}
+
+/** Слой кадра `i`, сдвинутый туда, где сейчас его страница. */
+function SlideLayer({ i, slide, children }: { i: number; slide: NonNullable<Props['slide']>; children: ReactNode }) {
+  const style = useAnimatedStyle(() => ({ transform: [{ translateX: i * slide.page - slide.x.get() }] }));
+  return <Reanimated.View style={[StyleSheet.absoluteFill, style]}>{children}</Reanimated.View>;
 }
 
 /**
@@ -45,6 +84,8 @@ export const BlurBackdrop = memo(function BlurBackdrop({
   radius,
   recyclingKey,
   rect = null,
+  slide = null,
+  blurPt,
 }: Props) {
   // Прогрев (владелец 28.09: «блюр текста моргает при переключении фоток»). Слой кадра — своя
   // вьюха на адрес (иначе блюр не применяется заново, B-82), и новая вьюха пуста, пока кадр не
@@ -79,32 +120,42 @@ export const BlurBackdrop = memo(function BlurBackdrop({
           const f = frames[i];
           if (!f || failed.has(f.url)) return null;
           const visible = i === index;
-          return (
+          const radius = blurPt ? blurRadiusFor(f, card, blurPt) : TEXT_BLUR_PT;
+          const layer = (
             <Image
               key={f.url}
               // Свой ключ кэша: с общим размытая копия подменила бы само фото карточки.
-              source={{ uri: f.url, cacheKey: blurCacheKey(f.url, TEXT_BLUR_PT) }}
+              source={{ uri: f.url, cacheKey: blurCacheKey(f.url, radius) }}
               style={{
                 position: 'absolute',
                 left: -(origin.x + (rect?.x ?? 0)),
                 top: -(origin.y + (rect?.y ?? 0)),
                 width: card.width,
                 height: card.height,
-                opacity: visible ? 1 : 0,
+                opacity: visible || slide ? 1 : 0,
               }}
               contentFit={f.fit}
               contentPosition={f.position}
-              blurRadius={TEXT_BLUR_PT}
+              blurRadius={radius}
               cachePolicy="memory-disk"
               // Без проявления: слой готов заранее и должен смениться в тот же кадр, что и фото.
               transition={0}
               priority={visible ? 'normal' : 'low'}
               // С адресом кадра: блюр — преобразование картинки, и переиспользованная вьюха без
               // смены ключа показала бы прежний битмап (B-82, см. `GlassBand`).
-              recyclingKey={`${recyclingKey}-${blurCacheKey(f.url, TEXT_BLUR_PT)}`}
+              recyclingKey={`${recyclingKey}-${blurCacheKey(f.url, radius)}`}
               onError={() => setFailed((prev) => new Set(prev).add(f.url))}
               accessible={false}
             />
+          );
+          // Под листанием видны все прогретые слои — каждый на месте своей страницы, лишнее
+          // срезает рамка подложки.
+          return slide ? (
+            <SlideLayer key={f.url} i={i} slide={slide}>
+              {layer}
+            </SlideLayer>
+          ) : (
+            layer
           );
         })}
     </View>

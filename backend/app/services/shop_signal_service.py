@@ -35,10 +35,11 @@ from app.core.config import Settings, get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import ShopInteractionOutcome, ShopPlacement
+from app.models.new_accent import ShopView
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_interaction import LANE_ADULT, LANE_KIDS_SHOP, ShopInteraction
 from app.models.shop_product_features import ShopProductFeatures
-from app.schemas.shop import ShopDecisionIn
+from app.schemas.shop import ShopDecisionIn, ShopViewIn
 from app.services import analytics, feed_log, shop_features
 from app.services.category_service import ATOMIC_TO_GROUP
 from app.shop.connectors.base import tokens
@@ -72,6 +73,14 @@ def out_counter_expires_at(now: float, ttl: int) -> int:
 #: полоса i — цена ниже i-й границы, последняя — дороже всех. Логарифмическая сетка: разница
 #: 500 и 1000 ₽ для вкуса значит столько же, сколько 5 000 и 10 000.
 PRICE_BAND_EDGES: tuple[int, ...] = (1000, 2000, 3500, 6000, 10_000, 20_000)
+
+#: Какие жесты осмысленны у какого исхода (`04-feed-vertical-signals.md` §5).
+_OUTCOME_GESTURES: dict[ShopInteractionOutcome, tuple[str, ...]] = {
+    ShopInteractionOutcome.SKIP: ("scroll", "dismiss"),
+    ShopInteractionOutcome.HEART: ("button", "double_tap"),
+}
+#: `photos_total` — SMALLINT; столько кадров у карточки не бывает, это потолок от мусора фида.
+_PHOTOS_TOTAL_MAX = 100
 
 
 def price_band(price: int | None) -> int | None:
@@ -157,6 +166,9 @@ async def record_decision(
     )
     # ε знает сервер (он подмешивал карточку); клиентская метка — только если меты нет.
     explore = meta.explore if meta is not None and meta.explore is not None else signals.explore
+    # Жест осмыслен только у своего исхода: `scroll` / `dismiss` у скипа, `button` / `double_tap`
+    # у сердца (04 §5). Скорость жеста — только у пролистывания: по ней оно и весит (5.1 п. 3).
+    gesture = signals.gesture if signals.gesture in _OUTCOME_GESTURES.get(outcome, ()) else None
     session.add(
         ShopInteraction(
             user_id=user_id,
@@ -184,8 +196,47 @@ async def record_decision(
             policy_version=meta.policy_version if meta else None,
             cold_start_variant=meta.cold_start_variant if meta else None,
             client_version=await feed_log.client_version(session, user_id),
+            ui=signals.ui,
+            gesture=gesture,
+            source=signals.source,
+            view_ms_total=signals.view_ms_total,
+            returns=signals.returns,
+            exit=signals.exit,
+            exit_v=signals.exit_v if gesture == "scroll" else None,
+            reason_kind=signals.reason_kind,
+            photos_total=min(len(product.pictures or []), _PHOTOS_TOTAL_MAX),
         )
     )
+
+
+async def record_views(session: AsyncSession, *, user_id: int, views: Sequence[ShopViewIn]) -> int:
+    """Строки `shop_views` пакетом (5.1 п. 6). Несуществующие товары молча отбрасываются (FK), а не
+    роняют пакет: карточку могли снять из каталога между показом и отправкой. Гард флага сбора —
+    у роутера."""
+    ids = {v.product_id for v in views}
+    known = set(
+        (await session.scalars(select(ShopProduct.id).where(ShopProduct.id.in_(ids)))).all()
+    )
+    rows = [
+        ShopView(
+            user_id=user_id,
+            product_id=v.product_id,
+            session_seq=v.session_seq,
+            visible_ms=v.visible_ms,
+            gesture=v.gesture,
+            returns=v.returns,
+            ui=v.ui,
+            explore=v.explore,
+            page=v.page,
+            source=v.source,
+            reason_kind=v.reason_kind,
+            exit_v=v.exit_v,
+        )
+        for v in views
+        if v.product_id in known
+    ]
+    session.add_all(rows)
+    return len(rows)
 
 
 #: Темы, которые могут косвенно раскрыть религию или здоровье (ст. 10 152-ФЗ, legal 02.10):

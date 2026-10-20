@@ -932,7 +932,6 @@ class Settings(BaseSettings):
     # отличается от двух настроек выше, где ноль ломает разбор.
     wardrobe_review_min_age_days: int = Field(0, ge=0)
     wardrobe_max_custom_categories: int = 8  # D-94: своих «полок» на юзера
-    wardrobe_max_looks: int = 20
     wardrobe_max_accessories_per_look: int = 6
     # Background removal (D-66): self-host via onnxruntime + a vendored U2Net ONNX model
     # (app/ml/<model>.onnx, U2Net Apache-2.0), ZERO trans-border. The rembg library is NOT used:
@@ -1937,8 +1936,19 @@ class Settings(BaseSettings):
     # Потолок множества: столько карточек человек за 30 минут не пролистает, а `<> ALL(…)` на
     # десятки тысяч id — лишняя работа базе на каждой странице. Выше потолка — тот же фолбэк.
     shop_feed_served_max: int = Field(3000, ge=50)
-    # D-0.9: свайп влево прячет товар на N дней; повторный свайп сдвигает срок.
+    # D-0.9: свайп влево (и крестик вертикальной ленты 2.0) прячет товар на N дней.
     shop_skip_days: int = Field(7, ge=1)
+    # SWAP 2.0, волна 2 (5.1 п. 2): пролистнутое в вертикальной ленте прячется короче — это не
+    # отказ, а «не сейчас»; крестик после пролистывания продлевает до `shop_skip_days`.
+    shop_scroll_skip_days: int = Field(3, ge=1)
+    # Вес пролистывания по скорости жеста (5.1 п. 3, владелец 20.10: «учитывать именно скорость,
+    # нажатый крестик всегда будет иметь больший вес»): w = 1 + (w_max − 1)·s, где s — скорость
+    # между порогами (pt/с), нормированная в [0, 1]. Крестик весит `shop_dismiss_w`; самое быстрое
+    # пролистывание обязано весить меньше (проверка ниже). Стартовые значения, реплей подстроит.
+    shop_dismiss_w: float = Field(1.5, ge=1.0)
+    shop_scroll_w_max: float = Field(1.3, ge=1.0)
+    shop_scroll_v_slow: int = Field(300, ge=0)
+    shop_scroll_v_fast: int = Field(2500, ge=1)
 
     # Admin CRM (frontend-admin, D-49 follow-up). A shared password mints a longer-lived access
     # token for `admin_user_id` (a seeded is_moderator user); all /admin/* stay gated by
@@ -2106,6 +2116,16 @@ class Settings(BaseSettings):
         FAIL-CLOSED (D-34, L3): a new/unknown provider is assumed trans-border so the ст.12
         gate fires by default; adding an RF-resident provider is a reviewable code change."""
         return self.neuro_provider not in {"stub", "yandex_vision"}
+
+    @model_validator(mode="after")
+    def _check_scroll_weight(self) -> Settings:
+        """Нажатый крестик всегда весит больше любого пролистывания (владелец 20.10) — и порядок
+        порогов скорости, иначе нормировка делит на ноль или переворачивается."""
+        if self.shop_scroll_w_max >= self.shop_dismiss_w:
+            raise ValueError("SHOP_SCROLL_W_MAX must be below SHOP_DISMISS_W")
+        if self.shop_scroll_v_fast <= self.shop_scroll_v_slow:
+            raise ValueError("SHOP_SCROLL_V_FAST must be above SHOP_SCROLL_V_SLOW")
+        return self
 
     @model_validator(mode="after")
     def _normalize_apns_key(self) -> Settings:

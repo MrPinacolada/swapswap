@@ -54,7 +54,7 @@ describe('замки по исходнику (владелец 05.10)', () => {
     expect(view).toMatch(/cta: 'Примерить в гардеробе'/);
     expect(view).toMatch(/own: 'твой'/);
     expect(view).toMatch(/saved: 'из сохранённых'/);
-    expect(view).toMatch(/shop: 'из Shop'/);
+    expect(view).toMatch(/shop: NEW_ACCENT \? 'из магазина' : 'из Shop'/);
     // Подсказок про свайп на карточке нет (владелец 05.10): ни в текстах, ни в копии.
     expect(view).not.toMatch(/<Text[^>]*>[^<{]*[Сс]вайп|: '[^']*[Сс]вайп/);
   });

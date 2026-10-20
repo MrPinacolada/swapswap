@@ -58,7 +58,7 @@ describe('FeedScreen', () => {
 
 describe('RootNavigator', () => {
   it('роуты товара и магазина только под флагом', () => {
-    expect(ROOT_NAV).toMatch(/\{SHOP_FEED \? \(\s*<>\s*<Stack\.Screen name="ShopProduct"[\s\S]*?<Stack\.Screen name="ShopStore"[\s\S]*?<\/>\s*\) : null\}/);
+    expect(ROOT_NAV).toMatch(/\{SHOP_FEED \? \(\s*<>\s*<Stack\.Screen\s+name="ShopProduct"[\s\S]*?<Stack\.Screen\s+name="ShopStore"[\s\S]*?<\/>\s*\) : null\}/);
   });
 });
 

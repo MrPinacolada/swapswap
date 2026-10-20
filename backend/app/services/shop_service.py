@@ -134,9 +134,11 @@ from app.models.shop_out_intent import ShopOutIntent, coarse_day, product_token
 from app.models.shop_out_intent import random_id as intent_random_id
 from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.tryon_result import TryOnResult
+from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
+    ShopCardReasonRead,
     ShopFeedBoundary,
     ShopFeedCard,
     ShopFeedPage,
@@ -148,10 +150,12 @@ from app.schemas.shop import (
     ShopFilterSize,
     ShopFilterStore,
     ShopFilterWithout,
+    ShopMySizeRead,
     ShopPictureRead,
     ShopProductAttrs,
     ShopProductCard,
     ShopProductDetail,
+    ShopReasonThumbRead,
     ShopSkuRead,
     ShopStoreBrief,
     ShopStoreDetailBrief,
@@ -683,26 +687,60 @@ def _size_filter(sizes: Sequence[ItemSize]) -> ColumnElement[bool]:
 
 
 def _user_exclusions(
-    user_id: int, now: datetime, product_id: ColumnElement[Any] | None = None
+    user_id: int,
+    now: datetime,
+    product_id: ColumnElement[Any] | None = None,
+    *,
+    keep_scrolled: bool = False,
 ) -> list[ColumnElement[bool]]:
     """Минус скрытые на срок (D-0.9) и уже сохранённые (сохранённое живёт во вкладке, в ленте ему
     делать нечего). `product_id` — колонка id снаружи окна (keyset-фолбэк, H1); по умолчанию
-    `ShopProduct.id`."""
+    `ShopProduct.id`. `keep_scrolled` — под поиском и фильтром пролистнутое не прячется (волна 2,
+    5.1 п. 5): выдача по запросу не должна худеть от того, что она уже видела; крестик прячет
+    всегда. Такие вещи идут в конце выдачи (`_scrolled_demote`)."""
     pid = product_id if product_id is not None else ShopProduct.id
+    hidden = [
+        ShopSwipeLeft.user_id == user_id,
+        ShopSwipeLeft.product_id == pid,
+        ShopSwipeLeft.until > now,
+    ]
+    if keep_scrolled:
+        hidden.append(ShopSwipeLeft.gesture.is_distinct_from("scroll"))
     return [
-        ~exists(
-            select(ShopSwipeLeft.id).where(
-                ShopSwipeLeft.user_id == user_id,
-                ShopSwipeLeft.product_id == pid,
-                ShopSwipeLeft.until > now,
-            )
-        ),
+        ~exists(select(ShopSwipeLeft.id).where(*hidden)),
         ~exists(
             select(ShopFavorite.id).where(
                 ShopFavorite.user_id == user_id, ShopFavorite.product_id == pid
             )
         ),
     ]
+
+
+#: Насколько опускается пролистнутое под поиском и фильтром: ниже любого настоящего скора.
+_SCROLLED_DEMOTE = 100.0
+
+
+def _scrolled_demote(user_id: int, now: datetime) -> ColumnElement[Any]:
+    """Пролистнутое под поиском и фильтром (5.1 п. 5): после всего ещё не виденного, и среди
+    пролистнутого — сначала давнее (`04-feed-vertical-signals.md` §3 п. 11). Слагаемое скора, а не
+    отдельная сортировка: keyset-курсор и ярусы считаются по тому же скору и остаются верными."""
+    scrolled_at = (
+        select(ShopSwipeLeft.created_at)
+        .where(
+            ShopSwipeLeft.user_id == user_id,
+            ShopSwipeLeft.product_id == ShopProduct.id,
+            ShopSwipeLeft.until > now,
+            ShopSwipeLeft.gesture == "scroll",
+        )
+        .scalar_subquery()
+    )
+    return case(
+        (
+            scrolled_at.is_not(None),
+            -_SCROLLED_DEMOTE - extract("epoch", scrolled_at) / 1e10,
+        ),
+        else_=0.0,
+    )
 
 
 _Num = ColumnElement[Any] | InstrumentedAttribute[float]
@@ -1753,6 +1791,10 @@ async def feed(
     )
     for term in shop_profile.terms(s, profile, live_color=live_color):
         score = score + term
+    # Под поиском и фильтром пролистнутое не прячется, а идёт после ещё не виденного (волна 2).
+    keep_scrolled = filters.active
+    if keep_scrolled:
+        score = score + _scrolled_demote(user_id, now)
     # Ярус: номер карточки в своём магазине по скору / N. В мягкой квоте яруса нет (0) — и
     # оконной функции по всему каталогу тоже, разводку делает `_soft_pick`.
     tier: ColumnElement[Any] = (
@@ -1795,7 +1837,7 @@ async def feed(
     eff_filters, stage_where = _stage_scope(filters, plan, cur.stage)
     catalog = [*_visible_where(position), *_filter_where(eff_filters), *stage_where]
     # Что человек видеть не должен: ε-подмесу нужен тот же отбор, что ленте.
-    exclusions = _user_exclusions(user_id, now)
+    exclusions = _user_exclusions(user_id, now, keep_scrolled=keep_scrolled)
     visible = [*catalog, *exclusions]
     outer: list[ColumnElement[bool]] = []
     explore_scope: list[ColumnElement[bool]] = list(visible)
@@ -1804,7 +1846,7 @@ async def feed(
         # сдвигает, граница курсора остаётся верной. Скрытое, сохранённое и подмешанное на первой
         # странице отсекаются снаружи окна.
         cand = base.where(*catalog).cte("shop_cand")
-        outer.extend(_user_exclusions(user_id, now, cand.c.id))
+        outer.extend(_user_exclusions(user_id, now, cand.c.id, keep_scrolled=keep_scrolled))
         if cur.exclude:
             outer.append(cand.c.id.not_in(cur.exclude))
     else:
@@ -1962,6 +2004,19 @@ async def feed(
             await in_wardrobe_ids(session, user_id=user_id, product_ids=page_ids),
         )
     ]
+    if s.new_accent_enabled and s.wardrobe_enabled and items:
+        gaps = await wardrobe_service.shelf_look_gaps(session, user_id=user_id)
+        for it in items:
+            gap = gaps.get(it.group_key or "")
+            if gap is not None:
+                it.reason = ShopCardReasonRead(
+                    look_id=gap.look_id,
+                    title=gap.title,
+                    sub=gap.sub,
+                    thumbs=[
+                        ShopReasonThumbRead(url=storage.url(k), own=own) for k, own in gap.thumbs
+                    ],
+                )
 
     total: int | None = None
     if first_page:
@@ -2073,6 +2128,32 @@ def _attrs(prod: ShopProduct) -> ShopProductAttrs:
     )
 
 
+#: Мерка человека под группу товара (как `catalog_fill._user_size`; оттуда не импортируем —
+#: `catalog_fill` сам зависит от этого модуля).
+_MY_SIZE_FIELD: dict[str, str] = {
+    "TOPS": "size_top",
+    "DRESSES": "size_top",
+    "OUTERWEAR": "size_top",
+    "BOTTOMS": "size_bottom",
+    "FOOTWEAR": "size_shoe",
+}
+
+
+def _my_size(
+    user: User | None, group_key: str | None, skus: Sequence[ShopSku]
+) -> ShopMySizeRead | None:
+    """«✓ Твой размер M есть» (волна 2, 3.3): её мерка для группы и SKU этого размера в наличии
+    (остаток неизвестен — считаем, что есть). Сумки, аксессуары, нет мерок, нет SKU — None."""
+    field = _MY_SIZE_FIELD.get(group_key or "")
+    raw = getattr(user, field, None) if user is not None and field else None
+    if not raw or raw == "unknown":
+        return None
+    if not any(k.size == raw and (k.stock is None or k.stock > 0) for k in skus):
+        return None
+    label = SIZE_LABELS.get(str(raw))
+    return ShopMySizeRead(label=label.split(" / ")[-1]) if label else None
+
+
 async def product(
     session: AsyncSession, *, product_id: int, user_id: int, storage: StorageProvider
 ) -> ShopProductDetail:
@@ -2094,7 +2175,17 @@ async def product(
     # предлагала бы завести вещь, которая в шкафу уже лежит (B-80 у вещей — ровно этот случай).
     in_wardrobe = await in_wardrobe_ids(session, user_id=user_id, product_ids=[prod.id])
     card = _card(storage, prod, store, skus, group_key, prod.id in in_wardrobe)
+    user = await session.get(User, user_id)
+    saved = (
+        await session.scalar(
+            select(ShopFavorite.product_id).where(
+                ShopFavorite.user_id == user_id, ShopFavorite.product_id == prod.id
+            )
+        )
+    ) is not None
     return ShopProductDetail(
+        my_size=_my_size(user, group_key, skus),
+        saved=saved,
         **card.model_dump(exclude={"store"}),
         skus=[
             ShopSkuRead(id=k.id, size_label=k.size_label, size=k.size, stock=k.stock, price=k.price)
@@ -2596,87 +2687,89 @@ async def load_addable(session: AsyncSession, *, product_id: int) -> ShopProduct
     return prod
 
 
-async def skip(
-    session: AsyncSession, *, user_id: int, product_id: int, filtered: bool | None = None
-) -> tuple[datetime, bool]:
-    """Свайп влево: скрыть на `shop_skip_days` (D-0.9). Повтор сдвигает срок (upsert по uq).
-    Возвращает `(until, новое решение)`: скип товара, который и так скрыт, — дабл-тап или ретрай,
-    а не второе решение; скип после истёкшего срока — настоящее второе (журнал S-LOG).
+def _gesture_rank(gesture: str | None) -> int:
+    """Сила жеста скрытия: пролистывание слабее крестика; без жеста (старый клиент, свайп влево
+    колоды) — как крестик (`04-feed-vertical-signals.md` §3 п. 1)."""
+    return 1 if gesture == "scroll" else 2
 
-    Повтор обновляет и `created_at` (SEAS, LOW №24): ночной вкус считает затухание отказа от этого
-    времени, и без обновления свежий повторный отказ затухал от первого скипа. `filtered` — скип
-    под активным фильтром ленты (M14): во вкус он идёт с пониженным весом; None — не сообщили."""
+
+async def skip(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    product_id: int,
+    filtered: bool | None = None,
+    gesture: str | None = None,
+) -> tuple[datetime, bool]:
+    """Скрыть товар (D-0.9). `gesture`: `scroll` — пролистнула в вертикальной ленте, прячем на
+    `shop_scroll_skip_days` (3); `dismiss` — крестик, и `None` — свайп влево старой колоды, на
+    `shop_skip_days` (7). Возвращает `(until, новое решение)`.
+
+    Правило жеста (спека волны 2, 5.1 п. 2):
+    - не скрыт (строки нет или срок вышел) — новое решение: срок, жест и `created_at` с нуля
+      (`created_at` — от него ночной вкус считает затухание отказа, SEAS LOW №24);
+    - скрыт, и жест сильнее прежнего (крестик после пролистывания) — тоже новое решение: строка
+      журнала пишется, срок `max(старый, новый)`, жест и `created_at` обновляются;
+    - скрыт, жест не сильнее (пролистывание после крестика, повтор, дабл-тап) — ретрай, не
+      решение: не меняется ничего, пролистывание не укорачивает 7 дней до 3.
+    `filtered` — скип под активным фильтром ленты (M14); None — не сообщили."""
     if await session.scalar(select(ShopProduct.id).where(ShopProduct.id == product_id)) is None:
         raise AppError("not_found", "Товар не найден.", 404)
+    s = get_settings()
     now = datetime.now(UTC)
-    # Ревью S-LOG: старый срок читается ПОД ЛОКОМ строки, а «вставлено ли» берётся из самого
+    days = s.shop_scroll_skip_days if gesture == "scroll" else s.shop_skip_days
+    until = now + timedelta(days=days)
+    # Ревью S-LOG: старое состояние читается ПОД ЛОКОМ строки, а «вставлено ли» берётся из самого
     # upsert (`xmax = 0`) — иначе два параллельных скипа (дабл-тап с разными `interaction_id`)
     # оба видели «строки нет» и писали в журнал два решения вместо одного.
-    hidden_until = await session.scalar(
-        select(ShopSwipeLeft.until)
-        .where(ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.product_id == product_id)
-        .with_for_update()
-    )
-    until = now + timedelta(days=get_settings().shop_skip_days)
+    row = (
+        await session.execute(
+            select(ShopSwipeLeft.until, ShopSwipeLeft.gesture)
+            .where(ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.product_id == product_id)
+            .with_for_update()
+        )
+    ).first()
+    if row is not None and row.until > now:
+        if _gesture_rank(gesture) <= _gesture_rank(row.gesture):
+            return row.until, False
+        until = max(until, row.until)
+        await session.execute(
+            update(ShopSwipeLeft)
+            .where(ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.product_id == product_id)
+            .values(until=until, gesture=gesture, created_at=func.now(), filtered=filtered)
+        )
+        return until, True
     stmt = pg_insert(ShopSwipeLeft).values(
-        user_id=user_id, product_id=product_id, until=until, filtered=filtered
+        user_id=user_id, product_id=product_id, until=until, filtered=filtered, gesture=gesture
     )
-    inserted: bool = (
+    if row is not None:
+        # Срок вышел — новое решение поверх старой строки.
         await session.execute(
             stmt.on_conflict_do_update(
                 constraint="uq_shop_swipe_left_user_product",
                 set_={
                     "until": stmt.excluded.until,
+                    "gesture": stmt.excluded.gesture,
                     "created_at": func.now(),
                     "filtered": stmt.excluded.filtered,
                 },
+            )
+        )
+        return until, True
+    # Строки не было. Параллельный скип мог вставить её между локом и вставкой: тогда решение
+    # одно (его), а здесь остаётся только не ослабить скрытие.
+    inserted: bool = (
+        await session.execute(
+            stmt.on_conflict_do_update(
+                constraint="uq_shop_swipe_left_user_product",
+                set_={"until": func.greatest(ShopSwipeLeft.until, stmt.excluded.until)},
             ).returning(literal_column("xmax = 0"))
         )
     ).scalar_one()
-    fresh = inserted if hidden_until is None else hidden_until <= now
-    return until, fresh
+    return until, inserted
 
 
-# ── «Мимо»: смахнутые товары на полке избранного (05.10) ──────────────────────────────────────
-
-
-async def list_missed(
-    session: AsyncSession,
-    *,
-    user_id: int,
-    within_hours: int,
-    limit: int,
-    storage: StorageProvider,
-) -> list[tuple[ShopProductCard, datetime]]:
-    """Свежие свайпы влево в ленте Shop, новые первыми — полка «Мимо» в избранном (владелец
-    05.10: смахнутые товары туда не попадали). Окно то же, что у вещей Даром, хотя скрыт товар
-    дольше (`shop_skip_days`): полка про «передумала», а не про всё, что скрыто.
-
-    Показываем только то, что вернуть можно: товар в продаже, магазин живой, срок скрытия не
-    истёк (истёк — товар и так вернулся в ленту сам). Иначе тап по плитке был бы тупиком."""
-    cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
-    rows = (
-        await session.execute(
-            select(ShopSwipeLeft.product_id, ShopSwipeLeft.created_at)
-            .join(ShopProduct, ShopProduct.id == ShopSwipeLeft.product_id)
-            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-            .where(
-                ShopSwipeLeft.user_id == user_id,
-                ShopSwipeLeft.created_at > cutoff,
-                ShopSwipeLeft.until > func.now(),
-                ShopProduct.status == ShopProductStatus.ACTIVE,
-                *_on_sale_where(),
-                *_store_live_where(),
-            )
-            .order_by(ShopSwipeLeft.created_at.desc(), ShopSwipeLeft.id.desc())
-            .limit(limit)
-        )
-    ).all()
-    if not rows:
-        return []
-    ids = [int(pid) for pid, _at in rows]
-    cards = {c.id: c for c in cards_for(storage, await _hydrate(session, ids), ids)}
-    return [(cards[int(pid)], at) for pid, at in rows if int(pid) in cards]
+# ── Отмена скрытия ───────────────────────────────────────────────────────────────────────────
 
 
 async def reclaim(
@@ -2713,111 +2806,6 @@ async def reclaim(
     await session.delete(row)
 
 
-#: Дуэль (05.10): цены пары отличаются не больше чем во столько раз (холст, правила дуэли).
-DUEL_PRICE_RATIO = 1.5
-#: В сохранённых минимум столько вещей в наличии, считая только что сохранённую.
-DUEL_MIN_SAVED = 4
-#: Сколько последних сохранённых смотрим в поисках пары: дальше — давно забытое.
-DUEL_SCAN = 200
-
-
-def duel_pair_key(a: int, b: int) -> str:
-    """Пара без порядка сторон: «левая против правой» и наоборот — одна и та же дуэль."""
-    lo, hi = (a, b) if a < b else (b, a)
-    return f"{lo}:{hi}"
-
-
-async def duel_pair(
-    session: AsyncSession,
-    *,
-    user_id: int,
-    fresh_ids: Sequence[int],
-    seen: AbstractSet[str],
-    storage: StorageProvider,
-) -> tuple[ShopProductCard, ShopProductCard] | None:
-    """Пара для карточки-дуэли в колоде Shop (владелец 04–05.10, холст «Shop: дуэль»).
-
-    Правила холста: одна вещь свежая, из этой сессии (`fresh_ids`, новые первыми — их сердечки
-    клиент знает, а сервер ещё может не успеть записать); вторая — из сохранённых; одна группа
-    (низ с низом, платье с платьем); цены отличаются не больше чем в `DUEL_PRICE_RATIO` раз; обе в
-    наличии и в живом магазине; пара не повторяется (`seen`, ключи `duel_pair_key`). В сохранённых
-    вместе со свежими минимум `DUEL_MIN_SAVED` вещей в наличии — иначе дуэль из «последнего, что
-    есть» и выбирать не из чего.
-
-    Свежие ищутся мимо таблицы сохранённых намеренно: сердечко едет очередью ретраев, и на
-    пятом сердечке строка последнего может ещё не доехать. Чужие вещи этим не протащить: свежий
-    товар — просто товар каталога в продаже, ничего личного о нём не раскрывается.
-
-    `None` — пары нет; клиент дуэль просто не ставит, слот не сгорает."""
-    fresh = list(dict.fromkeys(int(i) for i in fresh_ids))
-    if not fresh:
-        return None
-    saved_rows = (
-        await session.execute(
-            select(ShopFavorite.product_id)
-            .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
-            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-            .where(
-                ShopFavorite.user_id == user_id,
-                ShopProduct.status == ShopProductStatus.ACTIVE,
-                *_on_sale_where(),
-                *_store_live_where(),
-            )
-            .order_by(ShopFavorite.created_at.desc(), ShopFavorite.id.desc())
-            .limit(DUEL_SCAN)
-        )
-    ).all()
-    saved = [int(pid) for (pid,) in saved_rows]
-    live_fresh = set(
-        int(pid)
-        for pid in (
-            await session.scalars(
-                select(ShopProduct.id)
-                .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-                .where(
-                    ShopProduct.id.in_(fresh),
-                    ShopProduct.status == ShopProductStatus.ACTIVE,
-                    *_on_sale_where(),
-                    *_store_live_where(),
-                )
-            )
-        ).all()
-    )
-    fresh = [f for f in fresh if f in live_fresh]
-    if not fresh or len(set(saved) | set(fresh)) < DUEL_MIN_SAVED:
-        return None
-    ids = list(dict.fromkeys([*fresh, *saved]))
-    h = await _hydrate(session, ids)
-
-    def group(pid: int) -> str | None:
-        prod = h.products.get(pid)
-        return h.groups.get(prod.category_key or "") if prod is not None else None
-
-    fresh_set = set(fresh)
-    for f in fresh:
-        g = group(f)
-        if g is None:
-            continue
-        fp = h.products[f].price
-        for other in saved:
-            # Вторая — из «старых» сохранённых: две вещи этой же сессии не о том, что давно ждёт.
-            if other in fresh_set or group(other) != g:
-                continue
-            op = h.products[other].price
-            if min(fp, op) <= 0 or max(fp, op) / min(fp, op) > DUEL_PRICE_RATIO:
-                continue
-            if duel_pair_key(f, other) in seen:
-                continue
-            in_wardrobe = await in_wardrobe_ids(session, user_id=user_id, product_ids=[f, other])
-            # Сторона свежей случайна: иначе «правая — всегда только что сохранённая» стала бы
-            # подсказкой и сдвигала выбор.
-            order = [f, other] if secrets.randbelow(2) == 0 else [other, f]
-            cards = cards_for(storage, h, order, in_wardrobe)
-            if len(cards) == 2:
-                return cards[0], cards[1]
-    return None
-
-
 @dataclass(frozen=True)
 class SavedProduct:
     """Строка сохранённого для склейки с избранным Даром (`GET /favorites/all`)."""
@@ -2829,6 +2817,10 @@ class SavedProduct:
     price_drop: int | None  # saved − current, если > 0 (чип «Дешевле на N ₽»)
     sold_out: bool  # штамп «РАСПРОДАНО»: товар не ACTIVE или магазин выключен
     seen: bool
+    # Шкаф 2.0, «Из магазинов» (волна 2, 1.1): атомик для чипов категорий и сколько образов на
+    # полке с этим товаром («В образах · N»).
+    category_key: str | None = None
+    looks_count: int = 0
 
 
 async def list_saved(
@@ -2850,6 +2842,11 @@ async def list_saved(
     ids = [int(p.id) for _f, p, _s in rows]
     h = await _hydrate(session, ids)
     in_wardrobe = await in_wardrobe_ids(session, user_id=user_id, product_ids=ids)
+    looks = (
+        await wardrobe_service.shop_product_looks_count(session, user_id=user_id, product_ids=ids)
+        if get_settings().wardrobe_enabled
+        else {}
+    )
     out: list[SavedProduct] = []
     for fav, prod, st in rows:
         drop = fav.saved_price - prod.price
@@ -2871,6 +2868,8 @@ async def list_saved(
                 # а не исчезает: молча испарившееся избранное читается как баг.
                 sold_out=prod.status != ShopProductStatus.ACTIVE or not _store_live(st),
                 seen=fav.seen_at is not None,
+                category_key=prod.category_key,
+                looks_count=looks.get(int(prod.id), 0),
             )
         )
     return out
@@ -2899,6 +2898,8 @@ async def out(
     product_id: int,
     sku_id: int | None,
     subid: str,
+    surface: str | None = None,
+    explore: bool | None = None,
 ) -> str:
     """`POST /shop/products/{id}/out`: ссылка с subid + строка `shop_out_clicks`.
     `subid` — партнёрская метка от роутера (`analytics.subid`); `user_id` сюда не приходит и не
@@ -2933,6 +2934,9 @@ async def out(
             product_id=prod.id,
             sku_id=sku_id,
             subid=subid,
+            # Волна 2 (5.1 п. 8): вход и ε — в той же строке клика, где человека нет (D-183).
+            surface=surface,
+            explore=explore,
         )
     )
     return url

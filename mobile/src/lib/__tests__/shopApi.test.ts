@@ -193,8 +193,12 @@ describe('parseFeedPage / parseProductDetail / parseStoreRead / parseFilters', (
       total: null,
       stage: 0,
       boundary: null,
+      title: null,
     });
-    expect(parseFeedPage({})).toEqual({ items: [], next_cursor: null, total: null, stage: 0, boundary: null });
+    expect(parseFeedPage({})).toEqual({ items: [], next_cursor: null, total: null, stage: 0, boundary: null, title: null });
+    // «Похожие» (13ж): заголовок сервера как есть, пустой — null.
+    expect(parseFeedPage({ items: [], title: 'Похожие на это платье' }).title).toBe('Похожие на это платье');
+    expect(parseFeedPage({ items: [], title: '' }).title).toBeNull();
   });
 
   it('страница поиска (02.10): «нашлось», стадия и граница; чужой чип в границе отбрасывается', () => {

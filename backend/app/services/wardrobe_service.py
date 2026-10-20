@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, literal, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, exists, func, literal, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -32,6 +32,8 @@ from app.models.enums import (
     WardrobeWarmth,
 )
 from app.models.item import Item
+from app.models.look import Look
+from app.models.look_item import LookItem
 from app.models.shop import ShopProduct
 from app.models.user import User
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
@@ -339,6 +341,113 @@ async def feed_items_in_wardrobe(
         )
     )
     return {i for i in rows if i is not None}
+
+
+async def shop_product_looks_count(
+    session: AsyncSession, *, user_id: int, product_ids: Sequence[int]
+) -> dict[int, int]:
+    """Сколько СОХРАНЁННЫХ образов (полка: не образы дня, не скрытые) содержат товар — через вещь
+    Шкафа, снятую с него («В образах · N» в «Из магазинов», волна 2). Одним запросом на страницу,
+    как `shop_products_in_wardrobe`."""
+    if not product_ids:
+        return {}
+    rows = await session.execute(
+        select(WardrobeItem.shop_product_id, func.count(func.distinct(Look.id)))
+        .join(LookItem, LookItem.wardrobe_item_id == WardrobeItem.id)
+        .join(Look, Look.id == LookItem.look_id)
+        .where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.shop_product_id.in_(list(product_ids)),
+            Look.daily_on.is_(None),
+            Look.hidden_at.is_(None),
+        )
+        .group_by(WardrobeItem.shop_product_id)
+    )
+    return {int(pid): int(n) for pid, n in rows.all() if pid is not None}
+
+
+#: Сколько последних образов полки смотрим ради строки «почему» на ленте (6.2): дальше — давно
+#: забытое, и подпись про него читалась бы как подгонка.
+_GAP_LOOKS = 20
+#: «к нему не хватало обуви» — родительный, как у «Сегодня» (`today_service._MISSING_WORD`; оттуда
+#: не импортируем: «Сегодня» само зависит от этого модуля).
+_GAP_WORD: dict[str, str] = {
+    "FOOTWEAR": "обуви",
+    "OUTERWEAR": "верхнего слоя",
+    "BAGS": "сумки",
+    "TOPS": "верха",
+    "BOTTOMS": "низа",
+}
+_MONTH_SHORT = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+
+
+#: Сколько вещей образа показать миниатюрами у строки «почему» (холст 13а: мини-кадры слева).
+_GAP_THUMBS = 3
+
+
+@dataclass(frozen=True)
+class LookGap:
+    look_id: int
+    title: str
+    sub: str
+    # Ключи кадров вещей образа и «своя ли» (своя — с каймой); URL собирает вызывающий.
+    thumbs: tuple[tuple[str, bool], ...] = ()
+
+
+async def shelf_look_gaps(session: AsyncSession, *, user_id: int) -> dict[str, LookGap]:
+    """Каких групп не хватает образам на её полке (волна 2, 6.2) — группа → самый свежий такой
+    образ. «Не хватает» — только уверенно: нет обуви вовсе или скелет не собран
+    (`outfit_service.missing_for_skeleton` по составу). Нет полки — пусто, строки на ленте нет."""
+    from app.services import (
+        outfit_service,  # noqa: PLC0415 — outfit_service импортирует этот модуль
+    )
+
+    looks = list(
+        await session.scalars(
+            select(Look)
+            .where(Look.user_id == user_id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
+            .order_by(Look.id.desc())
+            .limit(_GAP_LOOKS)
+        )
+    )
+    if not looks:
+        return {}
+    rows = await session.execute(
+        select(LookItem.look_id, WardrobeItem)
+        .join(WardrobeItem, WardrobeItem.id == LookItem.wardrobe_item_id)
+        .where(LookItem.look_id.in_([lk.id for lk in looks]))
+        .order_by(LookItem.look_id, LookItem.id)
+    )
+    members: dict[int, list[WardrobeItem]] = {}
+    for look_id, wi in rows.all():
+        members.setdefault(int(look_id), []).append(wi)
+    out: dict[str, LookGap] = {}
+    for look in looks:  # новые первыми: первая запись группы — самый свежий образ
+        items = members.get(look.id, [])
+        if not items:
+            continue
+        groups = {wi.group_key for wi in items}
+        lacking = list(outfit_service.missing_for_skeleton(items))
+        if "FOOTWEAR" not in groups:
+            lacking.append("FOOTWEAR")
+        name = (
+            f"«{look.title}»"
+            if look.title
+            else f"от {look.created_at.day} {_MONTH_SHORT[look.created_at.month - 1]}"
+        )
+        for group in lacking:
+            if group in out or group not in _GAP_WORD:
+                continue
+            out[group] = LookGap(
+                look_id=look.id,
+                title=f"Закроет твой образ {name}",
+                sub=f"к нему не хватало {_GAP_WORD[group]}",
+                thumbs=tuple(
+                    (display_key(wi), wi.source_type == WardrobeSourceType.OWN)
+                    for wi in items[:_GAP_THUMBS]
+                ),
+            )
+    return out
 
 
 async def shop_products_in_wardrobe(
@@ -869,17 +978,40 @@ _ORDER_KEY = (
 )
 
 
-async def list_items(session: AsyncSession, *, user_id: int) -> list[WardrobeItem]:
+def own_live_where() -> list[ColumnElement[bool]]:
+    """«Мои» Шкафа 2.0 (`11-wave2-spec.md` 1.1): только снятые ею (`OWN`), без отданных — ровно
+    то, что считает `own_live_total`. Чужие снимки Даром (`FEED_ITEM`) и товары магазинов (они в
+    «Из магазинов») сюда не входят."""
+    return [
+        WardrobeItem.source_type == WardrobeSourceType.OWN,
+        ~exists(
+            select(Item.id).where(
+                Item.id == WardrobeItem.published_item_id, Item.status == ItemStatus.HANDED_OVER
+            )
+        ),
+    ]
+
+
+async def list_items(
+    session: AsyncSession, *, user_id: int, own_only: bool = False
+) -> list[WardrobeItem]:
     """Весь шкаф одним куском. Зовётся образом дня и сборщиком образа — им нужен полный набор,
-    пагинация там не при чём."""
+    пагинация там не при чём. `own_only` — половина «Мои» Шкафа 2.0."""
     rows = await session.scalars(
-        select(WardrobeItem).where(WardrobeItem.user_id == user_id).order_by(*_ORDER_KEY)
+        select(WardrobeItem)
+        .where(WardrobeItem.user_id == user_id, *(own_live_where() if own_only else ()))
+        .order_by(*_ORDER_KEY)
     )
     return list(rows)
 
 
 async def list_items_page(
-    session: AsyncSession, *, user_id: int, limit: int, cursor: int | None = None
+    session: AsyncSession,
+    *,
+    user_id: int,
+    limit: int,
+    cursor: int | None = None,
+    own_only: bool = False,
 ) -> tuple[list[WardrobeItem], int | None]:
     """Страница шкафа keyset-курсором (D-142). Возвращает (строки, next_cursor).
 
@@ -890,7 +1022,9 @@ async def list_items_page(
     Чужой или несуществующий id курсора — не ошибка, а начало списка: курсор приходит от клиента,
     который мог не обновиться, а ронять ему шкаф из-за устаревшей закладки нечем.
     """
-    stmt = select(WardrobeItem).where(WardrobeItem.user_id == user_id)
+    stmt = select(WardrobeItem).where(
+        WardrobeItem.user_id == user_id, *(own_live_where() if own_only else ())
+    )
     if cursor is not None:
         anchor = await session.scalar(
             select(WardrobeItem).where(WardrobeItem.id == cursor, WardrobeItem.user_id == user_id)

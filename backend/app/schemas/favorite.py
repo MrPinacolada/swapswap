@@ -81,6 +81,10 @@ class FavoriteProductRead(ShopProductCard):
     sold_out: bool
     # false = ещё не просмотрен во вкладке (входил в счётчик на сердце до `POST /favorites/seen`).
     seen: bool
+    # Шкаф 2.0, «Из магазинов» (волна 2, 1.1): атомик для чипов категорий и «В образах · N».
+    # Необязательные: старые клиенты их не читают.
+    category_key: str | None = None
+    looks_count: int = 0
 
 
 class FavoriteEntryRead(BaseModel):

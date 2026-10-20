@@ -204,9 +204,11 @@ describe('п.7: инварианты §0 в Shop', () => {
     expect(code).not.toMatch(/user_id|userId|subid/);
     const api = stripComments(read('api/shop.ts'));
     expect(api).toMatch(
-      /const body: \{ sku_id: number \| null; entry\?: ShopOutEntry \} = \{ sku_id: skuId \?\? null \};/,
+      /const body: \{ sku_id: number \| null; entry\?: ShopOutEntry; explore\?: boolean \} = \{\s*sku_id: skuId \?\? null,\s*\};/,
     );
     expect(api).toMatch(/if \(entry\) body\.entry = entry;/);
+    // Волна 2: признак ε-показа — флаг выдачи, не человек (D-60).
+    expect(api).toMatch(/if \(explore != null\) body\.explore = explore;/);
     expect(api).not.toMatch(/user_id|userId|subid/);
   });
 

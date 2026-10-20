@@ -22,6 +22,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core import ratelimit
 from app.core.config import Settings, get_settings
 from app.models.enums import ShopInteractionOutcome
 from app.models.shop import ShopProduct, ShopSwipeLeft
@@ -257,13 +258,15 @@ async def test_wardrobe_add_logs_once(
 
 
 def test_out_is_not_an_outcome_of_the_journal() -> None:
-    # SEARCH (поиск 02.10) — запрос как решение без товара; OUT здесь по-прежнему нет (M-1/D-60).
+    # SEARCH (поиск 02.10) — запрос как решение без товара; UNSKIP (волна 2) — снятый крестик;
+    # OUT здесь по-прежнему нет (M-1/D-60).
     assert {o.value for o in ShopInteractionOutcome} == {
         "HEART",
         "UNHEART",
         "SKIP",
         "WARDROBE",
         "SEARCH",
+        "UNSKIP",
     }
 
 
@@ -420,7 +423,8 @@ async def test_rate_limited_skip_is_an_honest_429_and_writes_nothing(
     signals_on: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(get_settings(), "shop_action_rate_per_min", 1)
+    # Волна 2: у скипа своё окно (пролистывание шлёт скип на каждую вещь).
+    monkeypatch.setattr(ratelimit, "SKIP_PER_MIN", 1)
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995557008")
     ok = await api.post(f"/shop/products/{ids['a1']}/skip", headers=_auth(uid))

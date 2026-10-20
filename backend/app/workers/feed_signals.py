@@ -51,6 +51,7 @@ from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.item_interaction import POSITION_COLUMNS as ITEM_POSITION_COLUMNS
 from app.models.item_interaction import ItemInteraction
+from app.models.new_accent import ShopView
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent, product_token
@@ -67,14 +68,18 @@ _log = logging.getLogger(__name__)
 # запасом больше суточного прироста даже @10k DAU (§12.1); хвост доберёт завтрашний прогон.
 _MAX_BATCHES = 4000
 
-# §12.1: недельный COEC-baseline живёт в Valkey (крошечный: 3 бакета), потребители фазы 3/4
+# §12.1: недельный COEC-baseline живёт в Valkey (крошечный: 4 бакета), потребители фазы 3/4
 # читают его для norm_rate(вещь) = факт / ожидание-по-бакету.
 COEC_BASELINE_KEY = feed_profile.COEC_BASELINE_KEY
 _COEC_BUCKETS: list[tuple[str, int, int | None]] = [
     ("1_10", 0, 10),
     ("11_30", 11, 30),
-    ("31_plus", 31, None),
+    ("31_60", 31, 60),
+    ("61_plus", 61, None),
 ]
+#: Ниже стольких показов в бакете новое значение не пишем — держим прежнее (гейт data-scientist
+#: 20.10): на старте вертикальной ленты иначе фактор стал бы 1,0 или шумом. Константа, не env.
+COEC_MIN_N = 200
 
 # §12.3: веса лесенки. Глубочайшая стадия на пару (user, item), не сумма; негативный исход
 # сторнирует позитив своей цепочки (вердикт пары = вес её стадии, не разность).
@@ -903,6 +908,21 @@ _ALL_LANES = (TasteLane.ADULT, TasteLane.KIDS_DAROM, TasteLane.KIDS_SHOP)
 _POP_DWELL_DAYS = 30
 
 
+#: Строки журнала Shop, которые не решения по показу: снятие сердца и крестика, запрос поиска.
+_NOT_DECISIONS = (
+    ShopInteractionOutcome.UNHEART,
+    ShopInteractionOutcome.UNSKIP,
+    ShopInteractionOutcome.SEARCH,
+)
+
+
+def _shop_epoch(si: type[ShopInteraction], settings: Settings) -> ColumnElement[bool]:
+    """Нормы Shop — по текущей эпохе интерфейса (5.1 п. 10, `feed_profile.in_epoch`)."""
+    if feed_profile.shop_vertical_epoch(settings):
+        return si.ui == "vertical"
+    return si.ui.is_distinct_from("vertical")
+
+
 async def compute_profile_pop(
     session: AsyncSession, redis: Redis | None, settings: Settings, *, as_of: datetime
 ) -> feed_profile.PopStats:
@@ -935,13 +955,9 @@ async def compute_profile_pop(
                 func.count().filter(
                     si.outcome.in_([ShopInteractionOutcome.HEART, ShopInteractionOutcome.WARDROBE])
                 ),
-                func.count().filter(
-                    si.outcome.not_in(
-                        [ShopInteractionOutcome.UNHEART, ShopInteractionOutcome.SEARCH]
-                    )
-                ),
+                func.count().filter(si.outcome.not_in(_NOT_DECISIONS)),
             )
-            .where(si.created_at > lo, si.created_at <= as_of)
+            .where(si.created_at > lo, si.created_at <= as_of, _shop_epoch(si, settings))
             .group_by(si.lane)
         )
     ).all()
@@ -969,7 +985,7 @@ async def compute_profile_pop(
             si,
             si.dwell_ms,
             si.created_at,
-            si.outcome.not_in([ShopInteractionOutcome.UNHEART, ShopInteractionOutcome.SEARCH]),
+            and_(si.outcome.not_in(_NOT_DECISIONS), _shop_epoch(si, settings)),
         ),
     ):
         rows = (
@@ -1284,39 +1300,77 @@ async def recompute_taste_profiles(
 
 
 async def compute_coec_baseline(session: AsyncSession, r: Redis) -> dict[str, int]:
-    """Baseline favorite-rate по бакетам session_seq (1–10 / 11–30 / 31+) — позиционная
-    коррекция COEC, не ML (§12.1): смещение в свайп-колоде — усталость по глубине сессии.
-    Потребитель (norm_rate = факт/ожидание) — фаза 3/4, здесь только счёт и Valkey-хэш.
-    ε-показы (explore=true, волна 2) исключаются: они по построению не соответствуют вкусу."""
+    """Кривая усталости: доля сердец на показ по бакетам глубины сессии (COEC, §12.1).
+
+    SWAP 2.0, волна 2 (`04-feed-vertical-signals.md` §3 п. 12): считается по ленте магазинов, а
+    не по Даром (он закрывается), и **только по ε-показам** — случайные карточки не зависят от
+    ранжирования, поэтому их кривая и есть усталость, а не качество выдачи. Показ — строка
+    решения или просмотр без решения (`shop_views`: пролёты, повторные проходы). Только
+    вертикальная лента, вход «лента» (не поиск, не «Похожие», не «Не хватает»), без скипов под
+    фильтром. Порог `COEC_MIN_N` на бакет: ниже — прежнее значение остаётся, ключ не стирается
+    (до набора данных — значения колоды как стартовые)."""
     settings = get_settings()
     cutoff = datetime.now(UTC) - timedelta(days=settings.coec_baseline_window_days)
-    rows = (
+    si = ShopInteraction
+    decisions = (
         await session.execute(
-            select(ItemInteraction.session_seq, ItemInteraction.outcome).where(
-                ItemInteraction.session_seq.is_not(None),
-                ItemInteraction.created_at >= cutoff,
-                ItemInteraction.outcome != InteractionOutcome.UNFAVORITE,
-                ItemInteraction.explore.is_not(True),  # NULL (legacy) и false проходят
+            select(si.session_seq, si.outcome).where(
+                si.session_seq.is_not(None),
+                si.created_at >= cutoff,
+                si.explore.is_(True),
+                si.ui == "vertical",
+                si.source == "feed",
+                si.filtered.is_not(True),
+                si.outcome.in_(
+                    [
+                        ShopInteractionOutcome.HEART,
+                        ShopInteractionOutcome.SKIP,
+                        ShopInteractionOutcome.WARDROBE,
+                    ]
+                ),
+            )
+        )
+    ).all()
+    views = (
+        await session.execute(
+            select(ShopView.session_seq).where(
+                ShopView.session_seq.is_not(None),
+                ShopView.created_at >= cutoff,
+                ShopView.explore.is_(True),
+                ShopView.ui == "vertical",
+                ShopView.source == "feed",
             )
         )
     ).all()
     counts: dict[str, list[int]] = {name: [0, 0] for name, _lo, _hi in _COEC_BUCKETS}  # [fav, n]
-    for seq, outcome in rows:
+
+    def bump(seq: int, fav: bool) -> None:
         for name, lo, hi in _COEC_BUCKETS:
             if seq >= lo and (hi is None or seq <= hi):
                 counts[name][1] += 1
-                if outcome == InteractionOutcome.FAVORITE:
+                if fav:
                     counts[name][0] += 1
-                break
-    mapping: dict[str, str] = {"computed_at": datetime.now(UTC).isoformat()}
+                return
+
+    for seq, outcome in decisions:
+        bump(seq, outcome == ShopInteractionOutcome.HEART)
+    for (seq,) in views:
+        bump(seq, False)
+    mapping: dict[str, str] = {}
+    written = 0
     for name, (fav, n) in counts.items():
-        mapping[f"n:{name}"] = str(n)
-        mapping[f"rate:{name}"] = f"{(fav / n):.6f}" if n else ""
-    pipe = r.pipeline(transaction=False)
-    pipe.delete(COEC_BASELINE_KEY)
-    pipe.hset(COEC_BASELINE_KEY, mapping=mapping)
-    await pipe.execute()
-    return {"coec_rows": len(rows)}
+        if n >= COEC_MIN_N:
+            mapping[f"n:{name}"] = str(n)
+            mapping[f"rate:{name}"] = f"{(fav / n):.6f}"
+            written += 1
+    if mapping:
+        mapping["computed_at"] = datetime.now(UTC).isoformat()
+        pipe = r.pipeline(transaction=False)
+        pipe.hset(COEC_BASELINE_KEY, mapping=mapping)
+        if "n:31_60" in mapping or "n:61_plus" in mapping:
+            pipe.hdel(COEC_BASELINE_KEY, "n:31_plus", "rate:31_plus")  # хвост колоды
+        await pipe.execute()
+    return {"coec_rows": len(decisions) + len(views), "coec_buckets": written}
 
 
 async def recompute_coec_baseline(

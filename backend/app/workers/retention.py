@@ -15,7 +15,7 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
   CASCADE, подобрать их больше некому.
 - purge_shop_out_intents: D-0.49 фаза B (юрист §5 п.2) — сырые намерения живут 120 дней.
 - purge_shop_interactions / null_stale_shop_positions: журнал решений Shop (S-LOG) — строка
-  90 дней, позиционные колонки 14.
+  90 дней, позиционные колонки 14; те же сроки у просмотров вертикальной ленты (`shop_views`).
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - purge_referral_claims: D-132 — заявки приглашений, у которых вышло 30-дневное окно на
@@ -60,6 +60,7 @@ from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.moodboard import MoodboardApplication
+from app.models.new_accent import SHOP_VIEW_POSITION_COLUMNS, ShopView
 from app.models.pickup_request import PickupRequest
 from app.models.shop import ShopFavorite, ShopOutClick, ShopSwipeLeft
 from app.models.shop_interaction import POSITION_COLUMNS as SHOP_POSITION_COLUMNS
@@ -470,7 +471,11 @@ async def purge_shop_out_intents(sm: async_sessionmaker[AsyncSession], *, days: 
 
 
 async def purge_shop_interactions(
-    sm: async_sessionmaker[AsyncSession], *, days: int, batch: int
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    days: int,
+    batch: int,
+    model: type[ShopInteraction] | type[ShopView] = ShopInteraction,
 ) -> int:
     """Журнал решений Shop (план ленты 25.09, S-LOG): сырьё живёт `interaction_retention_days`
     (90), как у `item_interactions`. Батчами в цикле — таблица того же класса, что будущая
@@ -485,51 +490,50 @@ async def purge_shop_interactions(
         async with sm() as session, session.begin():
             ids = (
                 await session.scalars(
-                    select(ShopInteraction.id)
-                    .where(ShopInteraction.created_at < cutoff)
-                    .limit(batch)
+                    select(model.id).where(model.created_at < cutoff).limit(batch)
                 )
             ).all()
             if ids:
-                await session.execute(delete(ShopInteraction).where(ShopInteraction.id.in_(ids)))
+                await session.execute(delete(model).where(model.id.in_(ids)))
         total += len(ids)
         if len(ids) < batch:
             return total
-    _log.warning("retention: shop_interactions purge hit the batch cap, tail left for tomorrow")
+    _log.warning(
+        "retention: %s purge hit the batch cap, tail left for tomorrow", model.__tablename__
+    )
     return total
 
 
 async def null_stale_shop_positions(
-    sm: async_sessionmaker[AsyncSession], *, days: int, batch: int
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    days: int,
+    batch: int,
+    model: type[ShopInteraction] | type[ShopView] = ShopInteraction,
 ) -> int:
     """§12.1 legal, как у Даром: `position` / `session_seq` / `explore` журнала Shop NULL-яются
     через `interaction_position_ttl_days` (14) — позиционные данные исчерпывают цель раньше
     строки. Флаг не проверяется по той же причине, что у `purge_shop_interactions`."""
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    # Волна 2: та же чистка у просмотров вертикальной ленты (`shop_views`), свой список колонок.
+    cols = SHOP_VIEW_POSITION_COLUMNS if model is ShopView else SHOP_POSITION_COLUMNS
     total = 0
     for _ in range(_MAX_BATCHES):
         async with sm() as session, session.begin():
             ids = (
                 await session.scalars(
-                    select(ShopInteraction.id)
+                    select(model.id)
                     .where(
-                        ShopInteraction.created_at < cutoff,
+                        model.created_at < cutoff,
                         # Волна C: и серверный лог выдачи — список на модели (`POSITION_COLUMNS`).
-                        or_(
-                            *(
-                                getattr(ShopInteraction, col).is_not(None)
-                                for col in SHOP_POSITION_COLUMNS
-                            )
-                        ),
+                        or_(*(getattr(model, col).is_not(None) for col in cols)),
                     )
                     .limit(batch)
                 )
             ).all()
             if ids:
                 await session.execute(
-                    update(ShopInteraction)
-                    .where(ShopInteraction.id.in_(ids))
-                    .values(dict.fromkeys(SHOP_POSITION_COLUMNS))
+                    update(model).where(model.id.in_(ids)).values(dict.fromkeys(cols))
                 )
         total += len(ids)
         if len(ids) < batch:
@@ -1207,6 +1211,25 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
             SessionFactory,
             days=settings.interaction_retention_days,
             batch=settings.retention_batch_size,
+        ),
+    )
+    # Просмотры вертикальной ленты (волна 2): те же 14 / 90 дней, что у журнала решений.
+    await _pass(
+        "shop_view_positions",
+        null_stale_shop_positions(
+            SessionFactory,
+            days=settings.interaction_position_ttl_days,
+            batch=settings.retention_batch_size,
+            model=ShopView,
+        ),
+    )
+    await _pass(
+        "shop_views",
+        purge_shop_interactions(
+            SessionFactory,
+            days=settings.interaction_retention_days,
+            batch=settings.retention_batch_size,
+            model=ShopView,
         ),
     )
     # P5.1: агрегат «кампания × день» СТРОГО ДО чистки — иначе он окажется пустым ровно за те

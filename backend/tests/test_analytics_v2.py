@@ -1932,12 +1932,6 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
         },
     ),
     ("client:shop_view", {"position": "kids", "source": "switcher"}),
-    ("client:shop_duel_shown", {"slot": 2}),
-    ("client:shop_duel_pick", {"side": "left", "cheaper": True, "via": "photo"}),
-    ("client:shop_duel_both", {}),
-    ("client:shop_duel_skip", {"dir": "right"}),
-    ("client:shop_duel_next", {"dir": "left"}),
-    ("client:shop_duel_undo", {}),
     ("client:shop_look_card_shown", {"own_items": 1, "saved_items": 2, "shop_items": 1}),
     ("client:shop_look_card_tryon", {"saved_items_added": 1}),
     ("client:shop_look_card_skip", {}),
@@ -2028,6 +2022,14 @@ MOBILE_PAYLOADS += [
     ("client:subscription_cancel", None),
     ("client:fit_set", None),
     ("client:consent_renewed", None),
+    # Волна 2: Шкаф и шторка «В магазин».
+    ("client:wardrobe_open", {"stage": "few", "own": 2, "shop": 14}),
+    ("client:wardrobe_half", {"half": "shop"}),
+    ("client:wardrobe_missing_shown", None),
+    ("client:wardrobe_missing_tap", None),
+    ("client:wardrobe_ladder_tap", None),
+    ("client:wardrobe_compose_start", {"from": "item"}),
+    ("client:shop_go_sheet", {"surface": "feed2"}),
 ]
 
 

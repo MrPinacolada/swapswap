@@ -83,6 +83,9 @@ export interface FavoriteProduct extends ShopProductCard {
   price_drop: number | null;
   sold_out: boolean;
   seen: boolean;
+  /** Шкаф 2.0, «Из магазинов» (волна 2): атомик для чипов и «В образах · N». Старый бэк не шлёт. */
+  category_key?: string | null;
+  looks_count?: number;
 }
 
 /**

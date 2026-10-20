@@ -256,14 +256,6 @@ async def test_apply_checks_cap_and_ownership_before_any_download(
     )
     assert r.status_code == 404 and calls == []
 
-    monkeypatch.setattr(get_settings(), "wardrobe_max_looks", 0)
-    r = await api.post(
-        "/shop/look-card/apply",
-        headers=_auth(uid),
-        json={"title": "x", "members": [{"slot": "BOTTOM", "product_id": ids["jeans"]}]},
-    )
-    assert r.status_code == 422 and r.json()["error"] == "wardrobe_looks_full" and calls == []
-
 
 async def test_huge_ids_are_422_not_500(
     api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider, on: None
@@ -277,4 +269,3 @@ async def test_huge_ids_are_422_not_500(
         json={"title": "x", "members": [{"slot": "TOP", "product_id": big}]},
     )
     assert r.status_code == 422
-    assert (await api.get(f"/shop/duel?fresh={big}", headers=_auth(uid))).status_code == 422

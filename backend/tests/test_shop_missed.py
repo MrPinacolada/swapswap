@@ -1,7 +1,8 @@
-"""Полка «Мимо» в избранном для ленты Shop (05.10): смахнутые товары видны и возвращаются тапом.
+"""«Мимо» и снятие скрытия в ленте Shop.
 
-До правки полка показывала только вещи Даром (`GET /swipes/missed`), а скип товара жил в
-`shop_swipes_left` и наружу не отдавался никак.
+05.10 смахнутые товары легли на полку «Мимо» в избранном. 15.10 владелец полку снял (лента 2.0:
+вернуть пролистнутое или убранное крестиком — листнуть назад): `GET /shop/missed` отдаёт старым
+клиентам пустой 200, а `reclaim` остался — им снимается крестик.
 """
 
 from __future__ import annotations
@@ -92,51 +93,18 @@ async def _age_skip(sm: SM, uid: int, pid: int, hours: float) -> None:
         )
 
 
-async def test_skipped_products_show_up_newest_first(
+async def test_missed_shelf_is_empty_even_with_fresh_skips(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
+    """Полка снята (15.10): старый клиент получает пустой 200, а не 404 и не скрытое."""
     uid = await _user(sm, "+79995552001")
     store_id = await _store(sm)
-    first = await _product(sm, store_id, "a")
-    second = await _product(sm, store_id, "b")
-    await _skip(api, uid, first)
-    await _skip(api, uid, second)
-    await _age_skip(sm, uid, first, 1)
+    pid = await _product(sm, store_id, "a")
+    await _skip(api, uid, pid)
 
     r = await api.get("/shop/missed", headers=_auth(uid))
 
-    assert r.status_code == 200
-    body = r.json()
-    assert [x["product"]["id"] for x in body] == [second, first]
-    assert body[0]["product"]["title"] == "Платье b"
-    assert body[0]["product"]["pictures"] and body[0]["swiped_left_at"]
-
-
-async def test_shelf_hides_what_cannot_be_returned(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
-) -> None:
-    """Старше окна, распроданное и скрытое у другого человека на полку не попадают."""
-    uid = await _user(sm, "+79995552002")
-    other = await _user(sm, "+79995552003")
-    store_id = await _store(sm)
-    old = await _product(sm, store_id, "old")
-    gone = await _product(sm, store_id, "gone")
-    alive = await _product(sm, store_id, "alive")
-    for pid in (old, gone, alive):
-        await _skip(api, uid, pid)
-    await _age_skip(sm, uid, old, get_settings().swipe_missed_window_hours + 1)
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(ShopProduct)
-            .where(ShopProduct.id == gone)
-            .values(status=ShopProductStatus.SOLD_OUT)
-        )
-
-    mine = await api.get("/shop/missed", headers=_auth(uid))
-    theirs = await api.get("/shop/missed", headers=_auth(other))
-
-    assert [x["product"]["id"] for x in mine.json()] == [alive]
-    assert theirs.json() == []
+    assert r.status_code == 200 and r.json() == []
 
 
 async def test_reclaim_returns_the_product_to_the_feed(
@@ -154,7 +122,6 @@ async def test_reclaim_returns_the_product_to_the_feed(
     assert r.status_code == 204
     after = await api.get("/shop/feed?position=main", headers=_auth(uid))
     assert pid in [c["id"] for c in after.json()["items"]]
-    assert (await api.get("/shop/missed", headers=_auth(uid))).json() == []
     async with sm() as s:
         assert (await s.scalars(select(ShopSwipeLeft))).all() == []
 

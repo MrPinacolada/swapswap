@@ -77,6 +77,8 @@ async def list_favorites_all(
                     price_drop=p.price_drop,
                     sold_out=p.sold_out,
                     seen=p.seen,
+                    category_key=p.category_key,
+                    looks_count=p.looks_count,
                 ),
             )
             for p in saved

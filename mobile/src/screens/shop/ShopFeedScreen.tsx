@@ -33,7 +33,6 @@ import { KidsBackdrop } from '../../components/kids/KidsIdentity';
 import { HintTooltip } from '../../components/shop/HintTooltip';
 import { ShopDividerCard } from '../../components/shop/ShopDividerCard';
 import { ShopEmptyState } from '../../components/shop/ShopEmptyState';
-import { DUEL_COPY, ShopDuelCard } from '../../components/shop/ShopDuelCard';
 import { LOOK_COPY, ShopLookCardView } from '../../components/shop/ShopLookCardView';
 import { ShopPushAskCard } from '../../components/shop/ShopPushAskCard';
 import { ShopSearchEnd } from '../../components/shop/ShopSearchEnd';
@@ -58,7 +57,7 @@ import { runPrimerAllow } from '../../lib/pushPrimerFlow';
 import { pushNativeAvailable } from '../../lib/pushNative';
 import { registerForPush, requestPushPermission } from '../../lib/registerForPush';
 import { ASK_COPY } from '../../lib/shopPushAsk';
-import { INSERT_GAP } from '../../lib/shopDuel';
+import { INSERT_GAP } from '../../lib/shopInserts';
 import { hydrateInsertDay, INSERTS_PER_SESSION } from '../../lib/shopInsertQuota';
 import { retryKindOf } from '../../lib/retryQueue';
 import type { FeedPosition } from '../../lib/shopFeed';
@@ -91,7 +90,6 @@ import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
 import { installShopProbe, reportShopResponse } from '../../store/shopAvailability';
 import type { ShopWardrobeNote } from '../../store/shop';
-import { useShopDuel } from '../../store/shopDuel';
 import { useShopLook } from '../../store/shopLook';
 import { useShopPushAsk } from '../../store/shopPushAsk';
 import { useShopSearchRecents } from '../../store/shopSearchRecents';
@@ -150,7 +148,6 @@ function withWardrobeMark(cards: ShopProductCard[], note: ShopWardrobeNote): Sho
 /** Тишина в ленте дольше этого — новая сессия для потолка вставок (как у сторов вставок). */
 const INSERT_SESSION_GAP_MS = 30 * 60 * 1000;
 
-const DUEL_BOTH_TOAST = 'Обе остались в сохранённых';
 
 export function ShopFeedScreen() {
   const feedPosition = useFeedMode((s) => s.feedPosition);
@@ -244,7 +241,6 @@ export function ShopFeedScreen() {
   // оказавшись за концом короткой выдачи, держала бы стор и глушила новые (tester 05.10, M-2).
   const resetInserts = useCallback(() => {
     useShopPushAsk.getState().drop();
-    useShopDuel.getState().drop();
     useShopLook.getState().drop();
     lastSwipedAt.current = -1;
     lastInsertIndex.current = null;
@@ -496,7 +492,6 @@ export function ShopFeedScreen() {
     // Разделители за уехавшей карточкой сдвигаются на одну, чтобы стоять у той же границы.
     setDividers((ds) => ds.map((d) => (d.index > at ? { ...d, index: d.index - 1 } : d)));
     useShopPushAsk.getState().shiftIndex(at);
-    useShopDuel.getState().shiftIndex(at);
     useShopLook.getState().shiftIndex(at);
   }, [outSeq]);
   // D-0.47: на экране товара его положили в гардероб (или забрали оттуда) — чиним метку на
@@ -539,54 +534,6 @@ export function ShopFeedScreen() {
     },
     [showToast],
   );
-  // ── Карточка-дуэль (05.10) ─────────────────────────────────────────────────────────────────
-  // Счёт сессии и сама карточка — `store/shopDuel.ts`, пару подбирает сервер.
-  const duelSlot = useShopDuel((st) => st.slot);
-  const duelInsert = useMemo<DeckInsert | null>(() => {
-    if (!duelSlot) return null;
-    const { duel, phase } = duelSlot;
-    const duelStore = useShopDuel.getState;
-    return {
-      key: duelSlot.key,
-      index: duelSlot.index,
-      node: (
-        <ShopDuelCard
-          duel={duel}
-          onPick={(side, via) => duelStore().pick(side, via)}
-          onBoth={() => duelStore().both()}
-          onUndo={() => duelStore().undo()}
-          chosen={duelSlot.chosen}
-        />
-      ),
-      a11yLabel:
-        phase === 'pair'
-          ? `${DUEL_COPY.title} ${duel.left.title} или ${duel.right.title}`
-          : `${DUEL_COPY.resultKicker}: ${(duelSlot.chosen === 'left' ? duel.left : duel.right).title}`,
-      actions:
-        phase === 'pair'
-          ? [
-              { name: 'left', label: `Выбрать: ${duel.left.title}` },
-              { name: 'right', label: `Выбрать: ${duel.right.title}` },
-              { name: 'both', label: DUEL_COPY.both },
-              { name: 'skip', label: 'Пропустить' },
-            ]
-          : [
-              { name: 'undo', label: DUEL_COPY.undo },
-              { name: 'skip', label: 'Дальше' },
-            ],
-      onAction: (name) => {
-        if (name === 'left' || name === 'right') duelStore().pick(name, 'label');
-        else if (name === 'both') duelStore().both();
-        else if (name === 'undo') duelStore().undo();
-        else duelStore().leave('skip');
-      },
-      onSwipe: (dir) => {
-        if (duelStore().gone(dir) === 'both') showToast(DUEL_BOTH_TOAST);
-      },
-      leave: duelSlot.leave,
-    };
-  }, [duelSlot, showToast]);
-
   const onSwipe = useCallback(
     (product: ShopProductCard, dir: ShopSwipeDirection, collected: ShopCardSignals | null) => {
       swiped.current.add(product.id);
@@ -601,7 +548,7 @@ export function ShopFeedScreen() {
       }
       insertSession.current.last = swipeAt;
       // Карточка образа встаёт по счёту всех карточек сессии, не сердечек (холст: «не раньше
-      // 8-й карточки»). Только в основной ленте, как и дуэль.
+      // 8-й карточки»). Только в основной ленте.
       if (!kids) {
         useShopLook.getState().noteSwipe({
           swipedAt: () => lastSwipedAt.current,
@@ -630,18 +577,8 @@ export function ShopFeedScreen() {
           // Не ближе INSERT_GAP товаров к прошлой вставке (tester 05.10, L-3).
           const last = lastInsertIndex.current;
           const askAt = last == null ? at + 2 : Math.max(at + 2, last + INSERT_GAP);
-          const { hearts, asked } = noteShopHeart(product, askAt, canPlaceInsert());
+          const { asked } = noteShopHeart(product, askAt, canPlaceInsert());
           if (asked) placeInsert(askAt);
-          // Дуэль и образ — только в основной ленте: в Kids пара из взрослых сохранённых и образ
-          // из основной ленты были бы чужими (tester 05.10, L-4).
-          if (!kids) {
-            useShopDuel.getState().noteHeart(product, hearts, asked, {
-              swipedAt: () => lastSwipedAt.current,
-              lastInsert: () => lastInsertIndex.current,
-              placed: placeInsert,
-              canPlace: canPlaceInsert,
-            });
-          }
         }
         // Бейдж на сердце растёт сразу, сервер потом скажет точное число (D-0.21).
         dispatchUnseen({ type: 'optimistic_add' });
@@ -797,10 +734,9 @@ export function ShopFeedScreen() {
   const deckInserts = useMemo(() => {
     const out: DeckInsert[] = [];
     if (askInsert) out.push(askInsert);
-    if (duelInsert) out.push(duelInsert);
     if (lookInsert) out.push(lookInsert);
     return out;
-  }, [askInsert, duelInsert, lookInsert]);
+  }, [askInsert, lookInsert]);
 
   // Тап по карточке → экран товара. `client:product_open` шлёт сам экран (аналитика v2, волна 2;
   // прежний `shop_card_tap` новый бандл не шлёт: два события на одно открытие задвоили бы

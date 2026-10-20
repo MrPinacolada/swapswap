@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_redis
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
@@ -58,6 +59,9 @@ def _shop_on(monkeypatch: pytest.MonkeyPatch) -> None:
     # Анти-DoS-лимитер Shop (M-3) рассчитан на человека; тест пролистывает 300 карточек за секунды.
     monkeypatch.setattr(get_settings(), "shop_action_rate_per_min", 100_000)
     monkeypatch.setattr(get_settings(), "shop_action_rate_per_day", 100_000)
+    # Волна 2: у скипа своё окно (`ratelimit.SKIP_PER_*`).
+    monkeypatch.setattr(ratelimit, "SKIP_PER_MIN", 100_000)
+    monkeypatch.setattr(ratelimit, "SKIP_PER_DAY", 100_000)
 
 
 @pytest_asyncio.fixture

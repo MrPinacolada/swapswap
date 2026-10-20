@@ -127,7 +127,7 @@ def info(it, saved=False, third=None, look_override=None, price=None, badge='', 
     lines = it.get('tlines') or [it['title']]
     title = ''.join(plate(f'<b style="display: block; font-size: 20px; line-height: 25px; font-weight: 700; {TSH}">{ln}</b>', first=False, last=(i == len(lines) - 1)) for i, ln in enumerate(lines))
     brand = plate(f'<span style="display: block; font-size: 12px; line-height: 15px; font-weight: 600; letter-spacing: .36px; color: rgba(255,255,255,.82); {TSH}">{it["brand"]}</span>', first=True, last=False)
-    return (f'<div style="position: absolute; left: 18px; right: {right}px; bottom: 116px; display: flex; flex-direction: column; color: #ffffff">'
+    return (f'<div style="position: absolute; left: 18px; right: {right}px; bottom: 128px; display: flex; flex-direction: column; color: #ffffff">'
             + (f'<div style="display: flex; margin-bottom: 10px">{badge}</div>' if badge else '')
             + f'<div style="display: flex; flex-direction: column; padding-left: 6px">{brand}<span style="display: block; height: 3px"></span>{title}</div>'
             + look_row(it.get('look'), look_override) + (tools_row() if TOOLS_ROW else '')

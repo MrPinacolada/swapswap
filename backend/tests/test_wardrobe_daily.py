@@ -306,31 +306,6 @@ async def test_daily_looks_stay_out_of_the_lookbook(
     assert (await api.get("/wardrobe/looks", headers=_auth(uid))).json() == []
 
 
-async def test_daily_looks_do_not_eat_the_saved_looks_cap(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Владелец выбрал писать образы дня в ту же таблицу (2026-08-25) вопреки рекомендации гейтов.
-    Цена решения — вот это разделение: без него ежедневные подсказки забили бы кап в 20 образов за
-    три недели и вытеснили бы то, что человек собрал сам."""
-    monkeypatch.setattr(get_settings(), "wardrobe_max_looks", 2)
-    uid = await _user(sm, "+79995550006")
-    await _add(api, uid, "TOPS")
-    # Второй верх — порог разнообразия (MIN_VARIETY): из шкафа должно собираться минимум
-    # два разных образа, иначе «образ дня» превращается в единственный возможный комплект.
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "BOTTOMS")
-    assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["looks"] != []
-
-    for _ in range(2):
-        r = await api.post("/wardrobe/looks", headers=_auth(uid), json={"title": "мой"})
-        assert r.status_code == 201, r.text
-    r = await api.post("/wardrobe/looks", headers=_auth(uid), json={"title": "третий"})
-    assert r.status_code == 422  # кап дошёл ровно на третьем СОХРАНЁННОМ, а не раньше
-
-
 async def test_no_coat_offered_in_the_heat(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, hot_weather: None
 ) -> None:

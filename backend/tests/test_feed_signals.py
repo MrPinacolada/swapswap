@@ -741,25 +741,26 @@ async def test_purge_after_90_days_batched(sm: async_sessionmaker, signals_on: N
 # --- COEC-baseline (§12.1) ---------------------------------------------------------------
 
 
-async def test_coec_baseline_by_session_seq_buckets(
+async def test_coec_baseline_no_longer_reads_darom(
     sm: async_sessionmaker, signals_on: None
 ) -> None:
+    """Волна 2 (`04-feed-vertical-signals.md` §3 п. 12): кривая усталости считается по ε-показам
+    ленты магазинов (`test_shop_vertical_signals`). Журнал Даром в неё больше не идёт, а без
+    данных прежние значения в Valkey не трогаются."""
     uid = await _user(sm, "+79910000161", opt_in=True)
-    # бакет 1–10: 2 favorite + 2 skip (rate 0.5); бакет 11–30: 1 favorite (rate 1.0); 31+: пусто
     await _raw(sm, uid, outcome=InteractionOutcome.FAVORITE, n=2, session_seq=3)
     await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=2, session_seq=9)
-    await _raw(sm, uid, outcome=InteractionOutcome.FAVORITE, n=1, session_seq=15)
     test_redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
     try:
+        await test_redis.delete(COEC_BASELINE_KEY)
+        await test_redis.hset(COEC_BASELINE_KEY, mapping={"n:1_10": "400", "rate:1_10": "0.3"})
         async with sm() as s:
             out = await compute_coec_baseline(s, test_redis)
-        assert out == {"coec_rows": 5}
         data = await test_redis.hgetall(COEC_BASELINE_KEY)
     finally:
         await test_redis.aclose()
-    assert data["n:1_10"] == "4" and float(data["rate:1_10"]) == pytest.approx(0.5)
-    assert data["n:11_30"] == "1" and float(data["rate:11_30"]) == pytest.approx(1.0)
-    assert data["n:31_plus"] == "0" and data["rate:31_plus"] == ""
+    assert out == {"coec_rows": 0, "coec_buckets": 0}
+    assert data == {"n:1_10": "400", "rate:1_10": "0.3"}
 
 
 # --- мастер-флаг держит ОБЕ половины петли (гейт-прогон 2026-08-30) ----------------------

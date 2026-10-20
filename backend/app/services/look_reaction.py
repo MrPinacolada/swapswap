@@ -48,7 +48,6 @@ async def react(
     look_id: int,
     reaction: str | None,
     reasons: list[str],
-    max_looks: int,
 ) -> ReactionResult:
     look = await look_service._owned_look(session, user_id, look_id, lock=True)
     if look.kind not in REACTION_KINDS:
@@ -73,9 +72,7 @@ async def react(
         return result
 
     if reaction == "like":
-        copy, src_key = await look_service.copy_look(
-            session, user_id=user_id, look_id=look.id, max_looks=max_looks
-        )
+        copy, src_key = await look_service.copy_look(session, user_id=user_id, look_id=look.id)
         result.copy, result.copy_src_key = copy, src_key
     elif prev == "like":
         liked: Look | None = await session.scalar(

@@ -119,7 +119,7 @@ export function TodayLookSection({
                 ? `Не хватает: ${lower(slot.product.title)}`
                 : `К образу: ${lower(slot.product.title)}`}
             </Text>
-            {/* Город в родительном падеже — с сервера: «в магазинах Москва» было неграмотно (19.10). */}
+            {/* Без города (владелец 20.10): партнёры — интернет-магазины, местного магазина может не быть. */}
             <Text style={styles.rowSub}>{slot.where ?? 'в магазинах'}</Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color={color.muted} />

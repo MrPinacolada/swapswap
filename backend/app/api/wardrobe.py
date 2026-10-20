@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy import func, select, text, update
@@ -90,9 +90,14 @@ from app.schemas.wardrobe import (
     TryOnModelRead,
     WardrobeCounts,
     WardrobeCustomCategoryRead,
+    WardrobeFirstSlotRead,
+    WardrobeHomeRead,
     WardrobeItemRead,
     WardrobeItemsPage,
+    WardrobeLadderRead,
     WardrobeLimits,
+    WardrobeMissingRead,
+    WardrobePairRead,
     WardrobeShopProductRead,
     WeatherBadgeRead,
 )
@@ -115,10 +120,12 @@ from app.services import (
     shop_service,
     tg_bot_service,
     tryon_model,
+    wardrobe_home,
     wardrobe_service,
     weather,
     weather_score,
 )
+from app.services.autopost import wording
 from app.services.images import process_image_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather import WeatherProvider, WeatherSnapshot
@@ -241,7 +248,17 @@ def _to_read(
         original_photo_url=(
             storage.url(wi.original_photo_key) if wi.source_type == WardrobeSourceType.OWN else None
         ),
+        pair=_pair_read(wi),
+        category_word=wording.category_singular(wi.category_key),
     )
+
+
+def _pair_read(wi: WardrobeItem) -> WardrobePairRead | None:
+    """Волна 2, 11д: «Подобрать к ней в магазинах» — чистая функция без запросов к базе."""
+    p = wardrobe_home.pair_for(wi)
+    if p is None:
+        return None
+    return WardrobePairRead(groups=list(p.groups), line=p.line, title=p.title, reason=p.reason)
 
 
 async def _shop_briefs(
@@ -276,10 +293,23 @@ def _look_to_read(
     storage: StorageProvider,
     given_ids: frozenset[int] = frozenset(),
     saved: bool = False,
+    liked_kind: str | None = None,
 ) -> LookRead:
+    liked = look.src_look_id is not None
+    origin: Literal["liked", "built"] | None = (
+        "liked" if liked else "built" if look.kind == "manual" and look.daily_on is None else None
+    )
     return LookRead(
         id=look.id,
         title=look.title,
+        kind=look.kind,
+        reaction=look.reaction,
+        origin=origin,
+        liked_kind=liked_kind if liked else None,
+        liked_at=look.created_at if liked else None,
+        created_at=look.created_at,
+        has_shop=any(wi.source_type == WardrobeSourceType.SHOP_PRODUCT for _li, wi in members),
+        frame="tryon" if look.tryon_result_key else "flat",
         mannequin=look.mannequin,
         daily=look.daily_on is not None,
         saved=saved,
@@ -425,6 +455,64 @@ async def add_feed_item(
     return await _read_item(session, storage, wi)
 
 
+@router.get(
+    "/home",
+    response_model=WardrobeHomeRead,
+    dependencies=[Depends(require_new_accent_enabled)],
+)
+async def wardrobe_home_state(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    weather_provider: Annotated[WeatherProvider, Depends(get_weather_provider)],
+) -> WardrobeHomeRead:
+    """Шкаф 2.0 одной ручкой (`11-wave2-spec.md` шаг 2): ступень по своим вещам, числа половин и
+    полки, лесенка (1–2 свои), места образа входа (0 своих), строка «не хватает» (3+)."""
+    s = get_settings()
+    snap = await weather.get(redis, weather_provider, s, user.city) if s.shop_feed_enabled else None
+    c = weather_score.conditions_from(snap) if snap is not None else None
+    st = await wardrobe_home.home(session, redis, s, user, now=datetime.now(UTC), c=c)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    missing: WardrobeMissingRead | None = None
+    if st.missing is not None:
+        pid = st.missing.product.id
+        cards = shop_service.cards_for(storage, await shop_service._hydrate(session, [pid]), [pid])
+        if cards:
+            missing = WardrobeMissingRead(
+                anchor=_to_read(st.missing.anchor, storage, given_ids),
+                product=cards[0],
+                group_key=st.missing.group_key,
+                title=st.missing.title,
+                query=st.missing.query,
+                reason_title=st.missing.reason_title,
+                reason_sub=st.missing.reason_sub,
+            )
+    return WardrobeHomeRead(
+        stage=st.stage,
+        looks_total=st.looks_total,
+        own_count=st.own_count,
+        shop_count=st.shop_count,
+        ladder=WardrobeLadderRead(
+            items=[_to_read(wi, storage, given_ids) for wi in st.ladder.items],
+            need=st.ladder.need,
+            title=st.ladder.title,
+            missing_line=st.ladder.missing_line,
+        )
+        if st.ladder is not None
+        else None,
+        missing=missing,
+        first_slots=[
+            WardrobeFirstSlotRead(
+                group_key=f.group_key, label=f.label, item=_to_read(f.item, storage, given_ids)
+            )
+            for f in st.first_slots
+        ]
+        if st.first_slots
+        else None,
+    )
+
+
 @router.get("/items", response_model=None)
 async def list_items(
     user: CurrentUser,
@@ -433,6 +521,9 @@ async def list_items(
     envelope: Annotated[str | None, Query()] = None,
     limit: Annotated[int | None, Query(ge=1)] = None,
     cursor: Annotated[int | None, Query(ge=1)] = None,
+    # Шкаф 2.0 (волна 2, 1.1): `own` — половина «Мои», только снятые ею и не отданные. Без
+    # параметра — весь шкаф, как раньше.
+    source: Annotated[Literal["own"] | None, Query()] = None,
 ) -> WardrobeItemsPage | list[WardrobeItemRead]:
     """§4.7 (D-106): энвелоп вместо голого массива — но ТОЛЬКО тому, кто его попросил.
 
@@ -463,12 +554,12 @@ async def list_items(
             _settings.wardrobe_list_max_page_size,
         )
         items, next_cursor = await wardrobe_service.list_items_page(
-            session, user_id=user.id, limit=page_size, cursor=cursor
+            session, user_id=user.id, limit=page_size, cursor=cursor, own_only=source == "own"
         )
     else:
-        items = (await wardrobe_service.list_items(session, user_id=user.id))[
-            : _settings.wardrobe_list_hard_max
-        ]
+        items = (
+            await wardrobe_service.list_items(session, user_id=user.id, own_only=source == "own")
+        )[: _settings.wardrobe_list_hard_max]
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
     # D-137: статусы связанных вещей — ОДНИМ запросом на весь шкаф, и одно «сейчас» на весь ответ
     # (иначе вещь на границе срока разбора попадала бы в колоду через строку).
@@ -777,9 +868,7 @@ async def _read_look(
 async def create_look(
     body: CreateLookIn, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> LookRead:
-    look = await look_service.create_look(
-        session, user_id=user.id, title=body.title, max_looks=_settings.wardrobe_max_looks
-    )
+    look = await look_service.create_look(session, user_id=user.id, title=body.title)
     await session.commit()
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
     return _look_to_read(look, [], storage, given_ids)  # freshly created → no members yet
@@ -1208,11 +1297,29 @@ async def mark_daily_look_revealed(user: CurrentUser, session: SessionDep) -> Re
 
 
 @router.get("/looks", response_model=list[LookRead])
-async def list_looks(user: CurrentUser, session: SessionDep, storage: StorageDep) -> list[LookRead]:
-    looks = await look_service.list_looks(session, user_id=user.id)
+async def list_looks(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    # Волна 2 («Все образы»): страница новых сверху. Без параметров — как раньше, но не больше
+    # `LOOKS_PAGE_MAX`: потолок образов снят. `cursor` — id последнего образа прошлой страницы.
+    limit: Annotated[int | None, Query(ge=1, le=look_service.LOOKS_PAGE_MAX)] = None,
+    cursor: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+) -> list[LookRead]:
+    looks = await look_service.list_looks(session, user_id=user.id, limit=limit, before_id=cursor)
     members = await look_service.members_for(session, [look.id for look in looks])
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return [_look_to_read(look, members.get(look.id, []), storage, given_ids) for look in looks]
+    kinds = await look_service.source_kinds(session, looks)
+    return [
+        _look_to_read(
+            look,
+            members.get(look.id, []),
+            storage,
+            given_ids,
+            liked_kind=kinds.get(look.src_look_id) if look.src_look_id else None,
+        )
+        for look in looks
+    ]
 
 
 @router.get("/looks/{look_id}", response_model=LookRead)
@@ -1318,9 +1425,7 @@ async def save_daily_look(
     не скопировалось, значит образ сохранён без кадра, и это лучше, чем отказать в сохранении
     из-за хранилища.
     """
-    copy, src_key = await look_service.copy_look(
-        session, user_id=user.id, look_id=look_id, max_looks=_settings.wardrobe_max_looks
-    )
+    copy, src_key = await look_service.copy_look(session, user_id=user.id, look_id=look_id)
     if src_key:
         # Расширение берём у источника: кадр уже лежит в хранилище, и менять ему тип на копии
         # незачем. Пусто — считаем jpg, как и весь остальной пайплайн примерки.
@@ -1363,7 +1468,6 @@ async def react_to_look(
         look_id=look_id,
         reaction=body.reaction,
         reasons=body.reasons,
-        max_looks=_settings.wardrobe_max_looks,
     )
     if res.copy is not None and res.copy_src_key and res.copy.tryon_result_key is None:
         ext = res.copy_src_key.rsplit(".", 1)[-1] if "." in res.copy_src_key else "jpg"

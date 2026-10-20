@@ -10,11 +10,11 @@ import {
   buildShopFeedQuery,
   buildShopFiltersQuery,
   parseFeedExplore,
+  parseFeedReasons,
   parseFeedPage,
   parseFilters,
   parseProductDetail,
   parseSearchParsed,
-  parseShopDuel,
   parseShopLookCard,
   parsePostLook,
   parseShopMissed,
@@ -25,13 +25,13 @@ import {
 } from '../lib/shopApi';
 import type {
   PostLook,
+  ShopCardReason,
   ShopFeedPage,
   ShopFeedQuery,
   ShopFilters,
   ShopOutResponse,
   ShopPosition,
   ShopProductDetail,
-  ShopDuel,
   ShopLookCard,
   ShopMissed,
   ShopSearchParsed,
@@ -54,6 +54,15 @@ import type { SwipeSignals } from './swipes';
  */
 export interface ShopDecisionSignals extends SwipeSignals {
   explore?: boolean | null;
+  // Вертикальная лента 2.0 (волна 2, 5.1 п. 1): у всех решений, у сердца тоже.
+  ui?: 'deck' | 'vertical';
+  source?: 'feed' | 'search' | 'similar' | 'missing' | 'look' | 'saved';
+  gesture?: 'scroll' | 'dismiss' | 'button' | 'double_tap';
+  view_ms_total?: number | null;
+  returns?: number | null;
+  exit?: 'drag' | 'flick' | 'inertia' | null;
+  exit_v?: number | null;
+  reason_kind?: 'look_gap' | 'anchor' | null;
   /** Поиск (02.10): какие признаки зафиксировал активный запрос в момент решения (`atom`,
    *  `color1`, `print`, …, `lib/shopSearch.fixedFeatures`). Профиль такому решению эти признаки
    *  не кредитует: их несёт сам запрос, один раз (правило против петли). */
@@ -70,6 +79,31 @@ function decisionBody(
 /** Страница колоды плюс служебные пометки выдачи (S-LOG: ε-пины), которых нет в карточке. */
 export interface ShopFeedPageRead extends ShopFeedPage {
   explore: ReadonlyMap<number, boolean>;
+  /** Волна 2: строка «почему» по карточкам. */
+  reasons: ReadonlyMap<number, ShopCardReason>;
+}
+
+/** Строка `shop_views` (волна 2, 5.1 п. 6): показ без строки решения. */
+export interface ShopViewRow {
+  product_id: number;
+  session_seq?: number | null;
+  visible_ms?: number | null;
+  gesture?: 'scroll' | null;
+  returns?: number | null;
+  ui: 'vertical';
+  explore?: boolean | null;
+  page?: number | null;
+  source?: ShopDecisionSignals['source'];
+  reason_kind?: ShopDecisionSignals['reason_kind'];
+  exit_v?: number | null;
+}
+
+/** Пакет просмотров раз в страницу, не больше 50 строк (сервер режет больше 422). */
+export function postShopViews(views: ShopViewRow[]): Promise<void> {
+  return api<unknown>('/shop/views', {
+    method: 'POST',
+    body: JSON.stringify({ views: views.slice(0, 50) }),
+  }).then(() => undefined);
 }
 
 /** Колода `GET /shop/feed`: только `active` товары ветки по позиции, без скрытых и сохранённых,
@@ -78,6 +112,7 @@ export function getShopFeed(q: ShopFeedQuery): Promise<ShopFeedPageRead> {
   return api<unknown>(`/shop/feed?${buildShopFeedQuery(q)}`, { headers: searchHeaders(q.q) }).then((raw) => ({
     ...parseFeedPage(raw),
     explore: parseFeedExplore(raw),
+    reasons: parseFeedReasons(raw),
   }));
 }
 
@@ -175,14 +210,6 @@ export function getShopMissed(): Promise<ShopMissed[]> {
   return api<unknown>('/shop/missed').then(parseShopMissed);
 }
 
-/** Пара для карточки-дуэли (05.10): `fresh` — товары, сохранённые в этой сессии, новые первыми.
- * `null` — пары нет, дуэль не ставится. */
-export function getShopDuel(fresh: readonly number[]): Promise<ShopDuel | null> {
-  if (!SHOP_FEED || fresh.length === 0) return Promise.resolve(null);
-  const q = fresh.slice(0, 10).map((id) => `fresh=${id}`).join('&');
-  return api<unknown>(`/shop/duel?${q}`).then(parseShopDuel);
-}
-
 /** Карточка образа для колоды (05.10). `null` — собрать нечего. Без гардероба ручки нет (404),
  * и вызывающий карточку просто не ставит. */
 export function getShopLookCard(): Promise<ShopLookCard | null> {
@@ -236,11 +263,15 @@ export function productOut(
   id: number,
   skuId?: number | null,
   entry?: ShopOutEntry,
+  explore?: boolean,
 ): Promise<ShopOutResponse> {
   // `entry` — откуда нажата кнопка: метка в событии ухода (05.10). Бэк старее поля его не знает
-  // и просто пропускает; без значения ключ не шлём вовсе.
-  const body: { sku_id: number | null; entry?: ShopOutEntry } = { sku_id: skuId ?? null };
+  // и просто пропускает; без значения ключ не шлём вовсе. `explore` (волна 2) — уход с ε-показа.
+  const body: { sku_id: number | null; entry?: ShopOutEntry; explore?: boolean } = {
+    sku_id: skuId ?? null,
+  };
   if (entry) body.entry = entry;
+  if (explore != null) body.explore = explore;
   return api<ShopOutResponse>(`/shop/products/${id}/out`, {
     method: 'POST',
     body: JSON.stringify(body),

@@ -1,5 +1,6 @@
 /** Mirrors backend schemas/wardrobe.py (WardrobeItemRead) + models/enums.py. No shared package —
  * keep in sync when the Pydantic contract changes (CLAUDE.md §1). */
+import type { ShopProductCard } from './shop';
 
 /**
  * Откуда в шкафу взялся кадр (`models/enums.WardrobeSourceType`).
@@ -103,6 +104,10 @@ export interface WardrobeItem {
   has_cutout: boolean; // a real cutout exists → the «Без фона / Оригинал» toggle is live
   photo: string; // effective display URL per display_mode + bg_status
   given_away: boolean; // FEED_ITEM the owner GAVE away → grey + «Отдана» (wardrobe.md §7.4)
+  /** Шкаф 2.0 (волна 2, 11д): «Подобрать к ней в магазинах»; только у своих вещей. */
+  pair?: WardrobePair | null;
+  /** Слово категории («свитер») для строки «Категория · Свитер · верх». */
+  category_word?: string | null;
 
   // ── Вариант A «Витрина» (wardrobe-home-variants.md §7). Все пять полей НЕОБЯЗАТЕЛЬНЫ в зеркале,
   // хотя в Pydantic-контракте обязательны: OTA доезжает до людей раньше деплоя бэка, и `undefined`
@@ -202,6 +207,65 @@ export interface Look {
    * failed_slot != null — кадр частичный: этот слот надеть не вышло. */
   tryon_result_url: string | null;
   tryon_failed_slot: LookSlot | null;
+  // SWAP 2.0, волна 2 (`11-wave2-spec.md` 1.3). Необязательные: старый бэк их не шлёт.
+  kind?: string;
+  reaction?: string | null;
+  /** `liked` — копия «Нравится» («Понравился 21 октября»), `built` — собран ею («Собран …»). */
+  origin?: 'liked' | 'built' | null;
+  liked_kind?: string | null;
+  liked_at?: string | null;
+  created_at?: string | null;
+  /** Знак сумки на полке: в образе есть вещь магазина. */
+  has_shop?: boolean;
+  /** `tryon` — кадр на ней, `flat` — раскладка вещей пэкшотами. */
+  frame?: 'tryon' | 'flat';
+}
+
+export interface WardrobePair {
+  groups: string[];
+  /** «Низ и обувь к этому свитеру». */
+  line: string;
+  /** «Низ и обувь к свитеру» — шапка ленты. */
+  title: string;
+  /** «К твоему свитеру» — строка на карточках выдачи. */
+  reason: string;
+}
+
+/** `GET /wardrobe/home` (волна 2, шаг 2): состояние экрана Шкафа 2.0. */
+export interface WardrobeHome {
+  stage: 'empty' | 'few' | 'full';
+  looks_total: number;
+  own_count: number;
+  shop_count: number;
+  ladder: WardrobeLadder | null;
+  missing: WardrobeMissing | null;
+  first_slots: WardrobeFirstSlot[] | null;
+}
+
+export interface WardrobeLadder {
+  items: WardrobeItem[];
+  need: number;
+  title: string;
+  missing_line: string | null;
+}
+
+export interface WardrobeFirstSlot {
+  group_key: string;
+  label: string;
+  item: WardrobeItem | null;
+}
+
+export interface WardrobeMissing {
+  anchor: WardrobeItem;
+  product: ShopProductCard;
+  group_key: string;
+  title: string;
+  where: string;
+  /** Шапка ленты 13к: «Сумка к пальто». */
+  query: string;
+  /** Строка на карточках 13к: «К твоему пальто» · «её не хватало». */
+  reason_title: string;
+  reason_sub: string;
 }
 
 /** §3.3: погода в карточке «Сегодня». ФАКТ, а не оценка — балла уместности (0..100) в контракте

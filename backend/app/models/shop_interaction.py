@@ -132,6 +132,11 @@ class ShopInteraction(Base, IdCreatedMixin):
     exit: Mapped[str | None] = mapped_column(String(8))  # медленный протяг, флик, пролёт
     photos_total: Mapped[int | None] = mapped_column(SmallInteger)
     info_kind: Mapped[str | None] = mapped_column(String(16))
+    # Волна 2 (w2-m1, `11-wave2-spec.md` 5.1): скорость жеста, унёсшего вещь с экрана (pt/с) — по
+    # ней весит пролистывание (решение владельца 20.10); строка «почему» на карточке
+    # (`look_gap` / `anchor`) — сама влияет на выбор, отношение к ε считается без таких карточек.
+    exit_v: Mapped[int | None] = mapped_column(Integer)
+    reason_kind: Mapped[str | None] = mapped_column(String(12))
 
     __table_args__ = (
         CheckConstraint("lane IN ('ADULT', 'KIDS_SHOP')", name="ck_shop_interactions_lane"),

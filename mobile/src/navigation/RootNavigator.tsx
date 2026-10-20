@@ -28,6 +28,9 @@ import { ONBOARDING_PROFILE_WAIT_MS, shouldShowOnboarding } from '../lib/onboard
 import { SHOP_FEED } from '../lib/shopFeed';
 import { SortSession } from '../components/wardrobe/SortSession';
 import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
+import { ShopProduct2Screen } from '../screens/shop2/ShopProduct2Screen';
+import { AllLooks2Screen } from '../screens/wardrobe2/AllLooks2Screen';
+import { LookCard2Screen } from '../screens/wardrobe2/LookCard2Screen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
@@ -187,13 +190,23 @@ export function RootNavigator() {
           {/* D-66 слайс-2: образы — список (drill-in из гардероба) + конструктор. */}
           <Stack.Screen name="Looks" component={LooksScreen} />
           <Stack.Screen name="LookComposer" component={LookComposerScreen} />
+          {/* SWAP 2.0, волна 2: карточка образа и «Все образы» Шкафа 2.0. */}
+          {NEW_ACCENT ? (
+            <>
+              <Stack.Screen name="LookCard2" component={LookCard2Screen} />
+              <Stack.Screen name="AllLooks2" component={AllLooks2Screen} />
+            </>
+          ) : null}
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}
           <Stack.Screen name="EventDetail" component={EventDetailScreen} />
           {/* D-0.36 (SWAP Shop): товар и магазин. Роуты есть только под флагом: без него
               `navigate('ShopProduct')` невозможен, и ни один экран Shop не монтируется. */}
           {SHOP_FEED ? (
             <>
-              <Stack.Screen name="ShopProduct" component={ShopProductScreen} />
+              <Stack.Screen
+                name="ShopProduct"
+                component={NEW_ACCENT ? ShopProduct2Screen : ShopProductScreen}
+              />
               <Stack.Screen name="ShopStore" component={ShopStoreScreen} />
               <Stack.Screen name="ShopLook" component={ShopLookScreen} />
             </>

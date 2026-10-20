@@ -22,7 +22,7 @@ _PHOTO_VIEWS_MAX = 20
 _POSITION_MAX = 32_767  # SMALLINT-потолок; честных значений столько не бывает — это клэмп мусора
 
 
-def _clamped_int(v: object, hi: int) -> int | None:
+def clamped_int(v: object, hi: int) -> int | None:
     """Мусор → None, число → в диапазон [0, hi]. bool отсекается отдельно: это подтип int, и
     zoomed=true, случайно попавший в dwell_ms, стал бы «замером» в 1 мс."""
     if v is None or isinstance(v, bool):
@@ -92,17 +92,17 @@ class SignalFieldsIn(BaseModel):
     @field_validator("dwell_ms", mode="before")
     @classmethod
     def _clamp_dwell(cls, v: object) -> int | None:
-        return _clamped_int(v, _DWELL_MAX)
+        return clamped_int(v, _DWELL_MAX)
 
     @field_validator("photo_views", mode="before")
     @classmethod
     def _clamp_photo_views(cls, v: object) -> int | None:
-        return _clamped_int(v, _PHOTO_VIEWS_MAX)
+        return clamped_int(v, _PHOTO_VIEWS_MAX)
 
     @field_validator("position", "session_seq", mode="before")
     @classmethod
     def _clamp_position(cls, v: object) -> int | None:
-        return _clamped_int(v, _POSITION_MAX)
+        return clamped_int(v, _POSITION_MAX)
 
     @field_validator("zoomed", "info_opened", mode="before")
     @classmethod

@@ -14,10 +14,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from app.models.enums import ItemSize, LookSlot, ShopProductStatus
-from app.schemas.swipe import SignalFieldsIn, clamped_bool
+from app.schemas.swipe import SignalFieldsIn, clamped_bool, clamped_int
 
 #: Имена признаков профиля, которые запрос может зафиксировать (`ShopDecisionIn.fixed`).
 FIXED_FEATURES: frozenset[str] = frozenset(
@@ -132,6 +132,11 @@ class ShopStoreDetailBrief(ShopStoreBrief):
     conditions_text: str | None = None
 
 
+class ShopMySizeRead(BaseModel):
+    #: Как размер написан у неё в мерках: буква у одежды («M»), число у обуви («38»).
+    label: str
+
+
 class ShopProductDetail(ShopProductCard):
     """Экран товара (12): карточка + SKU + магазин + пометка рекламы (D-0.31)."""
 
@@ -148,6 +153,12 @@ class ShopProductDetail(ShopProductCard):
     # Хост сайта магазина («finn-flare.ru») — подпись под кнопкой «В магазин», чтобы человек
     # видел, куда уйдёт, ДО тапа. Сама партнёрская ссылка выдаётся только `POST …/out`.
     destination_host: str | None = None
+    # SWAP 2.0, волна 2 (3.3): «✓ Твой размер M есть» — её размер для группы товара известен
+    # (мерки) и такой SKU в наличии. Иначе None, строки нет (сумки, нет мерок, нет SKU).
+    my_size: ShopMySizeRead | None = None
+    # Волна 2: в её сохранённом ли товар. Экран открывается и не из ленты (строка «Сегодня»,
+    # «Похожие», диплинк), а сердце на нём должно говорить правду, не параметр навигации.
+    saved: bool = False
 
 
 class ShopStoreRead(BaseModel):
@@ -267,6 +278,24 @@ class ShopSearchParsed(BaseModel):
     result_count: int = 0
 
 
+class ShopReasonThumbRead(BaseModel):
+    """Мини-кадр вещи образа у строки «почему» (холст 13а); `own` — своя вещь, с каймой."""
+
+    url: str
+    own: bool
+
+
+class ShopCardReasonRead(BaseModel):
+    """Строка «почему» на карточке вертикальной ленты (волна 2, 6.2): только когда вещь закрывает
+    пустое место её образа на полке. «Закроет твой образ «На выпускной»» / «к нему не хватало
+    обуви». Клиент возвращает `reason_kind = look_gap` в решении."""
+
+    look_id: int
+    title: str
+    sub: str
+    thumbs: list[ShopReasonThumbRead] = Field(default_factory=list)
+
+
 class ShopFeedCard(ShopProductCard):
     """Карточка колоды `GET /shop/feed`: та же форма + служебная пометка выдачи (S-LOG).
 
@@ -275,6 +304,8 @@ class ShopFeedCard(ShopProductCard):
     сервере. Только в ленте: в сохранённых и сетке магазина подмеса нет."""
 
     explore: bool = False
+    # SWAP 2.0 (волна 2, 6.2): строка «почему»; нет — строки нет. Колода 1.x поле не читает.
+    reason: ShopCardReasonRead | None = None
 
 
 class ShopFeedBoundary(BaseModel):
@@ -296,12 +327,30 @@ class ShopFeedPage(BaseModel):
     total: int | None = None
     stage: int = 0
     boundary: ShopFeedBoundary | None = None
+    # Волна 2, «Похожие» (13ж): заголовок шапки «Похожие на это платье» по атомику товара; None —
+    # слова для атомика нет, клиент пишет просто «Похожие».
+    title: str | None = None
 
 
 #: Откуда человек ушёл в магазин (05.10): экран товара, открытый из ленты, сохранённых, сетки
 #: магазина или гардероба, либо шторка примерки (`tryon`). Уезжает в событие `shop_out`.
 SHOP_OUT_ENTRIES: frozenset[str] = frozenset(
-    {"feed", "favorites", "store", "wardrobe", "tryon", "duel"}
+    {
+        "feed",
+        "favorites",
+        "store",
+        "wardrobe",
+        "tryon",
+        # SWAP 2.0, волна 2 (5.1 п. 8): входы мостика в партнёрку по поверхностям — лента 2.0,
+        # лента с опорой «Не хватает» (13к), Шкаф «Из магазинов», «где взять» в образе, строка
+        # «не хватает» в Шкафу, слот «Сегодня». Не длиннее 16 (`shop_out_clicks.surface`).
+        "feed2",
+        "feed2_query",
+        "wardrobe_shop",
+        "look_card",
+        "wardrobe_missing",
+        "today_slot",
+    }
 )
 
 
@@ -310,19 +359,18 @@ class ShopOutIn(BaseModel):
     # Строка, а не `Literal`: это метка для аналитики на денежной ручке, и незнакомое значение
     # от будущей сборки обязано молча стать «не знаем», а не отказом в уходе в магазин.
     entry: str | None = None
+    # Волна 2: уход с ε-показа ленты — отношение «ранжирование против случайного» по уходам.
+    explore: bool | None = None
 
     @field_validator("entry", mode="before")
     @classmethod
     def _known_entry(cls, v: object) -> str | None:
         return v if isinstance(v, str) and v in SHOP_OUT_ENTRIES else None
 
-
-class ShopDuelRead(BaseModel):
-    """Пара для карточки-дуэли в колоде Shop (05.10): две вещи из сохранённых, одна из них
-    сохранена в этой сессии. Стороны уже расставлены сервером."""
-
-    left: ShopProductCard
-    right: ShopProductCard
+    @field_validator("explore", mode="before")
+    @classmethod
+    def _clamp_explore(cls, v: object) -> bool | None:
+        return clamped_bool(v)
 
 
 class ShopLookMemberRead(BaseModel):
@@ -386,6 +434,23 @@ class ShopOutResponse(BaseModel):
     url: str
 
 
+#: Допустимые слова довеска вертикальной ленты (04 §5). `exit` — как вещь ушла с экрана:
+#: медленный протяг, флик, пролёт по инерции; `reason_kind` — строка «почему» на карточке (6.2).
+DECISION_WORDS: dict[str, frozenset[str]] = {
+    "ui": frozenset({"deck", "vertical"}),
+    "source": frozenset({"feed", "search", "similar", "missing", "look", "saved"}),
+    "gesture": frozenset({"scroll", "dismiss", "button", "double_tap"}),
+    "exit": frozenset({"drag", "flick", "inertia"}),
+    "reason_kind": frozenset({"look_gap", "anchor"}),
+}
+#: Жесты, осмысленные для скипа: остальные у скипа становятся None («смахнула», как раньше).
+SKIP_GESTURES: frozenset[str] = frozenset({"scroll", "dismiss"})
+VIEW_MS_TOTAL_MAX = 600_000
+RETURNS_MAX = 50
+#: Скорость жеста, pt/с (спека 5.1 п. 1): быстрее 20 000 пальцем не бывает — это мусор.
+EXIT_V_MAX = 20_000
+
+
 class ShopDecisionIn(SignalFieldsIn):
     """Тело решения по карточке Shop: сердце, снятие сердца, скип, «в гардероб» (план ленты 25.09,
     S-LOG). Имена и типы — ровно те, что у тела свайпа Даром (`SignalFieldsIn`): `interaction_id`,
@@ -413,6 +478,38 @@ class ShopDecisionIn(SignalFieldsIn):
         keep = [x for x in v if isinstance(x, str) and x in FIXED_FEATURES]
         return list(dict.fromkeys(keep))[:8] or None
 
+    # Вертикальная лента 2.0 (`11-wave2-spec.md` 5.1 п. 1, `04-feed-vertical-signals.md` §5). У ВСЕХ
+    # решений, не только у скипа: иначе сердце из ленты легло бы с `ui = NULL`, то есть «колода».
+    # Чужое значение → None, как остальной довесок.
+    ui: str | None = None
+    source: str | None = None
+    gesture: str | None = None
+    view_ms_total: int | None = None
+    returns: int | None = None
+    exit: str | None = None
+    exit_v: int | None = None
+    reason_kind: str | None = None
+
+    @field_validator("ui", "source", "gesture", "exit", "reason_kind", mode="before")
+    @classmethod
+    def _clamp_word(cls, v: object, info: ValidationInfo) -> str | None:
+        return v if isinstance(v, str) and v in DECISION_WORDS[info.field_name or ""] else None
+
+    @field_validator("view_ms_total", mode="before")
+    @classmethod
+    def _clamp_view_total(cls, v: object) -> int | None:
+        return clamped_int(v, VIEW_MS_TOTAL_MAX)
+
+    @field_validator("returns", mode="before")
+    @classmethod
+    def _clamp_returns(cls, v: object) -> int | None:
+        return clamped_int(v, RETURNS_MAX)
+
+    @field_validator("exit_v", mode="before")
+    @classmethod
+    def _clamp_exit_v(cls, v: object) -> int | None:
+        return clamped_int(v, EXIT_V_MAX)
+
 
 class ShopSkipIn(ShopDecisionIn):
     """Тело скипа: сигнальный довесок решения (S-LOG) + `filtered` (M14, план ленты 25.09).
@@ -426,6 +523,65 @@ class ShopSkipIn(ShopDecisionIn):
     @classmethod
     def _clamp_filtered(cls, v: object) -> bool | None:
         return clamped_bool(v)
+
+
+#: Пакет просмотров — раз в страницу ленты (10 вещей), с запасом на повторные проходы.
+VIEWS_BATCH_MAX = 50
+_VIEW_MS_MAX = 600_000
+_SEQ_MAX = 32_767
+
+
+class ShopViewIn(BaseModel):
+    """Показ без строки решения (`11-wave2-spec.md` 5.1 п. 6): пролёт быстрее 0,5 с, повторный
+    проход, показ с плюсом без сердца («Примерить», «Похожие», шторка «В магазин»). Сам уход в
+    магазин к товару с человеком сюда не пишется (D-60). Довесок — по доктрине «клэмп, не 422»:
+    кривая строка становится None, пакет не падает; `product_id` — обычная валидация."""
+
+    product_id: int = Field(ge=1, le=2**63 - 1)
+    session_seq: int | None = None
+    visible_ms: int | None = None
+    gesture: str | None = None
+    returns: int | None = None
+    ui: str | None = None
+    explore: bool | None = None
+    page: int | None = None
+    source: str | None = None
+    reason_kind: str | None = None
+    exit_v: int | None = None
+
+    @field_validator("ui", "source", "gesture", "reason_kind", mode="before")
+    @classmethod
+    def _clamp_word(cls, v: object, info: ValidationInfo) -> str | None:
+        return v if isinstance(v, str) and v in DECISION_WORDS[info.field_name or ""] else None
+
+    @field_validator("session_seq", "page", mode="before")
+    @classmethod
+    def _clamp_seq(cls, v: object) -> int | None:
+        return clamped_int(v, _SEQ_MAX)
+
+    @field_validator("visible_ms", mode="before")
+    @classmethod
+    def _clamp_visible(cls, v: object) -> int | None:
+        return clamped_int(v, _VIEW_MS_MAX)
+
+    @field_validator("returns", mode="before")
+    @classmethod
+    def _clamp_returns(cls, v: object) -> int | None:
+        return clamped_int(v, RETURNS_MAX)
+
+    @field_validator("exit_v", mode="before")
+    @classmethod
+    def _clamp_exit_v(cls, v: object) -> int | None:
+        return clamped_int(v, EXIT_V_MAX)
+
+    @field_validator("explore", mode="before")
+    @classmethod
+    def _clamp_explore(cls, v: object) -> bool | None:
+        return clamped_bool(v)
+
+
+class ShopViewsIn(BaseModel):
+    views: list[ShopViewIn] = Field(max_length=VIEWS_BATCH_MAX)
 
 
 class ShopFavoriteResponse(BaseModel):

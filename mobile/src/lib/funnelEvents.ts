@@ -22,7 +22,6 @@ import type { FeedPosition } from './shopFeed';
  * - `search` — колода под поисковым запросом (результаты поиска живут в той же колоде);
  * - `favorites` — сохранённые; `wardrobe` — вещь шкафа, заведённая из товара;
  * - `push` — тап по уведомлению; `look` — экран образа; `store` — сетка магазина;
- * - `duel` — карточка «Дуэль» (сейчас уводит сразу в магазин, экран товара не открывает);
  * - `deeplink` — источника нет: маршрут пришёл не из нашего перехода (ссылка, восстановление).
  */
 export const PRODUCT_OPEN_SOURCES = [
@@ -34,7 +33,6 @@ export const PRODUCT_OPEN_SOURCES = [
   'look',
   'search',
   'store',
-  'duel',
   'deeplink',
 ] as const;
 export type ProductOpenSource = (typeof PRODUCT_OPEN_SOURCES)[number];

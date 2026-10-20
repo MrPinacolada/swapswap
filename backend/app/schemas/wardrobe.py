@@ -15,6 +15,7 @@ from app.models.enums import (
     WardrobeSourceType,
     WardrobeWarmth,
 )
+from app.schemas.shop import ShopProductCard
 
 
 class WardrobeShopProductRead(BaseModel):
@@ -33,6 +34,18 @@ class WardrobeShopProductRead(BaseModel):
     #: Товар ещё можно купить: ACTIVE и магазин включён. False — метку «хочу» показываем, кнопку
     #: «в магазин» гасим: вести человека за распроданным незачем.
     available: bool
+
+
+class WardrobePairRead(BaseModel):
+    """«Подобрать к ней в магазинах» (11д, волна 2): группы для ленты 13к и подписи."""
+
+    groups: list[str]
+    #: «Низ и обувь к этому свитеру» — подпись на карточке вещи.
+    line: str
+    #: «Низ и обувь к свитеру» — шапка ленты.
+    title: str
+    #: «К твоему свитеру» — строка на карточках выдачи.
+    reason: str
 
 
 class WardrobeItemRead(BaseModel):
@@ -103,6 +116,11 @@ class WardrobeItemRead(BaseModel):
     #: в ленту уедет она. В ленту уезжает оригинал — его сервер копирует сам (FR-2), клиент только
     #: показывает.
     original_photo_url: str | None = None
+    #: Шкаф 2.0 (волна 2, 11д): «Подобрать к ней в магазинах» — только у своих вещей с понятным
+    #: словом категории; иначе None, строки нет.
+    pair: WardrobePairRead | None = None
+    #: Слово категории («свитер») для строки «Категория · Свитер · верх» (11д); нет — None.
+    category_word: str | None = None
 
 
 class ReviewItemIn(BaseModel):
@@ -299,6 +317,70 @@ class LookRead(BaseModel):
     # failed_slot != None — кадр частичный: этот слот надеть не вышло.
     tryon_result_url: str | None = None
     tryon_failed_slot: LookSlot | None = None
+    # SWAP 2.0, волна 2 (`11-wave2-spec.md` 1.3) — все необязательные, старые клиенты их не читают.
+    #: `daily` / `week` / `onboarding` / `manual` / …
+    kind: str = "manual"
+    reaction: str | None = None
+    #: Откуда образ на полке: `liked` — копия «Нравится» (есть `src_look_id`), подпись «Понравился
+    #: 21 октября»; `built` — собран ею, «Собран 9 октября». У системных образов — None.
+    origin: Literal["liked", "built"] | None = None
+    #: Вид исходного образа у копии «Нравится» (`daily` / `week` / `onboarding`); исходного уже
+    #: нет — None.
+    liked_kind: str | None = None
+    #: Время «Нравится» (= создания копии); у собранного — None, дата из `created_at`.
+    liked_at: datetime | None = None
+    created_at: datetime | None = None
+    #: Знак сумки на полке: в образе есть вещь магазина. Считается из состава, поэтому верен и у
+    #: образов, сохранённых до правила §27.
+    has_shop: bool = False
+    #: `tryon` — кадр на ней, `flat` — раскладка вещей пэкшотами.
+    frame: Literal["tryon", "flat"] = "flat"
+
+
+class WardrobeLadderRead(BaseModel):
+    """1–2 свои вещи (11б): миниатюры своих и сколько не хватает до образа из своего."""
+
+    items: list[WardrobeItemRead]
+    need: int
+    title: str
+    missing_line: str | None = None
+
+
+class WardrobeFirstSlotRead(BaseModel):
+    """Пустой Шкаф (7б): место вещи образа входа — «Сними свой свитер»."""
+
+    group_key: str
+    label: str
+    #: Вещь образа входа — её кадр бледно под подписью (холст `WardrobeFirst`).
+    item: WardrobeItemRead | None = None
+
+
+class WardrobeMissingRead(BaseModel):
+    """Полный Шкаф (11): «К пальто не хватает сумки» — её вещь опорой и пэкшот магазина.
+    `query` — шапка ленты 13к («Сумка к пальто»)."""
+
+    anchor: WardrobeItemRead
+    product: ShopProductCard
+    group_key: str
+    title: str
+    where: str = "Подобрали в магазинах"
+    query: str
+    #: Строка на карточках ленты 13к: «К твоему пальто» · «её не хватало».
+    reason_title: str
+    reason_sub: str
+
+
+class WardrobeHomeRead(BaseModel):
+    """`GET /wardrobe/home` (волна 2, шаг 2): состояние экрана Шкафа 2.0. Ступень — по своим
+    вещам (`OWN`, без отданных); нечего показать — блок `null`."""
+
+    stage: Literal["empty", "few", "full"]
+    looks_total: int
+    own_count: int
+    shop_count: int
+    ladder: WardrobeLadderRead | None = None
+    missing: WardrobeMissingRead | None = None
+    first_slots: list[WardrobeFirstSlotRead] | None = None
 
 
 class DailyWeatherRead(BaseModel):

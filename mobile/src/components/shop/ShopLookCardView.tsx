@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
+import { NEW_ACCENT } from '../../lib/newAccent';
 import { color, font, radius } from '../../theme';
 import type { ShopLookCard, ShopLookMember } from '../../types/shopApi';
 import { Button } from '../ui/Button';
@@ -10,7 +11,8 @@ export const LOOK_COPY = {
   cta: 'Примерить в гардеробе',
   own: 'твой',
   saved: 'из сохранённых',
-  shop: 'из Shop',
+  // В 2.0 слова Shop в интерфейсе нет: вкладка «Магазины», в карточке образа «Из магазина».
+  shop: NEW_ACCENT ? 'из магазина' : 'из Shop',
 } as const;
 
 interface Props {
@@ -52,9 +54,12 @@ export function ShopLookCardView({ card, busy, onTry }: Props) {
 export function ShopLookCollage({
   members,
   tags = true,
+  style,
 }: {
   members: ShopLookMember[];
   tags?: boolean;
+  /** Панель коллажа: вставка ленты 2.0 (13т) кладёт её на тёмную сцену без рамки. */
+  style?: StyleProp<ViewStyle>;
 }) {
   if (members.length === 3) {
     const tallAt = Math.max(
@@ -64,7 +69,7 @@ export function ShopLookCollage({
     const tall = members[tallAt];
     const rest = members.filter((_m, i) => i !== tallAt);
     return (
-      <View style={styles.collage}>
+      <View style={[styles.collage, style]}>
         <View style={styles.col}>
           {rest.map((m, i) => (
             <Tile key={i} member={m} tag={tags} />
@@ -79,7 +84,7 @@ export function ShopLookCollage({
     members.filter((_m, i) => i % 2 === 1),
   ];
   return (
-    <View style={styles.collage}>
+    <View style={[styles.collage, style]}>
       {cols.map((col, c) => (
         <View key={c} style={styles.col}>
           {col.map((m, i) => (m ? <Tile key={i} member={m} tag={tags} /> : null))}
@@ -95,7 +100,7 @@ function Tile({ member, tag }: { member: ShopLookMember; tag: boolean }) {
       {member.photo_url ? (
         <Img
           uri={member.photo_url}
-          style={member.packshot ? styles.shot : StyleSheet.absoluteFill}
+          style={member.packshot ? [styles.shot, tag && styles.shotTagged] : StyleSheet.absoluteFill}
           contentFit={member.packshot ? 'contain' : 'cover'}
           accessibilityLabel={member.title}
         />
@@ -157,7 +162,9 @@ const styles = StyleSheet.create({
   },
   // Пэкшот — вещь на белом (§12.1 tg-autopost): вписываем целиком, с полем, на белой плитке.
   tileShot: { backgroundColor: '#FFFFFF' },
-  shot: { position: 'absolute', top: 8, left: 8, right: 8, bottom: 8 },
+  shot: { position: 'absolute', top: 10, left: 10, right: 10, bottom: 10 },
+  // Под меткой происхождения — своё поле, чтобы она не ложилась на вещь (холст 13т).
+  shotTagged: { bottom: 36 },
   tag: {
     position: 'absolute',
     left: 8,
@@ -166,6 +173,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(253,247,249,0.94)',
+    boxShadow: 'inset 0 0 0 1px rgba(39,33,40,0.08)',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,

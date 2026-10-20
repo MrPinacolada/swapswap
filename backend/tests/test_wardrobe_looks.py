@@ -70,19 +70,14 @@ async def test_create_and_list_looks(
     assert [look["id"] for look in lr.json()] == [body["id"]]
 
 
-async def test_looks_cap(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_looks_have_no_cap(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:
-    monkeypatch.setattr(get_settings(), "wardrobe_max_looks", 2)
+    """Волна 2 (решение владельца 14.10): потолка в 20 образов больше нет — ежедневные «Нравится»
+    копятся без лимита, хранение и цена — вместе с подпиской."""
     uid = await _user(sm, "+79996660011")
-    for _ in range(2):
+    for _ in range(21):
         assert (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).status_code == 201
-    r = await api.post("/wardrobe/looks", headers=_auth(uid), json={})
-    assert r.status_code == 422
-    assert r.json()["error"] == "wardrobe_looks_full"
 
 
 async def test_single_slot_evicts_previous(
@@ -570,24 +565,6 @@ async def test_saving_a_saved_look_is_refused(
     r = await api.post(f"/wardrobe/looks/{look}/save", headers=_auth(uid))
     assert r.status_code == 422
     assert r.json()["error"] == "look_not_daily"
-
-
-async def test_saving_respects_the_look_cap(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Иначе кап в 20 образов обходится через образы дня."""
-    monkeypatch.setattr(get_settings(), "wardrobe_max_looks", 1)
-    uid = await _user(sm, "+79996660324")
-    wid = await _add_own(api, uid)
-    daily = await _daily_look(sm, uid, wid)
-    await api.post("/wardrobe/looks", headers=_auth(uid), json={})
-
-    r = await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
-    assert r.status_code == 422
-    assert r.json()["error"] == "wardrobe_looks_full"
 
 
 async def test_saving_the_same_daily_look_twice_returns_one_copy(
