@@ -144,6 +144,7 @@ class PersonaRun:
     sessions_len: list[int] = field(default_factory=list)
     filters: dict[str, Any] = field(default_factory=dict)
     onboarding: dict[str, Any] = field(default_factory=dict)
+    mood: dict[str, Any] = field(default_factory=dict)
     understanding0: dict[str, Any] | None = None
 
 
@@ -462,6 +463,32 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                     )
             print(f"[seed {args.seed}] старт по образам: {args.onboarding}", file=sys.stderr)  # noqa: T201
 
+        # Мудборд (волна 3): взрослые персоны проходят анкету через `/style/*` до первой сессии.
+        # Знак — случайный (`--signs random`): со вкусом он не связан, прогон мерит его как шум.
+        if args.mood != "none" or args.signs != "none":
+            from sqlalchemy import update
+
+            from app.models.user import User
+
+            from . import moodboard as mb
+
+            mood_rng = random.Random(f"mood:{args.seed}")  # noqa: S311 — симуляция
+            for run in runs:
+                if run.persona.position != "main":
+                    continue
+                if args.mood != "none":
+                    deck = await mb.deck(client, run.token)
+                    answers = mb.answer(run.persona, deck, mood_rng)
+                    run.mood = await mb.apply(client, run.token, answers)
+                if args.signs == "random":
+                    sign = mb.random_sign(mood_rng)
+                    async with SessionFactory() as session, session.begin():
+                        await session.execute(
+                            update(User).where(User.id == run.user_id).values(sun_sign=sign)
+                        )
+                    run.mood["sign"] = sign
+            print(f"[seed {args.seed}] мудборд: {args.mood}, знак: {args.signs}", file=sys.stderr)  # noqa: T201
+
         days = max(p.sessions for p in personas)
         for day in range(1, days + 1):
             t1 = time.perf_counter()
@@ -529,6 +556,8 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
         "catalog": {pos: len(v) for pos, v in views.items()},
         "overrides": args.set or [],
         "onboarding": args.onboarding,
+        "mood": args.mood,
+        "signs": args.signs,
         "settings": applied,
         "ghosts": ghosts,
         "personas": [
@@ -560,6 +589,8 @@ def main() -> None:
     ap.add_argument(
         "--onboarding", choices=("none", "slider", "slider-random", "pairs"), default="none"
     )
+    ap.add_argument("--mood", choices=("none", "all"), default="none")
+    ap.add_argument("--signs", choices=("none", "random"), default="none")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     result = asyncio.run(main_async(args))

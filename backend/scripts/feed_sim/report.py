@@ -384,7 +384,11 @@ def three_numbers(run: dict[str, Any]) -> dict[str, float | None]:
     last = [p["understanding"][-1].get("belief_top10_u") for p in real]
     first = [p["understanding"][0].get("belief_top10_u") for p in real]
     start = [(p.get("understanding0") or {}).get("belief_top10_u") for p in real]
+    # Мудборд действует только на взрослую ленту и сильнее всего — до её решений (волна 3).
+    adult = [p for p in real if p["position"] == "main"]
     return {
+        "day1": tens(_mean(p["sessions"][0]["shown_u"] for p in adult)),
+        "serves_main": tens(_mean(p["sessions"][-1]["shown_u"] for p in adult)),
         "serves": tens(_mean(p["sessions"][-1]["shown_u"] for p in real)),
         "knows": tens(_mean(last)),
         "learns": tens(_mean(first)),
@@ -399,7 +403,7 @@ def compare_runs(dirs: Sequence[Path]) -> str:
     """Таблица «вариант × три числа» (среднее по сидам и размах)."""
     lines = [
         f"{'вариант':34s} {'отдаёт':>13s} {'понимает':>13s} {'учится':>13s} "
-        f"{'после старта':>13s} {'новичок':>8s}"
+        f"{'после старта':>13s} {'новичок':>8s} {'1-й день взр':>13s} {'отдаёт взр':>13s}"
     ]
     for d in dirs:
         runs = load_runs(d)
@@ -407,14 +411,14 @@ def compare_runs(dirs: Sequence[Path]) -> str:
             continue
         per_seed = [three_numbers(r) for r in runs]
         cells = []
-        for k in ("serves", "knows", "learns", "start"):
+        for k in ("serves", "knows", "learns", "start", "day1", "serves_main"):
             v = [x[k] for x in per_seed if x[k] is not None]
             cells.append(f"{_num(_mean(v), 2)} ({_num(min(v), 1)}–{_num(max(v), 1)})" if v else "—")
         newbie = _mean(x["newbie"] for x in per_seed)
         tag = d.name.split("-", 2)[-1]
         lines.append(
             f"{tag:34s} {cells[0]:>13s} {cells[1]:>13s} {cells[2]:>13s} {cells[3]:>13s} "
-            f"{_num(newbie, 2):>8s}"
+            f"{_num(newbie, 2):>8s} {cells[4]:>13s} {cells[5]:>13s}"
         )
     return "\n".join(lines)
 

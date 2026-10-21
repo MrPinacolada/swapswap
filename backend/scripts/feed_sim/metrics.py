@@ -384,6 +384,7 @@ def persona_result(
         "understanding": run.understanding,
         "understanding0": run.understanding0,
         "onboarding": run.onboarding,
+        "mood": run.mood,
         "sizes": list(p.sizes),
         "filters": run.filters,
         "budget": [p.taste.price_lo, p.taste.price_hi, p.taste.price_max],
