@@ -10,7 +10,7 @@
  * Нет сети — последняя карта с телефона.
  */
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
@@ -75,9 +75,10 @@ export function StarsCardScreen() {
 
   useEffect(() => {
     track('client:stars_card_open', { from });
-    load();
     return () => stopWatch.current?.();
-  }, [from, load]);
+  }, [from]);
+  // На каждом заходе: «Изменить дату» и «Знаю знак» возвращаются сюда же (гейт tester 21.10, M-11).
+  useFocusEffect(load);
 
   const changeDate = async () => {
     const me = await getMe().catch(() => null);

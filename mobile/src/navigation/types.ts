@@ -88,7 +88,8 @@ export type RootStackParamList = {
   // Z2 / Z2а / Z2б: карта знака.
   StarsCard: { from?: 'tab' | 'after_set' } | undefined;
   // Мудборд (`14-wave3-spec.md` 2.3–2.8): колода и вопросы. `refine` — «Ещё 4 доски» из «Уточнить».
-  Mood: { refine?: 'boards' | 'plant' | 'place' } | undefined;
+  /** `avoid` — из «Что учитываю»: сразу шаг слов и «не хочу», «Готово» — назад. */
+  Mood: { refine?: 'boards' | 'plant' | 'place' | 'avoid' } | undefined;
   // M11 «Твой профиль»: результат, «Не очень», «Уточнить», сброс.
   MoodResult: undefined;
   // 10г «Что учитываю в образах».

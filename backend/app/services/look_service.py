@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.errors import AppError
 from app.models.enums import LookSlot
@@ -88,6 +89,20 @@ async def create_look(session: AsyncSession, *, user_id: int, title: str | None)
 LOOKS_PAGE_MAX = 100
 
 
+def shelf_where(user_id: int) -> list[ColumnElement[bool]]:
+    """Что лежит на полке «Образы» — одно правило для списка и для счётчика «Все N ›» (гейт tester
+    21.10, L-A: счётчик считал неудачные примерки, которых на полке нет)."""
+    return [
+        Look.user_id == user_id,
+        Look.daily_on.is_(None),
+        # Волна 1 (§4): скрытый образ входа («Не очень») в лукбуке не показываем.
+        Look.hidden_at.is_(None),
+        # Волна 3: фоновая примерка на полке — только готовая. Идущая и неудавшаяся (каждое
+        # «Повторить» — новый образ) копились пустыми карточками (гейт tester 21.10, M-7).
+        or_(Look.kind != "tryon", Look.render_state.in_(("ready", "partial"))),
+    ]
+
+
 async def list_looks(
     session: AsyncSession, *, user_id: int, limit: int | None = None, before_id: int | None = None
 ) -> list[Look]:
@@ -96,8 +111,7 @@ async def list_looks(
     `limit` образов с id меньше `before_id` (волна 2, «Все образы»)."""
     q = (
         select(Look)
-        # Волна 1 (§4): скрытый образ входа («Не очень») в лукбуке не показываем.
-        .where(Look.user_id == user_id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
+        .where(*shelf_where(user_id))
         .order_by(Look.id.desc())
         .limit(min(limit or LOOKS_PAGE_MAX, LOOKS_PAGE_MAX))
     )

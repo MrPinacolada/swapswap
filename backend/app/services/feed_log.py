@@ -111,9 +111,14 @@ def uses_live_profile(surface: str, variant: str, s: Settings) -> bool:
     return s.feed_signals_enabled and mode == "on" and variant != VARIANT_HOLDOUT
 
 
-def policy_version(surface: str, *, live: bool, s: Settings) -> str:
-    """Метка формулы, отдавшей страницу: лента, v1/v2 и ревизия весов (`feed_policy_rev`)."""
-    return f"{surface}-{'v2' if live else 'v1'}-{s.feed_policy_rev}"[:24]
+def policy_version(surface: str, *, live: bool, s: Settings, style: str | None = None) -> str:
+    """Метка формулы, отдавшей страницу: лента, v1/v2 и ревизия весов (`feed_policy_rev`).
+
+    `style` (волна 3; гейт tester 21.10, M-6) — слагаемое стиля в выдаче Shop: `st` — профиль или
+    знак в обычной ленте, `sf` — «В твоём направлении», `sg` — «В духе знака». Без него реплей
+    весов не отличил бы такие страницы от обычных."""
+    tag = f"+{style}" if style else ""
+    return f"{surface}-{'v2' if live else 'v1'}-{s.feed_policy_rev}{tag}"[:24]
 
 
 # ── Запись отданной страницы ─────────────────────────────────────────────────────────────────

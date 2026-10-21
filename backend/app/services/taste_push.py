@@ -28,6 +28,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.core.flags import new_accent_open
 from app.models.category import Category
 from app.models.new_accent import ShopView, StyleProfile
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
@@ -194,7 +195,10 @@ async def try_send(
     pushed = [int(m) for m in await redis.smembers(_pushed_key(uid)) or ()]  # type: ignore[misc]
     async with sm() as session:
         user = await session.get(User, uid)
-        if user is None or not await measured(session, uid):
+        # Пуши о вкусе — часть 2.0 (tester 21.10, H-1): людям 1.x «в твоём стиле» без стиля не шлём.
+        if user is None or not new_accent_open(s, user_id=uid, phone=user.phone):
+            return False
+        if not await measured(session, uid):
             return False
         lens = await style_service.lens_for(session, redis, uid)
         drop = await pick_drop(session, user, lens, pushed, now) if drop_due else None

@@ -145,13 +145,15 @@ async def fill(
     style: Mapping[str, Any] | None = None,
     sign: zodiac.Profile | None = None,
     sign_first: bool = False,
+    levels: tuple[str, ...] = ("saved", "taste", "fresh"),
 ) -> FillResult:
     """Вещи магазина к образу: под пустой слот (`missing_slot`) или «к образу» (`None`).
 
     `packshot_only` (2.0: вход, вещь в образе дня, рост Шкафа) — только товары с готовым пэкшотом,
     отбором в SQL: пэкшот есть у малой доли каталога, и отбор после `limit` почти всегда пуст.
     `style` — лупа профиля (`style_service.lens_for`), `sign` — знак; оба `None` — прежний
-    запрос."""
+    запрос. `levels` — ступени по порядку: герой карты знака идёт без «сохранённого» (там свой
+    порядок, без знака, и первая непустая ступень заслоняла бы каталог — гейт tester 21.10, M-3)."""
     now = now or datetime.now(UTC)
     groups = _groups_for(look_groups, missing_slot)
     if not groups:
@@ -225,7 +227,7 @@ async def fill(
                 break
         return out
 
-    for level in ("saved", "taste", "fresh"):
+    for level in levels:
         found = await pick(level, sized=True, only=groups)
         if found:
             return FillResult(found[:limit], level, None)

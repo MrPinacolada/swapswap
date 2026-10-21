@@ -211,7 +211,8 @@ export interface Look {
   kind?: string;
   reaction?: string | null;
   /** `liked` — копия «Нравится» («Понравился 21 октября»), `built` — собран ею («Собран …»). */
-  origin?: 'liked' | 'built' | null;
+  /** `tryon` — фоновая примерка вещи (волна 3): на полке — «Примерка 21 октября». */
+  origin?: 'liked' | 'built' | 'tryon' | null;
   liked_kind?: string | null;
   liked_at?: string | null;
   created_at?: string | null;

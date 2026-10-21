@@ -79,7 +79,14 @@ async def explain(user: ActiveUser, session: SessionDep) -> StyleExplainRead:
 async def shop_row(
     user: ActiveUser, session: SessionDep, redis: RedisDep, storage: StorageDep
 ) -> StyleShopRead:
-    """«Вещи в твоём направлении · из магазинов ›» на результате мудборда (3.3)."""
+    """«Вещи в твоём направлении · из магазинов ›» на результате мудборда (3.3). До 12 добора
+    каталога на вызов — под своим потолком (security 21.10, M-2), best-effort как у карты знака."""
+    try:
+        await enforce_fixed(redis, [Window(f"rl:style-shop:{user.id}", 30, 60)])
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — упавший Valkey строку не роняет
+        _log.warning("style shop rate limit unavailable", exc_info=True)
     return await style_service.shop_row(session, redis, storage, user)
 
 

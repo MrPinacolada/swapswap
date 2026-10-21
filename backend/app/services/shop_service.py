@@ -2044,7 +2044,10 @@ async def feed(
         _log_bubble(s, user_id=user_id, position=position, rows=ordered, explore=explore_ids)
     # Серверный лог выдачи (Ф1, волна C): страница, сквозная позиция, ε и его пропенсити (у
     # каждого подмешанного — своя, выбор равномерен по магазинам), плечо, формула.
-    policy = feed_log.policy_version(feed_log.SURFACE_SHOP, live=live, s=s)
+    style_tag = (
+        "sg" if sign_focus else "sf" if style_focus else "st" if style.score is not None else None
+    )
+    policy = feed_log.policy_version(feed_log.SURFACE_SHOP, live=live, s=s, style=style_tag)
     await feed_log.record_page(
         redis,
         s,

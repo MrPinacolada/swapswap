@@ -631,6 +631,14 @@ export function ShopFeed2Screen() {
     views.current.push({ product_id: ins.product.id, ui: 'vertical', source: 'tryon' });
   }, []);
 
+  /** Неудачу увидели (на карточке или вставкой) — отметка на сервере: из `pending` она больше не
+   *  вернётся (пуша о сбое нет, вставка при возврате — гейт tester 21.10, M-9). */
+  const noteFailSeen = useCallback((lookId: number) => {
+    if (seenSent.current.has(lookId)) return;
+    seenSent.current.add(lookId);
+    markTryonSavedSeen(lookId).catch(() => undefined);
+  }, []);
+
   const runUpdate = useCallback((p: ShopProductCard, run: TryonSaved) => {
     setRuns((m) => new Map(m).set(p.id, run));
     if (!isDone(run.state)) return;
@@ -650,14 +658,17 @@ export function ShopFeed2Screen() {
     }
     // Сбой: вещь ещё на экране — «Не получилось» прямо на карточке; уже пролистнута — вставкой.
     const here = rowsRef.current[currentRef.current];
-    if (here?.kind === 'product' && here.product.id === p.id) return;
+    if (here?.kind === 'product' && here.product.id === p.id) {
+      noteFailSeen(run.look_id);
+      return;
+    }
     const key = `tryonfail-${run.look_id}`;
     setInserts((list) =>
       list.some((x) => x.key === key)
         ? list
         : [...list, { kind: 'tryonFail', key, at: currentPi.current + 1, product: p, run }],
     );
-  }, []);
+  }, [noteFailSeen]);
 
   const follow = useCallback(
     (p: ShopProductCard, run: TryonSaved) => {
@@ -770,6 +781,8 @@ export function ShopFeed2Screen() {
       currentInsert.current = row.kind === 'insert' ? row.insert.key : null;
       if (left && left !== currentInsert.current) leaveInsert(left);
       if (row.kind === 'insert' && row.insert.kind === 'tryon') noteTryonShown(row.insert);
+      // Неудачу показали — пролистнутая тоже не вернётся из `pending` после перезапуска (tester L-B).
+      if (row.kind === 'insert' && row.insert.kind === 'tryonFail') noteFailSeen(row.insert.run.look_id);
       if (row.kind !== 'product') {
         tracker.current.hide(Date.now());
         return;
@@ -782,7 +795,7 @@ export function ShopFeed2Screen() {
       tracker.current.show(row.product.id, index, Date.now());
       if (first) noteCard(row.pi);
     };
-  }, [leaveInsert, noteCard, noteTryonShown]);
+  }, [leaveInsert, noteCard, noteTryonShown, noteFailSeen]);
   const onViewable = useCallback(({ viewableItems }: { viewableItems: ViewToken<Row>[] }) => {
     const v = viewableItems.find((t) => t.isViewable);
     if (v && v.index != null) rowChange.current(v.item, v.index);
@@ -1311,8 +1324,12 @@ export function ShopFeed2Screen() {
               photo={ins.product.pictures[0] ?? null}
               title={ins.product.title}
               word={ins.run.word}
-              onClose={() => removeInsert(ins.key)}
+              onClose={() => {
+                noteFailSeen(ins.run.look_id);
+                removeInsert(ins.key);
+              }}
               onRetry={() => {
+                noteFailSeen(ins.run.look_id);
                 removeInsert(ins.key);
                 void startTry(ins.product);
               }}
@@ -1469,6 +1486,7 @@ export function ShopFeed2Screen() {
       startTry,
       tryonOf,
       removeInsert,
+      noteFailSeen,
       filters,
       catalog,
       scoped,

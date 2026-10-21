@@ -28,13 +28,14 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
-import { clearStyleTab, hydrateStyleTab, useStyleTab } from '../styleTab';
+import { clearStyleTab, hydrateStyleTab, openStyleTab, useStyleTab } from '../styleTab';
 
 const STYLE = { stage: 'built' } as never;
 const CARD = { sign: 'capricorn' } as never;
 
 beforeEach(() => {
   clearStyleTab();
+  openStyleTab();
   storage.clear();
   jest.clearAllMocks();
 });
@@ -76,4 +77,13 @@ it('выход стирает и стор, и телефон; поздний о�
   expect(useStyleTab.getState().stars).toBeNull();
   expect(storage.has('swap.style_tab.v1')).toBe(false);
   expect(storage.has('swap.stars_card.v1')).toBe(false);
+});
+
+it('после выхода экран не допишет данные прошлого аккаунта (security L-5)', async () => {
+  clearStyleTab();
+  useStyleTab.getState().setStyle(STYLE);
+  useStyleTab.getState().setStars(CARD);
+  await Promise.resolve();
+  expect(useStyleTab.getState().style).toBeNull();
+  expect(storage.has('swap.style_tab.v1')).toBe(false);
 });

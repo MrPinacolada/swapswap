@@ -35,6 +35,9 @@ let inflight: Promise<void> | null = null;
 /** Растёт на выходе из аккаунта: поздний ответ прошлого аккаунта не ложится в стор. */
 let generation = 0;
 let hydrated = false;
+/** Сессия открыта: прогрев на входе открывает, выход закрывает. Данные, пришедшие после выхода, не
+ *  принимаются и на телефон не пишутся (security 21.10, L-5). */
+let open = false;
 
 function persist(): void {
   const { style, stars } = useStyleTab.getState();
@@ -45,10 +48,12 @@ export const useStyleTab = create<StyleTabState>((set) => ({
   style: null,
   stars: null,
   setStyle: (style) => {
+    if (!open) return;
     set({ style });
     persist();
   },
   setStars: (stars) => {
+    if (!open) return;
     set({ stars });
     persist();
   },
@@ -94,7 +99,13 @@ export async function hydrateStyleTab(): Promise<void> {
 }
 
 /** Прогрев на входе в приложение: сначала телефон, затем сервер. */
+/** Сессия этого человека началась: стор принимает данные. */
+export function openStyleTab(): void {
+  open = true;
+}
+
 export function warmStyleTab(): void {
+  openStyleTab();
   void hydrateStyleTab().then(() => useStyleTab.getState().refresh());
 }
 
@@ -102,6 +113,7 @@ export function clearStyleTab(): void {
   generation += 1;
   inflight = null;
   hydrated = false;
+  open = false;
   useStyleTab.setState({ style: null, stars: null });
   for (const key of [KEY, OLD_CARD_KEY]) void AsyncStorage.removeItem(key).catch(() => undefined);
 }

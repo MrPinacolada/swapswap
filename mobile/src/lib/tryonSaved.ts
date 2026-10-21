@@ -106,7 +106,13 @@ export function watchSaved(
         onUpdate(run);
         if (isDone(run.state)) stop();
       })
-      .catch(() => undefined);
+      .catch((e: unknown) => {
+        // Записи больше нет (стёрли вместе с фото или аккаунтом) — это «не вышло», а не вечное
+        // «Примеряю» (гейт tester 21.10, L-11).
+        if (stopped || !(e instanceof ApiClientError) || e.status !== 404) return;
+        onUpdate({ ...first, state: 'failed', result_url: null });
+        stop();
+      });
   };
   const arm = () => {
     if (timer) clearTimeout(timer);

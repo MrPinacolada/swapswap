@@ -38,6 +38,7 @@ import { unregisterForPush } from '../../lib/registerForPush';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { tryOnFigureLine, wardrobeFetchFailure, WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { WardrobeFetchFailure } from '../../lib/wardrobe';
+import { NEW_ACCENT } from '../../lib/newAccent';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { confirmDialog } from '../../store/dialog';
@@ -846,7 +847,7 @@ export function ProfileScreen() {
               setModelFailure(null);
             }}
             onBack={() => modelPickerRef.current?.open()}
-            canDelete={model != null && model.chosen_preset_id == null && model.chosen_url != null}
+            canDelete={NEW_ACCENT && model != null && model.chosen_preset_id == null && model.chosen_url != null}
             onDeleted={(m) => setModel(m)}
           />
         </>

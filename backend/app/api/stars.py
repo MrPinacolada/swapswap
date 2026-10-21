@@ -40,13 +40,24 @@ class VenusIn(BaseModel):
     sign: SignKey
 
 
+async def _soft_limit(redis: RedisDep, window: Window) -> None:
+    """Потолок «по возможности»: превышение — 429, а упавший Valkey ручку не роняет (гейт tester
+    21.10, L-13: превью и Венера отдавали 500)."""
+    try:
+        await enforce(redis, [window])
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001
+        _log.warning("stars rate limit unavailable", exc_info=True)
+
+
 @router.put("/venus", response_model=BirthRead)
 async def choose_venus(
     body: VenusIn, user: ActiveUser, session: SessionDep, redis: RedisDep
 ) -> BirthRead:
     """Выбор Венеры на границе (Z1″): только один из двух знаков её дня. Без года или вне границы
     выбирать нечего — 422."""
-    await enforce(redis, [Window(f"rl:birth:{user.id}", 30, 60)])
+    await _soft_limit(redis, Window(f"rl:birth:{user.id}", 30, 60))
     day, month, year = user.birth_day, user.birth_month, user.birth_year
     pair = stars.signs(day, month, year).venus_candidates if day and month and year else None
     if not pair or body.sign not in pair:
@@ -116,7 +127,7 @@ async def preview(
 ) -> StarsPreviewRead:
     """Знаки по дате, пока она крутит рулетку (Z1′, 1.7): клиент спрашивает, когда рулетка
     остановилась, а не на каждом обороте. Ничего не сохраняется и в лог не пишется."""
-    await enforce(redis, [Window(f"rl:stars-preview:{user.id}", 60, 60)])
+    await _soft_limit(redis, Window(f"rl:stars-preview:{user.id}", 60, 60))
     try:
         date(year or 2000, month, day)
     except ValueError as exc:

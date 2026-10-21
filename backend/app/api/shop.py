@@ -39,6 +39,7 @@ from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.flags import new_accent_open
 from app.models.category import Category
 from app.models.enums import ItemSize, LookSlot, ShopInteractionOutcome
 from app.models.shop import ShopProduct
@@ -234,7 +235,12 @@ async def feed(
     s = get_settings()
     lens: dict[str, Any] | None = None
     sign_key: str | None = None
-    if s.style_feed_enabled and s.new_accent_enabled and position == "main":
+    # Allowlist 2.0 тоже (гейты 21.10): на «неделе на своих» глобальный флаг выключен.
+    if (
+        s.style_feed_enabled
+        and new_accent_open(s, user_id=user.id, phone=user.phone)
+        and position == "main"
+    ):
         lens = await style_service.lens_for(session, redis, user.id)
         sign_key = user.sun_sign
     page = await shop_service.feed(
@@ -650,11 +656,12 @@ async def skip(
                 body=body,
                 redis=redis,
             )
-    if gesture != "dismiss" and await shop_service.tried_on_recently(
+    if gesture == "scroll" and await shop_service.tried_on_recently(
         session, user_id=user.id, product_id=product_id
     ):
-        # Волна 3 (5.4): пролистнутая примеренная за 7 дней — не отказ. Она её уже видела на
-        # себе; рядом с клиентским правилом волны 2 это серверная страховка. Крестик — пишем.
+        # Волна 3 (5.4): пролистнутая в вертикальной ленте примеренная за 7 дней — не отказ. Она
+        # её уже видела на себе; рядом с клиентским правилом волны 2 это серверная страховка.
+        # Крестик и свайп колоды 1.x (жеста нет) — явный отказ, пишем (гейт tester 21.10, L-3).
         await session.commit()
         return Response(status_code=204)
     # M14: тело необязательное — голый POST старых линий OTA даёт filtered = NULL (полный вес).

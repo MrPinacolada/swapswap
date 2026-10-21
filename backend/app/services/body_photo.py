@@ -87,11 +87,15 @@ async def forget_own(session: AsyncSession, *, user: User) -> tuple[str | None, 
     к готовой по размеру верха (размера нет — не выбрана, образ дня возьмёт среднюю); кадры кэша
     цепочки на её фото и кадры примерок, нарисованные не на готовой фигуре, уходят — на них её
     тело. Образы остаются, без кадра. → (прежний ключ, объекты к удалению после commit)."""
-    old = user.tryon_model_key
-    if not old or model_presets.is_preset_key(old):
-        return None, []
-    user.tryon_model_key = model_presets.for_size(user.size_top)
-    objects = await purge_frames_of(session, user.id, old)
+    old: str | None = user.tryon_model_key
+    objects: list[str] = []
+    if old and not model_presets.is_preset_key(old):
+        user.tryon_model_key = model_presets.for_size(user.size_top)
+        objects = await purge_frames_of(session, user.id, old)
+    else:
+        # Фигура уже готовая, а кадры, нарисованные раньше на её фото, живы: «Удалить моё фото»
+        # стирает и их (гейт tester 21.10, L-7; legal 20.10 — на них её тело).
+        old = None
     frames = [
         str(k)
         for k in await session.scalars(

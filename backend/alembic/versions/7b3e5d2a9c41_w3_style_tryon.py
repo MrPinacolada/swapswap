@@ -51,7 +51,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM looks WHERE kind = 'tryon'")
+    # Примерки становятся обычными образами, а не стираются: откат не должен терять образы
+    # людей (security 21.10, INFO). Кадры и вещи остаются при них.
+    op.execute("UPDATE looks SET kind = 'manual' WHERE kind = 'tryon'")
     op.drop_constraint("ck_looks_kind", "looks", type_="check")
     op.create_check_constraint("ck_looks_kind", "looks", _KINDS_OLD)
     op.drop_index("uq_looks_user_client_req", table_name="looks")

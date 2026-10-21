@@ -227,29 +227,37 @@ async def _refund_budget(
 #: списания, иначе один лежащий провайдер сжигал бы бюджет всем в очереди. Счётчик сбоев подряд,
 #: успех сбрасывает; окно — чтобы предохранитель не залип навсегда после последнего сбоя.
 BREAKER_KEY = "tryon:breaker"
+#: Чьи сбои в серии: открывается, только когда падает у нескольких разных людей (гейты 21.10,
+#: tester L-6 / security L-4) — иначе один человек повторами (бесплатными благодаря возвратам) на
+#: неудачном фото закрывал примерку всем на 5 минут.
+BREAKER_USERS_KEY = "tryon:breaker:users"
 BREAKER_FAILS = 5
+BREAKER_USERS = 3
 BREAKER_WINDOW_SEC = 300
 
 
-async def _breaker_note(ok: bool) -> None:
+async def _breaker_note(ok: bool, user_id: int) -> None:
     with contextlib.suppress(Exception):
         if ok:
-            await _budget_redis.delete(BREAKER_KEY)
+            await _budget_redis.delete(BREAKER_KEY, BREAKER_USERS_KEY)
         else:
             pipe = _budget_redis.pipeline(transaction=True)
             pipe.incr(BREAKER_KEY)
             pipe.expire(BREAKER_KEY, BREAKER_WINDOW_SEC)
+            pipe.sadd(BREAKER_USERS_KEY, str(user_id))
+            pipe.expire(BREAKER_USERS_KEY, BREAKER_WINDOW_SEC)
             await pipe.execute()
 
 
 async def breaker_open(redis: Redis) -> bool:
-    """Провайдер сейчас лежит (серия сбоев). Valkey недоступен — не открыт: бюджет и так
-    fail-closed, второй замок на том же Valkey ничего не добавит."""
+    """Провайдер сейчас лежит: серия сбоев у нескольких разных людей. Valkey недоступен — не
+    открыт: бюджет и так fail-closed, второй замок на том же Valkey ничего не добавит."""
     try:
         raw = await redis.get(BREAKER_KEY)
+        people = await redis.scard(BREAKER_USERS_KEY)  # type: ignore[misc]
     except Exception:  # noqa: BLE001
         return False
-    return raw is not None and int(raw) >= BREAKER_FAILS
+    return raw is not None and int(raw) >= BREAKER_FAILS and int(people) >= BREAKER_USERS
 
 
 #: «Удалить моё фото» (волна 3, 5.7; ux 20.10): идущая цепочка на этом фото останавливается с
@@ -390,6 +398,7 @@ async def process_look_tryon(
     # Волна 3 (5.5): ключ пуша готового кадра и «не слать, пока она в приложении».
     ready_push: str = "look:tryon_done",
     quiet_if_active: bool = False,
+    fail_push: bool = True,
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -409,6 +418,7 @@ async def process_look_tryon(
                 usage=usage,
                 ready_push=ready_push,
                 quiet_if_active=quiet_if_active,
+                fail_push=fail_push,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -443,13 +453,14 @@ async def process_look_tryon(
             # время успевает уйти из приложения, и WS до него уже не достаёт. Текст один на обе
             # платформы и только про ФАКТ состояния: ни цен, ни «купи ещё», ни размеров и
             # посадки (Apple 3.1.1(a) + минимизация ПД в privacy.md).
-            await push_service.notify(
-                sm,
-                user_ids=[user_id],
-                event_type="look:tryon_failed",
-                entity_id=look_id,
-                skip_active=quiet_if_active,
-            )
+            if fail_push:
+                await push_service.notify(
+                    sm,
+                    user_ids=[user_id],
+                    event_type="look:tryon_failed",
+                    entity_id=look_id,
+                    skip_active=quiet_if_active,
+                )
             # Обычное исключение наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела
             # удалено в finally первой попытки), а списание уже возвращено и клиент уведомлён.
             #
@@ -530,6 +541,7 @@ async def _process_look_tryon(
     usage: dict[str, str] | None = None,
     ready_push: str = "look:tryon_done",
     quiet_if_active: bool = False,
+    fail_push: bool = True,
 ) -> None:
     """`budget_ctx` — поток SWAP 2.0 (волна 0, §2.3): `{part, period_key, plan, allowance,
     expire_at}`. Тогда каждый шаг списывается из бюджета тарифа ПЕРЕД вызовом провайдера, а строки
@@ -712,9 +724,9 @@ async def _process_look_tryon(
                 )
             except Exception:  # noqa: BLE001 — провайдер упал: цепочка стоп, частичный результат
                 failed_slot = str(step["slot"])
-                await _breaker_note(ok=False)
+                await _breaker_note(ok=False, user_id=user_id)
                 break
-            await _breaker_note(ok=True)
+            await _breaker_note(ok=True, user_id=user_id)
             model_bytes = output  # output шага N = model шага N+1 (в памяти, не в S3)
             model_mime = _result_meta(output)[1]  # снифаем реальный формат (tester LOW-3)
             done_steps = i + 1
@@ -839,13 +851,14 @@ async def _process_look_tryon(
             await manager.send_to_user(
                 user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": failed_slot}
             )
-        await push_service.notify(
-            sm,
-            user_ids=[user_id],
-            event_type="look:tryon_failed",
-            entity_id=look_id,
-            skip_active=quiet_if_active,
-        )
+        if fail_push:
+            await push_service.notify(
+                sm,
+                user_ids=[user_id],
+                event_type="look:tryon_failed",
+                entity_id=look_id,
+                skip_active=quiet_if_active,
+            )
         return
 
     # ≥1 успешный проход → сохраняем последний удачный кадр (полный или частичный результат).
@@ -916,6 +929,22 @@ async def _process_look_tryon(
                 },
                 actor=_actor(user_id, charge),
             )
+
+    if not stale and await _body_forgotten(body_key):
+        # «Удалить моё фото» пришло, пока кадр писался (гейты 21.10: security L-2 / tester L-7):
+        # удаление собрало кадры до нашей записи — свой кадр убираем сами, как при отзыве.
+        async with sm() as session, session.begin():
+            await session.execute(
+                update(Look)
+                .where(
+                    Look.id == look_id,
+                    Look.user_id == user_id,
+                    Look.tryon_result_key == result_key,
+                )
+                .values(tryon_result_key=None)
+            )
+        stale = True
+        body_gone = True
 
     if stale:
         # Кадр уже в хранилище, а строки, которая на него сошлётся, не будет — значит он сирота с
@@ -1110,6 +1139,27 @@ async def run_tryon_saved(
     usage = None
     if budget_ctx is None:
         usage = {"part": "tryon", "funding": _funding(charge)}
+    # Захват запуска (гейты 21.10, security M-1 / tester M-8): в работу — только образ «в очереди».
+    # Проваленное с возвратом (свип зависших, отмена при редеплое — ARQ потом повторит задачу,
+    # сбой постановки) не оживляем: иначе кадр рисовался бы после возврата денег — примерка
+    # бесплатно, второй вызов fashn, пуши «не вышло» и затем «готово».
+    async with sm() as session, session.begin():
+        claimed = await session.scalar(
+            update(Look)
+            .where(Look.id == look_id, Look.user_id == user_id, Look.render_state == "queued")
+            .values(render_state="rendering")
+            .returning(Look.id)
+        )
+    if claimed is None:
+        _log.info("tryon_saved user=%s look=%s: не в очереди, не оживляем", user_id, look_id)
+        if redis is not None:
+            with contextlib.suppress(Exception):
+                held = await redis.get(saved_lock_key(user_id))
+                if isinstance(held, bytes):
+                    held = held.decode()
+                if held == str(look_id):
+                    await redis.delete(saved_lock_key(user_id))
+        return
     try:
         await process_look_tryon(
             sm,
@@ -1126,6 +1176,9 @@ async def run_tryon_saved(
             budget_ctx=budget_ctx,
             ready_push="look:tryon_saved_ready",
             quiet_if_active=True,
+            # Сбой фоновой примерки — без пуша: вставка «Не получилось примерить» встанет в ленте,
+            # когда вернётся (`pending`; ux-гейт волны 3, п. 4; гейт tester 21.10, M-9).
+            fail_push=False,
         )
         await _after_tryon_saved(sm, user_id, look_id, surface, product_id, bool(charge))
     finally:

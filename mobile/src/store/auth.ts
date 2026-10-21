@@ -298,7 +298,11 @@ if (!devToken) {
       try {
         const access = await refreshOnce();
         if (access == null) {
-          // Дефинитивный отказ — `refreshOnce` уже стёр refresh из хранилища.
+          // Дефинитивный отказ — `refreshOnce` уже стёр refresh из хранилища. Личные кэши — как в
+          // `signOut`: следующему на устройстве чужой мудборд, знак и «Сегодня» не видеть (гейт
+          // tester 21.10, M-13).
+          clearCachedToday();
+          clearStyleTab();
           useAuth.setState({ hydrated: true, signedIn: false, accessToken: null, refreshToken: null });
           return;
         }

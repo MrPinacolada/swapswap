@@ -14,7 +14,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -75,11 +75,18 @@ export function MoodScreen() {
   const [build, setBuild] = useState<Build>('idle');
   const deckRef = useRef<BoardDeckHandle>(null);
 
+  // Без связи — не тупик (гейт tester 21.10, H-3): свежая анкета, иначе последняя известная из
+  // стора вкладки, иначе «Нет связи» с «Повторить» и «Назад». Кэш не подставляется ДО свежей:
+  // поздний ответ сервера затёр бы доску, которую она уже свайпнула.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retryLoad = useCallback(() => {
+    setLoadFailed(false);
+    setAttempt((n) => n + 1);
+  }, []);
   useEffect(() => {
     let alive = true;
-    getStyle()
-      .then((s) => {
-        if (!alive) return;
+    const apply = (s: StyleState) => {
         const a = s.answers;
         setState(s);
         setBoards(a.boards ?? {});
@@ -91,17 +98,35 @@ export function MoodScreen() {
         setPlant(a.refine?.plant ?? null);
         setPlace(a.refine?.place ?? []);
         if (refine === 'plant' || refine === 'place') setStep(refine);
+        else if (refine === 'avoid') setStep('words');
         else if (refine == null) {
           // Продолжить — с первого неотвеченного шага; всё отвечено — с животного, там «Собрать».
           const { next } = moodProgress(s);
           setStep(next ?? 'animal');
         }
+    };
+    getStyle()
+      .then((s) => {
+        if (alive) apply(s);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!alive) return;
+        const cached = useStyleTab.getState().style;
+        if (cached) apply(cached);
+        else setLoadFailed(true);
+      });
     return () => {
       alive = false;
     };
-  }, [refine]);
+  }, [refine, attempt]);
+
+  // Связь вернулась — пробуем сами (подписка на стор, не эффект с синхронным setState).
+  useEffect(() => {
+    if (!loadFailed) return undefined;
+    return useConnectivity.subscribe((now, prev) => {
+      if (prev.offline && !now.offline) retryLoad();
+    });
+  }, [loadFailed, retryLoad]);
 
   useEffect(() => {
     track('client:mood_step', { step: STEP_NO[step] });
@@ -215,8 +240,15 @@ export function MoodScreen() {
     );
   };
 
-  const wordsDone = () => {
+  const wordsDone = async () => {
     sendAnswers('words', { words, avoid });
+    // Из «Что учитываю» (гейт tester 21.10, M-12): только этот шаг — и назад. Профиль собран,
+    // сервер пересчитывает лупу на сохранении сам.
+    if (refine === 'avoid') {
+      await settleAnswers(2000);
+      nav.goBack();
+      return;
+    }
     setStep('colors');
   };
   const colorsDone = (skip: boolean) => {
@@ -224,11 +256,16 @@ export function MoodScreen() {
     setStep('animal');
   };
   const animalDone = async (skip: boolean) => {
-    const value = skip ? null : animal;
-    try {
-      await putStyleAnswers({ animal: value });
-    } catch {
-      sendAnswers('animal', { animal: value });
+    // «Пропустить» не стирает уже данный ответ (гейт tester 21.10, M-12): пишем, только если
+    // ответа ещё не было или его выбрали.
+    const had = state != null && 'animal' in state.answers && state.answers.animal != null;
+    if (!(skip && had)) {
+      const value = skip ? null : animal;
+      try {
+        await putStyleAnswers({ animal: value });
+      } catch {
+        sendAnswers('animal', { animal: value });
+      }
     }
     void finish();
   };
@@ -240,9 +277,38 @@ export function MoodScreen() {
   };
 
   if (state == null) {
+    // Шапка с «‹» и при загрузке: жест «назад» у экрана выключен, без кнопки — тупик (H-3).
     return (
-      <View style={[styles.root, styles.center]}>
-        <ActivityIndicator color={MUTED} />
+      <View style={[styles.root, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
+        <StatusBar style="dark" />
+        <View style={styles.header}>
+          <Pressable
+            onPress={() => nav.goBack()}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Назад"
+            style={styles.headBtnLeft}
+          >
+            <Ionicons name="chevron-back" size={24} color={INK} />
+          </Pressable>
+        </View>
+        {loadFailed ? (
+          <View style={[styles.flex, styles.center]}>
+            <Text style={styles.title} accessibilityRole="header">
+              Нет связи
+            </Text>
+            <Text style={[styles.body, styles.centerText]}>
+              Анкета загрузится, когда появится интернет.
+            </Text>
+            <Pressable onPress={retryLoad} accessibilityRole="button" style={[styles.cta, styles.ctaWide]}>
+              <Text style={styles.ctaText}>Повторить</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={[styles.flex, styles.center]}>
+            <ActivityIndicator color={MUTED} />
+          </View>
+        )}
       </View>
     );
   }
@@ -267,7 +333,7 @@ export function MoodScreen() {
             <Text style={styles.title}>{build === 'offline' ? 'Нет связи' : 'Не собрался'}</Text>
             <Text style={styles.body}>
               {build === 'offline'
-                ? 'Ответы сохранены на телефоне. Соберу, когда будет связь.'
+                ? 'Не закрывай приложение: ответы отправлю и соберу, когда будет связь.'
                 : 'Ответы сохранены, ничего заново отвечать не нужно.'}
             </Text>
             <View style={styles.flex} />
@@ -398,8 +464,8 @@ export function MoodScreen() {
               onToggle={toggleAvoid}
             />
           </ScrollView>
-          <Pressable onPress={wordsDone} accessibilityRole="button" style={styles.cta}>
-            <Text style={styles.ctaText}>Дальше</Text>
+          <Pressable onPress={() => void wordsDone()} accessibilityRole="button" style={styles.cta}>
+            <Text style={styles.ctaText}>{refine === 'avoid' ? 'Готово' : 'Дальше'}</Text>
           </Pressable>
         </>
       ) : null}
@@ -597,6 +663,8 @@ const styles = StyleSheet.create({
   header: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headLeft: { fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: MUTED },
   headBtn: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'flex-end' },
+  headBtnLeft: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'flex-start' },
+  ctaWide: { alignSelf: 'stretch', marginTop: 24 },
   headRight: { fontFamily: font.semibold, fontSize: 15, color: MUTED },
   title: { marginTop: 12, fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.5, color: INK },
   body: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: MUTED },

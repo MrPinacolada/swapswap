@@ -194,3 +194,16 @@ describe('watchSaved', () => {
     jest.useRealTimers();
   });
 });
+
+describe('watchSaved — запись пропала', () => {
+  it('404 — «не вышло» и отписка, а не вечное «Примеряю» (гейт tester 21.10, L-11)', async () => {
+    const onUpdate = jest.fn();
+    watchSaved(run(), onUpdate);
+    getTryonSaved.mockRejectedValueOnce(new FakeApiError('not_found', 'Не найдено.', 404));
+    wsHandler?.({ type: 'look:tryon_failed', look_id: 7 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ look_id: 7, state: 'failed' }));
+    expect(wsHandler).toBeNull();
+  });
+});

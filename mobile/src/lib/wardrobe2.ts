@@ -57,11 +57,13 @@ export function shelfLabel(look: Pick<Look, 'kind' | 'liked_at' | 'created_at'>,
   return `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
 }
 
-/** Низ кадра карточки образа (11г): «Понравился 21 октября» / «Собран 9 октября». */
+/** Низ кадра карточки образа (11г): «Понравился 21 октября» / «Собран 9 октября» / «Примерка
+ *  21 октября» (фоновая примерка вещи, волна 3). */
 export function originLine(look: Pick<Look, 'origin' | 'liked_at' | 'created_at'>): string | null {
   const d = lookDate(look);
   if (!d || !look.origin) return null;
   const date = `${d.getDate()} ${MONTH_GEN[d.getMonth()]}`;
+  if (look.origin === 'tryon') return `Примерка ${date}`;
   return look.origin === 'liked' ? `Понравился ${date}` : `Собран ${date}`;
 }
 

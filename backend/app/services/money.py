@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import FASHN_VIDEO_CREDITS, Settings
@@ -557,11 +557,19 @@ async def report(
         metas.setdefault(owner_id, []).append((meta, len(photos or [])))
         items_by_user[owner_id] = items_by_user.get(owner_id, 0) + 1
 
+    # Фоновая примерка вещи (волна 3) пишет и строку `TryOnResult` (признак «примеряла»), и
+    # расход `tryon_look` с кредитами — она уже в шагах образа ниже, здесь её не считаем дважды
+    # (гейт tester 21.10, M-10). Её кадр — тот же ключ, что у образа `kind='tryon'`.
+    background = exists().where(
+        Look.kind == "tryon", Look.tryon_result_key == TryOnResult.result_key
+    )
     tryons: dict[int, int] = {
         int(uid): int(n)
         for uid, n in (
             await session.execute(
-                select(TryOnResult.user_id, func.count()).group_by(TryOnResult.user_id)
+                select(TryOnResult.user_id, func.count())
+                .where(~background)
+                .group_by(TryOnResult.user_id)
             )
         ).all()
     }

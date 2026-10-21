@@ -1082,16 +1082,19 @@ async def delete_tryon_model_photo(
     """«Удалить моё фото» (волна 3, 5.7): фото тела, кадры кэша цепочки и кадры примерок на нём
     уходят сразу; образы остаются без кадра; фигура — готовая по размеру. `CurrentUser`: убрать
     своё фото можно и под баном. Своего фото нет — ничего не делаем, 200."""
-    old, objects = await body_photo.forget_own(session, user=user)
-    await session.commit()
-    if old:
-        # Идущая цепочка на этом фото останавливается с возвратом (ux 20.10).
+    # Идущая цепочка на этом фото останавливается с возвратом (ux 20.10). Метка — ДО удаления
+    # (гейты 21.10: security L-2 / tester L-7): воркер, проверивший её раньше, после записи кадра
+    # перепроверяет и сотрёт свой кадр сам; иначе в окне между коммитом и меткой кадр оставался.
+    own = user.tryon_model_key
+    if own and not model_presets.is_preset_key(own):
         with contextlib.suppress(Exception):
             await redis.set(
-                look_tryon_worker.FORGOTTEN_KEY.format(key=old),
+                look_tryon_worker.FORGOTTEN_KEY.format(key=own),
                 "1",
                 ex=look_tryon_worker.FORGOTTEN_TTL,
             )
+    old, objects = await body_photo.forget_own(session, user=user)
+    await session.commit()
     await render_cache.drop_objects(storage, objects)
     await body_photo.drop_own_photo(storage, old)
     return _model_read(user, storage)

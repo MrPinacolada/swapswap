@@ -415,7 +415,7 @@ async def home(
         await session.scalar(
             select(func.count())
             .select_from(Look)
-            .where(Look.user_id == user.id, Look.daily_on.is_(None), Look.hidden_at.is_(None))
+            .where(*look_service.shelf_where(user.id))
         )
     ) or 0
     shop_count = (

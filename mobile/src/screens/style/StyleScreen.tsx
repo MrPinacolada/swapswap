@@ -10,7 +10,7 @@
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -37,11 +37,15 @@ export function StyleScreen() {
   // обновление: анкету и знак меняют соседние экраны.
   const style = useStyleTab((s) => s.style);
   const stars = useStyleTab((s) => s.stars);
-  useFocusEffect(
-    useCallback(() => {
-      void useStyleTab.getState().refresh();
-    }, []),
-  );
+  // Первый запуск без связи и без кэша — не вечные заглушки, а «Повторить» (гейт tester 21.10, L-9).
+  const [failed, setFailed] = useState(false);
+  const reload = useCallback(() => {
+    void useStyleTab
+      .getState()
+      .refresh()
+      .then(() => setFailed(useStyleTab.getState().style == null));
+  }, []);
+  useFocusEffect(reload);
 
   const openMood = () => {
     if (style?.stage === 'built') nav.navigate('MoodResult');
@@ -65,6 +69,11 @@ export function StyleScreen() {
       </Text>
       <Text style={styles.sub}>{sub}</Text>
 
+      {style == null && failed ? (
+        <Pressable onPress={reload} accessibilityRole="button" style={styles.retry}>
+          <Text style={styles.retryText}>Не загрузилось · Повторить</Text>
+        </Pressable>
+      ) : null}
       {style == null ? (
         <Placeholder variant="mood" />
       ) : built ? (
@@ -319,6 +328,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e6d6dc',
   },
+  retry: { marginTop: 16, minHeight: 44, justifyContent: 'center' },
+  retryText: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   phNight: { marginTop: 20, height: 240, borderRadius: 24, backgroundColor: NIGHT.bg },
   nightGlyph: { position: 'absolute', right: -26, top: 70, fontSize: 220, lineHeight: 220, color: '#2E2D4F' },
   nightTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: NIGHT.ink },

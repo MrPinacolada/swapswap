@@ -105,12 +105,26 @@ def _sign_words() -> frozenset[str]:
     from app.services import style_dicts  # noqa: PLC0415
     from app.services.autopost import zodiac  # noqa: PLC0415
 
-    words: set[str] = set()
+    words: set[str] = set(_SIGN_EXTRA_FORMS)
     for p in zodiac.profiles():
         words |= {p.name, p.name_gen, p.name_dat}
     for v in style_dicts.DICTS.venus.values():
         words.add(v.prep.split()[-1])
     return frozenset(w.lower() for w in words)
+
+
+#: Винительный и творительный — их словари приложения не пишут, но текст может (гейт tester 21.10,
+#: L-12). Одушевлённые мужские в винительном совпадают с родительным — они уже в словах выше.
+_SIGN_EXTRA_FORMS = frozenset(
+    {
+        "Деву",
+        "Овном", "Тельцом", "Близнецами", "Раком", "Львом", "Девой",
+        "Весами", "Скорпионом", "Стрельцом", "Козерогом", "Водолеем", "Рыбами",
+    }
+)
+_LATIN_WORD = re.compile(r"[a-z]+")
+#: ♈…♓ — глифы знаков (с селектором U+FE0E или без).
+_SIGN_GLYPHS = frozenset(chr(c) for c in range(0x2648, 0x2654))
 
 
 _SIGN_KEYS = frozenset(
@@ -134,15 +148,26 @@ _RU_WORD = re.compile(r"[а-яё]+")
 
 def prop_value_forbidden(props: dict[str, Any]) -> bool:
     """Знак в значении props (волна 3, 1.4: запрет по ключам есть, а знак может уехать и под
-    невинным ключом). Ключ знака — значением целиком, русское имя — словом внутри строки."""
+    невинным ключом). Целыми словами: латинский ключ знака и русское имя в любой форме, глиф ♈…♓;
+    во вложенных списках и словарях тоже (гейт tester 21.10, L-12: «sign:scorpio», «Деву»,
+    вложенное и глифы проходили). Целые слова, а не подстроки: «девушка» и «весна» — не знаки."""
     words = _sign_words()
-    for v in props.values():
+
+    def leaks(v: Any) -> bool:
+        if isinstance(v, dict):
+            return any(leaks(x) for x in v.values())
+        if isinstance(v, list | tuple | set | frozenset):
+            return any(leaks(x) for x in v)
         if not isinstance(v, str):
-            continue
-        low = v.strip().lower()
-        if low in _SIGN_KEYS or any(w in words for w in _RU_WORD.findall(low)):
-            return True
-    return False
+            return False
+        low = v.lower()
+        return (
+            any(ch in _SIGN_GLYPHS for ch in v)
+            or any(w in _SIGN_KEYS for w in _LATIN_WORD.findall(low))
+            or any(w in words for w in _RU_WORD.findall(low))
+        )
+
+    return any(leaks(v) for v in props.values())
 
 
 def session_hash(token: str | None) -> str | None:
@@ -1390,6 +1415,8 @@ CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     | {"OnbDeck", "OnbPhoto", "OnbWait", "OnbReveal", "Shops", "Me"}
     # Волна 2: карточка образа и «Все образы» Шкафа 2.0.
     | {"LookCard2", "AllLooks2"}
+    # Волна 3: мудборд, звёзды, «Что учитываю» (гейт tester 21.10: без них просмотры дропались).
+    | {"Mood", "MoodResult", "StarsDate", "StarsBoundary", "StarsCard", "StyleExplain"}
 )
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых

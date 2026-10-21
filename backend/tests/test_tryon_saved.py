@@ -47,12 +47,22 @@ from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import billing_service, budget, free_grants, presence, push_copy
+from app.services import billing_service, budget, free_grants, presence, push_copy, push_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import look_tryon as chain
 
 SM = async_sessionmaker[AsyncSession]
 PRESET_S = "models/s.jpg"
+
+
+def _looks_total(home: dict[str, Any]) -> int:
+    """`looks_total` из ответа «Шкафа 2.0», где бы он ни лежал."""
+    if "looks_total" in home:
+        return int(home["looks_total"])
+    for v in home.values():
+        if isinstance(v, dict) and "looks_total" in v:
+            return int(v["looks_total"])
+    raise AssertionError("looks_total не найден")
 
 
 def _auth(uid: int) -> dict[str, str]:
@@ -92,9 +102,9 @@ async def vk(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Redis]:
     """Valkey воркера (бюджет, предохранитель) — клиент этого цикла событий."""
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
     monkeypatch.setattr(chain, "_budget_redis", r)
-    await r.delete(chain.BREAKER_KEY)
+    await r.delete(chain.BREAKER_KEY, chain.BREAKER_USERS_KEY)
     yield r
-    await r.delete(chain.BREAKER_KEY)
+    await r.delete(chain.BREAKER_KEY, chain.BREAKER_USERS_KEY)
     await r.aclose()
 
 
@@ -288,6 +298,10 @@ async def test_gates_before_any_charge(
     assert busy.status_code == 429 and busy.json()["details"] == {"look_id": 77}
     await vk.delete(chain.saved_lock_key(uid))
     await vk.set(chain.BREAKER_KEY, chain.BREAKER_FAILS)
+    await vk.sadd(chain.BREAKER_USERS_KEY, "1")  # type: ignore[misc]
+    # Серия сбоев одного человека предохранитель не открывает (гейты 21.10, L-6 / L-4).
+    assert (await _post(api, uid, bag)).status_code == 422
+    await vk.sadd(chain.BREAKER_USERS_KEY, "2", "3")  # type: ignore[misc]
     assert (await _post(api, uid, pid)).status_code == 503  # предохранитель
     async with sm() as s:
         assert await s.scalar(select(func.count()).select_from(Look)) == 0
@@ -468,6 +482,99 @@ async def test_sweep_fails_stuck_and_returns_the_grant(
         assert not await free_grants.was_granted(s, get_settings(), phone=phone, kind="tryon_sign")
 
 
+async def test_a_failed_and_refunded_run_is_never_revived(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Гейты 21.10 (security M-1, tester M-8): свип вернул деньги и пометил «не вышло», а задача
+    потом всё же запустилась (очередь стояла, ARQ повторил после отмены) — кадра нет, провайдер
+    не зовётся, лок снят."""
+    calls: list[int] = []
+
+    class _Count:
+        async def run(self, **_: Any) -> bytes:
+            calls.append(1)
+            return _jpeg()
+
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Count())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    uid = await _user(sm, "+79990096018")
+    pid = await _product(sm, mem_storage)
+    look_id = (await _post(api, uid, pid)).json()["look_id"]
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(Look)
+            .where(Look.id == look_id)
+            .values(updated_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+    assert await chain.sweep_stuck_tryon_saved({"sm": sm, "redis": vk}) == 1
+    await _run(sm, mem_storage, vk, jobs[-1])
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None and look.render_state == "failed" and look.tryon_result_key is None
+    assert calls == []
+    assert await vk.get(chain.saved_lock_key(uid)) is None
+    # И на полке «Образы» пустой проваленной примерки нет (гейт tester 21.10, M-7).
+    shelf = (await api.get("/wardrobe/looks", headers=_auth(uid))).json()
+    assert look_id not in [lk["id"] for lk in shelf]
+    # И счётчик «Все N ›» в Шкафу её не считает (гейт tester 21.10, L-A).
+    home = (await api.get("/wardrobe/home", headers=_auth(uid))).json()
+    assert _looks_total(home) == len(shelf)
+
+
+async def test_a_failed_run_sends_no_push_and_waits_in_pending(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Гейт tester 21.10 (M-9; ux-гейт волны 3, п. 4): у фоновой примерки пуша о сбое нет —
+    «Не получилось примерить» встаёт вставкой в ленте, когда она вернётся (`pending`); показали —
+    больше не возвращается."""
+    pushed: list[str] = []
+
+    async def fake_notify(_sm: Any, **kw: Any) -> push_service.NotifyResult:
+        pushed.append(str(kw.get("event_type")))
+        return push_service.NotifyResult(sent=1)
+
+    monkeypatch.setattr(push_service, "notify", fake_notify)
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Down())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    uid = await _user(sm, "+79990096019")
+    pid = await _product(sm, mem_storage)
+    look_id = (await _post(api, uid, pid)).json()["look_id"]
+    await _run(sm, mem_storage, vk, jobs[-1])
+    assert "look:tryon_failed" not in pushed
+    pend = (await api.get("/tryon/saved/pending", headers=_auth(uid))).json()
+    assert [(r["look_id"], r["state"]) for r in pend] == [(look_id, "failed")]
+    assert (await api.post(f"/tryon/saved/{look_id}/seen", headers=_auth(uid))).status_code == 204
+    assert (await api.get("/tryon/saved/pending", headers=_auth(uid))).json() == []
+
+
+async def test_an_old_deck_swipe_on_a_tried_item_is_still_a_refusal(
+    api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Гейт tester 21.10 (L-3): «примеряла — не отказ» только для пролистывания (`scroll`).
+    Свайп колоды 1.x жеста не шлёт — это явный отказ, его пишем."""
+    uid = await _user(sm, "+79990096020")
+    pid = await _product(sm, mem_storage)
+    async with sm() as s, s.begin():
+        s.add(TryOnResult(user_id=uid, shop_product_id=pid, result_key="tryon/x.jpg"))
+    r = await api.post(f"/shop/products/{pid}/skip", headers=_auth(uid))
+    assert r.status_code in (200, 204)
+    async with sm() as s:
+        rows = await s.scalar(
+            select(func.count()).select_from(ShopSwipeLeft).where(ShopSwipeLeft.user_id == uid)
+        )
+    assert rows == 1
+
+
 # ── Фото, пуш, грант ──────────────────────────────────────────────────────────────────────────
 
 
@@ -549,3 +656,93 @@ async def test_photo_deleted_mid_chain_stops_with_refund(
         )
     assert spent == 0  # возврат компенсирующей строкой
     assert {k for k in set(mem_storage.store) - before if k.startswith("tryon/")} == set()
+
+
+async def test_photo_deleted_right_after_the_frame_is_written_still_wipes_it(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Гейты 21.10 (security L-2 / tester L-7): метка «фото удалено» пришла после последней
+    проверки, но до конца записи — воркер перепроверяет после записи и стирает свой кадр с
+    возвратом."""
+    own = "tryon-models/own-late.jpg"
+    await mem_storage.put(own, _jpeg(), "image/jpeg")
+    uid = await _user(sm, "+79990096021", tryon_model_key=own, trans_border_consent=True)
+    pid = await _product(sm, mem_storage)
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Ok())
+    real = chain._body_forgotten
+    calls = {"n": 0}
+
+    async def late(key: str) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 3:  # шаг, перед записью — нет; после записи — уже да
+            await vk.set(chain.FORGOTTEN_KEY.format(key=own), "1")
+        return await real(key)
+
+    monkeypatch.setattr(chain, "_body_forgotten", late)
+    look_id = (await _post(api, uid, pid)).json()["look_id"]
+    job = jobs[-1]
+    before = set(mem_storage.store)
+    await _run(sm, mem_storage, vk, job)
+    assert calls["n"] == 3  # шаг, перед записью и после — сработала именно проверка после записи
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None and look.render_state == "failed" and look.tryon_result_key is None
+        spent = await budget.spent_in_db(
+            s, user_id=uid, period_key=job[5]["period_key"], part="tryon"
+        )
+    assert spent == 0
+    assert {k for k in set(mem_storage.store) - before if k.startswith("tryon/")} == set()
+
+
+async def test_delete_photo_wipes_frames_on_it_even_after_switching_to_a_preset(
+    api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Гейт tester 21.10 (L-7): фигура уже готовая, а кадры на её прежнем фото живы — «Удалить
+    моё фото» стирает и их (legal 20.10: на них её тело)."""
+    uid = await _user(sm, "+79990096022", tryon_model_key=PRESET_S)
+    await mem_storage.put("tryon/own-old.jpg", _jpeg(), "image/jpeg")
+    async with sm() as s, s.begin():
+        lk = Look(
+            user_id=uid,
+            kind="tryon",
+            render_state="ready",
+            tryon_result_key="tryon/own-old.jpg",
+            rendered_on_preset=False,
+        )
+        s.add(lk)
+        await s.flush()
+        look_id = lk.id
+    assert (await api.delete("/wardrobe/model", headers=_auth(uid))).status_code == 200
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None and look.tryon_result_key is None
+    assert "tryon/own-old.jpg" not in mem_storage.store
+
+
+async def test_enqueue_failure_refunds_and_does_not_come_back_from_pending(
+    api: httpx.AsyncClient, sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """Очередь не приняла задачу: 503, списанное вернулось, и вставкой «Не получилось» эта
+    примерка потом не встаёт — ошибку она уже видела (гейт tester 21.10, L-B)."""
+
+    async def _down(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("queue down")
+
+    app.dependency_overrides[get_tryon_saved_enqueuer] = lambda: _down
+    uid = await _user(sm, "+79990096023")
+    pid = await _product(sm, mem_storage)
+    r = await _post(api, uid, pid)
+    assert r.status_code == 503 and r.json()["error"] == "tryon_enqueue_failed"
+    assert (await api.get("/tryon/saved/pending", headers=_auth(uid))).json() == []
+    async with sm() as s:
+        failed = await s.scalar(
+            select(func.count())
+            .select_from(Look)
+            .where(Look.user_id == uid, Look.render_state == "failed")
+        )
+    assert failed == 1

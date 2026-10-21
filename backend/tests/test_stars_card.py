@@ -212,6 +212,24 @@ async def test_missing_hero_respects_size_skip_sign_and_her_avoid(
     assert card["missing"] is None
 
 
+async def test_hero_comes_from_the_catalog_even_when_she_saved_something(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """Гейт tester 21.10 (M-3): сохранённое шло первой ступенью добора без порядка по знаку,
+    отсеивалось палитрой целиком — и у самых активных героя не было."""
+    from app.models.shop import ShopFavorite
+
+    uid = await _user(sm, "+79990095009")
+    await _own(sm, uid, color_primary="PINK", material_look="PLAIN")  # верх есть, низа нет
+    store = await _store(sm)
+    saved = await _skirt(sm, store, "s", color="PINK", material="PLAIN", size=ItemSize.APPAREL_44)
+    hero = await _skirt(sm, store, "h", color="BLACK", material="LEATHER", size=ItemSize.APPAREL_44)
+    async with sm() as s, s.begin():
+        s.add(ShopFavorite(user_id=uid, product_id=saved, saved_price=4990))
+    card = (await api.get("/stars/card", headers=_auth(uid))).json()
+    assert card["missing"] is not None and card["missing"]["product"]["id"] == hero
+
+
 async def test_account_delete_wipes_signs_and_both_caches(api: httpx.AsyncClient, sm: SM) -> None:
     from redis.asyncio import Redis
 

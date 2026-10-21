@@ -130,6 +130,9 @@ const DeckCard = memo(
     const ty = useSharedValue(0);
     const fade = useSharedValue(1);
     const crossed = useSharedValue(false);
+    // Улетает — жесты по ней не трогают анимацию: палец, поймавший доску в полёте, отменял её, и
+    // колода замерзала (гейт tester 21.10, M-14).
+    const flying = useSharedValue(false);
     // Улетает: второй тап по кнопке во время полёта не решает ту же доску дважды.
     const gone = useRef(false);
 
@@ -145,6 +148,7 @@ const DeckCard = memo(
       (verdict: BoardVerdict) => {
         if (gone.current) return;
         gone.current = true;
+        flying.value = true;
         const timing = {
           duration: FLING_MS,
           reduceMotion: ReduceMotion.System,
@@ -164,7 +168,7 @@ const DeckCard = memo(
           if (ok) runOnJS(done)(verdict);
         });
       },
-      [drag, fade, ty, tx, offX, done],
+      [drag, fade, ty, tx, offX, done, flying],
     );
 
     useImperativeHandle(ref, () => ({ fling }), [fling]);
@@ -180,6 +184,7 @@ const DeckCard = memo(
         crossed.value = false;
       })
       .onUpdate((e) => {
+        if (flying.value) return;
         tx.value = e.translationX;
         ty.value = e.translationY * 0.4;
         drag.value = Math.min(Math.abs(e.translationX) / threshold, 1);
@@ -192,6 +197,7 @@ const DeckCard = memo(
         }
       })
       .onEnd((e) => {
+        if (flying.value) return;
         const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
         if (past) {
           runOnJS(fling)(e.translationX > 0 ? 'like' : 'no');
@@ -206,6 +212,7 @@ const DeckCard = memo(
       .enabled(isTop)
       .maxDuration(250)
       .onEnd(() => {
+        if (flying.value) return;
         runOnJS(zoom)();
       });
     const gesture = Gesture.Exclusive(pan, tap);

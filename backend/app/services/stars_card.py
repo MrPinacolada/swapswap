@@ -26,6 +26,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.enums import WardrobeSourceType
 from app.models.shop import ShopProduct
 from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
@@ -196,6 +197,9 @@ async def _hero(
             style=lens,
             sign=p,
             sign_first=True,
+            # «Не хватает …» — из каталога по знаку: её сохранённое шло бы первой ступенью без
+            # порядка по знаку и отсеивалось палитрой целиком (гейт tester 21.10, M-3).
+            levels=("taste", "fresh"),
         )
         if not res.products:
             continue
@@ -309,7 +313,9 @@ async def card(
             await redis.set(
                 card_key(user.id),
                 json.dumps({"fp": fp, "card": out.model_dump(mode="json")}),
-                ex=CARD_TTL_SEC,
+                # В карте — подписанные ссылки на вещи Шкафа (живут `presigned_url_ttl_sec`):
+                # кэш не переживает их (гейты 21.10, P-1 / M-4), иначе плитки — 403 до суток.
+                ex=min(CARD_TTL_SEC, max(60, get_settings().presigned_url_ttl_sec - 300)),
             )
         except Exception:  # noqa: BLE001
             _log.warning("stars card cache write failed", exc_info=True)

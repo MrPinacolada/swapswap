@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -226,9 +227,12 @@ async def state(session: AsyncSession, user_id: int) -> StyleRead:
 
 def _check(body: StyleAnswersIn) -> None:
     """Ключи — только из словарей: ответ анкеты не место для произвольных строк."""
+    # Ключи досок и статусов — только номера досок словаря (гейты 21.10: security M-3 — иначе
+    # тысячи ключей копились в JSONB; L-1 — `int()` на «²» или 5000 цифрах давал 500).
+    board_keys = [*(body.boards or {}), *(body.status or {})]
     bad = (
-        any(int(n) not in DICTS.boards for n in (body.boards or {}) if n.isdigit())
-        or any(not n.isdigit() for n in (body.boards or {}) | (body.status or {}))
+        any(not (n.isascii() and n.isdigit() and len(n) <= 3) for n in board_keys)
+        or any(int(n) not in DICTS.boards for n in board_keys)
         or any(w not in DICTS.words for w in body.words or ())
         or any(c not in DICTS.colors for c in body.colors or ())
         or any(a not in DICTS.avoid and a != "none" for a in body.avoid or ())
@@ -254,11 +258,19 @@ async def save_answers(
     _check(body)
     row = await _row(session, user_id, lock=True)
     if row is None:
-        row = StyleProfile(user_id=user_id, answers={})
-        session.add(row)
+        # Первые два ответа приходят разом (у очереди повторов разные ключи разделов): строка —
+        # через ON CONFLICT DO NOTHING и затем под локом, а не `add` (гейт tester 21.10, L-1:
+        # второй падал на первичном ключе с 500).
+        await session.execute(
+            pg_insert(StyleProfile).values(user_id=user_id).on_conflict_do_nothing()
+        )
+        row = await _row(session, user_id, lock=True)
+        assert row is not None  # noqa: S101 — строка только что вставлена или уже была
     answers: dict[str, Any] = dict(row.answers or {})
     sent = body.model_dump(exclude_unset=True)
-    for key in ("boards", "status"):
+    # Растение и место приходят отдельными запросами — сливаются по ключу, как доски
+    # (гейт tester 21.10, M-5: раньше «Место» стирало «Растение»).
+    for key in ("boards", "status", "refine"):
         if key in sent:
             answers[key] = {**(answers.get(key) or {}), **(sent.pop(key) or {})}
     if "avoid" in sent and "none" in (sent["avoid"] or []):

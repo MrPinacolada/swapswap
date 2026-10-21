@@ -201,7 +201,9 @@ async def read(
         )
     return TryonSavedRead(
         look_id=look.id,
-        state=cast("TryonState", look.render_state or "queued"),
+        # Пусто бывает только после «Удалить фото» (кадр её тела стёрт): это «не вышло», а не
+        # «в очереди» — иначе карточка вечно «примеряет» (гейт tester 21.10, L-2).
+        state=cast("TryonState", look.render_state or "failed"),
         poll_after_ms=POLL_AFTER_MS,
         result_url=storage.url(look.tryon_result_key) if look.tryon_result_key else None,
         seen=look.surfaced_at is not None,
@@ -237,7 +239,9 @@ async def get(
 async def pending(
     session: AsyncSession, storage: StorageProvider, *, user_id: int
 ) -> list[TryonSavedRead]:
-    """Восстановление после выгрузки приложения: идущие и готовые, ещё не показанные в ленте."""
+    """Восстановление после выгрузки приложения: идущие, готовые и неудавшиеся, ещё не показанные
+    в ленте. Неудавшаяся — вставкой «Не получилось примерить»: пуша о сбое нет (ux-гейт, п. 4;
+    гейт tester 21.10, M-9)."""
     since = datetime.now(UTC) - PENDING_WINDOW
     looks = (
         await session.scalars(
@@ -247,7 +251,7 @@ async def pending(
                 Look.kind == "tryon",
                 Look.created_at > since,
                 Look.surfaced_at.is_(None),
-                Look.render_state.in_(("queued", "rendering", "ready")),
+                Look.render_state.in_(("queued", "rendering", "ready", "failed")),
             )
             .order_by(Look.id.desc())
             .limit(5)
@@ -332,8 +336,6 @@ async def start(
             "Чтобы примерить на своём фото, включи согласие на обработку фото за рубежом.",
             403,
         )
-    await ratelimit.enforce_look_tryon_quota(redis, settings, user_id=user.id)
-
     lock = chain.saved_lock_key(user.id)
     if not await redis.set(lock, "starting", nx=True, ex=chain.SAVED_LOCK_TTL):
         busy = await redis.get(lock)
@@ -351,6 +353,9 @@ async def start(
             raise _not_tryable()
         funding = await _fund(session, redis, sm, settings, user, body.surface, src.generation_mode)
         spent = funding
+        # Дневной потолок — после всех проверок: 402, 422 и 429 его не тратят (гейт tester 21.10,
+        # L-5). Упёрлась — списанное вернёт общий откат ниже.
+        await ratelimit.enforce_look_tryon_quota(redis, settings, user_id=user.id)
         look = Look(
             user_id=user.id,
             kind="tryon",
@@ -403,7 +408,13 @@ async def start(
             async with sm() as s2, s2.begin():
                 await free_grants.release(s2, settings, phone=user.phone, kind="tryon_sign")
         async with sm() as s2, s2.begin():
-            await s2.execute(update(Look).where(Look.id == look.id).values(render_state="failed"))
+            # Она уже видит ошибку запуска — вставкой «Не получилось» из `pending` не повторяем
+            # (гейт tester 21.10, L-B).
+            await s2.execute(
+                update(Look)
+                .where(Look.id == look.id)
+                .values(render_state="failed", surfaced_at=datetime.now(UTC))
+            )
         with contextlib.suppress(Exception):
             await redis.delete(lock)
         raise AppError(

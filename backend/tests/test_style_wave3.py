@@ -244,6 +244,12 @@ def test_sign_values_are_banned_from_props() -> None:
     assert analytics.prop_value_forbidden({"k": "scorpio"})
     assert analytics.prop_value_forbidden({"k": "во Льве"})
     assert not analytics.prop_value_forbidden({"surface": "feed", "city": "Казань", "n": 3})
+    # Гейт tester 21.10 (L-12): обходы закрыты, а обычные слова — не знаки.
+    assert analytics.prop_value_forbidden({"k": "sign:scorpio"})
+    assert analytics.prop_value_forbidden({"k": ["feed", {"x": "Деву"}]})
+    assert analytics.prop_value_forbidden({"k": "\u264f\ufe0e"})
+    assert analytics.prop_value_forbidden({"k": "между Овном и Тельцом"})
+    assert not analytics.prop_value_forbidden({"k": "девушка в весеннем пальто", "s": "leopard"})
     with pytest.raises(ValueError, match="zodiac"):
         analytics.emit(None, "catalog_fill", props={"reason": "Дева"})  # type: ignore[arg-type]
 
@@ -281,3 +287,50 @@ async def test_built_profile_offers_word_alternatives(
     for slot, word in zip(("1", "2", "3"), prof["words"], strict=False):
         assert word not in alts[slot] and len(alts[slot]) <= 5
     assert alts["1"]  # имена её досок
+
+
+async def test_board_keys_only_from_the_dictionary(
+    api: httpx.AsyncClient, sm: SM, accent_on: None
+) -> None:
+    """Гейты 21.10 (security M-3, L-1): ключи досок и статусов — только номера досок словаря;
+    иначе тысячи ключей копились в JSONB, а «²» или 5000 цифр давали 500."""
+    h = _auth(await _user(sm, "+79990094090"))
+    for body in (
+        {"status": {"100000": "me"}},
+        {"boards": {"\u00b2": "like"}},
+        {"boards": {"1" * 5000: "like"}},
+        {"status": {"999": "me"}},
+    ):
+        r = await api.put("/style/answers", headers=h, json=body)
+        assert r.status_code == 422, (body, r.status_code)
+    ok = await api.put("/style/answers", headers=h, json={"status": {"3": "me"}})
+    assert ok.status_code == 200
+
+
+async def test_plant_and_place_do_not_overwrite_each_other(
+    api: httpx.AsyncClient, sm: SM, accent_on: None
+) -> None:
+    """Гейт tester 21.10 (M-5): «Растение» и «Место» уходят отдельными запросами."""
+    h = _auth(await _user(sm, "+79990094091"))
+    plant = sorted(style_service._KEYS["plants"])[0]
+    place = sorted(style_service._KEYS["places"])[0]
+    await api.put("/style/answers", headers=h, json={"refine": {"plant": plant}})
+    st = (await api.put("/style/answers", headers=h, json={"refine": {"place": [place]}})).json()
+    assert st["answers"]["refine"] == {"plant": plant, "place": [place]}
+
+
+async def test_two_first_answers_at_once_both_land(
+    api: httpx.AsyncClient, sm: SM, accent_on: None
+) -> None:
+    """Гейт tester 21.10 (L-1): первые ответы приходят разом — строка профиля создаётся без
+    гонки на первичном ключе (было 500)."""
+    import asyncio
+
+    h = _auth(await _user(sm, "+79990094092"))
+    a, b = await asyncio.gather(
+        api.put("/style/answers", headers=h, json={"boards": {"3": "like"}}),
+        api.put("/style/answers", headers=h, json={"avoid": ["mini"]}),
+    )
+    assert (a.status_code, b.status_code) == (200, 200)
+    st = (await api.get("/style", headers=h)).json()
+    assert st["answers"]["boards"] == {"3": "like"} and st["answers"]["avoid"] == ["mini"]

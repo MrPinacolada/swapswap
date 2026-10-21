@@ -33,6 +33,8 @@ describe('Шкаф 2.0: подписи', () => {
     const built = new Date(2026, 9, 9, 9).toISOString();
     expect(originLine({ origin: 'built', liked_at: null, created_at: built })).toBe('Собран 9 октября');
     expect(originLine({ origin: null, liked_at: null, created_at: built })).toBeNull();
+    // Волна 3: фоновая примерка вещи на полке.
+    expect(originLine({ origin: 'tryon', liked_at: null, created_at: built })).toBe('Примерка 9 октября');
   });
 
   it('чипы «Мои» — в порядке холста, без пустых групп', () => {

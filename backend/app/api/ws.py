@@ -7,6 +7,7 @@ ignored for now (typing/chat arrive in Sprint 5).
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 
 import jwt
@@ -20,6 +21,9 @@ from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User, is_admin_phone
 from app.services import presence
 from app.ws.manager import manager
+
+#: Пинг присутствия чаще не пишем (см. цикл сокета).
+PRESENCE_MIN_GAP_SEC = 10.0
 
 router = APIRouter()
 
@@ -79,14 +83,20 @@ async def ws_endpoint(
             return
 
     await manager.connect(user_id, websocket, subprotocol=subprotocol)
+    marked_at = 0.0
     try:
         while True:
             # Входящее не читается, кроме пинга «на переднем плане» (волна 3, `presence`): по нему
             # пуш о готовой примерке не уходит, пока она в приложении. Только короткий литерал —
-            # без разбора JSON от клиента.
+            # без разбора JSON от клиента. Не чаще раза в 10 с на сокет: клиент шлёт раз в 30 с,
+            # а сокет, засыпающий сервер пингами, иначе писал бы в Valkey на каждый (security
+            # 21.10, L-3).
             text = await websocket.receive_text()
             if len(text) <= 32 and presence.FG_MESSAGE in text:
-                await presence.mark(redis, user_id)
+                tick = time.monotonic()
+                if tick - marked_at >= PRESENCE_MIN_GAP_SEC:
+                    marked_at = tick
+                    await presence.mark(redis, user_id)
     except WebSocketDisconnect:
         manager.disconnect(user_id, websocket)
         await presence.clear(redis, user_id)

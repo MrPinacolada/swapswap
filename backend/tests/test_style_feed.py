@@ -366,3 +366,39 @@ async def test_sign_feed_through_the_api(sm: SM, api: object) -> None:
         assert black in ids and pink not in ids
     finally:
         s.new_accent_enabled = orig
+
+
+async def test_sign_feed_works_for_the_2_0_allowlist(
+    sm: SM, api: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Гейты 21.10 (tester M-2): на «неделе на своих» глобальный флаг выключен, 2.0 открыта
+    списком — режимы стиля и знака обязаны работать и у них."""
+    import httpx
+    from sqlalchemy import update
+
+    from app.core.security import create_access_token
+
+    assert isinstance(api, httpx.AsyncClient)
+    store, uid = await _setup(sm)
+    async with sm() as s, s.begin():
+        await s.execute(update(User).where(User.id == uid).values(sun_sign="capricorn"))
+    black = await _product(sm, store, "Топ чёрный", feed_color="BLACK")
+    pink = await _product(sm, store, "Топ розовый", feed_color="PINK")
+    st = get_settings()
+    monkeypatch.setattr(st, "new_accent_enabled", False)
+    monkeypatch.setattr(st, "_new_accent_ids", frozenset({uid}))
+    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
+    r = await api.get("/shop/feed", headers=h, params={"position": "main", "sign": "true"})
+    ids = [it["id"] for it in r.json()["items"]]
+    assert black in ids and pink not in ids
+
+
+def test_policy_version_marks_the_style_term() -> None:
+    """Гейт tester 21.10 (M-6): страницы со стилем отличимы в журнале выдачи."""
+    from app.services import feed_log
+
+    s = get_settings()
+    rev = s.feed_policy_rev
+    assert feed_log.policy_version("shop", live=True, s=s) == f"shop-v2-{rev}"
+    assert feed_log.policy_version("shop", live=True, s=s, style="sg") == f"shop-v2-{rev}+sg"
+    assert len(feed_log.policy_version("shop", live=True, s=s, style="sf")) <= 24
