@@ -33,7 +33,7 @@ import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { useStyleTab } from '../../store/styleTab';
-import { font } from '../../theme';
+import { color, font } from '../../theme';
 import type { StyleShopRow, StyleState } from '../../types/style';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -280,7 +280,14 @@ export function MoodResultScreen() {
       </ScrollView>
 
 
-      <BottomSheetModal ref={wordSheet} enableDynamicSizing backdropComponent={backdrop} backgroundStyle={styles.sheetBg} keyboardBehavior="interactive">
+      <BottomSheetModal
+        ref={wordSheet}
+        enableDynamicSizing
+        backdropComponent={backdrop}
+        backgroundStyle={styles.sheetBg}
+        handleIndicatorStyle={styles.sheetHandle}
+        keyboardBehavior="interactive"
+      >
         <BottomSheetView style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
           <Text style={styles.sheetTitle}>Вместо «{current}»</Text>
           <Text style={styles.sheetBody}>Слова из твоих досок. Или своё.</Text>
@@ -365,10 +372,11 @@ const styles = StyleSheet.create({
   reactMehText: { fontFamily: font.semibold, fontSize: 16, color: INK },
   reactLike: { flex: 1.6, backgroundColor: DARK },
   reactLikeText: { fontFamily: font.semibold, fontSize: 16, color: '#ffffff' },
-  rule: { marginTop: 20, height: 1, backgroundColor: LINE },
-  shopHead: { marginTop: 14, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  shopTitle: { flex: 1, fontFamily: font.semibold, fontSize: 14, color: MUTED },
-  tiles: { flexDirection: 'row', gap: 10 },
+  // Холст `MoodResultBottom`: строка магазина тихая, «Уточнить» списком 56, «Пересобрать» ссылкой.
+  rule: { marginTop: 22, height: 1, backgroundColor: LINE },
+  shopHead: { marginTop: 12, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  shopTitle: { flex: 1, fontFamily: font.semibold, fontSize: 14, lineHeight: 18, color: MUTED },
+  tiles: { marginTop: 2, flexDirection: 'row', gap: 10 },
   tile: {
     width: 88,
     height: 110,
@@ -376,31 +384,33 @@ const styles = StyleSheet.create({
     backgroundColor: '#fdf7f9',
     borderWidth: 1,
     borderColor: LINE,
-    padding: 6,
+    padding: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   tileImg: { width: '100%', height: '100%' },
-  refineTitle: { marginTop: 24, fontFamily: font.bold, fontSize: 20, lineHeight: 26, color: INK },
+  refineTitle: { marginTop: 24, fontFamily: font.bold, fontSize: 18, lineHeight: 23, color: INK },
   refineBody: { marginTop: 4, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: MUTED },
-  refine: { marginTop: 12, borderRadius: 16, backgroundColor: '#fdf7f9', borderWidth: 1, borderColor: LINE },
-  refineRow: { minHeight: 60, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center' },
-  refineLine: { borderBottomWidth: 1, borderBottomColor: '#eadce2' },
-  refineRowTitle: { fontFamily: font.semibold, fontSize: 16, color: INK },
-  refineRowSub: { marginTop: 2, fontFamily: font.regular, fontSize: 13, color: MUTED },
-  rebuild: { marginTop: 12, height: 52, borderRadius: 13, borderWidth: 1.5, borderColor: LINE, alignItems: 'center', justifyContent: 'center' },
-  rebuildText: { fontFamily: font.semibold, fontSize: 16, color: INK },
-  resetBtn: { marginTop: 8, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  resetText: { fontFamily: font.regular, fontSize: 14, color: MUTED },
+  refine: { marginTop: 10, borderRadius: 16, backgroundColor: '#fdf7f9', borderWidth: 1, borderColor: LINE, overflow: 'hidden' },
+  refineRow: { minHeight: 56, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  refineLine: { borderBottomWidth: 1, borderBottomColor: LINE },
+  refineRowTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: INK },
+  refineRowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 17, color: MUTED },
+  rebuild: { marginTop: 16, minHeight: 44, alignSelf: 'center', justifyContent: 'center' },
+  rebuildText: { fontFamily: font.semibold, fontSize: 14, color: MUTED },
+  resetBtn: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  resetText: { fontFamily: font.regular, fontSize: 13, color: MUTED },
   sheetBg: { backgroundColor: '#fdf7f9' },
   sheet: { paddingHorizontal: 24, paddingTop: 6 },
   sheetTitle: { fontFamily: font.bold, fontSize: 20, lineHeight: 26, color: INK },
   sheetBody: { marginTop: 4, fontFamily: font.regular, fontSize: 14, color: MUTED },
   chips: { marginTop: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: LINE, backgroundColor: '#ffffff', justifyContent: 'center' },
+  chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 13, borderWidth: 1, borderColor: LINE, backgroundColor: '#fdf7f9', justifyContent: 'center' },
   chipOn: { backgroundColor: DARK, borderColor: DARK },
   chipText: { fontFamily: font.semibold, fontSize: 14, color: INK },
-  chipOnText: { color: '#ffffff' },
+  chipOnText: { color: '#fdf7f9' },
+  // Холст `MoodWordsSheet`: ручка цвета линии, как у остальных шторок, а не системная серая.
+  sheetHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: color.line },
   input: {
     marginTop: 12,
     height: 48,

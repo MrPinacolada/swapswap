@@ -11,7 +11,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -92,6 +92,7 @@ export function StyleScreen() {
           accessibilityRole="button"
           style={({ pressed }) => [styles.night, styles.nightEmpty, pressed && styles.pressed]}
         >
+          <CardSky height={200} />
           <View style={styles.cardHead}>
             <Text style={styles.nightTitle}>Звёзды</Text>
           </View>
@@ -145,12 +146,12 @@ function MoodCard({ state, onOpen }: { state: StyleState | null; onOpen: () => v
   return (
     <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.mood, pressed && styles.pressed]}>
       {fan.map((b, i) => (
-        <Img
+        <View
           key={b.n}
-          uri={apiUrl(b.img)}
-          style={[styles.fan, { left: 196 + i * 35, top: 26 - i * 8, transform: [{ rotate: `${-9 + i * 10}deg` }] }]}
-          contentFit="cover"
-        />
+          style={[styles.fan, { left: 196 + i * 35, top: 26 - i * 8, transform: [{ rotate: `${FAN_TILT[i]}deg` }] }]}
+        >
+          <Img uri={apiUrl(b.img)} style={styles.fanImg} contentFit="cover" contentPosition="top" />
+        </View>
       ))}
       <View style={styles.fanFade} pointerEvents="none" />
       <View style={styles.cardBody}>
@@ -206,9 +207,68 @@ function MoodBuilt({ state, onOpen }: { state: StyleState; onOpen: () => void })
   );
 }
 
+/** Веер досок на карточке мудборда (холст `Prisms`, `StyleProgress`). */
+const FAN_TILT = [-9, 2, 11] as const;
+
+/** Звёзды и созвездие на ночных карточках вкладки — точки и ломаная из холста (`Prisms`, `StyleDone`),
+ *  координаты карточки 342 × 200; по высоте тянутся под карточку. Статичные: живое небо — на экранах
+ *  звёзд, здесь оно было бы шумом над списком. */
+const SKY_DOTS: readonly (readonly [x: number, y: number, r: number, o: number])[] = [
+  [41, 36, 2.2, 0.6],
+  [294, 24, 1.4, 0.9],
+  [246, 84, 1.4, 0.6],
+  [68, 148, 2.2, 0.9],
+  [171, 172, 1.4, 0.6],
+  [318, 140, 1.4, 0.9],
+  [123, 60, 2.2, 0.6],
+];
+const SKY_LINE: readonly (readonly [x: number, y: number])[] = [
+  [212, 40],
+  [246, 84],
+  [294, 100],
+  [318, 140],
+];
+
+function CardSky({ height }: { height: number }) {
+  const { width } = useWindowDimensions();
+  const kx = (width - 48) / 342;
+  const ky = height / 200;
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {SKY_LINE.slice(1).map(([x2, y2], i) => {
+        const [x1, y1] = SKY_LINE[i] as readonly [number, number];
+        const ax = x1 * kx;
+        const ay = y1 * ky;
+        const dx = x2 * kx - ax;
+        const dy = y2 * ky - ay;
+        return (
+          <View
+            key={i}
+            style={[
+              styles.skyLine,
+              { left: ax, top: ay, width: Math.hypot(dx, dy), transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] },
+            ]}
+          />
+        );
+      })}
+      {SKY_DOTS.map(([x, y, r, o], i) => (
+        <View
+          key={i}
+          style={[styles.skyDot, { left: x * kx - r, top: y * ky - r, width: r * 2, height: r * 2, borderRadius: r, opacity: o }]}
+        />
+      ))}
+    </View>
+  );
+}
+
 function StarsBuilt({ card, onOpen }: { card: StarsCard; onOpen: () => void }) {
   return (
-    <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.night, pressed && styles.pressed]}>
+    <Pressable
+      onPress={onOpen}
+      accessibilityRole="button"
+      style={({ pressed }) => [styles.night, styles.nightBuilt, pressed && styles.pressed]}
+    >
+      <CardSky height={380} />
       <Text style={styles.nightGlyph} aria-hidden>
         {glyphOf(card.sign)}
       </Text>
@@ -256,15 +316,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e6d6dc',
   },
-  fan: { position: 'absolute', width: 118, height: 177, borderRadius: 10 },
-  fanFade: {
+  fan: {
     position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: '62%',
-    backgroundColor: PAPER,
-    opacity: 0.92,
+    width: 118,
+    height: 177,
+    borderRadius: 10,
+    boxShadow: '0 10px 24px -12px rgba(44,42,38,0.45)',
+  },
+  fanImg: { width: '100%', height: '100%', borderRadius: 10 },
+  // Холст: бумага держит текст слева и мягко отпускает веер к краю.
+  fanFade: {
+    ...StyleSheet.absoluteFill,
+    experimental_backgroundImage:
+      'linear-gradient(90deg, #F3EEE7 46%, rgba(243,238,231,0.55) 68%, rgba(243,238,231,0) 100%)',
   },
   moodTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: color.ink },
   moodText: { marginTop: 10, maxWidth: 190, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.ink },
@@ -298,7 +362,7 @@ const styles = StyleSheet.create({
   tileCol: { flex: 1, gap: 8 },
   tileSmall: { flex: 1, borderRadius: 10 },
   words: { flex: 1, fontFamily: font.bold, fontSize: 22, lineHeight: 26, color: color.ink },
-  paletteRow: { marginTop: 12, flexDirection: 'row', gap: 8 },
+  paletteRow: { marginTop: 12, flexDirection: 'row', gap: 6 },
   swatch: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: 'rgba(39,33,40,0.12)' },
   swatchNight: { width: 22, height: 22, borderRadius: 11, borderColor: 'rgba(244,234,235,0.4)' },
   lightBtn: {
@@ -320,6 +384,10 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   nightEmpty: { height: 200 },
+  // Холст `StyleDone`: карточка 380, низ (вещи и «Открыть ›») прижат к краю.
+  nightBuilt: { minHeight: 380 },
+  skyDot: { position: 'absolute', backgroundColor: '#E8D9B5' },
+  skyLine: { position: 'absolute', height: 1, backgroundColor: '#6F6C8E', transformOrigin: 'left center' },
   phMood: {
     marginTop: 20,
     height: 200,
@@ -331,7 +399,15 @@ const styles = StyleSheet.create({
   retry: { marginTop: 16, minHeight: 44, justifyContent: 'center' },
   retryText: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   phNight: { marginTop: 20, height: 240, borderRadius: 24, backgroundColor: NIGHT.bg },
-  nightGlyph: { position: 'absolute', right: -26, top: 70, fontSize: 220, lineHeight: 220, color: '#2E2D4F' },
+  nightGlyph: {
+    position: 'absolute',
+    right: -26,
+    top: '50%',
+    marginTop: -110,
+    fontSize: 220,
+    lineHeight: 220,
+    color: '#2E2D4F',
+  },
   nightTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: NIGHT.ink },
   nightText: { marginTop: 10, maxWidth: 250, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: NIGHT.ink },
   outlineBtn: {
@@ -349,12 +425,19 @@ const styles = StyleSheet.create({
   signName: { marginTop: 10, fontFamily: font.display, fontSize: 28, lineHeight: 32, letterSpacing: -0.5, color: NIGHT.ink },
   venus: { marginTop: 2, fontFamily: font.regular, fontSize: 14, lineHeight: 18, color: NIGHT.muted },
   archetype: { marginTop: 10, maxWidth: 240, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: NIGHT.ink },
-  nightFoot: { marginTop: 16, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  nightFoot: {
+    marginTop: 'auto',
+    paddingTop: 16,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
   thumbs: { flexDirection: 'row', gap: 8 },
   thumb: {
-    width: 72,
+    width: 68,
     height: 72,
-    padding: 6,
+    padding: 8,
     borderRadius: 12,
     backgroundColor: '#232240',
     alignItems: 'center',

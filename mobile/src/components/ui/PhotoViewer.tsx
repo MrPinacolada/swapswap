@@ -15,6 +15,8 @@ interface Props {
    *  рассматривают. Нет — кнопки нет. */
   onReport?: () => void;
   accessibilityLabel?: string;
+  /** Подсказка внизу, мелко: «Щипок приближает» у досок мудборда (холст `MoodZoom`). */
+  hint?: string;
 }
 
 /**
@@ -23,7 +25,7 @@ interface Props {
  * шторки примерки (`PinchZoom`): разглядывают одинаково, где бы кадр ни открылся. Свайп вниз
  * закрывает — одним пальцем, чтобы не спорить с пинчем.
  */
-export function PhotoViewer({ uri, onClose, onReport, accessibilityLabel }: Props) {
+export function PhotoViewer({ uri, onClose, onReport, accessibilityLabel, hint }: Props) {
   const insets = useSafeAreaInsets();
   const swipeDown = Gesture.Pan()
     .maxPointers(1)
@@ -62,6 +64,11 @@ export function PhotoViewer({ uri, onClose, onReport, accessibilityLabel }: Prop
             </Pressable>
           ) : null}
         </View>
+        {hint ? (
+          <Text style={[styles.hint, { bottom: Math.max(insets.bottom, 16) }]} pointerEvents="none">
+            {hint}
+          </Text>
+        ) : null}
       </GestureHandlerRootView>
     </Modal>
   );
@@ -100,4 +107,13 @@ const styles = StyleSheet.create({
     backgroundColor: `${color.ink}8C`,
   },
   reportText: { fontFamily: font.medium, fontSize: 14, color: color.white },
+  hint: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    textAlign: 'center',
+    fontFamily: font.regular,
+    fontSize: 13,
+    color: 'rgba(253,247,249,0.8)',
+  },
 });

@@ -596,7 +596,8 @@ function TryonOverlay({ tryon, reduce }: { tryon: FeedTryon; reduce: boolean }) 
     if (tryon.phase !== 'running' || reduce) return;
     x.set(withRepeat(withTiming(1, { duration: 1600, easing: EXPO }), -1, false));
   }, [tryon.phase, reduce, x]);
-  const bar = useAnimatedStyle(() => ({ transform: [{ translateX: -40 + x.get() * 200 }] }));
+  // Отрезок 74 проходит дорожку 160 из-за левого края за правый.
+  const bar = useAnimatedStyle(() => ({ transform: [{ translateX: -74 + x.get() * 234 }] }));
   const running = tryon.phase === 'running';
   return (
     <View style={styles.tryonDim} pointerEvents="none" accessibilityLiveRegion="polite">
@@ -673,45 +674,52 @@ function ColAction({
 }
 
 const styles = StyleSheet.create({
+  // Холст `FeedTryOn` / `FeedTryOnFail`: фото вдвое темнее, текст левее колонки значков (справа
+  // 92) и чуть выше середины кадра.
   tryonDim: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(20,17,19,0.38)',
+    backgroundColor: 'rgba(20,17,19,0.5)',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 40,
+    paddingLeft: 24,
+    paddingRight: 92,
+    paddingBottom: 82,
   },
   tryonTitle: {
     fontFamily: font.bold,
-    fontSize: 18,
-    lineHeight: 23,
+    fontSize: 17,
+    lineHeight: 22,
     color: color.white,
     textAlign: 'center',
     textShadowColor: 'rgba(0,0,0,0.4)',
     textShadowRadius: 6,
   },
   tryonSub: {
-    marginTop: 6,
+    marginTop: 4,
     fontFamily: font.regular,
-    fontSize: 14,
-    lineHeight: 20,
-    color: 'rgba(255,255,255,0.88)',
+    fontSize: 13,
+    lineHeight: 18,
+    color: 'rgba(255,255,255,0.8)',
     textAlign: 'center',
   },
   tryonTrack: {
-    marginTop: 16,
+    marginTop: 12,
     width: 160,
     height: 4,
     borderRadius: 2,
     overflow: 'hidden',
-    backgroundColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.22)',
   },
-  tryonFill: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#f0b49a' },
+  tryonFill: { width: 74, height: 4, borderRadius: 2, backgroundColor: '#f5c6a6' },
+  // Холст `FeedTryOnDone`: 32, тёплая кайма поверх акцента.
   tryonBadge: {
     alignSelf: 'flex-start',
     marginBottom: 10,
-    height: 30,
+    height: 32,
     paddingHorizontal: 12,
-    borderRadius: 999,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: 'rgba(245,198,166,0.55)',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,

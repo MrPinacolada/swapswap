@@ -9,7 +9,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -29,22 +29,37 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Source = 'palette' | 'mood' | 'sign' | 'avoid' | 'hidden' | 'fit' | 'city';
 const ACCENT = '#9b3a57';
 
+/** То, что она правит по «изменить»; сохранённое и скрытое меняются и сами, тоста не заслуживают. */
+const editable = ({ saved: _s, hidden: _h, ...rest }: StyleExplain) => JSON.stringify(rest);
+
 export function StyleExplainScreen() {
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
   const showToast = useToast((s) => s.show);
   const [data, setData] = useState<StyleExplain | null>(null);
   const [busy, setBusy] = useState(false);
+  // Ушла править с этого экрана: снимок того, что было. Вернулась, и что-то поменялось — тост
+  // «Готово…» (холст `StyleExplainSaved`); ничего не поменяла — молча.
+  const editedFrom = useRef<string | null>(null);
 
   const load = useCallback(() => {
     getStyleExplain()
-      .then(setData)
+      .then((next) => {
+        const before = editedFrom.current;
+        editedFrom.current = null;
+        if (before != null && before !== editable(next)) {
+          haptics.commit();
+          showToast('Готово. В образах будет с завтрашнего утра');
+        }
+        setData(next);
+      })
       .catch(() => undefined);
-  }, []);
+  }, [showToast]);
   useFocusEffect(load);
 
   const change = (source: Source, go: () => void) => {
     track('client:style_source_change', { source });
+    editedFrom.current = data ? editable(data) : null;
     go();
   };
 
@@ -211,23 +226,32 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: color.bg },
   back: { marginLeft: 10, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   content: { paddingHorizontal: 20 },
-  title: { marginTop: 4, fontFamily: font.bold, fontSize: 22, lineHeight: 28, color: color.ink },
-  lead: { marginTop: 6, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
+  // Холст `StyleExplain`: заголовок Unbounded 22/27, строки 56, текст строки 15/20.
+  title: {
+    marginTop: 6,
+    fontFamily: font.display,
+    fontSize: 22,
+    lineHeight: 27,
+    letterSpacing: -0.4,
+    color: color.ink,
+  },
+  lead: { marginTop: 6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   loading: { marginTop: 32 },
   table: {
     marginTop: 14,
-    borderRadius: 18,
+    borderRadius: 16,
     backgroundColor: color.surface,
     borderWidth: 1,
     borderColor: '#e6d6dc',
+    overflow: 'hidden',
   },
-  row: { minHeight: 64, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  rowLine: { borderBottomWidth: 1, borderBottomColor: '#eadce2' },
-  rowBody: { flex: 1, gap: 4 },
-  rowTitle: { fontFamily: font.semibold, fontSize: 16, lineHeight: 21, color: color.ink },
+  row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  rowLine: { borderBottomWidth: 1, borderBottomColor: '#e6d6dc' },
+  rowBody: { flex: 1 },
+  rowTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: color.ink },
   value: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
-  dots: { flexDirection: 'row', gap: 4 },
-  dot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1, borderColor: '#fdf7f9' },
+  dots: { marginTop: 4, marginBottom: 2, flexDirection: 'row', gap: 4 },
+  dot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1, borderColor: '#e6d6dc' },
   action: { minHeight: 44, justifyContent: 'center' },
   actionText: { fontFamily: font.semibold, fontSize: 14, color: ACCENT },
   note: { marginTop: 8, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },

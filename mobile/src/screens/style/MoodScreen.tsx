@@ -386,6 +386,7 @@ export function MoodScreen() {
             uri={zoom ? apiUrl(zoom.img) : null}
             onClose={() => setZoom(null)}
             accessibilityLabel={zoom?.title}
+            hint="Щипок приближает"
           />
         </>
       ) : null}
@@ -403,13 +404,15 @@ export function MoodScreen() {
           </Text>
           <Text style={styles.body}>Одним тапом. «Красиво» стоит само, поправь только там, где это ты.</Text>
           <ScrollView style={styles.flex} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
-            {liked.map((b) => {
+            {liked.map((b, i) => {
               const cur = status[String(b.n)] ?? 'pretty';
               return (
-                <View key={b.n} style={styles.statusRow}>
-                  <Img uri={apiUrl(b.img)} style={styles.statusThumb} contentFit="cover" />
+                <View key={b.n} style={[styles.statusRow, i > 0 && styles.statusRowSep]}>
+                  <Img uri={apiUrl(b.img)} style={styles.statusThumb} contentFit="cover" contentPosition="top" />
                   <View style={styles.flex}>
-                    <Text style={styles.statusTitle}>{b.title}</Text>
+                    <Text style={styles.statusTitle} numberOfLines={1}>
+                      {b.title}
+                    </Text>
                     <View style={styles.segment} accessibilityRole="radiogroup">
                       {(['me', 'want', 'pretty'] as const).map((k) => (
                         <Pressable
@@ -543,14 +546,16 @@ export function MoodScreen() {
   );
 }
 
-/** Размытые пятна её палитры на бумаге досок (холст v77): растут с ответами. Без размытия —
- *  концентрическими кругами низкой непрозрачности: мягкий край без нативного блюра. */
+/** Размытые пятна её палитры на бумаге досок (холст v77): растут с ответами. Без нативного блюра —
+ *  радиальным градиентом, мягкий край без ступеней (сверка с холстом 21.10). */
 function PaperSpots({ colors }: { colors: string[] }) {
   const spots = colors.slice(0, 3);
+  // Холст: круг 300 с размытием 70 и прозрачностью .42 — здесь то же одним радиальным градиентом
+  // на 420 (круг плюс ореол размытия), без ступеней от стопки полупрозрачных дисков.
   const places = [
-    { left: -110, top: 20 },
-    { right: -120, top: -80 },
-    { left: 40, bottom: -160 },
+    { left: -170, top: -40 },
+    { right: -180, top: -140 },
+    { left: -20, bottom: -220 },
   ];
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="none">
@@ -560,27 +565,23 @@ function PaperSpots({ colors }: { colors: string[] }) {
           key={`${i}:${hex}`}
           entering={FadeIn.duration(600).reduceMotion(ReduceMotion.System)}
           exiting={FadeOut.duration(600).reduceMotion(ReduceMotion.System)}
-          style={[styles.spot, places[i]]}
-        >
-          {[300, 240, 180, 120].map((d) => (
-            <View
-              key={d}
-              style={{
-                position: 'absolute',
-                width: d,
-                height: d,
-                borderRadius: d / 2,
-                left: (300 - d) / 2,
-                top: (300 - d) / 2,
-                backgroundColor: hex,
-                opacity: 0.09,
-              }}
-            />
-          ))}
-        </Animated.View>
+          style={[
+            styles.spot,
+            places[i],
+            {
+              experimental_backgroundImage: `radial-gradient(circle closest-side, ${rgba(hex, 0.42)} 0%, ${rgba(hex, 0.3)} 40%, ${rgba(hex, 0)} 100%)`,
+            },
+          ]}
+        />
       ))}
     </View>
   );
+}
+
+/** `#RRGGBB` → `rgba(…)`: градиенту нужна прозрачность самого цвета, а не слоя. */
+function rgba(hex: string, a: number) {
+  const n = /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1), 16) : 0x9b9590;
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
 function Chips({
@@ -669,23 +670,18 @@ const styles = StyleSheet.create({
   title: { marginTop: 12, fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.5, color: INK },
   body: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: MUTED },
   deck: { flex: 1, marginTop: 14 },
-  spot: { position: 'absolute', width: 300, height: 300 },
+  spot: { position: 'absolute', width: 420, height: 420 },
   list: { paddingTop: 14, paddingBottom: 8 },
-  statusRow: {
-    flexDirection: 'row',
-    gap: 12,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: LINE,
-    alignItems: 'center',
-  },
-  statusThumb: { width: 60, height: 90, borderRadius: 8 },
-  statusTitle: { fontFamily: font.bold, fontSize: 16, lineHeight: 21, color: INK },
-  segment: { marginTop: 8, flexDirection: 'row', padding: 3, borderRadius: 12, backgroundColor: '#ece0e5' },
-  segItem: { flex: 1, height: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  segOn: { backgroundColor: DARK },
-  segText: { fontFamily: font.semibold, fontSize: 14, color: INK },
-  segOnText: { color: '#ffffff' },
+  // Холст `MoodStatus`: линия только между строками.
+  statusRow: { flexDirection: 'row', gap: 12, paddingVertical: 10, alignItems: 'center' },
+  statusRowSep: { borderTopWidth: 1, borderTopColor: LINE },
+  statusThumb: { width: 60, height: 90, borderRadius: 10 },
+  statusTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: INK },
+  segment: { marginTop: 8, flexDirection: 'row', gap: 2, padding: 3, borderRadius: 12, backgroundColor: '#ece0e5' },
+  segItem: { flex: 1, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  segOn: { backgroundColor: INK },
+  segText: { fontFamily: font.semibold, fontSize: 13, color: INK },
+  segOnText: { color: '#fdf7f9' },
   subRow: { marginTop: 18, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
   subTitle: { fontFamily: font.bold, fontSize: 17, lineHeight: 22, color: INK },
   subCount: { fontFamily: font.semibold, fontSize: 13, color: MUTED },
@@ -694,7 +690,7 @@ const styles = StyleSheet.create({
   chip: {
     minHeight: 40,
     paddingHorizontal: 14,
-    borderRadius: 12,
+    borderRadius: 13,
     borderWidth: 1,
     borderColor: LINE,
     backgroundColor: '#fdf7f9',
@@ -702,7 +698,7 @@ const styles = StyleSheet.create({
   },
   chipOn: { backgroundColor: DARK, borderColor: DARK },
   chipText: { fontFamily: font.semibold, fontSize: 14, color: INK },
-  chipOnText: { color: '#ffffff' },
+  chipOnText: { color: '#fdf7f9' },
   grid: { paddingTop: 14, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 14 },
   gridCell: { width: '31%', alignItems: 'center', gap: 6 },
   gridPic: { width: '100%', aspectRatio: 1, borderRadius: 16, overflow: 'hidden', backgroundColor: '#ece0e5' },

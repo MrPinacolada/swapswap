@@ -155,6 +155,15 @@ export function StarsDateScreen() {
     }
   };
 
+  // Сетка открывается с уже отмеченным знаком (холст `StarsSigns`): тем, что дали ленты, иначе
+  // сохранённым. «Готово» тогда сразу живое — подтвердить знак одним касанием.
+  const openGrid = () => {
+    const saved = useStyleTab.getState().stars;
+    const known = saved && saved !== 'none' ? SIGNS.find((s) => s.key === saved.sign)?.key : undefined;
+    setChosen((prev) => prev ?? (touched ? sign.key : (known ?? null)));
+    setPickSign(true);
+  };
+
   const back = () => {
     if (pickSign) setPickSign(false);
     else nav.goBack();
@@ -233,7 +242,7 @@ export function StarsDateScreen() {
             <Text style={styles.note}>
               Дату используем только для расчёта знаков. Удалить можно в «Данных и приватности».
             </Text>
-            <Pressable onPress={() => setPickSign(true)} accessibilityRole="button" style={styles.linkRow} hitSlop={6}>
+            <Pressable onPress={openGrid} accessibilityRole="button" style={styles.linkRow} hitSlop={6}>
               <Text style={styles.link}>Знаю знак, выберу сама ›</Text>
             </Pressable>
           </>
@@ -290,17 +299,17 @@ const styles = StyleSheet.create({
     width: '31%',
     flexGrow: 1,
     height: 84,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: 'rgba(244,234,235,0.18)',
-    backgroundColor: 'rgba(244,234,235,0.04)',
+    backgroundColor: '#232240',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
   tileOn: { backgroundColor: NIGHT.ink, borderColor: NIGHT.ink },
-  tileGlyph: { fontSize: 22, color: NIGHT.ink },
-  tileName: { fontFamily: font.semibold, fontSize: 13, color: NIGHT.ink },
+  tileGlyph: { fontSize: 26, lineHeight: 28, color: NIGHT.ink },
+  tileName: { fontFamily: font.semibold, fontSize: 13, lineHeight: 16, color: NIGHT.ink },
   tileOnText: { color: NIGHT.bg },
   pressed: { opacity: 0.7 },
   cta: {
