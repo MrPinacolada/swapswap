@@ -14,16 +14,16 @@ TODAY = date(2026, 10, 19)
 
 
 def test_sun_sign_without_year_follows_the_channel_calendar() -> None:
-    assert stars.signs(23, 10, None) == ("scorpio", None)
-    assert stars.signs(22, 10, None) == ("libra", None)
-    assert stars.signs(29, 2, None)[0] == "pisces"
+    assert stars.signs(23, 10, None) == stars.Signs("scorpio", None, None)
+    assert stars.signs(22, 10, None) == stars.Signs("libra", None, None)
+    assert stars.signs(29, 2, None).sun == "pisces"
 
 
-def test_sun_and_venus_with_year_from_ephemeris() -> None:
-    sun, venus = stars.signs(15, 6, 1990)
-    assert sun == "gemini"
+def test_venus_with_year_from_ephemeris() -> None:
+    s = stars.signs(15, 6, 1990)
+    assert s.sun == "gemini"
     # Венера 15.06.1990 — около 49° эклиптики, Телец (проверено по эфемеридам).
-    assert venus == "taurus"
+    assert (s.venus, s.venus_candidates) == ("taurus", None)
     assert stars.sign_of_longitude(359.9) == "pisces" and stars.sign_of_longitude(0) == "aries"
 
 

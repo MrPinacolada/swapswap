@@ -345,6 +345,10 @@ class StyleProfile(Base):
     collage_key: Mapped[str | None] = mapped_column(String(128))
     built_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rebuilt_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    # ── волна 3 (m14) ── «Собрать» нажата: профиль действует в подборе (до этого — только её
+    # «не хочу» и явные цвета). Ревизия ответов: два устройства не перезаписывают друг друга.
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    answers_rev: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

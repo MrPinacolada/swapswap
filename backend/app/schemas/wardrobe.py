@@ -323,7 +323,7 @@ class LookRead(BaseModel):
     reaction: str | None = None
     #: Откуда образ на полке: `liked` — копия «Нравится» (есть `src_look_id`), подпись «Понравился
     #: 21 октября»; `built` — собран ею, «Собран 9 октября». У системных образов — None.
-    origin: Literal["liked", "built"] | None = None
+    origin: Literal["liked", "built", "tryon"] | None = None
     #: Вид исходного образа у копии «Нравится» (`daily` / `week` / `onboarding`); исходного уже
     #: нет — None.
     liked_kind: str | None = None

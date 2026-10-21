@@ -102,4 +102,10 @@ export interface Birth {
   month: number | null;
   year: number | null;
   sun_sign: string | null;
+  /** Волна 3: однозначная Венера; на границе пусто, пока не выбрала из `venus_candidates`. Старый
+   *  бэк полей не присылает — `undefined`. */
+  venus_sign?: string | null;
+  venus_candidates?: string[] | null;
+  /** `date` — по дате, `sign` — знак выбран руками. */
+  source?: 'date' | 'sign' | null;
 }

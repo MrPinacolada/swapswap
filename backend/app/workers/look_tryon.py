@@ -18,13 +18,14 @@ tryon_credits). Воркер ВОЗВРАЩАЕТ списание при люб
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -34,6 +35,7 @@ from app.core.redis import redis as _budget_redis
 from app.models.enums import CreditWallet
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
+from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.services import (
     analytics,
@@ -73,7 +75,31 @@ def _run_source(charge: str) -> str:
     этой метки «успешно» раздела смешивало нажатия «Примерить образ» с автоматикой образа дня."""
     if charge.startswith("spend:"):
         return "paid"
-    return "free" if charge == "quota" else "daily"
+    return "free" if charge == "quota" or charge in _FREE_TOKENS else "daily"
+
+
+#: Волна 3 (5.3): бюджет тарифа (`budget`) и разовая бесплатная под знак (`grant:tryon_sign`) —
+#: оба «бесплатно для неё», оба списываются пошагово из бюджета в воркере.
+BUDGET_CHARGE = "budget"
+SIGN_GRANT_CHARGE = "grant:tryon_sign"
+_FREE_TOKENS = frozenset({BUDGET_CHARGE, SIGN_GRANT_CHARGE})
+#: Сколько раз за жизнь номера бесплатная под знак возвращается после сбоя провайдера (5.3): иначе
+#: попытка горела бы на чужом сбое, а без потолка бесплатная превращалась бы в бесконечную.
+SIGN_GRANT_REFUNDS_MAX = 2
+
+
+def spend_token(wallet: CreditWallet, request_key: str) -> str:
+    """Токен списания D-55 с кошельком (волна 3, 5.3): возврат идёт туда же, откуда списали."""
+    return f"spend:{'tryon' if wallet == CreditWallet.TRYON else 'look'}:{request_key}"
+
+
+def _spent_from(charge: str) -> tuple[CreditWallet, str]:
+    """`spend:<key>` (до волны 3 — всегда кошелёк LOOK) или `spend:<кошелёк>:<key>`."""
+    rest = charge.removeprefix("spend:")
+    head, sep, tail = rest.partition(":")
+    if sep and head in ("tryon", "look"):
+        return (CreditWallet.TRYON if head == "tryon" else CreditWallet.LOOK), tail
+    return CreditWallet.LOOK, rest
 
 
 def _actor(user_id: int, charge: str) -> int | None:
@@ -92,10 +118,15 @@ def _charge_token(charge: str | bool) -> str:
 
 
 async def _refund(
-    sm: async_sessionmaker[AsyncSession], user_id: int, look_id: int, charge: str
+    sm: async_sessionmaker[AsyncSession],
+    user_id: int,
+    look_id: int,
+    charge: str,
+    budget_ctx: dict[str, Any] | None = None,
 ) -> None:
     """Возврат списания (§4.1: неполный успех — бесплатно) по источнику charge-токена:
-    quota → счётчик бесплатного лука; spend:<key> → SPEND_REVERT в кошельке LOOK.
+    quota → счётчик бесплатного лука; spend:[<кошелёк>:]<key> → SPEND_REVERT в тот кошелёк,
+    откуда списали; budget / grant:tryon_sign → компенсирующая строка бюджета (и маркер гранта).
 
     Идемпотентен ОБОИМИ путями (аудит 2.9): у кредита ключ в журнале, у квоты — флаг
     `Look.tryon_charge_refunded`, выставляемый той же транзакцией, что и декремент. Раньше
@@ -118,9 +149,123 @@ async def _refund(
                 .values(wardrobe_tryon_used=func.greatest(User.wardrobe_tryon_used - 1, 0))
             )
     elif charge.startswith("spend:"):
-        await billing_service.revert_spend(
-            sm, user_id, charge.removeprefix("spend:"), CreditWallet.LOOK
+        wallet, key = _spent_from(charge)
+        await billing_service.revert_spend(sm, user_id, key, wallet)
+    elif charge in _FREE_TOKENS:
+        await _refund_budget(sm, user_id, look_id, charge, budget_ctx)
+
+
+async def _refund_budget(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: int,
+    look_id: int,
+    charge: str,
+    ctx: dict[str, Any] | None,
+) -> None:
+    """Волна 3 (5.3): вернуть списанное из бюджета компенсирующей строкой журнала (`credits` < 0,
+    `funding='budget'`) и счётчик в Valkey; бесплатную под знак — ещё и маркером номера, но не
+    больше `SIGN_GRANT_REFUNDS_MAX` раз. Идемпотентно флагом `tryon_charge_refunded`, как квота."""
+    taken = 0
+    async with sm() as session, session.begin():
+        claimed = await session.execute(
+            update(Look)
+            .where(Look.id == look_id, Look.tryon_charge_refunded.is_(False))
+            .values(tryon_charge_refunded=True)
+            .returning(Look.id)
         )
+        if claimed.scalar_one_or_none() is None:
+            return
+        if ctx is not None:
+            taken = int(
+                await session.scalar(
+                    select(func.coalesce(func.sum(FeatureUsage.credits), 0)).where(
+                        FeatureUsage.user_id == user_id,
+                        FeatureUsage.ref_id == look_id,
+                        FeatureUsage.funding == "budget",
+                        FeatureUsage.part == str(ctx["part"]),
+                        FeatureUsage.period_key == str(ctx["period_key"]),
+                    )
+                )
+                or 0
+            )
+            if taken > 0:
+                session.add(
+                    FeatureUsage(
+                        feature="budget_refund",
+                        user_id=user_id,
+                        calls=0,
+                        ref_id=look_id,
+                        credits=-taken,
+                        part=str(ctx["part"]),
+                        plan=str(ctx["plan"]),
+                        period_key=str(ctx["period_key"]),
+                        funding="budget",
+                    )
+                )
+        if charge == SIGN_GRANT_CHARGE:
+            user = await session.get(User, user_id)
+            if user is not None:
+                await free_grants.release_capped(
+                    session,
+                    get_settings(),
+                    phone=user.phone,
+                    kind="tryon_sign",
+                    cap=SIGN_GRANT_REFUNDS_MAX,
+                )
+    if ctx is not None and taken > 0:
+        await budget.give_back(
+            _budget_redis,
+            sm,
+            user_id=user_id,
+            period_key=str(ctx["period_key"]),
+            part=str(ctx["part"]),
+            credits=taken,
+        )
+
+
+#: Предохранитель провайдера (волна 3, 5.3): серия сбоев подряд — быстрый 503 на входе без
+#: списания, иначе один лежащий провайдер сжигал бы бюджет всем в очереди. Счётчик сбоев подряд,
+#: успех сбрасывает; окно — чтобы предохранитель не залип навсегда после последнего сбоя.
+BREAKER_KEY = "tryon:breaker"
+BREAKER_FAILS = 5
+BREAKER_WINDOW_SEC = 300
+
+
+async def _breaker_note(ok: bool) -> None:
+    with contextlib.suppress(Exception):
+        if ok:
+            await _budget_redis.delete(BREAKER_KEY)
+        else:
+            pipe = _budget_redis.pipeline(transaction=True)
+            pipe.incr(BREAKER_KEY)
+            pipe.expire(BREAKER_KEY, BREAKER_WINDOW_SEC)
+            await pipe.execute()
+
+
+async def breaker_open(redis: Redis) -> bool:
+    """Провайдер сейчас лежит (серия сбоев). Valkey недоступен — не открыт: бюджет и так
+    fail-closed, второй замок на том же Valkey ничего не добавит."""
+    try:
+        raw = await redis.get(BREAKER_KEY)
+    except Exception:  # noqa: BLE001
+        return False
+    return raw is not None and int(raw) >= BREAKER_FAILS
+
+
+#: «Удалить моё фото» (волна 3, 5.7; ux 20.10): идущая цепочка на этом фото останавливается с
+#: возвратом, а кадр её тела не сохраняется. Ставит `DELETE /wardrobe/model`, читает воркер перед
+#: каждым шагом и перед записью кадра. Час — дольше любой цепочки.
+FORGOTTEN_KEY = "tryon:forgotten:{key}"
+FORGOTTEN_TTL = 3600
+
+
+async def _body_forgotten(body_key: str) -> bool:
+    if model_presets.is_preset_key(body_key):
+        return False
+    try:
+        return bool(await _budget_redis.exists(FORGOTTEN_KEY.format(key=body_key)))
+    except Exception:  # noqa: BLE001 — метка, не правда: файла всё равно уже нет
+        return False
 
 
 def _render_permitted(user: User | None, body_key: str) -> bool:
@@ -240,6 +385,11 @@ async def process_look_tryon(
     # SWAP 2.0, волна 1 (§2.4 п. 5): часть и источник оплаты в строке расхода для потоков без
     # бюджета тарифа — вход (`{"part": "onboarding", "funding": "free"}`). None — как раньше.
     usage: dict[str, str] | None = None,
+    # Волна 3 (5.3): бюджет тарифа до воркера — `{part, period_key, plan, allowance, expire_at}`.
+    budget_ctx: dict[str, Any] | None = None,
+    # Волна 3 (5.5): ключ пуша готового кадра и «не слать, пока она в приложении».
+    ready_push: str = "look:tryon_done",
+    quiet_if_active: bool = False,
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -255,7 +405,10 @@ async def process_look_tryon(
                 persist_model=persist_model,
                 generation_mode=generation_mode,
                 kind=kind,
+                budget_ctx=budget_ctx,
                 usage=usage,
+                ready_push=ready_push,
+                quiet_if_active=quiet_if_active,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -276,7 +429,7 @@ async def process_look_tryon(
                 await _set_render_state(sm, user_id, look_id, "failed")
             if token:
                 try:
-                    await _refund(sm, user_id, look_id, token)
+                    await _refund(sm, user_id, look_id, token, budget_ctx)
                 except Exception:
                     # Возврат не прошёл — вот ЭТО надо ретраить: иначе списание потеряно молча.
                     # Пробрасываем, ARQ попробует ещё раз (возврат идемпотентен).
@@ -291,7 +444,11 @@ async def process_look_tryon(
             # платформы и только про ФАКТ состояния: ни цен, ни «купи ещё», ни размеров и
             # посадки (Apple 3.1.1(a) + минимизация ПД в privacy.md).
             await push_service.notify(
-                sm, user_ids=[user_id], event_type="look:tryon_failed", entity_id=look_id
+                sm,
+                user_ids=[user_id],
+                event_type="look:tryon_failed",
+                entity_id=look_id,
+                skip_active=quiet_if_active,
             )
             # Обычное исключение наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела
             # удалено в finally первой попытки), а списание уже возвращено и клиент уведомлён.
@@ -371,6 +528,8 @@ async def _process_look_tryon(
     kind: str = "tryon_look",
     budget_ctx: dict[str, Any] | None = None,
     usage: dict[str, str] | None = None,
+    ready_push: str = "look:tryon_done",
+    quiet_if_active: bool = False,
 ) -> None:
     """`budget_ctx` — поток SWAP 2.0 (волна 0, §2.3): `{part, period_key, plan, allowance,
     expire_at}`. Тогда каждый шаг списывается из бюджета тарифа ПЕРЕД вызовом провайдера, а строки
@@ -410,6 +569,8 @@ async def _process_look_tryon(
     # отказал провайдер. HR5 2026-10-19 (auth M-2): частичный кадр при этом отдаётся, и возврат
     # списания делал примерку бесплатной ручным «удалить вещь посреди цепочки».
     garment_gone = False
+    # Её фото удалили посреди цепочки — как снятое согласие, только состояние «не вышло».
+    body_gone = False
     with contextlib.suppress(Exception):
         await _set_render_state(sm, user_id, look_id, "rendering")
     try:
@@ -486,6 +647,9 @@ async def _process_look_tryon(
             if not await _render_still_permitted(sm, user_id, body_key):
                 stale = True
                 break
+            if await _body_forgotten(body_key):
+                stale = body_gone = True
+                break
             # Прогресс-событие — украшение: моргнувший Valkey не повод убивать оплаченную цепочку.
             with contextlib.suppress(Exception):
                 await manager.send_to_user(
@@ -548,7 +712,9 @@ async def _process_look_tryon(
                 )
             except Exception:  # noqa: BLE001 — провайдер упал: цепочка стоп, частичный результат
                 failed_slot = str(step["slot"])
+                await _breaker_note(ok=False)
                 break
+            await _breaker_note(ok=True)
             model_bytes = output  # output шага N = model шага N+1 (в памяти, не в S3)
             model_mime = _result_meta(output)[1]  # снифаем реальный формат (tester LOW-3)
             done_steps = i + 1
@@ -639,9 +805,11 @@ async def _process_look_tryon(
         # сюда со списанной квотой или потраченным LOOK-кредитом. Кадра человек не получил —
         # значит по §4.1 это бесплатно, как и любой другой неполный успех. Возврат идемпотентен.
         if charge:
-            await _refund(sm, user_id, look_id, charge)
+            await _refund(sm, user_id, look_id, charge, budget_ctx)
         with contextlib.suppress(Exception):
-            await _set_render_state(sm, user_id, look_id, "consent_missing")
+            await _set_render_state(
+                sm, user_id, look_id, "failed" if body_gone else "consent_missing"
+            )
         _log.info(
             "look_tryon stale user=%s look=%s: согласие на трансграничную "
             "передачу отозвано, бросили на шаге %s/%s",
@@ -657,7 +825,7 @@ async def _process_look_tryon(
             "look_tryon failed user=%s look=%s at first step (%s)", user_id, look_id, failed_slot
         )
         if charge:
-            await _refund(sm, user_id, look_id, charge)  # полный провал — бесплатно (§4.1)
+            await _refund(sm, user_id, look_id, charge, budget_ctx)  # полный провал (§4.1)
         with contextlib.suppress(Exception):
             await _set_render_state(sm, user_id, look_id, "failed")
         async with sm() as session, session.begin():
@@ -672,7 +840,11 @@ async def _process_look_tryon(
                 user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": failed_slot}
             )
         await push_service.notify(
-            sm, user_ids=[user_id], event_type="look:tryon_failed", entity_id=look_id
+            sm,
+            user_ids=[user_id],
+            event_type="look:tryon_failed",
+            entity_id=look_id,
+            skip_active=quiet_if_active,
         )
         return
 
@@ -690,12 +862,13 @@ async def _process_look_tryon(
         # Частичный успех по вине провайдера — бесплатный кадр (§4.1): возвращаем списание
         # (квоту или LOOK-кредит). Полный успех оставляет списание. Вещь удалили посреди цепочки
         # — списание тоже остаётся: кадр отдан, и вызовы fashn до удаления оплачены (HR5 M-2).
-        await _refund(sm, user_id, look_id, charge)
+        await _refund(sm, user_id, look_id, charge, budget_ctx)
 
     remaining: int | None = None
+    body_gone = await _body_forgotten(body_key)
     async with sm() as session, session.begin():
         user = await session.get(User, user_id)
-        if not _render_permitted(user, body_key):
+        if body_gone or not _render_permitted(user, body_key):
             # Согласие сняли на последнем шаге — между проверкой в цикле и этой записью. Окно
             # узкое, но именно оно и решает: попадание в него значит сохранить кадр, собранный из
             # фотографии тела, разрешение на которую человек к этому моменту уже забрал. Проверка
@@ -753,9 +926,11 @@ async def _process_look_tryon(
         # Кадра нет — значит бесплатно (§4.1). При `full` возврат выше не отрабатывал, а полная
         # цепочка как раз и есть тот случай, когда сюда можно попасть с живым списанием.
         if charge:
-            await _refund(sm, user_id, look_id, charge)
+            await _refund(sm, user_id, look_id, charge, budget_ctx)
         with contextlib.suppress(Exception):
-            await _set_render_state(sm, user_id, look_id, "consent_missing")
+            await _set_render_state(
+                sm, user_id, look_id, "failed" if body_gone else "consent_missing"
+            )
         _log.info(
             "look_tryon stale user=%s look=%s: согласие отозвали на последнем шаге, кадр выброшен",
             user_id,
@@ -778,8 +953,9 @@ async def _process_look_tryon(
     await push_service.notify(
         sm,
         user_ids=[user_id],
-        event_type="look:tryon_done" if full else "look:tryon_partial",
+        event_type=ready_push if full else "look:tryon_partial",
         entity_id=look_id,
+        skip_active=quiet_if_active,
     )
     with contextlib.suppress(Exception):
         await manager.send_to_user(
@@ -900,3 +1076,174 @@ async def run_daily_look_render(
         if redis is not None:
             with contextlib.suppress(Exception):
                 await redis.delete(lock)
+
+
+#: Сколько держится лок «одна цепочка на человека» у фоновой примерки (волна 3, 5.2): тот же ключ,
+#: что у слейта «Сегодня» (`_SLATE_LOCK`), — образ дня и примерка одной вещи к fashn не идут разом.
+SAVED_LOCK_TTL = _SLATE_LOCK_TTL
+
+
+def saved_lock_key(user_id: int) -> str:
+    return _SLATE_LOCK.format(user_id=user_id)
+
+
+async def run_tryon_saved(
+    ctx: dict[str, Any],
+    user_id: int,
+    look_id: int,
+    body_key: str,
+    plan: list[dict[str, Any]],
+    charge: str,
+    budget_ctx: dict[str, Any] | None,
+    surface: str,
+    product_id: int | None,
+    mode: str,
+) -> None:
+    """Волна 3 (`14-wave3-spec.md` 5.2–5.5): примерка одной вещи на её фигуре фоном.
+
+    Фигура постоянная (своё фото или готовая) — не удаляется. Пуш готового — свой ключ и только
+    если её нет в приложении. Результат: `Look(kind='tryon')` с кадром, а для товара — ещё строка
+    `TryOnResult` (иначе `tried_on` и признак `after_tryon` в уходах стали бы ложными). Лок
+    цепочки ставит API, снимает задача — только свой."""
+    redis = ctx.get("redis")
+    sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
+    usage = None
+    if budget_ctx is None:
+        usage = {"part": "tryon", "funding": _funding(charge)}
+    try:
+        await process_look_tryon(
+            sm,
+            ctx["storage"],
+            user_id=user_id,
+            look_id=look_id,
+            body_key=body_key,
+            plan=plan,
+            charge=charge,
+            persist_model=True,
+            generation_mode=mode,
+            kind="tryon_look",
+            usage=usage,
+            budget_ctx=budget_ctx,
+            ready_push="look:tryon_saved_ready",
+            quiet_if_active=True,
+        )
+        await _after_tryon_saved(sm, user_id, look_id, surface, product_id, bool(charge))
+    finally:
+        if redis is not None:
+            with contextlib.suppress(Exception):
+                lock = saved_lock_key(user_id)
+                # Коннект ARQ отдаёт байты (`decode_responses` выключен), а API — строки: без
+                # приведения сравнение никогда не сходилось, и лок висел весь TTL — следующая
+                # примерка 15 минут получала 429.
+                held = await redis.get(lock)
+                if isinstance(held, bytes):
+                    held = held.decode()
+                if held == str(look_id):
+                    await redis.delete(lock)
+
+
+async def _after_tryon_saved(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: int,
+    look_id: int,
+    surface: str,
+    product_id: int | None,
+    charged: bool,
+) -> None:
+    """Готово — строка `TryOnResult` у товара; в любом исходе — серверное `tryon_bg_done` без
+    актора (5.8). Сбой учёта не роняет готовую примерку."""
+    try:
+        async with sm() as session, session.begin():
+            look = await session.get(Look, look_id)
+            if look is None or look.user_id != user_id:
+                return
+            ok = look.render_state == "ready" and look.tryon_result_key is not None
+            if ok and product_id is not None:
+                session.add(
+                    TryOnResult(
+                        user_id=user_id,
+                        shop_product_id=product_id,
+                        result_key=str(look.tryon_result_key),
+                    )
+                )
+            analytics.emit(
+                session,
+                "tryon_bg_done",
+                props={
+                    "surface": surface,
+                    "outcome": "ok" if ok else "refunded" if charged else "fail",
+                },
+            )
+    except Exception:  # noqa: BLE001
+        _log.warning("tryon_saved: after-hook failed user=%s look=%s", user_id, look_id)
+
+
+#: Чем оплачен запуск — для свипа зависших (у `Look` колонки под это нет): `{charge, budget_ctx}`.
+_CHARGE_KEY = "tryon_saved:charge:{look_id}"
+_CHARGE_TTL = 2 * 86_400
+#: Через сколько `queued` / `rendering` считается зависшей (5.5).
+STUCK_AFTER = timedelta(minutes=30)
+
+
+async def park_charge(
+    redis: Redis, look_id: int, charge: str, budget_ctx: dict[str, Any] | None
+) -> None:
+    await redis.set(
+        _CHARGE_KEY.format(look_id=look_id),
+        json.dumps({"charge": charge, "budget_ctx": budget_ctx}),
+        ex=_CHARGE_TTL,
+    )
+
+
+async def sweep_stuck_tryon_saved(ctx: dict[str, Any]) -> int:
+    """Зависшие фоновые примерки (воркер убит жёстко, задача потерялась): `queued` / `rendering`
+    дольше 30 минут → «не вышло» и возврат списанного по запаркованному токену. Возврат
+    идемпотентен, поэтому гонка с поздно ожившей цепочкой денег не задваивает."""
+    cutoff = datetime.now(UTC) - STUCK_AFTER
+    sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(Look.id, Look.user_id).where(
+                    Look.kind == "tryon",
+                    Look.render_state.in_(("queued", "rendering")),
+                    Look.updated_at < cutoff,
+                )
+            )
+        ).all()
+    redis = ctx.get("redis") or _budget_redis
+    swept = 0
+    for look_id, user_id in rows:
+        async with sm() as session, session.begin():
+            moved = await session.execute(
+                update(Look)
+                .where(Look.id == look_id, Look.render_state.in_(("queued", "rendering")))
+                .values(render_state="failed")
+                .returning(Look.id)
+            )
+            if moved.scalar_one_or_none() is None:
+                continue
+        swept += 1
+        try:
+            raw = await redis.get(_CHARGE_KEY.format(look_id=look_id))
+        except Exception:  # noqa: BLE001
+            raw = None
+        if raw:
+            parked = json.loads(raw)
+            try:
+                await _refund(
+                    sm,
+                    int(user_id),
+                    int(look_id),
+                    str(parked.get("charge") or ""),
+                    parked.get("budget_ctx"),
+                )
+            except Exception:  # noqa: BLE001 — следующий проход свипа образ уже не возьмёт
+                _log.exception("tryon_saved sweep: refund failed look=%s", look_id)
+        with contextlib.suppress(Exception):
+            await manager.send_to_user(
+                int(user_id), {"type": "look:tryon_failed", "look_id": int(look_id), "slot": None}
+            )
+    if swept:
+        _log.warning("tryon_saved sweep: %s stuck", swept)
+    return swept

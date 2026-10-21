@@ -33,7 +33,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_redis
@@ -729,14 +729,8 @@ async def test_every_page_logs_its_explore_card_with_its_own_propensity(
 # ── Нагрузка (вручную) ───────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.skipif(not os.environ.get("FEED_BENCH"), reason="нагрузочный, запускается вручную")
-async def test_load_20_users_p95_increment(
-    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Волна D (задержка): 20 одновременных юзерок листают ленту магазинов в темпе человека
-    (как бенч колоды Даром), каталог ~12 тыс. товаров в 10 магазинах. Прибавка p95 страницы по
-    курсору с живым профилем (SHOP_PROFILE_V2=on) против формулы волны A (off) — ≤ 15 мс.
-    Запуск: `FEED_BENCH=1 uv run pytest tests/test_shop_live_profile.py -k load -s`."""
+async def _bench_catalog(sm: SM) -> None:
+    """Каталог бенча: ~12 тыс. товаров в 10 магазинах, у каждого строка признаков Sonnet."""
     seen = datetime.now(UTC) - timedelta(days=1)
     async with sm() as s, s.begin():
         s.add_all(
@@ -801,8 +795,16 @@ async def test_load_20_users_p95_increment(
                 for k, (pid, sid) in enumerate(pids)
             ],
         )
-    rng = random.Random(7)  # noqa: S311 — темп листания, не крипто
-    users = int(os.environ.get("FEED_BENCH_USERS", "20"))
+    # Статистика, как на проде (autovacuum): без неё планировщик видит каталог в одну строку и
+    # выбирает вложенные циклы, и бенч мерит план, которого на проде не бывает (21.10).
+    async with sm() as s:
+        for table in ("shop_products", "shop_product_features", "shop_stores"):
+            await s.execute(text(f"ANALYZE {table}"))
+        await s.commit()
+
+
+async def _bench_p95(api: httpx.AsyncClient, uids: list[int], rng: random.Random) -> list[float]:
+    """Юзерки листают ленту в темпе человека: 4 страницы по курсору, между ними свайпы."""
 
     async def session_run(uid: int, lat: list[float]) -> None:
         await asyncio.sleep(rng.uniform(0, 0.3))
@@ -815,17 +817,85 @@ async def test_load_20_users_p95_increment(
             body = await _page(api, uid, cursor=body["next_cursor"])
             lat.append((time.perf_counter() - t0) * 1000.0)
 
+    lat: list[float] = []
+    await asyncio.gather(*(session_run(u, lat) for u in uids))
+    return lat
+
+
+@pytest.mark.skipif(not os.environ.get("FEED_BENCH"), reason="нагрузочный, запускается вручную")
+async def test_load_20_users_p95_increment(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Волна D (задержка): 20 одновременных юзерок листают ленту магазинов в темпе человека
+    (как бенч колоды Даром), каталог ~12 тыс. товаров в 10 магазинах. Прибавка p95 страницы по
+    курсору с живым профилем (SHOP_PROFILE_V2=on) против формулы волны A (off) — ≤ 15 мс.
+    Запуск: `FEED_BENCH=1 uv run pytest tests/test_shop_live_profile.py -k load -s`."""
+    await _bench_catalog(sm)
+    rng = random.Random(7)  # noqa: S311 — темп листания, не крипто
+    users = int(os.environ.get("FEED_BENCH_USERS", "20"))
     res: dict[str, float] = {}
     for mode, base in (("off", 7000), ("on", 8000)):
         monkeypatch.setattr(shop_live, "shop_profile_v2", mode)
         shop_service.reset_live_caches()
         feed_profile.reset_caches()
         uids = [await _user(sm, f"+7999{base + k:07d}") for k in range(users)]
-        lat: list[float] = []
-        await asyncio.gather(*(session_run(u, lat) for u in uids))
+        lat = await _bench_p95(api, uids, rng)
         res[mode] = statistics.quantiles(lat, n=20)[18]
         print(f"shop {mode}: median={statistics.median(lat):.1f} ms")  # noqa: T201
     print(f"shop p95 off={res['off']:.1f} ms, on={res['on']:.1f} ms")  # noqa: T201
+    assert res["on"] - res["off"] <= 15.0, res
+
+
+@pytest.mark.skipif(not os.environ.get("FEED_BENCH"), reason="нагрузочный, запускается вручную")
+async def test_load_style_term_p95_increment(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Волна 3 (`14-wave3-spec.md` 4.3): слагаемое стиля в ленте магазинов. У каждой юзерки
+    собранный мудборд (лупа в Valkey: палитра, оси, «не хочу» обоих видов) и знак — худший
+    случай: присоединяются признаки товара и считается совпадение. Обе половины в 2.0, разница
+    только в `STYLE_FEED_ENABLED`. Прибавка p95 — ≤ 15 мс.
+    Запуск: `FEED_BENCH=1 uv run pytest tests/test_shop_live_profile.py -k style_term -s`."""
+    from app.services import style_profile, style_service
+
+    monkeypatch.setattr(shop_live, "new_accent_enabled", True)
+    await _bench_catalog(sm)
+    lens = style_profile.lens(
+        style_profile.compute(
+            {
+                "boards": {"1": "like", "3": "like", "5": "like", "8": "no", "9": "no"},
+                "status": {"3": "me", "1": "pretty"},
+                "colors": ["graphite", "bordeaux"],
+                "avoid": ["mini", "rhinestones"],
+            }
+        )
+    )
+    assert lens and lens["families"] and lens["axes"] and lens["avoid"], lens
+    vk = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    rng = random.Random(7)  # noqa: S311 — темп листания, не крипто
+    users = int(os.environ.get("FEED_BENCH_USERS", "20"))
+    res: dict[str, float] = {}
+    # ABBA: машина шумит и база растёт от фазы к фазе — порядок «сначала off» сам по себе
+    # добавлял «on» десятки мс. Каждая фаза — свои юзерки, задержки режима складываются.
+    lats: dict[str, list[float]] = {"off": [], "on": []}
+    try:
+        for phase, mode in enumerate(("off", "on", "on", "off")):
+            monkeypatch.setattr(shop_live, "style_feed_enabled", mode == "on")
+            shop_service.reset_live_caches()
+            feed_profile.reset_caches()
+            base = 7100 + phase * 100
+            uids = [await _user(sm, f"+7999{base + k:07d}") for k in range(users)]
+            async with sm() as s, s.begin():
+                for u in uids:
+                    (await s.get(User, u)).sun_sign = "libra"  # type: ignore[union-attr]
+            for u in uids:
+                await style_service._write_lens(vk, u, lens)
+            lats[mode] += await _bench_p95(api, uids, rng)
+    finally:
+        await vk.aclose()
+    for mode, lat in lats.items():
+        res[mode] = statistics.quantiles(lat, n=20)[18]
+        print(f"style {mode}: median={statistics.median(lat):.1f} ms")  # noqa: T201
+    print(f"style p95 off={res['off']:.1f} ms, on={res['on']:.1f} ms")  # noqa: T201
     assert res["on"] - res["off"] <= 15.0, res
 
 

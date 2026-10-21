@@ -18,6 +18,7 @@ from app.core.db import SessionFactory
 from app.core.errors import AppError
 from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User, is_admin_phone
+from app.services import presence
 from app.ws.manager import manager
 
 router = APIRouter()
@@ -80,6 +81,12 @@ async def ws_endpoint(
     await manager.connect(user_id, websocket, subprotocol=subprotocol)
     try:
         while True:
-            await websocket.receive_text()  # ignore inbound; keeps the socket open
+            # Входящее не читается, кроме пинга «на переднем плане» (волна 3, `presence`): по нему
+            # пуш о готовой примерке не уходит, пока она в приложении. Только короткий литерал —
+            # без разбора JSON от клиента.
+            text = await websocket.receive_text()
+            if len(text) <= 32 and presence.FG_MESSAGE in text:
+                await presence.mark(redis, user_id)
     except WebSocketDisconnect:
         manager.disconnect(user_id, websocket)
+        await presence.clear(redis, user_id)

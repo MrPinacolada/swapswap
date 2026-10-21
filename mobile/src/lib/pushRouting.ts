@@ -31,8 +31,13 @@ export type PushRoute =
   | { kind: 'event'; eventId: number }
   /** Лента Shop с карточкой образа на ближайшем свайпе (пуш «Собрали образ», 05.10). */
   | { kind: 'shopLook' }
-  /** Экран товара Shop: подешевевшая сохранённая или похожая на пропавшую (05.10). */
-  | { kind: 'shopProduct'; productId: number }
+  /** Экран товара Shop: подешевевшая сохранённая или похожая на пропавшую (05.10); `taste` —
+   *  пуш о вкусе (волна 3), уход в магазин с меткой `push_taste`. */
+  | { kind: 'shopProduct'; productId: number; taste?: boolean }
+  /** Волна 3: лента магазинов — готовая фоновая примерка встаёт там первой карточкой. */
+  | { kind: 'shops' }
+  /** Волна 3: лента «В твоём направлении» — пуш «Появилось под твой вкус». */
+  | { kind: 'shopsStyle' }
   /** SWAP 2.0: «Сегодня» — утренний образ и готовая примерка образа дня, недели, входа. */
   | { kind: 'today' }
   /** Лента — домашний экран и приют для всего незнакомого. */
@@ -62,6 +67,10 @@ export function routeForPush(
   // 2.0: утренний образ и готовая примерка — «Сегодня». Вид образа конверт не несёт (в нём только
   // маршрут), поэтому `look:*` целиком: примерка своих образов из конструктора в 2.0 тоже начинается
   // с «Сегодня», а Шкаф — соседняя вкладка.
+  // Волна 3: готовая фоновая примерка вещи — в ленту, где она ждёт первой карточкой.
+  if (newAccent && eventType === 'look:tryon_saved_ready') {
+    return shopEnabled ? { kind: 'shops' } : { kind: 'today' };
+  }
   if (newAccent && (eventType.startsWith('today:') || eventType.startsWith('look:'))) {
     return { kind: 'today' };
   }
@@ -90,6 +99,11 @@ export function routeForPush(
   // негде; у остальных `entity_id` — товар, который открыть.
   if (eventType.startsWith('shop:') && !shopEnabled) return { kind: 'feed' };
   if (eventType === 'shop:look') return wardrobeEnabled ? { kind: 'shopLook' } : { kind: 'feed' };
+  // Пуши о вкусе (волна 3): «появилось» — лента в её направлении, «подешевело» — экран товара.
+  if (eventType === 'shop:taste_new') return newAccent ? { kind: 'shopsStyle' } : { kind: 'feed' };
+  if (eventType === 'shop:taste_drop' && entityId != null && entityId > 0) {
+    return { kind: 'shopProduct', productId: entityId, taste: true };
+  }
   if (eventType.startsWith('shop:')) {
     return entityId != null && entityId > 0
       ? { kind: 'shopProduct', productId: entityId }

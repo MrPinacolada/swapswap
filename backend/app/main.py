@@ -52,10 +52,13 @@ from app.api import promo as promo_api
 from app.api import push as push_api
 from app.api import referrals as referrals_api
 from app.api import shop as shop_api
+from app.api import stars as stars_api
+from app.api import style as style_api
 from app.api import swipes as swipes_api
 from app.api import tg as tg_api
 from app.api import today as today_api
 from app.api import tryon as tryon_api
+from app.api import tryon_saved as tryon_saved_api
 from app.api import users as users_api
 from app.api import vision as vision_api
 from app.api import wardrobe as wardrobe_api
@@ -328,4 +331,8 @@ app.include_router(ws_api.router)
 app.include_router(entitlements_api.router)  # SWAP 2.0, волна 0: тариф и допуски (за NEW_ACCENT)
 app.include_router(onboarding2_api.router)  # SWAP 2.0, волна 1: онбординг (за NEW_ACCENT)
 app.include_router(fit_api.router)  # SWAP 2.0, волна 1: мерки и дата рождения (за NEW_ACCENT)
+app.include_router(stars_api.router)  # SWAP 2.0, волна 3: звёзды (за NEW_ACCENT)
+app.include_router(style_api.router)  # SWAP 2.0, волна 3: мудборд и профиль (за NEW_ACCENT)
+app.include_router(style_api.images)  # картинки анкеты: публичные, без ПД
+app.include_router(tryon_saved_api.router)  # SWAP 2.0, волна 3: примерка одной вещи фоном
 app.include_router(today_api.router)  # SWAP 2.0, волна 1: «Сегодня» (за NEW_ACCENT)

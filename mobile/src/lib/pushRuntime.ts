@@ -172,7 +172,17 @@ function applyRoute(route: PushRoute): void {
       break;
     case 'shopProduct':
       // `source` — для `client:product_open`, его шлёт сам экран товара (аналитика v2, волна 2).
-      navigationRef.navigate('ShopProduct', { id: route.productId, source: 'push' });
+      navigationRef.navigate('ShopProduct', {
+        id: route.productId,
+        source: 'push',
+        ...(route.taste ? { outEntry: 'push_taste' as const } : {}),
+      });
+      break;
+    case 'shops':
+      navigationRef.navigate('Tabs', { screen: 'Shops' });
+      break;
+    case 'shopsStyle':
+      navigationRef.navigate('Tabs', { screen: 'Shops', params: { style: { seq: Date.now() } } });
       break;
     case 'today':
       navigationRef.navigate('Tabs', { screen: 'Today' });

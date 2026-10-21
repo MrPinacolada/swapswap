@@ -27,15 +27,16 @@ from datetime import UTC, datetime
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.models.device_token import DeviceToken
 from app.models.enums import ShopProductStatus
+from app.models.new_accent import StyleProfile
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
 from app.models.user import User
-from app.services import feed_profile, push_service, shop_look_card, shop_service
+from app.services import feed_profile, push_service, shop_look_card, shop_service, taste_push
 from app.services.geo import CITY_TZ as CITY_TZ
 from app.services.geo import local_now as local_now
 from app.services.storage import StorageProvider
@@ -292,13 +293,19 @@ async def find_similar(
 
 
 async def _candidates(session: AsyncSession) -> list[tuple[int, str | None]]:
-    """Люди с сохранённым в Shop, живые, с согласием и токеном устройства."""
+    """Люди с сохранённым в Shop или собранным мудбордом (пуши о вкусе, волна 3), живые, с
+    согласием и токеном устройства."""
     rows = (
         await session.execute(
             select(User.id, User.city).where(
                 User.deleted_at.is_(None),
                 User.trans_border_consent.is_(True),
-                User.id.in_(select(ShopFavorite.user_id).distinct()),
+                or_(
+                    User.id.in_(select(ShopFavorite.user_id).distinct()),
+                    User.id.in_(
+                        select(StyleProfile.user_id).where(StyleProfile.completed_at.is_not(None))
+                    ),
+                ),
                 User.id.in_(select(DeviceToken.user_id).distinct()),
             )
         )
@@ -426,4 +433,9 @@ async def _one(
                 stats["gone"] += 1
                 return True
             return False
+    # Волна 3, шаг 6: о вкусе — последними и только в будни (сохранённое важнее).
+    if local.weekday() < 5:
+        return await taste_push.try_send(
+            sm, redis, uid=uid, day=day, now=datetime.now(UTC), stats=stats
+        )
     return False

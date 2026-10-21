@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, WatchError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -68,12 +68,49 @@ async def _rebuild(
     part: str,
     force: bool,
 ) -> None:
-    async with sm() as session:
-        used = await spent_in_db(session, user_id=user_id, period_key=period_key, part=part)
-    if force:
-        await redis.set(key, used)
-    else:
+    if not force:
+        async with sm() as session:
+            used = await spent_in_db(session, user_id=user_id, period_key=period_key, part=part)
         await redis.set(key, used, nx=True)
+        return
+    # Перезапись поверх ключа (security L-1 волны 0): только если ключ не тронули, пока мы
+    # считали журнал. Иначе `SET` стёр бы `INCRBY` параллельной цепочки, ещё не легший в журнал, и
+    # бюджет ушёл бы в перерасход на шаг. `WATCH` → журнал → `MULTI SET`: чужое списание между
+    # ними обрывает `EXEC`, и мы ничего не переписываем (висящий `INCRBY` умершего процесса
+    # дождётся следующей попытки). Списания одного человека к тому же идут по одной: цепочка
+    # 2.0 одна на человека (`look_tryon:slate:{uid}`), и сам журнал пишется до вызова провайдера.
+    async with redis.pipeline(transaction=True) as pipe:
+        try:
+            await pipe.watch(key)
+            async with sm() as session:
+                used = await spent_in_db(
+                    session, user_id=user_id, period_key=period_key, part=part
+                )
+            pipe.multi()  # type: ignore[no-untyped-call]
+            pipe.set(key, used)
+            await pipe.execute()
+        except WatchError:
+            return
+
+
+async def give_back(
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    period_key: str,
+    part: str,
+    credits: int,
+) -> None:
+    """Вернуть списанное из бюджета (полный сбой провайдера, волна 3, 5.3): компенсирующая строка
+    журнала уже записана вызывающим; здесь — счётчик. `DECRBY` не ниже журнала: ключа нет —
+    пересоберётся из журнала с компенсацией при следующем `take`."""
+    key = budget_key(user_id, period_key, part)
+    try:
+        if await redis.exists(key):
+            await redis.decrby(key, credits)
+    except RedisError:
+        return
 
 
 async def take(

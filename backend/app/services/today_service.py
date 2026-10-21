@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -47,6 +47,7 @@ from app.services import (
     onboarding2_service,
     outfit_service,
     shop_features,
+    style_service,
     tryon_model,
     wardrobe_service,
     weather_score,
@@ -250,10 +251,11 @@ async def _fill_shop_slot(
     look: Look,
     members: list[tuple[LookItem, WardrobeItem]],
     c: Conditions | None = None,
+    style: dict[str, Any] | None = None,
 ) -> None:
     """§27: вещь магазина в образе. Нет обуви — «Не хватает: обувь»; иначе «к образу» (сумка,
     аксессуар, верхний слой). Только товары с пэкшотом и по погоде (`fits_weather`); вчерашняя —
-    не повторяется."""
+    не повторяется. `style` — лупа профиля: её «не хочу» не предлагаем, палитра первой."""
     slots = {li.slot for li, _wi in members}
     groups = [wi.group_key for _li, wi in members if wi.group_key]
     missing = LookSlot.FOOTWEAR if LookSlot.FOOTWEAR not in slots else None
@@ -272,7 +274,7 @@ async def _fill_shop_slot(
     # отсеяла всё, что он дал, — исключаем отсеянное и спрашиваем снова: иначе одна летняя вещь в
     # сохранённом оставляла образ без вещи магазина (владелец 19.10).
     excluded = [int(yesterday)] if yesterday else []
-    seen_any = off_weather = False
+    seen_any = off_weather = avoided = False
     for _round in range(SLOT_ROUNDS):
         res = await catalog_fill.fill(
             session,
@@ -282,8 +284,10 @@ async def _fill_shop_slot(
             limit=12,
             exclude_ids=excluded,
             packshot_only=True,
+            style=style,
         )
         if not res.products:
+            avoided = res.reason == "avoid"
             break
         seen_any = True
         rows = {
@@ -314,7 +318,15 @@ async def _fill_shop_slot(
         "catalog_fill",
         props={
             "result": "none",
-            "reason": ("weather" if off_weather else "no_packshot" if seen_any else "no_products"),
+            "reason": (
+                "weather"
+                if off_weather
+                else "no_packshot"
+                if seen_any
+                else "avoid"
+                if avoided
+                else "no_products"
+            ),
             "slot": "missing" if missing is not None else "to_look",
         },
         actor=user.id,
@@ -358,6 +370,7 @@ async def grow_wardrobe(
     settings: Settings,
     user: User,
     day: date,
+    style: dict[str, Any] | None = None,
 ) -> Grown:
     """§5.1 «рост со Шкафом»: пока своих вещей меньше 3, Шкаф растёт из отмеченного по вещи в день
     (нет подходящего отмеченного — добор каталога с пэкшотом). Без этого у новенькой после входа в
@@ -390,7 +403,7 @@ async def grow_wardrobe(
             if prod is not None and prod.id not in have:
                 picks.append(prod)
     else:
-        for prod in await _grow_candidates(session, user, rows, have):
+        for prod in await _grow_candidates(session, user, rows, have, style):
             group = await onboarding2_service._group_of(session, prod)
             if not group:
                 continue
@@ -419,10 +432,14 @@ async def grow_wardrobe(
 
 
 async def _grow_candidates(
-    session: AsyncSession, user: User, rows: list[WardrobeItem], have: set[int]
+    session: AsyncSession,
+    user: User,
+    rows: list[WardrobeItem],
+    have: set[int],
+    style: dict[str, Any] | None = None,
 ) -> list[ShopProduct]:
     """Кандидаты роста: сначала отмеченное (последнее первым), потом добор каталога под основные
-    слоты и «к образу». Только с пэкшотом и чего ещё нет в Шкафу."""
+    слоты и «к образу». Только с пэкшотом и чего ещё нет в Шкафу; добор — мимо её «не хочу»."""
     out: list[ShopProduct] = []
     saved = await session.scalars(
         select(ShopProduct)
@@ -453,6 +470,7 @@ async def _grow_candidates(
             limit=3,
             exclude_ids=list(have),
             packshot_only=True,
+            style=style,
         )
         out.extend(res.products)
     seen: set[int] = set()
@@ -518,8 +536,11 @@ async def open_today(
 
     own = GROW_UNTIL_OWN
     grown: list[int] = []
+    # Лупа профиля — один раз на открытие: рост Шкафа и вещь магазина в образе (4.2).
+    lens: dict[str, Any] | None = None
     if not await daily_look_service.existing(session, user.id, day):
-        g = await grow_wardrobe(session, storage, settings, user, day)
+        lens = await style_service.lens_for(session, redis, user.id)
+        g = await grow_wardrobe(session, storage, settings, user, day, lens)
         own, grown = g.own, g.added
     orphaned: list[str] = []
     picked = await daily_look_service.slate(
@@ -558,7 +579,7 @@ async def open_today(
         )
         if _wants_week(day, opens, has_photo, int(in_wardrobe or 0), last):
             look.kind = "week"
-        await _fill_shop_slot(session, user, look, members, c)
+        await _fill_shop_slot(session, user, look, members, c, lens)
 
     tryon = tryon_of(look)
     wall_hint = False

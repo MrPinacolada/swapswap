@@ -82,7 +82,15 @@ async def test_birth_date_sign_and_delete(api: httpx.AsyncClient, sm: SM, accent
     r = await api.put("/users/me/birth", headers=h, json={"day": 1, "month": 11})
     assert r.status_code == 200 and r.json()["sun_sign"] == "scorpio"
     r = await api.put("/users/me/birth", headers=h, json={"sun_sign": "leo"})
-    assert r.json() == {"day": None, "month": None, "year": None, "sun_sign": "leo"}
+    assert r.json() == {
+        "day": None,
+        "month": None,
+        "year": None,
+        "sun_sign": "leo",
+        "venus_sign": None,
+        "venus_candidates": None,
+        "source": "sign",
+    }
     assert (await api.delete("/users/me/birth", headers=h)).status_code == 204
     async with sm() as s:
         u = await s.get(User, uid)

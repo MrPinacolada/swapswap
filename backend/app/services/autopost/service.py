@@ -27,7 +27,7 @@ import re
 import secrets
 import string
 import zipfile
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -35,8 +35,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 from redis.asyncio import Redis
-from sqlalchemy import and_, case, func, literal, or_, select, update
-from sqlalchemy import false as sa_false
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy import true as sa_true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -71,7 +70,14 @@ from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas import autopost as schemas
-from app.services import audit_service, ops_notify, outfit_service, shop_media, shop_service
+from app.services import (
+    audit_service,
+    ops_notify,
+    outfit_service,
+    shop_media,
+    shop_service,
+    style_feed,
+)
 from app.services import weather as weather_mod
 from app.services.autopost import (
     geometry,
@@ -2246,20 +2252,7 @@ def _zodiac_rank_sql(p: zodiac.Profile) -> ColumnElement[Any]:
     `ZODIAC_PER_GROUP * 6` по популярности заполняли вещи с одним совпадением по цвету (чёрное
     есть у каждого магазина), а сильные по стилю и материалу в него не попадали вовсе (прогон на
     деве 16.10: у Скорпиона 0 сильных верхов при размеченных)."""
-
-    def any_of(axis: str, values: Iterable[str]) -> ColumnElement[bool]:
-        conds = [fashion_vocab.matches_sql(axis, v) for v in sorted(values)]
-        return or_(*conds) if conds else sa_false()
-
-    weighted = (
-        (0.5, fashion_vocab.AXIS_STYLE, p.styles),
-        (0.3, fashion_vocab.AXIS_MATERIAL, p.materials),
-        (0.2, fashion_vocab.AXIS_COLOR, p.colors),
-    )
-    total: ColumnElement[Any] = literal(0.0)
-    for weight, axis, values in weighted:
-        total = total + case((any_of(axis, values), literal(weight)), else_=literal(0.0))
-    return total
+    return style_feed.sign_rank_sql(p)
 
 
 async def _zodiac_pool_extra(

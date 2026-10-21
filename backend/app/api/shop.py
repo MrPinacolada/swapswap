@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Query, Response
@@ -74,6 +74,7 @@ from app.services import (
     shop_search,
     shop_service,
     shop_signal_service,
+    style_service,
     wardrobe_home,
     wardrobe_service,
     weather,
@@ -192,6 +193,10 @@ async def feed(
     groups: Annotated[list[FeedGroup] | None, Query(max_length=7)] = None,
     # Волна 2, «Похожие» (13ж): лента того же атомика, что у товара. Сам товар в выдачу не идёт.
     similar_to: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    # Волна 3, «В твоём направлении» (4.3): вес стиль-профиля усилен, «не хочу» — фильтром.
+    style: Annotated[bool, Query()] = False,
+    # «В духе знака» — кнопка на карте знака: профиль знака вверх, «не подходит» — фильтром.
+    sign: Annotated[bool, Query()] = False,
 ) -> ShopFeedPage:
     # Security 24.09 (M-3): каждая страница считает оконную функцию по всему каталогу — чтение
     # под тем же лимитером, что запись, своим действием и своим (щедрее) потолком.
@@ -224,6 +229,14 @@ async def feed(
         length=length,
         q=_search_text(search_query),
     )
+    # Волна 3: мудборд и знак — только во взрослой ленте и только в 2.0 (лупа живёт в Valkey, в
+    # базу страница не ходит). Детская лента — не про её стиль.
+    s = get_settings()
+    lens: dict[str, Any] | None = None
+    sign_key: str | None = None
+    if s.style_feed_enabled and s.new_accent_enabled and position == "main":
+        lens = await style_service.lens_for(session, redis, user.id)
+        sign_key = user.sun_sign
     page = await shop_service.feed(
         session,
         user_id=user.id,
@@ -236,6 +249,10 @@ async def feed(
         session_id=analytics.session_hash(token),
         redis=redis,
         service_account=bool(user.is_seed or user.is_moderator),
+        style_lens=lens,
+        sign_key=sign_key,
+        style_focus=style and lens is not None and not sign,
+        sign_focus=sign and sign_key is not None,
     )
     if similar_to is not None:
         # «Похожие на это платье» без самого платья: оно уже на экране под шапкой.
@@ -633,6 +650,13 @@ async def skip(
                 body=body,
                 redis=redis,
             )
+    if gesture != "dismiss" and await shop_service.tried_on_recently(
+        session, user_id=user.id, product_id=product_id
+    ):
+        # Волна 3 (5.4): пролистнутая примеренная за 7 дней — не отказ. Она её уже видела на
+        # себе; рядом с клиентским правилом волны 2 это серверная страховка. Крестик — пишем.
+        await session.commit()
+        return Response(status_code=204)
     # M14: тело необязательное — голый POST старых линий OTA даёт filtered = NULL (полный вес).
     _until, fresh = await shop_service.skip(
         session,
@@ -813,6 +837,21 @@ async def missed(user: CurrentUser) -> list[ShopMissedRead]:
     (`06-build-plan.md` §4), их полка просто пустеет."""
     _ = user
     return []
+
+
+@router.delete(
+    "/hidden",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(require_new_accent_enabled)],
+)
+async def unhide_all(user: CurrentUser, session: SessionDep, redis: RedisDep) -> Response:
+    """«Вернуть скрытое» на «Что учитываю в образах» (волна 3, 4.4): все скрытые товары снова
+    в ленте. Журнал решений не трогаем — это история."""
+    await _limit(redis, user.id, "reclaim")
+    await shop_service.unhide_all(session, user_id=user.id)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.post("/products/{product_id}/reclaim", status_code=204, response_class=Response)

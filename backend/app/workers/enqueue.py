@@ -124,6 +124,35 @@ async def enqueue_daily_render(
     await pool.enqueue_job("run_daily_look_render", user_id, look_id, model_key, plan, mode)
 
 
+async def enqueue_tryon_saved(
+    user_id: int,
+    look_id: int,
+    body_key: str,
+    plan: list[dict[str, object]],
+    charge: str,
+    budget_ctx: dict[str, object] | None,
+    surface: str,
+    product_id: int | None,
+    mode: str,
+) -> None:
+    """Волна 3 (5.2): примерка одной вещи фоном. Одна задача на образ (`_job_id`): повтор того же
+    запроса не ставит вторую цепочку."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "run_tryon_saved",
+        user_id,
+        look_id,
+        body_key,
+        plan,
+        charge,
+        budget_ctx,
+        surface,
+        product_id,
+        mode,
+        _job_id=f"tryon_saved:{look_id}",
+    )
+
+
 async def enqueue_onboarding_tryon(user_id: int, look_id: int, members: list[list[object]]) -> None:
     """SWAP 2.0, волна 1 (§2.4): примерка входа. Перенос вещей магазина в Шкаф и цепочка — в
     воркере под локом образа дня (`workers/onboarding.py`)."""

@@ -47,7 +47,7 @@ from app.core.ratelimit import RateLimited, Window, enforce
 from app.core.redis import redis
 from app.models.device_token import DeviceToken
 from app.models.user import User
-from app.services import analytics, geo, push_copy
+from app.services import analytics, geo, presence, push_copy
 from app.services.push import (
     NO_TRANSPORT,
     PushOutcome,
@@ -285,6 +285,7 @@ async def notify(
     rate_limit: bool = False,
     body: str | None = None,
     window_checked: bool = False,
+    skip_active: bool = False,
 ) -> NotifyResult:
     """Отправить no-PD пуш перечисленным получателям. Никогда не бросает.
 
@@ -304,6 +305,9 @@ async def notify(
     получателя (пуши по сохранённому в Shop: 9–11 местного), и тихие часы по Москве здесь не
     проверяются. Иначе для городов восточнее UTC+4 всё окно попадало в московскую ночь, и пуш не
     уходил никогда (tester 05.10, H-2).
+
+    `skip_active` — не слать тем, кто сейчас в приложении (`presence`, волна 3: готовая примерка
+    и так придёт в ленту следующей карточкой).
     """
     try:
         return await _notify(
@@ -315,6 +319,7 @@ async def notify(
             rate_limit=rate_limit,
             body=body,
             window_checked=window_checked,
+            skip_active=skip_active,
         )
     except Exception:  # noqa: BLE001 — пуш best-effort, запрос он не ломает никогда
         _log.warning("push fanout failed for %s", event_type, exc_info=True)
@@ -373,8 +378,12 @@ async def _notify(
     rate_limit: bool,
     body: str | None = None,
     window_checked: bool = False,
+    skip_active: bool = False,
 ) -> NotifyResult:
     ids = list(dict.fromkeys(uid for uid in user_ids if uid))  # де-дуп, порядок сохраняем
+    if ids and skip_active:
+        here = await presence.active(redis, ids)
+        ids = [uid for uid in ids if uid not in here]
     if not ids:
         return NotifyResult()
     settings = get_settings()

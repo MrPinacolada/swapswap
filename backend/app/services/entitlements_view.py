@@ -72,6 +72,12 @@ async def build(
         openings_left = max(0, entitlements.free_openings(own) - used_openings)
         wall, wall_tomorrow = openings_left == 0, openings_left == 1
         sign_left, _, _ = await left("tryon_sign")
+        # Волна 3 (5.3): бесплатная под знак — раз на НОМЕР; после перерегистрации бюджет новый,
+        # а маркер тот же, и кнопка не должна обещать то, что `claim` не отдаст.
+        if sign_left and await free_grants.was_granted(
+            session, settings, phone=user.phone, kind="tryon_sign"
+        ):
+            sign_left = 0
         tryon_sign_left = sign_left
 
     limits = LIMITS[state.plan]

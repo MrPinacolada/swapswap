@@ -1,0 +1,415 @@
+"""Примерка одной вещи фоном (SWAP 2.0, волна 3, `14-wave3-spec.md` 5.2–5.4): один серверный вход
+для ленты, экрана товара, карточки образа и «Примерить на себе» в карте знака.
+
+Порядок проверок (5.2): повтор того же `req_id` → предохранитель провайдера → фигура и согласие →
+цель примеряется → дневной потолок → одна цепочка на человека (общий лок со слейтом «Сегодня») →
+источник оплаты (5.3) → очередь. Не встала очередь — 503 и возврат списанного.
+
+Источники оплаты по порядку: бесплатная под знак (`tryon_sign`, только в карте знака и только у
+бесплатного тарифа, маркер номера `free_grants`) → часть `tryon` бюджета тарифа → кошелёк D-55
+TRYON → 402 `no_credits`. Бюджет списывается пошагово в воркере (`workers/look_tryon`), здесь —
+только предпроверка «хватит на вызов»; D-55 — здесь, своей быстрой транзакцией.
+
+Результат — `Look(kind='tryon')` с одной вещью: товар ложится в Шкаф строкой `SHOP_PRODUCT`, как
+«В шкаф», сердце не ставится и сигнал вкусу не пишется (5.4: награды за примерку — после данных).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, cast
+
+from redis.asyncio import Redis
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core import ratelimit
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.models.category import Category
+from app.models.enums import CreditWallet, LookSlot
+from app.models.look import Look
+from app.models.look_item import LookItem
+from app.models.shop import ShopProduct, ShopStore
+from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
+from app.schemas.tryon_saved import (
+    TryonCounterRead,
+    TryonFunding,
+    TryonSavedIn,
+    TryonSavedRead,
+    TryonState,
+)
+from app.services import (
+    billing_service,
+    budget,
+    consent_gate,
+    entitlements,
+    fashn_credits,
+    free_grants,
+    look_tryon,
+    model_presets,
+    shop_service,
+    tryon_model,
+    wardrobe_home,
+    wardrobe_service,
+)
+from app.services.autopost import wording
+from app.services.storage import StorageProvider
+from app.workers import look_tryon as chain
+
+POLL_AFTER_MS: Final = 4000
+#: Готовое ждёт показа в ленте не дольше суток: дальше «Примерка готова» уже не новость.
+PENDING_WINDOW: Final = timedelta(hours=24)
+#: Группа вещи → слот цепочки. Обувь, сумки, аксессуары не примеряются (как сейчас).
+SLOT_OF_GROUP: Final[dict[str, LookSlot]] = {
+    "TOPS": LookSlot.TOP,
+    "BOTTOMS": LookSlot.BOTTOM,
+    "DRESSES": LookSlot.DRESS,
+    "OUTERWEAR": LookSlot.OUTERWEAR,
+}
+_LIFE_TTL: Final = timedelta(days=400)
+_PAID_TAIL: Final = timedelta(days=7)
+
+Enqueue = Callable[..., Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class Funding:
+    charge: str
+    label: TryonFunding
+    budget_ctx: dict[str, Any] | None
+    counter: TryonCounterRead | None
+
+
+def _not_tryable() -> AppError:
+    return AppError("tryon_not_available", "Эту вещь нельзя примерить виртуально.", 422)
+
+
+def figure(user: User, settings: Settings) -> tryon_model.ModelSource:
+    """Её фигура: выбранная (своё фото или готовая), иначе готовая по размеру верха (решение
+    19.10, выбор XS–XL не показываем). Нет ни фигуры, ни размера — 409 `model_required`."""
+    chosen = tryon_model.resolve(user, settings)
+    if chosen is not None:
+        return chosen
+    key = model_presets.for_size(user.size_top)
+    if key is None:
+        raise AppError("model_required", "Сначала добавь фото или размер.", 409)
+    return tryon_model.ModelSource(
+        key=key, is_preset=True, generation_mode=settings.tryon_generation_mode_preset
+    )
+
+
+async def _budget_ctx(
+    session: AsyncSession,
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    user: User,
+    part: str,
+    credits_per_call: int,
+    now: datetime,
+) -> tuple[dict[str, Any], TryonCounterRead] | None:
+    """Контекст бюджета части, если на вызов хватает; иначе `None`. Списывает воркер."""
+    state = await entitlements.plan_of(session, user.id)
+    total = entitlements.total_credits(state, part, own_items_added=user.own_items_added)
+    if total <= 0:
+        return None
+    key = entitlements.period_key(state, part, registered_at=user.created_at, now=now)
+    allow = entitlements.allowance(
+        total, part=part, state=state, now=now, credits_per_call=credits_per_call
+    )
+    used = await budget.spent(redis, sm, user_id=user.id, period_key=key, part=part)
+    if allow - used < credits_per_call:
+        return None
+    expire = (
+        state.period_end + _PAID_TAIL
+        if state.plan != "free" and state.period_end is not None
+        else now + _LIFE_TTL
+    )
+    ctx = {
+        "part": part,
+        "period_key": key,
+        "plan": state.plan,
+        "allowance": allow,
+        "expire_at": expire.isoformat(),
+    }
+    counter = TryonCounterRead(
+        left=max(0, (allow - used) // credits_per_call - 1), total=total // credits_per_call
+    )
+    return ctx, counter
+
+
+async def _fund(
+    session: AsyncSession,
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    user: User,
+    surface: str,
+    mode: str,
+) -> Funding:
+    now = datetime.now(UTC)
+    cpc = fashn_credits.credits_for(mode, settings)
+    if surface == "stars":
+        # Бесплатная под знак: бюджет части `tryon_sign` (у платных он 0 — их ведёт `tryon`) и
+        # маркер номера (перерегистрация и смена знака её не возвращают). Маркер — в транзакции
+        # запроса: откат запроса откатывает и его.
+        got = await _budget_ctx(session, redis, sm, user, "tryon_sign", cpc, now)
+        if got is not None and await free_grants.claim(
+            session, settings, phone=user.phone, kind="tryon_sign"
+        ):
+            return Funding(chain.SIGN_GRANT_CHARGE, "free", got[0], got[1])
+    got = await _budget_ctx(session, redis, sm, user, "tryon", cpc, now)
+    if got is not None:
+        return Funding(chain.BUDGET_CHARGE, "budget", got[0], got[1])
+    key = uuid.uuid4().hex
+    left = await billing_service.spend(sm, settings, user.id, key, CreditWallet.TRYON)
+    return Funding(
+        chain.spend_token(CreditWallet.TRYON, key),
+        "d55",
+        None,
+        TryonCounterRead(left=left, total=left),
+    )
+
+
+async def _undo_spend(sm: async_sessionmaker[AsyncSession], user_id: int, charge: str) -> None:
+    if charge.startswith("spend:"):
+        wallet, key = chain._spent_from(charge)
+        await billing_service.revert_spend(sm, user_id, key, wallet)
+
+
+def _word(category_key: str | None) -> str | None:
+    word = wording.category_singular(category_key)
+    return wardrobe_home._ACCUSATIVE.get(word, word) if word else None
+
+
+async def read(
+    session: AsyncSession, storage: StorageProvider, *, user_id: int, look: Look
+) -> TryonSavedRead:
+    members = (await _members(session, look.id)).get(look.id, [])
+    wi = members[0][1] if members else None
+    store: str | None = None
+    if wi is not None and wi.shop_product_id is not None:
+        store = await session.scalar(
+            select(ShopStore.name)
+            .join(ShopProduct, ShopProduct.store_id == ShopStore.id)
+            .where(ShopProduct.id == wi.shop_product_id)
+        )
+    return TryonSavedRead(
+        look_id=look.id,
+        state=cast("TryonState", look.render_state or "queued"),
+        poll_after_ms=POLL_AFTER_MS,
+        result_url=storage.url(look.tryon_result_key) if look.tryon_result_key else None,
+        seen=look.surfaced_at is not None,
+        product_id=wi.shop_product_id if wi is not None else None,
+        wardrobe_item_id=wi.id if wi is not None else None,
+        word=_word(wi.category_key) if wi is not None else None,
+        store=store,
+    )
+
+
+async def _members(
+    session: AsyncSession, look_id: int
+) -> dict[int, list[tuple[LookItem, WardrobeItem]]]:
+    from app.services import look_service  # noqa: PLC0415 — цикл импорта через wardrobe_service
+
+    return await look_service.members_for(session, [look_id])
+
+
+async def _owned_tryon(session: AsyncSession, user_id: int, look_id: int) -> Look:
+    look = await session.get(Look, look_id)
+    if look is None or look.user_id != user_id or look.kind != "tryon":
+        raise AppError("not_found", "Примерка не найдена.", 404)
+    return look
+
+
+async def get(
+    session: AsyncSession, storage: StorageProvider, *, user_id: int, look_id: int
+) -> TryonSavedRead:
+    look = await _owned_tryon(session, user_id, look_id)
+    return await read(session, storage, user_id=user_id, look=look)
+
+
+async def pending(
+    session: AsyncSession, storage: StorageProvider, *, user_id: int
+) -> list[TryonSavedRead]:
+    """Восстановление после выгрузки приложения: идущие и готовые, ещё не показанные в ленте."""
+    since = datetime.now(UTC) - PENDING_WINDOW
+    looks = (
+        await session.scalars(
+            select(Look)
+            .where(
+                Look.user_id == user_id,
+                Look.kind == "tryon",
+                Look.created_at > since,
+                Look.surfaced_at.is_(None),
+                Look.render_state.in_(("queued", "rendering", "ready")),
+            )
+            .order_by(Look.id.desc())
+            .limit(5)
+        )
+    ).all()
+    return [await read(session, storage, user_id=user_id, look=lk) for lk in looks]
+
+
+async def mark_seen(session: AsyncSession, *, user_id: int, look_id: int) -> None:
+    look = await _owned_tryon(session, user_id, look_id)
+    if look.surfaced_at is None:
+        look.surfaced_at = datetime.now(UTC)
+
+
+async def _target(
+    session: AsyncSession,
+    storage: StorageProvider,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    body: TryonSavedIn,
+) -> tuple[WardrobeItem, LookSlot, bool]:
+    """Вещь цели в Шкафу и её слот. Товар магазина ложится в Шкаф строкой `SHOP_PRODUCT`, как «В
+    шкаф» (тот же сервис, та же квота платного пэкшота). Третье — создана ли строка сейчас."""
+    if body.target.product_id is not None:
+        prod, group, _frame = await shop_service.tryon_target(
+            session, product_id=body.target.product_id
+        )
+        slot = SLOT_OF_GROUP.get(group)
+        if slot is None:
+            raise _not_tryable()
+        wi, created = await wardrobe_service.add_shop_product(
+            session,
+            storage,
+            user_id=user.id,
+            product=prod,
+            max_dim=settings.image_max_dimension,
+            max_photo_bytes=settings.max_photo_bytes,
+            charge_quota=lambda paid: ratelimit.enforce_wardrobe_shop_quota(
+                redis, settings, user_id=user.id, paid=paid
+            ),
+        )
+        return wi, slot, created
+    assert body.target.wardrobe_item_id is not None  # noqa: S101 — валидатор схемы
+    wi = await wardrobe_service.get_owned_item(
+        session, user_id=user.id, wardrobe_item_id=body.target.wardrobe_item_id
+    )
+    group = wi.group_key or await session.scalar(
+        select(Category.group_key).where(Category.key == wi.category_key)
+    )
+    slot = SLOT_OF_GROUP.get(group or "")
+    if slot is None:
+        raise _not_tryable()
+    return wi, slot, False
+
+
+async def start(
+    session: AsyncSession,
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    storage: StorageProvider,
+    settings: Settings,
+    user: User,
+    body: TryonSavedIn,
+    *,
+    enqueue: Enqueue,
+    enqueue_bg: Callable[[int], Awaitable[None]],
+) -> tuple[TryonSavedRead, bool]:
+    """Запуск. Второе значение — создан ли запуск сейчас (202) или это повтор (200)."""
+    req = str(body.req_id)
+    again = await session.scalar(
+        select(Look).where(Look.user_id == user.id, Look.client_req_id == req)
+    )
+    if again is not None:
+        return await read(session, storage, user_id=user.id, look=again), False
+    if await chain.breaker_open(redis):
+        raise AppError("tryon_unavailable", "Примерка сейчас недоступна, попробуй позже.", 503)
+    src = figure(user, settings)
+    if not consent_gate.foreign_allowed(user, "tryon_body", body_key=src.key):
+        raise AppError(
+            "trans_border_consent_required",
+            "Чтобы примерить на своём фото, включи согласие на обработку фото за рубежом.",
+            403,
+        )
+    await ratelimit.enforce_look_tryon_quota(redis, settings, user_id=user.id)
+
+    lock = chain.saved_lock_key(user.id)
+    if not await redis.set(lock, "starting", nx=True, ex=chain.SAVED_LOCK_TTL):
+        busy = await redis.get(lock)
+        raise AppError(
+            "tryon_in_progress",
+            "Примерка уже идёт, покажу, как будет готово.",
+            429,
+            details={"look_id": int(busy)} if busy and busy.isdigit() else None,
+        )
+    spent: Funding | None = None
+    try:
+        wi, slot, created = await _target(session, storage, redis, settings, user, body)
+        plan = look_tryon.build_plan([(slot, wi)])
+        if not plan:
+            raise _not_tryable()
+        funding = await _fund(session, redis, sm, settings, user, body.surface, src.generation_mode)
+        spent = funding
+        look = Look(
+            user_id=user.id,
+            kind="tryon",
+            client_req_id=req,
+            render_state="queued",
+            tryon_charge_refunded=False,
+        )
+        session.add(look)
+        await session.flush()
+        session.add(LookItem(look_id=look.id, wardrobe_item_id=wi.id, slot=slot))
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        if spent is not None:
+            await _undo_spend(sm, user.id, spent.charge)
+        with contextlib.suppress(Exception):
+            await redis.delete(lock)
+        raise
+    with contextlib.suppress(Exception):
+        await redis.set(lock, str(look.id), xx=True, ex=chain.SAVED_LOCK_TTL)
+    with contextlib.suppress(Exception):
+        await chain.park_charge(redis, look.id, funding.charge, funding.budget_ctx)
+    if created:
+        with contextlib.suppress(Exception):
+            await enqueue_bg(wi.id)
+    try:
+        await enqueue(
+            user.id,
+            look.id,
+            src.key,
+            [
+                {
+                    "wardrobe_item_id": s.wardrobe_item_id,
+                    "slot": s.slot.value,
+                    "fashn_category": s.fashn_category,
+                    "garment_key": s.garment_key,
+                }
+                for s in plan
+            ],
+            funding.charge,
+            funding.budget_ctx,
+            body.surface,
+            wi.shop_product_id,
+            src.generation_mode,
+        )
+    except Exception as exc:
+        # Очередь легла после списания: возвращаем списанное, образ — «не вышло», лок снят.
+        await _undo_spend(sm, user.id, funding.charge)
+        if funding.charge == chain.SIGN_GRANT_CHARGE:
+            async with sm() as s2, s2.begin():
+                await free_grants.release(s2, settings, phone=user.phone, kind="tryon_sign")
+        async with sm() as s2, s2.begin():
+            await s2.execute(update(Look).where(Look.id == look.id).values(render_state="failed"))
+        with contextlib.suppress(Exception):
+            await redis.delete(lock)
+        raise AppError(
+            "tryon_enqueue_failed", "Не получилось запустить примерку. Попробуй ещё раз.", 503
+        ) from exc
+    out = await read(session, storage, user_id=user.id, look=look)
+    out.funding = funding.label
+    out.counter = funding.counter
+    return out, True

@@ -126,6 +126,10 @@ class Look(Base, IdCreatedMixin):
         SmallInteger, nullable=False, default=0, server_default="0"
     )
     video_state: Mapped[str | None] = mapped_column(String(12))
+    # ── SWAP 2.0, волна 3 (m14) ── фоновая примерка на сохранённой фигуре: ключ повтора запроса
+    # (`POST /tryon/saved`, одно списание на ключ) и отметка «готовая уже показана в ленте».
+    client_req_id: Mapped[str | None] = mapped_column(String(36))
+    surfaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -134,6 +138,13 @@ class Look(Base, IdCreatedMixin):
         # Выборка «слейт на сегодня» и «что показывали за последние дни» — обе по (юзер, дата).
         # Частичный: сохранённых образов это не касается, а их подавляющее большинство строк.
         # Частичный: источник есть только у копий, а их единицы на фоне всех образов.
+        Index(
+            "uq_looks_user_client_req",
+            "user_id",
+            "client_req_id",
+            unique=True,
+            postgresql_where=text("client_req_id IS NOT NULL"),
+        ),
         Index(
             "uq_look_copy_source",
             "user_id",
@@ -148,7 +159,7 @@ class Look(Base, IdCreatedMixin):
             postgresql_where=text("daily_on IS NOT NULL"),
         ),
         CheckConstraint(
-            "kind IN ('manual', 'daily', 'week', 'onboarding', 'stylist', 'stars')",
+            "kind IN ('manual', 'daily', 'week', 'onboarding', 'stylist', 'stars', 'tryon')",
             name="ck_looks_kind",
         ),
         CheckConstraint(

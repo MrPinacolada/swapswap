@@ -34,6 +34,9 @@ export const PRODUCT_OPEN_SOURCES = [
   'search',
   'store',
   'deeplink',
+  // Волна 3: «Не хватает …» в карте знака, «Вещи в твоём направлении» на результате мудборда.
+  'stars',
+  'mood',
 ] as const;
 export type ProductOpenSource = (typeof PRODUCT_OPEN_SOURCES)[number];
 export type ProductOpenProps = { source: ProductOpenSource };

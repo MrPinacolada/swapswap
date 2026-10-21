@@ -31,6 +31,12 @@ import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
 import { ShopProduct2Screen } from '../screens/shop2/ShopProduct2Screen';
 import { AllLooks2Screen } from '../screens/wardrobe2/AllLooks2Screen';
 import { LookCard2Screen } from '../screens/wardrobe2/LookCard2Screen';
+import { MoodResultScreen } from '../screens/style/MoodResultScreen';
+import { MoodScreen } from '../screens/style/MoodScreen';
+import { StarsBoundaryScreen } from '../screens/style/StarsBoundaryScreen';
+import { StarsCardScreen } from '../screens/style/StarsCardScreen';
+import { StarsDateScreen } from '../screens/style/StarsDateScreen';
+import { StyleExplainScreen } from '../screens/style/StyleExplainScreen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
@@ -195,6 +201,14 @@ export function RootNavigator() {
             <>
               <Stack.Screen name="LookCard2" component={LookCard2Screen} />
               <Stack.Screen name="AllLooks2" component={AllLooks2Screen} />
+              {/* Волна 3: звёзды — дата или знак, граница Венеры, карта знака. */}
+              <Stack.Screen name="StarsDate" component={StarsDateScreen} />
+              <Stack.Screen name="StarsBoundary" component={StarsBoundaryScreen} />
+              <Stack.Screen name="StarsCard" component={StarsCardScreen} />
+              <Stack.Screen name="StyleExplain" component={StyleExplainScreen} />
+              {/* Мудборд: колода и вопросы (жест назад выключен — свайп по колоде), результат. */}
+              <Stack.Screen name="Mood" component={MoodScreen} options={{ gestureEnabled: false }} />
+              <Stack.Screen name="MoodResult" component={MoodResultScreen} />
             </>
           ) : null}
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}

@@ -78,6 +78,21 @@ export type RootStackParamList = {
   // SWAP 2.0, волна 2: карточка образа (11г) и «Все образы» (11в) Шкафа 2.0.
   LookCard2: { lookId: number };
   AllLooks2: undefined;
+  // SWAP 2.0, волна 3 (`14-wave3-spec.md` 1.7): дата или знак (Z1, Z1′, Z1а). Начальная дата —
+  // «Изменить дату» с карты; в режиме знака — пусто. `then` — куда после «Готово».
+  StarsDate:
+    | { day?: number | null; month?: number | null; year?: number | null; then?: 'card' | 'back' }
+    | undefined;
+  // Z1″ «Венера на границе»: дата уже сохранена, нужна для текстов выбора.
+  StarsBoundary: { day: number; month: number; year: number; then?: 'card' | 'back' };
+  // Z2 / Z2а / Z2б: карта знака.
+  StarsCard: { from?: 'tab' | 'after_set' } | undefined;
+  // Мудборд (`14-wave3-spec.md` 2.3–2.8): колода и вопросы. `refine` — «Ещё 4 доски» из «Уточнить».
+  Mood: { refine?: 'boards' | 'plant' | 'place' } | undefined;
+  // M11 «Твой профиль»: результат, «Не очень», «Уточнить», сброс.
+  MoodResult: undefined;
+  // 10г «Что учитываю в образах».
+  StyleExplain: undefined;
   // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =
   // draft-режим: лук создаётся на сервере лениво, при первом размещении/имени (Ателье-редизайн).
   // prefillItemId (D-107, §3.7): вход «Собрать образ с этой вещью» из шторки вещи — драфт
@@ -141,7 +156,16 @@ export type TabParamList = {
   Add: undefined;
   Style: undefined;
   // Волна 2: лента с опорой (13к) — из строки «не хватает» Шкафа, «Подобрать к ней», слота «Сегодня».
-  Shops: { query?: ShopsQuery; similar?: ShopsSimilar } | undefined;
+  // Волна 3: «В твоём направлении» — тап по строке на результате мудборда (`seq` — повторный вход).
+  Shops:
+    | {
+        query?: ShopsQuery;
+        similar?: ShopsSimilar;
+        style?: { seq: number };
+        /** «В духе знака» с карты знака: `name` — знак в родительном («Козерога»), `key` — для глифа. */
+        sign?: { seq: number; name: string; key?: string };
+      }
+    | undefined;
 };
 
 /** Лента 13ж «‹ Похожие на это платье»: тот же атомик, признаки исходной вещи (`fixed`). */

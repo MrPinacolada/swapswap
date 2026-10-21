@@ -28,13 +28,37 @@ class FitRead(BaseModel):
     size_shoe: str | None = None
 
 
+SignKey = Literal[
+    "aries",
+    "taurus",
+    "gemini",
+    "cancer",
+    "leo",
+    "virgo",
+    "libra",
+    "scorpio",
+    "sagittarius",
+    "capricorn",
+    "aquarius",
+    "pisces",
+]
+
+
 class BirthRead(BaseModel):
-    """Дата рождения (ПД) и знак Солнца. Год необязателен; знак без даты — «Знаю знак»."""
+    """Дата рождения (ПД) и знаки. Год необязателен; знак без даты — «Знаю знак».
+
+    Дата отдаётся только ей самой (экран «Изменить дату»); в карте знака её нет. Венера на
+    границе (`14-wave3-spec.md` 1.3): `venus_sign` пуст, пока она не выбрала из `venus_candidates`.
+    """
 
     day: int | None = None
     month: int | None = None
     year: int | None = None
     sun_sign: str | None = None
+    venus_sign: str | None = None
+    venus_candidates: list[str] | None = None
+    #: `date` — по дате, `sign` — знак выбран руками, `None` — знака нет.
+    source: Literal["date", "sign"] | None = None
 
 
 class UserRead(BaseModel):

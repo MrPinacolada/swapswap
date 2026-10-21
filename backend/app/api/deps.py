@@ -37,6 +37,7 @@ from app.workers.enqueue import (
     enqueue_remoderation,
     enqueue_shop_photos,
     enqueue_shop_sync_store,
+    enqueue_tryon_saved,
 )
 
 _storage: StorageProvider = make_storage(get_settings())
@@ -50,6 +51,8 @@ ModerationEnqueuer = Callable[[int], Awaitable[None]]
 # §4.1: (user_id, look_id, body_key, plan, charge-токен "" | "quota" | "spend:<key>") →
 # постановка цепочки примерки образа (D-55: лук может списываться из кошелька LOOK).
 LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+#: Волна 3 (5.2): (user, look, тело, план, charge, бюджет, surface, товар, режим).
+TryonSavedEnqueuer = Callable[..., Awaitable[None]]
 # §3.3: (user_id, look_id, model_key, plan, generation_mode) → отрисовка образа дня.
 DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 #: SWAP 2.0, волна 1 (§2.4): (user_id, look_id, [[slot, product_id], …]) → задача входа.
@@ -105,6 +108,8 @@ _SEED_FORBIDDEN_PREFIXES = (
     "/users/me/birth",
     # Волна 1 (§2.3, security M-2): онбординг 2.0 — фото тела и бесплатная примерка входа.
     "/onboarding",
+    # Волна 3 (5.2): фоновая примерка на её фигуре — платный вызов и фото тела.
+    "/tryon/saved",
 )
 _SEED_FORBIDDEN_PATHS = (
     "/users/me/consent",
@@ -425,6 +430,11 @@ def get_look_tryon_enqueuer() -> LookTryOnEnqueuer:
     return enqueue_look_tryon
 
 
+def get_tryon_saved_enqueuer() -> TryonSavedEnqueuer:
+    """Волна 3 (5.2): фоновая примерка одной вещи. Зависимостью, чтобы тесты подменяли очередь."""
+    return enqueue_tryon_saved
+
+
 def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
     """§3.3: отрисовка образа дня на выбранной модели. Отдельно от примерки: без списания,
     модель постоянная, режим рендера зависит от того, чьё фото."""
@@ -485,6 +495,7 @@ RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)
 BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enqueuer)]
 FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
+TryonSavedEnqueueDep = Annotated[TryonSavedEnqueuer, Depends(get_tryon_saved_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
 OnboardingTryonEnqueueDep = Annotated[
     OnboardingTryonEnqueuer, Depends(get_onboarding_tryon_enqueuer)

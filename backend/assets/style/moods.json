@@ -1,0 +1,82 @@
+{
+ "_source": "MoodWords (холст v79); 14-wave3-spec.md 2.5, 3.1",
+ "words": [
+  {
+   "key": "calm",
+   "word": "Спокойная",
+   "styles": {
+    "MINIMAL": 1.0,
+    "CLASSIC": 0.5
+   }
+  },
+  {
+   "key": "composed",
+   "word": "Собранная",
+   "styles": {
+    "CLASSIC": 1.0,
+    "MINIMAL": 0.5
+   }
+  },
+  {
+   "key": "warm",
+   "word": "Тёплая",
+   "styles": {
+    "CASUAL": 0.7,
+    "ROMANTIC": 0.5
+   }
+  },
+  {
+   "key": "bold",
+   "word": "Дерзкая",
+   "styles": {
+    "BOLD": 1.0
+   }
+  },
+  {
+   "key": "gentle",
+   "word": "Нежная",
+   "styles": {
+    "ROMANTIC": 1.0
+   }
+  },
+  {
+   "key": "free",
+   "word": "Свободная",
+   "styles": {
+    "CASUAL": 1.0
+   }
+  },
+  {
+   "key": "strict",
+   "word": "Строгая",
+   "styles": {
+    "CLASSIC": 0.8,
+    "MINIMAL": 0.8
+   }
+  },
+  {
+   "key": "playful",
+   "word": "Игривая",
+   "styles": {
+    "BOLD": 0.5,
+    "ROMANTIC": 0.5,
+    "CASUAL": 0.3
+   }
+  },
+  {
+   "key": "mysterious",
+   "word": "Загадочная",
+   "styles": {
+    "ROMANTIC": 0.6,
+    "BOLD": 0.5
+   }
+  },
+  {
+   "key": "bright",
+   "word": "Яркая",
+   "styles": {
+    "BOLD": 1.0
+   }
+  }
+ ]
+}

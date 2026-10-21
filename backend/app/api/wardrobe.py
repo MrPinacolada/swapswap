@@ -132,6 +132,7 @@ from app.services.autopost import wording
 from app.services.images import process_image_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather import WeatherProvider, WeatherSnapshot
+from app.workers import look_tryon as look_tryon_worker
 
 _settings = get_settings()
 
@@ -301,8 +302,15 @@ def _look_to_read(
     liked_kind: str | None = None,
 ) -> LookRead:
     liked = look.src_look_id is not None
-    origin: Literal["liked", "built"] | None = (
-        "liked" if liked else "built" if look.kind == "manual" and look.daily_on is None else None
+    # Волна 3 (5.4): образ из фоновой примерки одной вещи — «примерка» на полке.
+    origin: Literal["liked", "built", "tryon"] | None = (
+        "liked"
+        if liked
+        else "tryon"
+        if look.kind == "tryon"
+        else "built"
+        if look.kind == "manual" and look.daily_on is None
+        else None
     )
     return LookRead(
         id=look.id,
@@ -1063,6 +1071,28 @@ async def set_tryon_model_preset(
     # Кадр при этом не «замораживается» насовсем: если его ещё НЕТ (цепочка сорвалась, маркер
     # истёк, упёрлись в дневной кап), следующее открытие гардероба честно пробует снова — и уже
     # на текущей фигуре, потому что она берётся в момент постановки.
+    await body_photo.drop_own_photo(storage, old)
+    return _model_read(user, storage)
+
+
+@router.delete("/model", response_model=TryOnModelRead)
+async def delete_tryon_model_photo(
+    user: CurrentUser, session: SessionDep, storage: StorageDep, redis: RedisDep
+) -> TryOnModelRead:
+    """«Удалить моё фото» (волна 3, 5.7): фото тела, кадры кэша цепочки и кадры примерок на нём
+    уходят сразу; образы остаются без кадра; фигура — готовая по размеру. `CurrentUser`: убрать
+    своё фото можно и под баном. Своего фото нет — ничего не делаем, 200."""
+    old, objects = await body_photo.forget_own(session, user=user)
+    await session.commit()
+    if old:
+        # Идущая цепочка на этом фото останавливается с возвратом (ux 20.10).
+        with contextlib.suppress(Exception):
+            await redis.set(
+                look_tryon_worker.FORGOTTEN_KEY.format(key=old),
+                "1",
+                ex=look_tryon_worker.FORGOTTEN_TTL,
+            )
+    await render_cache.drop_objects(storage, objects)
     await body_photo.drop_own_photo(storage, old)
     return _model_read(user, storage)
 

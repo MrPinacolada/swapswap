@@ -37,11 +37,13 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from app.models.enums import LookSlot
 from app.models.wardrobe_item import WardrobeItem
+from app.services import style_dicts
 from app.services.wardrobe_service import AUTO_SUGGEST_GROUPS, GROUP_TO_SLOT, slot_for_group
 from app.services.weather_score import Conditions, score
 
@@ -329,6 +331,7 @@ def generate(
     recently_shown: frozenset[int] = frozenset(),
     seed: int = 0,
     cached_prefixes: frozenset[tuple[int, ...]] = frozenset(),
+    style: Mapping[str, Any] | None = None,
 ) -> list[Outfit]:
     """До `count` разных комбинаций. Меньше — значит больше из этого шкафа не собирается.
 
@@ -340,6 +343,9 @@ def generate(
     """
     if count <= 0:
         return []
+    # Волна 3 SWAP 2.0 (`14-wave3-spec.md` 4.1): с лупой профиля собираем пул пошире и сортируем —
+    # при слейте из одного образа сортировать среди одного кандидата нечего.
+    want = count if not style else max(count, STYLE_POOL)
     by_slot = eligible_by_slot(items, c)
     # noqa: S311 — это не криптография, а воспроизводимая тасовка: тот же seed обязан давать тот
     # же порядок, иначе карточка «Сегодня» менялась бы при каждом обновлении экрана.
@@ -372,8 +378,8 @@ def generate(
     seen: set[frozenset[int]] = set()
     # Ограничение прохода: комбинаций может не хватить, и крутиться до посинения незачем. Три
     # попытки на образ с запасом покрывают дубли при маленьком шкафе.
-    for attempt in range(count * 3):
-        if len(outfits) >= count:
+    for attempt in range(want * 3):
+        if len(outfits) >= want:
             break
         skeleton = SKELETONS[attempt % len(SKELETONS)]
         members: list[tuple[LookSlot, WardrobeItem]] = []
@@ -421,7 +427,19 @@ def generate(
     # Волна 0 SWAP 2.0 (§2.4): вторичный ключ — сколько шагов цепочки уже нарисовано в кэше
     # (`cached_prefixes` — префиксы id-шками от тела наружу). Среди РАВНЫХ по погоде впереди тот,
     # что дешевле дорисовать. Погода и ротация главнее: кэш не фильтрует и не навязывает.
-    outfits.sort(key=lambda o: (-o.weather_score, -_cache_depth(o, cached_prefixes)))
+    #
+    # Волна 3: между ними — совпадение со стиль-профилем (грубо, три уровня, чтобы не спорить с
+    # кэшем). Погода главнее: профиль переставляет только равные по погоде. Без лупы ключ у всех 0,
+    # и порядок побайтно прежний. «Не хочу» у её вещи — вниз, но не вон: на бедном шкафе иначе
+    # пусто.
+    outfits.sort(
+        key=lambda o: (
+            -o.weather_score,
+            -style_bucket(o, style),
+            -_cache_depth(o, cached_prefixes),
+        )
+    )
+    del outfits[count:]
 
     # Ослабленный проход. Жёсткий отсев на бедном шкафе выдаёт пустоту, а пустота не помогает
     # (owner 2026-08-25: «не обязательно 1 в 1 по погоде, если у человека нет вещей»). Добираем
@@ -443,6 +461,7 @@ def generate(
             recently_shown=recently_shown,
             seed=seed,
             cached_prefixes=cached_prefixes,
+            style=style,
         ):
             if len(outfits) >= count:
                 break
@@ -457,6 +476,62 @@ def generate(
                 )
             )
     return outfits
+
+
+#: Волна 3: сколько кандидатов собирать, когда есть лупа профиля (сортировать есть из чего).
+STYLE_POOL = 8
+#: Пороги вёдер совпадения: весь образ в её духе / наполовину / мимо.
+STYLE_STRONG = 0.75
+STYLE_WEAK = 0.4
+#: Цвета палитры профиля: первые — её главные.
+_STYLE_TOP_FAMILIES = 3
+_STYLE_AXES: dict[str, str] = {
+    "silhouette": "silhouette",
+    "fit": "fit",
+    "length": "length",
+    "material_look": "material",
+    "print": "print",
+}
+
+
+def item_style_score(wi: WardrobeItem, lens: Mapping[str, Any]) -> float:
+    """Совпадение вещи с лупой профиля, 0..1: цвет по палитре и признаки по весам осей. Вещь без
+    признаков — 0 (нейтрально, не минус)."""
+    attrs = wi.visual_attrs or {}
+    parts: list[float] = []
+    families: list[str] = list(lens.get("families") or [])
+    color = attrs.get("color_primary")
+    if color and families:
+        top = families[:_STYLE_TOP_FAMILIES]
+        parts.append(1.0 if color in top else 0.6 if color in families else 0.0)
+    axes: Mapping[str, Mapping[str, float]] = lens.get("axes") or {}
+    for attr, axis in _STYLE_AXES.items():
+        value = attrs.get(attr)
+        if value and axes.get(axis):
+            parts.append(float(axes[axis].get(value, 0.0)))
+    tags = attrs.get("style_tags") or []
+    if tags and axes.get("styles"):
+        parts.append(max(float(axes["styles"].get(t, 0.0)) for t in tags))
+    return sum(parts) / len(parts) if parts else 0.0
+
+
+def style_bucket(outfit: Outfit, lens: Mapping[str, Any] | None) -> int:
+    """Грубое совпадение образа с профилем: −1 — в образе её «не хочу», 0 / 1 / 2 — среднее
+    совпадение вещей. Без лупы — 0 у всех."""
+    if not lens:
+        return 0
+    known = style_dicts.DICTS.avoid
+    chips = [known[k] for k in lens.get("avoid") or () if k in known]
+    scores: list[float] = []
+    for _, wi in outfit.members:
+        if any(
+            style_dicts.avoid_hit(chip, attrs=wi.visual_attrs, title=wi.title, group=wi.group_key)
+            for chip in chips
+        ):
+            return -1
+        scores.append(item_style_score(wi, lens))
+    avg = sum(scores) / len(scores) if scores else 0.0
+    return 2 if avg >= STYLE_STRONG else 1 if avg >= STYLE_WEAK else 0
 
 
 #: Слоты, которые идут в цепочку примерки (обувь — вне её с волны 0 SWAP 2.0).

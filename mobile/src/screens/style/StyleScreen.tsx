@@ -1,0 +1,368 @@
+/**
+ * Вкладка «Стиль» (волна 3, `14-wave3-spec.md` 1.8, 3.3, 4.4; холст `Prisms`, `StyleProgress`,
+ * `StyleDone`, `StyleDoneBottom`): два героя — мудборд и звёзды. Нить — волна 4, её карточки здесь
+ * пока нет. Внизу всегда строка «Что учитываю в образах ›».
+ *
+ * Мудборд: пусто (10) → «Собрать · 4 минуты»; не дошла (10б) → «N из 10 досок просмотрено»,
+ * «Продолжить · осталось M»; собран (10а) → слот коллажа (до волны 5 — её доски), три слова,
+ * палитра. Звёзды: знака нет → «Указать знак»; есть → ночная карточка с её вещами и «Открыть ›».
+ */
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { Ionicons } from '@expo/vector-icons';
+import { useCallback, useEffect } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { apiUrl } from '../../api/client';
+import { NIGHT } from '../../components/onboarding2/Wheel';
+import { Img } from '../../components/ui/Img';
+import { track } from '../../lib/telemetry';
+import { moodProgress } from '../../lib/moodProgress';
+import { glyphOf } from '../../lib/zodiac';
+import type { RootStackParamList } from '../../navigation/types';
+import { useStyleTab } from '../../store/styleTab';
+import { color, font } from '../../theme';
+import type { StarsCard, StyleState } from '../../types/style';
+
+type Nav = NativeStackNavigationProp<RootStackParamList>;
+const PAPER = '#F3EEE7';
+
+export function StyleScreen() {
+  const insets = useSafeAreaInsets();
+  const nav = useNavigation<Nav>();
+  // Данные — из общего стора: прогреты на входе в приложение и лежат на телефоне, поэтому вкладка
+  // не перещёлкивает «пусто» → «собран» на глазах (владелец 21.10). На каждом заходе — тихое
+  // обновление: анкету и знак меняют соседние экраны.
+  const style = useStyleTab((s) => s.style);
+  const stars = useStyleTab((s) => s.stars);
+  useFocusEffect(
+    useCallback(() => {
+      void useStyleTab.getState().refresh();
+    }, []),
+  );
+
+  const openMood = () => {
+    if (style?.stage === 'built') nav.navigate('MoodResult');
+    else {
+      if (style?.stage === 'partial') track('client:mood_resume', {});
+      nav.navigate('Mood');
+    }
+  };
+
+  const built = style?.stage === 'built' && style.profile != null;
+  const sub = built && stars !== 'none' && stars != null ? 'Мудборд и знак учтены в образах' : 'Из чего собираю образы';
+
+  return (
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 16 }]}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.title} accessibilityRole="header">
+        Стиль
+      </Text>
+      <Text style={styles.sub}>{sub}</Text>
+
+      {style == null ? (
+        <Placeholder variant="mood" />
+      ) : built ? (
+        <MoodBuilt state={style} onOpen={openMood} />
+      ) : (
+        <MoodCard state={style} onOpen={openMood} />
+      )}
+
+      {stars == null ? (
+        <Placeholder variant="night" />
+      ) : stars !== 'none' ? (
+        <StarsBuilt card={stars} onOpen={() => nav.navigate('StarsCard', { from: 'tab' })} />
+      ) : (
+        <Pressable
+          onPress={() => nav.navigate('StarsDate', { then: 'card' })}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.night, styles.nightEmpty, pressed && styles.pressed]}
+        >
+          <View style={styles.cardHead}>
+            <Text style={styles.nightTitle}>Звёзды</Text>
+          </View>
+          <Text style={styles.nightText}>Характер и вкус твоего знака: цвета, ткани, крой. Без прогнозов.</Text>
+          <View style={styles.outlineBtn}>
+            <Text style={styles.outlineBtnText}>Указать знак</Text>
+          </View>
+        </Pressable>
+      )}
+
+      <Pressable
+        onPress={() => {
+          track('client:style_explain_open', {});
+          nav.navigate('StyleExplain');
+        }}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.explain, pressed && styles.pressed]}
+      >
+        <Text style={styles.explainText}>Что учитываю в образах</Text>
+        <Ionicons name="chevron-forward" size={18} color={color.muted} />
+      </Pressable>
+    </ScrollView>
+  );
+}
+
+/** Заглушка той же формы, пока данных нет совсем (первый запуск): без смены одной плашки на
+ *  другую. Тихо дышит; при «Уменьшении движения» — стоит. */
+function Placeholder({ variant }: { variant: 'mood' | 'night' }) {
+  const reduce = useReducedMotion();
+  const pulse = useSharedValue(1);
+  useEffect(() => {
+    if (!reduce) pulse.set(withRepeat(withTiming(0.55, { duration: 900 }), -1, true));
+  }, [pulse, reduce]);
+  const breath = useAnimatedStyle(() => ({ opacity: pulse.get() }));
+  return (
+    <Animated.View
+      style={[variant === 'mood' ? styles.phMood : styles.phNight, breath]}
+      accessibilityLabel="Загружаю"
+    />
+  );
+}
+
+function MoodCard({ state, onOpen }: { state: StyleState | null; onOpen: () => void }) {
+  const partial = state?.stage === 'partial';
+  // Общий счёт по всем шагам: доски и вопросы после них (владелец 21.10).
+  const prog = state ? moodProgress(state) : null;
+  const left = prog ? Math.max(0, prog.total - prog.done) : 0;
+  const share = prog && prog.total ? prog.done / prog.total : 0;
+  const ready = partial && prog?.next == null;
+  const fan = state?.deck.slice(0, 3) ?? [];
+  return (
+    <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.mood, pressed && styles.pressed]}>
+      {fan.map((b, i) => (
+        <Img
+          key={b.n}
+          uri={apiUrl(b.img)}
+          style={[styles.fan, { left: 196 + i * 35, top: 26 - i * 8, transform: [{ rotate: `${-9 + i * 10}deg` }] }]}
+          contentFit="cover"
+        />
+      ))}
+      <View style={styles.fanFade} pointerEvents="none" />
+      <View style={styles.cardBody}>
+        <View style={styles.cardHead}>
+          <Text style={styles.moodTitle}>Мудборд</Text>
+        </View>
+        <Text style={styles.moodText}>
+          {partial
+            ? ready
+              ? 'Всё отвечено. Осталось собрать.'
+              : `Пройдено ${prog?.done ?? 0} из ${prog?.total ?? 0} шагов. Ответы сохранены.`
+            : '10 досок свайпом и пара вопросов. Коллаж из твоих вещей.'}
+        </Text>
+        {partial ? (
+          <View style={styles.track}>
+            <View style={[styles.bar, { width: `${Math.round(share * 100)}%` }]} />
+          </View>
+        ) : null}
+        <View style={styles.darkBtn}>
+          <Text style={styles.darkBtnText}>
+            {ready ? 'Собрать' : partial ? `Продолжить · осталось ${left}` : 'Собрать · 4 минуты'}
+          </Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+function MoodBuilt({ state, onOpen }: { state: StyleState; onOpen: () => void }) {
+  const profile = state.profile!;
+  const boards = profile.boards.slice(0, 3);
+  return (
+    <View style={styles.builtWrap}>
+      {/* Слот коллажа (волна 5): до генерации — её понравившиеся доски. */}
+      <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel="Открыть мудборд" style={styles.collage}>
+        {boards[0] ? (
+          <Img uri={apiUrl(boards[0].img)} style={boards.length > 1 ? styles.tileBig : styles.tileFull} contentFit="cover" />
+        ) : null}
+        {boards.length > 1 ? (
+          <View style={styles.tileCol}>
+            {boards.slice(1).map((b) => (
+              <Img key={b.n} uri={apiUrl(b.img)} style={styles.tileSmall} contentFit="cover" />
+            ))}
+          </View>
+        ) : null}
+      </Pressable>
+      {/* «изменить» и точки палитры владелец 21.10 убрал: слова — и сразу «Открыть мудборд». */}
+      <Text style={styles.words}>{profile.words.join(' · ')}</Text>
+      <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.lightBtn, pressed && styles.pressed]}>
+        <Text style={styles.lightBtnText}>Открыть мудборд ›</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function StarsBuilt({ card, onOpen }: { card: StarsCard; onOpen: () => void }) {
+  return (
+    <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.night, pressed && styles.pressed]}>
+      <Text style={styles.nightGlyph} aria-hidden>
+        {glyphOf(card.sign)}
+      </Text>
+      <View style={styles.cardHead}>
+        <Text style={styles.kicker}>ЗВЁЗДЫ</Text>
+      </View>
+      <Text style={styles.signName}>{card.name}</Text>
+      {card.venus ? <Text style={styles.venus}>{card.venus}</Text> : null}
+      <Text style={styles.archetype}>{card.archetype}</Text>
+      <View style={styles.paletteRow}>
+        {card.palette.map((hex) => (
+          <View key={hex} style={[styles.swatch, styles.swatchNight, { backgroundColor: hex }]} />
+        ))}
+      </View>
+      <View style={styles.nightFoot}>
+        <View style={styles.thumbs}>
+          {card.items.slice(0, 3).map((it) => (
+            <View key={it.id} style={styles.thumb}>
+              <Img uri={it.image} style={styles.thumbImg} contentFit="contain" />
+            </View>
+          ))}
+        </View>
+        <Text style={styles.open}>Открыть ›</Text>
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: color.bg },
+  content: { paddingHorizontal: 24, paddingBottom: 32 },
+  title: { fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.5, color: color.ink },
+  sub: { marginTop: 2, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
+  pressed: { opacity: 0.85 },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  cardBody: { flex: 1 },
+  // Мудборд, бумага досок
+  mood: {
+    marginTop: 20,
+    height: 200,
+    padding: 20,
+    borderRadius: 24,
+    backgroundColor: PAPER,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#e6d6dc',
+  },
+  fan: { position: 'absolute', width: 118, height: 177, borderRadius: 10 },
+  fanFade: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: '62%',
+    backgroundColor: PAPER,
+    opacity: 0.92,
+  },
+  moodTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: color.ink },
+  moodText: { marginTop: 10, maxWidth: 190, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.ink },
+  track: { marginTop: 10, width: 190, height: 4, borderRadius: 2, backgroundColor: '#e6d6dc', overflow: 'hidden' },
+  bar: { height: 4, borderRadius: 2, backgroundColor: '#a8425f' },
+  darkBtn: {
+    marginTop: 'auto',
+    alignSelf: 'flex-start',
+    height: 44,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    backgroundColor: '#232323',
+    justifyContent: 'center',
+  },
+  darkBtnText: { fontFamily: font.semibold, fontSize: 15, color: '#ffffff' },
+  // Мудборд собран
+  builtWrap: { marginTop: 16 },
+  collage: {
+    flexDirection: 'row',
+    gap: 8,
+    padding: 8,
+    aspectRatio: 2 / 3,
+    borderRadius: 20,
+    backgroundColor: '#f4f1ec',
+    borderWidth: 1,
+    borderColor: '#e6d6dc',
+    overflow: 'hidden',
+  },
+  tileFull: { flex: 1, borderRadius: 10 },
+  tileBig: { flex: 1.1, borderRadius: 10 },
+  tileCol: { flex: 1, gap: 8 },
+  tileSmall: { flex: 1, borderRadius: 10 },
+  words: { flex: 1, fontFamily: font.bold, fontSize: 22, lineHeight: 26, color: color.ink },
+  paletteRow: { marginTop: 12, flexDirection: 'row', gap: 8 },
+  swatch: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: 'rgba(39,33,40,0.12)' },
+  swatchNight: { width: 22, height: 22, borderRadius: 11, borderColor: 'rgba(244,234,235,0.4)' },
+  lightBtn: {
+    marginTop: 12,
+    height: 44,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderColor: '#e6d6dc',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightBtnText: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  // Звёзды, ночная бумага
+  night: {
+    marginTop: 20,
+    padding: 20,
+    borderRadius: 24,
+    backgroundColor: NIGHT.bg,
+    overflow: 'hidden',
+  },
+  nightEmpty: { height: 200 },
+  phMood: {
+    marginTop: 20,
+    height: 200,
+    borderRadius: 24,
+    backgroundColor: PAPER,
+    borderWidth: 1,
+    borderColor: '#e6d6dc',
+  },
+  phNight: { marginTop: 20, height: 240, borderRadius: 24, backgroundColor: NIGHT.bg },
+  nightGlyph: { position: 'absolute', right: -26, top: 70, fontSize: 220, lineHeight: 220, color: '#2E2D4F' },
+  nightTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: NIGHT.ink },
+  nightText: { marginTop: 10, maxWidth: 250, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: NIGHT.ink },
+  outlineBtn: {
+    marginTop: 'auto',
+    alignSelf: 'flex-start',
+    height: 44,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: NIGHT.ink,
+    justifyContent: 'center',
+  },
+  outlineBtnText: { fontFamily: font.semibold, fontSize: 15, color: NIGHT.ink },
+  kicker: { fontFamily: font.semibold, fontSize: 13, lineHeight: 17, letterSpacing: 0.5, color: NIGHT.muted },
+  signName: { marginTop: 10, fontFamily: font.display, fontSize: 28, lineHeight: 32, letterSpacing: -0.5, color: NIGHT.ink },
+  venus: { marginTop: 2, fontFamily: font.regular, fontSize: 14, lineHeight: 18, color: NIGHT.muted },
+  archetype: { marginTop: 10, maxWidth: 240, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: NIGHT.ink },
+  nightFoot: { marginTop: 16, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  thumbs: { flexDirection: 'row', gap: 8 },
+  thumb: {
+    width: 72,
+    height: 72,
+    padding: 6,
+    borderRadius: 12,
+    backgroundColor: '#232240',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  thumbImg: { width: '100%', height: '100%' },
+  open: { fontFamily: font.semibold, fontSize: 15, color: NIGHT.ink },
+  // «Что учитываю»
+  explain: {
+    marginTop: 20,
+    minHeight: 52,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    backgroundColor: color.surface,
+    borderWidth: 1,
+    borderColor: '#e6d6dc',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  explainText: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+});

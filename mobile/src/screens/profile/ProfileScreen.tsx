@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -84,6 +84,9 @@ function ZoneLabel({ icon, text }: { icon: 'eye-outline' | 'eye-off-outline'; te
 export function ProfileScreen() {
   const tabBarInset = useTabBarInset(); // бар лежит поверх экрана стеклом
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  // SWAP 2.0: профиль — страница `Me` поверх вкладок (из шапки «Сегодня», ленты, «Что учитываю»),
+  // ей нужен «‹». Во вкладке 1.x возвращаться некуда.
+  const asPage = useRoute().name === 'Me';
   const signOut = useAuth((s) => s.signOut);
   const available = usePoints((s) => s.available);
   const held = usePoints((s) => s.held);
@@ -445,7 +448,7 @@ export function ProfileScreen() {
   const figureUri = model?.chosen_url ?? null;
 
   return (
-    <Screen title="Профиль">
+    <Screen title="Профиль" onBack={asPage ? () => nav.goBack() : undefined}>
       <ScrollView contentContainerStyle={[styles.body, { paddingBottom: space.gutter + tabBarInset }]}>
         {/* B-04 public zone: avatar + name + reliability + «о себе». Shown to deal participants. */}
         <View style={styles.zone}>
@@ -843,6 +846,8 @@ export function ProfileScreen() {
               setModelFailure(null);
             }}
             onBack={() => modelPickerRef.current?.open()}
+            canDelete={model != null && model.chosen_preset_id == null && model.chosen_url != null}
+            onDeleted={(m) => setModel(m)}
           />
         </>
       ) : null}

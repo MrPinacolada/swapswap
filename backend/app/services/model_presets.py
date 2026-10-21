@@ -80,3 +80,24 @@ def is_preset_key(key: str | None) -> bool:
     дорогого), и способ передачи провайдеру (ссылка против байтов) — поэтому считается из ключа, а
     не хранится вторым полем, которое могло бы с ним разъехаться."""
     return key is not None and key.startswith("models/")
+
+
+#: Размер верха → готовая фигура (волна 3, 5.2; решение 19.10: выбор XS–XL не показываем,
+#: фигуру по размеру подбирает правило). Российский ряд: 40–42 XS, 44 S, 46 M, 48–50 L, 52+ XL.
+_SIZE_PRESET: dict[str, str] = {
+    "APPAREL_40": "xs",
+    "APPAREL_42": "xs",
+    "APPAREL_44": "s",
+    "APPAREL_46": "m",
+    "APPAREL_48": "l",
+    "APPAREL_50": "l",
+    "APPAREL_52": "xl",
+    "APPAREL_54": "xl",
+    "APPAREL_56": "xl",
+}
+
+
+def for_size(size_top: str | None) -> str | None:
+    """Ключ готовой фигуры по размеру верха; размера нет — `None`."""
+    pid = _SIZE_PRESET.get(size_top or "")
+    return key_of(pid) if pid else None

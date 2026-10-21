@@ -56,7 +56,8 @@ export interface ShopDecisionSignals extends SwipeSignals {
   explore?: boolean | null;
   // Вертикальная лента 2.0 (волна 2, 5.1 п. 1): у всех решений, у сердца тоже.
   ui?: 'deck' | 'vertical';
-  source?: 'feed' | 'search' | 'similar' | 'missing' | 'look' | 'saved';
+  // Волна 3: `style` — «В твоём направлении», `tryon` — готовая примерка вставкой (13е′).
+  source?: 'feed' | 'search' | 'similar' | 'missing' | 'look' | 'saved' | 'style' | 'tryon';
   gesture?: 'scroll' | 'dismiss' | 'button' | 'double_tap';
   view_ms_total?: number | null;
   returns?: number | null;

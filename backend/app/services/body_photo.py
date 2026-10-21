@@ -16,10 +16,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import UploadFile
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.models.look import Look
+from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.services import model_presets, render_cache
 from app.services.images import process_image_async, read_upload_capped
@@ -77,6 +80,40 @@ async def drop_own_photo(storage: StorageProvider, key: str | None) -> None:
         return
     with contextlib.suppress(Exception):
         await storage.delete(key)
+
+
+async def forget_own(session: AsyncSession, *, user: User) -> tuple[str | None, list[str]]:
+    """«Удалить моё фото» (волна 3, 5.7, legal 20.10), в открытой транзакции. Фигура возвращается
+    к готовой по размеру верха (размера нет — не выбрана, образ дня возьмёт среднюю); кадры кэша
+    цепочки на её фото и кадры примерок, нарисованные не на готовой фигуре, уходят — на них её
+    тело. Образы остаются, без кадра. → (прежний ключ, объекты к удалению после commit)."""
+    old = user.tryon_model_key
+    if not old or model_presets.is_preset_key(old):
+        return None, []
+    user.tryon_model_key = model_presets.for_size(user.size_top)
+    objects = await purge_frames_of(session, user.id, old)
+    frames = [
+        str(k)
+        for k in await session.scalars(
+            select(Look.tryon_result_key).where(
+                Look.user_id == user.id,
+                Look.tryon_result_key.is_not(None),
+                Look.rendered_on_preset.is_not(True),
+            )
+        )
+    ]
+    if frames:
+        await session.execute(
+            update(Look)
+            .where(Look.user_id == user.id, Look.tryon_result_key.in_(frames))
+            .values(tryon_result_key=None, render_state=None)
+        )
+        await session.execute(
+            delete(TryOnResult).where(
+                TryOnResult.user_id == user.id, TryOnResult.result_key.in_(frames)
+            )
+        )
+    return old, [*objects, *frames]
 
 
 #: Временный префикс снимков, не прошедших проверку (тикет «Всё равно использовать», 10 минут).

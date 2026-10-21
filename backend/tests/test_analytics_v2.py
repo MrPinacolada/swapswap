@@ -2030,6 +2030,23 @@ MOBILE_PAYLOADS += [
     ("client:wardrobe_ladder_tap", None),
     ("client:wardrobe_compose_start", {"from": "item"}),
     ("client:shop_go_sheet", {"surface": "feed2"}),
+    # Волна 3.
+    ("client:stars_manual", None),
+    ("client:stars_boundary", None),
+    ("client:stars_card_open", {"from": "after_set"}),
+    ("client:stars_missing_tap", None),
+    ("client:mood_resume", None),
+    ("client:mood_reset", None),
+    ("client:mood_reaction", {"value": "meh"}),
+    ("client:mood_meh", {"reasons": "colors,items"}),
+    ("client:mood_word_change", {"slot": 2, "own": True}),
+    ("client:mood_shop_tap", None),
+    ("client:style_explain_open", None),
+    ("client:style_source_change", {"source": "hidden"}),
+    ("client:style_feed_open", None),
+    ("client:sign_feed_open", None),
+    ("client:tryon_bg_start", {"surface": "stars", "funding": "free"}),
+    ("client:tryon_photo_delete", None),
 ]
 
 

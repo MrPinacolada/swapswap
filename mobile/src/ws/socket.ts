@@ -5,7 +5,44 @@
  * Auto-reconnects with a fixed backoff. REST stays the source of truth; the socket is a nudge.
  */
 
+import { AppState } from 'react-native';
+
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
+
+/**
+ * Волна 3 (5.5): «она в приложении». Пока приложение на переднем плане, раз в 30 с по сокету
+ * уходит короткий пинг — сервер держит признак 75 с и не шлёт пуш о готовой примерке: карточка и
+ * так придёт в ленту. В фоне пинга нет (сокет на Android живёт и там), поэтому признак гаснет сам.
+ */
+const FG_PING = '{"type":"fg"}';
+const FG_EVERY_MS = 30_000;
+let fgTimer: ReturnType<typeof setInterval> | null = null;
+
+function pingForeground(): void {
+  if (socket && socket.readyState === WebSocket.OPEN && AppState.currentState === 'active') {
+    try {
+      socket.send(FG_PING);
+    } catch {
+      // сокет закрывается — следующий откроется и пингнёт сам
+    }
+  }
+}
+
+function startFg(): void {
+  if (fgTimer) clearInterval(fgTimer);
+  pingForeground();
+  fgTimer = setInterval(pingForeground, FG_EVERY_MS);
+}
+
+function stopFg(): void {
+  if (fgTimer) clearInterval(fgTimer);
+  fgTimer = null;
+}
+
+// Вернулась в приложение — сразу «я здесь», не дожидаясь следующего тика.
+AppState.addEventListener('change', (state) => {
+  if (state === 'active') pingForeground();
+});
 
 export interface WsMessage {
   type: string;
@@ -44,6 +81,7 @@ function url(): string {
 
 /** Close the live socket without resetting backoff (used both on reconnect and teardown). */
 function closeSocket(): void {
+  stopFg();
   if (socket) {
     socket.onclose = null; // suppress reconnect on an intentional close
     socket.close();
@@ -76,6 +114,7 @@ function open(): void {
   socket = ws;
   ws.onopen = () => {
     attempts = 0; // a real connection resets the backoff
+    startFg();
   };
   ws.onmessage = (e: WebSocketMessageEvent) => {
     try {
@@ -87,6 +126,7 @@ function open(): void {
   };
   ws.onclose = () => {
     socket = null;
+    stopFg();
     schedule();
   };
   ws.onerror = () => ws.close(); // onclose handles the reconnect

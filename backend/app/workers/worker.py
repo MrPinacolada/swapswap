@@ -48,7 +48,12 @@ from app.workers.feed_signals import (
 )
 from app.workers.feed_stats import feed_stats_daily
 from app.workers.heartbeat import worker_heartbeat
-from app.workers.look_tryon import run_daily_look_render, run_look_tryon
+from app.workers.look_tryon import (
+    run_daily_look_render,
+    run_look_tryon,
+    run_tryon_saved,
+    sweep_stuck_tryon_saved,
+)
 from app.workers.metrika_conversions import run_pickup_conversion_upload
 from app.workers.moderation import (
     moderate_item,
@@ -202,6 +207,7 @@ class WorkerSettings:
         remove_background,
         run_look_tryon,
         run_daily_look_render,
+        run_tryon_saved,
         run_onboarding_tryon,
         # SWAP Shop (08-ui-final §1.4): снятие фида одного магазина — свой бюджет времени,
         # общий `job_timeout` считан под модерацию и файл Admitad в него не укладывается.
@@ -250,6 +256,8 @@ class WorkerSettings:
         cron(today_morning_push, minute={0, 15, 30, 45}),
         # SWAP 2.0, волна 1 (§2.3): отклонённые снимки тела — не дольше 15 минут.
         cron(run_check_photo_sweep, minute={7, 22, 37, 52}),
+        # SWAP 2.0, волна 3 (5.5): зависшие фоновые примерки — «не вышло» и возврат списанного.
+        cron(sweep_stuck_tryon_saved, minute={4, 14, 24, 34, 44, 54}),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
         cron(_darom_only(heal_feed_counters_cron), hour=3, minute=15),
         # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.

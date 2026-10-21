@@ -16,6 +16,7 @@ props вырезаны `product_id` и `store_id` (security 12.10): иначе �
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import re
@@ -95,6 +96,53 @@ def _prop_key_forbidden(key: str) -> bool:
 #: Тот же денилист для клиентского канала: ingest проверяет props ДО вырезания незнакомых ключей
 #: схемой (волна 2), иначе ПД-ключ вырезался бы молча, а событие с ним принималось бы.
 prop_key_forbidden = _prop_key_forbidden
+
+
+@functools.lru_cache(maxsize=1)
+def _sign_words() -> frozenset[str]:
+    """Имена 12 знаков во всех формах, которые пишет приложение: ключ, именительный, родительный,
+    дательный, предложный (строки Венеры). Лениво: словари знаков тянут модули автопостинга."""
+    from app.services import style_dicts  # noqa: PLC0415
+    from app.services.autopost import zodiac  # noqa: PLC0415
+
+    words: set[str] = set()
+    for p in zodiac.profiles():
+        words |= {p.name, p.name_gen, p.name_dat}
+    for v in style_dicts.DICTS.venus.values():
+        words.add(v.prep.split()[-1])
+    return frozenset(w.lower() for w in words)
+
+
+_SIGN_KEYS = frozenset(
+    {
+        "aries",
+        "taurus",
+        "gemini",
+        "cancer",
+        "leo",
+        "virgo",
+        "libra",
+        "scorpio",
+        "sagittarius",
+        "capricorn",
+        "aquarius",
+        "pisces",
+    }
+)
+_RU_WORD = re.compile(r"[а-яё]+")
+
+
+def prop_value_forbidden(props: dict[str, Any]) -> bool:
+    """Знак в значении props (волна 3, 1.4: запрет по ключам есть, а знак может уехать и под
+    невинным ключом). Ключ знака — значением целиком, русское имя — словом внутри строки."""
+    words = _sign_words()
+    for v in props.values():
+        if not isinstance(v, str):
+            continue
+        low = v.strip().lower()
+        if low in _SIGN_KEYS or any(w in words for w in _RU_WORD.findall(low)):
+            return True
+    return False
 
 
 def session_hash(token: str | None) -> str | None:
@@ -289,6 +337,8 @@ def emit(
         leaked = sorted(k for k in props if _prop_key_forbidden(k))
         if leaked:
             raise ValueError(f"analytics props must not contain PD keys: {leaked}")
+        if prop_value_forbidden(props):
+            raise ValueError("analytics props must not contain zodiac signs")
     actor_col = (
         actor_id_for(actor)
         if actor is not None and actor_enabled() and not _crm_account_in_session(session, actor)
@@ -971,6 +1021,9 @@ PRODUCT_OPEN_SOURCES = frozenset(
         "search",
         "store",
         "deeplink",
+        # Волна 3: «Не хватает …» в карте знака и «Вещи в твоём направлении» на результате мудборда.
+        "stars",
+        "mood",
     }
 )
 
@@ -1294,6 +1347,39 @@ EVENTS_2_0: dict[str, PropSchema] = {
     # шторке читался бы как потеря интереса. Без товара: уход к товару с человеком не связываем
     # (D-60), вход — тот же словарь, что `shop_out_clicks.surface`.
     "client:shop_go_sheet": _closed({"surface": _OUT_SURFACES}),
+    # Волна 3 (`14-wave3-spec.md` 1.9, 2.10, 3.4, 4.5, 5.8). Без знаков, дат и содержимого
+    # ответов анкеты: что выбирают, считает ночная сводка без человека, не события.
+    "client:stars_manual": _closed({}),
+    "client:stars_boundary": _closed({}),
+    "client:stars_card_open": _closed({"from": frozenset({"tab", "after_set"})}),
+    "client:stars_missing_tap": _closed({}),
+    "client:mood_resume": _closed({}),
+    "client:mood_reset": _closed({}),
+    "client:mood_reaction": _closed({"value": frozenset({"like", "meh"})}),
+    # Причины «Не очень» через запятую, до пяти разных, плоской строкой (как `reveal_reaction`).
+    "client:mood_meh": _closed(
+        {
+            "reasons": re.compile(
+                r"(?:colors|mood|common|items|other)(?:,(?:colors|mood|common|items|other)){0,4}"
+            )
+        }
+    ),
+    "client:mood_word_change": _closed({"slot": _Int(1, 3), "own": _BOOL}),
+    "client:mood_shop_tap": _closed({}),
+    "client:style_explain_open": _closed({}),
+    "client:style_source_change": _closed(
+        {"source": frozenset({"palette", "mood", "sign", "avoid", "hidden", "fit", "city"})}
+    ),
+    "client:style_feed_open": _closed({}),
+    # «В духе знака» — лента с карты знака (владелец 21.10).
+    "client:sign_feed_open": _closed({}),
+    "client:tryon_bg_start": _closed(
+        {
+            "surface": frozenset({"feed", "stars", "product", "look_card"}),
+            "funding": frozenset({"free", "budget", "d55"}),
+        }
+    ),
+    "client:tryon_photo_delete": _closed({}),
 }
 CLIENT_EVENT_ALLOWLIST = CLIENT_EVENT_ALLOWLIST | frozenset(EVENTS_2_0)
 CLIENT_PROP_SCHEMAS.update(EVENTS_2_0)

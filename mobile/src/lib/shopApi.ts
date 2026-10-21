@@ -47,6 +47,8 @@ export function buildShopFeedQuery(q: ShopFeedQuery): string {
   for (const id of q.stores ?? []) p.append('stores', String(id));
   for (const g of q.groups ?? []) p.append('groups', g);
   if (q.similar_to != null) p.set('similar_to', String(q.similar_to));
+  if (q.style) p.set('style', 'true');
+  if (q.sign) p.set('sign', 'true');
   appendScope(p, q);
   // Стадии ослабления (вариант Б) сервер включает только по этому параметру (гейты 04.10, блокер
   // B1). Это технический признак версии приложения, а не согласие человека: сборки до поиска

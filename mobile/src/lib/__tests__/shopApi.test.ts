@@ -57,6 +57,20 @@ describe('buildShopFeedQuery', () => {
     );
   });
 
+  it('режим «В твоём направлении» (волна 3) — параметр style только когда включён', () => {
+    expect(new URLSearchParams(buildShopFeedQuery({ position: 'main', style: true })).get('style')).toBe(
+      'true',
+    );
+    expect(new URLSearchParams(buildShopFeedQuery({ position: 'main', style: false })).has('style')).toBe(
+      false,
+    );
+  });
+
+  it('«В духе знака» — параметр sign только когда включён', () => {
+    expect(new URLSearchParams(buildShopFeedQuery({ position: 'main', sign: true })).get('sign')).toBe('true');
+    expect(new URLSearchParams(buildShopFeedQuery({ position: 'main' })).has('sign')).toBe(false);
+  });
+
   it('текст запроса едет заголовком, не в URL (security 04.10, H-1)', () => {
     const scope = { colors: ['BLUE'], print: ['PRINT'], q: 'с карманами' };
     const feed = buildShopFeedQuery({ position: 'main', ...scope });

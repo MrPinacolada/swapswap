@@ -18,6 +18,7 @@ import type { TokenOut } from '../types/auth';
 import { useConsent } from './consent';
 import { useEntryConsent } from './entryConsent';
 import { clearCachedToday } from '../lib/todayCache';
+import { clearStyleTab } from './styleTab';
 import { useOnboarding } from './onboarding';
 
 const RT_KEY = 'swap.refresh_token';
@@ -123,6 +124,8 @@ export const useAuth = create<AuthState>((set) => ({
     swipeQueue.clear();
     // 2.0: офлайн-копия «Сегодня» — образ на ЭТОМ человеке; следующему на устройстве её не видеть.
     clearCachedToday();
+    // 2.0: мудборд и карта знака ЭТОГО человека — следующему на устройстве их не видеть.
+    clearStyleTab();
     set({
       accessToken: null,
       refreshToken: null,

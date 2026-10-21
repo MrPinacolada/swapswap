@@ -127,6 +127,7 @@ def _with_2_0() -> None:
     from app.services import push_copy_2_0
 
     _REGISTRY.update(push_copy_2_0.WAVE_1)
+    _REGISTRY.update(push_copy_2_0.WAVE_3)
 
 
 _with_2_0()

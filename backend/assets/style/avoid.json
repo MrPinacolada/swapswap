@@ -1,0 +1,100 @@
+{
+ "_source": "MoodWords «Чего точно не хочешь» (холст v79); 14-wave3-spec.md 3.1",
+ "chips": [
+  {
+   "key": "mini",
+   "label": "Мини",
+   "rule": {
+    "axis": "length",
+    "values": [
+     "SHORT"
+    ],
+    "groups": [
+     "DRESSES",
+     "BOTTOMS"
+    ],
+    "except_stems": [
+     "шорт"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "rhinestones",
+   "label": "Стразы",
+   "rule": {
+    "stems": [
+     "страз",
+     "пайет",
+     "паетк"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "neon",
+   "label": "Неон",
+   "rule": {
+    "stems": [
+     "неон",
+     "кислотн"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "ruffles",
+   "label": "Рюши",
+   "rule": {
+    "stems": [
+     "рюш",
+     "волан",
+     "оборк"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "oversize",
+   "label": "Оверсайз",
+   "rule": {
+    "axis": "fit",
+    "values": [
+     "OVERSIZE"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "heels",
+   "label": "Каблуки",
+   "rule": {
+    "stems": [
+     "каблук",
+     "шпильк"
+    ],
+    "groups": [
+     "FOOTWEAR"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "prints",
+   "label": "Принты",
+   "rule": {
+    "axis": "print",
+    "values": [
+     "STRIPES",
+     "CHECK",
+     "FLORAL",
+     "POLKA_DOT",
+     "ANIMAL",
+     "GRAPHIC",
+     "ABSTRACT"
+    ]
+   },
+   "detect": "attr"
+  }
+ ]
+}

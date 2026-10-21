@@ -1,0 +1,117 @@
+{
+ "_source": "веер MoodColors (холст v79); 14-wave3-spec.md 2.6, 3.1",
+ "colors": [
+  {
+   "key": "milk",
+   "name": "Молочный",
+   "hex": "#F4F1EC",
+   "family": "WHITE",
+   "palette_name": "Молочный свет"
+  },
+  {
+   "key": "powder",
+   "name": "Пудровый",
+   "hex": "#E9C8C7",
+   "family": "PINK",
+   "palette_name": "Пудровая дымка"
+  },
+  {
+   "key": "greige",
+   "name": "Серо-бежевый",
+   "hex": "#CEC8C2",
+   "family": "BEIGE",
+   "palette_name": "Тёплый камень"
+  },
+  {
+   "key": "camel",
+   "name": "Кэмел",
+   "hex": "#B18C70",
+   "family": "BEIGE",
+   "palette_name": "Кэмел и карамель"
+  },
+  {
+   "key": "graphite",
+   "name": "Графит",
+   "hex": "#686C70",
+   "family": "GREY",
+   "palette_name": "Тёплый графит"
+  },
+  {
+   "key": "charcoal",
+   "name": "Угольный",
+   "hex": "#393C40",
+   "family": "GREY",
+   "palette_name": "Глубокий уголь"
+  },
+  {
+   "key": "black",
+   "name": "Чёрный",
+   "hex": "#18191B",
+   "family": "BLACK",
+   "palette_name": "Чистый чёрный"
+  },
+  {
+   "key": "bordeaux",
+   "name": "Бордо",
+   "hex": "#64232E",
+   "family": "RED",
+   "palette_name": "Винный бархат"
+  },
+  {
+   "key": "red",
+   "name": "Красный",
+   "hex": "#A81520",
+   "family": "RED",
+   "palette_name": "Алый акцент"
+  },
+  {
+   "key": "navy",
+   "name": "Тёмно-синий",
+   "hex": "#15243C",
+   "family": "BLUE",
+   "palette_name": "Ночной синий"
+  },
+  {
+   "key": "blue",
+   "name": "Синий",
+   "hex": "#4269C5",
+   "family": "BLUE",
+   "palette_name": "Кобальт"
+  },
+  {
+   "key": "greyblue",
+   "name": "Серо-голубой",
+   "hex": "#7994A7",
+   "family": "LIGHT_BLUE",
+   "palette_name": "Дымчатый голубой"
+  },
+  {
+   "key": "sage",
+   "name": "Шалфей",
+   "hex": "#85866B",
+   "family": "GREEN",
+   "palette_name": "Шалфей и мох"
+  },
+  {
+   "key": "mustard",
+   "name": "Горчичный",
+   "hex": "#C49B56",
+   "family": "YELLOW",
+   "palette_name": "Горчичное золото"
+  },
+  {
+   "key": "pink",
+   "name": "Розовый",
+   "hex": "#E5A6C3",
+   "family": "PINK",
+   "palette_name": "Розовый зефир"
+  },
+  {
+   "key": "lime",
+   "name": "Лайм",
+   "hex": "#D7E65A",
+   "family": "GREEN",
+   "palette_name": "Кислотный лайм"
+  }
+ ]
+}

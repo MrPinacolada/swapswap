@@ -42,6 +42,13 @@ export const SIGNS: readonly Sign[] = [
   { key: 'pisces', name: 'Рыбы', glyph: '♓︎', starts: [2, 19], ends: [3, 20] },
 ];
 
+/** Глиф знака с U+FE0E (текстовое начертание): без него iOS рисует ♑ цветным эмодзи, и водяной
+ *  знак тон в тон с ночной бумагой становится фиолетовой плашкой поверх текста. Глиф с сервера
+ *  (`StarsCard.glyph`) селектора не несёт — берём отсюда по ключу. */
+export function glyphOf(key: string | null | undefined): string {
+  return SIGNS.find((s) => s.key === key)?.glyph ?? '';
+}
+
 const GENITIVE = [
   'января',
   'февраля',

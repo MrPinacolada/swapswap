@@ -54,6 +54,7 @@ import {
   favoriteProduct,
   getShopFeed,
   getShopFilters,
+  getShopProduct,
   parseShopSearch,
   postShopViews,
   reclaimShopMissed,
@@ -62,8 +63,8 @@ import {
   type ShopDecisionSignals,
   type ShopViewRow,
 } from '../../api/shop';
+import { getTryonSavedPending, markTryonSavedSeen } from '../../api/style';
 import { swipeQueue } from '../../api/swipeQueue';
-import { TryOnSheet, type TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { ShopDividerCard } from '../../components/shop/ShopDividerCard';
 import { ShopGoSheet, type ShopGoHandle } from '../../components/shop/ShopGoSheet';
 import { ShopSearchEnd } from '../../components/shop/ShopSearchEnd';
@@ -97,7 +98,9 @@ import {
   withoutChip,
 } from '../../lib/shopSearch';
 import { countShopSwipe, track } from '../../lib/telemetry';
+import { isDone, showNoCredits, startSaved, watchSaved } from '../../lib/tryonSaved';
 import { exitKind, exitVelocity, ViewTracker, type ViewRecord } from '../../lib/verticalFeed';
+import { glyphOf } from '../../lib/zodiac';
 import { NOTCH_R } from '../../navigation/TabBar2';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useConnectivity } from '../../store/connectivity';
@@ -109,6 +112,7 @@ import { useToast } from '../../store/toast';
 import { color, dur, easeOut, font } from '../../theme';
 import type { CategoryGroup } from '../../types/category';
 import type { ShopProductCard } from '../../types/shop';
+import type { TryonSaved } from '../../types/style';
 import type {
   ShopCardReason,
   ShopFilters,
@@ -117,7 +121,8 @@ import type {
   ShopOutEntry,
   ShopRelaxChip,
 } from '../../types/shopApi';
-import { FeedCard2, type FeedStatus } from './FeedCard2';
+import { FeedCard2, type FeedStatus, type FeedTryon } from './FeedCard2';
+import { FeedTryOnFailInsert } from './FeedTryOnFailInsert';
 import { FeedLookInsert, FeedPushAskInsert } from './FeedInserts';
 
 const PAGE = 10;
@@ -148,7 +153,10 @@ const INSERT_SESSION_GAP_MS = 30 * 60 * 1000;
  */
 type Insert =
   | { kind: 'look'; key: string; at: number; card: ShopLookCard; lookId?: number }
-  | { kind: 'ask'; key: string; at: number; ask: AskPending; settled: boolean; granted: boolean };
+  | { kind: 'ask'; key: string; at: number; ask: AskPending; settled: boolean; granted: boolean }
+  // Волна 3 (13е′, 13е‴): готовая фоновая примерка следующей карточкой и сбой, если вещь уже пролистнута.
+  | { kind: 'tryon'; key: string; at: number; product: ShopProductCard; run: TryonSaved }
+  | { kind: 'tryonFail'; key: string; at: number; product: ShopProductCard; run: TryonSaved };
 
 /** Граница стадии поиска (вариант Б, 04.10): точный запрос кончился, дальше без снятого чипа. */
 interface StageDivider {
@@ -187,6 +195,18 @@ export function ShopFeed2Screen() {
   const route = useRoute<RouteProp<TabParamList, 'Shops'>>();
   const query = route.params?.query ?? null;
   const similar = route.params?.similar ?? null;
+  // Волна 3: «В твоём направлении» с результата мудборда.
+  const styleMode = route.params?.style ?? null;
+  const styleSeq = styleMode?.seq ?? null;
+  useEffect(() => {
+    if (styleSeq != null) track('client:style_feed_open', {});
+  }, [styleSeq]);
+  // «В духе знака» с карты знака: профиль знака вверх, «не подходит» — фильтром.
+  const signMode = route.params?.sign ?? null;
+  const signSeq = signMode?.seq ?? null;
+  useEffect(() => {
+    if (signSeq != null) track('client:sign_feed_open', {});
+  }, [signSeq]);
   const showToast = useToast((s) => s.show);
   const offline = useConnectivity((s) => s.offline);
   const dispatchUnseen = useShop((s) => s.dispatchUnseen);
@@ -209,7 +229,11 @@ export function ShopFeed2Screen() {
   const [insertBusy, setInsertBusy] = useState<string | null>(null);
 
   const list = useRef<FlatList<Row>>(null);
-  const tryOn = useRef<TryOnSheetHandle>(null);
+  // Волна 3 (5.5): фоновые примерки вещей ленты — ход по товару, слежение, отметка «показана».
+  const [runs, setRuns] = useState<ReadonlyMap<number, TryonSaved>>(new Map());
+  const [starting, setStarting] = useState<ReadonlySet<number>>(new Set());
+  const watchers = useRef(new Map<number, () => void>());
+  const seenSent = useRef(new Set<number>());
   const go = useRef<ShopGoHandle>(null);
   /** Товар → его вещь в Шкафу (ответ «В шкаф»): строка «Лежит в Шкафу» открывает с ней конструктор. */
   const wardrobeIds = useRef(new Map<number, number>());
@@ -273,16 +297,23 @@ export function ShopFeed2Screen() {
   // Опора 13к и «Похожие» 13ж: решения в них — под фильтром (`filtered`, M14), признак атомика
   // запрос держит сам (`fixed`), поверхность ухода своя. Поиск — те же правила, признаки — из
   // самого запроса (`fixedFeatures`).
-  const mode: 'feed' | 'missing' | 'similar' | 'search' = query
+  const mode: 'feed' | 'missing' | 'similar' | 'search' | 'style' | 'sign' = query
     ? 'missing'
     : similar
       ? 'similar'
-      : filtered
-        ? 'search'
-        : 'feed';
-  const scopeKey = `${mode}:${query?.seq ?? ''}:${similar?.seq ?? ''}:${mode === 'search' ? JSON.stringify(feedScope) : ''}`;
+      : styleMode
+        ? 'style'
+        : signMode
+          ? 'sign'
+          : filtered
+          ? 'search'
+          : 'feed';
+  // «В духе знака» — тот же подбор по стилю: решения пишутся с источником `style`.
+  const decisionSource = mode === 'sign' ? 'style' : mode;
+  const scopeKey = `${mode}:${query?.seq ?? ''}:${similar?.seq ?? ''}:${styleMode?.seq ?? ''}:${signMode?.seq ?? ''}:${mode === 'search' ? JSON.stringify(feedScope) : ''}`;
   const fixed = useMemo(
-    () => (mode === 'search' ? fixedFeatures(filters) : mode === 'feed' ? null : ['atom']),
+    () =>
+      mode === 'search' ? fixedFeatures(filters) : mode === 'feed' || mode === 'style' || mode === 'sign' ? null : ['atom'],
     [mode, filters],
   );
 
@@ -302,14 +333,14 @@ export function ShopFeed2Screen() {
         ...(m?.explore === undefined ? {} : { explore: m.explore }),
         ...(fixed && fixed.length > 0 ? { fixed } : {}),
         ui: 'vertical',
-        source: mode,
+        source: decisionSource,
         view_ms_total: dw ? Math.round(dw.total) : null,
         returns: rec?.returns ?? null,
         reason_kind: mode === 'missing' ? 'anchor' : m?.reason ? 'look_gap' : null,
         ...extra,
       };
     },
-    [mode, fixed],
+    [mode, fixed, decisionSource],
   );
 
   const viewRow = useCallback(
@@ -324,12 +355,12 @@ export function ShopFeed2Screen() {
       ui: 'vertical',
       explore: m?.explore ?? null,
       page: m?.page ?? null,
-      source: mode,
+      source: decisionSource,
       reason_kind: mode === 'missing' ? 'anchor' : m?.reason ? 'look_gap' : null,
       exit_v: rec.exitV,
     };
     },
-    [mode],
+    [mode, decisionSource],
   );
 
   const flushViews = useCallback(() => {
@@ -389,6 +420,8 @@ export function ShopFeed2Screen() {
           limit: PAGE,
           groups: query?.groups,
           similar_to: similar?.productId ?? null,
+          style: mode === 'style',
+          sign: mode === 'sign',
           ...(mode === 'search' ? feedScope : {}),
         });
         if (seq !== loadSeq.current) return;
@@ -583,6 +616,132 @@ export function ShopFeed2Screen() {
     [mode, placeInsert, canPlaceInsert],
   );
 
+  // ── Фоновая примерка (волна 3, 5.5): 13е на карточке, 13е′ готовая следующей, 13е‴ сбой вставкой ──
+
+  const removeInsert = useCallback((key: string) => {
+    setInserts((list) => list.filter((x) => x.key !== key));
+  }, []);
+
+  /** Готовую показали: отметка на сервере (вставка не повторится после перезапуска) и показ в
+   *  журнал с `source=tryon` — без `session_seq`, вставка не двигает счёт карточек (5.4). */
+  const noteTryonShown = useCallback((ins: Extract<Insert, { kind: 'tryon' }>) => {
+    if (seenSent.current.has(ins.run.look_id)) return;
+    seenSent.current.add(ins.run.look_id);
+    markTryonSavedSeen(ins.run.look_id).catch(() => undefined);
+    views.current.push({ product_id: ins.product.id, ui: 'vertical', source: 'tryon' });
+  }, []);
+
+  const runUpdate = useCallback((p: ShopProductCard, run: TryonSaved) => {
+    setRuns((m) => new Map(m).set(p.id, run));
+    if (!isDone(run.state)) return;
+    watchers.current.get(p.id)?.();
+    watchers.current.delete(p.id);
+    if (run.state === 'ready' && run.result_url) {
+      haptics.moment();
+      setInWardrobe((prev) => new Set(prev).add(p.id));
+      const key = `tryon-${run.look_id}`;
+      // «Готовую покажу следующей»: за вещью на экране, где бы она ни была.
+      setInserts((list) =>
+        list.some((x) => x.key === key)
+          ? list
+          : [...list, { kind: 'tryon', key, at: currentPi.current + 1, product: p, run }],
+      );
+      return;
+    }
+    // Сбой: вещь ещё на экране — «Не получилось» прямо на карточке; уже пролистнута — вставкой.
+    const here = rowsRef.current[currentRef.current];
+    if (here?.kind === 'product' && here.product.id === p.id) return;
+    const key = `tryonfail-${run.look_id}`;
+    setInserts((list) =>
+      list.some((x) => x.key === key)
+        ? list
+        : [...list, { kind: 'tryonFail', key, at: currentPi.current + 1, product: p, run }],
+    );
+  }, []);
+
+  const follow = useCallback(
+    (p: ShopProductCard, run: TryonSaved) => {
+      watchers.current.get(p.id)?.();
+      runUpdate(p, run);
+      if (!isDone(run.state)) watchers.current.set(p.id, watchSaved(run, (next) => runUpdate(p, next)));
+    },
+    [runUpdate],
+  );
+  useEffect(() => {
+    const live = watchers.current;
+    return () => {
+      for (const stop of live.values()) stop();
+      live.clear();
+    };
+  }, []);
+
+  const startTry = useCallback(
+    async (p: ShopProductCard) => {
+      if (starting.has(p.id)) return;
+      const cur = runs.get(p.id);
+      if (cur && !isDone(cur.state)) return;
+      if (!p.tryon_available) {
+        showToast('Эту вещь пока не примерить виртуально.');
+        return;
+      }
+      tracker.current.markPlus(p.id, 'other');
+      haptics.commit();
+      setStarting((prev) => new Set(prev).add(p.id));
+      const out = await startSaved({ product_id: p.id }, 'feed');
+      setStarting((prev) => {
+        const next = new Set(prev);
+        next.delete(p.id);
+        return next;
+      });
+      if (out.kind === 'started') follow(p, out.run);
+      else if (out.kind === 'no_credits') void showNoCredits();
+      else if (out.kind === 'busy') showToast('Примерка уже идёт, покажу, как будет готово.');
+      else if (out.code === 'model_required')
+        showToast('Добавь фото или размер, и примерю на тебе ›', {
+          variant: 'action',
+          onPress: () => nav.navigate('Me'),
+        });
+      else showToast(out.message);
+    },
+    [starting, runs, follow, showToast, nav],
+  );
+
+  // Ушла из ленты посреди примерки — при возврате готовая встаёт первой, идущая продолжает
+  // следиться (5.5: `GET /tryon/saved/pending`).
+  useEffect(() => {
+    let alive = true;
+    getTryonSavedPending()
+      .then((list) =>
+        Promise.all(
+          list
+            .filter((r) => r.product_id != null)
+            .map((r) =>
+              getShopProduct(r.product_id!)
+                .then((d) => {
+                  if (!alive) return;
+                  const card: ShopProductCard = { ...d, store: d.store };
+                  follow(card, r);
+                })
+                .catch(() => undefined),
+            ),
+        ),
+      )
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [follow]);
+
+  const tryonOf = useCallback(
+    (p: ShopProductCard): FeedTryon | null => {
+      if (starting.has(p.id)) return { phase: 'running', word: null };
+      const run = runs.get(p.id);
+      if (!run || run.state === 'ready') return null;
+      return { phase: isDone(run.state) ? 'failed' : 'running', word: run.word };
+    },
+    [starting, runs],
+  );
+
   // Вставку пролистнули: образ — пропуск, просьба — «не сейчас» (холст 13т, 13у). Сама вставка
   // остаётся на месте до смены выдачи.
   const leaveInsert = useCallback((key: string) => {
@@ -592,7 +751,7 @@ export function ShopFeed2Screen() {
       if (useShopLook.getState().slot?.key === key) useShopLook.getState().gone();
       return;
     }
-    if (ins.settled) return;
+    if (ins.kind !== 'ask' || ins.settled) return;
     const ask = useShopPushAsk.getState();
     ask.close();
     ask.settle(false, Date.now());
@@ -610,6 +769,7 @@ export function ShopFeed2Screen() {
       const left = currentInsert.current;
       currentInsert.current = row.kind === 'insert' ? row.insert.key : null;
       if (left && left !== currentInsert.current) leaveInsert(left);
+      if (row.kind === 'insert' && row.insert.kind === 'tryon') noteTryonShown(row.insert);
       if (row.kind !== 'product') {
         tracker.current.hide(Date.now());
         return;
@@ -622,7 +782,7 @@ export function ShopFeed2Screen() {
       tracker.current.show(row.product.id, index, Date.now());
       if (first) noteCard(row.pi);
     };
-  }, [leaveInsert, noteCard]);
+  }, [leaveInsert, noteCard, noteTryonShown]);
   const onViewable = useCallback(({ viewableItems }: { viewableItems: ViewToken<Row>[] }) => {
     const v = viewableItems.find((t) => t.isViewable);
     if (v && v.index != null) rowChange.current(v.item, v.index);
@@ -823,7 +983,12 @@ export function ShopFeed2Screen() {
   );
 
   // Метка ухода в магазин (5.1 п. 8): лента, лента с опорой 13к или вход, откуда опора пришла.
-  const goEntry: ShopOutEntry = mode === 'missing' ? (query?.origin ?? 'feed2_query') : 'feed2';
+  const goEntry: ShopOutEntry =
+    mode === 'missing' ? (query?.origin ?? 'feed2_query') : mode === 'style'
+        ? 'style_feed'
+        : mode === 'sign'
+          ? 'sign_feed'
+          : 'feed2';
   const openGo = useCallback(
     (p: ShopProductCard) => {
       tracker.current.markPlus(p.id, 'other');
@@ -870,13 +1035,13 @@ export function ShopFeed2Screen() {
   // опору и «Похожие» (13к: «запрос сбрасывается в поиске»).
   const applyFilters = useCallback(
     (next: ShopFilterState) => {
-      const anchored = query != null || similar != null;
+      const anchored = query != null || similar != null || styleMode != null || signMode != null;
       if (!anchored && shopFiltersEqual(next, filters)) return;
       track('client:shop_filter_applied', filterAppliedProps(next));
-      if (anchored) nav.setParams({ query: undefined, similar: undefined } as never);
+      if (anchored) nav.setParams({ query: undefined, similar: undefined, style: undefined, sign: undefined } as never);
       setFilters(next);
     },
-    [filters, query, similar, nav],
+    [filters, query, similar, styleMode, signMode, nav],
   );
   const clearFilters = useCallback(() => setFilters(SHOP_FILTERS_EMPTY), []);
 
@@ -1098,6 +1263,62 @@ export function ShopFeed2Screen() {
       if (!height || !width) return null;
       if (row.kind === 'insert') {
         const ins = row.insert;
+        if (ins.kind === 'tryon') {
+          const q = ins.product;
+          // 13е′: та же карточка, кадр — готовая примерка; строка — «Уже в Шкафу образом».
+          const shown: ShopProductCard = {
+            ...q,
+            pictures: [ins.run.result_url ?? q.pictures[0] ?? ''],
+            pictures_meta: [],
+            photo_count: 1,
+          };
+          const sub = [ins.run.word ? `ты в ${ins.run.word}` : null, ins.run.store].filter(Boolean).join(' ');
+          return (
+            <FeedCard2
+              product={shown}
+              width={width}
+              height={height}
+              topInset={insets.top}
+              status={{
+                kind: 'anchor',
+                title: 'Уже в Шкафу образом',
+                sub: sub || undefined,
+                thumbs: q.pictures[0] ? [{ url: q.pictures[0], own: false }] : [],
+              }}
+              tryonBadge
+              saved={saved.has(q.id)}
+              inWardrobe
+              dismissed={dismissed.has(q.id)}
+              caption={null}
+              offline={offline}
+              onHeart={(g) => heart(q, g)}
+              onDismiss={() => dismiss(q, index)}
+              onSimilar={() => openSimilar(q)}
+              onTryOn={() => void startTry(q)}
+              onWardrobe={() => toWardrobe(q)}
+              onGo={() => openGo(q)}
+              onInfo={() =>
+                nav.navigate('ShopProduct', { id: q.id, saved: saved.has(q.id), from: 'feed', source: 'feed', outEntry: goEntry })
+              }
+            />
+          );
+        }
+        if (ins.kind === 'tryonFail') {
+          return (
+            <FeedTryOnFailInsert
+              width={width}
+              height={height}
+              photo={ins.product.pictures[0] ?? null}
+              title={ins.product.title}
+              word={ins.run.word}
+              onClose={() => removeInsert(ins.key)}
+              onRetry={() => {
+                removeInsert(ins.key);
+                void startTry(ins.product);
+              }}
+            />
+          );
+        }
         return ins.kind === 'look' ? (
           <FeedLookInsert
             card={ins.card}
@@ -1171,7 +1392,8 @@ export function ShopFeed2Screen() {
                 : {
                     icon: 'chevron-back',
                     label: 'Назад к ленте',
-                    onPress: () => nav.setParams({ query: undefined, similar: undefined } as never),
+                    onPress: () =>
+                      nav.setParams({ query: undefined, similar: undefined, style: undefined, sign: undefined } as never),
                   }
             }
             savedCount={saved.size}
@@ -1195,10 +1417,8 @@ export function ShopFeed2Screen() {
           onHeart={(g) => heart(p, g)}
           onDismiss={() => dismiss(p, index)}
           onSimilar={() => openSimilar(p)}
-          onTryOn={() => {
-            tracker.current.markPlus(p.id, 'other');
-            tryOn.current?.openProduct(p);
-          }}
+          onTryOn={() => void startTry(p)}
+          tryon={tryonOf(p)}
           onWardrobe={() => toWardrobe(p)}
           onGo={() => openGo(p)}
           onInfo={() =>
@@ -1246,6 +1466,9 @@ export function ShopFeed2Screen() {
       insertBusy,
       tryLook,
       acceptAsk,
+      startTry,
+      tryonOf,
+      removeInsert,
       filters,
       catalog,
       scoped,
@@ -1276,11 +1499,15 @@ export function ShopFeed2Screen() {
       clearFilters();
       return;
     }
-    nav.setParams({ query: undefined, similar: undefined } as never);
+    nav.setParams({ query: undefined, similar: undefined, style: undefined, sign: undefined } as never);
   }, [mode, clearFilters, nav]);
   const headTitle = query
     ? query.title
-    : mode === 'search'
+    : mode === 'style'
+      ? 'В твоём направлении'
+      : mode === 'sign'
+      ? `В духе ${signMode?.name ?? 'знака'}`
+      : mode === 'search'
       ? (searchLabel ?? 'Поиск')
       : (similarTitle ?? 'Похожие');
 
@@ -1344,6 +1571,12 @@ export function ShopFeed2Screen() {
             <Ionicons name="chevron-back" size={24} color={headInk} />
             {(query?.anchorPhoto ?? similar?.photo) ? (
               <Img uri={query?.anchorPhoto ?? similar?.photo} style={styles.headThumb} contentFit="cover" />
+            ) : null}
+            {/* «В духе знака» — глиф знака перед заголовком, как на выборе даты (владелец 21.10). */}
+            {mode === 'sign' && signMode?.key ? (
+              <Text style={[styles.headGlyph, { color: headInk }, headShadow]} aria-hidden>
+                {glyphOf(signMode.key)}
+              </Text>
             ) : null}
             <Text style={[styles.headTitle, { color: headInk }, headShadow]} numberOfLines={1}>
               {headTitle}
@@ -1409,7 +1642,6 @@ export function ShopFeed2Screen() {
         onAxisOpen={onAxisOpen}
       />
 
-      <TryOnSheet ref={tryOn} onVisibleChange={(v) => tracker.current.setPaused(v, Date.now())} />
       <ShopGoSheet
         ref={go}
         onOut={onOut}
@@ -1597,6 +1829,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headTitle: { fontFamily: font.bold, fontSize: 18, lineHeight: 24, flexShrink: 1 },
+  headGlyph: { fontSize: 20, lineHeight: 24, marginRight: 6 },
   headShadow: { textShadowColor: 'rgba(0,0,0,0.45)', textShadowRadius: 6, textShadowOffset: { width: 0, height: 1 } },
   headBack: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, flexShrink: 1, marginLeft: -8 },
   // Холст 13к / 13ж: миниатюра 24×30, радиус 6.

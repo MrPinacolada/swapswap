@@ -350,6 +350,15 @@ SHOP_OUT_ENTRIES: frozenset[str] = frozenset(
         "look_card",
         "wardrobe_missing",
         "today_slot",
+        # Волна 3: «Вещи в твоём направлении» на результате мудборда, лента «В твоём
+        # направлении», «Не хватает …» в карте знака.
+        "mood",
+        "style_feed",
+        # «В духе знака» — лента с карты знака.
+        "sign_feed",
+        "stars",
+        # Шаг 6: экран товара из пуша «Подешевело то, что подойдёт».
+        "push_taste",
     }
 )
 
@@ -438,7 +447,9 @@ class ShopOutResponse(BaseModel):
 #: медленный протяг, флик, пролёт по инерции; `reason_kind` — строка «почему» на карточке (6.2).
 DECISION_WORDS: dict[str, frozenset[str]] = {
     "ui": frozenset({"deck", "vertical"}),
-    "source": frozenset({"feed", "search", "similar", "missing", "look", "saved"}),
+    "source": frozenset(
+        {"feed", "search", "similar", "missing", "look", "saved", "style", "tryon"}
+    ),
     "gesture": frozenset({"scroll", "dismiss", "button", "double_tap"}),
     "exit": frozenset({"drag", "flick", "inertia"}),
     "reason_kind": frozenset({"look_gap", "anchor"}),

@@ -36,7 +36,6 @@ from app.models.item import Item
 from app.models.user import User, is_admin_phone
 from app.schemas.item import FeedItemRead
 from app.schemas.user import (
-    BirthRead,
     BlockedUserRead,
     ConsentIn,
     FeedPositionIn,
@@ -61,12 +60,14 @@ from app.services import (
     favorite_service,
     feed_deck,
     feed_log,
+    fit_service,
     item_service,
     legal_service,
     onboarding_service,
     rating_service,
     render_cache,
     shop_profile,
+    style_service,
     tg_bot_service,
     user_block_service,
     wardrobe_service,
@@ -188,12 +189,7 @@ async def me(
         out.features = await entitlements_view.build(session, redis, sm, settings, user)
         # Волна 1 (§3): мерки и дата — только себе и только людям 2.0.
         out.fit = FitRead.model_validate(user, from_attributes=True)
-        out.birth = BirthRead(
-            day=user.birth_day,
-            month=user.birth_month,
-            year=user.birth_year,
-            sun_sign=user.sun_sign,
-        )
+        out.birth = fit_service.birth_read(user)
     return out
 
 
@@ -750,4 +746,6 @@ async def delete_me(
     # Волна C: мета отданных страниц (серверный лог выдачи) — тоже сразу, не по TTL.
     await feed_log.forget(redis, user.id, feed_log.ALL_STREAMS)
     await feed_deck.forget(redis, user.id)
+    # Волна 3: лупа стиль-профиля и кэш карты знака.
+    await style_service.forget(redis, user.id)
     return Response(status_code=204)

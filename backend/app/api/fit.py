@@ -9,32 +9,18 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal, Self
+from typing import Self
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.deps import ActiveUser, RedisDep, SessionDep, require_new_accent_enabled
 from app.core.ratelimit import Window, enforce
-from app.schemas.user import BirthRead, FitRead
-from app.services import fit_service, geo
+from app.schemas.user import BirthRead, FitRead, SignKey
+from app.services import fit_service, geo, stars_card
 
 router = APIRouter(tags=["fit"], dependencies=[Depends(require_new_accent_enabled)])
 
-Sign = Literal[
-    "aries",
-    "taurus",
-    "gemini",
-    "cancer",
-    "leo",
-    "virgo",
-    "libra",
-    "scorpio",
-    "sagittarius",
-    "capricorn",
-    "aquarius",
-    "pisces",
-]
 
 
 class FitPatchIn(BaseModel):
@@ -55,7 +41,7 @@ class BirthIn(BaseModel):
     day: int | None = Field(default=None, ge=1, le=31)
     month: int | None = Field(default=None, ge=1, le=12)
     year: int | None = Field(default=None, ge=1900, le=2100)
-    sun_sign: Sign | None = None
+    sun_sign: SignKey | None = None
 
     @model_validator(mode="after")
     def _one_of(self) -> Self:
@@ -73,15 +59,6 @@ def _str(value: object) -> str | None:
 
 def _fit_read(user: object) -> FitRead:
     return FitRead.model_validate(user, from_attributes=True)
-
-
-def _birth_read(user: object) -> BirthRead:
-    return BirthRead(
-        day=getattr(user, "birth_day", None),
-        month=getattr(user, "birth_month", None),
-        year=getattr(user, "birth_year", None),
-        sun_sign=getattr(user, "sun_sign", None),
-    )
 
 
 @router.patch("/users/me/fit", response_model=FitRead)
@@ -133,14 +110,16 @@ async def put_birth(
             today=geo.local_day(user.city, datetime.now(UTC)),
         )
     await session.commit()
-    return _birth_read(user)
+    await stars_card.forget(redis, user.id)
+    return fit_service.birth_read(user)
 
 
 @router.delete("/users/me/birth", status_code=204, response_class=Response)
-async def delete_birth(user: ActiveUser, session: SessionDep) -> Response:
+async def delete_birth(user: ActiveUser, session: SessionDep, redis: RedisDep) -> Response:
     """«Удалить можно в Данных и приватности» — обещано на экране 6б, поэтому ручка сейчас, а не в
-    волне 7 (legal 19.10)."""
+    волне 7 (legal 19.10). Карта знака уходит из кэша сразу."""
     user.birth_day = user.birth_month = user.birth_year = None
     user.sun_sign = user.venus_sign = None
     await session.commit()
+    await stars_card.forget(redis, user.id)
     return Response(status_code=204)

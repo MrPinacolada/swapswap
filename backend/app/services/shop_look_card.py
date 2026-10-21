@@ -17,21 +17,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from redis.asyncio import Redis
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.category import Category
 from app.models.enums import LookSlot, ShopProductStatus, WardrobeSourceType
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
+from app.models.shop_product_features import ShopProductFeatures
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.shop import ShopProductCard
-from app.services import outfit_service, shop_saved_push, shop_service, wardrobe_service
+from app.services import (
+    catalog_fill,
+    outfit_service,
+    shop_saved_push,
+    shop_service,
+    style_feed,
+    style_service,
+    wardrobe_service,
+)
 from app.services.storage import StorageProvider
 from app.services.weather_score import Conditions, default_warmth, season_ok
 
@@ -171,36 +181,47 @@ async def _saved(session: AsyncSession, user_id: int) -> list[tuple[ShopProduct,
 
 
 async def _picks(
-    session: AsyncSession, user_id: int, exclude: set[int], now: datetime
+    session: AsyncSession,
+    user_id: int,
+    exclude: set[int],
+    now: datetime,
+    lens: Mapping[str, Any] | None = None,
 ) -> list[tuple[ShopProduct, str]]:
-    """Товары по вкусу (атомик, как у ленты) на каждую группу, в наличии, не смахнутые."""
+    """Товары по вкусу (атомик, как у ленты) на каждую группу, в наличии, не смахнутые. С лупой
+    профиля — мимо её «не хочу» и палитрой первой, как добор каталога (`catalog_fill`, 4.2)."""
     s = get_settings()
     taste = shop_service._taste_subquery(user_id, s, now)
     skipped = select(ShopSwipeLeft.product_id).where(
         ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.until > func.now()
     )
+    avoid = style_feed.avoid_sql((lens or {}).get("avoid") or ())
+    families = [str(f) for f in (lens or {}).get("families") or ()]
     out: list[tuple[ShopProduct, str]] = []
     for group in SHOP_GROUPS:
-        rows = (
-            await session.execute(
-                select(ShopProduct)
-                .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-                .join(Category, Category.key == ShopProduct.category_key)
-                .outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
-                .where(
-                    Category.group_key == group,
-                    *shop_service._visible_where("main"),
-                    ShopProduct.id.not_in(skipped),
-                    ShopProduct.id.not_in(list(exclude) or [0]),
-                )
-                .order_by(
-                    func.coalesce(taste.c.t, 0.0).desc(),
-                    ShopProduct.first_seen_at.desc(),
-                    ShopProduct.id.desc(),
-                )
-                .limit(PICKS_PER_GROUP)
+        q = (
+            select(ShopProduct)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
+            .where(
+                Category.group_key == group,
+                *shop_service._visible_where("main"),
+                ShopProduct.id.not_in(skipped),
+                ShopProduct.id.not_in(list(exclude) or [0]),
             )
-        ).scalars()
+        )
+        order: list[ColumnElement[Any]] = [
+            func.coalesce(taste.c.t, 0.0).desc(),
+            ShopProduct.first_seen_at.desc(),
+            ShopProduct.id.desc(),
+        ]
+        if avoid is not None or families:
+            q = q.outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
+        if avoid is not None:
+            q = q.where(~avoid)
+        if families:
+            order.insert(0, catalog_fill.palette_rank(families).desc())
+        rows = (await session.execute(q.order_by(*order).limit(PICKS_PER_GROUP))).scalars()
         out.extend((p, group) for p in rows)
     return out
 
@@ -219,7 +240,8 @@ async def build(
     if not saved:
         return None
     saved_ids = {int(p.id) for p, _g in saved}
-    picks = await _picks(session, user_id, saved_ids, datetime.now(UTC))
+    lens = await style_service.lens_for(session, None, user_id)
+    picks = await _picks(session, user_id, saved_ids, datetime.now(UTC), lens)
     own = [
         wi
         for wi in await wardrobe_service.wearable_items(
@@ -233,7 +255,7 @@ async def build(
     products = {int(p.id): (p, g) for p, g in [*saved, *picks] if season_ok(p.category_key, c)}
     items = [*own, *(_transient(p, g, user_id) for p, g in products.values())]
     seed = user_id * 1_000_003 + local_today.toordinal()
-    outfits = outfit_service.generate(items, c, count=CANDIDATES, seed=seed)
+    outfits = outfit_service.generate(items, c, count=CANDIDATES, seed=seed, style=lens)
 
     def kind_of(wi: WardrobeItem) -> Kind:
         if wi.id > 0:

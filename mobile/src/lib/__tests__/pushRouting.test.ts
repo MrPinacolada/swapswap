@@ -107,3 +107,24 @@ describe('SWAP 2.0: «Сегодня» (волна 1, §5.7)', () => {
     expect(routeForPush('shop:price_drop', 42, on)).toEqual({ kind: 'shopProduct', productId: 42 });
   });
 });
+
+describe('SWAP 2.0: волна 3 — фоновая примерка и пуши о вкусе', () => {
+  const on = { newAccent: true };
+
+  it('готовая фоновая примерка ведёт в ленту магазинов, а не на «Сегодня»', () => {
+    expect(routeForPush('look:tryon_saved_ready', 12, on)).toEqual({ kind: 'shops' });
+    expect(routeForPush('look:tryon_saved_ready', 12, { ...on, shopEnabled: false })).toEqual({ kind: 'today' });
+  });
+
+  it('«Появилось под твой вкус» — лента в её направлении, «Подешевело» — товар с меткой', () => {
+    expect(routeForPush('shop:taste_new', 0, on)).toEqual({ kind: 'shopsStyle' });
+    expect(routeForPush('shop:taste_drop', 42, on)).toEqual({ kind: 'shopProduct', productId: 42, taste: true });
+    expect(routeForPush('shop:taste_drop', 0, on)).toEqual({ kind: 'feed' });
+  });
+
+  it('без Shop пуши о вкусе ведут в ленту', () => {
+    const off = { ...on, shopEnabled: false };
+    expect(routeForPush('shop:taste_new', 0, off)).toEqual({ kind: 'feed' });
+    expect(routeForPush('shop:taste_drop', 42, off)).toEqual({ kind: 'feed' });
+  });
+});

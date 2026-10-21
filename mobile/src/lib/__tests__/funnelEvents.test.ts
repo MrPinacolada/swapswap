@@ -31,6 +31,9 @@ describe('client:product_open — источник', () => {
         'search',
         'store',
         'wardrobe',
+        // Волна 3: карта знака и результат мудборда.
+        'stars',
+        'mood',
       ].sort(),
     );
   });

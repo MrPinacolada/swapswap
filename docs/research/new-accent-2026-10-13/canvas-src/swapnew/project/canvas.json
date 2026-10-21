@@ -1305,6 +1305,54 @@
       "w": 390,
       "x": 3750,
       "y": 21636
+    },
+    "StyleExplain.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10г · Что учитываю в образах",
+      "w": 390,
+      "x": 2250,
+      "y": 35476
+    },
+    "StyleExplainSaved.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10г′ · Поправила: тост",
+      "w": 390,
+      "x": 3000,
+      "y": 35476
+    },
+    "FeedTryOnFail.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13е″ · Не получилось: на карточке",
+      "w": 390,
+      "x": 3000,
+      "y": 20432
+    },
+    "FeedTryOnFailInsert.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "13е‴ · Не получилось: вставка",
+      "w": 390,
+      "x": 3750,
+      "y": 20432
+    },
+    "ProfilePhotoDelete.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15в′ · Удалить фото?",
+      "w": 390,
+      "x": 3750,
+      "y": 25848
+    },
+    "StarsCardNoMatch.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "Z2б · Вещи есть, под знак ничего",
+      "w": 390,
+      "x": 4500,
+      "y": 39088
     }
   },
   "createdOnFiles": {
@@ -1561,7 +1609,13 @@
     "PushAsk.dc.html",
     "PushAskMood.dc.html",
     "PushAskNit.dc.html",
-    "TodayPushRow.dc.html"
+    "TodayPushRow.dc.html",
+    "StyleExplain.dc.html",
+    "StyleExplainSaved.dc.html",
+    "FeedTryOnFail.dc.html",
+    "FeedTryOnFailInsert.dc.html",
+    "ProfilePhotoDelete.dc.html",
+    "StarsCardNoMatch.dc.html"
   ],
   "pages": [],
   "title": "SWAP: новый акцент"

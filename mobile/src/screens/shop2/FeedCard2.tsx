@@ -16,6 +16,7 @@ import { Image } from 'expo-image';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -33,6 +34,7 @@ import Reanimated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withRepeat,
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
@@ -136,6 +138,17 @@ export interface FeedCard2Props {
   onInfo: () => void;
   /** Нет — строка состояния подпись, а не кнопка (опора 13к). */
   onStatus?: () => void;
+  /** Волна 3 (13е, 13е″): фоновая примерка этой вещи идёт или не вышла. */
+  tryon?: FeedTryon | null;
+  /** Волна 3 (13е′): карточка — готовая примерка, плашка «✓ На тебе · примерка». */
+  tryonBadge?: boolean;
+}
+
+/** Ход фоновой примерки на карточке: «Примеряю пальто на тебе» или «Не получилось примерить». */
+export interface FeedTryon {
+  phase: 'running' | 'failed';
+  /** Категория в винительном («пальто», «юбку»); нет слова — «вещь». */
+  word: string | null;
 }
 
 interface Rect {
@@ -389,6 +402,8 @@ export const FeedCard2 = memo(function FeedCard2(p: FeedCard2Props) {
         </View>
       ) : null}
 
+      {p.tryon ? <TryonOverlay tryon={p.tryon} reduce={reduce} /> : null}
+
       {/* Низ слева: бренд, название, строка состояния, цена и «В магазин». */}
       <View
         style={styles.textBlock}
@@ -402,6 +417,12 @@ export const FeedCard2 = memo(function FeedCard2(p: FeedCard2Props) {
           );
         }}
       >
+        {p.tryonBadge ? (
+          <View style={styles.tryonBadge}>
+            <Ionicons name="checkmark" size={14} color={color.white} />
+            <Text style={styles.tryonBadgeText}>На тебе · примерка</Text>
+          </View>
+        ) : null}
         <Pressable onPress={p.onInfo} accessibilityRole="button" accessibilityHint="Открыть вещь">
           <Text
             style={[styles.brand, { color: light ? 'rgba(39,33,40,0.72)' : 'rgba(255,255,255,0.86)' }, textShadow]}
@@ -525,13 +546,16 @@ export const FeedCard2 = memo(function FeedCard2(p: FeedCard2Props) {
             onPress={p.onSimilar}
           />
           <ColAction
-            icon="body-outline"
-            label="Примерить"
+            icon={p.tryon?.phase === 'failed' ? 'refresh' : 'body-outline'}
+            label={
+              p.tryon?.phase === 'running' ? 'Примеряю' : p.tryon?.phase === 'failed' ? 'Повторить' : 'Примерить'
+            }
             ink={ink}
             iconShadow={glyphShadow}
             labelShadow={labelShadow}
             halo={light}
             onPress={p.onTryOn}
+            busy={p.tryon?.phase === 'running'}
           />
           <ColAction
             icon={p.inWardrobe ? 'checkmark' : 'hanger'}
@@ -563,6 +587,36 @@ export const FeedCard2 = memo(function FeedCard2(p: FeedCard2Props) {
   );
 });
 
+/** 13е / 13е″: фото приглушено, по центру — ход примерки или сбой. Полоса хода без процента:
+ *  длительность у провайдера плавает, обещать «70 %» нечем. */
+function TryonOverlay({ tryon, reduce }: { tryon: FeedTryon; reduce: boolean }) {
+  const word = tryon.word ?? 'вещь';
+  const x = useSharedValue(0);
+  useEffect(() => {
+    if (tryon.phase !== 'running' || reduce) return;
+    x.set(withRepeat(withTiming(1, { duration: 1600, easing: EXPO }), -1, false));
+  }, [tryon.phase, reduce, x]);
+  const bar = useAnimatedStyle(() => ({ transform: [{ translateX: -40 + x.get() * 200 }] }));
+  const running = tryon.phase === 'running';
+  return (
+    <View style={styles.tryonDim} pointerEvents="none" accessibilityLiveRegion="polite">
+      <Text style={styles.tryonTitle}>
+        {running ? `Примеряю ${word} на тебе` : `Не получилось примерить ${word}`}
+      </Text>
+      <Text style={styles.tryonSub}>
+        {running
+          ? 'Около минуты. Листай дальше: готовую покажу следующей'
+          : 'Попытка не потратилась.\nМожно попробовать ещё раз'}
+      </Text>
+      {running ? (
+        <View style={styles.tryonTrack}>
+          <Reanimated.View style={[styles.tryonFill, bar]} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const CAPTION_TEXT = { saved: 'В Шкафу, в «Из магазинов»', dismissed: 'Больше не покажу' } as const;
 /** «В магазин» 40 на вид (макет), цель касания 48. */
 const GO_SLOP = { top: 4, bottom: 4, left: 4, right: 4 };
@@ -576,6 +630,7 @@ function ColAction({
   halo,
   onPress,
   selected,
+  busy = false,
 }: {
   /** `hanger` — вешалка, как у вкладки «Шкаф» (футболка уже на кнопке «+» рядом). */
   icon: GlyphName;
@@ -586,17 +641,25 @@ function ColAction({
   halo: boolean;
   onPress: () => void;
   selected?: boolean;
+  /** Идёт фоновая примерка: вместо значка — кольцо, нажатие ничего не делает. */
+  busy?: boolean;
 }) {
   return (
     <Pressable
-      onPress={onPress}
+      onPress={busy ? undefined : onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={selected ? { selected } : undefined}
+      accessibilityState={selected || busy ? { selected, busy } : undefined}
       hitSlop={{ top: ACTION_GAP / 2, bottom: ACTION_GAP / 2, left: 0, right: 0 }}
       style={({ pressed }) => [styles.action, pressed && styles.dim]}
     >
-      <Glyph name={icon} size={26} ink={ink} shadow={iconShadow} halo={halo} />
+      {busy ? (
+        <View style={styles.busyRing}>
+          <ActivityIndicator size="small" color={ink} />
+        </View>
+      ) : (
+        <Glyph name={icon} size={26} ink={ink} shadow={iconShadow} halo={halo} />
+      )}
       <Text
         style={[styles.actionLabel, { color: ink }, labelShadow]}
         numberOfLines={1}
@@ -610,6 +673,52 @@ function ColAction({
 }
 
 const styles = StyleSheet.create({
+  tryonDim: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(20,17,19,0.38)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 40,
+  },
+  tryonTitle: {
+    fontFamily: font.bold,
+    fontSize: 18,
+    lineHeight: 23,
+    color: color.white,
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.4)',
+    textShadowRadius: 6,
+  },
+  tryonSub: {
+    marginTop: 6,
+    fontFamily: font.regular,
+    fontSize: 14,
+    lineHeight: 20,
+    color: 'rgba(255,255,255,0.88)',
+    textAlign: 'center',
+  },
+  tryonTrack: {
+    marginTop: 16,
+    width: 160,
+    height: 4,
+    borderRadius: 2,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(255,255,255,0.28)',
+  },
+  tryonFill: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#f0b49a' },
+  tryonBadge: {
+    alignSelf: 'flex-start',
+    marginBottom: 10,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: ACCENT_HEART,
+  },
+  tryonBadgeText: { fontFamily: font.bold, fontSize: 14, color: color.white },
+  busyRing: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
   fill: { width: '100%', height: '100%' },
   multiply: { mixBlendMode: 'multiply' },
   pageLight: { backgroundColor: color.surface },

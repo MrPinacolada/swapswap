@@ -84,7 +84,12 @@ export type PushEventType =
   | 'billing:credited'
   // SWAP 2.0, волна 1 (§5.7): утренний образ — канал примерки (`billing`), набор каналов не растёт
   | 'today:ready'
-  | 'today:week';
+  | 'today:week'
+  // SWAP 2.0, волна 3 (5.5): готовая фоновая примерка — тот же канал
+  | 'look:tryon_saved_ready'
+  // Волна 3, шаг 6: пуши о вкусе (канал `items`, как пуши по сохранённому)
+  | 'shop:taste_drop'
+  | 'shop:taste_new';
 
 export interface PushCopy {
   title: string;
@@ -263,6 +268,24 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
     title: 'Образ на выходные собран',
     body: 'Примерю на тебе, как откроешь.',
     channel: PUSH_CHANNEL.billing,
+  },
+  // SWAP 2.0, волна 3 (5.5): без названия вещи и цены (D-129). Пока она в приложении, сервер его не
+  // шлёт (пинг `fg` по сокету). Зеркало `backend/app/services/push_copy_2_0.py`.
+  'look:tryon_saved_ready': {
+    title: 'Примерка готова',
+    body: 'Посмотри, как сидит на тебе.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  // Волна 3, шаг 6: пуши о вкусе. Не реклама (владелец 20.10); без названия, цены и магазина.
+  'shop:taste_drop': {
+    title: 'Подешевело то, что подойдёт',
+    body: 'Одна вещь в твоём стиле стала дешевле.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'shop:taste_new': {
+    title: 'Появилось под твой вкус',
+    body: 'Новые вещи в твоём направлении.',
+    channel: PUSH_CHANNEL.items,
   },
 };
 

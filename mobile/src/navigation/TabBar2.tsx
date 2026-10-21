@@ -25,6 +25,8 @@ import Reanimated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../lib/haptics';
+
+import { StyleTabIcon } from './StyleTabIcon';
 import { color, dur, easeOut, font } from '../theme';
 
 export type Tab2Name = 'Today' | 'Wardrobe' | 'Add' | 'Style' | 'Shops';
@@ -156,6 +158,10 @@ function Glyph({ name, focused, tint }: { name: Exclude<Tab2Name, 'Add'>; focuse
  */
 function TabIcon({ name, focused }: { name: Exclude<Tab2Name, 'Add'>; focused: boolean }) {
   const top = useAnimatedStyle(() => ({ opacity: toneP.get() }));
+  // «Стиль» — искры: призма на 24 pt читалась пирамидкой (владелец 21.10).
+  if (name === 'Style') {
+    return <StyleTabIcon focused={focused} light={focused ? L.on : L.off} dark={focused ? D.on : D.off} tone={toneP} />;
+  }
   return (
     <View>
       <Glyph name={name} focused={focused} tint={focused ? L.on : L.off} />

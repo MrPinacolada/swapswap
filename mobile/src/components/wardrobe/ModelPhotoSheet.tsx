@@ -8,7 +8,9 @@ import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { Ionicons } from '@expo/vector-icons';
 
 import { ApiClientError } from '../../api/client';
+import { deleteModelPhoto } from '../../api/style';
 import { setTryOnModelPhoto } from '../../api/wardrobe';
+import { track } from '../../lib/telemetry';
 import { pickItemPhotos, shootItemPhoto } from '../../lib/pickItemPhotos';
 import type { PhotoFile } from '../../api/items';
 import { useToast } from '../../store/toast';
@@ -48,6 +50,10 @@ interface Props {
   exampleGoodUri?: string;
   exampleBadUri?: string;
   onSaved: (model: TryOnModel) => void;
+  /** Волна 3 (5.7): у неё своё фото — внизу «Удалить фото» с подтверждением. Фигура после
+   *  удаления — готовая по размеру; новая модель приходит сюда. */
+  canDelete?: boolean;
+  onDeleted?: (model: TryOnModel) => void;
   /** Ушли из инструкции, ничего не сняв. Инструкция теперь шаг ВНУТРИ выбора модели, поэтому
    *  крестик обязан вернуть к фигурам, а не высадить в гардероб: иначе передумать стоит двух
    *  тапов и догадки, что приглашение в ленте откроет тот же экран. */
@@ -55,7 +61,7 @@ interface Props {
 }
 
 export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function ModelPhotoSheet(
-  { exampleGoodUri, exampleBadUri, onSaved, onBack },
+  { exampleGoodUri, exampleBadUri, onSaved, onBack, canDelete = false, onDeleted },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -104,6 +110,26 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
   // старым текстом не существует.
   const permOnceSheet = useRef<BottomSheetModal>(null);
   const permBlockedSheet = useRef<BottomSheetModal>(null);
+  const deleteSheet = useRef<BottomSheetModal>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // «Удалить моё фото» (волна 3, 5.7, legal 20.10): фото тела, кадры кэша и кадры примерок на
+  // нём уходят сразу; образы остаются без кадра; идущая примерка на нём останавливается.
+  const removePhoto = useCallback(async () => {
+    setDeleting(true);
+    try {
+      const model = (await deleteModelPhoto()) as TryOnModel;
+      track('client:tryon_photo_delete', {});
+      deleteSheet.current?.dismiss();
+      setVisible(false);
+      onDeleted?.(model);
+      showToast('Фото удалено');
+    } catch {
+      showToast('Не получилось удалить фото. Попробуй ещё раз.');
+    } finally {
+      setDeleting(false);
+    }
+  }, [onDeleted, showToast]);
 
   useImperativeHandle(ref, () => ({ open: () => setVisible(true) }), []);
 
@@ -259,6 +285,15 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
             busy={busy}
           />
         )}
+        {canDelete && pending == null ? (
+          <Pressable
+            onPress={() => deleteSheet.current?.present()}
+            style={[styles.delete, { marginBottom: insets.bottom + space.sm }]}
+            accessibilityRole="button"
+          >
+            <Text style={styles.deleteText}>Удалить фото</Text>
+          </Pressable>
+        ) : null}
       </View>
       <ConfirmSheet
         ref={permBlockedSheet}
@@ -286,6 +321,19 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
         }}
         busy={false}
         cancelLabel="Не сейчас"
+      />
+      <ConfirmSheet
+        ref={deleteSheet}
+        title="Удалить твоё фото?"
+        body={
+          'Образы останутся, просто без кадра. Удалю фото и кадры примерок на нём. Фигура станет ' +
+          'готовой моделью по твоему размеру.\n\nПримерка, которая идёт, остановится. Новое фото можно ' +
+          'добавить в любой момент.'
+        }
+        primaryLabel="Удалить фото"
+        onConfirm={() => void removePhoto()}
+        busy={deleting}
+        cancelLabel="Оставить"
       />
       {/* Второй экземпляр тост-хоста: без него «не получилось сохранить» и «фото тяжёлое»
           рисовались под этим окном, то есть в никуда. */}
@@ -323,6 +371,8 @@ const styles = StyleSheet.create({
   // «Переснять» — не мелкая ссылка: промах кадра здесь стоит дороже лишнего тапа, и уйти назад
   // должно быть так же легко, как согласиться.
   retake: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  delete: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  deleteText: { fontFamily: font.regular, fontSize: 14, color: color.muted },
   retakeText: { ...type.label, color: color.primaryDeep },
   pressed: { opacity: 0.6 },
 });

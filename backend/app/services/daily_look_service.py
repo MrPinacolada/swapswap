@@ -31,7 +31,13 @@ from app.core.config import get_settings
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
-from app.services import analytics, outfit_service, render_cache, wardrobe_service
+from app.services import (
+    analytics,
+    outfit_service,
+    render_cache,
+    style_service,
+    wardrobe_service,
+)
 from app.services.weather_score import Conditions
 
 # Свой класс advisory-лока, чтобы не пересекаться с кассой (0x55D). 0x33 ≈ «§3.3».
@@ -289,6 +295,9 @@ async def slate(
     # про вещи, и без запаса весь ответ мог бы оказаться повторами.
     # Волна 0 SWAP 2.0 (§2.4): среди равных по погоде — тот, что дешевле дорисовать из кэша.
     cached = await render_cache.cached_prefixes(session, user_id)
+    # Волна 3 (`14-wave3-spec.md` 4.1): среди равных по погоде — ближе к её профилю. Слейт на
+    # сегодня, однажды собранный, не пересобирается — новый вкус виден с завтрашнего утра.
+    lens = await style_service.lens_for(session, None, user_id)
     candidates = outfit_service.generate(
         items,
         c,
@@ -296,6 +305,7 @@ async def slate(
         recently_shown=shown,
         seed=seed,
         cached_prefixes=cached,
+        style=lens,
     )
     outfits = [o for o in candidates if frozenset(wi.id for _, wi in o.members) not in combos][
         :size

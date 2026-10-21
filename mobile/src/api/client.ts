@@ -11,6 +11,12 @@ import { beginUpload } from './inflight';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
 
+/** Абсолютный адрес для пути бэка (`/style/img/…` — картинки анкеты, волна 3). Готовый URL —
+ *  как есть. */
+export function apiUrl(path: string): string {
+  return /^https?:\/\//.test(path) ? path : `${BASE_URL}${path}`;
+}
+
 /** Mirrors the backend `{error, message, status_code, details?}` envelope as a throwable. */
 export class ApiClientError extends Error {
   readonly code: string;

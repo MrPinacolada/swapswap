@@ -191,3 +191,32 @@ async def bump_opening(
     granted["openings_used"] = used + 1
     row.granted = granted
     return used + 1
+
+
+async def release_capped(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    kind: GrantKind,
+    cap: int,
+) -> bool:
+    """Вернуть грант после сбоя провайдера, но не больше `cap` раз за жизнь номера (волна 3, 5.3:
+    бесплатная под знак не должна гореть на чужом сбое, но и не должна стать бесконечной). Счёт
+    возвратов — в том же маркере (`<kind>_refunds`). `True` — вернули."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return False
+    row = await session.scalar(
+        select(FreeGrant).where(FreeGrant.phone_hmac == marker).with_for_update()
+    )
+    if row is None or kind not in (row.granted or {}):
+        return False
+    counter_key = f"{kind}_refunds"
+    used = int((row.granted or {}).get(counter_key, 0))
+    if used >= cap:
+        return False
+    granted = {k: v for k, v in (row.granted or {}).items() if k != kind}
+    granted[counter_key] = used + 1
+    row.granted = granted
+    return True

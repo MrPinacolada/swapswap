@@ -180,6 +180,8 @@ def _validate_event(ev: ClientEventIn) -> str | None:
     # проверки ПД-ключ вырезался бы молча, а событие от кривого клиента принималось бы.
     if any(analytics.prop_key_forbidden(k) for k in props):
         return "pd_key_in_props"
+    if analytics.prop_value_forbidden(props):
+        return "sign_in_props"
     return None
 
 

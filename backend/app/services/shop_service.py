@@ -171,6 +171,7 @@ from app.services import (
     shop_frames,
     shop_profile,
     shop_signal_service,
+    style_feed,
     wardrobe_service,
 )
 from app.services.category_service import SIZE_SCALE_OPTIONS
@@ -866,6 +867,7 @@ async def _explore_rows(
     taken_ids: Sequence[int],
     taken_categories: AbstractSet[str],
     n: int,
+    pick_only: Sequence[ColumnElement[bool]] = (),
 ) -> tuple[list[Any], dict[int, float]]:
     """ε-кандидаты РАВНОМЕРНО ПО МАГАЗИНАМ (L12): сначала случайный магазин, потом случайный его
     товар. Равномерно по товарам значило бы «почти всегда Спортмастер»: его каталог в десятки раз
@@ -881,7 +883,12 @@ async def _explore_rows(
 
     Второе значение — пропенсити каждого подмешанного товара для серверного лога выдачи (Ф1):
     P = (k/S)·(1/N_s) — выбран его магазин (k слотов раунда из S магазинов пула) и он сам (1 из
-    N_s товаров магазина в пуле). S и N_s — из того же `GROUP BY`, отдельного COUNT нет."""
+    N_s товаров магазина в пуле). S — из того же `GROUP BY`, N_s — окном в выборе товара.
+
+    `pick_only` — условия только для выбора товара, не для счёта магазинов (волна 3: «не хочу»
+    по признаку). В счёте они тянули бы джойн признаков на каждую строку пула (+7 мс на страницу,
+    бенч 21.10). Пропенсити от этого не врёт: магазин выбирается равномерно из S, товар — из его
+    N_s с учётом всех условий; магазин, где всё скрыто, просто ничего не даёт."""
     if n <= 0:
         return [], {}
     rows: list[Any] = []
@@ -929,18 +936,19 @@ async def _explore_rows(
                             ShopProduct.id.label("id"),
                             ShopProduct.store_id.label("store_id"),
                             ShopProduct.category_key.label("category_key"),
+                            func.count().over().label("pool_n"),
                         )
                         .select_from(ShopProduct)
                         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
                     )
-                    .where(*where, ShopProduct.store_id == sid)
+                    .where(*where, *pick_only, ShopProduct.store_id == sid)
                     .order_by(func.random())
                     .limit(1)
                 )
             ).first()
-            if row is None:  # каталог сменился между двумя запросами (снятие фида) — без него
+            if row is None:  # каталог сменился между запросами (снятие фида) или всё скрыто
                 continue
-            props[int(row.id)] = len(picked_stores) / len(sizes) / max(sizes[sid], 1)
+            props[int(row.id)] = len(picked_stores) / len(sizes) / max(int(row.pool_n), 1)
             got.append(row)
         if not got:
             break
@@ -1667,6 +1675,12 @@ async def feed(
     redis: Redis | None = None,
     # Служебный аккаунт (посевной, модератор) — вне эксперимента холдаута (серверный лог выдачи).
     service_account: bool = False,
+    # Волна 3 (4.3): лупа стиль-профиля (`style_service.lens_for`), её знак и режим «В твоём
+    # направлении». Без них — прежняя сборка.
+    style_lens: Mapping[str, Any] | None = None,
+    sign_key: str | None = None,
+    style_focus: bool = False,
+    sign_focus: bool = False,
 ) -> ShopFeedPage:
     """Колода Shop: лучшие по `(ярус, скор, id)` минус отданное в этой сессии (H1), квота на
     магазин, минус скрытые и сохранённые; без Valkey — keyset с якорем времени в курсоре. На
@@ -1791,6 +1805,29 @@ async def feed(
     )
     for term in shop_profile.terms(s, profile, live_color=live_color):
         score = score + term
+    # Волна 3: стиль-профиль и знак — своим слагаемым вне доверия вкуса (`style_feed`).
+    style = style_feed.NONE
+    if style_lens or sign_key:
+        style = style_feed.build(
+            s,
+            style_lens,
+            sign_key,
+            n_decisions=prof.n_lane if prof is not None else 0.0,
+            atom_groups=await feed_profile.category_groups(session),
+            focus=style_focus,
+            sign_focus=sign_focus,
+        )
+    # В обычной ленте (мягкая квота, режим множества) слагаемое стиля считается не по всему
+    # каталогу, а по пулу лучших по основному скору (`style_feed_pool`, бенч 21.10): см. ниже.
+    style_late = (
+        style.score is not None
+        and soft
+        and not style_focus
+        and not sign_focus
+        and s.style_feed_pool > 0
+    )
+    if style.score is not None and not style_late:
+        score = score + style.score
     # Под поиском и фильтром пролистнутое не прячется, а идёт после ещё не виденного (волна 2).
     keep_scrolled = filters.active
     if keep_scrolled:
@@ -1820,7 +1857,12 @@ async def feed(
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
     )
-    if (live_terms is not None and live_terms.needs_features) or filters.needs_features:
+    if (
+        (live_terms is not None and live_terms.needs_features)
+        or filters.needs_features
+        or bool(style.exclude)
+        or (style.score is not None and not style_late)
+    ):
         base = join_features(base)
     if taste is not None:
         base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
@@ -1835,7 +1877,13 @@ async def feed(
     if cur.stage > len(plan):
         raise _bad_cursor()
     eff_filters, stage_where = _stage_scope(filters, plan, cur.stage)
-    catalog = [*_visible_where(position), *_filter_where(eff_filters), *stage_where]
+    # «Не хочу» по уверенному признаку — свойство каталога для неё, как фильтр: и колоде, и ε.
+    catalog = [
+        *_visible_where(position),
+        *_filter_where(eff_filters),
+        *stage_where,
+        *style.exclude,
+    ]
     # Что человек видеть не должен: ε-подмесу нужен тот же отбор, что ленте.
     exclusions = _user_exclusions(user_id, now, keep_scrolled=keep_scrolled)
     visible = [*catalog, *exclusions]
@@ -1857,6 +1905,30 @@ async def feed(
             scope.append(ShopProduct.id != all_(literal(sorted(served), ARRAY(BigInteger))))
         explore_scope = scope
         cand = base.where(*scope).cte("shop_cand")
+        if style_late and style.score is not None:
+            # Пул лучших по основному скору, и только ему — слагаемое стиля: полтора десятка CASE
+            # на строку по всему каталогу стоили +24 мс на страницу. Признаки и название пул
+            # подтягивает по первичному ключу.
+            pool = (
+                select(cand.c.id, cand.c.store_id, cand.c.category_key, cand.c.score, cand.c.tier)
+                .order_by(cand.c.score.desc(), cand.c.id.desc())
+                # Не меньше, чем страница берёт из кандидатов, иначе лента кончилась бы раньше.
+                .limit(max(s.style_feed_pool, limit * s.shop_soft_candidates_mult + 1))
+                .subquery("shop_pool")
+            )
+            cand = (
+                select(
+                    pool.c.id.label("id"),
+                    pool.c.store_id.label("store_id"),
+                    pool.c.category_key.label("category_key"),
+                    (pool.c.score + style.score).label("score"),
+                    pool.c.tier.label("tier"),
+                )
+                .select_from(pool)
+                .join(ShopProduct, ShopProduct.id == pool.c.id)
+                .outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == pool.c.id)
+                .cte("shop_cand_style")
+            )
 
     # ε-слоты ВЫТЕСНЯЮТ хвост ранга, а не растягивают страницу: размер страницы — контракт
     # клиента. L12: в режиме множества — на каждой странице (подмешанное ложится в отданное и
@@ -1908,12 +1980,15 @@ async def feed(
             session, s, prof, scope=explore_scope, taken_ids=[int(r.id) for r in rows], n=len(pins)
         )
     elif pins and rows:
+        # «Не хочу» — только в выборе товара: в счёте магазинов он тянул бы джойн признаков на
+        # весь пул (волна 3, бенч 21.10).
         explore_rows, explore_props = await _explore_rows(
             session,
-            scope=explore_scope,
+            scope=[c for c in explore_scope if not any(c is e for e in style.exclude)],
             taken_ids=[int(r.id) for r in rows],
             taken_categories={str(r.category_key) for r in rows if r.category_key},
             n=len(pins),
+            pick_only=style.exclude,
         )
     explore_ids = [int(r.id) for r in explore_rows]
 
@@ -1941,7 +2016,7 @@ async def feed(
         for k in range(cur.stage + 1, len(plan) + 1):
             eff_k, where_k = _stage_scope(filters, plan, k)
             n_k = await _count_scope(
-                session, position, [*_filter_where(eff_k), *where_k, *exclusions]
+                session, position, [*_filter_where(eff_k), *where_k, *exclusions, *style.exclude]
             )
             if n_k > 0:
                 advance_to = k
@@ -2772,6 +2847,18 @@ async def skip(
 # ── Отмена скрытия ───────────────────────────────────────────────────────────────────────────
 
 
+async def unhide_all(session: AsyncSession, *, user_id: int) -> int:
+    """«Вернуть скрытое» (волна 3, 4.4): все её скрытия в магазинах кончаются сейчас. Строки не
+    удаляются, а закрываются по времени (`until = now()`): что она скрывала, остаётся отказом во
+    вкусе, а журнал решений — историей; возвращается только видимость. Число снятых."""
+    res = await session.execute(
+        update(ShopSwipeLeft)
+        .where(ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.until > func.now())
+        .values(until=func.now())
+    )
+    return int(getattr(res, "rowcount", 0) or 0)
+
+
 async def reclaim(
     session: AsyncSession, *, user_id: int, product_id: int, within_hours: int
 ) -> None:
@@ -2959,6 +3046,26 @@ async def tried_on(session: AsyncSession, *, user_id: int, product_id: int) -> b
             select(
                 exists().where(
                     TryOnResult.user_id == user_id, TryOnResult.shop_product_id == product_id
+                )
+            )
+        )
+    )
+
+
+#: Волна 3 (5.4): сколько пролистывание примеренной вещи не считается отказом.
+TRIED_SKIP_GRACE = timedelta(days=7)
+
+
+async def tried_on_recently(session: AsyncSession, *, user_id: int, product_id: int) -> bool:
+    """Примеряла этот товар за последние 7 дней (фоновая примерка или 1.x)."""
+    since = datetime.now(UTC) - TRIED_SKIP_GRACE
+    return bool(
+        await session.scalar(
+            select(
+                exists().where(
+                    TryOnResult.user_id == user_id,
+                    TryOnResult.shop_product_id == product_id,
+                    TryOnResult.created_at > since,
                 )
             )
         )

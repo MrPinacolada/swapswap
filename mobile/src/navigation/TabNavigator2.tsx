@@ -13,10 +13,11 @@ import { Keyboard, Platform, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ShopFeed2Screen } from '../screens/shop2/ShopFeed2Screen';
-import { StylePlaceholderScreen } from '../screens/style/StylePlaceholderScreen';
+import { StyleScreen } from '../screens/style/StyleScreen';
 import { TodayScreen } from '../screens/today/TodayScreen';
 import { Wardrobe2Screen } from '../screens/wardrobe2/Wardrobe2Screen';
 import { useProfile } from '../store/profile';
+import { warmStyleTab } from '../store/styleTab';
 import { useTab2 } from '../store/tab2';
 import { color } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
@@ -61,6 +62,8 @@ export function TabNavigator2() {
 
   useEffect(() => {
     void useProfile.getState().refresh();
+    // Вкладка «Стиль» открывается уже с данными, без смены «пусто» → «собран» (21.10).
+    warmStyleTab();
   }, []);
 
   const renderBar = ({ state, navigation }: BottomTabBarProps) => {
@@ -91,7 +94,7 @@ export function TabNavigator2() {
         <Tab.Screen name="Today" component={TodayScreen} options={{ title: 'Сегодня' }} />
         <Tab.Screen name="Wardrobe" component={Wardrobe2Screen} options={{ title: 'Шкаф' }} />
         <Tab.Screen name="Add" component={EmptyAdd} options={{ title: 'Добавить вещь' }} />
-        <Tab.Screen name="Style" component={StylePlaceholderScreen} options={{ title: 'Стиль' }} />
+        <Tab.Screen name="Style" component={StyleScreen} options={{ title: 'Стиль' }} />
         <Tab.Screen
           name="Shops"
           component={ShopFeed2Screen}

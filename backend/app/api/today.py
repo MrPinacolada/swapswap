@@ -46,6 +46,7 @@ from app.services import (
     look_service,
     outfit_service,
     shop_service,
+    style_service,
     today_service,
     wardrobe_service,
     weather,
@@ -185,7 +186,8 @@ async def alternatives(
     given = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
     out: list[TodayAlternative] = []
     seed = user.id * 7919 + day.toordinal()
-    for outfit in outfit_service.generate(items, None, count=6, seed=seed):
+    lens = await style_service.lens_for(session, redis, user.id)
+    for outfit in outfit_service.generate(items, None, count=6, seed=seed, style=lens):
         ids = frozenset(wi.id for _s, wi in outfit.members)
         if ids == taken:
             continue

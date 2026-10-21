@@ -23,6 +23,14 @@ from app.models.user_consent import UserConsent
 from app.services.storage import MemoryStorageProvider
 from app.services.tryon import FashnTryOnProvider, StubTryOnProvider, fashn_category
 
+
+@pytest.fixture(autouse=True)
+def _welcome_1x(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Волна 3: приветственный грант D-55 с релизом 2.0 — 0 (владелец 20.10). Здесь проверяется
+    механика кошелька 1.x, ей нужен ненулевой грант — прежние 3."""
+    monkeypatch.setattr(get_settings(), "tryon_welcome_credits", 3)
+
+
 _GARMENT_KEY = "items/garment.jpg"
 
 

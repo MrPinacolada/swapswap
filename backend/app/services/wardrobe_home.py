@@ -43,6 +43,7 @@ from app.services import (
     onboarding2_service,
     outfit_service,
     shop_features,
+    style_service,
     today_service,
     wardrobe_service,
 )
@@ -367,7 +368,10 @@ async def missing_for(
     # Группы — только те, которых у неё нет среди своих: `fill` без пустого слота берёт
     # дополнения, которых нет в `look_groups` (и не подменяет платье верхом и наоборот).
     have = {wi.group_key for wi in own_items if wi.group_key}
-    res = await catalog_fill.fill(session, user, have, limit=_FILL_LIMIT, packshot_only=True)
+    lens = await style_service.lens_for(session, redis, user.id)
+    res = await catalog_fill.fill(
+        session, user, have, limit=_FILL_LIMIT, packshot_only=True, style=lens
+    )
     if res.products:
         for prod in await _fits(session, res.products, c):
             group = await _group_of(session, prod)
