@@ -53,6 +53,7 @@ import {
   LookTile,
   NitAvatar,
   NitBubble,
+  PathCards,
   ReasonChips,
   ShopLine,
   Thinking,
@@ -67,6 +68,7 @@ import {
   GIVE_UP_MS,
   LONG_WAIT_MS,
   MEH_REASONS,
+  PATH_CHIPS,
   REFINE_CHIPS,
   ROUTE_CHIPS,
   bubbles,
@@ -438,6 +440,7 @@ export function StylistScreen() {
             key={i}
             text={p}
             time={i === parts.length - 1 ? timeLabel(msg.created_at) : null}
+            selected={menu}
             onLongPress={() => {
               haptics.tick();
               setMenuFor(msg.id);
@@ -458,6 +461,7 @@ export function StylistScreen() {
           />
         ) : null}
         {msg.reported ? <Text style={styles.reported}>Ты пожаловалась</Text> : null}
+        {msg.chips.some((c) => PATH_CHIPS[c.id]) ? <PathCards chips={msg.chips} onPress={onChip} /> : null}
         {msg.looks.length ? (
           <FlatList
             horizontal
@@ -510,8 +514,10 @@ export function StylistScreen() {
       const surface = context.kind === 'look' ? 'today' : 'item';
       return contextChips[surface] ?? [];
     }
-    if (lastDone?.chips.length)
-      return lastDone.chips.map((c) => ({
+    // Пути 12д стоят карточками под самим ответом — в строку над полем не дублируются.
+    const rowChips = lastDone?.chips.filter((c) => !PATH_CHIPS[c.id]) ?? [];
+    if (lastDone && rowChips.length)
+      return rowChips.map((c) => ({
         id: c.id,
         label: chipLabel(c, lastDone),
       }));

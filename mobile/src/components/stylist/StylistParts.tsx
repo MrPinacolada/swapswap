@@ -15,7 +15,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { STEP_TEXT, stageItems, timeLabel } from '../../lib/stylist';
+import { PATH_CHIPS, STEP_TEXT, stageItems, timeLabel } from '../../lib/stylist';
 import { color, font } from '../../theme';
 import type { StylistChip, StylistLook, StylistMessage, StylistShopLine, StylistStep } from '../../types/stylist';
 import { Img } from '../ui/Img';
@@ -73,13 +73,22 @@ export function NitBubble({
   text,
   time,
   onLongPress,
+  selected,
 }: {
   text: string;
   time: string | null;
   onLongPress?: () => void;
+  /** Открыто меню долгого нажатия (12м′): ответ обведён акцентом — видно, к чему «Плохой ответ». */
+  selected?: boolean;
 }) {
   return (
-    <Pressable onLongPress={onLongPress} delayLongPress={350} style={styles.nit} accessibilityRole="text">
+    <Pressable
+      onLongPress={onLongPress}
+      delayLongPress={350}
+      style={[styles.nit, selected && styles.nitSelected]}
+      accessibilityRole="text"
+      accessibilityState={{ selected: !!selected }}
+    >
       <Text style={styles.text}>{text}</Text>
       {time ? <Text style={styles.time}>{time}</Text> : null}
     </Pressable>
@@ -238,6 +247,36 @@ export function AnswerMenu({ onCopy, onReport }: { onCopy: () => void; onReport:
   );
 }
 
+/** Пути из 12д под ответом: карточка с иконкой, названием и подписью (холст `StylistNothing`). */
+export function PathCards({ chips, onPress }: { chips: StylistChip[]; onPress: (chip: StylistChip) => void }) {
+  return (
+    <View style={styles.paths}>
+      {chips.map((c) => {
+        const path = PATH_CHIPS[c.id];
+        if (!path) return null;
+        return (
+          <Pressable
+            key={c.id}
+            onPress={() => onPress(c)}
+            accessibilityRole="button"
+            accessibilityHint={path.sub}
+            style={({ pressed }) => [styles.path, pressed && styles.pressed]}
+          >
+            <View style={styles.pathLead}>
+              <Ionicons name={path.icon} size={21} color={color.primaryDeep} />
+            </View>
+            <View style={styles.pathText}>
+              <Text style={styles.pathTitle}>{c.label}</Text>
+              <Text style={styles.pathSub}>{path.sub}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={color.muted} />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 /** Быстрые вопросы, уточнения и причины «Не очень» над полем: одна строка вбок, у края — мягкое
  *  затухание, видно, что дальше есть ещё (владелец 22.10). Причины встают на место вопросов той же
  *  высоты: панель не прыгает. */
@@ -333,6 +372,8 @@ const styles = StyleSheet.create({
   userImg: { width: 200, height: 236, backgroundColor: SUNK },
   userPhotoText: { paddingTop: 8, paddingHorizontal: 13, paddingBottom: 9 },
   contextLine: { fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
+  // Холст 12м′: кольцо 2 цвета accentDeep поверх обычной рамки.
+  nitSelected: { boxShadow: `0 0 0 2px ${color.accentDeep}` },
   nit: {
     alignSelf: 'flex-start',
     maxWidth: '82%',
@@ -444,6 +485,31 @@ const styles = StyleSheet.create({
   menuText: { fontFamily: font.semibold, fontSize: 14, color: color.surface },
   // Быстрые вопросы и причины — её следующая реплика: цвет её пузыря, пилюля без рамки, внутри
   // панели ввода (владелец 22.10), а не кнопками под ответом.
+  paths: { marginTop: 4 },
+  path: {
+    minHeight: 64,
+    marginTop: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: color.line,
+    backgroundColor: color.surface,
+  },
+  pathLead: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: color.surfaceSunk,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pathText: { flex: 1, gap: 1 },
+  pathTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: color.ink },
+  pathSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   chipRow: { marginBottom: 8 },
   chipRowContent: { gap: 8, paddingRight: 32 },
   chipFade: {

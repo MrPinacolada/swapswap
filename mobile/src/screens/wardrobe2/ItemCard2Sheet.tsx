@@ -29,6 +29,7 @@ import {
   setWardrobeDisplayMode,
   setWardrobeGroup,
 } from '../../api/wardrobe';
+import { NitAvatar } from '../../components/stylist/StylistParts';
 import { Img } from '../../components/ui/Img';
 import { LookStage } from '../../components/wardrobe/LookStage';
 import { WardrobeCategoryPicker } from '../../components/wardrobe/WardrobeCategoryPicker';
@@ -293,7 +294,11 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
               accessibilityRole="button"
               style={({ pressed }) => [styles.pairRow, pressed && styles.pressed]}
             >
-              <Text style={styles.pairTitle}>Спросить Нить, с чем носить</Text>
+              <NitAvatar size={32} />
+              <View style={styles.pairText}>
+                <Text style={styles.pairTitle}>Спросить Нить, с чем носить</Text>
+                <Text style={styles.pairSub}>Соберу образы с этой вещью</Text>
+              </View>
               <Ionicons name="chevron-forward" size={18} color={color.muted} />
             </Pressable>
           ) : null}
@@ -359,10 +364,11 @@ const styles = StyleSheet.create({
     minHeight: 52,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 12,
     borderTopWidth: 1,
     borderTopColor: color.line,
   },
   pairText: { flex: 1 },
   pairTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: color.ink },
+  pairSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
 });

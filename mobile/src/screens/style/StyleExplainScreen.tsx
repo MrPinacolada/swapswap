@@ -188,7 +188,7 @@ export function StyleExplainScreen() {
             ) : null}
             {data.taste?.length ? (
               <Row title="Что замечаю сама" action="подробнее" onAction={() => tasteRef.current?.present()}>
-                <Text style={styles.value} numberOfLines={2}>
+                <Text style={styles.value} numberOfLines={1}>
                   {tasteLine(data.taste)}
                 </Text>
               </Row>
@@ -227,11 +227,12 @@ export function StyleExplainScreen() {
   );
 }
 
-/** Строка «Что замечаю сама»: первое, что подбор знает из поведения, тремя словами. */
+/** Строка «Что замечаю сама» одной строкой (решение 22.10): что ей нравится, тремя словами, как на
+ *  холсте 10г («нравятся юбки, чёрное, кожа»). Нет таких — первая строка; подробности в шторке. */
 function tasteLine(rows: StyleTasteRow[]): string {
-  const first = rows[0]!;
-  const words = first.words.slice(0, 3).join(', ');
-  return first.key === 'likes' ? `нравятся ${words}` : `${first.title.toLowerCase()}: ${words}`;
+  const row = rows.find((r) => r.key === 'likes') ?? rows[0]!;
+  const words = row.words.slice(0, 3).join(', ');
+  return row.key === 'likes' ? `нравятся ${words}` : `${row.title.toLowerCase()}: ${words}`;
 }
 
 function Row({

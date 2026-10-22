@@ -126,6 +126,13 @@ export function chipLabel(chip: StylistChip, answer: StylistMessage): string {
   return word ? `Добавить ${accusative(word)} в Шкаф` : chip.label;
 }
 
+/** Пути из 12д («Нужно хоть что-то одно»): под ответом карточками с подписью, а не чипами в строке. */
+export const PATH_CHIPS: Record<string, { sub: string; icon: 'sparkles-outline' | 'camera-outline' | 'bag-handle-outline' }> = {
+  build_mood: { sub: 'Пара минут, и пойму, что тебе близко', icon: 'sparkles-outline' },
+  shoot_item: { sub: 'Одной уже хватит для первого образа', icon: 'camera-outline' },
+  browse_shops: { sub: 'Сохрани то, что понравится, и соберу из этого', icon: 'bag-handle-outline' },
+};
+
 /** Чипы-переходы на клиенте (12д, 12в): у них нет вопроса к Нити. */
 export const ROUTE_CHIPS = new Set(['shoot_item', 'build_mood', 'browse_shops', 'add_photo_item']);
 
