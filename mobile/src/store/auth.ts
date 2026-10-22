@@ -19,6 +19,7 @@ import { useConsent } from './consent';
 import { useEntryConsent } from './entryConsent';
 import { clearCachedToday } from '../lib/todayCache';
 import { clearStyleTab } from './styleTab';
+import { clearStylist } from './stylist';
 import { useOnboarding } from './onboarding';
 
 const RT_KEY = 'swap.refresh_token';
@@ -126,6 +127,8 @@ export const useAuth = create<AuthState>((set) => ({
     clearCachedToday();
     // 2.0: мудборд и карта знака ЭТОГО человека — следующему на устройстве их не видеть.
     clearStyleTab();
+    // 2.0, волна 4: переписка с Нитью и очередь неотправленного — тоже его.
+    clearStylist();
     set({
       accessToken: null,
       refreshToken: null,
@@ -303,6 +306,7 @@ if (!devToken) {
           // tester 21.10, M-13).
           clearCachedToday();
           clearStyleTab();
+          clearStylist();
           useAuth.setState({ hydrated: true, signedIn: false, accessToken: null, refreshToken: null });
           return;
         }

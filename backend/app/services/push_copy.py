@@ -128,6 +128,7 @@ def _with_2_0() -> None:
 
     _REGISTRY.update(push_copy_2_0.WAVE_1)
     _REGISTRY.update(push_copy_2_0.WAVE_3)
+    _REGISTRY.update(push_copy_2_0.WAVE_4)
 
 
 _with_2_0()

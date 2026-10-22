@@ -103,6 +103,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, tzinfo
 
 from app.models.enums import WardrobeWarmth
 from app.services.weather import WeatherSnapshot
@@ -292,6 +293,58 @@ def conditions_from(snap: WeatherSnapshot) -> Conditions:
         wind_ms=snap.wind_max_ms,
         swing_c=snap.window_swing_c or 0.0,
     )
+
+
+@dataclass(frozen=True)
+class DayWeather:
+    """Погода выбранного дня словами для Нити (волна 4, `18-wave4-spec.md` 2.3): ощущаемые
+    минимум и максимум днём, будут ли осадки и снег."""
+
+    min_feels: float
+    max_feels: float
+    wet: bool
+    snow: bool
+
+
+#: Дневные часы, по которым судим о дне (местное время): так человек и одевается.
+DAY_HOURS = range(8, 22)
+#: Меньше стольких часов в окне — прогноза на день нет.
+_DAY_MIN_ROWS = 4
+
+
+def conditions_for_day(
+    snap: WeatherSnapshot, tz: tzinfo, day: date, *, now: datetime | None = None
+) -> tuple[Conditions, DayWeather] | None:
+    """Условия на день `day` по почасовому ходу снимка и часовому поясу города. Сегодня — тот же
+    расчёт, что у «Сегодня» (`conditions_from`). Дальше 48 часов или без хода — `None`: прогноза
+    нет, и называть погоду нельзя (2.3)."""
+    now = now or datetime.now(UTC)
+    if day == now.astimezone(tz).date():
+        c = conditions_from(snap)
+        lo = snap.window_min_feels_c if snap.window_min_feels_c is not None else snap.feels_like_c
+        hi = snap.window_max_feels_c if snap.window_max_feels_c is not None else snap.feels_like_c
+        return c, DayWeather(lo, hi, c.rain_mm_h >= _RAIN_MM_H or c.snow, c.snow)
+    rows = []
+    for h in snap.hours:
+        local = datetime.fromtimestamp(float(h[0]), UTC).astimezone(tz)
+        if local.date() == day and local.hour in DAY_HOURS:
+            rows.append(h)
+    if len(rows) < _DAY_MIN_ROWS:
+        return None
+    feels = [float(r[1]) for r in rows]
+    temps = [float(r[2]) for r in rows]
+    precip = max(float(r[3]) for r in rows)
+    snow = any(float(r[4]) > 0 for r in rows)
+    lo, hi, mid = min(feels), max(feels), sum(feels) / len(feels)
+    c = Conditions(
+        t_ref=0.5 * mid + 0.3 * lo + 0.2 * hi,
+        rain_mm_h=0.0 if snow else precip,
+        snow=snow,
+        ice=precip >= _RAIN_MM_H and -5.0 <= min(temps) <= 1.0,
+        wind_ms=max(float(r[5]) for r in rows),
+        swing_c=max(temps) - min(temps),
+    )
+    return c, DayWeather(lo, hi, precip >= _RAIN_MM_H or snow, snow)
 
 
 def _warmth_delta(group: str, warmth: WardrobeWarmth | None, t_eff: float) -> float:

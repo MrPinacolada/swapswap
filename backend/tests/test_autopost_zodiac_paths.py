@@ -125,9 +125,12 @@ async def test_zodiac_post_walks_every_look_path(
     )
     assert r.status_code == 404 and r.json()["error"] == "autopost_creative_not_found"
     async with sm() as s:
+        # «Другой» — тот из двух шаблонов рубрики, что не выпал первым: выбор первого засеян датой
+        # (`seed = d.toordinal() * 13 + …`), и в часть дней первым выпадает `zodiac-scene-2`.
         second = await s.scalar(
             select(AutopostCreativeTemplate.id).where(
-                AutopostCreativeTemplate.key == "zodiac-scene-2"
+                AutopostCreativeTemplate.kind == "zodiac_look",
+                AutopostCreativeTemplate.id != first_creative,
             )
         )
     r = await api.post(

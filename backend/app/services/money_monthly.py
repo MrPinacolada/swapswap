@@ -99,6 +99,7 @@ FEATURE_KEYS = (
     "onboarding_look",
     "onboarding_video",
     "body_check",
+    "stylist",
     "login_code",
     "autopost_packshot",
     "autopost_stylist",
@@ -122,6 +123,11 @@ AUTOPOST_STYLIST_SINCE = date(2026, 10, 7)
 AUTOPOST_GPT_IMAGE_SINCE = date(2026, 10, 8)
 #: SWAP 2.0, волна 1: образ входа и проверка фото пишутся в журнал со сборки волны 1.
 ONBOARDING2_SINCE = date(2026, 10, 19)
+#: Волна 4: Нить пишет вызовы в журнал со сборки волны 4.
+NIT_SINCE = date(2026, 10, 22)
+#: Вызовы Нити в журнале: фото — по ставкам глубокой модели, остальное — быстрой.
+_NIT_FAST = ("stylist_route", "stylist_write", "stylist_memory")
+_NIT_DEEP = ("stylist_photo",)
 
 #: Маппинг `feature_quota_hits.feature` → строка листа. У «Примерки образа» два источника:
 #: дневной кап (429) и пустой кошелёк (402) — в сетке сумма. У кода входа квота по номеру ДО
@@ -742,8 +748,21 @@ async def features_grid(
         m: money.gpt_image_tokens_rub(s, fx, in_tokens=v[1], out_tokens=v[2]) + v[3] * gpt_unit
         for m, v in gpt_tok.items()
     }
+    # Волна 4: Нить — вызовы и рубли по факту токенов всех её строк журнала.
+    nit_calls: dict[str, int] = {}
+    nit_rub: dict[str, float] = {}
+    nit_unit = money.nit_answer_rub_est(s, fx)
+    for feature in (*_NIT_FAST, *_NIT_DEEP):
+        deep = feature in _NIT_DEEP
+        for mo, (calls, tok_in, tok_out, no_tok) in (
+            await _usage_tokens_by_month(session, feature)
+        ).items():
+            nit_calls[mo] = nit_calls.get(mo, 0) + calls
+            rub = money.nit_tokens_rub(s, fx, in_tokens=tok_in, out_tokens=tok_out, deep=deep)
+            nit_rub[mo] = nit_rub.get(mo, 0.0) + rub + no_tok * nit_unit / 2
     #: Фичи, у которых рубли месяца посчитаны точно, а не `вызовы × ставка`.
     exact_rub: dict[str, dict[str, float]] = {
+        "stylist": nit_rub,
         "item_upload": upload_rub,
         "autopost_stylist": stylist_rub,
         "autopost_gpt_image": gpt_rub,
@@ -764,6 +783,7 @@ async def features_grid(
             session, "onboarding_video", include_seed=include_seed
         ),
         "body_check": await _usage_by_month(session, "body_check", include_seed=include_seed),
+        "stylist": nit_calls,
         "login_code": await _events_by_month(session, "sms_sent"),
         # Без человека (`user_id` NULL) — фильтр посевных и учёток CRM его не задевает.
         "autopost_packshot": await _usage_by_month(
@@ -850,6 +870,15 @@ async def features_grid(
             "за вызов Sonnet (оценка, один кадр)",
             "SWAP 2.0: проверка фото в полный рост перед примеркой входа; рубли — оценка",
             ONBOARDING2_SINCE.isoformat(),
+        ),
+        "stylist": (
+            round(nit_unit / 2, 4),
+            "за вызов быстрой модели (оценка; рубли строки — по факту токенов)",
+            (
+                "Нить: разбор вопроса и ответ — два вызова на живой ответ, память раз в серию, "
+                "фото — глубокая модель; рубли — по токенам журнала"
+            ),
+            NIT_SINCE.isoformat(),
         ),
         "login_code": (r.sms_rub, "за код", "", None),
         "autopost_packshot": (

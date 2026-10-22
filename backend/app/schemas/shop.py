@@ -359,6 +359,8 @@ SHOP_OUT_ENTRIES: frozenset[str] = frozenset(
         "stars",
         # Шаг 6: экран товара из пуша «Подешевело то, что подойдёт».
         "push_taste",
+        # Волна 4: экран товара из ответа Нити (строка «не хватает», плитка образа).
+        "stylist",
     }
 )
 
@@ -446,7 +448,9 @@ class ShopOutResponse(BaseModel):
 #: Допустимые слова довеска вертикальной ленты (04 §5). `exit` — как вещь ушла с экрана:
 #: медленный протяг, флик, пролёт по инерции; `reason_kind` — строка «почему» на карточке (6.2).
 DECISION_WORDS: dict[str, frozenset[str]] = {
-    "ui": frozenset({"deck", "vertical"}),
+    # `stylist` и `today` (волна 4, 7.2 и 7.4) ставит сервер: реакции на образы Нити и «Сегодня»
+    # и показы вещей в ответе Нити — сигналы вкуса без dwell, в нормы внимания не входят.
+    "ui": frozenset({"deck", "vertical", "stylist", "today"}),
     "source": frozenset(
         {"feed", "search", "similar", "missing", "look", "saved", "style", "tryon"}
     ),
@@ -601,7 +605,8 @@ class ShopFavoriteResponse(BaseModel):
 
 
 #: Откуда открыт экран товара, на котором нажали «В гардероб» (мобилка: параметр роута `from`).
-ShopWardrobeEntry = Literal["feed", "favorites", "store", "wardrobe"]
+#: Волна 4: `stylist` — ♥ на образе Нити кладёт его вещи магазина в Шкаф (решение 21.10).
+ShopWardrobeEntry = Literal["feed", "favorites", "store", "wardrobe", "stylist"]
 
 
 class ShopWardrobeIn(ShopDecisionIn):

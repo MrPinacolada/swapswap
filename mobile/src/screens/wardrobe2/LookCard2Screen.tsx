@@ -237,7 +237,12 @@ export function LookCard2Screen() {
         })}
       </ScrollView>
 
-      <ItemCard2Sheet ref={itemSheet} onChanged={load} onDeleted={load} />
+      <ItemCard2Sheet
+        ref={itemSheet}
+        onChanged={load}
+        onDeleted={load}
+        onAskNit={(it) => nav.navigate('Stylist', { entry: 'item', context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' } })}
+      />
       <BottomSheetModal
         ref={nameSheet}
         enableDynamicSizing

@@ -187,6 +187,9 @@ function applyRoute(route: PushRoute): void {
     case 'today':
       navigationRef.navigate('Tabs', { screen: 'Today' });
       break;
+    case 'stylist':
+      navigationRef.navigate('Stylist', { entry: 'push' });
+      break;
     case 'feed':
       // 2.0: ленты Даром нет, домашний экран для незнакомого — «Сегодня».
       navigationRef.navigate('Tabs', { screen: NEW_ACCENT ? 'Today' : 'Feed' });

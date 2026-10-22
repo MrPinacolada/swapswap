@@ -145,6 +145,11 @@ class WeatherSnapshot:
     #: это зонт, а не солнце. Без окна равны «сейчас».
     precip_max_mm_h: float = 0.0
     wind_max_ms: float = 0.0
+    #: Волна 4 (Нить, `18-wave4-spec.md` 2.3): почасовой ход на 48 часов вперёд из ТОГО ЖЕ ответа
+    #: провайдера — строки `[dt, feels, temp, precip, snow(0/1), wind]`. Окно «завтра» считается по
+    #: нему и часовому поясу города (`weather_score.conditions_for_day`); дальше 48 часов прогноза
+    #: нет, и Нить про погоду молчит. Пусто — у старого кэша и у провайдера без прогноза.
+    hours: tuple[tuple[float, ...], ...] = ()
 
 
 class WeatherProvider(Protocol):
@@ -251,6 +256,7 @@ class StubWeatherProvider:
 
     async def fetch(self, *, lat: float, lon: float) -> WeatherSnapshot:
         f = self._feels
+        start = float(int(datetime.now(UTC).timestamp()) // 3600 * 3600)
         return WeatherSnapshot(
             temp_c=f + 1.0,
             feels_like_c=f,
@@ -263,6 +269,8 @@ class StubWeatherProvider:
             window_hours=_WINDOW_HOURS,
             precip_max_mm_h=0.0,
             wind_max_ms=3.0,
+            # Ровный ход вокруг заданной точки: «завтра» на деве видно так же, как «сегодня».
+            hours=tuple((start + 3600.0 * i, f, f + 1.0, 0.0, 0.0, 3.0) for i in range(1, 49)),
         )
 
 
@@ -382,6 +390,7 @@ class OpenWeatherProvider:
             window_hours=win.hours if win else 0,
             precip_max_mm_h=win.max_precip if win else precip_now,
             wind_max_ms=win.max_wind if win else wind_now,
+            hours=_hours(hourly),
         )
 
 
@@ -416,6 +425,38 @@ def _precip(row: dict[str, Any]) -> float:
         if isinstance(block, dict):
             total += _num(block, "1h") or 0.0
     return total
+
+
+def _snapshot_from_json(raw: str | bytes) -> WeatherSnapshot:
+    """Снимок из кэша: JSON отдаёт почасовой ход списками — приводим к кортежам, иначе снимок из
+    кэша не равен свежему (и `frozen`-датакласс перестаёт быть хешируемым)."""
+    data = json.loads(raw)
+    data["hours"] = tuple(tuple(float(v) for v in row) for row in data.get("hours") or ())
+    return WeatherSnapshot(**data)
+
+
+def _hours(hourly: list[Any]) -> tuple[tuple[float, ...], ...]:
+    """Почасовой ход для «завтра» (волна 4): только числа, по порядку времени, не больше 48."""
+    out: list[tuple[float, ...]] = []
+    for row in hourly:
+        if not isinstance(row, dict):
+            continue
+        ts, feels = _num(row, "dt"), _num(row, "feels_like")
+        if ts is None or feels is None:
+            continue
+        temp = _num(row, "temp")
+        out.append(
+            (
+                ts,
+                feels,
+                temp if temp is not None else feels,
+                _precip(row),
+                1.0 if isinstance(row.get("snow"), dict) else 0.0,
+                _num(row, "wind_speed") or 0.0,
+            )
+        )
+    out.sort(key=lambda r: r[0])
+    return tuple(out[:48])
 
 
 def _window(current: dict[str, Any], hourly: list[Any], hours: int) -> _Window | None:
@@ -525,7 +566,7 @@ async def get(
         cached = None
     if cached:
         try:
-            return WeatherSnapshot(**json.loads(cached))
+            return _snapshot_from_json(cached)
         except (ValueError, TypeError):
             pass  # формат поменялся между выкатами — считаем промахом кэша
 
@@ -625,6 +666,6 @@ async def _stale(
     if not raw:
         return None
     try:
-        return WeatherSnapshot(**json.loads(raw))
+        return _snapshot_from_json(raw)
     except (ValueError, TypeError):
         return None

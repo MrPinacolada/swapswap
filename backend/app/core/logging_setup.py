@@ -237,6 +237,18 @@ def _log_flags() -> None:
     )
     for problem in s.new_accent_problems:
         log.error("flags: %s", problem)
+    # Волна 4 (1.7): Нить — у backend И worker одной строкой; ключ — только отпечатком.
+    log.info(
+        "stylist: enabled=%s provider=%s live=%s fast=%s deep=%s uid_key=%s",
+        _onoff(s.stylist_enabled),
+        s.stylist_provider,
+        _onoff(s.stylist_live),
+        s.stylist_model_fast,
+        s.stylist_model_deep,
+        _key_fingerprint(s.stylist_uid_hmac_key),
+    )
+    for problem in s.stylist_problems:
+        log.error("stylist: %s", problem)
 
 
 def _key_fingerprint(value: str) -> str:

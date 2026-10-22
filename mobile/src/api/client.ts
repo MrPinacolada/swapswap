@@ -100,10 +100,21 @@ export function setAuthExpiredHandler(handler: (() => void) | null): void {
  * ручек и с разными кодами статуса (публикация — 422, примерки — 403), поэтому ловится ЗДЕСЬ, а
  * не в трёх местах: любой вызывающий получает свою ошибку как раньше, но карточка согласия
  * поднимается сама. Хост регистрирует обработчик, как и остальные (см. setAuthExpiredHandler). */
-let onTransBorderConsentMissing: (() => void) | null = null;
+let onTransBorderConsentMissing: ((ask?: TransBorderAsk) => void) | null = null;
 
-export function setTransBorderConsentHandler(handler: (() => void) | null): void {
+/** Явный запрос карточки согласия с экрана (волна 4, 12н «Включить» у Нити): свой текст под
+ *  заголовком и что сделать, когда согласие дано. */
+export interface TransBorderAsk {
+  sub?: string;
+  onGranted?: () => void;
+}
+
+export function setTransBorderConsentHandler(handler: ((ask?: TransBorderAsk) => void) | null): void {
   onTransBorderConsentMissing = handler;
+}
+
+export function requestTransBorderConsent(ask: TransBorderAsk): void {
+  onTransBorderConsentMissing?.(ask);
 }
 
 /** B-07: single-flight access refresh, registered by the auth store. Returns a fresh access token

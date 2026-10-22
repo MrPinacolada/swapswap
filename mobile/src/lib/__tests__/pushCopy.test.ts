@@ -53,6 +53,8 @@ const RELEASE_1: PushEventType[] = [
   'look:tryon_saved_ready',
   'shop:taste_drop',
   'shop:taste_new',
+  // Волна 4: ответ Нити.
+  'stylist:answered',
 ];
 
 describe('реестр текстов', () => {

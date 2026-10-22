@@ -40,6 +40,13 @@ export function getStyleShop(): Promise<StyleShopRow> {
   return api<StyleShopRow>('/style/shop');
 }
 
+/** «Убрать» у «Из разговоров с Нитью» (волна 4, 7.5): сказанное Нити уходит из подбора;
+ *  переписка остаётся. С осью и значением — одно сказанное. */
+export function deleteNitPrefs(axis?: string, value?: string): Promise<void> {
+  const tail = axis && value ? `/${encodeURIComponent(axis)}/${encodeURIComponent(value)}` : '';
+  return api<void>(`/style/nit${tail}`, { method: 'DELETE' });
+}
+
 /** «Вернуть скрытое»: все скрытия в магазинах кончаются сейчас. */
 export function unhideAllShop(): Promise<void> {
   return api<void>('/shop/hidden', { method: 'DELETE' });

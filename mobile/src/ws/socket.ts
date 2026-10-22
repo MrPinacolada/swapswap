@@ -115,6 +115,9 @@ function open(): void {
   ws.onopen = () => {
     attempts = 0; // a real connection resets the backoff
     startFg();
+    // Синтетическое «сокет открыт»: пока его не было, события терялись, и экраны догружают своё
+    // (Нить — после последнего известного, волна 4, 6.5). Остальные слушатели тип не знают.
+    listeners.forEach((l) => l({ type: 'ws:open' }));
   };
   ws.onmessage = (e: WebSocketMessageEvent) => {
     try {
@@ -164,6 +167,21 @@ export function disconnectWs(): void {
   }
   closeSocket();
   attempts = 0; // intentional disconnect → fresh backoff next session
+}
+
+/**
+ * Короткий литерал серверу (волна 4, 1.6: «она на экране Нити»). Сервер разбирает только
+ * литералы до 32 символов без JSON-парсинга и сам режет частоту. Сокета нет — `false`: признак
+ * просто не продлится, пуш о готовом ответе уйдёт, как будто экран закрыт.
+ */
+export function sendWs(text: string): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    socket.send(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function onWsMessage(listener: Listener): () => void {

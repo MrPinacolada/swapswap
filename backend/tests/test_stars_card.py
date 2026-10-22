@@ -184,6 +184,31 @@ async def test_nothing_under_the_sign_is_z2b(api: httpx.AsyncClient, sm: SM) -> 
     await _own(sm, uid, color_primary="PINK", material_look="PLAIN")
     card = (await api.get("/stars/card", headers=_auth(uid))).json()
     assert card["items"] == [] and card["wardrobe_empty"] is False
+    assert card["closest"] is None  # ничего хоть немного в духе знака — строки нет
+
+
+async def test_closest_only_in_z2b_above_near_and_follows_wardrobe(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """Волна 4, шаг 8: «Покажу, что в твоих вещах ближе всего» — её своя вещь с лучшим счётом,
+    только в Z2б и только не ниже `near`; кэш карты меняется вместе со Шкафом."""
+    uid = await _user(sm, "+79990095009")
+    await _own(sm, uid, color_primary="PINK", material_look="PLAIN")
+    # Из магазина и ближе — но «ближе всего» только из её своих.
+    await _own(sm, uid, own=False, color_primary="BEIGE", material_look="LEATHER")
+    first = (await api.get("/stars/card", headers=_auth(uid))).json()
+    assert first["items"] == [] or all(not it["own"] for it in first["items"])
+    assert first["closest"] is None
+
+    black = await _own(sm, uid, color_primary="BLACK", material_look="PLAIN")  # цвет знака
+    card = (await api.get("/stars/card", headers=_auth(uid))).json()
+    assert card["items"] == []
+    assert card["closest"] is not None
+    assert card["closest"]["id"] == black and card["closest"]["own"] is True
+
+    await _own(sm, uid, color_primary="BLACK", material_look="LEATHER")  # под знак — Z2 полная
+    full = (await api.get("/stars/card", headers=_auth(uid))).json()
+    assert full["items"] and full["closest"] is None
 
 
 async def test_missing_hero_respects_size_skip_sign_and_her_avoid(

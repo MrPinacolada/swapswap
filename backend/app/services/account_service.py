@@ -34,6 +34,7 @@ from app.models.new_accent import (
     StyleProfile,
     StylistMemory,
     StylistMessage,
+    StylistReport,
     Subscription,
 )
 from app.models.shop_interaction import ShopInteraction
@@ -132,6 +133,16 @@ async def _purge_new_accent(session: AsyncSession, user: User, user_id: int) -> 
     )
     if collage:
         keys.append(collage)
+    # Волна 4 (блокер 4 гейта): фото из вопросов Нити — собрать ключи ДО удаления строк, иначе
+    # снимок (может быть с человеком) остался бы в хранилище. Жалобы на ответы живут свой срок со
+    # снимком без фото и с обнулённым `user_id`: удаление мягкое, SET NULL внешнего ключа само не
+    # сработает — обнуляем здесь.
+    from app.services.stylist.thread import photo_keys as stylist_photo_keys
+
+    keys.extend(await stylist_photo_keys(session, user_id))
+    await session.execute(
+        update(StylistReport).where(StylistReport.user_id == user_id).values(user_id=None)
+    )
     await session.execute(delete(StylistMessage).where(StylistMessage.user_id == user_id))
     await session.execute(delete(StylistMemory).where(StylistMemory.user_id == user_id))
     await session.execute(delete(StyleProfile).where(StyleProfile.user_id == user_id))

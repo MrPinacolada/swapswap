@@ -4,6 +4,10 @@ import type { ProductOpenSource } from '../lib/funnelEvents';
 import type { Deal } from '../types/deal';
 import type { LegalSlug } from '../types/legal';
 import type { PostLookSource, ShopOutEntry, ShopWardrobeEntry } from '../types/shopApi';
+import type { StylistContext } from '../types/stylist';
+
+/** Откуда открыта Нить — `client:stylist_open{entry}` (волна 4, 6.6). */
+export type StylistEntry = 'style' | 'today' | 'item' | 'push' | 'profile';
 
 export type RootStackParamList = {
   // B-07: shown while the session is restored from the persisted refresh token on cold start.
@@ -94,6 +98,10 @@ export type RootStackParamList = {
   MoodResult: undefined;
   // 10г «Что учитываю в образах».
   StyleExplain: undefined;
+  // Волна 4: Нить. `context` — вопрос про образ дня или свою вещь (полоса над полем, 12з / 12ж).
+  Stylist: { entry: StylistEntry; context?: StylistContext } | undefined;
+  // Образ Нити крупно (тап по плитке ответа).
+  StylistLook: { answerId: number; n: number };
   // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =
   // draft-режим: лук создаётся на сервере лениво, при первом размещении/имени (Ателье-редизайн).
   // prefillItemId (D-107, §3.7): вход «Собрать образ с этой вещью» из шторки вещи — драфт

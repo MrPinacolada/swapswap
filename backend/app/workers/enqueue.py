@@ -153,6 +153,22 @@ async def enqueue_tryon_saved(
     )
 
 
+async def enqueue_stylist_answer(answer_id: int) -> None:
+    """Волна 4 (1.3): ответ Нити. Без `_job_id`: «Повторить» ставит тот же ответ снова, а двойную
+    доставку гасит захват `queued → answering` условным UPDATE в воркере."""
+    pool = await _get_pool()
+    await pool.enqueue_job("run_stylist_answer", answer_id)
+
+
+async def enqueue_stylist_memory(user_id: int) -> None:
+    """Волна 4 (3.4): обновление памяти Нити — одно на серию вопросов: задача откладывается на две
+    минуты, повторная постановка с тем же `_job_id` в это окно не создаёт вторую."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "run_stylist_memory", user_id, _job_id=f"stylist-mem:{user_id}", _defer_by=120
+    )
+
+
 async def enqueue_onboarding_tryon(user_id: int, look_id: int, members: list[list[object]]) -> None:
     """SWAP 2.0, волна 1 (§2.4): примерка входа. Перенос вещей магазина в Шкаф и цепочка — в
     воркере под локом образа дня (`workers/onboarding.py`)."""

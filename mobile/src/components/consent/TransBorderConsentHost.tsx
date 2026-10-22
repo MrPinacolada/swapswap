@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { grantTransBorderConsent } from '../../api/users';
-import { setTransBorderConsentHandler } from '../../api/client';
+import { setTransBorderConsentHandler, type TransBorderAsk } from '../../api/client';
 import { color, font, radius, space, type as textStyle } from '../../theme';
 import { Button } from '../ui/Button';
 import { ConsentCheckbox } from './ConsentCheckbox';
@@ -34,11 +34,16 @@ export function TransBorderConsentHost() {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Явный запрос с экрана (Нить, 12н): свой текст и что сделать после согласия.
+  const [ask, setAsk] = useState<TransBorderAsk | null>(null);
 
   // Подписка на отказы живёт в клиенте (api/client.ts) — она ловит все три ручки сразу и не
   // требует, чтобы каждый экран знал про этот флоу.
   useEffect(() => {
-    setTransBorderConsentHandler(() => setOpen(true));
+    setTransBorderConsentHandler((next) => {
+      setAsk(next ?? null);
+      setOpen(true);
+    });
     return () => setTransBorderConsentHandler(null);
   }, []);
 
@@ -46,6 +51,7 @@ export function TransBorderConsentHost() {
     setOpen(false);
     setChecked(false);
     setError(null);
+    setAsk(null);
   }, []);
 
   const submit = async () => {
@@ -53,7 +59,9 @@ export function TransBorderConsentHost() {
     setError(null);
     try {
       await grantTransBorderConsent(Platform.OS);
+      const granted = ask?.onGranted;
       close();
+      granted?.();
     } catch {
       setError('Не получилось сохранить согласие. Попробуй ещё раз.');
     } finally {
@@ -67,8 +75,8 @@ export function TransBorderConsentHost() {
         <View style={[styles.sheet, { paddingBottom: insets.bottom + space.lg }]}>
           <Text style={styles.h1}>Нужно согласие на передачу за пределы РФ</Text>
           <Text style={styles.sub}>
-            Без него мы не можем ни опубликовать вещь, ни примерить её: и то и другое проходит через
-            автоматическую проверку фото. Этим же согласием доходят уведомления.
+            {ask?.sub ??
+              'Без него мы не можем ни опубликовать вещь, ни примерить её: и то и другое проходит через автоматическую проверку фото. Этим же согласием доходят уведомления.'}
           </Text>
 
           <View style={styles.card}>

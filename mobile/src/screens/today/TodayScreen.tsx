@@ -789,6 +789,11 @@ export function TodayScreen() {
           }
           onShopProduct={(id) => nav.navigate('ShopProduct', { id, source: 'look', outEntry: 'today_slot' })}
           onAddOwn={addOwn}
+          onAskNit={
+            lookId != null
+              ? () => nav.navigate('Stylist', { entry: 'today', context: { kind: 'look', id: lookId, label: 'Про образ на сегодня' } })
+              : undefined
+          }
           bottomInset={0}
         />
       ) : null}
@@ -831,7 +836,12 @@ export function TodayScreen() {
         reasons={reasons}
         onReasons={onReasons}
       />
-      <ItemCard2Sheet ref={itemSheet} onChanged={() => void load()} onDeleted={() => void load()} />
+      <ItemCard2Sheet
+        ref={itemSheet}
+        onChanged={() => void load()}
+        onDeleted={() => void load()}
+        onAskNit={(it) => nav.navigate('Stylist', { entry: 'item', context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' } })}
+      />
       <ModelPhotoSheet ref={photoSheet} onSaved={() => void load()} onBack={() => undefined} />
       <CitySheet ref={citySheet} onDone={(picked) => (picked ? void load() : undefined)} />
       <PhotoViewer

@@ -37,6 +37,7 @@ from app.workers.enqueue import (
     enqueue_remoderation,
     enqueue_shop_photos,
     enqueue_shop_sync_store,
+    enqueue_stylist_answer,
     enqueue_tryon_saved,
 )
 
@@ -57,6 +58,8 @@ TryonSavedEnqueuer = Callable[..., Awaitable[None]]
 DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 #: SWAP 2.0, волна 1 (§2.4): (user_id, look_id, [[slot, product_id], …]) → задача входа.
 OnboardingTryonEnqueuer = Callable[[int, int, list[list[object]]], Awaitable[None]]
+#: Волна 4 (1.3): (id ответа Нити) → задача ответа.
+StylistAnswerEnqueuer = Callable[[int], Awaitable[None]]
 # D-0.36: (connector_key) → ручное снятие фида магазина из CRM; False = arq задачу не принял.
 ShopSyncEnqueuer = Callable[[str], Awaitable[bool]]
 # Владелец 21.09: (product_id) → доготовить ОСТАЛЬНЫЕ кадры карточки по сигналу из ленты.
@@ -435,6 +438,11 @@ def get_tryon_saved_enqueuer() -> TryonSavedEnqueuer:
     return enqueue_tryon_saved
 
 
+def get_stylist_answer_enqueuer() -> StylistAnswerEnqueuer:
+    """Волна 4 (1.3): ответ Нити. Зависимостью, чтобы тесты подменяли очередь."""
+    return enqueue_stylist_answer
+
+
 def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
     """§3.3: отрисовка образа дня на выбранной модели. Отдельно от примерки: без списания,
     модель постоянная, режим рендера зависит от того, чьё фото."""
@@ -496,6 +504,7 @@ BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enque
 FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 TryonSavedEnqueueDep = Annotated[TryonSavedEnqueuer, Depends(get_tryon_saved_enqueuer)]
+StylistAnswerEnqueueDep = Annotated[StylistAnswerEnqueuer, Depends(get_stylist_answer_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
 OnboardingTryonEnqueueDep = Annotated[
     OnboardingTryonEnqueuer, Depends(get_onboarding_tryon_enqueuer)

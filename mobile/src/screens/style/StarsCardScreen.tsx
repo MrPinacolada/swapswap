@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { getStarsCard } from '../../api/style';
+import { getWardrobeItem } from '../../api/wardrobe';
 import { getMe } from '../../api/users';
 import { NightSky } from '../../components/onboarding2/NightSky';
 import { NIGHT } from '../../components/onboarding2/Wheel';
@@ -32,6 +33,7 @@ import { useToast } from '../../store/toast';
 import { useStyleTab } from '../../store/styleTab';
 import { font } from '../../theme';
 import type { StarsCard, TryonSaved } from '../../types/style';
+import { ItemCard2Sheet, type ItemCard2Handle } from '../wardrobe2/ItemCard2Sheet';
 
 const Sky = memo(NightSky);
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -52,6 +54,7 @@ export function StarsCardScreen() {
   const [run, setRun] = useState<TryonSaved | null>(null);
   const [starting, setStarting] = useState(false);
   const stopWatch = useRef<(() => void) | null>(null);
+  const itemSheet = useRef<ItemCard2Handle>(null);
 
   // Запрос не трогает состояние синхронно — его можно звать прямо из эффекта
   // (react-hooks/set-state-in-effect); сброс «не открылась» живёт в обработчике «Повторить».
@@ -220,6 +223,29 @@ export function StarsCardScreen() {
               Пока в Шкафу нет вещей в этом духе. Это не про твой вкус, просто у знака свои любимые
               оттенки.
             </Text>
+            {/* Волна 4, шаг 8 (холст v95, Z2б): своя вещь с лучшим счётом, если он не ниже `near`. */}
+            {card.closest ? (
+              <Pressable
+                onPress={() => {
+                  track('client:stars_closest_tap', {});
+                  const id = card.closest!.id;
+                  getWardrobeItem(id)
+                    .then((it) => itemSheet.current?.open(it))
+                    .catch(() => showToast('Вещи уже нет в Шкафу.'));
+                }}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.missing, pressed && styles.pressed]}
+              >
+                <View style={styles.closestThumb}>
+                  <Img uri={card.closest.image} style={styles.fillImg} contentFit="contain" />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.rowTitle}>Покажу, что в твоих вещах ближе всего</Text>
+                  <Text style={styles.rowSub}>ближе всего, но не совсем</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={NIGHT.muted} />
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={openSignFeed}
               accessibilityRole="button"
@@ -286,6 +312,7 @@ export function StarsCardScreen() {
           <Text style={styles.ghostText}>{starting || trying ? 'Примеряю…' : 'Примерить на себе'}</Text>
         </Pressable>
       ) : null}
+      <ItemCard2Sheet ref={itemSheet} onChanged={() => undefined} onDeleted={() => undefined} />
     </View>
   );
 }
@@ -373,6 +400,8 @@ const styles = StyleSheet.create({
     backgroundColor: CARD,
   },
   missingImg: { width: 32, height: 40, borderRadius: 6 },
+  closestThumb: { width: 40, height: 48, padding: 3, borderRadius: 8, backgroundColor: '#2E2D4F' },
+  fillImg: { width: '100%', height: '100%' },
   missingSlot: { width: 32, height: 40, borderRadius: 6, borderWidth: 1.5, borderStyle: 'dashed', borderColor: NIGHT.muted },
   rowTitle: { fontFamily: font.bold, fontSize: 15, lineHeight: 20, color: NIGHT.ink },
   rowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 17, color: NIGHT.muted },

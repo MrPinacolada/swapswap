@@ -739,6 +739,10 @@ SERVER_ACTOR_EVENTS = frozenset(
         "chat_photo_sent",
         # SWAP 2.0, волна 1 (§5.4): образ дня без вещи магазина — знаменатель цели ≥ 95 %.
         "catalog_fill",
+        # Волна 4 (9.3): ответ Нити и сбой — p95, доля ошибок, доля образов с магазином;
+        # без текстов.
+        "stylist_answer",
+        "stylist_error",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────
@@ -1049,6 +1053,8 @@ PRODUCT_OPEN_SOURCES = frozenset(
         # Волна 3: «Не хватает …» в карте знака и «Вещи в твоём направлении» на результате мудборда.
         "stars",
         "mood",
+        # Волна 4: вещь магазина из образа Нити (11п с `outEntry='stylist'`).
+        "stylist",
     }
 )
 
@@ -1325,7 +1331,8 @@ EVENTS_2_0: dict[str, PropSchema] = {
     # `surface: today` — ответ на «Сегодня», метрика возврата PM (сессия с просмотром и ответом).
     "client:look_reaction": _closed(
         {"kind": _LOOK_KINDS, "reaction": frozenset({"like", "meh"})},
-        {"surface": frozenset({"today", "reveal", "wardrobe"})},
+        # Волна 4: ♥ и «Не очень» на образе Нити.
+        {"surface": frozenset({"today", "reveal", "wardrobe", "stylist"})},
     ),
     "client:wall_shown": _closed(
         {"trigger": _WALL_TRIGGERS, "open_count": _SMALL, "plan": _PLANS},
@@ -1345,9 +1352,26 @@ EVENTS_2_0: dict[str, PropSchema] = {
     "client:stylist_open": _closed(
         {"entry": frozenset({"style", "today", "item", "push", "profile"})}
     ),
-    "client:stylist_send": _closed({"kind": frozenset({"text", "chip", "photo"})}),
+    "client:stylist_send": _closed({"kind": frozenset({"text", "chip", "photo", "context"})}),
     "client:stylist_answer": _closed({"model": frozenset({"haiku", "sonnet", "human"})}),
-    "client:stylist_report": _closed({}),
+    "client:stylist_report": _closed(
+        {"reason": frozenset({"body_health", "offensive", "wrong", "ads", "other"})}
+    ),
+    # Волна 4 (`18-wave4-spec.md` 6.6): без текстов, только коды.
+    "client:stylist_error": _closed(
+        {"reason": frozenset({"consent", "timeout", "provider", "unavailable", "offline"})}
+    ),
+    "client:stylist_shop_open": _closed({"role": frozenset({"fill", "complement", "saved"})}),
+    "client:stylist_scope_view": _closed({}),
+    "client:stylist_look_reaction": _closed(
+        {"reaction": frozenset({"like", "meh"})},
+        {
+            "reason": frozenset(
+                {"not_my_style", "not_weather", "too_bold", "other", "too_much_shop"}
+            )
+        },
+    ),
+    "client:stars_closest_tap": _closed({}),
     "client:mood_step": _closed({"step": _SMALL}),
     "client:mood_built": _closed({}),
     "client:mood_refine": _closed({"kind": frozenset({"plant", "place", "phrase"})}),
@@ -1393,7 +1417,8 @@ EVENTS_2_0: dict[str, PropSchema] = {
     "client:mood_shop_tap": _closed({}),
     "client:style_explain_open": _closed({}),
     "client:style_source_change": _closed(
-        {"source": frozenset({"palette", "mood", "sign", "avoid", "hidden", "fit", "city"})}
+        # `nit` — строка «Из разговоров с Нитью» (волна 4, 7.5).
+        {"source": frozenset({"palette", "mood", "sign", "avoid", "hidden", "fit", "city", "nit"})}
     ),
     "client:style_feed_open": _closed({}),
     # «В духе знака» — лента с карты знака (владелец 21.10).
@@ -1417,6 +1442,8 @@ CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     | {"LookCard2", "AllLooks2"}
     # Волна 3: мудборд, звёзды, «Что учитываю» (гейт tester 21.10: без них просмотры дропались).
     | {"Mood", "MoodResult", "StarsDate", "StarsBoundary", "StarsCard", "StyleExplain"}
+    # Волна 4: экран образа Нити.
+    | {"StylistLook"}
 )
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых

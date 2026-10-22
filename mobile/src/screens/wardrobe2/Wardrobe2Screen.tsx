@@ -531,6 +531,7 @@ export function Wardrobe2Screen() {
       />
       <ItemCard2Sheet
         ref={detailRef}
+        onAskNit={(it) => nav.navigate('Stylist', { entry: 'item', context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' } })}
         onChanged={(it) => setOwn((prev) => prev.map((x) => (x.id === it.id ? it : x)))}
         onDeleted={(id) => {
           setOwn((prev) => prev.filter((x) => x.id !== id));

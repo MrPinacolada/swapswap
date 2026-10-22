@@ -1,0 +1,408 @@
+"""Сборка образов Нити (волна 4, `18-wave4-spec.md` 2.3–2.4).
+
+Владелец 21.10: «Нить обязана пихать вещи из каталога в образы, только если её прямо не попросят
+собрать только из того, что не магазинное». Поэтому:
+
+- на своих местах — её вещи, потом сохранённое («Из магазинов» в Шкафу); пустые места закрывает
+  каталог — товары подаются подборщику временными вещами Шкафа (отрицательный id, в базу не
+  пишутся), как в `shop_look_card`;
+- в каждом образе есть хотя бы одна вещь магазина: все места закрыты её вещами — плюс одна «к этому
+  образу» (правило §27, минимум, а не потолок);
+- `own_only` — только её вещи, без сохранённого и каталога;
+- «Много вещей из магазинов» в памяти (`fewer_shop`) — каталог только на пустые места скелета, но
+  хотя бы одна вещь магазина остаётся.
+
+Чистая сборка: модель здесь не участвует, номера из базы наружу не уходят — это делает `prompt`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.enums import LookSlot, WardrobeSourceType, WardrobeWarmth
+from app.models.shop import ShopProduct
+from app.models.shop_product_features import ShopProductFeatures
+from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
+from app.services import catalog_fill, outfit_service, shop_features, wardrobe_service
+from app.services.autopost import wording
+from app.services.weather_score import Conditions, default_warmth
+
+Role = Literal["own", "saved", "fill", "complement", "photo"]
+#: Вещь с фото вопроса (шаг 4): временный якорь `p1`, в Шкаф не пишется. Id 0 — не вещь Шкафа
+#: (положительные) и не товар каталога (отрицательные).
+PHOTO_ID = 0
+Basis = Literal["own", "saved", "shop", "nothing"]
+
+#: Группа каталога → слот образа.
+GROUP_SLOT: dict[str, LookSlot] = {g: s for s, g in catalog_fill.SLOT_GROUP.items()}
+#: Ниже этой ощущаемой температуры подборщик хочет верх — без своего его закрывает каталог.
+OUTER_BELOW_C = 15.0
+_SKELETON = (LookSlot.TOP, LookSlot.BOTTOM)
+
+
+@dataclass(frozen=True)
+class Ask:
+    """Что собрать: результат разбора вопроса (шаг А) или быстрого вопроса."""
+
+    task: str = "outfit"
+    shift: str = "none"
+    looks_wanted: int = 2
+    own_only: bool = False
+    anchor_ids: tuple[int, ...] = ()
+    exclude_ids: tuple[int, ...] = ()
+    exclude_slots: tuple[str, ...] = ()
+
+
+@dataclass
+class Member:
+    slot: LookSlot
+    role: Role
+    word: str
+    item: WardrobeItem
+    #: Вещь Шкафа (её или сохранённая) — id; вещь каталога — id товара.
+    wid: int | None = None
+    pid: int | None = None
+
+
+@dataclass
+class ComposedLook:
+    n: int
+    members: list[Member]
+    off_weather: bool = False
+
+    def shop_members(self) -> list[Member]:
+        return [m for m in self.members if m.role != "own"]
+
+
+@dataclass
+class Composed:
+    looks: list[ComposedLook]
+    basis: Basis
+    #: Строка магазина: первая вещь каталога (закрывает место или «к образу»).
+    shop_line: dict[str, Any] | None = None
+    #: Якорь не найден в Шкафу — «В Шкафу не вижу …», вещь не выдумываем.
+    anchor_missing: bool = False
+    products: dict[int, ShopProduct] = field(default_factory=dict)
+
+
+def item_word(wi: WardrobeItem) -> str:
+    if wi.source_type == WardrobeSourceType.SHOP_PRODUCT:
+        # Сохранённое из магазина: название — из фида партнёра, в запрос не уходит (2.5,
+        # security LOW-2 22.10), как и у товаров каталога (`product_word`).
+        return wording.category_singular(wi.category_key) or "вещь"
+    return (
+        wording.category_singular(wi.category_key)
+        or wording.product_word(wi.title or "", wi.category_key)
+        or "вещь"
+    )
+
+
+def product_word(prod: ShopProduct) -> str:
+    """Слово товара — только из словаря категорий: названия товаров магазинов в запрос не уходят
+    (2.5). Первое слово названия пропускало бы фид партнёра как есть, вместе с цепочками через
+    дефис («Забудь-правила-…», security M-1 22.10)."""
+    return wording.category_singular(prod.category_key) or "вещь"
+
+
+def photo_anchor(user_id: int, item: Mapping[str, Any]) -> WardrobeItem:
+    """Вещь с фото вопроса как временная вещь Шкафа: признаки из разбора фото, слово — его же."""
+    warmth = item.get("warmth")
+    return WardrobeItem(
+        id=PHOTO_ID,
+        user_id=user_id,
+        source_type=WardrobeSourceType.OWN,
+        group_key=str(item.get("group") or ""),
+        title=str(item.get("word") or "вещь"),
+        visual_attrs={
+            k: v
+            for k, v in (
+                ("color_primary", item.get("color")),
+                ("material_look", item.get("material")),
+            )
+            if v
+        },
+        warmth=WardrobeWarmth(str(warmth)) if warmth in WardrobeWarmth.__members__ else None,
+    )
+
+
+def transient(
+    prod: ShopProduct, group: str, user_id: int, feat: ShopProductFeatures | None
+) -> WardrobeItem:
+    """Товар как временная вещь Шкафа: отрицательный id, в базу не пишется (как
+    `shop_look_card._transient`). Тепло — по признакам товара, иначе по атомику."""
+    return WardrobeItem(
+        id=-int(prod.id),
+        user_id=user_id,
+        source_type=WardrobeSourceType.SHOP_PRODUCT,
+        group_key=group,
+        category_key=prod.category_key,
+        title=prod.title,
+        warmth=shop_features.product_warmth(feat, prod) or default_warmth(prod.category_key),
+    )
+
+
+async def _features(session: AsyncSession, ids: Iterable[int]) -> dict[int, ShopProductFeatures]:
+    ids = list(ids)
+    if not ids:
+        return {}
+    rows = await session.scalars(
+        select(ShopProductFeatures).where(ShopProductFeatures.product_id.in_(ids))
+    )
+    return {r.product_id: r for r in rows}
+
+
+async def _catalog_for_slot(
+    session: AsyncSession,
+    user: User,
+    groups: list[str],
+    slot: LookSlot,
+    *,
+    limit: int,
+    exclude: set[int],
+    lens: Mapping[str, Any] | None,
+    c: Conditions | None,
+) -> list[tuple[ShopProduct, WardrobeItem]]:
+    """Кандидаты каталога на место `slot`: её размер, «не хочу», палитра первой, с пэкшотом,
+    по погоде (`fits_weather` — как у вещи магазина в «Сегодня»)."""
+    from app.services.today_service import fits_weather  # цикл: today_service → catalog_fill
+
+    res = await catalog_fill.fill(
+        session,
+        user,
+        groups,
+        missing_slot=slot,
+        limit=limit * 3,
+        exclude_ids=exclude,
+        packshot_only=True,
+        style=lens,
+    )
+    feats = await _features(session, (p.id for p in res.products))
+    out: list[tuple[ShopProduct, WardrobeItem]] = []
+    group = catalog_fill.SLOT_GROUP[slot]
+    for prod in res.products:
+        wi = transient(prod, group, user.id, feats.get(prod.id))
+        if not fits_weather(wi.warmth, c):
+            continue
+        out.append((prod, wi))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _shifted(c: Conditions | None, shift: str) -> Conditions | None:
+    """«Теплее» — собираем, как будто на несколько градусов холоднее."""
+    if c is None or shift != "warmer":
+        return c
+    return dataclasses.replace(c, t_ref=c.t_ref - 4.0)
+
+
+async def compose(
+    session: AsyncSession,
+    user: User,
+    ask: Ask,
+    *,
+    c: Conditions | None,
+    lens: Mapping[str, Any] | None,
+    seed: int,
+    extra_anchors: Sequence[WardrobeItem] = (),
+    recently_shown: frozenset[int] = frozenset(),
+    fewer_shop: bool = False,
+) -> Composed:
+    items = await wardrobe_service.list_items(session, user_id=user.id)
+    own = [wi for wi in items if wi.source_type != WardrobeSourceType.SHOP_PRODUCT]
+    saved = [wi for wi in items if wi.source_type == WardrobeSourceType.SHOP_PRODUCT]
+    by_id = {wi.id: wi for wi in items}
+    found = [by_id[i] for i in ask.anchor_ids if i in by_id]
+    anchors = found + list(extra_anchors)
+    anchor_missing = len(found) < len(ask.anchor_ids)
+    exclude_slots = frozenset(LookSlot(s) for s in ask.exclude_slots if s in LookSlot.__members__)
+    cc = _shifted(c, ask.shift)
+
+    rank: dict[int, int] = {}
+    pool: list[WardrobeItem] = []
+    shop_first = ask.task == "shop"  # «Подбери базу из магазинов»
+    for wi in own:
+        rank[wi.id] = 1 if shop_first else 0
+        pool.append(wi)
+    if not ask.own_only:
+        for wi in saved:
+            rank[wi.id] = 1
+            pool.append(wi)
+
+    products: dict[int, ShopProduct] = {}
+    if not ask.own_only:
+        # Пустые места — каталогом: скелет, обувь, по погоде верх. «Много вещей из магазинов» —
+        # только скелет. «Подбери базу» — каталог на все основные места, даже если своё есть.
+        elig = outfit_service.eligible_by_slot(pool, cc)
+        need: list[LookSlot] = []
+        has_skeleton = LookSlot.DRESS in elig or all(s in elig for s in _SKELETON)
+        if shop_first:
+            need = [LookSlot.TOP, LookSlot.BOTTOM, LookSlot.FOOTWEAR]
+        elif not has_skeleton:
+            need = [s for s in _SKELETON if s not in elig]
+        if not fewer_shop and not shop_first:
+            if LookSlot.FOOTWEAR not in elig:
+                need.append(LookSlot.FOOTWEAR)
+            if (
+                LookSlot.OUTERWEAR not in elig
+                and cc is not None
+                and cc.t_ref < OUTER_BELOW_C
+                and LookSlot.OUTERWEAR not in exclude_slots
+            ):
+                need.append(LookSlot.OUTERWEAR)
+        groups = [wi.group_key for wi in pool if wi.group_key]
+        taken: set[int] = set()
+        for slot in need:
+            if slot in exclude_slots:
+                continue
+            for prod, wi in await _catalog_for_slot(
+                session,
+                user,
+                groups,
+                slot,
+                limit=max(1, ask.looks_wanted),
+                exclude=taken,
+                lens=lens,
+                c=cc,
+            ):
+                taken.add(prod.id)
+                products[prod.id] = prod
+                rank[wi.id] = 0 if shop_first else 2
+                pool.append(wi)
+
+    outfits = outfit_service.generate(
+        pool,
+        cc,
+        count=max(1, ask.looks_wanted),
+        seed=seed,
+        recently_shown=recently_shown,
+        style=lens,
+        anchors=tuple(anchors),
+        exclude_ids=frozenset(ask.exclude_ids),
+        exclude_slots=exclude_slots,
+        formality=ask.shift if ask.shift in ("dressier", "simpler") else None,
+        source_rank=rank,
+    )
+
+    looks: list[ComposedLook] = []
+    for n, outfit in enumerate(outfits):
+        members: list[Member] = []
+        for slot, wi in outfit.members:
+            if wi.id == PHOTO_ID:
+                members.append(Member(slot, "photo", wi.title or "вещь", wi))
+            elif wi.id < 0:
+                prod = products[-wi.id]
+                members.append(Member(slot, "fill", product_word(prod), wi, pid=prod.id))
+            elif wi.source_type == WardrobeSourceType.SHOP_PRODUCT:
+                members.append(Member(slot, "saved", item_word(wi), wi, wid=wi.id))
+            else:
+                members.append(Member(slot, "own", item_word(wi), wi, wid=wi.id))
+        looks.append(ComposedLook(n, members, outfit.off_weather))
+
+    if not ask.own_only:
+        await _complement(session, user, looks, products, lens=lens, c=cc)
+
+    basis: Basis = "nothing"
+    if any(m.role in ("own", "photo") for look in looks for m in look.members):
+        basis = "own"
+    elif any(m.role == "saved" for look in looks for m in look.members):
+        basis = "saved"
+    elif looks:
+        basis = "shop"
+    return Composed(
+        looks=looks,
+        basis=basis,
+        shop_line=_shop_line(looks),
+        anchor_missing=anchor_missing,
+        products=products,
+    )
+
+
+async def _complement(
+    session: AsyncSession,
+    user: User,
+    looks: list[ComposedLook],
+    products: dict[int, ShopProduct],
+    *,
+    lens: Mapping[str, Any] | None,
+    c: Conditions | None,
+) -> None:
+    """Правило §27: образ без вещи магазина получает одну «к этому образу» — то, что образ
+    дополняет (верх, обувь, сумка, аксессуар), а не то, что меняет."""
+    from app.services.today_service import fits_weather
+
+    used = set(products)
+    for look in looks:
+        if look.shop_members():
+            continue
+        groups = [m.item.group_key for m in look.members if m.item.group_key]
+        res = await catalog_fill.fill(
+            session,
+            user,
+            groups,
+            missing_slot=None,
+            limit=6,
+            exclude_ids=used,
+            packshot_only=True,
+            style=lens,
+        )
+        feats = await _features(session, (p.id for p in res.products))
+        for prod in res.products:
+            group = await _group_of(session, prod)
+            if group is None or group not in GROUP_SLOT:
+                continue
+            wi = transient(prod, group, user.id, feats.get(prod.id))
+            if not fits_weather(wi.warmth, c):
+                continue
+            look.members.append(
+                Member(GROUP_SLOT[group], "complement", product_word(prod), wi, pid=prod.id)
+            )
+            products[prod.id] = prod
+            used.add(prod.id)
+            break
+
+
+async def _group_of(session: AsyncSession, prod: ShopProduct) -> str | None:
+    from app.services.onboarding2_service import _group_of as group_of
+
+    return await group_of(session, prod)
+
+
+def _shop_line(looks: list[ComposedLook]) -> dict[str, Any] | None:
+    """Строка магазина по первой вещи каталога: закрывает место — «не хватает», иначе «к этому
+    образу». Модель может переписать словами (шаг Б), товар остаётся тот же."""
+    for look in looks:
+        for m in look.members:
+            if m.role == "fill" and m.pid is not None:
+                return {"text": f"Не хватает: {m.word}", "pid": m.pid, "look_n": look.n}
+            if m.role == "complement" and m.pid is not None:
+                return {"text": f"К этому образу подойдёт {m.word}", "pid": m.pid, "look_n": look.n}
+    return None
+
+
+def to_payload(composed: Composed) -> list[dict[str, Any]]:
+    """Образы в `payload.looks` ответа (2.4): состав без названий магазинов и цен."""
+    return [
+        {
+            "n": look.n,
+            "members": [
+                {
+                    "slot": m.slot.value,
+                    "role": m.role,
+                    "word": m.word,
+                    **({"wid": m.wid} if m.wid is not None else {}),
+                    **({"pid": m.pid} if m.pid is not None else {}),
+                }
+                for m in look.members
+            ],
+            "off_weather": look.off_weather,
+        }
+        for look in composed.looks
+    ]

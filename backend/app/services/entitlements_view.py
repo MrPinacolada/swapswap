@@ -14,15 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.models.feature_usage import FeatureUsage
-from app.models.new_accent import StyleProfile, StylistMessage
+from app.models.new_accent import StyleProfile
 from app.models.user import User
 from app.schemas.features import Features
 from app.services import budget, entitlements, fashn_credits, free_grants, onboarding2_service
 from app.services.entitlements import LIMITS, PlanState
+from app.services.stylist import quota as stylist_quota
 
 
 def _window(state: PlanState, part: str, user: User, now: datetime) -> tuple[datetime, datetime]:
-    """Границы периода части — для счёта ответов Нити и видео по их собственным таблицам."""
+    """Границы периода части — для счёта видео по его таблице (ответы Нити считает
+    `stylist.quota` по `feature_usage`)."""
     if state.plan != "free" and state.period_start and state.period_end:
         return state.period_start, state.period_end
     days = 30 if part == "stylist" else 90
@@ -83,17 +85,9 @@ async def build(
     limits = LIMITS[state.plan]
     stylist_left = None
     if limits.stylist_answers is not None:
-        start, end = _window(state, "stylist", user, now)
-        answered = await session.scalar(
-            select(func.count()).where(
-                StylistMessage.user_id == user.id,
-                StylistMessage.author_kind == "nit",
-                StylistMessage.status == "done",
-                StylistMessage.created_at >= start,
-                StylistMessage.created_at < end,
-            )
-        )
-        stylist_left = max(0, limits.stylist_answers - int(answered or 0))
+        # Волна 4 (1.4, блокер 1): по `feature_usage`, а не по треду — «Очистить переписку»
+        # стирает тред, но не возвращает потраченные ответы; отказы и чипы лимит не тратят.
+        stylist_left = (await stylist_quota.quota(session, user, now=now)).left
 
     video_left = 0
     if limits.video_per_period:

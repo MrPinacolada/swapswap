@@ -78,6 +78,13 @@ from app.workers.shop import (
 )
 from app.workers.shop_out_context import flush_shop_out_context
 from app.workers.shop_saved_push import send_shop_saved_pushes
+from app.workers.stylist import (
+    run_stylist_answer,
+    run_stylist_memory,
+    sweep_stuck_stylist,
+    sweep_stylist_photo_orphans,
+    sweep_stylist_retention,
+)
 from app.workers.today_push import today_morning_push
 from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
@@ -209,6 +216,12 @@ class WorkerSettings:
         run_daily_look_render,
         run_tryon_saved,
         run_onboarding_tryon,
+        # Волна 4: Нить — ответ и память (`18-wave4-spec.md` шаги 1–3).
+        run_stylist_answer,
+        # `keep_result=0` (tester M-3, 22.10): постановка с фиксированным `_job_id` на человека,
+        # а arq отказывает в задаче, пока лежит РЕЗУЛЬТАТ с тем же id, — память обновлялась бы не
+        # чаще раза в час. Та же ловушка, что у `shop_sync_store` ниже.
+        func(run_stylist_memory, keep_result=0),
         # SWAP Shop (08-ui-final §1.4): снятие фида одного магазина — свой бюджет времени,
         # общий `job_timeout` считан под модерацию и файл Admitad в него не укладывается.
         # Ставится кроном `shop_sync_all` и вручную из CRM; идемпотентно (upsert + Valkey-лок).
@@ -258,6 +271,12 @@ class WorkerSettings:
         cron(run_check_photo_sweep, minute={7, 22, 37, 52}),
         # SWAP 2.0, волна 3 (5.5): зависшие фоновые примерки — «не вышло» и возврат списанного.
         cron(sweep_stuck_tryon_saved, minute={4, 14, 24, 34, 44, 54}),
+        # Волна 4 (1.3): зависшие ответы Нити — «не получилось» через 90 с.
+        cron(sweep_stuck_stylist, minute=set(range(60))),
+        # Волна 4 (1.8, 5.2): фото из вопросов Нити — 30 дней, жалобы — 90.
+        cron(sweep_stylist_retention, hour=3, minute=50),
+        # Волна 4, шаг 4: фото к вопросу, которые так и не отправили (слот 15 минут).
+        cron(sweep_stylist_photo_orphans, minute=set(range(0, 60, 5))),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
         cron(_darom_only(heal_feed_counters_cron), hour=3, minute=15),
         # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.

@@ -1,8 +1,8 @@
 """«Нравится / Не очень» на образе (SWAP 2.0, волна 1, `08-wave1-spec.md` §4).
 
 Реакция пишется в колонки `looks` из волны 0 (`reaction`, `reaction_reasons`, `reacted_at`).
-Причины — закрытые списки по поверхности. Хранятся сейчас, в вкус ленты и стиль-профиль идут в
-волне 3.
+Причины — закрытые списки по поверхности. Реакции на образ дня и недели с волны 4 идут во вкус
+ленты по вещам магазина образа (`look_taste`, `18-wave4-spec.md` 7.4).
 
 - образ дня или недели: «Нравится» = «В Шкафу» — копия с `kind='manual'` и `src_look_id` (нынешний
   `copy_look`, идемпотентный); «Отменить» после «Нравится» удаляет только свою копию. Стена читает
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.look import Look
-from app.services import look_service
+from app.services import look_service, look_taste
 
 REACTION_KINDS: frozenset[str] = frozenset({"onboarding", "daily", "week"})
 ONBOARDING_REASONS: frozenset[str] = frozenset({"wrong_combo", "not_my_color", "bad_on_photo"})
@@ -66,6 +66,17 @@ async def react(
     look.reaction_reasons = picked or None
     look.reacted_at = datetime.now(UTC) if reaction else None
     result = ReactionResult(look=look)
+    if look.kind in ("daily", "week"):
+        # Волна 4, 7.4: реакция на образ дня — во вкус ленты по его вещам магазина.
+        await look_taste.record(
+            session,
+            user_id=user_id,
+            product_ids=await look_taste.look_products(session, look),
+            reaction=reaction,
+            prev=prev,
+            reasons=picked,
+            ui="today",
+        )
 
     if look.kind == "onboarding":
         look.hidden_at = datetime.now(UTC) if reaction == "meh" else None

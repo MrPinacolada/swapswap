@@ -319,6 +319,60 @@ class StylistMemory(Base):
     )
 
 
+# ── m15: жалоба на ответ Нити (волна 4, `18-wave4-spec.md` шаг 5) ─────────────────────────────
+
+STYLIST_REPORT_REASONS: Final = ("body_health", "offensive", "wrong", "ads", "other")
+STYLIST_REPORT_STATUSES: Final = ("new", "reviewed", "actioned")
+
+
+class StylistReport(Base, IdCreatedMixin):
+    """Жалоба на ответ Нити — снимком: переживает «Очистить переписку» 90 дней (решение 21.10),
+    поэтому `message_id` без FK, а вопрос и ответ скопированы. Удаление аккаунта обнуляет
+    `user_id`, снимок живёт свой срок. Фото из вопроса в снимок не копируется."""
+
+    __tablename__ = "stylist_reports"
+
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reason: Mapped[str] = mapped_column(String(16), nullable=False)
+    comment: Mapped[str | None] = mapped_column(Text)
+    question_text: Mapped[str | None] = mapped_column(Text)
+    answer_text: Mapped[str | None] = mapped_column(Text)
+    #: Образы словами и строка магазина — то, что она видела, без id товаров и ссылок.
+    answer_looks: Mapped[list[Any] | None] = mapped_column(JSONB)
+    model: Mapped[str | None] = mapped_column(String(48))
+    prompt_v: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(12), nullable=False, server_default="new")
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint(_in("reason", STYLIST_REPORT_REASONS), name="ck_stylist_reports_reason"),
+        CheckConstraint(_in("status", STYLIST_REPORT_STATUSES), name="ck_stylist_reports_status"),
+        CheckConstraint("octet_length(comment) <= 1200", name="ck_stylist_reports_comment_len"),
+        CheckConstraint(
+            f"octet_length(question_text) <= {STYLIST_TEXT_MAX_BYTES}",
+            name="ck_stylist_reports_question_len",
+        ),
+        CheckConstraint(
+            f"octet_length(answer_text) <= {STYLIST_TEXT_MAX_BYTES}",
+            name="ck_stylist_reports_answer_len",
+        ),
+        # Одна жалоба на ответ от человека (идемпотентность ручки).
+        Index(
+            "uq_stylist_reports_user_message",
+            "user_id",
+            "message_id",
+            unique=True,
+            postgresql_where=sa_text("user_id IS NOT NULL"),
+        ),
+        Index("ix_stylist_reports_status_created", "status", "created_at"),
+    )
+
+
 # ── m10: стиль-профиль (мудборд в приложении, README §24) ────────────────────────────────────
 
 

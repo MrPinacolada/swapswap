@@ -694,6 +694,12 @@ class AdminAuditAction(enum.StrEnum):
     #: HR5 2026-10-19 (data M-5): оператор CRM открыл фото чужого гардероба (интерьеры, D-66) в
     #: отчёте образов дня. Журнал просмотров по образцу `MOODBOARD_PHOTO_VIEW`.
     WARDROBE_PHOTO_VIEW = "WARDROBE_PHOTO_VIEW"
+    #: Волна 4, Нить (`18-wave4-spec.md` 5.3): оператор открыл очередь жалоб на ответы — там
+    #: переписка человека снимком, поэтому просмотр пишется, как у фото выше. В `reason` — статус
+    #: фильтра и число строк на странице, без текстов.
+    STYLIST_REPORT_VIEW = "STYLIST_REPORT_VIEW"
+    #: Жалоба на ответ Нити разобрана: `reason` — новый статус (`reviewed` / `actioned`).
+    STYLIST_REPORT_RESOLVED = "STYLIST_REPORT_RESOLVED"
 
 
 class AutopostKind(enum.StrEnum):

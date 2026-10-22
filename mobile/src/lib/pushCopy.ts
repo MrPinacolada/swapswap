@@ -89,7 +89,9 @@ export type PushEventType =
   | 'look:tryon_saved_ready'
   // Волна 3, шаг 6: пуши о вкусе (канал `items`, как пуши по сохранённому)
   | 'shop:taste_drop'
-  | 'shop:taste_new';
+  | 'shop:taste_new'
+  // Волна 4: ответ Нити, пока приложение в фоне (канал «Сообщения» — это переписка)
+  | 'stylist:answered';
 
 export interface PushCopy {
   title: string;
@@ -286,6 +288,13 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
     title: 'Появилось под твой вкус',
     body: 'Новые вещи в твоём направлении.',
     channel: PUSH_CHANNEL.items,
+  },
+  // SWAP 2.0, волна 4 (1.6): постоянный текст, не текст модели. На экране Нити и в открытом
+  // приложении пуша нет — там сокет и тост. Зеркало `backend/app/services/push_copy_2_0.py`.
+  'stylist:answered': {
+    title: 'Нить ответила',
+    body: 'Ответ ждёт в переписке.',
+    channel: PUSH_CHANNEL.chat,
   },
 };
 

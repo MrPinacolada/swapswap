@@ -61,6 +61,9 @@ class OpsEvent(StrEnum):
     # поста, его id и причина отказа Telegram; ни города, ни категории, ни текста поста.
     AUTOPOST_DRAFT = "autopost_draft"
     AUTOPOST_FAILED = "autopost_failed"
+    #: Волна 4 (`18-wave4-spec.md` 5.3): жалоба на ответ Нити «про фигуру или здоровье» —
+    #: стоп-сигнал. В тексте только номер жалобы, без вопроса и ответа.
+    STYLIST_REPORT = "stylist_report"
     TEST = "test"
 
 
@@ -159,6 +162,12 @@ def build_text(event: OpsEvent, payload: dict[str, object]) -> str:
         return (
             f"Автопостинг: пост #{payload.get('post_id')} не ушёл в канал "
             f"({payload.get('reason')}). Проверить в CRM."
+        )
+    if event is OpsEvent.STYLIST_REPORT:
+        # Без текста вопроса и ответа: это ПД, а Telegram зарубежный. Только номер жалобы.
+        return (
+            f"Нить: жалоба №{payload.get('report_id')} «про фигуру, вес или здоровье». "
+            "Стоп-сигнал: разбор в CRM, «Жалобы» → «Нить»."
         )
     return "Проверка канала: уведомления доходят."
 

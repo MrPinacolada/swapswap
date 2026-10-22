@@ -37,6 +37,8 @@ import { StarsBoundaryScreen } from '../screens/style/StarsBoundaryScreen';
 import { StarsCardScreen } from '../screens/style/StarsCardScreen';
 import { StarsDateScreen } from '../screens/style/StarsDateScreen';
 import { StyleExplainScreen } from '../screens/style/StyleExplainScreen';
+import { StylistLookScreen } from '../screens/stylist/StylistLookScreen';
+import { StylistScreen } from '../screens/stylist/StylistScreen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
@@ -206,6 +208,9 @@ export function RootNavigator() {
               <Stack.Screen name="StarsBoundary" component={StarsBoundaryScreen} />
               <Stack.Screen name="StarsCard" component={StarsCardScreen} />
               <Stack.Screen name="StyleExplain" component={StyleExplainScreen} />
+              {/* Волна 4: Нить — переписка и образ крупно. */}
+              <Stack.Screen name="Stylist" component={StylistScreen} />
+              <Stack.Screen name="StylistLook" component={StylistLookScreen} />
               {/* Мудборд: колода и вопросы (жест назад выключен — свайп по колоде), результат. */}
               <Stack.Screen name="Mood" component={MoodScreen} options={{ gestureEnabled: false }} />
               <Stack.Screen name="MoodResult" component={MoodResultScreen} />

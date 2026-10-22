@@ -37,6 +37,8 @@ export const PRODUCT_OPEN_SOURCES = [
   // Волна 3: «Не хватает …» в карте знака, «Вещи в твоём направлении» на результате мудборда.
   'stars',
   'mood',
+  // Волна 4: вещь магазина из образа Нити.
+  'stylist',
 ] as const;
 export type ProductOpenSource = (typeof PRODUCT_OPEN_SOURCES)[number];
 export type ProductOpenProps = { source: ProductOpenSource };

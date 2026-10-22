@@ -62,6 +62,7 @@ from app.models.new_accent import (
     StyleProfile,
     StylistMemory,
     StylistMessage,
+    StylistReport,
     Subscription,
     SubscriptionPayment,
 )
@@ -251,6 +252,7 @@ __all__ = [
     "StyleProfile",
     "StylistMemory",
     "StylistMessage",
+    "StylistReport",
     "Subscription",
     "SubscriptionPayment",
 ]

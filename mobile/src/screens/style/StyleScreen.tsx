@@ -1,7 +1,7 @@
 /**
  * Вкладка «Стиль» (волна 3, `14-wave3-spec.md` 1.8, 3.3, 4.4; холст `Prisms`, `StyleProgress`,
- * `StyleDone`, `StyleDoneBottom`): два героя — мудборд и звёзды. Нить — волна 4, её карточки здесь
- * пока нет. Внизу всегда строка «Что учитываю в образах ›».
+ * `StyleDone`, `StyleDoneBottom`): мудборд, звёзды и третьей — роза Нити (волна 4, 6.4; холст v95
+ * `StyleNitUnread`). Внизу всегда строка «Что учитываю в образах ›».
  *
  * Мудборд: пусто (10) → «Собрать · 4 минуты»; не дошла (10б) → «N из 10 досок просмотрено»,
  * «Продолжить · осталось M»; собран (10а) → слот коллажа (до волны 5 — её доски), три слова,
@@ -11,6 +11,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useState } from 'react';
+import { Image } from 'expo-image';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,9 +21,11 @@ import { NIGHT } from '../../components/onboarding2/Wheel';
 import { Img } from '../../components/ui/Img';
 import { track } from '../../lib/telemetry';
 import { moodProgress } from '../../lib/moodProgress';
+import { hasUnread, roseQuote } from '../../lib/stylist';
 import { glyphOf } from '../../lib/zodiac';
 import type { RootStackParamList } from '../../navigation/types';
 import { useStyleTab } from '../../store/styleTab';
+import { useStylist } from '../../store/stylist';
 import { color, font } from '../../theme';
 import type { StarsCard, StyleState } from '../../types/style';
 
@@ -103,6 +106,8 @@ export function StyleScreen() {
         </Pressable>
       )}
 
+      <NitCard onOpen={() => nav.navigate('Stylist', { entry: 'style' })} />
+
       <Pressable
         onPress={() => {
           track('client:style_explain_open', {});
@@ -115,6 +120,38 @@ export function StyleScreen() {
         <Ionicons name="chevron-forward" size={18} color={color.muted} />
       </Pressable>
     </ScrollView>
+  );
+}
+
+const THREAD = require('../../../assets/stylist/nit-thread.png');
+
+/** Роза Нити (6.4): пусто — «ИИ-стилист…» и «Спросить»; есть переписка — последняя реплика и
+ *  «Продолжить», без времени (владелец 22.10); непрочитанный ответ — точка у заголовка. Без линии у
+ *  «Нить» (21.10). */
+function NitCard({ onOpen }: { onOpen: () => void }) {
+  const messages = useStylist((s) => s.messages);
+  const lastSeen = useStylist((s) => s.lastSeenId);
+  const quote = roseQuote(messages);
+  const unread = hasUnread(messages, lastSeen);
+  return (
+    <Pressable
+      onPress={onOpen}
+      accessibilityRole="button"
+      accessibilityLabel={unread ? 'Нить, новый ответ' : 'Нить'}
+      style={({ pressed }) => [styles.nit, pressed && styles.pressed]}
+    >
+      <Image source={THREAD} style={styles.nitThread} accessibilityIgnoresInvertColors />
+      <View style={styles.cardHead}>
+        <Text style={styles.nitTitle}>Нить</Text>
+        {unread ? <View style={styles.nitDot} /> : null}
+      </View>
+      <Text style={styles.nitText} numberOfLines={quote ? 2 : 3}>
+        {quote ?? 'ИИ-стилист. Спроси, что надеть, с чем носить и чего не хватает.'}
+      </Text>
+      <View style={styles.nitBtn}>
+        <Text style={styles.nitBtnText}>{quote ? 'Продолжить' : 'Спросить'}</Text>
+      </View>
+    </Pressable>
   );
 }
 
@@ -266,9 +303,11 @@ function StarsBuilt({ card, onOpen }: { card: StarsCard; onOpen: () => void }) {
     <Pressable
       onPress={onOpen}
       accessibilityRole="button"
-      style={({ pressed }) => [styles.night, styles.nightBuilt, pressed && styles.pressed]}
+      // Высота 380 — под ряд её вещей внизу (холст `StyleDone`); вещей под знак нет — карточка по
+      // содержимому, без пустого поля (владелец 22.10: «блок звёзд растянулся»).
+      style={({ pressed }) => [styles.night, card.items.length > 0 && styles.nightBuilt, pressed && styles.pressed]}
     >
-      <CardSky height={380} />
+      <CardSky height={card.items.length > 0 ? 380 : 260} />
       <Text style={styles.nightGlyph} aria-hidden>
         {glyphOf(card.sign)}
       </Text>
@@ -283,7 +322,7 @@ function StarsBuilt({ card, onOpen }: { card: StarsCard; onOpen: () => void }) {
           <View key={hex} style={[styles.swatch, styles.swatchNight, { backgroundColor: hex }]} />
         ))}
       </View>
-      <View style={styles.nightFoot}>
+      <View style={[styles.nightFoot, card.items.length === 0 && styles.nightFootBare]}>
         <View style={styles.thumbs}>
           {card.items.slice(0, 3).map((it) => (
             <View key={it.id} style={styles.thumb}>
@@ -433,6 +472,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
+  nightFootBare: { marginTop: 8, justifyContent: 'flex-end' },
   thumbs: { flexDirection: 'row', gap: 8 },
   thumb: {
     width: 68,
@@ -445,6 +485,36 @@ const styles = StyleSheet.create({
   },
   thumbImg: { width: '100%', height: '100%' },
   open: { fontFamily: font.semibold, fontSize: 15, color: NIGHT.ink },
+  // Роза Нити (холст `StyleDone`, `StyleNitUnread`)
+  nit: {
+    marginTop: 20,
+    minHeight: 176,
+    padding: 20,
+    borderRadius: 24,
+    backgroundColor: color.primaryDeep,
+    overflow: 'hidden',
+  },
+  nitThread: { position: 'absolute', right: -34, top: -8, width: 260, height: 200 },
+  nitTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: color.surface },
+  nitDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: color.onDeepAccent,
+    boxShadow: '0 0 0 3px rgba(245,198,166,0.25)',
+  },
+  nitText: { marginTop: 10, marginBottom: 14, maxWidth: 240, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.surface },
+  nitBtn: {
+    marginTop: 'auto',
+    alignSelf: 'flex-start',
+    height: 44,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: color.surface,
+    justifyContent: 'center',
+  },
+  nitBtnText: { fontFamily: font.semibold, fontSize: 15, color: color.surface },
   // «Что учитываю»
   explain: {
     marginTop: 20,

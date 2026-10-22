@@ -6,6 +6,7 @@
  * «Вернуть скрытое» снимает все скрытия в магазинах (`DELETE /shop/hidden`); журнал решений
  * остаётся историей. Любая правка действует с завтрашнего утра — образ на сегодня не пересобирается.
  */
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -14,7 +15,8 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { deleteBirth } from '../../api/onboarding';
-import { getStyleExplain, unhideAllShop } from '../../api/style';
+import { deleteNitPrefs, getStyleExplain, unhideAllShop } from '../../api/style';
+import { TasteSheet } from '../../components/style/TasteSheet';
 import { haptics } from '../../lib/haptics';
 import { avoidLine, fitLine } from '../../lib/styleExplain';
 import { track } from '../../lib/telemetry';
@@ -23,14 +25,15 @@ import { confirmDialog } from '../../store/dialog';
 import { useStyleTab } from '../../store/styleTab';
 import { useToast } from '../../store/toast';
 import { color, font } from '../../theme';
-import type { StyleExplain } from '../../types/style';
+import type { StyleExplain, StyleTasteRow } from '../../types/style';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
-type Source = 'palette' | 'mood' | 'sign' | 'avoid' | 'hidden' | 'fit' | 'city';
+type Source = 'palette' | 'mood' | 'sign' | 'avoid' | 'hidden' | 'fit' | 'city' | 'nit';
 const ACCENT = '#9b3a57';
 
-/** То, что она правит по «изменить»; сохранённое и скрытое меняются и сами, тоста не заслуживают. */
-const editable = ({ saved: _s, hidden: _h, ...rest }: StyleExplain) => JSON.stringify(rest);
+/** То, что она правит по «изменить»; сохранённое, скрытое и «Что замечаю сама» меняются и сами,
+ *  тоста не заслуживают. */
+const editable = ({ saved: _s, hidden: _h, taste: _t, ...rest }: StyleExplain) => JSON.stringify(rest);
 
 export function StyleExplainScreen() {
   const insets = useSafeAreaInsets();
@@ -41,6 +44,7 @@ export function StyleExplainScreen() {
   // Ушла править с этого экрана: снимок того, что было. Вернулась, и что-то поменялось — тост
   // «Готово…» (холст `StyleExplainSaved`); ничего не поменяла — молча.
   const editedFrom = useRef<string | null>(null);
+  const tasteRef = useRef<BottomSheetModal>(null);
 
   const load = useCallback(() => {
     getStyleExplain()
@@ -76,6 +80,25 @@ export function StyleExplainScreen() {
       void useStyleTab.getState().refresh();
       haptics.commit();
       showToast('Знак убран. Учту с завтрашнего утра');
+      load();
+    } catch {
+      showToast('Не получилось. Попробуй ещё раз.');
+    }
+  };
+
+  // Волна 4, 7.5: «убрать» стирает сказанное Нити из подбора; переписка остаётся.
+  const removeNit = async () => {
+    const ok = await confirmDialog({
+      title: 'Убрать сказанное Нити?',
+      body: 'В подборе больше не будет того, что ты говорила Нити о вкусе. Переписка останется.',
+      confirmLabel: 'Убрать',
+    });
+    if (!ok) return;
+    track('client:style_source_change', { source: 'nit' });
+    try {
+      await deleteNitPrefs();
+      haptics.commit();
+      showToast('Убрала. В ленте сразу, в образах с завтрашнего утра');
       load();
     } catch {
       showToast('Не получилось. Попробуй ещё раз.');
@@ -152,6 +175,24 @@ export function StyleExplainScreen() {
                 <Text style={styles.value}>{avoidLine(data.avoid)}</Text>
               </Row>
             ) : null}
+            {data.nit?.length ? (
+              <Row
+                title="Из разговоров с Нитью"
+                action="изменить"
+                onAction={() => change('nit', () => nav.navigate('Stylist', { entry: 'style' }))}
+                second="убрать"
+                onSecond={() => void removeNit()}
+              >
+                <Text style={styles.value}>{data.nit.map((p) => p.label).join(' · ')}</Text>
+              </Row>
+            ) : null}
+            {data.taste?.length ? (
+              <Row title="Что замечаю сама" action="подробнее" onAction={() => tasteRef.current?.present()}>
+                <Text style={styles.value} numberOfLines={2}>
+                  {tasteLine(data.taste)}
+                </Text>
+              </Row>
+            ) : null}
             <Row
               title="Сохранённое и скрытое"
               action={data.hidden > 0 ? 'Вернуть скрытое' : undefined}
@@ -181,8 +222,16 @@ export function StyleExplainScreen() {
           <Text style={styles.howText}>Как это работает ›</Text>
         </Pressable>
       </ScrollView>
+      <TasteSheet ref={tasteRef} rows={data?.taste ?? []} onClose={() => tasteRef.current?.dismiss()} />
     </View>
   );
+}
+
+/** Строка «Что замечаю сама»: первое, что подбор знает из поведения, тремя словами. */
+function tasteLine(rows: StyleTasteRow[]): string {
+  const first = rows[0]!;
+  const words = first.words.slice(0, 3).join(', ');
+  return first.key === 'likes' ? `нравятся ${words}` : `${first.title.toLowerCase()}: ${words}`;
 }
 
 function Row({

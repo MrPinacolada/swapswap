@@ -121,6 +121,8 @@ class _Weights(BaseModel):
 class _Thresholds(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    #: «Ближе всего, но не совсем» на карте знака Z2б (волна 4, шаг 8): ниже `strong`.
+    near: float = Field(gt=0, le=1)
     strong: float = Field(gt=0, le=1)
     hero: float = Field(gt=0, le=1)
     min_group_after_exclusions: int = Field(ge=1, le=20)
@@ -210,6 +212,7 @@ class Thresholds:
     strong: float
     hero: float
     min_group_after_exclusions: int
+    near: float
 
 
 @dataclass(frozen=True)
@@ -340,6 +343,8 @@ def parse_profiles(raw: Mapping[str, object]) -> Profiles:
         raise ProfileError(f"weights: сумма {total}, нужна 1")
     if not f.thresholds.strong <= f.thresholds.hero:
         raise ProfileError("thresholds: strong должен быть не больше hero")
+    if not 0 < f.thresholds.near < f.thresholds.strong:
+        raise ProfileError("thresholds: near должен быть больше 0 и меньше strong")
     signs = tuple(_profile(i, s) for i, s in enumerate(f.signs))
     _check_calendar(signs)
     glyphs = {s.glyph for s in signs}
@@ -349,7 +354,10 @@ def parse_profiles(raw: Mapping[str, object]) -> Profiles:
         version=f.version,
         weights=Weights(f.weights.style, f.weights.material, f.weights.color),
         thresholds=Thresholds(
-            f.thresholds.strong, f.thresholds.hero, f.thresholds.min_group_after_exclusions
+            f.thresholds.strong,
+            f.thresholds.hero,
+            f.thresholds.min_group_after_exclusions,
+            f.thresholds.near,
         ),
         signs=signs,
     )
@@ -531,6 +539,10 @@ def excluded(feat: ShopProductFeatures | None, p: Profile) -> bool:
 
 def is_strong(value: float) -> bool:
     return value >= THRESHOLDS.strong
+
+
+def is_near(value: float) -> bool:
+    return value >= THRESHOLDS.near
 
 
 def is_hero(value: float) -> bool:

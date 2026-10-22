@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.enums import LookSlot, WardrobeSourceType
 from app.models.new_accent import StyleProfile
@@ -32,16 +33,25 @@ from app.schemas.style import (
     StyleBoardRead,
     StyleChipRead,
     StyleExplainRead,
+    StyleNitPrefRead,
     StyleOptionRead,
     StylePaletteRead,
     StyleProfileRead,
     StyleRead,
     StyleShopRead,
+    StyleTasteRowRead,
 )
-from app.services import catalog_fill, onboarding2_service, shop_service, style_profile
+from app.services import (
+    catalog_fill,
+    onboarding2_service,
+    shop_service,
+    style_profile,
+    taste_context,
+)
 from app.services.autopost import zodiac
 from app.services.storage import StorageProvider
 from app.services.style_dicts import DICTS
+from app.services.stylist import prefs as nit_prefs
 
 _log = logging.getLogger(__name__)
 
@@ -281,7 +291,7 @@ async def save_answers(
     if row.completed_at is not None:
         _store(row, style_profile.compute(answers))
     await session.flush()
-    await _cache_lens(redis, row)
+    await _cache_lens(session, redis, row)
     return await state(session, user_id)
 
 
@@ -313,7 +323,7 @@ async def complete(session: AsyncSession, redis: Redis | None, user_id: int) -> 
     row.built_at = now
     _store(row, style_profile.compute(row.answers or {}))
     await session.flush()
-    await _cache_lens(redis, row)
+    await _cache_lens(session, redis, row)
     return await state(session, user_id)
 
 
@@ -355,14 +365,23 @@ async def _write_lens(
         _log.warning("style lens cache write failed", exc_info=True)
 
 
-async def _cache_lens(redis: Redis | None, row: StyleProfile) -> None:
-    await _write_lens(redis, row.user_id, _lens_of(row))
+async def _merged(
+    session: AsyncSession, user_id: int, row: StyleProfile | None
+) -> dict[str, Any] | None:
+    """Лупа = мудборд + слой Нити поверх (свежее сказанное перебивает анкету)."""
+    base = _lens_of(row) if row is not None else None
+    return nit_prefs.apply(base, await nit_prefs.layer(session, user_id))
+
+
+async def _cache_lens(session: AsyncSession, redis: Redis | None, row: StyleProfile) -> None:
+    await _write_lens(redis, row.user_id, await _merged(session, row.user_id, row))
 
 
 async def lens_for(
     session: AsyncSession, redis: Redis | None, user_id: int
 ) -> dict[str, Any] | None:
-    """Лупа для подбора и ленты: из Valkey, при промахе — из БД (и обратно в кэш, пустая тоже)."""
+    """Лупа для подбора и ленты: из Valkey, при промахе — из БД (и обратно в кэш, пустая тоже).
+    Слой Нити уже внутри: правка сказанного сбрасывает ключ (`forget`)."""
     if redis is not None:
         try:
             raw = await redis.get(lens_key(user_id))
@@ -371,14 +390,28 @@ async def lens_for(
                 return cached
         except Exception:  # noqa: BLE001
             _log.warning("style lens cache read failed", exc_info=True)
-    row = await _row(session, user_id)
-    lens = _lens_of(row) if row is not None else None
+    lens = await _merged(session, user_id, await _row(session, user_id))
     await _write_lens(redis, user_id, lens, fill=True)
     return lens
 
 
-async def explain(session: AsyncSession, user: User) -> StyleExplainRead:
-    """«Что учитываю в образах» (4.4): что подбор знает о ней. Знак словами, без даты."""
+#: Строки «что ещё знает подбор» (волна 4, 7.3) — подписи на экране, порядок как в контексте Нити.
+_TASTE_ROWS: Final = (
+    ("likes", "Нравится в ленте"),
+    ("skips", "Пролистываешь в ленте"),
+    ("today", "Образ на сегодня"),
+    ("shelf", "Образы на полке"),
+    ("tryons", "Примерки"),
+    ("outs", "Переходы в магазины"),
+)
+
+
+async def explain(
+    session: AsyncSession, redis: Redis | None, settings: Settings, user: User
+) -> StyleExplainRead:
+    """«Что учитываю в образах» (4.4): что подбор знает о ней. Знак словами, без даты. С волны 4 —
+    тем же сборщиком, что контекст Нити (`taste_context`): что видит Нить, то видит и она."""
+    taste = await taste_context.build(session, redis, settings, user)
     row = await _row(session, user.id)
     built = row is not None and row.completed_at is not None
     answers = (row.answers or {}) if row is not None else {}
@@ -419,6 +452,20 @@ async def explain(session: AsyncSession, user: User) -> StyleExplainRead:
         size=shop_service.SIZE_LABELS.get(user.size_top or ""),
         has_photo=onboarding2_service.has_body_photo(user),
         city=user.city,
+        nit=[
+            StyleNitPrefRead(
+                axis=str(p["axis"]),
+                value=str(p["value"]),
+                polarity="dislike" if p.get("polarity") == "dislike" else "like",
+                label=nit_prefs.label(p),
+            )
+            for p in reversed(taste.nit)
+        ],
+        taste=[
+            StyleTasteRowRead(key=key, title=title, words=list(getattr(taste, key)))
+            for key, title in _TASTE_ROWS
+            if getattr(taste, key)
+        ],
     )
 
 

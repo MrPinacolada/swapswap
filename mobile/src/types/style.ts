@@ -111,6 +111,26 @@ export interface StyleExplain {
   size: string | null;
   has_photo: boolean;
   city: string | null;
+  /** Волна 4, 7.5: «Из разговоров с Нитью» — сказанное о вкусе, свежее первым. */
+  nit: StyleNitPref[];
+  /** Волна 4, 7.3: что ещё знает подбор и видит Нить; пустая строка не приходит. */
+  taste: StyleTasteRow[];
+}
+
+export interface StyleNitPref {
+  axis: string;
+  value: string;
+  polarity: 'like' | 'dislike';
+  /** «не предлагаю: каблуки», «люблю: зелёный». */
+  label: string;
+}
+
+export type StyleTasteKey = 'likes' | 'skips' | 'today' | 'shelf' | 'tryons' | 'outs';
+
+export interface StyleTasteRow {
+  key: StyleTasteKey;
+  title: string;
+  words: string[];
 }
 
 export interface StyleShopRow {
@@ -149,6 +169,8 @@ export interface StarsCard {
   wardrobe_empty: boolean;
   missing: StarsMissing | null;
   can_tryon: boolean;
+  /** Волна 4, шаг 8: только в Z2б — её вещь «ближе всего, но не совсем»; иначе `null`. */
+  closest: StarsItem | null;
 }
 
 export interface VenusChoice {

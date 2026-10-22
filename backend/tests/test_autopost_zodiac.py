@@ -151,6 +151,9 @@ def _raw_profiles() -> dict[str, Any]:
         (lambda d: d["signs"][0]["words"].update(style="прямые линии — и всё"), "Запрещённые"),
         (lambda d: d["weights"].update(color=0.5), "weights"),
         (lambda d: d["signs"][0]["colors"].append("PINK"), "и в профиле, и в avoid"),
+        # Волна 4, шаг 8: «ближе всего» строго ниже «под знак».
+        (lambda d: d["thresholds"].update(near=0.5), "near"),
+        (lambda d: d["thresholds"].update(near=0.6), "near"),
     ],
 )
 def test_profiles_loader_rejects_bad_file(mutate: Any, fragment: str) -> None:
@@ -1077,7 +1080,7 @@ async def test_generate_zodiac_with_stylist(
         monkeypatch.setattr(
             zodiac,
             "THRESHOLDS",
-            zodiac.Thresholds(strong=0.5, hero=0.7, min_group_after_exclusions=4),
+            zodiac.Thresholds(strong=0.5, hero=0.7, min_group_after_exclusions=4, near=0.25),
         )
         monkeypatch.setattr(service.stylist, "pick_hero", lambda *a, **k: None)
     seen = _fake_stylist(monkeypatch, handler)

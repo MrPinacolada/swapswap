@@ -1353,6 +1353,46 @@
       "w": 390,
       "x": 4500,
       "y": 39088
+    },
+    "StylistReport.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12м″ · Жалоба: что не так",
+      "w": 390,
+      "x": 3000,
+      "y": 32468
+    },
+    "StylistReportThanks.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12м‴ · Жалоба: спасибо",
+      "w": 390,
+      "x": 3000,
+      "y": 33672
+    },
+    "StylistLimit.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "12п · Живые ответы закончились",
+      "w": 390,
+      "x": 1500,
+      "y": 30060
+    },
+    "StyleNitUnread.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10а′ · Новый ответ Нити",
+      "w": 390,
+      "x": 3750,
+      "y": 35476
+    },
+    "StyleExplainMore.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "10г″ · Что замечаю сама",
+      "w": 390,
+      "x": 4500,
+      "y": 35476
     }
   },
   "createdOnFiles": {
@@ -1615,7 +1655,12 @@
     "FeedTryOnFail.dc.html",
     "FeedTryOnFailInsert.dc.html",
     "ProfilePhotoDelete.dc.html",
-    "StarsCardNoMatch.dc.html"
+    "StarsCardNoMatch.dc.html",
+    "StylistReport.dc.html",
+    "StylistReportThanks.dc.html",
+    "StylistLimit.dc.html",
+    "StyleNitUnread.dc.html",
+    "StyleExplainMore.dc.html"
   ],
   "pages": [],
   "title": "SWAP: новый акцент"

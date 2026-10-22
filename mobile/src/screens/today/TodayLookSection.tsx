@@ -3,7 +3,7 @@
  * листается вниз, а не открывает шторку (владелец 20.10: «на макетах Сегодня скролился вниз и внизу
  * было всякое»). Анонс события строкой (9з), строки вещей («Твоя», «Из отмеченного»), вещь магазина
  * в пунктире, «почему так» абзацем и один следующий шаг по числу своих вещей: 0 — «Снять свою вещь»,
- * 1–2 — «Ещё одна своя вещь», 3+ — стилист (волна 4, пока скрыт). Чипы призм — волна 3.
+ * 1–2 — «Ещё одна своя вещь», 3+ — «Спросить стилиста про образ» (волна 4, холст `TodayScroll`).
  *
  * Следующий шаг — с объяснением, к чему он (владелец 20.10: кнопка «Снять свою вещь» под строками
  * «Из отмеченного» «вываливается из контекста»): строка над кнопкой связывает её с вещами выше.
@@ -33,6 +33,8 @@ interface Props {
   onItem: (item: WardrobeItem) => void;
   onShopProduct: (productId: number) => void;
   onAddOwn: () => void;
+  /** Волна 4: «Спросить стилиста про образ» — Нить с этим образом контекстом. Нет — кнопки нет. */
+  onAskNit?: () => void;
   bottomInset: number;
 }
 
@@ -44,6 +46,7 @@ export function TodayLookSection({
   onItem,
   onShopProduct,
   onAddOwn,
+  onAskNit,
   bottomInset,
 }: Props) {
   const items = (look?.look.items ?? []).map((li) => li.item);
@@ -140,6 +143,8 @@ export function TodayLookSection({
             style={styles.cta}
           />
         </View>
+      ) : onAskNit ? (
+        <Button label="Спросить стилиста про образ" icon="sparkles-outline" onPress={onAskNit} style={styles.ask} />
       ) : null}
     </View>
   );
@@ -194,6 +199,7 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, minWidth: 0, gap: 1 },
   rowTitle: { fontFamily: font.semibold, fontSize: 16, lineHeight: 21, color: color.ink },
   rowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  ask: { marginTop: 16 },
   why: { marginTop: 18, fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.ink },
   // Следующий шаг отделён от «почему так»: его строка про вещи выше, а не про погоду.
   next: { marginTop: 24, paddingTop: 20, borderTopWidth: 1, borderTopColor: color.line },

@@ -1,0 +1,297 @@
+"""Волна 4, шаг 1 (`18-wave4-spec.md`): переписка с Нитью — отправка, лимиты, повтор, очистка."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+
+import httpx
+import pytest
+from redis.asyncio import Redis
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api.deps import get_stylist_answer_enqueuer
+from app.core.config import get_settings
+from app.core.security import create_access_token
+from app.main import app
+from app.models.feature_usage import FeatureUsage
+from app.models.look import Look
+from app.models.new_accent import StylistMemory, StylistMessage
+from app.models.user import User
+from app.services import entitlements_view
+from app.services.stylist import quota, thread
+
+SM = async_sessionmaker[AsyncSession]
+
+
+def _auth(uid: int) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(uid)}"}
+
+
+def _cid() -> str:
+    return uuid.uuid4().hex
+
+
+@pytest.fixture
+def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
+
+
+@pytest.fixture
+def queued(api: httpx.AsyncClient) -> Iterator[list[int]]:
+    """Очередь ответов Нити — список id, без настоящего ARQ."""
+    got: list[int] = []
+
+    async def _enqueue(answer_id: int) -> None:
+        got.append(answer_id)
+
+    app.dependency_overrides[get_stylist_answer_enqueuer] = lambda: _enqueue
+    yield got
+
+
+async def _user(sm: SM, phone: str, *, consent: bool = True) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone=phone, city="Казань", trans_border_consent=consent)
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def _send(api: httpx.AsyncClient, uid: int, **body: object) -> httpx.Response:
+    payload = {"client_msg_id": body.pop("client_msg_id", _cid()), **body}
+    return await api.post("/stylist/messages", json=payload, headers=_auth(uid))
+
+
+async def _finish(sm: SM, answer_id: int) -> None:
+    """Ответ готов — «один в работе» снят (как сделал бы воркер)."""
+    async with sm() as s, s.begin():
+        row = await s.get(StylistMessage, answer_id)
+        assert row is not None
+        row.status = "done"
+
+
+async def test_closed_outside_2_0(api: httpx.AsyncClient, sm: SM) -> None:
+    uid = await _user(sm, "+79990400001")
+    r = await api.get("/stylist/thread", headers=_auth(uid))
+    assert r.status_code == 404
+
+
+async def test_send_creates_pair_and_enqueues_once(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400002")
+    cid = _cid()
+    r = await _send(api, uid, client_msg_id=cid, text="Что надеть завтра на выставку?")
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert body["question"]["author"] == "user" and body["question"]["status"] == "done"
+    assert body["answer"]["author"] == "nit" and body["answer"]["status"] == "queued"
+    assert body["answer"]["reply_to"] == body["question"]["id"]
+    assert queued == [body["answer"]["id"]]
+
+    again = await _send(api, uid, client_msg_id=cid, text="Что надеть завтра на выставку?")
+    assert again.status_code == 200
+    assert again.json()["answer"]["id"] == body["answer"]["id"]
+    assert queued == [body["answer"]["id"]]  # повтор не ставит второй ответ
+
+    other = await _send(api, uid, client_msg_id=cid, text="А на свидание?")
+    assert other.status_code == 409 and other.json()["error"] == "stylist_conflict"
+
+
+async def test_one_answer_in_flight(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400003")
+    first = await _send(api, uid, text="Что надеть завтра?")
+    assert first.status_code == 202
+    busy = await _send(api, uid, text="А послезавтра?")
+    assert busy.status_code == 409 and busy.json()["error"] == "stylist_busy"
+    await _finish(sm, first.json()["answer"]["id"])
+    assert (await _send(api, uid, text="А послезавтра?")).status_code == 202
+
+
+async def test_consent_off_is_403_without_rows(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400004", consent=False)
+    r = await _send(api, uid, text="Что надеть?")
+    assert r.status_code == 403 and r.json()["error"] == "stylist_consent"
+    async with sm() as s:
+        n = await s.scalar(select(func.count()).where(StylistMessage.user_id == uid))
+    assert n == 0 and queued == []
+    # Переписку читать можно: она хранится у нас.
+    t = await api.get("/stylist/thread", headers=_auth(uid))
+    assert t.status_code == 200 and t.json()["consent"] is False
+
+
+async def test_bad_questions(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400005")
+    assert (await _send(api, uid)).status_code == 422
+    both = await _send(api, uid, text="привет", chip_id="ask_tomorrow")
+    assert both.status_code == 422
+    unknown = await _send(api, uid, chip_id="ask_free_lunch")
+    assert unknown.status_code == 422
+    # Уточнять нечего: ответов с образами ещё нет.
+    refine = await _send(api, uid, chip_id="more")
+    assert refine.status_code == 422
+
+
+async def test_context_must_be_hers(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    owner = await _user(sm, "+79990400006")
+    stranger = await _user(sm, "+79990400007")
+    async with sm() as s, s.begin():
+        look = Look(user_id=owner, kind="daily")
+        s.add(look)
+        await s.flush()
+        look_id = look.id
+    r = await _send(api, stranger, text="Чем заменить?", context={"kind": "look", "id": look_id})
+    assert r.status_code == 404
+    ok = await _send(api, owner, text="Чем заменить?", context={"kind": "look", "id": look_id})
+    assert ok.status_code == 202
+    assert ok.json()["question"]["context"]["label"] == "Про образ на сегодня"
+
+
+async def test_free_limit_gives_template_without_model(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400008")
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        assert q.left == 5
+        for n in range(5):
+            await quota.count_answer(s, user_id=uid, answer_id=10_000 + n, q=q)
+    r = await _send(api, uid, text="Что надеть?")
+    assert r.status_code == 202
+    answer = r.json()["answer"]
+    assert answer["status"] == "done" and answer["kind"] == "system"
+    assert answer["text"] == thread.LIMIT_TEXT and answer["chips"]
+    assert queued == []  # модель не зовётся
+    # Быстрые вопросы работают и после лимита.
+    chip = await _send(api, uid, chip_id="ask_tomorrow")
+    assert chip.status_code == 202 and chip.json()["answer"]["status"] == "queued"
+
+
+async def test_count_answer_once_and_clear_keeps_quota(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400009")
+    r = await _send(api, uid, text="Что надеть?")
+    answer_id = r.json()["answer"]["id"]
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        await quota.count_answer(s, user_id=uid, answer_id=answer_id, q=q)
+        await quota.count_answer(s, user_id=uid, answer_id=answer_id, q=q)  # повтор задачи
+        s.add(StylistMemory(user_id=uid, summary="любит молочный"))
+    async with sm() as s:
+        user = await s.get(User, uid)
+        assert user is not None
+        assert (await quota.quota(s, user)).left == 4
+        rows = await s.scalar(
+            select(func.count()).where(
+                FeatureUsage.user_id == uid, FeatureUsage.feature == quota.LIVE
+            )
+        )
+        assert rows == 1
+
+    cleared = await api.delete("/stylist/thread", headers=_auth(uid))
+    assert cleared.status_code == 204
+    async with sm() as s:
+        user = await s.get(User, uid)
+        assert user is not None
+        assert await s.scalar(select(func.count()).where(StylistMessage.user_id == uid)) == 0
+        assert await s.get(StylistMemory, uid) is None
+        # «Очистить» не возвращает потраченные ответы (блокер 1 гейта).
+        assert (await quota.quota(s, user)).left == 4
+
+
+async def test_entitlements_stylist_left_reads_feature_usage(sm: SM) -> None:
+    uid = await _user(sm, "+79990400010")
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        await quota.count_answer(s, user_id=uid, answer_id=20_001, q=q)
+        # Готовый ответ в треде без строки журнала (отказ, чип) лимит не тратит.
+        s.add(StylistMessage(user_id=uid, author_kind="nit", kind="system", status="done"))
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        async with sm() as s:
+            user = await s.get(User, uid)
+            assert user is not None
+            features = await entitlements_view.build(s, r, sm, get_settings(), user)
+    finally:
+        await r.aclose()
+    assert features.stylist_left == 4
+
+
+async def test_retry_only_failed(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400011")
+    r = await _send(api, uid, text="Что надеть?")
+    answer_id = r.json()["answer"]["id"]
+    early = await api.post(f"/stylist/messages/{answer_id}/retry", headers=_auth(uid))
+    assert early.status_code == 409
+    async with sm() as s, s.begin():
+        row = await s.get(StylistMessage, answer_id)
+        assert row is not None
+        row.status = "failed"
+        row.payload = {**(row.payload or {}), "failure": "timeout"}
+    again = await api.post(f"/stylist/messages/{answer_id}/retry", headers=_auth(uid))
+    assert again.status_code == 200
+    assert again.json()["status"] == "queued" and again.json()["failure"] is None
+    assert queued == [answer_id, answer_id]
+    stranger = await _user(sm, "+79990400012")
+    assert (
+        await api.post(f"/stylist/messages/{answer_id}/retry", headers=_auth(stranger))
+    ).status_code == 404
+
+
+async def test_thread_pages(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990400013")
+    async with sm() as s, s.begin():
+        for n in range(7):
+            s.add(
+                StylistMessage(
+                    user_id=uid, author_kind="user", kind="text", status="done", text=f"q{n}"
+                )
+            )
+    first = (await api.get("/stylist/thread?limit=3", headers=_auth(uid))).json()
+    assert [m["text"] for m in first["messages"]] == ["q4", "q5", "q6"] and first["has_more"]
+    oldest = first["messages"][0]["id"]
+    second = (
+        await api.get(f"/stylist/thread?limit=3&before_id={oldest}", headers=_auth(uid))
+    ).json()
+    assert [m["text"] for m in second["messages"]] == ["q1", "q2", "q3"]
+    newest = first["messages"][-1]["id"]
+    tail = (await api.get(f"/stylist/thread?after_id={newest}", headers=_auth(uid))).json()
+    assert tail["messages"] == []
+    assert first["quota"]["left"] == 5 and first["available"] is True
+
+
+async def test_prod_without_live_provider_answers_unavailable(
+    api: httpx.AsyncClient,
+    sm: SM,
+    accent_on: None,
+    queued: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    monkeypatch.setattr(get_settings(), "stylist_provider", "stub")
+    uid = await _user(sm, "+79990400014")
+    r = await _send(api, uid, text="Что надеть?")
+    assert r.status_code == 202
+    assert r.json()["answer"]["status"] == "failed"
+    assert r.json()["answer"]["failure"] == "unavailable"
+    assert queued == []

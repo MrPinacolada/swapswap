@@ -32,7 +32,13 @@
 - `autopost_gpt_image` — картинка образа дня от OpenAI `gpt-image-1` (без человека, `ref_id` =
   id поста; §16.2, D-180). Токены входа/выхода из `usage` ответа (NULL, если провайдер их не
   дал — тогда «Деньги» берут оценку по качеству). Строка пишется по факту ответа 200, даже
-  если картинка не прошла проверку или опоздала (метка запуска сменилась): счёт выставлен.
+  если картинка не прошла проверку или опоздала (метка запуска сменилась): счёт выставлен;
+- Нить (волна 4, `18-wave4-spec.md` 1.4): `stylist_route` / `stylist_write` / `stylist_memory` /
+  `stylist_photo` — каждый вызов провайдера (строка до вызова, токены и стоимость — после;
+  `ref_id` = id ответа), это расход для «Денег». `stylist_answer` — живой ответ, засчитанный в
+  лимит тарифа (calls=0, `ref_id` = id ответа, один раз — partial unique index
+  `uq_feature_usage_stylist_answer_ref`). Лимит считается по этим строкам, а не по треду: «Очистить
+  переписку» стирает тред, но не возвращает потраченные ответы.
 
 `user_id` SET NULL: удаление аккаунта не должно стирать историю расхода — деньги уже потрачены.
 """
@@ -46,6 +52,8 @@ from app.models.base import Base, IdCreatedMixin
 
 #: Один «показ» на образ дня — см. докстринг модуля и `api/wardrobe.py` (`daily_revealed`).
 DAILY_LOOK_REVEALED_INDEX = "uq_feature_usage_daily_look_revealed_ref"
+#: Один живой ответ Нити в лимите — см. докстринг модуля (волна 4, m15).
+STYLIST_ANSWER_INDEX = "uq_feature_usage_stylist_answer_ref"
 
 
 class FeatureUsage(Base, IdCreatedMixin):
@@ -97,5 +105,12 @@ class FeatureUsage(Base, IdCreatedMixin):
             "ref_id",
             unique=True,
             postgresql_where=text("feature = 'daily_look_revealed'"),
+        ),
+        Index(
+            STYLIST_ANSWER_INDEX,
+            "feature",
+            "ref_id",
+            unique=True,
+            postgresql_where=text("feature = 'stylist_answer'"),
         ),
     )

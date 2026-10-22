@@ -55,3 +55,36 @@ async def active(redis: Redis | None, user_ids: Iterable[int]) -> set[int]:
     except Exception:  # noqa: BLE001
         return set()
     return {u for u, v in zip(ids, values, strict=True) if v is not None}
+
+
+# ── Волна 4 (`18-wave4-spec.md` 1.6): «она на экране Нити» ─────────────────────────────────────
+# `presence` знает только «приложение открыто», а не какой экран (блокер 7 гейта). Клиент шлёт
+# `stylist_view` по сокету при входе на экран Нити и раз в 30 с, пока он открыт; `stylist_leave` —
+# ушла. Ключ живёт 45 с. Готовый ответ при нём не даёт ни пуша, ни тоста — она и так видит ответ.
+
+STYLIST_VIEW_TTL_SEC: Final = 45
+STYLIST_VIEW_MESSAGE: Final = "stylist_view"
+STYLIST_LEAVE_MESSAGE: Final = "stylist_leave"
+
+
+def stylist_view_key(user_id: int) -> str:
+    return f"stylist:view:{user_id}"
+
+
+async def mark_stylist_view(redis: Redis | None, user_id: int) -> None:
+    if redis is None:
+        return
+    try:
+        await redis.set(stylist_view_key(user_id), "1", ex=STYLIST_VIEW_TTL_SEC)
+    except Exception:  # noqa: BLE001 — признак, не правда
+        _log.debug("stylist view mark failed", exc_info=True)
+
+
+async def clear_stylist_view(redis: Redis | None, user_id: int) -> None:
+    if redis is None:
+        return
+    try:
+        await redis.delete(stylist_view_key(user_id))
+    except Exception:  # noqa: BLE001
+        _log.debug("stylist view clear failed", exc_info=True)
+

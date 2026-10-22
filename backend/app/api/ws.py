@@ -83,7 +83,8 @@ async def ws_endpoint(
             return
 
     await manager.connect(user_id, websocket, subprotocol=subprotocol)
-    marked_at = 0.0
+    marked_at = view_at = 0.0
+    viewing = False
     try:
         while True:
             # Входящее не читается, кроме пинга «на переднем плане» (волна 3, `presence`): по нему
@@ -92,7 +93,22 @@ async def ws_endpoint(
             # а сокет, засыпающий сервер пингами, иначе писал бы в Valkey на каждый (security
             # 21.10, L-3).
             text = await websocket.receive_text()
-            if len(text) <= 32 and presence.FG_MESSAGE in text:
+            if len(text) > 32:
+                continue
+            # Волна 4 (1.6): экран Нити — свой короткий литерал, тот же потолок частоты.
+            # Уход — только после отмеченного входа: иначе поток «leave» писал бы в Valkey на
+            # каждый кадр (security L-5, 22.10).
+            if presence.STYLIST_LEAVE_MESSAGE in text:
+                if viewing:
+                    viewing = False
+                    await presence.clear_stylist_view(redis, user_id)
+            elif presence.STYLIST_VIEW_MESSAGE in text:
+                tick = time.monotonic()
+                if tick - view_at >= PRESENCE_MIN_GAP_SEC:
+                    view_at = tick
+                    viewing = True
+                    await presence.mark_stylist_view(redis, user_id)
+            elif presence.FG_MESSAGE in text:
                 tick = time.monotonic()
                 if tick - marked_at >= PRESENCE_MIN_GAP_SEC:
                     marked_at = tick
@@ -100,3 +116,4 @@ async def ws_endpoint(
     except WebSocketDisconnect:
         manager.disconnect(user_id, websocket)
         await presence.clear(redis, user_id)
+        await presence.clear_stylist_view(redis, user_id)

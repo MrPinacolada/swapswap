@@ -332,6 +332,11 @@ def generate(
     seed: int = 0,
     cached_prefixes: frozenset[tuple[int, ...]] = frozenset(),
     style: Mapping[str, Any] | None = None,
+    anchors: tuple[WardrobeItem, ...] = (),
+    exclude_ids: frozenset[int] = frozenset(),
+    exclude_slots: frozenset[LookSlot] = frozenset(),
+    formality: str | None = None,
+    source_rank: Mapping[int, int] | None = None,
 ) -> list[Outfit]:
     """До `count` разных комбинаций. Меньше — значит больше из этого шкафа не собирается.
 
@@ -340,13 +345,31 @@ def generate(
 
     Пустой результат — штатный ответ, а не ошибка: он означает либо «скелет не набирается»
     (см. `missing_for_skeleton`), либо «всё, что есть, отсеяла погода».
+
+    Волна 4 (Нить, `18-wave4-spec.md` 2.3) — параметры, без которых результат побайтно прежний:
+    - `anchors` — вещи, которые обязаны войти («с чем носить это пальто»): занимают свой слот в
+      каждом образе, погодный отсев их не убирает, образ тогда помечается `off_weather`;
+    - `exclude_ids`, `exclude_slots` — «без пальто», «без этой вещи»;
+    - `formality` — `dressier` / `simpler`: ключ сортировки сразу после погоды;
+    - `source_rank` — id вещи → ранг источника (0 своё, 1 сохранённое, 2 каталог): мешок ротации
+      сначала отдаёт своё, каталог закрывает места, на которые своего нет.
     """
     if count <= 0:
         return []
     # Волна 3 SWAP 2.0 (`14-wave3-spec.md` 4.1): с лупой профиля собираем пул пошире и сортируем —
     # при слейте из одного образа сортировать среди одного кандидата нечего.
-    want = count if not style else max(count, STYLE_POOL)
-    by_slot = eligible_by_slot(items, c)
+    want = count if not style and not formality else max(count, STYLE_POOL)
+    pool_items = [wi for wi in items if wi.id not in exclude_ids] if exclude_ids else items
+    by_slot = eligible_by_slot(pool_items, c)
+    for slot in exclude_slots:
+        by_slot.pop(slot, None)
+    anchored: dict[LookSlot, WardrobeItem] = {}
+    anchor_off_weather = False
+    for anchor in anchors:
+        anchor_slot = slot_for_group(anchor.group_key or "")
+        anchored[anchor_slot] = anchor
+        by_slot[anchor_slot] = [anchor]
+        anchor_off_weather = anchor_off_weather or not _passes_weather(anchor, c)
     # noqa: S311 — это не криптография, а воспроизводимая тасовка: тот же seed обязан давать тот
     # же порядок, иначе карточка «Сегодня» менялась бы при каждом обновлении экрана.
     rnd = random.Random(seed)  # noqa: S311
@@ -354,15 +377,29 @@ def generate(
     outer_pool = by_slot.get(LookSlot.OUTERWEAR, [])
     # Порог смотрит на ЛУЧШУЮ имеющуюся верхнюю вещь, а не на группу (D-118): вопрос «навязывать
     # ли сегодня верх» решается тем, есть ли что навязать. У вещей без тепла балл равен групповому,
-    # поэтому для старых шкафов поведение то же, что было.
+    # поэтому для старых шкафов поведение то же, что было. Якорь-верх входит всегда.
     add_outer = bool(outer_pool) and (
-        c is None or max(item_score(wi, c) for wi in outer_pool) >= OUTERWEAR_INCLUDE
+        LookSlot.OUTERWEAR in anchored
+        or c is None
+        or max(item_score(wi, c) for wi in outer_pool) >= OUTERWEAR_INCLUDE
     )
     shoes_pool = by_slot.get(LookSlot.FOOTWEAR, [])
     extra_pool = by_slot.get(LookSlot.ACCESSORY, [])
 
     bags = {slot: _bag(pool, recently_shown, rnd) for slot, pool in by_slot.items()}
+    if source_rank:
+        # Своё раньше сохранённого, сохранённое раньше каталога; внутри ранга — порядок ротации.
+        for slot, bag in bags.items():
+            bags[slot] = sorted(bag, key=lambda wi: source_rank.get(wi.id, 0))
     cursor: dict[LookSlot, int] = dict.fromkeys(bags, 0)
+    skeletons = tuple(
+        sk
+        for sk in SKELETONS
+        if not exclude_slots.intersection(sk)
+        and all(slot in sk for slot in anchored if slot in _SKELETON_SLOTS)
+    )
+    if not skeletons:
+        return []
 
     def take(slot: LookSlot) -> WardrobeItem | None:
         """Следующая вещь из мешка слота. Мешок закольцован: когда вещи кончились, идём по кругу —
@@ -381,7 +418,7 @@ def generate(
     for attempt in range(want * 3):
         if len(outfits) >= want:
             break
-        skeleton = SKELETONS[attempt % len(SKELETONS)]
+        skeleton = skeletons[attempt % len(skeletons)]
         members: list[tuple[LookSlot, WardrobeItem]] = []
         for slot in skeleton:
             wi = take(slot)
@@ -406,6 +443,9 @@ def generate(
             extra = take(LookSlot.ACCESSORY)
             if extra is not None and all(wi.id != extra.id for _, wi in members):
                 members.append((LookSlot.ACCESSORY, extra))
+        bag_anchor = anchored.get(LookSlot.BAG)
+        if bag_anchor is not None:
+            members.append((LookSlot.BAG, bag_anchor))
 
         ids = frozenset(wi.id for _, wi in members)
         if ids in seen:
@@ -416,6 +456,7 @@ def generate(
                 members=tuple(sorted(members, key=lambda m: _LAYER_ORDER.index(m[0]))),
                 # `members` здесь непуст — пустой состав отсеян `continue` выше.
                 weather_score=sum(item_score(wi, c) for _, wi in members) / len(members),
+                off_weather=anchor_off_weather,
             )
         )
     # Лучший по погоде — первым, по СРЕДНЕМУ баллу (см. поле `weather_score`): с суммой первым
@@ -432,9 +473,12 @@ def generate(
     # кэшем). Погода главнее: профиль переставляет только равные по погоде. Без лупы ключ у всех 0,
     # и порядок побайтно прежний. «Не хочу» у её вещи — вниз, но не вон: на бедном шкафе иначе
     # пусто.
+    #
+    # Волна 4: «наряднее / проще» (Нить) — сразу после погоды; без запроса ключ у всех 0.
     outfits.sort(
         key=lambda o: (
             -o.weather_score,
+            -formality_score(o, formality),
             -style_bucket(o, style),
             -_cache_depth(o, cached_prefixes),
         )
@@ -462,6 +506,11 @@ def generate(
             seed=seed,
             cached_prefixes=cached_prefixes,
             style=style,
+            anchors=anchors,
+            exclude_ids=exclude_ids,
+            exclude_slots=exclude_slots,
+            formality=formality,
+            source_rank=source_rank,
         ):
             if len(outfits) >= count:
                 break
@@ -476,6 +525,38 @@ def generate(
                 )
             )
     return outfits
+
+
+#: Слоты скелета: якорь в одном из них оставляет только скелеты, где этот слот есть.
+_SKELETON_SLOTS: frozenset[LookSlot] = frozenset({LookSlot.TOP, LookSlot.BOTTOM, LookSlot.DRESS})
+
+#: Волна 4: нарядность вещи по стилевым тегам и группе — для «наряднее / проще» у Нити.
+_FORMAL_TAGS: dict[str, float] = {
+    "CLASSIC": 1.0,
+    "ROMANTIC": 1.0,
+    "MINIMAL": 0.5,
+    "BOLD": 0.5,
+    "CASUAL": -0.5,
+    "SPORTY": -1.0,
+}
+_FORMAL_GROUPS: dict[str, float] = {"DRESSES": 0.5}
+
+
+def item_formality(wi: WardrobeItem) -> float:
+    """Нарядность вещи: теги стиля (`visual_attrs.style_tags`) плюс поправка группы. Вещь без
+    тегов — 0, то есть нейтральна, а не «простая»."""
+    tags = (wi.visual_attrs or {}).get("style_tags") or []
+    tag_part = max((_FORMAL_TAGS.get(str(t), 0.0) for t in tags), default=0.0) if tags else 0.0
+    return tag_part + _FORMAL_GROUPS.get(wi.group_key or "", 0.0)
+
+
+def formality_score(outfit: Outfit, formality: str | None) -> float:
+    """Ключ «наряднее / проще»: средняя нарядность вещей образа со знаком запроса. Без запроса —
+    0 у всех, и порядок побайтно прежний."""
+    if formality not in ("dressier", "simpler"):
+        return 0.0
+    avg = sum(item_formality(wi) for _, wi in outfit.members) / len(outfit.members)
+    return avg if formality == "dressier" else -avg
 
 
 #: Волна 3: сколько кандидатов собирать, когда есть лупа профиля (сортировать есть из чего).

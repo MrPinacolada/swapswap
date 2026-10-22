@@ -255,6 +255,28 @@ def opus_tokens_rub(s: Settings, fx: FxRate, *, in_tokens: int, out_tokens: int)
     return usd * fx.rate
 
 
+#: Волна 4 (Нить): оценка одного ответа — два вызова быстрой модели (разбор и ответ) по ~4 тыс.
+#: токенов входа и ~1 тыс. выхода. Строка сетки считает рубли по факту токенов журнала.
+_NIT_IN_TOKENS_EST = 8_000
+_NIT_OUT_TOKENS_EST = 2_000
+
+
+def nit_tokens_rub(
+    s: Settings, fx: FxRate, *, in_tokens: int, out_tokens: int, deep: bool = False
+) -> float:
+    """Рубли за токены Нити по её ставкам (`stylist_*_usd_mtok`): быстрая — разбор, ответ,
+    память; глубокая — фото в вопросе."""
+    if deep:
+        rate_in, rate_out = s.stylist_deep_in_usd_mtok, s.stylist_deep_out_usd_mtok
+    else:
+        rate_in, rate_out = s.stylist_fast_in_usd_mtok, s.stylist_fast_out_usd_mtok
+    return (in_tokens * rate_in + out_tokens * rate_out) / 1e6 * fx.rate
+
+
+def nit_answer_rub_est(s: Settings, fx: FxRate) -> float:
+    return nit_tokens_rub(s, fx, in_tokens=_NIT_IN_TOKENS_EST, out_tokens=_NIT_OUT_TOKENS_EST)
+
+
 def stylist_call_rub_est(s: Settings, fx: FxRate) -> float:
     return opus_tokens_rub(
         s, fx, in_tokens=_STYLIST_IN_TOKENS_EST, out_tokens=_STYLIST_OUT_TOKENS_EST
@@ -442,6 +464,17 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             cap=f"{s.tryon_model_photo_max_per_day} в сутки",
             ceiling_rub=round(s.tryon_model_photo_max_per_day * body_check, 2),
             ceiling_kind="day",
+        ),
+        FeatureCost(
+            key="stylist",
+            title="Нить, ИИ-стилист",
+            what="разбор вопроса и ответ на быстрой модели (оценка); фото — глубокая модель",
+            unit_rub=round(nit_answer_rub_est(s, fx), 2),
+            free="free — 5 живых ответов за 30 дней, basic — 60; быстрые вопросы без лимита",
+            cap=f"{s.stylist_tech_per_day} живых ответов в сутки на человека",
+            ceiling_rub=round(s.stylist_tech_per_day * nit_answer_rub_est(s, fx), 2),
+            ceiling_kind="day",
+            note="SWAP 2.0, волна 4: рубли сетки — по факту токенов журнала, не по оценке",
         ),
         FeatureCost(
             key="login_code",

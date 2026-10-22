@@ -16,7 +16,10 @@ import { usePoints } from '../store/points';
 import { useSignatureMoment } from '../store/signatureMoment';
 import { useToast } from '../store/toast';
 import { useCredits } from '../store/credits';
+import { applyStylistAnswer, applyStylistFailed, applyStylistStatus, catchUpStylist } from '../store/stylist';
+import { navigationRef } from '../navigation/ref';
 import type { ChatMessage, TrustProfile } from '../types/deal';
+import type { StylistFailure, StylistMessage, StylistStep } from '../types/stylist';
 
 import { connectWs, disconnectWs, onWsMessage } from './socket';
 
@@ -234,6 +237,33 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
           }
           break;
         }
+        // Волна 4 (6.5): Нить. Ответ кладём в переписку; не на экране Нити — тост «Нить ответила ›»
+        // и точка на розе (её считает стор по последнему увиденному).
+        case 'stylist:answer': {
+          const message = msg.message as StylistMessage | undefined;
+          if (!message || typeof message.id !== 'number') break;
+          applyStylistAnswer(message);
+          if (navigationRef.getCurrentRoute()?.name !== 'Stylist') {
+            showToast('Нить ответила', {
+              variant: 'action',
+              onPress: () => navigation.navigate('Stylist', { entry: 'push' }),
+            });
+          }
+          break;
+        }
+        case 'ws:open':
+          void catchUpStylist();
+          break;
+        case 'stylist:status':
+          if (typeof msg.message_id === 'number' && typeof msg.step === 'string') {
+            applyStylistStatus(msg.message_id, msg.step as StylistStep);
+          }
+          break;
+        case 'stylist:failed':
+          if (typeof msg.message_id === 'number' && typeof msg.reason === 'string') {
+            applyStylistFailed(msg.message_id, msg.reason as StylistFailure);
+          }
+          break;
         case 'feedback:replied':
           // D-72: команда ответила на обращение. В кадре только идентификаторы — текста ответа
           // тут нет и не нужно: точка ведёт в историю, а история и есть источник правды.

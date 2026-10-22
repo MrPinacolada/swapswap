@@ -20,10 +20,12 @@ from app.api.deps import (
     StorageDep,
     require_new_accent_enabled,
 )
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import RateLimited, Window, enforce_fixed
 from app.schemas.style import StyleAnswersIn, StyleExplainRead, StyleRead, StyleShopRead
 from app.services import style_service
+from app.services.stylist import memory as stylist_memory
 
 _log = logging.getLogger(__name__)
 
@@ -70,9 +72,30 @@ async def complete(user: ActiveUser, session: SessionDep, redis: RedisDep) -> St
 
 
 @router.get("/explain", response_model=StyleExplainRead)
-async def explain(user: ActiveUser, session: SessionDep) -> StyleExplainRead:
+async def explain(user: ActiveUser, session: SessionDep, redis: RedisDep) -> StyleExplainRead:
     """«Что учитываю в образах» (ст. 10.2-2 149-ФЗ): что подбор знает о ней и где это поменять."""
-    return await style_service.explain(session, user)
+    return await style_service.explain(session, redis, get_settings(), user)
+
+
+@router.delete("/nit", status_code=204, response_class=Response)
+async def drop_nit(user: ActiveUser, session: SessionDep, redis: RedisDep) -> Response:
+    """«Убрать» у строки «Из разговоров с Нитью» (волна 4, 7.5): весь слой Нити уходит из подбора;
+    переписка и выжимка Нити остаются."""
+    await stylist_memory.drop_prefs(session, user.id)
+    await session.commit()
+    await style_service.forget(redis, user.id)
+    return Response(status_code=204)
+
+
+@router.delete("/nit/{axis}/{value}", status_code=204, response_class=Response)
+async def drop_nit_one(
+    axis: str, value: str, user: ActiveUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    """Убрать одно сказанное («изменить» на экране — убрать и сказать Нити иначе)."""
+    await stylist_memory.drop_prefs(session, user.id, axis, value)
+    await session.commit()
+    await style_service.forget(redis, user.id)
+    return Response(status_code=204)
 
 
 @router.get("/shop", response_model=StyleShopRead)

@@ -27,6 +27,7 @@ from app.api import admin_moodboard as admin_moodboard_api
 from app.api import admin_promo as admin_promo_api
 from app.api import admin_promo_campaigns as admin_promo_campaigns_api
 from app.api import admin_shop as admin_shop_api
+from app.api import admin_stylist as admin_stylist_api
 from app.api import analytics as analytics_api
 from app.api import app_version as app_version_api
 from app.api import auth as auth_api
@@ -54,6 +55,7 @@ from app.api import referrals as referrals_api
 from app.api import shop as shop_api
 from app.api import stars as stars_api
 from app.api import style as style_api
+from app.api import stylist as stylist_api
 from app.api import swipes as swipes_api
 from app.api import tg as tg_api
 from app.api import today as today_api
@@ -318,6 +320,7 @@ app.include_router(admin_autopost_api.router)  # D-175/D-176: автопости
 app.include_router(admin_fashion_api.router)  # D-181: мода в образе дня (§17)
 app.include_router(moodboard_api.router)  # D-182: анкета «Твой мудборд» (без auth, кука swap_mb)
 app.include_router(admin_moodboard_api.router)  # D-182: CRM «Мудборд» → «Анкеты» (только чтение)
+app.include_router(admin_stylist_api.router)  # SWAP 2.0, волна 4: жалобы на ответы Нити
 app.include_router(post_looks_api.router)  # D-175: образ из канала для приложения
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)
@@ -334,5 +337,6 @@ app.include_router(fit_api.router)  # SWAP 2.0, волна 1: мерки и да
 app.include_router(stars_api.router)  # SWAP 2.0, волна 3: звёзды (за NEW_ACCENT)
 app.include_router(style_api.router)  # SWAP 2.0, волна 3: мудборд и профиль (за NEW_ACCENT)
 app.include_router(style_api.images)  # картинки анкеты: публичные, без ПД
+app.include_router(stylist_api.router)  # SWAP 2.0, волна 4: Нить (за NEW_ACCENT)
 app.include_router(tryon_saved_api.router)  # SWAP 2.0, волна 3: примерка одной вещи фоном
 app.include_router(today_api.router)  # SWAP 2.0, волна 1: «Сегодня» (за NEW_ACCENT)

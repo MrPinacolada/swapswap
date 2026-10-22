@@ -6,6 +6,11 @@ import { routeForPush } from '../pushRouting';
 import { knownPushEvents } from '../pushCopy';
 
 describe('routeForPush', () => {
+  it('волна 4: «Нить ответила» — экран Нити; без 2.0 — лента', () => {
+    expect(routeForPush('stylist:answered', 12, { newAccent: true })).toEqual({ kind: 'stylist' });
+    expect(routeForPush('stylist:answered', 12)).toEqual({ kind: 'feed' });
+  });
+
   it('все события сделок и чата ведут в сегмент «Сделки»', () => {
     for (const e of [
       'deal:requested',

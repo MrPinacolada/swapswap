@@ -50,6 +50,9 @@ export interface ItemCard2Handle {
 interface Props {
   onChanged: (item: WardrobeItem) => void;
   onDeleted: (id: number) => void;
+  /** Волна 4 (6.4): «Спросить Нить, с чем носить» — у своей вещи. Переход делает экран колбэком:
+   *  шторка живёт вне навигатора. Нет колбэка — строки нет. */
+  onAskNit?: (item: WardrobeItem) => void;
 }
 
 const LOOK_W = 72;
@@ -61,7 +64,7 @@ function cap(s: string): string {
 }
 
 export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCard2Sheet(
-  { onChanged, onDeleted },
+  { onChanged, onDeleted, onAskNit },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -277,6 +280,20 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
                 <Text style={styles.pairTitle}>Подобрать к ней в магазинах</Text>
                 <Text style={styles.sub}>{item.pair.line}</Text>
               </View>
+              <Ionicons name="chevron-forward" size={18} color={color.muted} />
+            </Pressable>
+          ) : null}
+          {onAskNit && item?.source_type === 'OWN' ? (
+            <Pressable
+              onPress={() => {
+                const it = item;
+                dismiss();
+                onAskNit(it);
+              }}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.pairRow, pressed && styles.pressed]}
+            >
+              <Text style={styles.pairTitle}>Спросить Нить, с чем носить</Text>
               <Ionicons name="chevron-forward" size={18} color={color.muted} />
             </Pressable>
           ) : null}

@@ -1926,6 +1926,39 @@ class Settings(BaseSettings):
     # Волна 3, шаг 6: пуши о вкусе (`taste_push`). Не реклама (владелец 20.10); включены на
     # релизе, флаг — аварийный выключатель.
     taste_push_enabled: bool = True
+    # Волна 4 (`18-wave4-spec.md` 1.7): Нить, ИИ-стилист. Флаг — выключатель (как остальные 2.0:
+    # включён, служит аварийным). Провайдер в коде `stub`: на проде он отвечает `failed
+    # (unavailable)`, а не пустотой (гард ниже). Модели — шаг 2: обе реплики на быстрой, фото на
+    # глубокой. Ставки — $ за млн токенов; по умолчанию текущие ставки текстовой модели, чтобы
+    # счётчик скорее переоценил траты (цену Haiku 5.5 владелец сверяет сам).
+    stylist_enabled: bool = True
+    stylist_provider: Literal["stub", "anthropic"] = "stub"
+    stylist_model_fast: str = "claude-haiku-5-5"
+    stylist_model_deep: str = "claude-sonnet-5"
+    stylist_fast_in_usd_mtok: float = Field(1.0, ge=0.0)
+    stylist_fast_out_usd_mtok: float = Field(5.0, ge=0.0)
+    stylist_deep_in_usd_mtok: float = Field(2.0, ge=0.0)
+    stylist_deep_out_usd_mtok: float = Field(10.0, ge=0.0)
+    stylist_route_timeout_sec: int = Field(12, ge=2, le=60)
+    stylist_write_timeout_sec: int = Field(20, ge=2, le=60)
+    stylist_route_max_tokens: int = Field(1024, ge=256, le=8192)
+    stylist_write_max_tokens: int = Field(2048, ge=256, le=8192)
+    # Свой ключ для `user_id` в запросе провайдера: не ключ аналитики и не `subid`, чтобы логи
+    # провайдера не склеивались с нашими псевдонимами. Пусто на проде — Нить недоступна (гард).
+    stylist_uid_hmac_key: str = ""
+    # Технические потолки (1.4): запросов в минуту, живых вызовов в сутки, быстрых вопросов в
+    # сутки, fair-use Pro (после — короткие ответы), демо-логин сторов, фото в сутки.
+    stylist_rate_per_min: int = Field(6, ge=1)
+    stylist_tech_per_day: int = Field(60, ge=1)
+    stylist_chips_per_day: int = Field(30, ge=1)
+    stylist_pro_soft_per_day: int = Field(30, ge=1)
+    stylist_demo_per_day: int = Field(10, ge=1)
+    stylist_photo_per_day: int = Field(10, ge=1)
+    # Хранение (решения владельца 21.10): фото из вопроса 30 дней, жалобы 90 и после «Очистить».
+    stylist_photo_ttl_days: int = Field(30, ge=1)
+    stylist_report_keep_days: int = Field(90, ge=1)
+    # Свип зависших ответов: `answering` старше этого — `failed(timeout)` (клиент сдаётся на 60-й).
+    stylist_answer_stale_sec: int = Field(90, ge=30)
     # Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}:{position}` эти
     # секунды: пять запросов на каждую страницу ленты — лишнее, а профиль между страницами не
     # меняется. Ключи по позиции ленты (K-LEAK): детский профиль не течёт во взрослый.
@@ -2063,10 +2096,26 @@ class Settings(BaseSettings):
     # SWAP 2.0 (волна 0, §1.1): разобранный `NEW_ACCENT_USER_IDS` и что с ним было не так.
     _new_accent_ids: frozenset[int] = PrivateAttr(default_factory=frozenset)
     _new_accent_problems: list[str] = PrivateAttr(default_factory=list)
+    # Волна 4 (1.7): что гард Нити нашёл на старте; непусто — Нить отвечает `unavailable`.
+    _stylist_problems: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def is_prod(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
+
+    @property
+    def stylist_problems(self) -> tuple[str, ...]:
+        """Что гард Нити нашёл на старте — для строки `swap.startup` бэка и воркера."""
+        return tuple(self._stylist_problems)
+
+    @property
+    def stylist_live(self) -> bool:
+        """Нить может звать провайдера: включена, провайдер настоящий, гард молчит."""
+        return (
+            self.stylist_enabled
+            and self.stylist_provider == "anthropic"
+            and not self._stylist_problems
+        )
 
     @property
     def new_accent_user_id_set(self) -> frozenset[int]:
@@ -2601,6 +2650,34 @@ class Settings(BaseSettings):
             log.error(msg)
             wall = ""
         self.app_update_min_supported = wall
+        return self
+
+    @model_validator(mode="after")
+    def _stylist_guard(self) -> Settings:
+        """Волна 4 (1.7): Нить на проде без настоящего провайдера или без своего ключа HMAC не
+        молчит пустыми ответами — гард пишет причину, `stylist_live` ложно, ответы идут
+        `failed(unavailable)`. Не роняет старт (как гарды выше). Значения ключей не печатаются."""
+        if not self.is_prod or not self.stylist_enabled:
+            return self
+        import logging  # локальный импорт: config грузится раньше настройки логов
+
+        log = logging.getLogger("swap.startup")
+        problem: str | None = None
+        key = self.stylist_uid_hmac_key
+        if self.stylist_provider != "anthropic":
+            problem = "STYLIST_PROVIDER is not 'anthropic' in prod"
+        elif not self.neuro_api_key:
+            problem = "NEURO_API_KEY is empty"
+        elif len(key) < _ANALYTICS_KEY_MIN_LEN:
+            problem = (
+                f"STYLIST_UID_HMAC_KEY is empty or shorter than {_ANALYTICS_KEY_MIN_LEN} chars"
+            )
+        elif key in {self.analytics_actor_key, self.subid_key, self.jwt_secret}:
+            problem = "STYLIST_UID_HMAC_KEY equals another secret of the service"
+        if problem is not None:
+            msg = f"stylist unavailable ({problem}): Нить answers fail with 'unavailable'."
+            self._stylist_problems.append(msg)
+            log.error(msg)
         return self
 
 

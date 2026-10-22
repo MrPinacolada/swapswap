@@ -18,6 +18,7 @@ import { TodayScreen } from '../screens/today/TodayScreen';
 import { Wardrobe2Screen } from '../screens/wardrobe2/Wardrobe2Screen';
 import { useProfile } from '../store/profile';
 import { warmStyleTab } from '../store/styleTab';
+import { warmStylist } from '../store/stylist';
 import { useTab2 } from '../store/tab2';
 import { color } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
@@ -64,6 +65,8 @@ export function TabNavigator2() {
     void useProfile.getState().refresh();
     // Вкладка «Стиль» открывается уже с данными, без смены «пусто» → «собран» (21.10).
     warmStyleTab();
+    // Роза Нити на «Стиле» — последняя реплика и точка непрочитанного (волна 4, 6.4).
+    warmStylist();
   }, []);
 
   const renderBar = ({ state, navigation }: BottomTabBarProps) => {

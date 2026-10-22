@@ -40,6 +40,8 @@ export type PushRoute =
   | { kind: 'shopsStyle' }
   /** SWAP 2.0: «Сегодня» — утренний образ и готовая примерка образа дня, недели, входа. */
   | { kind: 'today' }
+  /** Волна 4: «Нить ответила» — экран Нити, ответ уже в переписке. */
+  | { kind: 'stylist' }
   /** Лента — домашний экран и приют для всего незнакомого. */
   | { kind: 'feed' };
 
@@ -74,6 +76,8 @@ export function routeForPush(
   if (newAccent && (eventType.startsWith('today:') || eventType.startsWith('look:'))) {
     return { kind: 'today' };
   }
+  // Волна 4: ответ Нити. Без 2.0 экрана нет — в ленту, как всё незнакомое.
+  if (eventType.startsWith('stylist:')) return newAccent ? { kind: 'stylist' } : { kind: 'feed' };
 
   // Ответ команды на обращение живёт в «Сообщениях» вместе с чатом, но экран у него свой.
   if (eventType === 'feedback:replied') return { kind: 'feedback' };

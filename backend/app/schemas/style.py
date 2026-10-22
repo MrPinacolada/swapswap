@@ -97,6 +97,23 @@ class StyleRead(BaseModel):
     profile: StyleProfileRead | None = None
 
 
+class StyleNitPrefRead(BaseModel):
+    axis: str
+    value: str
+    polarity: Literal["like", "dislike"]
+    #: «не предлагаю: каблуки», «люблю: зелёный».
+    label: str
+
+
+StyleTasteKey = Literal["likes", "skips", "today", "shelf", "tryons", "outs"]
+
+
+class StyleTasteRowRead(BaseModel):
+    key: StyleTasteKey
+    title: str
+    words: list[str]
+
+
 class StyleExplainRead(BaseModel):
     """«Что учитываю в образах» (10г, `14-wave3-spec.md` 4.4). Пустое — строка скрыта. Даты
     рождения здесь нет никогда: только знак словами."""
@@ -115,6 +132,11 @@ class StyleExplainRead(BaseModel):
     size: str | None
     has_photo: bool
     city: str | None
+    #: Волна 4, 7.5: «Из разговоров с Нитью» — сказанное о вкусе, свежее первым.
+    nit: list[StyleNitPrefRead] = []
+    #: Волна 4, 7.3: что ещё знает подбор и видит Нить (`services/taste_context.py`). Пустая
+    #: строка не приходит.
+    taste: list[StyleTasteRowRead] = []
 
 
 class StarsItemRead(BaseModel):
@@ -154,6 +176,9 @@ class StarsCardRead(BaseModel):
     missing: StarsMissingRead | None
     #: «Примерить на себе» (шаг 5): кнопка видна, только если примерка героя доступна.
     can_tryon: bool
+    #: Волна 4, шаг 8: только в Z2б — её своя вещь с лучшим счётом под знак, если он не ниже
+    #: порога `near` («ближе всего, но не совсем»). Иначе `None`.
+    closest: StarsItemRead | None = None
 
 
 class StyleShopRead(BaseModel):

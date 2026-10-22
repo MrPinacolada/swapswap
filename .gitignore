@@ -87,3 +87,5 @@ tmp-packshot/
 # Выгрузка сырых analytics_events с прода (не в историю)
 tmp-analytics-export/
 tmp-feed-sim/
+# Eval Нити (волна 4, 2.9): ответы прогонов, журнал трат и фото владельца — вне истории
+tmp-stylist-eval/

@@ -6,6 +6,8 @@
 - «Из твоего, как любит Скорпион» — до четырёх её вещей Шкафа со счётом под знак не ниже
   `THRESHOLDS.strong`. Счёт — тот же `zodiac.score`, что у рубрики канала: признаки её вещи
   (`visual_attrs`, словарь детектора) кладутся в транзиентную строку признаков товара.
+- Z2б (волна 4, шаг 8): «Покажу, что в твоих вещах ближе всего» — её своя вещь с лучшим счётом,
+  если он не ниже `THRESHOLDS.near`.
 - «Не хватает кожаной юбки» — герой из каталога через `catalog_fill`: её размер, пэкшот, в
   наличии, не скрыт, мимо её «не хочу», в фирменном цвете знака и мимо «избегать» знака.
 
@@ -260,9 +262,22 @@ async def build(
     ][:ITEMS_MAX]
     empty = not any(wi.source_type == WardrobeSourceType.OWN for wi in mine)
     missing = None
+    closest: StarsItemRead | None = None
     if not empty:
         own_groups = {wi.group_key for wi in mine if wi.group_key}
         missing = await _hero(session, storage, user, p, own_groups, lens)
+        if not items:
+            # Z2б (волна 4, шаг 8): «Покажу, что в твоих вещах ближе всего» — её своя вещь с
+            # лучшим счётом, только если он не ниже `near`.
+            best = next(
+                ((sc, wi) for sc, wi in scored if wi.source_type == WardrobeSourceType.OWN), None
+            )
+            if best is not None and zodiac.is_near(best[0]):
+                closest = StarsItemRead(
+                    id=best[1].id,
+                    image=storage.url(wardrobe_service.display_key(best[1])),
+                    own=True,
+                )
     venus, venus_line = _venus(user)
     dates = zodiac.dates_text(p)
     return StarsCardRead(
@@ -284,6 +299,7 @@ async def build(
             and missing.product.tryon_available
             and onboarding2_service.has_body_photo(user)
         ),
+        closest=closest,
     )
 
 
