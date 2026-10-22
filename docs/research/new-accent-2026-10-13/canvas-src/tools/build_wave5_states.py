@@ -363,49 +363,52 @@ CHECK = (
 
 
 def consent(with_photo=True):
+    """M10⁰ после `impeccable bolder` 22.10 («максимально тупой экран»): выбор и есть содержимое —
+    две равные плитки на всю высоту, каждая показывает, что получится (её фото / пример коллажа без
+    фото), подписи-кнопки у большого пальца. Без фото левая плитка — «Добавить фото», подпись бледная."""
     if with_photo:
-        photo = (
-            '<span style="flex: none; width: 96px; height: 128px; border-radius: 14px; overflow: hidden; '
-            f'background: #ece0e5"><img src="{HER}" alt="Твоё фото" style="width: 100%; height: 100%; '
-            'object-fit: cover; object-position: 50% 18%"></span>'
-            '<span style="display: flex; flex-direction: column">'
-            f'<span style="font-size: 14px; line-height: 19px; color: {MUTED}">Уйдёт это фото</span>'
-            f'<a href="Fit.dc.html" style="min-height: 44px; display: flex; align-items: center; font-size: 15px; '
-            f'font-weight: 600; color: {ROSE}; text-decoration: none">Заменить</a></span>'
+        left = (
+            f'<img src="{HER}" alt="Твоё фото" style="width: 100%; height: 100%; object-fit: cover; '
+            'object-position: 50% 15%"><a href="Fit.dc.html" style="position: absolute; left: 8px; bottom: 8px; '
+            "height: 30px; padding: 0 12px; display: flex; align-items: center; border-radius: 15px; "
+            f'background: rgba(253,247,249,.92); font-size: 13px; font-weight: 600; color: {ROSE}; '
+            'text-decoration: none">Заменить</a>'
         )
-        text = (
-            f'<p style="margin: 16px 0 0; font-size: 14px; line-height: 20px; color: {MUTED}; text-wrap: pretty">'
-            f"{CONSENT}</p>"
-            '<div role="checkbox" aria-checked="true" style="display: flex; align-items: center; gap: 12px; '
-            'min-height: 48px; margin-top: 8px; font-size: 16px; font-weight: 600"><span aria-hidden="true" '
-            f'style="flex: none; width: 24px; height: 24px; border-radius: 7px; background: {INK}; display: flex; '
-            f'align-items: center; justify-content: center">{CHECK}</span>На фото я одна</div>'
-        )
-        buttons = btn_line("Разрешить", "MoodBuild.dc.html", top=0, height=56, strong=True) + btn_line(
-            "Нарисовать без моего фото", "MoodBuild.dc.html", top=10, height=56, strong=True
-        )
+        frame_l = "background: #ece0e5"
     else:
-        photo = (
-            '<span style="flex: none; width: 96px; height: 128px; box-sizing: border-box; border-radius: 14px; '
-            f'border: 1.5px dashed {DIM}; display: flex; align-items: center; justify-content: center">'
-            f'<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" style="fill: none; stroke: {MUTED}; '
-            'stroke-width: 1.8; stroke-linecap: round"><path d="M12 5v14M5 12h14"></path></svg></span>'
-            '<span style="display: flex; flex-direction: column; gap: 4px">'
-            '<span style="font-size: 15px; line-height: 20px; font-weight: 600">Своего фото пока нет</span>'
-            f'<span style="font-size: 14px; line-height: 19px; color: {MUTED}; text-wrap: pretty">Нужно фото во весь '
-            "рост, где ты одна. Перед отправкой покажу его и спрошу ещё раз.</span></span>"
+        left = (
+            '<a href="Fit.dc.html" style="height: 100%; display: flex; flex-direction: column; align-items: center; '
+            'justify-content: center; gap: 4px; padding: 0 12px; text-align: center; text-decoration: none">'
+            f'<svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true" style="fill: none; stroke: {MUTED}; '
+            'stroke-width: 1.8; stroke-linecap: round"><path d="M12 5v14M5 12h14"></path></svg>'
+            f'<span style="font-size: 15px; font-weight: 600; color: {INK}">Добавить фото</span>'
+            f'<span style="font-size: 13px; line-height: 17px; color: {MUTED}">Во весь рост, где ты одна</span></a>'
         )
-        text = ""
-        buttons = btn_line("Добавить своё фото", "Fit.dc.html", top=0, height=56, strong=True) + btn_line(
-            "Нарисовать без моего фото", "MoodBuild.dc.html", top=10, height=56, strong=True
+        frame_l = f"box-shadow: inset 0 0 0 1.5px {DIM}; border: 0; outline: 1.5px dashed {DIM}; outline-offset: -1.5px"
+
+    def col(frame_html, frame_style, label, locked=False):
+        ring = DIM if locked else INK
+        color = MUTED if locked else INK
+        return (
+            '<div style="flex: 1; display: flex; flex-direction: column; gap: 8px">'
+            f'<div style="position: relative; flex: 1; border-radius: 16px; overflow: hidden; {frame_style}">'
+            f"{frame_html}</div>"
+            '<a href="MoodBuild.dc.html" style="flex: none; height: 48px; display: flex; align-items: center; '
+            f"justify-content: center; border-radius: 13px; background: {SURF}; box-shadow: inset 0 0 0 1.5px {ring}; "
+            f'font-size: 15px; font-weight: 600; color: {color}; text-decoration: none">{label}</a></div>'
         )
+
+    right = '<img src="mood/collage-example.jpg" alt="Пример коллажа без фото" style="width: 100%; height: 100%; object-fit: cover">'
     body = (
         topbar(back="MoodColors.dc.html", right="")
         + h1("Нарисовать с тобой?")
-        + lead("Тогда на коллаже будешь ты, а не придуманная девушка.")
-        + f'<div style="display: flex; align-items: flex-end; gap: 14px; margin-top: 16px">{photo}</div>'
-        + text
-        + f'<div style="margin-top: auto; padding-top: 12px; display: flex; flex-direction: column">{buttons}</div>'
+        + lead("С твоим фото на коллаже будешь ты. Без него нарисую девушку в твоём стиле.")
+        + '<div style="flex: 1; min-height: 0; margin-top: 22px; display: flex; gap: 12px">'
+        + col(left, frame_l, "С моим фото", locked=not with_photo)
+        + col(right, "background: #ece0e5", "Без фото")
+        + "</div>"
+        + f'<p style="margin: 14px 0 0; text-align: center; font-size: 13px; line-height: 18px; color: {MUTED}">'
+        "Передумаешь, поменяешь в профиле.</p>"
     )
     title = "Мудборд: нарисовать с тобой?" if with_photo else "Мудборд: нарисовать с тобой, фото нет"
     return page(title, body)

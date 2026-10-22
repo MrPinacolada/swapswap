@@ -1,9 +1,10 @@
 /**
- * M10⁰ «Нарисовать с тобой?» (волна 5, `21-wave5-spec.md` 2.5, 6.1; холст v97 `MoodConsent`,
+ * M10⁰ «Нарисовать с тобой?» (волна 5, `21-wave5-spec.md` 2.5, 6.1; холст `MoodConsent`,
  * `MoodConsentNoPhoto`). Отдельная цель согласия `mood_face`: её фото с лицом уходит в Higgsfield
- * (США). Гейт legal 22.10: показываем фото, которое уйдёт, даём заменить; галочка «На фото я
- * одна»; две равнозначные кнопки одного вида. Текст согласия окончательно правит владелец вместе с
- * юр-доками.
+ * (США). На экране — фото, которое уйдёт, «Заменить» и две кнопки одного вида: «Отправить с моим
+ * фото» (заблокирована, пока фото нет) и «Отправить без фото». Текст о передаче и галочку «На фото
+ * я одна» владелец 22.10 убрал с экрана в политику (отступление от условия гейта legal, риск за
+ * владельцем; текст политики правится вместе с юр-доками в конце).
  *
  * `then: 'build'` (по умолчанию) — после решения сборка; `'back'` — переключатель «С моим фото» на
  * M11: решение и назад, рисует следующая сборка.
@@ -12,8 +13,10 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
+import { Image } from 'expo-image';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -32,11 +35,8 @@ import { font } from '../../theme';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-const CONSENT_TEXT =
-  'Чтобы нарисовать коллаж с тобой, мы отправим это фото (с лицом) и ответы анкеты без имени и телефона ' +
-  'компании Higgsfield Inc. (США). В США нет уровня защиты данных, признанного в РФ. Higgsfield может хранить ' +
-  'фото и результат и использовать их для улучшения своих моделей, и мы не можем гарантировать удаление у них. ' +
-  'Согласие можно отозвать в профиле.';
+/** Пример «без фото»: коллаж Qwen из eval 22.10 — девушка придумана нейросетью, не человек. */
+const EXAMPLE = require('../../../assets/mood/collage-example.jpg');
 
 export function MoodConsentScreen() {
   const insets = useSafeAreaInsets();
@@ -46,7 +46,6 @@ export function MoodConsentScreen() {
   const photoSheet = useRef<ModelPhotoHandle>(null);
 
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
-  const [onlyMe, setOnlyMe] = useState(false);
   const [busy, setBusy] = useState<'allow' | 'without' | null>(null);
 
   // Её фото — и после «Заменить» / «Добавить своё фото» (`attempt` растёт).
@@ -89,7 +88,7 @@ export function MoodConsentScreen() {
     haptics.commit();
     try {
       // Свежий профиль — переключателю «Моё фото в коллаже» в настройках.
-      useProfile.getState().applyUser(await setMoodFaceConsent(granted, granted && onlyMe, Platform.OS));
+      useProfile.getState().applyUser(await setMoodFaceConsent(granted, granted, Platform.OS));
       track('client:mood_consent', { choice: granted ? 'allow' : 'without' });
       proceed();
     } catch (e) {
@@ -125,140 +124,143 @@ export function MoodConsentScreen() {
         <Text style={styles.title} accessibilityRole="header">
           Нарисовать с тобой?
         </Text>
-        <Text style={styles.lead}>Тогда на коллаже будешь ты, а не придуманная девушка.</Text>
+        <Text style={styles.lead}>С твоим фото на коллаже будешь ты. Без него нарисую девушку в твоём стиле.</Text>
 
-        {photo ? (
-          <>
-            <View style={styles.photoRow}>
-              <Img uri={photo} style={styles.photo} contentFit="cover" contentPosition="top" />
-              <View>
-                <Text style={styles.photoNote}>Уйдёт это фото</Text>
-                <Pressable onPress={() => photoSheet.current?.open()} accessibilityRole="button" style={styles.link}>
-                  <Text style={styles.linkText}>Заменить</Text>
+        {/* Выбор и есть содержимое экрана: две равные плитки-кнопки на всю высоту, подписи-кнопки
+            внизу, у большого пальца. Каждая плитка показывает, что получится. */}
+        <View style={styles.choices}>
+          <Choice
+            index={0}
+            label="С моим фото"
+            a11y={photo ? 'Нарисовать с моим фото' : 'Добавить своё фото'}
+            locked={!photo}
+            loading={busy === 'allow'}
+            disabled={busy != null}
+            onPress={() => (photo ? void decide(true) : photoSheet.current?.open())}
+          >
+            {photo ? (
+              <>
+                <Img uri={photo} style={styles.fill} contentFit="cover" contentPosition="top" />
+                <Pressable
+                  onPress={() => photoSheet.current?.open()}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Заменить фото"
+                  style={styles.swap}
+                >
+                  <Text style={styles.swapText}>Заменить</Text>
                 </Pressable>
+              </>
+            ) : (
+              <View style={styles.empty}>
+                <Ionicons name="add" size={28} color={MOOD.muted} />
+                <Text style={styles.emptyTitle}>Добавить фото</Text>
+                <Text style={styles.emptyNote}>Во весь рост, где ты одна</Text>
               </View>
-            </View>
-            <Text style={styles.consent}>{CONSENT_TEXT}</Text>
-            <Pressable
-              onPress={() => {
-                haptics.tick();
-                setOnlyMe((v) => !v);
-              }}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: onlyMe }}
-              style={styles.check}
-            >
-              <View style={[styles.box, onlyMe && styles.boxOn]}>
-                {onlyMe ? <Ionicons name="checkmark" size={16} color={MOOD.surface} /> : null}
-              </View>
-              <Text style={styles.checkText}>На фото я одна</Text>
-            </Pressable>
-          </>
-        ) : (
-          <View style={styles.photoRow}>
-            <View style={styles.empty}>
-              <Ionicons name="add" size={26} color={MOOD.muted} />
-            </View>
-            <View style={styles.flex}>
-              <Text style={styles.emptyTitle}>Своего фото пока нет</Text>
-              <Text style={styles.photoNote}>
-                Нужно фото во весь рост, где ты одна. Перед отправкой покажу его и спрошу ещё раз.
-              </Text>
-            </View>
-          </View>
-        )}
+            )}
+          </Choice>
+          <Choice
+            index={1}
+            label="Без фото"
+            a11y="Нарисовать без моего фото"
+            loading={busy === 'without'}
+            disabled={busy != null}
+            onPress={() => void decide(false)}
+          >
+            <Image source={EXAMPLE} style={styles.fill} contentFit="cover" accessibilityIgnoresInvertColors />
+          </Choice>
+        </View>
       </ScrollView>
 
-      {/* Две равнозначные кнопки одного вида (гейт legal 22.10): не подталкиваем к фото. */}
-      <View style={styles.buttons}>
-        {photo ? (
-          <EqualButton
-            label="Разрешить"
-            disabled={!onlyMe || busy != null}
-            loading={busy === 'allow'}
-            onPress={() => void decide(true)}
-          />
-        ) : (
-          <EqualButton label="Добавить своё фото" disabled={busy != null} onPress={() => photoSheet.current?.open()} />
-        )}
-        <EqualButton
-          label="Нарисовать без моего фото"
-          disabled={busy != null}
-          loading={busy === 'without'}
-          onPress={() => void decide(false)}
-        />
-      </View>
-
+      <Text style={styles.note}>Передумаешь, поменяешь в профиле.</Text>
       <ModelPhotoSheet ref={photoSheet} onSaved={() => setAttempt((n) => n + 1)} onBack={() => undefined} />
     </View>
   );
 }
 
-function EqualButton({
+/** Плитка выбора: картинка 2:3 и подпись-кнопка под ней. Обе плитки одного веса — к фото не
+ *  подталкиваем; «С моим фото» без снимка — бледная подпись, а тап по плитке ведёт добавить фото. */
+function Choice({
+  index,
   label,
+  a11y,
   onPress,
   disabled,
   loading = false,
+  locked = false,
+  children,
 }: {
+  index: number;
   label: string;
+  a11y: string;
   onPress: () => void;
-  disabled?: boolean;
+  disabled: boolean;
   loading?: boolean;
+  locked?: boolean;
+  children: ReactNode;
 }) {
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: !!disabled, busy: loading }}
-      style={({ pressed }) => [styles.equal, disabled && !loading && styles.equalOff, pressed && styles.pressed]}
+    <Animated.View
+      entering={FadeIn.delay(index * 80).duration(220).reduceMotion(ReduceMotion.System)}
+      style={styles.choice}
     >
-      {loading ? <ActivityIndicator color={MOOD.ink} /> : <Text style={styles.equalText}>{label}</Text>}
-    </Pressable>
+      <Pressable
+        onPress={onPress}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={a11y}
+        accessibilityState={{ disabled, busy: loading }}
+        style={({ pressed }) => [styles.choicePress, pressed && styles.pressed]}
+      >
+        <View style={[styles.frame, locked && styles.frameLocked]}>{children}</View>
+        <View style={[styles.label, locked && styles.labelLocked]}>
+          {loading ? (
+            <ActivityIndicator color={MOOD.ink} />
+          ) : (
+            <Text style={[styles.labelText, locked && styles.labelTextLocked]}>{label}</Text>
+          )}
+        </View>
+      </Pressable>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: MOOD.paper, paddingHorizontal: 24 },
   center: { alignItems: 'center', justifyContent: 'center' },
-  flex: { flex: 1 },
   header: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
   back: { width: 44, height: 44, marginLeft: -10, alignItems: 'center', justifyContent: 'center' },
-  scroll: { paddingBottom: 16 },
+  scroll: { flexGrow: 1, paddingBottom: 14 },
   title: { fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.5, color: MOOD.ink },
   lead: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: MOOD.muted },
-  photoRow: { marginTop: 16, flexDirection: 'row', alignItems: 'flex-end', gap: 14 },
-  photo: { width: 96, height: 128, borderRadius: 14 },
-  photoNote: { fontFamily: font.regular, fontSize: 14, lineHeight: 19, color: MOOD.muted },
-  link: { minHeight: 44, justifyContent: 'center' },
-  linkText: { fontFamily: font.semibold, fontSize: 15, color: MOOD.rose },
-  empty: {
-    width: 96,
-    height: 128,
-    borderRadius: 14,
+  // Плитки растут на всю свободную высоту; на низком экране — не ниже 2:3 от ширины, тогда скролл.
+  choices: { flex: 1, minHeight: 300, marginTop: 22, flexDirection: 'row', gap: 12 },
+  choice: { flex: 1 },
+  choicePress: { flex: 1, gap: 8 },
+  frame: { flex: 1, minHeight: 230, borderRadius: 16, overflow: 'hidden', backgroundColor: '#ece0e5' },
+  frameLocked: {
+    backgroundColor: 'transparent',
     borderWidth: 1.5,
     borderStyle: 'dashed',
     borderColor: MOOD.dim,
-    alignItems: 'center',
+  },
+  fill: { width: '100%', height: '100%' },
+  swap: {
+    position: 'absolute',
+    left: 8,
+    bottom: 8,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 15,
+    backgroundColor: 'rgba(253,247,249,0.92)',
     justifyContent: 'center',
   },
-  emptyTitle: { marginBottom: 4, fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: MOOD.ink },
-  consent: { marginTop: 16, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: MOOD.muted },
-  check: { marginTop: 8, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  box: {
-    width: 24,
-    height: 24,
-    borderRadius: 7,
-    borderWidth: 1.5,
-    borderColor: MOOD.ink,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  boxOn: { backgroundColor: MOOD.ink },
-  checkText: { fontFamily: font.semibold, fontSize: 16, color: MOOD.ink },
-  buttons: { gap: 10, paddingTop: 12 },
-  equal: {
-    height: 56,
+  swapText: { fontFamily: font.semibold, fontSize: 13, color: MOOD.rose },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, gap: 4 },
+  emptyTitle: { marginTop: 2, fontFamily: font.semibold, fontSize: 15, color: MOOD.ink, textAlign: 'center' },
+  emptyNote: { fontFamily: font.regular, fontSize: 13, lineHeight: 17, color: MOOD.muted, textAlign: 'center' },
+  label: {
+    height: 48,
     borderRadius: 13,
     borderWidth: 1.5,
     borderColor: MOOD.ink,
@@ -266,7 +268,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  equalOff: { borderColor: MOOD.dim },
-  equalText: { fontFamily: font.semibold, fontSize: 16, color: MOOD.ink },
-  pressed: { opacity: 0.85 },
+  labelLocked: { borderColor: MOOD.dim },
+  labelText: { fontFamily: font.semibold, fontSize: 15, color: MOOD.ink },
+  labelTextLocked: { color: MOOD.muted },
+  note: { textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MOOD.muted },
+  pressed: { opacity: 0.88, transform: [{ scale: 0.985 }] },
 });

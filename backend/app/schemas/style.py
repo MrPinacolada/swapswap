@@ -278,7 +278,8 @@ class MoodFaceConsentIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     granted: bool
-    #: Галочка «на фото я одна» — обязательна для `granted=true` (гейт legal 22.10).
+    #: Была галочкой «на фото я одна»; с 22.10 галочки на экране нет (владелец), поле принимается
+    #: и не проверяется — что на снимке один взрослый, проверяет `body_check` перед отправкой.
     only_me: bool = False
     platform: Literal["android", "ios", "web"] | None = None
 

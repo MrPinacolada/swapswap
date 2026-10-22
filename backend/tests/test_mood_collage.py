@@ -994,8 +994,6 @@ async def test_face_consent_grant_and_revoke(
     uid = await _user(sm, "+79000005022", photo="tryon/her3.jpg")
     await _profile(sm, uid)
 
-    r = await api.post("/users/me/mood-face-consent", json={"granted": True}, headers=_auth(uid))
-    assert (r.status_code, r.json()["error"]) == (422, "mood_face_only_me")
     r = await api.post(
         "/users/me/mood-face-consent",
         json={"granted": True, "only_me": True, "platform": "ios"},
