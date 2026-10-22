@@ -91,7 +91,10 @@ export type PushEventType =
   | 'shop:taste_drop'
   | 'shop:taste_new'
   // Волна 4: ответ Нити, пока приложение в фоне (канал «Сообщения» — это переписка)
-  | 'stylist:answered';
+  | 'stylist:answered'
+  // Волна 5: коллаж мудборда собрался или нет (канал примерки — тоже готовая генерация)
+  | 'mood:ready'
+  | 'mood:failed';
 
 export interface PushCopy {
   title: string;
@@ -295,6 +298,17 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
     title: 'Нить ответила',
     body: 'Ответ ждёт в переписке.',
     channel: PUSH_CHANNEL.chat,
+  },
+  // Волна 5 (9.1): на экране сборки пуша нет — там сокет. Зеркало `push_copy_2_0.WAVE_5`.
+  'mood:ready': {
+    title: 'Мудборд готов',
+    body: 'Посмотри, что получилось.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'mood:failed': {
+    title: 'Мудборд не собрался',
+    body: 'Ответы сохранены. Попробуй ещё раз.',
+    channel: PUSH_CHANNEL.billing,
   },
 };
 

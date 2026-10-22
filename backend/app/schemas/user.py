@@ -82,6 +82,9 @@ class UserRead(BaseModel):
     # Цель 5 (B-13): true once the user granted the try-on body-photo trans-border consent
     # (point-of-use). The mobile try-on flow keys off this — false → show the consent sheet first.
     tryon_consent: bool
+    # Волна 5 (2.5): её фото с лицом → коллаж мудборда. None — ещё не решала (экран M10⁰ перед
+    # первой сборкой), false — «Без моего фото»; переключатель в «Согласиях» профиля.
+    mood_face_consent: bool | None = None
     # Telegram-канал (D-55 PR-B2 / D-65 FR-6): согласие на трансграничную передачу в Telegram.
     # false → перед выдачей link-токена мобилка показывает consent-чекпойнт.
     telegram_consent: bool

@@ -8,6 +8,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, Vie
 
 import { ApiClientError } from '../../api/client';
 import { getMyItems } from '../../api/items';
+import { setMoodFaceConsent } from '../../api/style';
 import { unlinkTelegram } from '../../api/telegram';
 import { deleteAccount, removeAvatar, updateProfile, uploadAvatar } from '../../api/users';
 import { getTryOnModel, setTryOnModelPreset } from '../../api/wardrobe';
@@ -102,6 +103,7 @@ export function ProfileScreen() {
   const dealsDone = useProfile((s) => s.dealsDone);
   const city = useProfile((s) => s.district);
   const publicHidden = useProfile((s) => s.publicHidden);
+  const moodFace = useProfile((s) => s.moodFaceConsent);
   const refreshProfile = useProfile((s) => s.refresh);
   const applyUser = useProfile((s) => s.applyUser);
   const setDistrict = useProfile((s) => s.setDistrict);
@@ -275,6 +277,21 @@ export function ProfileScreen() {
         .catch(() => showToast('Не удалось сохранить. Попробуй ещё раз.'));
     },
     [applyUser, showToast],
+  );
+
+  // Волна 5 (4.4): её фото в коллаже. Включить — только на M10⁰ (текст согласия и «На фото я
+  // одна»), выключить — сразу: новые сборки без фото, прежние задачи с ним — в просьбу об удалении.
+  const onToggleMoodFace = useCallback(
+    (on: boolean) => {
+      if (on) {
+        nav.navigate('MoodConsent', { then: 'back' });
+        return;
+      }
+      setMoodFaceConsent(false, false)
+        .then(applyUser)
+        .catch(() => showToast('Не удалось сохранить. Попробуй ещё раз.'));
+    },
+    [nav, applyUser, showToast],
   );
 
   const pickFrom = useCallback(
@@ -714,6 +731,28 @@ export function ProfileScreen() {
               thumbColor={color.white}
             />
           </View>
+
+          {NEW_ACCENT ? (
+            <>
+              <View style={styles.dividerSet} />
+              <View style={styles.setRow}>
+                <View style={styles.setIcon}>
+                  <Ionicons name="images-outline" size={19} color={color.muted} />
+                </View>
+                <View style={styles.setToggleBody}>
+                  <Text style={styles.setTitleTight}>Моё фото в коллаже</Text>
+                  <Text style={styles.setHint}>Мудборд рисует нейросеть с тобой на нём</Text>
+                </View>
+                <Switch
+                  value={moodFace === true}
+                  onValueChange={onToggleMoodFace}
+                  trackColor={{ true: color.primary, false: color.line }}
+                  thumbColor={color.white}
+                  accessibilityLabel="Моё фото в коллаже мудборда"
+                />
+              </View>
+            </>
+          ) : null}
 
           {/* D-55 PR-M1: Telegram-бот — точка подключения И отвязки (FR-7: отвязка в профиле
               обязательна). Бейдж с бонусом манит, пока не подключён, но только там, где мы вообще

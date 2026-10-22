@@ -74,10 +74,18 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
   // Исключение — ожидание примерки 2.0 (холст `PushAsk`): там один повод и одно обещание, пуш о
   // готовом образе; утренние включаются отдельной строкой на «Сегодня» (П4).
   const tryonWait = trigger === 'onboarding_wait';
-  const shownTitle = tryonWait ? 'Пришлю, когда образ будет готов' : title;
+  // Волна 5 (холст `PushAskMood`, П2): ожидание коллажа — тот же один повод и одно обещание.
+  const moodWait = trigger === 'mood_build';
+  const shownTitle = tryonWait
+    ? 'Пришлю, когда образ будет готов'
+    : moodWait
+      ? 'Пришлю, когда коллаж соберётся'
+      : title;
   const shownBody = tryonWait
     ? 'Один пуш, когда примерка закончится. Ночью не пишу, тихие часы с 22 до 9.'
-    : body;
+    : moodWait
+      ? 'Один пуш, когда мудборд будет готов. Приложение можно закрыть.'
+      : body;
   // Глагол обязан совпадать с тем, что произойдёт: следом поднимается системный диалог, где
   // разрешение и выдаётся. Заголовок «Уведомления почти включены» и кнопка «Включить
   // уведомления» жили здесь ради режима `consent` (диалога нет, собираем только галку) — режим
@@ -104,7 +112,7 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
         <Text style={styles.body}>{shownBody}</Text>
 
         <Button
-          label={tryonWait ? 'Включить пуши' : 'Разрешить уведомления'}
+          label={tryonWait || moodWait ? 'Включить пуши' : 'Разрешить уведомления'}
           onPress={onAllow}
           loading={busy}
           style={styles.cta}

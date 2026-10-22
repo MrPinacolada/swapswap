@@ -49,8 +49,10 @@ class PlanLimits:
     stylist_answers: int | None
     #: Видео образа недели за период.
     video_per_period: int
-    #: Пересборка мудборда — раз в столько дней.
+    #: Окно лимита сборок коллажа, дней (волна 5: у Pro — недели внутри периода).
     mood_rebuild_days: int
+    #: Сборок коллажа с генерацией в окне (волна 5, `21-wave5-spec.md` 5.1, решение 22.10).
+    mood_builds_per_window: int
     #: Образов на ней в день по местной дате — кап по счёту, не по кредитам.
     daily_look_cap: int
     queue_priority: bool
@@ -68,6 +70,7 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         stylist_answers=5,
         video_per_period=0,
         mood_rebuild_days=90,
+        mood_builds_per_window=3,
         daily_look_cap=3,
         queue_priority=False,
     ),
@@ -81,6 +84,7 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         stylist_answers=60,
         video_per_period=1,
         mood_rebuild_days=30,
+        mood_builds_per_window=5,
         daily_look_cap=3,
         queue_priority=False,
     ),
@@ -94,6 +98,7 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         stylist_answers=None,
         video_per_period=5,
         mood_rebuild_days=7,
+        mood_builds_per_window=5,
         daily_look_cap=3,
         queue_priority=True,
     ),

@@ -1959,6 +1959,35 @@ class Settings(BaseSettings):
     stylist_report_keep_days: int = Field(90, ge=1)
     # Свип зависших ответов: `answering` старше этого — `failed(timeout)` (клиент сдаётся на 60-й).
     stylist_answer_stale_sec: int = Field(90, ge=30)
+
+    # ── Волна 5: коллаж мудборда (`21-wave5-spec.md`) ─────────────────────────────────────────
+    # Коллаж целиком рисует провайдер по её ответам и референсам владельца (решение 22.10).
+    # Выключено — ручки `/style/collage*` отвечают 404, на M11 остаётся заглушка волны 3.
+    mood_collage_enabled: bool = False
+    # `higgsfield` — основной (решение 22.10), `openai` — запасной путь переключением env, `stub` —
+    # дев и тесты (склейка её досок, без денег), `off` — сборки нет (503 `mood_unavailable`).
+    mood_image_provider: Literal["higgsfield", "openai", "stub", "off"] = "off"
+    # Модель у провайдера: выбирает eval (шаг 10). Кандидаты Higgsfield с картинками на вход —
+    # `alibaba/qwen-image-3/edit`, `xai/grok-imagine-image-2.0`, `marketing-studio/image/flare`.
+    mood_image_model: str = "alibaba/qwen-image-3/edit"
+    # SECRET: `key-id:key-secret`. Отдельный ключ dev и prod; env у backend и worker — оба.
+    higgsfield_credentials: str = ""
+    higgsfield_base_url: str = "https://api.higgsfield.ai"
+    # Запасной путь OpenAI — свои модель и качество, не `autopost_gpt_image_*`.
+    mood_openai_model: str = "gpt-image-1"
+    mood_openai_quality: Literal["low", "medium", "high"] = "medium"
+    # Генерация: опрос до этого срока, потом отмена в очереди или «оплачено» в работе (3.2).
+    mood_gen_timeout_sec: int = Field(120, ge=20, le=600)
+    # Не больше N генераций одновременно на весь сервис: у Higgsfield около 4, сверх — 400 (3.4).
+    mood_gen_concurrency: int = Field(3, ge=1, le=10)
+    # Суточный потолок расхода на генерацию по всем, $ по оценке провайдера (решение 22.10).
+    mood_gen_usd_per_day: float = Field(5.0, ge=0.0)
+    # Сборка целиком: дольше — свип ставит `failed(timeout)` без списания (2.7).
+    mood_build_stale_sec: int = Field(300, ge=60)
+    # Демо-логин сторов: свой суточный потолок на общий аккаунт, всегда без её фото (5.5).
+    mood_demo_per_day: int = Field(3, ge=1)
+    # Версия текста экрана «Нарисовать с тобой?» (M10⁰): пишется в журнал согласий и в сборку.
+    mood_face_consent_v: str = "mf-1"
     # Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}:{position}` эти
     # секунды: пять запросов на каждую страницу ленты — лишнее, а профиль между страницами не
     # меняется. Ключи по позиции ленты (K-LEAK): детский профиль не течёт во взрослый.
@@ -2098,10 +2127,17 @@ class Settings(BaseSettings):
     _new_accent_problems: list[str] = PrivateAttr(default_factory=list)
     # Волна 4 (1.7): что гард Нити нашёл на старте; непусто — Нить отвечает `unavailable`.
     _stylist_problems: list[str] = PrivateAttr(default_factory=list)
+    # Волна 5 (3.1): что гард коллажа нашёл на старте.
+    _mood_problems: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def is_prod(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
+
+    @property
+    def mood_problems(self) -> tuple[str, ...]:
+        """Что гард коллажа нашёл на старте — для строки `swap.startup` бэка и воркера."""
+        return tuple(self._mood_problems)
 
     @property
     def stylist_problems(self) -> tuple[str, ...]:
@@ -2678,6 +2714,31 @@ class Settings(BaseSettings):
             msg = f"stylist unavailable ({problem}): Нить answers fail with 'unavailable'."
             self._stylist_problems.append(msg)
             log.error(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _mood_guard(self) -> Settings:
+        """Волна 5 (3.1): коллаж включён, а рисовать нечем — сборка отвечает 503
+        `mood_unavailable` (`make_provider` → None). Гард пишет причину на старте, не роняет его
+        (как гарды выше). Заглушка на проде — тоже причина: склейка досок вместо коллажа."""
+        if not self.is_prod or not self.mood_collage_enabled:
+            return self
+        import logging  # локальный импорт: config грузится раньше настройки логов
+
+        problem: str | None = None
+        kind = self.mood_image_provider
+        if kind == "off":
+            problem = "MOOD_IMAGE_PROVIDER is 'off'"
+        elif kind == "stub":
+            problem = "MOOD_IMAGE_PROVIDER is 'stub' in prod"
+        elif kind == "higgsfield" and ":" not in self.higgsfield_credentials:
+            problem = "HIGGSFIELD_CREDENTIALS is empty or not 'key-id:key-secret'"
+        elif kind == "openai" and not self.openai_api_key:
+            problem = "OPENAI_API_KEY is empty"
+        if problem is not None:
+            msg = f"mood collage unavailable ({problem}): builds fail with 'mood_unavailable'."
+            self._mood_problems.append(msg)
+            logging.getLogger("swap.startup").error(msg)
         return self
 
 

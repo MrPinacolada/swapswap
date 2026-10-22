@@ -429,3 +429,104 @@ class FreeGrant(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+# ── m16, волна 5: коллаж мудборда (`21-wave5-spec.md` шаги 1, 4, 9) ───────────────────────────
+
+MOOD_BUILD_TRIGGERS: Final = ("first", "rebuild", "meh", "refine")
+MOOD_BUILD_STATUSES: Final = ("queued", "building", "done", "failed")
+MOOD_BUILD_STEPS: Final = ("prompt", "draw", "check")
+MOOD_REPORT_REASONS: Final = ("not_me", "indecent", "someone_else", "other")
+MOOD_REPORT_STATUSES: Final = ("new", "reviewed", "actioned")
+
+
+class MoodBuild(Base, IdCreatedMixin):
+    """Одна сборка коллажа: первая, пересборка, «Не очень», «Уточнить». Коллаж целиком рисует
+    провайдер (решение владельца 22.10), поэтому здесь нет плиток и раскладки — только что ушло в
+    генерацию и что пришло. Текущий коллаж — последняя `done`; профиль живёт в `style_profiles`.
+    Лимит считается не по этой таблице, а по `feature_usage` (`mood_build`): «Сбросить» удаляет
+    сборки, но не обнуляет счётчик (шаг 5)."""
+
+    __tablename__ = "mood_builds"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    req_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(12), nullable=False)
+    #: Причина «Не очень» (код M11а) или что поменяли в «Уточнить».
+    reason: Mapped[str | None] = mapped_column(String(24))
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="queued")
+    step: Mapped[str | None] = mapped_column(String(10))
+    #: Ревизия ответов на старте: поменяли посреди сборки — результат `stale`.
+    answers_rev: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    collage_key: Mapped[str | None] = mapped_column(String(160))
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    #: Что ушло в генерацию: версия текста, модель, зерно, версия набора референсов.
+    provider: Mapped[str | None] = mapped_column(String(16))
+    model: Mapped[str | None] = mapped_column(String(64))
+    prompt_v: Mapped[str | None] = mapped_column(String(16))
+    refs_v: Mapped[str | None] = mapped_column(String(16))
+    seed: Mapped[int | None] = mapped_column(BigInteger)
+    #: Id задачи у провайдера — для просьбы об удалении, если было её фото (шаг 4.4).
+    provider_request_id: Mapped[str | None] = mapped_column(String(64))
+    face_used: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    #: Согласие на фото было, но фото не ушло: `child` / `many` / `none` (проверка снимка) или
+    #: `no_photo`. Экран говорит почему (2.5).
+    face_skip: Mapped[str | None] = mapped_column(String(12))
+    consent_v: Mapped[str | None] = mapped_column(String(16))
+    #: Оплаченных вызовов генерации, включая брак (деньги — в `feature_usage`).
+    gen_paid: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    error: Mapped[str | None] = mapped_column(String(32))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(_in("trigger", MOOD_BUILD_TRIGGERS), name="ck_mood_builds_trigger"),
+        CheckConstraint(_in("status", MOOD_BUILD_STATUSES), name="ck_mood_builds_status"),
+        Index("uq_mood_builds_user_req", "user_id", "req_id", unique=True),
+        # Одна живая сборка на человека: второе устройство получает 409, а не вторую генерацию.
+        Index(
+            "uq_mood_builds_user_live",
+            "user_id",
+            unique=True,
+            postgresql_where=sa_text("status IN ('queued', 'building')"),
+        ),
+        Index("ix_mood_builds_user_id_desc", "user_id", sa_text("id DESC")),
+    )
+
+
+class MoodReport(Base, IdCreatedMixin):
+    """Жалоба на коллаж (шаг 9.4, Google Play: жалоба на ИИ-контент). Снимком ключа коллажа:
+    `build_id` без FK — жалоба живёт свои 90 дней и после «Сбросить»."""
+
+    __tablename__ = "mood_reports"
+
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    build_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reason: Mapped[str] = mapped_column(String(16), nullable=False)
+    comment: Mapped[str | None] = mapped_column(Text)
+    collage_key: Mapped[str | None] = mapped_column(String(160))
+    face_used: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    model: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(12), nullable=False, server_default="new")
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint(_in("reason", MOOD_REPORT_REASONS), name="ck_mood_reports_reason"),
+        CheckConstraint(_in("status", MOOD_REPORT_STATUSES), name="ck_mood_reports_status"),
+        CheckConstraint("octet_length(comment) <= 1200", name="ck_mood_reports_comment_len"),
+        Index(
+            "uq_mood_reports_user_build",
+            "user_id",
+            "build_id",
+            unique=True,
+            postgresql_where=sa_text("user_id IS NOT NULL"),
+        ),
+        Index("ix_mood_reports_status_created", "status", "created_at"),
+    )

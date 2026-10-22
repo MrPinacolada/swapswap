@@ -83,8 +83,8 @@ async def ws_endpoint(
             return
 
     await manager.connect(user_id, websocket, subprotocol=subprotocol)
-    marked_at = view_at = 0.0
-    viewing = False
+    marked_at = view_at = mood_at = 0.0
+    viewing = mood_viewing = False
     try:
         while True:
             # Входящее не читается, кроме пинга «на переднем плане» (волна 3, `presence`): по нему
@@ -108,6 +108,17 @@ async def ws_endpoint(
                     view_at = tick
                     viewing = True
                     await presence.mark_stylist_view(redis, user_id)
+            # Волна 5 (9.1): экран сборки коллажа — те же правила, что у Нити.
+            elif presence.MOOD_LEAVE_MESSAGE in text:
+                if mood_viewing:
+                    mood_viewing = False
+                    await presence.clear_mood_view(redis, user_id)
+            elif presence.MOOD_VIEW_MESSAGE in text:
+                tick = time.monotonic()
+                if tick - mood_at >= PRESENCE_MIN_GAP_SEC:
+                    mood_at = tick
+                    mood_viewing = True
+                    await presence.mark_mood_view(redis, user_id)
             elif presence.FG_MESSAGE in text:
                 tick = time.monotonic()
                 if tick - marked_at >= PRESENCE_MIN_GAP_SEC:
@@ -117,3 +128,4 @@ async def ws_endpoint(
         manager.disconnect(user_id, websocket)
         await presence.clear(redis, user_id)
         await presence.clear_stylist_view(redis, user_id)
+        await presence.clear_mood_view(redis, user_id)

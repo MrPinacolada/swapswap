@@ -54,6 +54,9 @@ from app.models.base import Base, IdCreatedMixin
 DAILY_LOOK_REVEALED_INDEX = "uq_feature_usage_daily_look_revealed_ref"
 #: Один живой ответ Нити в лимите — см. докстринг модуля (волна 4, m15).
 STYLIST_ANSWER_INDEX = "uq_feature_usage_stylist_answer_ref"
+#: Одна засчитанная сборка коллажа в лимите (волна 5, m16): `mood_build`, calls=0, `ref_id` = id
+#: сборки. Лимит считается по этим строкам, а не по `mood_builds`: «Сбросить» их не возвращает.
+MOOD_BUILD_INDEX = "uq_feature_usage_mood_build_ref"
 
 
 class FeatureUsage(Base, IdCreatedMixin):
@@ -112,5 +115,12 @@ class FeatureUsage(Base, IdCreatedMixin):
             "ref_id",
             unique=True,
             postgresql_where=text("feature = 'stylist_answer'"),
+        ),
+        Index(
+            MOOD_BUILD_INDEX,
+            "feature",
+            "ref_id",
+            unique=True,
+            postgresql_where=text("feature = 'mood_build'"),
         ),
     )

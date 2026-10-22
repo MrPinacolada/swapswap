@@ -260,6 +260,10 @@ def _check(body: StyleAnswersIn) -> None:
     for word in (body.words_override or {}).values():
         if len(word) > 24 or _STOP.search(word):
             raise AppError("style_bad_word", "Только слово про стиль, без контактов и ссылок.", 422)
+    # Своя фраза (M9, волна 5): тот же фильтр контактов и ссылок; в генерацию — только образами.
+    phrase = body.refine.phrase if body.refine is not None else None
+    if phrase is not None and _STOP.search(phrase):
+        raise AppError("style_bad_word", "Только про стиль, без контактов и ссылок.", 422)
 
 
 async def save_answers(

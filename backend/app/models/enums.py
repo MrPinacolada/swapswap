@@ -700,6 +700,10 @@ class AdminAuditAction(enum.StrEnum):
     STYLIST_REPORT_VIEW = "STYLIST_REPORT_VIEW"
     #: Жалоба на ответ Нити разобрана: `reason` — новый статус (`reviewed` / `actioned`).
     STYLIST_REPORT_RESOLVED = "STYLIST_REPORT_RESOLVED"
+    #: Волна 5 (`21-wave5-spec.md` 9.4): очередь жалоб на коллаж — там её лицо, если коллаж рисовали
+    #: с её фото. Просмотр пишется с id снимков, разбор — с новым статусом.
+    MOOD_REPORT_VIEW = "MOOD_REPORT_VIEW"
+    MOOD_REPORT_RESOLVED = "MOOD_REPORT_RESOLVED"
 
 
 class AutopostKind(enum.StrEnum):

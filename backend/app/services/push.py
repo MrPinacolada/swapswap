@@ -132,6 +132,8 @@ _CHANNEL_BY_PREFIX: tuple[tuple[str, str], ...] = (
     # после первой сборки не завести.
     ("shop:", "items"),
     ("look:", "billing"),
+    # Волна 5: готовый коллаж мудборда — результат генерации, как готовая примерка.
+    ("mood:", "billing"),
     ("billing:", "billing"),
 )
 _DEFAULT_CHANNEL = "deal"

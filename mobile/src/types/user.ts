@@ -20,6 +20,9 @@ export interface User {
   /** B-13/D-37 (Цель 5): true once the user granted the try-on body-photo trans-border consent
    * (point-of-use). The try-on flow shows the consent step first when this is false. */
   tryon_consent: boolean;
+  /** Волна 5 (2.5): её фото с лицом → коллаж мудборда. null — ещё не решала (M10⁰ перед первой
+   * сборкой), false — «Без моего фото». Старый бэк поле не шлёт. */
+  mood_face_consent?: boolean | null;
   /** D-55 PR-B2 (Цель 9): согласие на Telegram-канал (трансграничная передача). false → перед
    * подключением бота показываем consent-чекпойнт. */
   telegram_consent: boolean;

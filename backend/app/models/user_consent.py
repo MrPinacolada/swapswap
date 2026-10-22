@@ -41,6 +41,12 @@ class UserConsent(Base, IdCreatedMixin):
     telegram: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # Волна 5 (m16): её фото с лицом → Higgsfield (США) для коллажа мудборда, отдельная цель
+    # (гейт legal 22.10). `mood_face_v` — версия текста экрана M10⁰, который она видела.
+    mood_face: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    mood_face_v: Mapped[str | None] = mapped_column(String(16))
     # D-129: доставка пушей через FCM (Google LLC, США) / APNs (Apple Inc., США).
     #
     # ⚠️ С 2026-08-31 (owner) это НЕ самостоятельная цель, а часть трансграничной: все галки

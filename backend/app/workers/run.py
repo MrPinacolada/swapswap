@@ -42,6 +42,7 @@ from app.workers.autopost import (
     packshot_job_timeout_sec,
 )
 from app.workers.look_video import run_look_video
+from app.workers.mood import run_mood_build
 from app.workers.shop import (
     MEDIA_JOB_TIMEOUT_SEC,
     shop_frames_collect,
@@ -79,6 +80,8 @@ def _media_worker() -> Worker:
             func(autopost_gpt_image, timeout=gpt_image_job_timeout_sec(_settings)),
             # SWAP 2.0, волна 1 (§2.5): видео первого образа (fashn до четырёх минут).
             func(run_look_video, timeout=300),
+            # Волна 5: коллаж мудборда (генерация у провайдера до двух минут, вся сборка до пяти).
+            func(run_mood_build, timeout=_settings.mood_build_stale_sec + 60),
         ],
         queue_name=_settings.arq_media_queue,
         redis_settings=WorkerSettings.redis_settings,

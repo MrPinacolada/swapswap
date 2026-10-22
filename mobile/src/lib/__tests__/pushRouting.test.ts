@@ -11,6 +11,13 @@ describe('routeForPush', () => {
     expect(routeForPush('stylist:answered', 12)).toEqual({ kind: 'feed' });
   });
 
+  it('волна 5: коллаж мудборда — результат мудборда; без 2.0 — лента', () => {
+    for (const e of ['mood:ready', 'mood:failed']) {
+      expect(routeForPush(e, 7, { newAccent: true })).toEqual({ kind: 'mood' });
+      expect(routeForPush(e, 7)).toEqual({ kind: 'feed' });
+    }
+  });
+
   it('все события сделок и чата ведут в сегмент «Сделки»', () => {
     for (const e of [
       'deal:requested',

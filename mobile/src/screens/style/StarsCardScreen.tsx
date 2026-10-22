@@ -5,7 +5,8 @@
  * Только вкус и характер, без прогнозов; даты рождения на карте нет. «Не хватает …» — товар
  * из магазинов-партнёров (сервер выбрал: её размер, цвет знака, мимо её «не хочу»). «Примерить на
  * себе» примеряет эту вещь фоном (`POST /tryon/saved`, `surface=stars`): первая — бесплатно раз на
- * номер, дальше — по тарифу; кнопки нет, если примерка недоступна. «Поделиться» — волна 5.
+ * номер, дальше — по тарифу; кнопки нет, если примерка недоступна. «Поделиться» (волна 5) — Z4,
+ * картинку для сторис рисует сервер.
  *
  * Нет сети — последняя карта с телефона.
  */
@@ -45,6 +46,8 @@ export function StarsCardScreen() {
   const nav = useNavigation<Nav>();
   const from = useRoute<RouteProp<RootStackParamList, 'StarsCard'>>().params?.from ?? 'tab';
   const showToast = useToast((s) => s.show);
+  // Коллаж на сервере выключен — ручки шеринга нет (404), кнопку не рисуем.
+  const shareOn = useStyleTab((s) => s.collage != null && s.collage !== 'off');
   // Карта из общего стора (прогрета на входе): экран открывается сразу, без загрузчика.
   const [card, setCard] = useState<StarsCard | null>(() => {
     const known = useStyleTab.getState().stars;
@@ -296,22 +299,37 @@ export function StarsCardScreen() {
         >
           <Text style={styles.ctaText}>Подобрать базу в магазинах</Text>
         </Pressable>
-      ) : card.can_tryon && !ready ? (
-        <Pressable
-          onPress={() => void tryOn()}
-          disabled={starting || trying}
-          accessibilityRole="button"
-          accessibilityState={{ busy: starting || trying }}
-          style={({ pressed }) => [styles.ghost, pressed && styles.pressed]}
-        >
-          {starting || trying ? (
-            <ActivityIndicator color={NIGHT.ink} />
-          ) : (
-            <Ionicons name="camera-outline" size={18} color={NIGHT.ink} />
-          )}
-          <Text style={styles.ghostText}>{starting || trying ? 'Примеряю…' : 'Примерить на себе'}</Text>
-        </Pressable>
-      ) : null}
+      ) : (
+        <View style={styles.actions}>
+          {card.can_tryon && !ready ? (
+            <Pressable
+              onPress={() => void tryOn()}
+              disabled={starting || trying}
+              accessibilityRole="button"
+              accessibilityState={{ busy: starting || trying }}
+              style={({ pressed }) => [styles.ghost, styles.actionWide, pressed && styles.pressed]}
+            >
+              {starting || trying ? (
+                <ActivityIndicator color={NIGHT.ink} />
+              ) : (
+                <Ionicons name="camera-outline" size={18} color={NIGHT.ink} />
+              )}
+              <Text style={styles.ghostText}>{starting || trying ? 'Примеряю…' : 'Примерить на себе'}</Text>
+            </Pressable>
+          ) : null}
+          {/* Волна 5 (Z4): картинку для сторис рисует сервер; без коллажа на сервере ручки нет. */}
+          {shareOn ? (
+            <Pressable
+              onPress={() => nav.navigate('MoodShare', { kind: 'stars' })}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.ghost, styles.actionNarrow, pressed && styles.pressed]}
+            >
+              <Ionicons name="share-outline" size={18} color={NIGHT.ink} />
+              <Text style={styles.ghostText}>Поделиться</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      )}
       <ItemCard2Sheet ref={itemSheet} onChanged={() => undefined} onDeleted={() => undefined} />
     </View>
   );
@@ -432,6 +450,9 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(244,234,235,0.35)',
   },
   ghostText: { fontFamily: font.semibold, fontSize: 16, color: NIGHT.ink },
+  actions: { flexDirection: 'row', gap: 10 },
+  actionWide: { flex: 1.6 },
+  actionNarrow: { flex: 1 },
   muted: { fontFamily: font.regular, fontSize: 15, color: NIGHT.muted },
   retry: { marginTop: 12, minHeight: 44, paddingHorizontal: 16, justifyContent: 'center' },
   retryText: { fontFamily: font.semibold, fontSize: 15, color: NIGHT.ink },

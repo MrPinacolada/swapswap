@@ -4,6 +4,7 @@ import type { ProductOpenSource } from '../lib/funnelEvents';
 import type { Deal } from '../types/deal';
 import type { LegalSlug } from '../types/legal';
 import type { PostLookSource, ShopOutEntry, ShopWardrobeEntry } from '../types/shopApi';
+import type { CollageReason, CollageTrigger } from '../types/style';
 import type { StylistContext } from '../types/stylist';
 
 /** Откуда открыта Нить — `client:stylist_open{entry}` (волна 4, 6.6). */
@@ -93,9 +94,17 @@ export type RootStackParamList = {
   StarsCard: { from?: 'tab' | 'after_set' } | undefined;
   // Мудборд (`14-wave3-spec.md` 2.3–2.8): колода и вопросы. `refine` — «Ещё 4 доски» из «Уточнить».
   /** `avoid` — из «Что учитываю»: сразу шаг слов и «не хочу», «Готово» — назад. */
-  Mood: { refine?: 'boards' | 'plant' | 'place' | 'avoid' } | undefined;
-  // M11 «Твой профиль»: результат, «Не очень», «Уточнить», сброс.
+  /** `phrase` (волна 5) — M9 «Своя фраза»: одна ассоциация до 60 знаков. */
+  Mood: { refine?: 'boards' | 'plant' | 'place' | 'avoid' | 'phrase' } | undefined;
+  // M11 «Твой мудборд»: коллаж, реакции, «Нарисовать иначе», «Уточнить», жалоба, сброс.
   MoodResult: undefined;
+  // Волна 5: M10⁰ «Нарисовать с тобой?» — согласие на её фото. `then: 'back'` — переключатель на
+  // M11 (решение и назад), иначе после решения сборка.
+  MoodConsent: { trigger?: CollageTrigger; reason?: CollageReason | null; then?: 'build' | 'back' } | undefined;
+  // M10/M10′/M12: сборка коллажа — поставить (`reqId`) или смотреть идущую (`buildId`).
+  MoodBuild: { buildId: number } | { trigger: CollageTrigger; reason: CollageReason | null; reqId: string };
+  // M11г / Z4: картинка для сторис.
+  MoodShare: { kind: 'mood' | 'stars' };
   // 10г «Что учитываю в образах».
   StyleExplain: undefined;
   // Волна 4: Нить. `context` — вопрос про образ дня или свою вещь (полоса над полем, 12з / 12ж).

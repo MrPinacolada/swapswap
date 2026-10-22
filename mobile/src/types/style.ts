@@ -7,12 +7,15 @@ import type { ShopProductCard } from './shop';
 
 export type BoardVerdict = 'like' | 'no' | 'unsure';
 export type BoardStatus = 'me' | 'want' | 'pretty';
-export type MehReason = 'colors' | 'mood' | 'common' | 'items' | 'other';
+/** `not_me` (волна 5) — «Не похожа на себя»: только когда коллаж рисовали с её фото. */
+export type MehReason = 'colors' | 'mood' | 'common' | 'items' | 'not_me' | 'other';
 export type StyleStage = 'empty' | 'partial' | 'built';
 
 export interface StyleRefineIn {
   plant?: string | null;
   place?: string[] | null;
+  /** M9 «Своя фраза» (волна 5): до 60 знаков, без контактов и ссылок. */
+  phrase?: string | null;
 }
 
 /** Раздел ответов приходит целиком; доски и статусы сервер сливает по ключу доски. */
@@ -136,6 +139,74 @@ export interface StyleTasteRow {
 export interface StyleShopRow {
   items: ShopProductCard[];
 }
+
+// ── Коллаж мудборда (волна 5, `21-wave5-spec.md`) ──────────────────────────────────────────────
+
+export type CollageTrigger = 'first' | 'rebuild' | 'meh' | 'refine';
+export type CollageReason =
+  | 'colors'
+  | 'mood'
+  | 'common'
+  | 'not_me'
+  | 'other'
+  | 'plant'
+  | 'place'
+  | 'phrase'
+  | 'boards'
+  | 'face'
+  | 'no_face';
+export type CollageStatus = 'queued' | 'building' | 'done' | 'failed';
+export type CollageStep = 'prompt' | 'draw' | 'check';
+
+/** Одна сборка коллажа. Зеркало `StyleCollageRead`. */
+export interface StyleCollage {
+  build_id: number;
+  status: CollageStatus;
+  step: CollageStep | null;
+  /** Готовый коллаж — подписанная ссылка (живёт минуты: перечитываем состояние, а не храним). */
+  image_url: string | null;
+  width: number | null;
+  height: number | null;
+  /** Рисовали с её фото (согласие `mood_face`). */
+  face: boolean;
+  /** Согласие было, но фото не ушло: `child` / `many` / `none` / `refused` / `no_photo`. */
+  face_skip: string | null;
+  ai: boolean;
+  /** Ответы поменялись после сборки — «Нарисовать заново?». */
+  stale: boolean;
+  has_prev: boolean;
+  /** `unavailable`, `timeout`, `quality`, `busy`, `enqueue`, … — экран M12. */
+  error: string | null;
+  gen_left: number | null;
+  /** ISO: когда откроется новое окно пересборок (только когда их 0). */
+  gen_next_at: string | null;
+}
+
+/** `GET /style/collage`. `face_consent: null` — ещё не решала (экран M10⁰). */
+export interface StyleCollageState {
+  collage: StyleCollage | null;
+  face_consent: boolean | null;
+  has_body_photo: boolean;
+  gen_left: number | null;
+  gen_next_at: string | null;
+}
+
+export interface StyleCollageIn {
+  /** Ключ повтора: тот же — та же сборка, без второй генерации. */
+  req_id: string;
+  trigger: CollageTrigger;
+  reason?: CollageReason | null;
+}
+
+export interface StyleShare {
+  /** Подписанная ссылка на картинку 1080×1920, живёт 10 минут. */
+  url: string;
+  expires_in: number;
+  /** На картинке её лицо — показываем предупреждение. */
+  face: boolean;
+}
+
+export type MoodReportReason = 'not_me' | 'indecent' | 'someone_else' | 'other';
 
 // ── Звёзды ────────────────────────────────────────────────────────────────────────────────────
 

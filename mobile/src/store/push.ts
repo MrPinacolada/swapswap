@@ -46,7 +46,9 @@ export type PrimerTrigger =
   | 'second_chance'
   | 'banner'
   // SWAP 2.0 (`08-wave1-spec.md` §3, П1): ожидание примерки входа, «пришлю, когда образ готов».
-  | 'onboarding_wait';
+  | 'onboarding_wait'
+  // Волна 5 (П2): ожидание коллажа мудборда — на M10′ или по «Потом».
+  | 'mood_build';
 
 /**
  * ⚠️ `PrimerNeed` / `primerNeed()` УДАЛЕНЫ 31.08.2026 (владелец, D-129), и это не уборка мёртвого

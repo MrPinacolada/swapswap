@@ -53,6 +53,8 @@ interface ProfileState {
   // теперь смотрят только на разрешение ОС, а сервер гейтит доставку `trans_border_consent`.
   /** #41: opted out of the public profile → the settings toggle reflects it. */
   publicHidden: boolean;
+  /** Волна 5: её фото в коллаже мудборда. `null` — ещё не решала (или старый бэк). */
+  moodFaceConsent: boolean | null;
   /** Баннер «сердечко ≠ заявка» (gates 2026-08-12). Default TRUE (fail-safe): пока /users/me
    * не ответил или бэк поля не шлёт, баннер не показываем — «не показать» дешевле, чем
    * показывать на каждом свайпе при рассинхроне. Сервер — единственный источник false. */
@@ -125,6 +127,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   tryonConsent: false,
   telegramConsent: false,
   publicHidden: false,
+  moodFaceConsent: null,
   favoriteHintSeen: true,
   requestHintSeen: true,
   dailyLookPromoDue: false,
@@ -190,6 +193,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
       tryonConsent: me.tryon_consent,
       telegramConsent: me.telegram_consent,
       publicHidden: me.public_hidden,
+      moodFaceConsent: me.mood_face_consent ?? null,
       // Только явный false открывает показ; undefined (старый бэк) = «видел» (fail-safe);
       // локальная защёлка этой сессии бьёт отставший сервер.
       favoriteHintSeen: me.id === hintLatchUserId || me.favorite_hint_seen !== false,

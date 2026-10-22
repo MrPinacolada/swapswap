@@ -16,10 +16,13 @@ import { usePoints } from '../store/points';
 import { useSignatureMoment } from '../store/signatureMoment';
 import { useToast } from '../store/toast';
 import { useCredits } from '../store/credits';
+import { useMoodLive } from '../store/moodLive';
+import { useStyleTab } from '../store/styleTab';
 import { applyStylistAnswer, applyStylistFailed, applyStylistStatus, catchUpStylist } from '../store/stylist';
 import { navigationRef } from '../navigation/ref';
 import type { ChatMessage, TrustProfile } from '../types/deal';
 import type { StylistFailure, StylistMessage, StylistStep } from '../types/stylist';
+import type { CollageStep } from '../types/style';
 
 import { connectWs, disconnectWs, onWsMessage } from './socket';
 
@@ -264,6 +267,33 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
             applyStylistFailed(msg.message_id, msg.reason as StylistFailure);
           }
           break;
+        // Волна 5 (1.4, 9.1): коллаж мудборда. Шаг и итог — экрану сборки; готовый коллаж, пока
+        // она на другом экране, — тост с переходом (пуша в открытом приложении нет).
+        case 'mood:progress':
+          if (typeof msg.build_id === 'number' && typeof msg.step === 'string') {
+            useMoodLive.getState().push({ buildId: msg.build_id, kind: 'progress', step: msg.step as CollageStep, error: null });
+          }
+          break;
+        case 'mood:ready':
+        case 'mood:failed': {
+          if (typeof msg.build_id !== 'number') break;
+          const ready = msg.type === 'mood:ready';
+          useMoodLive.getState().push({
+            buildId: msg.build_id,
+            kind: ready ? 'ready' : 'failed',
+            step: null,
+            error: typeof msg.error === 'string' ? msg.error : null,
+          });
+          void useStyleTab.getState().refresh();
+          const here = navigationRef.getCurrentRoute()?.name;
+          if (here !== 'MoodBuild' && here !== 'MoodResult') {
+            showToast(ready ? 'Мудборд готов' : 'Мудборд не собрался. Ответы сохранены.', {
+              variant: 'action',
+              onPress: () => navigation.navigate('MoodResult'),
+            });
+          }
+          break;
+        }
         case 'feedback:replied':
           // D-72: команда ответила на обращение. В кадре только идентификаторы — текста ответа
           // тут нет и не нужно: точка ведёт в историю, а история и есть источник правды.

@@ -21,9 +21,9 @@ from app.services import model_presets
 #:
 #: `body_check` (волна 1, §2.3) — проверка фото тела перед примеркой входа (Sonnet). Отдельно от
 #: `vision`: та — про фото вещей, а здесь человек в полный рост (license 19.10).
-Purpose = Literal["tryon_body", "vision", "stylist", "mood_generation", "body_check"]
+Purpose = Literal["tryon_body", "vision", "stylist", "mood_generation", "mood_face", "body_check"]
 _PURPOSES: frozenset[str] = frozenset(
-    {"tryon_body", "vision", "stylist", "mood_generation", "body_check"}
+    {"tryon_body", "vision", "stylist", "mood_generation", "mood_face", "body_check"}
 )
 
 
@@ -37,12 +37,16 @@ def foreign_allowed(user: User | None, purpose: str, *, body_key: str | None = N
         return False
     if purpose == "tryon_body" and body_key and model_presets.is_preset_key(body_key):
         return True
-    if purpose in ("tryon_body", "body_check") and _is_demo_2_0(user):
+    if purpose in ("tryon_body", "body_check", "mood_face") and _is_demo_2_0(user):
         # Условие 19.10 (security L-7): демо-логин сторов в 2.0 — только на готовой фигуре.
         # Код у него фиксированный и выдан ревьюерам: своё фото тела под общим аккаунтом —
         # чужие снимки в одном кэше кадров и платные вызовы на всех. Сборки 0.1.x не трогаем:
         # там демо-аккаунт живёт по старым правилам.
         return False
+    if purpose == "mood_face":
+        # Волна 5 (2.5, гейт legal 22.10): её фото с лицом → Higgsfield — отдельная цель со своей
+        # отметкой; без трансграничного согласия не бывает тоже (ответы анкеты уходят в Claude).
+        return bool(user.trans_border_consent) and user.mood_face_consent is True
     return bool(user.trans_border_consent)
 
 

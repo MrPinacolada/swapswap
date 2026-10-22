@@ -118,8 +118,18 @@ def _sign_words() -> frozenset[str]:
 _SIGN_EXTRA_FORMS = frozenset(
     {
         "Деву",
-        "Овном", "Тельцом", "Близнецами", "Раком", "Львом", "Девой",
-        "Весами", "Скорпионом", "Стрельцом", "Козерогом", "Водолеем", "Рыбами",
+        "Овном",
+        "Тельцом",
+        "Близнецами",
+        "Раком",
+        "Львом",
+        "Девой",
+        "Весами",
+        "Скорпионом",
+        "Стрельцом",
+        "Козерогом",
+        "Водолеем",
+        "Рыбами",
     }
 )
 _LATIN_WORD = re.compile(r"[a-z]+")
@@ -743,6 +753,9 @@ SERVER_ACTOR_EVENTS = frozenset(
         # без текстов.
         "stylist_answer",
         "stylist_error",
+        # Волна 5 (9.2): итог сборки коллажа — время, модель, её фото или нет, перерисовка брака;
+        # без текстов и ответов анкеты.
+        "mood_build_done",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────
@@ -1034,6 +1047,8 @@ _PUSH_TRIGGERS = frozenset(
         # SWAP 2.0, волна 1: шторка П1 на ожидании примерки и строка П4 на «Сегодня».
         "onboarding_wait",
         "today_row",
+        # Волна 5: шторка П2 на ожидании коллажа мудборда.
+        "mood_build",
     }
 )
 # `scroll` — вертикальная лента 2.0 (волна 2): просьбу пролистнули дальше, это её «не сейчас».
@@ -1409,7 +1424,8 @@ EVENTS_2_0: dict[str, PropSchema] = {
     "client:mood_meh": _closed(
         {
             "reasons": re.compile(
-                r"(?:colors|mood|common|items|other)(?:,(?:colors|mood|common|items|other)){0,4}"
+                r"(?:colors|mood|common|items|not_me|other)"
+                r"(?:,(?:colors|mood|common|items|not_me|other)){0,4}"
             )
         }
     ),
@@ -1430,6 +1446,38 @@ EVENTS_2_0: dict[str, PropSchema] = {
         }
     ),
     "client:tryon_photo_delete": _closed({}),
+    # Волна 5 (`21-wave5-spec.md` 9.2): коллаж мудборда. Без слов, ответов анкеты и картинок.
+    "client:mood_consent_shown": _closed({"body_ready": _BOOL}),
+    "client:mood_consent": _closed({"choice": frozenset({"allow", "without"})}),
+    "client:mood_build_wait": _closed({}),
+    "client:mood_build_long": _closed({}),
+    "client:mood_result_view": _closed({"face": _BOOL}),
+    "client:mood_rebuild": _closed(
+        {"trigger": frozenset({"first", "rebuild", "meh", "refine"})},
+        {
+            "reason": frozenset(
+                {
+                    "colors",
+                    "mood",
+                    "common",
+                    "not_me",
+                    "other",
+                    "plant",
+                    "place",
+                    "phrase",
+                    "boards",
+                    "face",
+                    "no_face",
+                }
+            )
+        },
+    ),
+    "client:mood_rebuild_blocked": _closed({"why": frozenset({"limit", "service"})}),
+    "client:mood_restore_prev": _closed({}),
+    "client:mood_share_open": _closed({"kind": frozenset({"mood", "stars"}), "face": _BOOL}),
+    "client:mood_report": _closed(
+        {"reason": frozenset({"not_me", "indecent", "someone_else", "other"})}
+    ),
 }
 CLIENT_EVENT_ALLOWLIST = CLIENT_EVENT_ALLOWLIST | frozenset(EVENTS_2_0)
 CLIENT_PROP_SCHEMAS.update(EVENTS_2_0)
@@ -1444,6 +1492,8 @@ CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     | {"Mood", "MoodResult", "StarsDate", "StarsBoundary", "StarsCard", "StyleExplain"}
     # Волна 4: экран образа Нити.
     | {"StylistLook"}
+    # Волна 5: «Нарисовать с тобой?», сборка коллажа, «Поделиться».
+    | {"MoodConsent", "MoodBuild", "MoodShare"}
 )
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых

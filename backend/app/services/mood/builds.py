@@ -1,0 +1,537 @@
+"""Сборки коллажа: постановка, лимит, состояние, «Вернуть прежний», жалобы (`21-wave5-spec.md`).
+
+Лимит — только на генерацию (решение владельца 22.10), а генерация — каждая готовая сборка: первая,
+«Не очень», «Уточнить», «Нарисовать иначе». Счёт идёт по `feature_usage(feature="mood_build")`, а не
+по `mood_builds`: «Сбросить» сборки удаляет, но потраченное не возвращает. Живая сборка занимает
+место — два устройства лимит не пробьют (5.3).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.core.ratelimit import RateLimited
+from app.models.enums import AdminAuditAction
+from app.models.feature_usage import FeatureUsage
+from app.models.new_accent import MoodBuild, MoodReport, StyleProfile
+from app.models.user import User
+from app.services import audit_service, consent_gate, entitlements, onboarding2_service
+from app.services.storage import StorageProvider
+
+_log = logging.getLogger("swap.mood")
+
+BUILD: str = "mood_build"
+PART: str = "mood"
+LIVE_STATUSES: tuple[str, ...] = ("queued", "building")
+REPORTS_PER_DAY = 5
+
+
+class MoodUnavailable(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "mood_unavailable", "Сборка сейчас недоступна, попробуй через пару часов.", 503
+        )
+
+
+@dataclass(frozen=True)
+class Window:
+    key: str
+    limit: int
+    end: datetime | None
+
+
+async def window(session: AsyncSession, user: User, now: datetime | None = None) -> Window:
+    """Окно лимита: бесплатный — 90 дней от регистрации (`r90-<n>`), Basic — период подписки,
+    Pro — недели внутри периода (`<период>-w7-<n>`), 5.1."""
+    now = now or entitlements.now_utc()
+    state = await entitlements.plan_of(session, user.id)
+    limits = entitlements.LIMITS[state.plan]
+    if state.plan == "free":
+        days = limits.mood_rebuild_days
+        n = max(0, (now - user.created_at).days // days)
+        return Window(
+            f"r{days}-{n}",
+            limits.mood_builds_per_window,
+            user.created_at + timedelta(days=days * (n + 1)),
+        )
+    base = state.budget_period_key or "period"
+    if state.plan == "pro" and state.period_start is not None:
+        n = max(0, (now - state.period_start).days // 7)
+        end = state.period_start + timedelta(days=7 * (n + 1))
+        if state.period_end is not None:
+            end = min(end, state.period_end)
+        return Window(f"{base}-w7-{n}", limits.mood_builds_per_window, end)
+    return Window(base, limits.mood_builds_per_window, state.period_end)
+
+
+async def left(
+    session: AsyncSession, user: User, now: datetime | None = None
+) -> tuple[int, datetime | None]:
+    """→ (сколько сборок осталось в окне, когда откроется новое — только если осталось 0)."""
+    w = await window(session, user, now)
+    used = await session.scalar(
+        select(func.count()).where(
+            FeatureUsage.user_id == user.id,
+            FeatureUsage.feature == BUILD,
+            FeatureUsage.period_key == w.key,
+        )
+    )
+    live = await session.scalar(
+        select(func.count()).where(
+            MoodBuild.user_id == user.id, MoodBuild.status.in_(LIVE_STATUSES)
+        )
+    )
+    rest = max(0, w.limit - int(used or 0) - int(live or 0))
+    return rest, (w.end if rest == 0 else None)
+
+
+def _day() -> int:
+    return int(time.time() // 86_400)
+
+
+def usd_day_key() -> str:
+    return f"mood:gen:usd:{_day()}"
+
+
+async def _service_open(redis: Redis, settings: Settings) -> None:
+    """Суточный потолок расхода сервиса (3.4). Valkey лежит — не держим: потолок — страховка,
+    а не замок, и за ним стоит ещё семафор воркера."""
+    try:
+        spent = int(await redis.get(usd_day_key()) or 0)
+    except RedisError:
+        return
+    if spent >= settings.mood_gen_usd_per_day * 1_000_000:
+        raise MoodUnavailable()
+
+
+async def _demo_gate(redis: Redis, settings: Settings, user: User) -> None:
+    if not consent_gate.is_demo_2_0(user):
+        return
+    key = f"rl:mood:demo:{user.id}:{_day()}"
+    try:
+        pipe = redis.pipeline(transaction=True)
+        pipe.incr(key)
+        pipe.expire(key, 2 * 86_400)
+        count = int((await pipe.execute())[0])
+    except RedisError as exc:
+        raise MoodUnavailable() from exc
+    if count > settings.mood_demo_per_day:
+        raise RateLimited(3600)
+
+
+async def lock(session: AsyncSession, user_id: int) -> None:
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"mood:{user_id}"}
+    )
+
+
+async def create(
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    *,
+    req_id: str,
+    trigger: str,
+    reason: str | None,
+) -> tuple[MoodBuild, bool]:
+    """Поставить сборку. → (сборка, создана ли). Тот же `req_id` — та же сборка. Коммит и
+    постановка в очередь — у ручки."""
+    await lock(session, user.id)
+    existing = await session.scalar(
+        select(MoodBuild).where(MoodBuild.user_id == user.id, MoodBuild.req_id == req_id)
+    )
+    if existing is not None:
+        return existing, False
+    profile = await session.get(StyleProfile, user.id)
+    if profile is None or profile.completed_at is None:
+        raise AppError("style_nothing_to_build", "Сначала посмотри доски.", 409)
+    live = await session.scalar(
+        select(MoodBuild).where(MoodBuild.user_id == user.id, MoodBuild.status.in_(LIVE_STATUSES))
+    )
+    if live is not None:
+        raise AppError(
+            "mood_build_busy", "Коллаж уже рисуется.", 409, details={"build_id": live.id}
+        )
+    await _service_open(redis, settings)
+    rest, next_at = await left(session, user)
+    if rest <= 0:
+        raise AppError(
+            "mood_gen_limit",
+            "Пересборки на этот период закончились.",
+            429,
+            details={"gen_next_at": next_at.isoformat() if next_at else None},
+        )
+    await _demo_gate(redis, settings, user)
+    build = MoodBuild(
+        user_id=user.id,
+        req_id=req_id,
+        trigger=trigger,
+        reason=reason,
+        status="queued",
+        answers_rev=profile.answers_rev or 0,
+    )
+    session.add(build)
+    await session.flush()
+    return build, True
+
+
+async def count(session: AsyncSession, build: MoodBuild, w: Window, plan: str) -> None:
+    """Засчитать готовую сборку в окне — один раз на сборку. Условие индекса — литералом:
+    с параметром Postgres на общем плане не узнаёт частичный индекс (урок Нити, tester C-1)."""
+    await session.execute(
+        pg_insert(FeatureUsage)
+        .values(
+            feature=BUILD,
+            user_id=build.user_id,
+            calls=0,
+            ref_id=build.id,
+            part=PART,
+            period_key=w.key,
+            plan=plan,
+            funding="budget",
+            credits=0,
+        )
+        .on_conflict_do_nothing(
+            index_elements=["feature", "ref_id"],
+            index_where=text(f"feature = '{BUILD}'"),
+        )
+    )
+
+
+async def current(session: AsyncSession, user_id: int) -> MoodBuild | None:
+    """Живая сборка, иначе последняя готовая, иначе последняя неудачная. Неудачная пересборка не
+    прячет готовый коллаж: сбой она видела на M10, а M11 показывает то, что у неё есть."""
+    live = await session.scalar(
+        select(MoodBuild).where(MoodBuild.user_id == user_id, MoodBuild.status.in_(LIVE_STATUSES))
+    )
+    if live is not None:
+        return live
+    for status in ("done", "failed"):
+        last: MoodBuild | None = await session.scalar(
+            select(MoodBuild)
+            .where(MoodBuild.user_id == user_id, MoodBuild.status == status)
+            .order_by(MoodBuild.id.desc())
+            .limit(1)
+        )
+        if last is not None:
+            return last
+    return None
+
+
+async def done_builds(session: AsyncSession, user_id: int, limit: int = 3) -> list[MoodBuild]:
+    return list(
+        await session.scalars(
+            select(MoodBuild)
+            .where(MoodBuild.user_id == user_id, MoodBuild.status == "done")
+            .order_by(MoodBuild.id.desc())
+            .limit(limit)
+        )
+    )
+
+
+async def read(
+    session: AsyncSession,
+    storage: StorageProvider,
+    settings: Settings,
+    user: User,
+    build: MoodBuild,
+) -> dict[str, Any]:
+    """Поля `StyleCollageRead` для сборки."""
+    profile = await session.get(StyleProfile, user.id)
+    done = await done_builds(session, user.id, 2)
+    rest, next_at = await left(session, user)
+    url = storage.url(build.collage_key) if build.collage_key and build.status == "done" else None
+    return {
+        "build_id": build.id,
+        "status": build.status,
+        "step": build.step if build.status in LIVE_STATUSES else None,
+        "image_url": url,
+        "width": build.width,
+        "height": build.height,
+        "face": build.face_used,
+        "face_skip": build.face_skip,
+        "ai": True,
+        "stale": bool(
+            build.status == "done"
+            and profile is not None
+            and (profile.answers_rev or 0) != build.answers_rev
+        ),
+        "has_prev": len(done) > 1,
+        "error": build.error,
+        "gen_left": rest,
+        "gen_next_at": next_at,
+    }
+
+
+async def state(
+    session: AsyncSession, storage: StorageProvider, settings: Settings, user: User
+) -> dict[str, Any]:
+    """`GET /style/collage`."""
+    build = await current(session, user.id)
+    rest, next_at = await left(session, user)
+    return {
+        "collage": await read(session, storage, settings, user, build) if build else None,
+        "face_consent": user.mood_face_consent,
+        "has_body_photo": onboarding2_service.has_body_photo(user),
+        "gen_left": rest,
+        "gen_next_at": next_at,
+    }
+
+
+async def restore_prev(session: AsyncSession, user: User, req_id: str) -> MoodBuild:
+    """«Вернуть прежний» (6.3): новая готовая запись с картинкой прежней сборки — без генерации и
+    без счёта. «Текущий — последний готовый» остаётся правдой."""
+    await lock(session, user.id)
+    existing = await session.scalar(
+        select(MoodBuild).where(MoodBuild.user_id == user.id, MoodBuild.req_id == req_id)
+    )
+    if existing is not None:
+        return existing
+    done = await done_builds(session, user.id, 2)
+    if len(done) < 2 or not done[1].collage_key:
+        raise AppError("not_found", "Прежнего коллажа нет.", 404)
+    prev = done[1]
+    now = datetime.now(UTC)
+    row = MoodBuild(
+        user_id=user.id,
+        req_id=req_id,
+        trigger="refine",
+        reason="restore",
+        status="done",
+        answers_rev=prev.answers_rev,
+        collage_key=prev.collage_key,
+        width=prev.width,
+        height=prev.height,
+        provider=prev.provider,
+        model=prev.model,
+        prompt_v=prev.prompt_v,
+        refs_v=prev.refs_v,
+        seed=prev.seed,
+        face_used=prev.face_used,
+        consent_v=prev.consent_v,
+        started_at=now,
+        finished_at=now,
+    )
+    session.add(row)
+    await session.flush()
+    await session.execute(
+        update(StyleProfile)
+        .where(StyleProfile.user_id == user.id)
+        .values(collage_key=prev.collage_key)
+    )
+    return row
+
+
+async def prune(session: AsyncSession, storage: StorageProvider, user_id: int) -> int:
+    """Держим картинки двух последних готовых сборок (4.2), остальные удаляем из S3. Ключ может
+    повторяться у «Вернуть прежний» — удаляем только то, на что не ссылается ни одна из двух."""
+    rows = list(
+        await session.scalars(
+            select(MoodBuild)
+            .where(MoodBuild.user_id == user_id, MoodBuild.collage_key.is_not(None))
+            .order_by(MoodBuild.id.desc())
+        )
+    )
+    done = [r for r in rows if r.status == "done"]
+    keep = {r.collage_key for r in done[:2]}
+    removed = 0
+    for r in rows:
+        if r.collage_key in keep:
+            continue
+        key = r.collage_key
+        r.collage_key = None
+        if key and key not in keep:
+            try:
+                await storage.delete(key)
+                removed += 1
+            except Exception:  # noqa: BLE001 — строка уже без ключа, объект подберёт свип
+                _log.warning("mood prune delete failed", exc_info=True)
+    return removed
+
+
+async def collage_keys(session: AsyncSession, user_id: int) -> list[str]:
+    """Все ключи её коллажей — для «Сбросить» и удаления аккаунта (4.3, 4.4)."""
+    keys = set(
+        await session.scalars(
+            select(MoodBuild.collage_key).where(
+                MoodBuild.user_id == user_id, MoodBuild.collage_key.is_not(None)
+            )
+        )
+    )
+    profile_key = await session.scalar(
+        select(StyleProfile.collage_key).where(StyleProfile.user_id == user_id)
+    )
+    if profile_key:
+        keys.add(profile_key)
+    return sorted(k for k in keys if k)
+
+
+async def face_request_ids(session: AsyncSession, user_id: int) -> list[str]:
+    """Id задач провайдера, где было её фото — для просьбы об удалении (4.4)."""
+    return [
+        rid
+        for rid in await session.scalars(
+            select(MoodBuild.provider_request_id).where(
+                MoodBuild.user_id == user_id,
+                MoodBuild.face_used.is_(True),
+                MoodBuild.provider_request_id.is_not(None),
+            )
+        )
+        if rid
+    ]
+
+
+DELETE_REQUESTS_KEY = "mood:delete_requests"
+
+
+async def queue_delete_requests(redis: Redis | None, request_ids: list[str]) -> None:
+    """Просьбы об удалении у провайдера копятся до еженедельной сводки владельцу (4.4). API
+    удаления у Higgsfield нет — best effort, обещать нельзя (гейт legal)."""
+    if redis is None or not request_ids:
+        return
+    try:
+        await redis.sadd(DELETE_REQUESTS_KEY, *request_ids)  # type: ignore[misc]
+    except Exception:  # noqa: BLE001 — зовётся внутри удаления аккаунта: его не роняем
+        _log.warning("mood delete requests not queued: n=%d", len(request_ids))
+
+
+async def purge(session: AsyncSession, storage: StorageProvider, user_id: int) -> list[str]:
+    """«Сбросить мудборд» (4.3): её сборки и их картинки. → ключи для удаления после коммита.
+    Лимит не возвращается: он в `feature_usage`."""
+    keys = await collage_keys(session, user_id)
+    await session.execute(delete(MoodBuild).where(MoodBuild.user_id == user_id))
+    return keys
+
+
+# ── жалобы (9.4) ──────────────────────────────────────────────────────────────────────────────
+
+
+async def _report_quota(redis: Redis, user_id: int) -> None:
+    key = f"rl:mood:report:{user_id}:{_day()}"
+    try:
+        pipe = redis.pipeline(transaction=True)
+        pipe.incr(key)
+        pipe.expire(key, 2 * 86_400)
+        n = int((await pipe.execute())[0])
+    except RedisError:
+        return
+    if n > REPORTS_PER_DAY:
+        raise RateLimited(3600)
+
+
+async def report(
+    session: AsyncSession,
+    redis: Redis,
+    *,
+    user_id: int,
+    build_id: int,
+    reason: str,
+    comment: str | None,
+) -> tuple[MoodReport, bool]:
+    build = await session.scalar(
+        select(MoodBuild).where(
+            MoodBuild.id == build_id, MoodBuild.user_id == user_id, MoodBuild.status == "done"
+        )
+    )
+    if build is None:
+        raise AppError("not_found", "Коллаж не найден.", 404)
+    existing = await session.scalar(
+        select(MoodReport).where(MoodReport.user_id == user_id, MoodReport.build_id == build_id)
+    )
+    if existing is not None:
+        return existing, False
+    await _report_quota(redis, user_id)
+    row = MoodReport(
+        user_id=user_id,
+        build_id=build_id,
+        reason=reason,
+        comment=(comment or "").strip()[:300] or None,
+        collage_key=build.collage_key,
+        face_used=build.face_used,
+        model=build.model,
+    )
+    session.add(row)
+    await session.flush()
+    return row, True
+
+
+async def list_for_crm(
+    session: AsyncSession,
+    *,
+    status: str | None,
+    page: int,
+    limit: int,
+    moderator_id: int,
+    moderator_ip: str | None,
+) -> tuple[list[MoodReport], int]:
+    """Очередь CRM: новые старыми сверху. Просмотр — в журнал с id снимков: там её лицо."""
+    where = [MoodReport.status == (status or "new")]
+    total = int(await session.scalar(select(func.count()).where(*where)) or 0)
+    fresh = status in (None, "new")
+    order = MoodReport.created_at.asc() if fresh else MoodReport.created_at.desc()
+    rows = list(
+        await session.scalars(
+            select(MoodReport)
+            .where(*where)
+            .order_by(order, MoodReport.id)
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
+    )
+    if rows:
+        audit_service.record(
+            session,
+            AdminAuditAction.MOOD_REPORT_VIEW,
+            moderator_id=moderator_id,
+            moderator_ip=moderator_ip,
+            target_type="mood_report",
+            reason=f"{status or 'new'}:{len(rows)}:" + ",".join(str(r.id) for r in rows),
+        )
+    return rows, total
+
+
+async def resolve(
+    session: AsyncSession,
+    *,
+    report_id: int,
+    status: str,
+    note: str | None,
+    moderator_id: int,
+    moderator_ip: str | None,
+) -> MoodReport:
+    row = await session.get(MoodReport, report_id, with_for_update=True)
+    if row is None:
+        raise AppError("not_found", "Жалоба не найдена.", 404)
+    row.status = status
+    row.note = (note or "").strip()[:500] or None
+    row.reviewed_by = moderator_id
+    row.reviewed_at = datetime.now(UTC)
+    audit_service.record(
+        session,
+        AdminAuditAction.MOOD_REPORT_RESOLVED,
+        moderator_id=moderator_id,
+        moderator_ip=moderator_ip,
+        target_type="mood_report",
+        target_id=report_id,
+        reason=status,
+    )
+    return row
+
+
+async def sweep_reports(session: AsyncSession, keep_days: int = 90) -> int:
+    cutoff = datetime.now(UTC) - timedelta(days=keep_days)
+    res = await session.execute(delete(MoodReport).where(MoodReport.created_at < cutoff))
+    return int(res.rowcount or 0)  # type: ignore[attr-defined]

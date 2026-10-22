@@ -68,7 +68,8 @@ export interface OnboardingStatePatch {
 }
 
 // `refused` — модель отказалась разбирать снимок: не принимается, без «Всё равно использовать».
-export type PhotoCheckReason = 'none' | 'many' | 'crop' | 'cover' | 'dark' | 'mirror' | 'refused';
+// `child` (волна 5, гейт legal 22.10) — на снимке ребёнок: тоже жёсткий отказ.
+export type PhotoCheckReason = 'none' | 'many' | 'crop' | 'cover' | 'dark' | 'mirror' | 'refused' | 'child';
 
 export interface PhotoBox {
   x: number;

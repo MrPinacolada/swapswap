@@ -35,6 +35,7 @@ from app.models.enums import ItemStatus, TelegramLinkState
 from app.models.item import Item
 from app.models.user import User, is_admin_phone
 from app.schemas.item import FeedItemRead
+from app.schemas.style import MoodFaceConsentIn
 from app.schemas.user import (
     BlockedUserRead,
     ConsentIn,
@@ -113,6 +114,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         ),
         consent_version=user.consent_version,
         tryon_consent=user.tryon_consent,
+        mood_face_consent=user.mood_face_consent,
         telegram_consent=user.telegram_consent,
         # D-129 (owner 2026-08-31): согласие ОДНО. Поле осталось в контракте ради бандлов 0.1.1,
         # до которых ещё не доехал OTA, — они по нему считают, показывать ли галку в праймере, —
@@ -660,6 +662,38 @@ async def submit_trans_border_consent(
         platform=body.platform,
         doc_hash_pp=legal_service.document_hash("privacy"),
     )
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        return await _user_read(session, refreshed, storage=storage)
+
+
+@router.post("/users/me/mood-face-consent", response_model=UserRead)
+async def submit_mood_face_consent(
+    body: MoodFaceConsentIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
+) -> UserRead:
+    """Волна 5 (2.5, гейт legal 22.10): её фото с лицом → Higgsfield (США) для коллажа мудборда —
+    отдельная цель. «Разрешить» требует галочку «на фото я одна»; «Без моего фото» — отзыв: новые
+    сборки идут без фото, id прошлых задач с ним — в сводку просьб об удалении (4.4)."""
+    if body.granted and not body.only_me:
+        raise AppError("mood_face_only_me", "Отметь, что на фото только ты.", 422)
+    revoked = await auth_service.set_mood_face_consent(
+        sm,
+        user_id=user.id,
+        granted=body.granted,
+        version=_settings.mood_face_consent_v,
+        platform=body.platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    if revoked:
+        from app.services.mood import builds as mood_builds
+
+        await mood_builds.queue_delete_requests(redis, revoked)
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:

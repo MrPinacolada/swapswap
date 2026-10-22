@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +12,7 @@ from app.schemas.shop import ShopProductCard
 
 BoardVerdict = Literal["like", "no", "unsure"]
 BoardStatus = Literal["me", "want", "pretty"]
-MehReason = Literal["colors", "mood", "common", "items", "other"]
+MehReason = Literal["colors", "mood", "common", "items", "not_me", "other"]
 
 
 class StyleRefineIn(BaseModel):
@@ -19,6 +20,8 @@ class StyleRefineIn(BaseModel):
 
     plant: str | None = Field(default=None, max_length=24)
     place: list[str] | None = Field(default=None, max_length=2)
+    #: Своя фраза (M9, волна 5): до 60 знаков; в генерацию — только образами (2.2).
+    phrase: str | None = Field(default=None, max_length=60)
 
 
 class StyleAnswersIn(BaseModel):
@@ -185,3 +188,124 @@ class StyleShopRead(BaseModel):
     """«Вещи в твоём направлении · из магазинов ›» на результате мудборда: две тихие плитки."""
 
     items: list[ShopProductCard]
+
+
+# ── Волна 5: коллаж мудборда (`21-wave5-spec.md` шаги 1, 5, 8, 9) ──────────────────────────────
+
+CollageTrigger = Literal["first", "rebuild", "meh", "refine"]
+CollageReason = Literal[
+    "colors",
+    "mood",
+    "common",
+    "not_me",
+    "other",
+    "plant",
+    "place",
+    "phrase",
+    "boards",
+    "face",
+    "no_face",
+]
+
+
+class StyleCollageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: Ключ повтора с клиента: тот же — та же сборка (200), без второй генерации.
+    req_id: str = Field(min_length=8, max_length=36, pattern=r"^[A-Za-z0-9-]+$")
+    trigger: CollageTrigger
+    reason: CollageReason | None = None
+
+
+class StyleCollageRead(BaseModel):
+    build_id: int
+    status: Literal["queued", "building", "done", "failed"]
+    step: Literal["prompt", "draw", "check"] | None = None
+    #: Готовый коллаж — подписанная ссылка.
+    image_url: str | None = None
+    width: int | None = None
+    height: int | None = None
+    #: Коллаж рисовали с её фото (согласие `mood_face`).
+    face: bool = False
+    #: Согласие было, но фото не ушло: `child` / `many` / `none` — проверка снимка (2.5).
+    face_skip: str | None = None
+    #: Метка ИИ — коллаж всегда сгенерирован (шаг 2.9).
+    ai: bool = True
+    #: Ответы поменялись после старта сборки.
+    stale: bool = False
+    #: Есть прежняя готовая сборка — «Вернуть прежний».
+    has_prev: bool = False
+    error: str | None = None
+    gen_left: int | None = None
+    gen_next_at: datetime | None = None
+
+
+class StyleCollageStateRead(BaseModel):
+    """`GET /style/collage`: живая сборка, иначе последняя готовая, иначе `null`; плюс решение
+    по её фото (`face_consent`: `null` — ещё не решала, экран M10⁰) и запас сборок."""
+
+    collage: StyleCollageRead | None = None
+    face_consent: bool | None = None
+    has_body_photo: bool = False
+    gen_left: int | None = None
+    gen_next_at: datetime | None = None
+
+
+class StyleShareIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["mood", "stars"]
+
+
+class StyleShareRead(BaseModel):
+    url: str
+    expires_in: int
+    #: На картинке её лицо — клиент показывает предупреждение (гейт legal 22.10).
+    face: bool = False
+
+
+class MoodReportIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    build_id: int
+    reason: Literal["not_me", "indecent", "someone_else", "other"]
+    comment: str | None = Field(default=None, max_length=300)
+
+
+class MoodFaceConsentIn(BaseModel):
+    """Экран M10⁰ и переключатель на M11: `granted` — «Разрешить» / «Без моего фото»."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    granted: bool
+    #: Галочка «на фото я одна» — обязательна для `granted=true` (гейт legal 22.10).
+    only_me: bool = False
+    platform: Literal["android", "ios", "web"] | None = None
+
+
+class AdminMoodReportItem(BaseModel):
+    id: int
+    created_at: datetime
+    build_id: int
+    reason: str
+    comment: str | None
+    image_url: str | None
+    face_used: bool
+    model: str | None
+    status: str
+    reviewed_at: datetime | None
+    note: str | None
+
+
+class AdminMoodReportList(BaseModel):
+    items: list[AdminMoodReportItem]
+    total: int
+    page: int
+    limit: int
+
+
+class AdminMoodReportResolveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["reviewed", "actioned"]
+    note: str | None = Field(default=None, max_length=500)

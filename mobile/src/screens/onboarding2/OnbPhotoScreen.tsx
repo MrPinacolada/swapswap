@@ -44,10 +44,11 @@ const REASON_TEXT: Record<PhotoCheckReason, string> = {
   dark: 'Темно, фигуру плохо видно',
   mirror: 'Снимок в зеркале под углом',
   refused: 'Это фото не получится использовать',
+  child: 'На фото ребёнок, нужно твоё фото',
 };
 
 /** Обводка мешающего не рисуется там, где мешает весь кадр (§2.3 п. 4). */
-const NO_BOXES: ReadonlySet<PhotoCheckReason> = new Set(['dark', 'crop', 'refused']);
+const NO_BOXES: ReadonlySet<PhotoCheckReason> = new Set(['dark', 'crop', 'refused', 'child']);
 
 const RULES = [
   'С головы до обуви',

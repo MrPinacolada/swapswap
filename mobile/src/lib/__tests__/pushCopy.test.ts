@@ -55,6 +55,9 @@ const RELEASE_1: PushEventType[] = [
   'shop:taste_new',
   // Волна 4: ответ Нити.
   'stylist:answered',
+  // Волна 5: коллаж мудборда.
+  'mood:ready',
+  'mood:failed',
 ];
 
 describe('реестр текстов', () => {

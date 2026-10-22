@@ -88,3 +88,32 @@ async def clear_stylist_view(redis: Redis | None, user_id: int) -> None:
     except Exception:  # noqa: BLE001
         _log.debug("stylist view clear failed", exc_info=True)
 
+
+# ── Волна 5 (`21-wave5-spec.md` 9.1): «она на экране сборки коллажа» ───────────────────────────
+# Тот же приём, что у Нити: `mood_view` при входе на M10 и раз в 30 с, `mood_leave` — ушла. Готовый
+# коллаж при нём не даёт пуша: она и так его видит.
+
+MOOD_VIEW_MESSAGE: Final = "mood_view"
+MOOD_LEAVE_MESSAGE: Final = "mood_leave"
+
+
+def mood_view_key(user_id: int) -> str:
+    return f"mood:view:{user_id}"
+
+
+async def mark_mood_view(redis: Redis | None, user_id: int) -> None:
+    if redis is None:
+        return
+    try:
+        await redis.set(mood_view_key(user_id), "1", ex=STYLIST_VIEW_TTL_SEC)
+    except Exception:  # noqa: BLE001 — признак, не правда
+        _log.debug("mood view mark failed", exc_info=True)
+
+
+async def clear_mood_view(redis: Redis | None, user_id: int) -> None:
+    if redis is None:
+        return
+    try:
+        await redis.delete(mood_view_key(user_id))
+    except Exception:  # noqa: BLE001
+        _log.debug("mood view clear failed", exc_info=True)

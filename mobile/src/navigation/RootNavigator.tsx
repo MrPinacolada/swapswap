@@ -32,6 +32,9 @@ import { ShopProduct2Screen } from '../screens/shop2/ShopProduct2Screen';
 import { AllLooks2Screen } from '../screens/wardrobe2/AllLooks2Screen';
 import { LookCard2Screen } from '../screens/wardrobe2/LookCard2Screen';
 import { MoodResultScreen } from '../screens/style/MoodResultScreen';
+import { MoodBuildScreen } from '../screens/style/MoodBuildScreen';
+import { MoodConsentScreen } from '../screens/style/MoodConsentScreen';
+import { MoodShareScreen } from '../screens/style/MoodShareScreen';
 import { MoodScreen } from '../screens/style/MoodScreen';
 import { StarsBoundaryScreen } from '../screens/style/StarsBoundaryScreen';
 import { StarsCardScreen } from '../screens/style/StarsCardScreen';
@@ -214,6 +217,11 @@ export function RootNavigator() {
               {/* Мудборд: колода и вопросы (жест назад выключен — свайп по колоде), результат. */}
               <Stack.Screen name="Mood" component={MoodScreen} options={{ gestureEnabled: false }} />
               <Stack.Screen name="MoodResult" component={MoodResultScreen} />
+              {/* Волна 5: коллаж — согласие на её фото, сборка, картинка для сторис. Жест назад
+                  у сборки выключен: «Потом» объясняет, что сборка идёт дальше. */}
+              <Stack.Screen name="MoodConsent" component={MoodConsentScreen} />
+              <Stack.Screen name="MoodBuild" component={MoodBuildScreen} options={{ gestureEnabled: false }} />
+              <Stack.Screen name="MoodShare" component={MoodShareScreen} />
             </>
           ) : null}
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}

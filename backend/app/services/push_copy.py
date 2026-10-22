@@ -121,6 +121,7 @@ _REGISTRY: dict[str, PushCopy] = {
     ),
 }
 
+
 # SWAP 2.0: ключи по волнам живут в `push_copy_2_0` и подключаются сюда (импорт внутри — модуль
 # 2.0 сам импортирует `PushCopy` отсюда).
 def _with_2_0() -> None:
@@ -129,6 +130,7 @@ def _with_2_0() -> None:
     _REGISTRY.update(push_copy_2_0.WAVE_1)
     _REGISTRY.update(push_copy_2_0.WAVE_3)
     _REGISTRY.update(push_copy_2_0.WAVE_4)
+    _REGISTRY.update(push_copy_2_0.WAVE_5)
 
 
 _with_2_0()

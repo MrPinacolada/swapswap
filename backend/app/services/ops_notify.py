@@ -64,6 +64,13 @@ class OpsEvent(StrEnum):
     #: Волна 4 (`18-wave4-spec.md` 5.3): жалоба на ответ Нити «про фигуру или здоровье» —
     #: стоп-сигнал. В тексте только номер жалобы, без вопроса и ответа.
     STYLIST_REPORT = "stylist_report"
+    #: Волна 5 (`21-wave5-spec.md` 9.4): жалоба на коллаж «чужое лицо» или «неприличное» — убрать в
+    #: срок (гейт legal). В тексте только номер жалобы.
+    MOOD_REPORT = "mood_report"
+    #: Сборка коллажа встала: суточный потолок расхода или провайдер не принял ключ/кредиты (3.4).
+    MOOD_PAUSED = "mood_paused"
+    #: Раз в неделю: id задач провайдера с её фото — просьба об удалении в поддержку (4.4).
+    MOOD_DELETE_REQUESTS = "mood_delete_requests"
     TEST = "test"
 
 
@@ -168,6 +175,26 @@ def build_text(event: OpsEvent, payload: dict[str, object]) -> str:
         return (
             f"Нить: жалоба №{payload.get('report_id')} «про фигуру, вес или здоровье». "
             "Стоп-сигнал: разбор в CRM, «Жалобы» → «Нить»."
+        )
+    if event is OpsEvent.MOOD_REPORT:
+        what = {"someone_else": "«чужое лицо»", "indecent": "«неприличное»"}.get(
+            str(payload.get("reason")), "на коллаж"
+        )
+        return (
+            f"Мудборд: жалоба №{payload.get('report_id')} {what}. Убрать в срок: CRM, «Жалобы» → "
+            "«Мудборд»."
+        )
+    if event is OpsEvent.MOOD_PAUSED:
+        why = {
+            "daily_cap": "суточный потолок расхода на генерацию",
+            "auth": "провайдер не принял ключ",
+            "credits": "у провайдера кончился баланс, пополни Higgsfield",
+        }.get(str(payload.get("reason")), str(payload.get("reason")))
+        return f"Мудборд: сборки коллажа встали — {why}. Новые сборки получают «недоступно»."
+    if event is OpsEvent.MOOD_DELETE_REQUESTS:
+        return (
+            f"Мудборд: {payload.get('count')} задач Higgsfield с фото пользовательниц — отправить "
+            f"просьбу об удалении в их поддержку: {payload.get('ids')}"
         )
     return "Проверка канала: уведомления доходят."
 

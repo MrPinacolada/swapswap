@@ -169,6 +169,26 @@ async def enqueue_stylist_memory(user_id: int) -> None:
     )
 
 
+async def enqueue_mood_build(build_id: int) -> None:
+    """Волна 5 (шаг 1.3): сборка коллажа — медиа-очередь (до пяти минут, генерация у провайдера).
+    Двойную доставку гасит захват `queued → building` условным UPDATE в воркере."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "run_mood_build",
+        build_id,
+        _job_id=f"mood:{build_id}",
+        _queue_name=_settings.arq_media_queue,
+    )
+
+
+async def enqueue_mood_ready_push(build_id: int, defer_sec: int) -> None:
+    """Волна 5 (9.1): «Мудборд готов» в тихие часы — утром, одна задача на сборку."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "push_mood_ready", build_id, _job_id=f"mood-push:{build_id}", _defer_by=defer_sec
+    )
+
+
 async def enqueue_onboarding_tryon(user_id: int, look_id: int, members: list[list[object]]) -> None:
     """SWAP 2.0, волна 1 (§2.4): примерка входа. Перенос вещей магазина в Шкаф и цепочка — в
     воркере под локом образа дня (`workers/onboarding.py`)."""

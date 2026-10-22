@@ -2054,6 +2054,17 @@ MOBILE_PAYLOADS += [
     ("client:sign_feed_open", None),
     ("client:tryon_bg_start", {"surface": "stars", "funding": "free"}),
     ("client:tryon_photo_delete", None),
+    # Волна 5: коллаж мудборда.
+    ("client:mood_consent_shown", {"body_ready": True}),
+    ("client:mood_consent", {"choice": "allow"}),
+    ("client:mood_build_wait", None),
+    ("client:mood_build_long", None),
+    ("client:mood_result_view", {"face": False}),
+    ("client:mood_rebuild", {"trigger": "meh", "reason": "not_me"}),
+    ("client:mood_rebuild_blocked", {"why": "limit"}),
+    ("client:mood_restore_prev", None),
+    ("client:mood_share_open", {"kind": "mood", "face": True}),
+    ("client:mood_report", {"reason": "someone_else"}),
 ]
 
 

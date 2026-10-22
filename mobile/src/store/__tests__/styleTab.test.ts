@@ -5,19 +5,24 @@
  * аккаунта стирает их — следующему человеку на устройстве чужой мудборд и знак не видеть.
  */
 class FakeApiError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly status = 400,
+  ) {
     super(code);
   }
 }
 
 const getStyle = jest.fn();
 const getStarsCard = jest.fn();
+const getCollage = jest.fn();
 const storage = new Map<string, string>();
 
 jest.mock('../../api/client', () => ({ ApiClientError: FakeApiError }));
 jest.mock('../../api/style', () => ({
   getStyle: (...a: unknown[]) => getStyle(...a),
   getStarsCard: (...a: unknown[]) => getStarsCard(...a),
+  getCollage: (...a: unknown[]) => getCollage(...a),
 }));
 jest.mock('@react-native-async-storage/async-storage', () => ({
   __esModule: true,
@@ -38,6 +43,7 @@ beforeEach(() => {
   openStyleTab();
   storage.clear();
   jest.clearAllMocks();
+  getCollage.mockRejectedValue(new FakeApiError('not_found', 404));
 });
 
 it('обновление кладёт мудборд и карту; «знака нет» — отдельным значением', async () => {
@@ -86,4 +92,23 @@ it('после выхода экран не допишет данные прош
   await Promise.resolve();
   expect(useStyleTab.getState().style).toBeNull();
   expect(storage.has('swap.style_tab.v1')).toBe(false);
+});
+
+it('коллаж (волна 5): в стор, но не на телефон; 404 — «выключен»; выход стирает', async () => {
+  const COLLAGE = { collage: { build_id: 1, status: 'done', image_url: 'https://s3/x?sig=1' } } as never;
+  getStyle.mockResolvedValueOnce(STYLE);
+  getStarsCard.mockResolvedValueOnce(CARD);
+  getCollage.mockResolvedValueOnce(COLLAGE);
+  await useStyleTab.getState().refresh();
+  expect(useStyleTab.getState().collage).toBe(COLLAGE);
+  // Подписанная ссылка живёт минуты — на телефон не пишется.
+  expect(storage.get('swap.style_tab.v1') ?? '').not.toContain('sig=1');
+
+  getStyle.mockResolvedValueOnce(STYLE);
+  getStarsCard.mockResolvedValueOnce(CARD);
+  await useStyleTab.getState().refresh();
+  expect(useStyleTab.getState().collage).toBe('off');
+
+  clearStyleTab();
+  expect(useStyleTab.getState().collage).toBeNull();
 });

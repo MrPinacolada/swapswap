@@ -23,6 +23,7 @@ from app.api import admin_autopost as admin_autopost_api
 from app.api import admin_fashion as admin_fashion_api
 from app.api import admin_money as admin_money_api
 from app.api import admin_money_report as admin_money_report_api
+from app.api import admin_mood as admin_mood_api
 from app.api import admin_moodboard as admin_moodboard_api
 from app.api import admin_promo as admin_promo_api
 from app.api import admin_promo_campaigns as admin_promo_campaigns_api
@@ -321,6 +322,7 @@ app.include_router(admin_fashion_api.router)  # D-181: мода в образе 
 app.include_router(moodboard_api.router)  # D-182: анкета «Твой мудборд» (без auth, кука swap_mb)
 app.include_router(admin_moodboard_api.router)  # D-182: CRM «Мудборд» → «Анкеты» (только чтение)
 app.include_router(admin_stylist_api.router)  # SWAP 2.0, волна 4: жалобы на ответы Нити
+app.include_router(admin_mood_api.router)  # SWAP 2.0, волна 5: жалобы на коллаж мудборда
 app.include_router(post_looks_api.router)  # D-175: образ из канала для приложения
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)

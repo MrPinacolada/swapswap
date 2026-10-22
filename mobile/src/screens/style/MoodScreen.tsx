@@ -1,10 +1,13 @@
 /**
  * Мудборд-анкета (волна 3, `14-wave3-spec.md` 2.3–2.8; холст `MoodDeck`, `MoodStatus`, `MoodWords`,
- * `MoodColors`, `MoodAnimal`, `MoodError`, `MoodOffline`, `MoodPlant`, `MoodPlace`).
+ * `MoodColors`, `MoodAnimal`, `MoodError`, `MoodOffline`, `MoodPlant`, `MoodPlace`, `MoodPhrase`).
  *
  * Шаги: колода 10 досок → «Что из этого ты?» (только понравившиеся) → «Какая ты?» и «Чего точно не
- * хочешь» → цвета → животное → «Собрать мудборд». «Уточнить» с результата открывает этот же экран
- * сразу на нужном шаге: ещё 4 доски, растение или место.
+ * хочешь» → цвета → животное → «Собрать мудборд» → коллаж (волна 5: M10⁰, если она ещё не решала
+ * про фото, затем M10). «Уточнить» с результата открывает этот же экран сразу на нужном шаге: ещё 4
+ * доски, растение, место или своя фраза (M9). Растение, место и фраза нужны только коллажу и
+ * кончаются «Пересобрать» — новая генерация; доски меняют профиль, коллаж предложит «Нарисовать
+ * заново?» сам.
  *
  * Ответы уходят пакетом на каждом шаге через очередь повторов (`moodAnswers`); «Потом» с 4-й доски
  * — ответы сохранены, возврат на вкладку продолжит с первой нерешённой доски. Списки слов, чипов,
@@ -15,23 +18,25 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { apiUrl } from '../../api/client';
-import { completeStyle, getStyle, putStyleAnswers } from '../../api/style';
+import { ApiClientError, apiUrl } from '../../api/client';
+import { completeStyle, getCollage, getStyle, putStyleAnswers } from '../../api/style';
 import { BoardDeck, type BoardDeckHandle } from '../../components/style/BoardDeck';
 import { ColorReel } from '../../components/style/ColorReel';
 import { Img } from '../../components/ui/Img';
 import { PhotoViewer } from '../../components/ui/PhotoViewer';
 import { haptics } from '../../lib/haptics';
 import { sendAnswers, settleAnswers } from '../../lib/moodAnswers';
+import { openCollage, rebuildsLine, type CollageGo } from '../../lib/moodCollage';
 import { moodProgress } from '../../lib/moodProgress';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
 import { useStyleTab } from '../../store/styleTab';
 import { useConnectivity } from '../../store/connectivity';
+import { useToast } from '../../store/toast';
 import { font } from '../../theme';
 import type {
   BoardStatus,
@@ -42,7 +47,7 @@ import type {
 } from '../../types/style';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
-type Step = 'deck' | 'status' | 'words' | 'colors' | 'animal' | 'plant' | 'place';
+type Step = 'deck' | 'status' | 'words' | 'colors' | 'animal' | 'plant' | 'place' | 'phrase';
 type Build = 'idle' | 'building' | 'failed' | 'offline';
 
 const PAPER = '#F3EEE7';
@@ -50,7 +55,8 @@ const INK = '#272128';
 const MUTED = '#6b5e64';
 const LINE = '#e6d6dc';
 const DARK = '#232323';
-const STEP_NO: Record<Step, number> = { deck: 1, status: 2, words: 3, colors: 4, animal: 5, plant: 6, place: 7 };
+const STEP_NO: Record<Step, number> = { deck: 1, status: 2, words: 3, colors: 4, animal: 5, plant: 6, place: 7, phrase: 8 };
+const PHRASE_MAX = 60;
 const STATUS_LABEL: Record<BoardStatus, string> = { me: 'Это я', want: 'Хочу так', pretty: 'Красиво' };
 const PALETTE_SLOTS = 6;
 const WORDS_MAX = 3;
@@ -71,6 +77,10 @@ export function MoodScreen() {
   const [animal, setAnimal] = useState<string | null>(null);
   const [plant, setPlant] = useState<string | null>(null);
   const [place, setPlace] = useState<string[]>([]);
+  const [phrase, setPhrase] = useState('');
+  // Остаток пересборок для «Уточнить» (волна 5): `null` — коллажа нет или ещё не знаем.
+  const [gen, setGen] = useState<{ left: number | null; next: string | null } | null>(null);
+  const showToast = useToast((s) => s.show);
   const [zoom, setZoom] = useState<StyleBoard | null>(null);
   const [build, setBuild] = useState<Build>('idle');
   const deckRef = useRef<BoardDeckHandle>(null);
@@ -97,7 +107,8 @@ export function MoodScreen() {
         setAnimal(a.animal ?? null);
         setPlant(a.refine?.plant ?? null);
         setPlace(a.refine?.place ?? []);
-        if (refine === 'plant' || refine === 'place') setStep(refine);
+        setPhrase(a.refine?.phrase ?? '');
+        if (refine === 'plant' || refine === 'place' || refine === 'phrase') setStep(refine);
         else if (refine === 'avoid') setStep('words');
         else if (refine == null) {
           // Продолжить — с первого неотвеченного шага; всё отвечено — с животного, там «Собрать».
@@ -119,6 +130,14 @@ export function MoodScreen() {
       alive = false;
     };
   }, [refine, attempt]);
+
+  // «Уточнить» коллажа: сколько пересборок осталось (на нуле — «Сохранить» без генерации).
+  useEffect(() => {
+    if (refine !== 'plant' && refine !== 'place' && refine !== 'phrase') return;
+    getCollage()
+      .then((c) => setGen({ left: c.collage?.status === 'done' ? c.gen_left : null, next: c.gen_next_at }))
+      .catch(() => setGen({ left: null, next: null }));
+  }, [refine]);
 
   // Связь вернулась — пробуем сами (подписка на стор, не эффект с синхронным setState).
   useEffect(() => {
@@ -164,6 +183,8 @@ export function MoodScreen() {
   }, [liked]);
 
   const later = () => nav.goBack();
+  const replaceTo = (next: CollageGo) =>
+    next.route === 'MoodBuild' ? nav.replace('MoodBuild', next.params) : nav.replace('MoodConsent', next.params);
 
   const finish = async () => {
     setBuild('building');
@@ -174,12 +195,21 @@ export function MoodScreen() {
     }
     try {
       useStyleTab.getState().setStyle(await completeStyle());
-      haptics.moment();
       track('client:mood_built', {});
+      // Из «Уточнить» — назад к уже открытому результату (он перечитается и, если ответы
+      // поменялись, предложит «Нарисовать заново?»).
+      if (refine) {
+        setBuild('idle');
+        nav.goBack();
+        return;
+      }
+      // Волна 5: дальше рисует нейросеть — M10⁰ про фото, если ещё не решала, затем M10.
+      const res = await openCollage(replaceTo, 'first');
       setBuild('idle');
-      // Из «Уточнить» — назад к уже открытому результату (он перечитается), иначе — на результат.
-      if (refine) nav.goBack();
-      else nav.replace('MoodResult');
+      if (res === 'off') {
+        haptics.moment();
+        nav.replace('MoodResult');
+      }
     } catch {
       setBuild(useConnectivity.getState().offline ? 'offline' : 'failed');
     }
@@ -269,10 +299,31 @@ export function MoodScreen() {
     }
     void finish();
   };
-  const refineDone = async (kind: 'plant' | 'place') => {
+  /** Растение, место, фраза: ответ сохраняется; есть пересборки — новая генерация с причиной. */
+  const refineDone = async (kind: 'plant' | 'place' | 'phrase') => {
     track('client:mood_refine', { kind });
-    sendAnswers(`refine:${kind}`, { refine: kind === 'plant' ? { plant } : { place } });
-    await settleAnswers(2000);
+    const body =
+      kind === 'plant' ? { plant } : kind === 'place' ? { place } : { phrase: phrase.trim() || null };
+    if (kind === 'phrase') {
+      // Фраза проверяется на сервере (контакты, ссылки): ошибку показываем, а не теряем в очереди.
+      try {
+        useStyleTab.getState().setStyle(await putStyleAnswers({ refine: body }));
+      } catch (e) {
+        showToast(e instanceof ApiClientError && e.message ? e.message : 'Не получилось сохранить фразу.');
+        return;
+      }
+    } else {
+      sendAnswers(`refine:${kind}`, { refine: body });
+      await settleAnswers(2000);
+    }
+    if (gen?.left != null && gen.left > 0) {
+      try {
+        const res = await openCollage(replaceTo, 'refine', kind);
+        if (res === 'started') return;
+      } catch {
+        showToast('Ответ сохранён. Пересобрать получится, когда будет связь.');
+      }
+    }
     nav.goBack();
   };
 
@@ -537,11 +588,71 @@ export function MoodScreen() {
               else setPlace((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p.slice(-1), k]));
             }}
           />
-          <Pressable onPress={() => void refineDone(step)} accessibilityRole="button" style={styles.cta}>
-            <Text style={styles.ctaText}>Готово</Text>
-          </Pressable>
+          <RebuildCta gen={gen} onPress={() => void refineDone(step)} />
         </>
       ) : null}
+
+      {step === 'phrase' ? (
+        <>
+          <View style={styles.header}>
+            <Text style={styles.headLeft}>Уточнить</Text>
+            <Pressable onPress={() => nav.goBack()} hitSlop={8} style={styles.headBtn} accessibilityRole="button">
+              <Text style={styles.headRight}>Пропустить</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.title} accessibilityRole="header">
+            Если одной фразой
+          </Text>
+          <Text style={styles.body}>Нейросеть добавит это в коллаж.</Text>
+          <TextInput
+            value={phrase}
+            onChangeText={(t) => setPhrase(t.slice(0, PHRASE_MAX))}
+            maxLength={PHRASE_MAX}
+            multiline
+            autoFocus
+            placeholder="Предмет, место, запах, звук…"
+            placeholderTextColor={MUTED}
+            style={styles.phrase}
+            accessibilityLabel="Своя фраза"
+          />
+          <Text style={styles.counter}>
+            {phrase.length} / {PHRASE_MAX}
+          </Text>
+          <Text style={styles.hint}>
+            Одна ассоциация, которая точно твоя, до 60 знаков. Без личного: Нить и коллаж видят только слова про стиль.
+          </Text>
+          {/* Без распорки: клавиатура открыта, кнопка должна остаться над ней. */}
+          <RebuildCta gen={gen} disabled={!phrase.trim()} onPress={() => void refineDone('phrase')} />
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+/** «Пересобрать» в «Уточнить» с остатком над кнопкой; на нуле или без коллажа — «Сохранить». */
+function RebuildCta({
+  gen,
+  onPress,
+  disabled = false,
+}: {
+  gen: { left: number | null; next: string | null } | null;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  const can = gen?.left != null && gen.left > 0;
+  const line = gen?.left != null ? rebuildsLine(gen.left, gen.next) : null;
+  return (
+    <View style={styles.rebuild}>
+      {line ? <Text style={styles.rebuildLine}>{line}</Text> : null}
+      <Pressable
+        onPress={onPress}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityState={{ disabled }}
+        style={[styles.cta, styles.ctaFlat, disabled && styles.ctaOff]}
+      >
+        <Text style={styles.ctaText}>{can ? 'Пересобрать' : 'Сохранить'}</Text>
+      </Pressable>
     </View>
   );
 }
@@ -728,4 +839,27 @@ const styles = StyleSheet.create({
   ctaText: { fontFamily: font.semibold, fontSize: 16, color: '#ffffff' },
   ctaQuiet: { backgroundColor: '#ece0e5' },
   ctaQuietText: { color: MUTED },
+  ctaFlat: { marginTop: 0 },
+  ctaOff: { opacity: 0.45 },
+  // «Уточнить» коллажа (волна 5, холст `MoodPhrase`): остаток над кнопкой, фраза до 60 знаков.
+  rebuild: { marginTop: 12 },
+  rebuildLine: { marginBottom: 8, textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MUTED },
+  phrase: {
+    marginTop: 16,
+    minHeight: 120,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: LINE,
+    backgroundColor: '#fdf7f9',
+    fontFamily: font.regular,
+    fontSize: 16,
+    lineHeight: 22,
+    color: INK,
+    textAlignVertical: 'top',
+  },
+  counter: { alignSelf: 'flex-end', marginTop: 4, fontFamily: font.regular, fontSize: 12, color: MUTED },
+  hint: { marginTop: 6, marginHorizontal: 4, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MUTED },
 });

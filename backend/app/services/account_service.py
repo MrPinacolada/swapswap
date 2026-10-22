@@ -30,6 +30,8 @@ from app.models.item import Item
 from app.models.look import Look
 from app.models.new_accent import (
     SUBSCRIPTION_LIVE_WHERE,
+    MoodBuild,
+    MoodReport,
     ShopView,
     StyleProfile,
     StylistMemory,
@@ -140,6 +142,19 @@ async def _purge_new_accent(session: AsyncSession, user: User, user_id: int) -> 
     from app.services.stylist.thread import photo_keys as stylist_photo_keys
 
     keys.extend(await stylist_photo_keys(session, user_id))
+    # Волна 5 (4.4): все коллажи сборок; id задач провайдера с её фото — в сводку просьб об
+    # удалении у Higgsfield (best effort, обещать нельзя). Жалобы на коллаж живут свой срок.
+    from app.core.redis import redis as app_redis
+    from app.services.mood import builds as mood_builds
+
+    keys.extend(await mood_builds.collage_keys(session, user_id))
+    await mood_builds.queue_delete_requests(
+        app_redis, await mood_builds.face_request_ids(session, user_id)
+    )
+    await session.execute(
+        update(MoodReport).where(MoodReport.user_id == user_id).values(user_id=None)
+    )
+    await session.execute(delete(MoodBuild).where(MoodBuild.user_id == user_id))
     await session.execute(
         update(StylistReport).where(StylistReport.user_id == user_id).values(user_id=None)
     )

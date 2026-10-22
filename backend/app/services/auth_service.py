@@ -27,7 +27,7 @@ from app.core.security import create_access_token, create_refresh_token, decode_
 from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
-from app.services import analytics, render_cache
+from app.services import analytics, consent_gate, render_cache
 from app.services.points_service import grant_signup_bonus
 
 _log = logging.getLogger(__name__)
@@ -306,6 +306,51 @@ async def grant_tryon_consent(
         )
         user.tryon_consent = True
         analytics.emit(session, "tryon_consent_granted", props={"platform": platform})
+
+
+async def set_mood_face_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    granted: bool,
+    version: str,
+    platform: str | None = None,
+    doc_hash_pp: str | None = None,
+) -> list[str]:
+    """Волна 5 (2.5): «Разрешить» / «Нарисовать без моего фото». Флип быстрого гейта и строка
+    журнала с `mood_face` и версией текста экрана, остальные флаги переносятся. Отзыв → id задач
+    провайдера с её фото (просьба об удалении, 4.4). Демо-логину цель закрыта."""
+    from app.services.mood import builds as mood_builds
+
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        if granted and consent_gate.is_demo_2_0(user):
+            raise AppError("mood_face_demo", "В демо-режиме коллаж рисуется без фото.", 403)
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,
+                geo_pd=user.geo_consent,
+                trans_border=user.trans_border_consent,
+                age18=True,
+                tos=True,
+                tryon=user.tryon_consent,
+                telegram=user.telegram_consent,
+                push_transborder=user.trans_border_consent,
+                mood_face=granted,
+                mood_face_v=version,
+                doc_hash_pp=doc_hash_pp,
+                platform=platform,
+            )
+        )
+        was = user.mood_face_consent
+        user.mood_face_consent = granted
+        if was is True and not granted:
+            return await mood_builds.face_request_ids(session, user_id)
+        return []
 
 
 async def grant_trans_border_consent(

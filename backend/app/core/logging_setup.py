@@ -249,6 +249,30 @@ def _log_flags() -> None:
     )
     for problem in s.stylist_problems:
         log.error("stylist: %s", problem)
+    # Волна 5 (3.1): коллаж — у backend И worker одной строкой; ключ — только отпечатком, у
+    # референсов владельца — число файлов (их нет — коллаж рисуется без примеров).
+    log.info(
+        "mood: collage=%s provider=%s model=%s key=%s refs=%d usd_day=%s",
+        _onoff(s.mood_collage_enabled),
+        s.mood_image_provider,
+        {"higgsfield": s.mood_image_model, "openai": s.mood_openai_model}.get(
+            s.mood_image_provider, "-"
+        ),
+        _key_fingerprint(s.higgsfield_credentials),
+        _mood_ref_count(),
+        s.mood_gen_usd_per_day,
+    )
+    for problem in s.mood_problems:
+        log.error("mood: %s", problem)
+
+
+def _mood_ref_count() -> int:
+    from app.services.mood import REF_SUFFIXES, REFS_DIR
+
+    try:
+        return sum(1 for p in REFS_DIR.iterdir() if p.suffix.lower() in REF_SUFFIXES)
+    except OSError:
+        return 0
 
 
 def _key_fingerprint(value: str) -> str:

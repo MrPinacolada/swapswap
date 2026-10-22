@@ -42,6 +42,8 @@ export type PushRoute =
   | { kind: 'today' }
   /** Волна 4: «Нить ответила» — экран Нити, ответ уже в переписке. */
   | { kind: 'stylist' }
+  /** Волна 5: коллаж мудборда готов или не собрался — результат мудборда, он покажет итог. */
+  | { kind: 'mood' }
   /** Лента — домашний экран и приют для всего незнакомого. */
   | { kind: 'feed' };
 
@@ -78,6 +80,8 @@ export function routeForPush(
   }
   // Волна 4: ответ Нити. Без 2.0 экрана нет — в ленту, как всё незнакомое.
   if (eventType.startsWith('stylist:')) return newAccent ? { kind: 'stylist' } : { kind: 'feed' };
+  // Волна 5: коллаж мудборда. Без 2.0 экрана нет — в ленту.
+  if (eventType.startsWith('mood:')) return newAccent ? { kind: 'mood' } : { kind: 'feed' };
 
   // Ответ команды на обращение живёт в «Сообщениях» вместе с чатом, но экран у него свой.
   if (eventType === 'feedback:replied') return { kind: 'feedback' };

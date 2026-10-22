@@ -61,6 +61,14 @@ from app.workers.moderation import (
     run_wardrobe_bg_sweep,
     sweep_stuck_pending,
 )
+from app.workers.mood import (
+    mood_weekly,
+    push_mood_ready,
+    run_mood_build,
+    sweep_mood_face_orphans,
+    sweep_mood_share,
+    sweep_mood_stale,
+)
 from app.workers.onboarding import run_onboarding_tryon
 from app.workers.retention import run_retention
 from app.workers.shop import (
@@ -248,6 +256,11 @@ class WorkerSettings:
         func(autopost_packshot, timeout=packshot_job_timeout_sec(_settings)),
         # §16: картинка образа дня через OpenAI — та же медиа-очередь, свой таймаут.
         func(autopost_gpt_image, timeout=gpt_image_job_timeout_sec(_settings)),
+        # Волна 5: коллаж мудборда живёт в медиа-очереди (`run.py`), здесь — на переходное окно,
+        # как у задач выше: попавшая в общую очередь задача не зависнет. Свой потолок времени.
+        func(run_mood_build, timeout=_settings.mood_build_stale_sec + 60),
+        # Утренний пуш «Мудборд готов», если сборка закончилась в тихие часы (9.1).
+        func(push_mood_ready, keep_result=0),
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
@@ -277,6 +290,13 @@ class WorkerSettings:
         cron(sweep_stylist_retention, hour=3, minute=50),
         # Волна 4, шаг 4: фото к вопросу, которые так и не отправили (слот 15 минут).
         cron(sweep_stylist_photo_orphans, minute=set(range(0, 60, 5))),
+        # Волна 5: зависшие сборки коллажа — «не собрался» без списания (2.7).
+        cron(sweep_mood_stale, minute={2, 12, 22, 32, 42, 52}),
+        # Копии её фото, пережившие падение задачи, и картинки шеринга старше суток (3.3, 8.3).
+        cron(sweep_mood_face_orphans, minute=17),
+        cron(sweep_mood_share, minute=27),
+        # Раз в неделю: сводка просьб об удалении у Higgsfield и чистка жалоб старше 90 дней.
+        cron(mood_weekly, weekday=0, hour=7, minute=40),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
         cron(_darom_only(heal_feed_counters_cron), hour=3, minute=15),
         # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.

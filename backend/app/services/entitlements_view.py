@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.models.feature_usage import FeatureUsage
-from app.models.new_accent import StyleProfile
 from app.models.user import User
 from app.schemas.features import Features
 from app.services import budget, entitlements, fashn_credits, free_grants, onboarding2_service
@@ -102,10 +101,11 @@ async def build(
         )
         video_left = max(0, limits.video_per_period - int(videos or 0))
 
-    built_at = await session.scalar(
-        select(StyleProfile.built_at).where(StyleProfile.user_id == user.id)
-    )
-    rebuild_at = built_at + timedelta(days=limits.mood_rebuild_days) if built_at else None
+    # Волна 5 (5.4): дата — из лимита сборок коллажа (окно 90/30/7), а не от `built_at`: профиль
+    # пересчитывается бесплатно и без лимита. Дата есть, только когда в окне не осталось сборок.
+    from app.services.mood import builds as mood_builds
+
+    _mood_left, rebuild_at = await mood_builds.left(session, user, now)
     return Features(
         plan=state.plan,
         period_end=state.period_end,

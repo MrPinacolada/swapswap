@@ -57,6 +57,8 @@ from app.models.look_item import LookItem
 from app.models.new_accent import (
     FeedDailyStat,
     FreeGrant,
+    MoodBuild,
+    MoodReport,
     RenderCache,
     ShopView,
     StyleProfile,
@@ -253,6 +255,8 @@ __all__ = [
     "StylistMemory",
     "StylistMessage",
     "StylistReport",
+    "MoodBuild",
+    "MoodReport",
     "Subscription",
     "SubscriptionPayment",
 ]

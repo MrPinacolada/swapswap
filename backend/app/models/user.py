@@ -152,6 +152,11 @@ class User(Base, IdCreatedMixin):
     tryon_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Волна 5 (m16, `21-wave5-spec.md` 2.5): её фото с лицом → Higgsfield Inc. (США) для коллажа
+    # мудборда. Отдельная цель: получатель обучается на входах, трансграничное согласие её не
+    # покрывает (гейт legal 22.10). Быстрый гейт; журнал — `user_consents.mood_face`. NULL — она
+    # ещё не решала (экран M10⁰ показывается), False — «нарисовать без моего фото».
+    mood_face_consent: Mapped[bool | None] = mapped_column(Boolean)
     # D-65 FR-6 / D-55 PR-B2: согласие на Telegram-канал (трансграничная передача chat_id +
     # фактов событий в Telegram FZ-LLC, ОАЭ). Fast-gate выдачи link-токена; аудит — в
     # user_consents.telegram. Default False = линковка бота закрыта до согласия.

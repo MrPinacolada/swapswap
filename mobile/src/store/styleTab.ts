@@ -9,23 +9,28 @@
  * - выход из аккаунта стирает всё (`clearStyleTab` из `signOut`): это данные ЭТОГО человека.
  *
  * `null` — «ещё не знаем» (вкладка рисует заглушку той же формы), `'none'` — знака нет.
+ *
+ * Коллаж мудборда (волна 5) — тоже здесь, но только в памяти: ссылка на картинку подписанная и
+ * живёт минуты, на телефон её писать незачем. `'off'` — коллаж выключен на сервере (404).
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 
 import { ApiClientError } from '../api/client';
-import { getStarsCard, getStyle } from '../api/style';
-import type { StarsCard, StyleState } from '../types/style';
+import { getCollage, getStarsCard, getStyle } from '../api/style';
+import type { StarsCard, StyleCollageState, StyleState } from '../types/style';
 
 const KEY = 'swap.style_tab.v1';
 /** Прежний кэш карты знака (до 21.10) — стирается вместе с новым. */
 const OLD_CARD_KEY = 'swap.stars_card.v1';
 
 export type StarsSlot = StarsCard | 'none';
+export type CollageSlot = StyleCollageState | 'off';
 
 interface StyleTabState {
   style: StyleState | null;
   stars: StarsSlot | null;
+  collage: CollageSlot | null;
   setStyle: (style: StyleState) => void;
   setStars: (stars: StarsSlot) => void;
   refresh: () => Promise<void>;
@@ -47,6 +52,7 @@ function persist(): void {
 export const useStyleTab = create<StyleTabState>((set) => ({
   style: null,
   stars: null,
+  collage: null,
   setStyle: (style) => {
     if (!open) return;
     set({ style });
@@ -60,13 +66,15 @@ export const useStyleTab = create<StyleTabState>((set) => ({
   refresh: () => {
     if (inflight) return inflight;
     const gen = generation;
-    inflight = Promise.allSettled([getStyle(), getStarsCard()])
-      .then(([style, card]) => {
+    inflight = Promise.allSettled([getStyle(), getStarsCard(), getCollage()])
+      .then(([style, card, collage]) => {
         if (gen !== generation) return;
         const patch: Partial<Pick<StyleTabState, 'style' | 'stars'>> = {};
         if (style.status === 'fulfilled') patch.style = style.value;
         if (card.status === 'fulfilled') patch.stars = card.value;
         else if (card.reason instanceof ApiClientError && card.reason.code === 'no_sign') patch.stars = 'none';
+        if (collage.status === 'fulfilled') set({ collage: collage.value });
+        else if (collage.reason instanceof ApiClientError && collage.reason.status === 404) set({ collage: 'off' });
         if (Object.keys(patch).length) {
           set(patch);
           persist();
@@ -114,6 +122,6 @@ export function clearStyleTab(): void {
   inflight = null;
   hydrated = false;
   open = false;
-  useStyleTab.setState({ style: null, stars: null });
+  useStyleTab.setState({ style: null, stars: null, collage: null });
   for (const key of [KEY, OLD_CARD_KEY]) void AsyncStorage.removeItem(key).catch(() => undefined);
 }

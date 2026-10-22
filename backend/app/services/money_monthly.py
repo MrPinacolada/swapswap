@@ -100,6 +100,7 @@ FEATURE_KEYS = (
     "onboarding_video",
     "body_check",
     "stylist",
+    "mood",
     "login_code",
     "autopost_packshot",
     "autopost_stylist",
@@ -125,6 +126,10 @@ AUTOPOST_GPT_IMAGE_SINCE = date(2026, 10, 8)
 ONBOARDING2_SINCE = date(2026, 10, 19)
 #: Волна 4: Нить пишет вызовы в журнал со сборки волны 4.
 NIT_SINCE = date(2026, 10, 22)
+#: Волна 5: коллаж мудборда пишет вызовы в журнал со сборки волны 5.
+MOOD_SINCE = date(2026, 10, 22)
+#: Вызовы сборки коллажа в журнале — рубли по их `cost_usd_micro`; сборки — `mood_build`.
+_MOOD_COST = ("mood_prompt", "mood_gen", "mood_check")
 #: Вызовы Нити в журнале: фото — по ставкам глубокой модели, остальное — быстрой.
 _NIT_FAST = ("stylist_route", "stylist_write", "stylist_memory")
 _NIT_DEEP = ("stylist_photo",)
@@ -463,6 +468,18 @@ async def _usage_tokens_by_month(
     }
 
 
+async def _usage_usd_by_month(session: AsyncSession, feature: str) -> dict[str, int]:
+    """{YYYY-MM: сумма `cost_usd_micro`} по журналу — для фич, где цену вызова пишет вызывающий
+    (генерация коллажа: оценка провайдера до запуска)."""
+    m = _msk_month(FeatureUsage.created_at)
+    q = (
+        select(m, func.coalesce(func.sum(FeatureUsage.cost_usd_micro), 0))
+        .where(FeatureUsage.feature == feature)
+        .group_by(m)
+    )
+    return {str(mo): int(v or 0) for mo, v in (await session.execute(q)).all()}
+
+
 async def _first_usage_day(session: AsyncSession, feature: str) -> date | None:
     """MSK-дата самой ранней строки журнала по фиче — «с какого дня есть данные». Без фильтра по
     людям: граница данных — свойство журнала, а не выборки."""
@@ -760,9 +777,18 @@ async def features_grid(
             nit_calls[mo] = nit_calls.get(mo, 0) + calls
             rub = money.nit_tokens_rub(s, fx, in_tokens=tok_in, out_tokens=tok_out, deep=deep)
             nit_rub[mo] = nit_rub.get(mo, 0.0) + rub + no_tok * nit_unit / 2
+    # Волна 5: мудборд — рубли по цене каждого вызова, вызовы — засчитанные сборки.
+    mood_rub: dict[str, float] = {}
+    for feature in _MOOD_COST:
+        for mo, micro in (await _usage_usd_by_month(session, feature)).items():
+            mood_rub[mo] = mood_rub.get(mo, 0.0) + micro / 1e6 * fx.rate
+    mood_calls = {
+        mo: v[0] for mo, v in (await _usage_tokens_by_month(session, "mood_build")).items()
+    }
     #: Фичи, у которых рубли месяца посчитаны точно, а не `вызовы × ставка`.
     exact_rub: dict[str, dict[str, float]] = {
         "stylist": nit_rub,
+        "mood": mood_rub,
         "item_upload": upload_rub,
         "autopost_stylist": stylist_rub,
         "autopost_gpt_image": gpt_rub,
@@ -784,6 +810,7 @@ async def features_grid(
         ),
         "body_check": await _usage_by_month(session, "body_check", include_seed=include_seed),
         "stylist": nit_calls,
+        "mood": mood_calls,
         "login_code": await _events_by_month(session, "sms_sent"),
         # Без человека (`user_id` NULL) — фильтр посевных и учёток CRM его не задевает.
         "autopost_packshot": await _usage_by_month(
@@ -879,6 +906,15 @@ async def features_grid(
                 "фото — глубокая модель; рубли — по токенам журнала"
             ),
             NIT_SINCE.isoformat(),
+        ),
+        "mood": (
+            round(money.mood_build_rub_est(s, fx), 4),
+            "за сборку коллажа (оценка; рубли строки — по цене вызовов журнала)",
+            (
+                "Мудборд: текст и проверка на быстрой модели, картинка у провайдера; рубли — по "
+                "цене каждого вызова, сборки — засчитанные в лимит"
+            ),
+            MOOD_SINCE.isoformat(),
         ),
         "login_code": (r.sms_rub, "за код", "", None),
         "autopost_packshot": (

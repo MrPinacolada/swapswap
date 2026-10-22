@@ -277,6 +277,16 @@ def nit_answer_rub_est(s: Settings, fx: FxRate) -> float:
     return nit_tokens_rub(s, fx, in_tokens=_NIT_IN_TOKENS_EST, out_tokens=_NIT_OUT_TOKENS_EST)
 
 
+#: Волна 5: оценка одной сборки коллажа — генерация у провайдера (≈ 0,05 $ на моделях с
+#: референсами) и два вызова быстрой модели (текст и проверка). Факт — в `cost_usd_micro` журнала.
+_MOOD_GEN_USD_EST = 0.05
+
+
+def mood_build_rub_est(s: Settings, fx: FxRate) -> float:
+    claude = nit_tokens_rub(s, fx, in_tokens=2 * 1500, out_tokens=2 * 300)
+    return _MOOD_GEN_USD_EST * fx.rate + claude
+
+
 def stylist_call_rub_est(s: Settings, fx: FxRate) -> float:
     return opus_tokens_rub(
         s, fx, in_tokens=_STYLIST_IN_TOKENS_EST, out_tokens=_STYLIST_OUT_TOKENS_EST
@@ -475,6 +485,19 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             ceiling_rub=round(s.stylist_tech_per_day * nit_answer_rub_est(s, fx), 2),
             ceiling_kind="day",
             note="SWAP 2.0, волна 4: рубли сетки — по факту токенов журнала, не по оценке",
+        ),
+        FeatureCost(
+            key="mood",
+            title="Мудборд: коллаж",
+            what="текст и проверка на быстрой модели, картинка у провайдера генерации (оценка)",
+            unit_rub=round(mood_build_rub_est(s, fx), 2),
+            free="free — 3 сборки за 90 дней от регистрации, basic — 5 за период, pro — 5 в неделю",
+            cap=f"сервис — {s.mood_gen_usd_per_day:g} $ в сутки на всех; демо — "
+            f"{s.mood_demo_per_day} в сутки",
+            # Весь запас окна (до 5) можно потратить за одни сутки — это и есть потолок в сутки.
+            ceiling_rub=round(5 * mood_build_rub_est(s, fx), 2),
+            ceiling_kind="day",
+            note="SWAP 2.0, волна 5: рубли сетки — по цене каждого вызова в журнале",
         ),
         FeatureCost(
             key="login_code",

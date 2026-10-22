@@ -1,14 +1,20 @@
 import type {
+  MoodReportReason,
   StarsCard,
   StarsPreview,
   StyleAnswersIn,
+  StyleCollage,
+  StyleCollageIn,
+  StyleCollageState,
   StyleExplain,
+  StyleShare,
   StyleShopRow,
   StyleState,
   TryonSaved,
   TryonSavedIn,
 } from '../types/style';
 import type { Birth } from '../types/onboarding';
+import type { User } from '../types/user';
 import { api } from './client';
 
 /** Вкладка «Стиль» (волна 3): всё за флагом 2.0 на бэке, посеву закрыто. */
@@ -50,6 +56,50 @@ export function deleteNitPrefs(axis?: string, value?: string): Promise<void> {
 /** «Вернуть скрытое»: все скрытия в магазинах кончаются сейчас. */
 export function unhideAllShop(): Promise<void> {
   return api<void>('/shop/hidden', { method: 'DELETE' });
+}
+
+// ── Коллаж мудборда (волна 5) ─────────────────────────────────────────────────────────────────
+
+/** Живая сборка, иначе последняя готовая; решение по её фото и запас пересборок. 404 — коллаж
+ *  выключен на сервере (`MOOD_COLLAGE_ENABLED`): экран остаётся с досками волны 3. */
+export function getCollage(): Promise<StyleCollageState> {
+  return api<StyleCollageState>('/style/collage');
+}
+
+/** 202 — поставлена, 200 — тот же `req_id`. 409 `mood_build_busy` (`details.build_id`),
+ *  409 `style_nothing_to_build`, 429 `mood_gen_limit` (`details.gen_next_at`), 503 `mood_unavailable`. */
+export function startCollage(body: StyleCollageIn): Promise<StyleCollage> {
+  return api<StyleCollage>('/style/collage', { method: 'POST', body: JSON.stringify(body) });
+}
+
+/** «Вернуть прежний»: без генерации и без счёта. 404 — прежнего нет. */
+export function restoreCollage(reqId: string): Promise<StyleCollage> {
+  return api<StyleCollage>('/style/collage/restore', {
+    method: 'POST',
+    body: JSON.stringify({ req_id: reqId, trigger: 'refine' }),
+  });
+}
+
+/** Картинка для сторис. 409 `mood_nothing_to_share` — коллажа ещё нет. */
+export function shareStyle(kind: 'mood' | 'stars'): Promise<StyleShare> {
+  return api<StyleShare>('/style/share', { method: 'POST', body: JSON.stringify({ kind }) });
+}
+
+export function reportCollage(buildId: number, reason: MoodReportReason, comment?: string | null): Promise<void> {
+  return api<void>('/style/collage/report', {
+    method: 'POST',
+    body: JSON.stringify({ build_id: buildId, reason, comment: comment || null }),
+  });
+}
+
+/** Согласие «её фото с лицом → коллаж» (M10⁰, переключатель на M11, профиль → согласия).
+ *  `granted` требует `onlyMe` (галочка «На фото я одна»), иначе 422 `mood_face_only_me`.
+ *  Демо-аккаунт сторов — 403 `mood_face_demo`. */
+export function setMoodFaceConsent(granted: boolean, onlyMe: boolean, platform?: string | null): Promise<User> {
+  return api<User>('/users/me/mood-face-consent', {
+    method: 'POST',
+    body: JSON.stringify({ granted, only_me: onlyMe, platform: platform ?? null }),
+  });
 }
 
 // ── Звёзды ────────────────────────────────────────────────────────────────────────────────────

@@ -45,10 +45,11 @@ export const FILE_SHARING = native != null;
  * Скачивает картинку в кэш и открывает системный лист «Поделиться». `false` — модуля в сборке нет,
  * вызывающий делится по-старому. Ошибку сети или листа пробрасывает: тост показывает экран.
  */
-export async function shareImageFile(url: string, dialogTitle: string): Promise<boolean> {
+export async function shareImageFile(url: string, dialogTitle: string, base = 'swap-look'): Promise<boolean> {
   if (native == null) return false;
   const { sharing, fs } = native;
-  const name = `swap-look-${Date.now()}.jpg`;
+  // Имя видно в листе и в мессенджере. Мудборд — `swap-mood` (волна 5, 8.3): без имени и даты.
+  const name = `${base}-${Date.now()}.jpg`;
   const file = await fs.File.downloadFileAsync(url, new fs.File(fs.Paths.cache, name));
   try {
     await sharing.shareAsync(file.uri, { mimeType: 'image/jpeg', UTI: 'public.jpeg', dialogTitle });

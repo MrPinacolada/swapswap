@@ -8,23 +8,41 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Response, status
 from fastapi.responses import FileResponse
 
 from app.api.deps import (
     ActiveUser,
+    MoodBuildEnqueueDep,
     RedisDep,
     SessionDep,
+    SessionmakerDep,
     StorageDep,
     require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import RateLimited, Window, enforce_fixed
-from app.schemas.style import StyleAnswersIn, StyleExplainRead, StyleRead, StyleShopRead
-from app.services import style_service
+from app.models.new_accent import MoodBuild
+from app.schemas.style import (
+    MoodReportIn,
+    StyleAnswersIn,
+    StyleCollageIn,
+    StyleCollageRead,
+    StyleCollageStateRead,
+    StyleExplainRead,
+    StyleRead,
+    StyleShareIn,
+    StyleShareRead,
+    StyleShopRead,
+)
+from app.services import ops_notify, style_service
+from app.services.mood import builds as mood_builds
+from app.services.mood import share as mood_share
+from app.services.mood.provider import make_provider as make_mood_provider
 from app.services.stylist import memory as stylist_memory
 
 _log = logging.getLogger(__name__)
@@ -114,10 +132,159 @@ async def shop_row(
 
 
 @router.delete("/profile", status_code=204, response_class=Response)
-async def reset(user: ActiveUser, session: SessionDep, redis: RedisDep) -> Response:
-    """«Сбросить мудборд»: ответы и профиль стираются целиком."""
+async def reset(
+    user: ActiveUser, session: SessionDep, redis: RedisDep, storage: StorageDep
+) -> Response:
+    """«Сбросить мудборд»: ответы, профиль и коллажи стираются целиком (волна 5, 4.3). Лимит
+    сборок не возвращается: он в `feature_usage`."""
+    await mood_builds.lock(session, user.id)
+    # Строки сборок уходят — id задач с её фото больше негде взять: сразу в сводку на удаление
+    # у провайдера (4.4), как при удалении аккаунта.
+    face_ids = await mood_builds.face_request_ids(session, user.id)
+    keys = await mood_builds.purge(session, storage, user.id)
     await style_service.reset(session, redis, user.id)
     await session.commit()
+    for key in keys:
+        with contextlib.suppress(Exception):
+            await storage.delete(key)
+    await mood_builds.queue_delete_requests(redis, face_ids)
+    return Response(status_code=204)
+
+
+# ── Волна 5: коллаж мудборда (`21-wave5-spec.md` шаги 1, 6, 8, 9) ──────────────────────────────
+
+
+def _collage_on() -> None:
+    if not get_settings().mood_collage_enabled:
+        raise AppError("not_found", "Не найдено.", 404)
+
+
+async def _rl(redis: RedisDep, key: str, limit: int) -> None:
+    try:
+        await enforce_fixed(redis, [Window(key, limit, 60)])
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — упавший Valkey ручку не роняет
+        _log.warning("mood rate limit unavailable")
+
+
+@router.get("/collage", response_model=StyleCollageStateRead, dependencies=[Depends(_collage_on)])
+async def collage_state(
+    user: ActiveUser, session: SessionDep, storage: StorageDep
+) -> StyleCollageStateRead:
+    """Живая сборка, иначе последняя готовая; решение по её фото и запас сборок. Запасной путь к
+    сокету: опрос раз в 3 с, пока открыт M10 (1.4)."""
+    return StyleCollageStateRead(**await mood_builds.state(session, storage, get_settings(), user))
+
+
+@router.post(
+    "/collage",
+    response_model=StyleCollageRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(_collage_on)],
+)
+async def collage_start(
+    body: StyleCollageIn,
+    response: Response,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    storage: StorageDep,
+    sm: SessionmakerDep,
+    enqueue: MoodBuildEnqueueDep,
+) -> StyleCollageRead:
+    """Поставить сборку (1.3). Тот же `req_id` — та же сборка (200)."""
+    settings = get_settings()
+    if make_mood_provider(settings) is None:
+        raise mood_builds.MoodUnavailable()
+    await _rl(redis, f"rl:mood:start:{user.id}", 10)
+    build, created = await mood_builds.create(
+        session, redis, settings, user, req_id=body.req_id, trigger=body.trigger, reason=body.reason
+    )
+    read = StyleCollageRead(**await mood_builds.read(session, storage, settings, user, build))
+    await session.commit()
+    if not created:
+        response.status_code = status.HTTP_200_OK
+        return read
+    try:
+        await enqueue(build.id)
+    except Exception:  # noqa: BLE001 — очередь лежит: сборка не повиснет «в работе»
+        _log.warning("mood enqueue failed build=%s", build.id, exc_info=True)
+        async with sm() as s, s.begin():
+            row = await s.get(MoodBuild, build.id, with_for_update=True)
+            if row is not None and row.status == "queued":
+                row.status = "failed"
+                row.error = "enqueue"
+        return read.model_copy(update={"status": "failed", "error": "enqueue"})
+    return read
+
+
+@router.post(
+    "/collage/restore", response_model=StyleCollageRead, dependencies=[Depends(_collage_on)]
+)
+async def collage_restore(
+    body: StyleCollageIn, user: ActiveUser, session: SessionDep, storage: StorageDep
+) -> StyleCollageRead:
+    """«Вернуть прежний» (6.3): без генерации и без счёта."""
+    settings = get_settings()
+    row = await mood_builds.restore_prev(session, user, body.req_id)
+    await mood_builds.prune(session, storage, user.id)
+    read = StyleCollageRead(**await mood_builds.read(session, storage, settings, user, row))
+    await session.commit()
+    return read
+
+
+@router.post("/share", response_model=StyleShareRead, dependencies=[Depends(_collage_on)])
+async def share(
+    body: StyleShareIn,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    storage: StorageDep,
+) -> StyleShareRead:
+    """Картинка для «Поделиться» (шаг 8): подписанная ссылка на 10 минут."""
+    await _rl(redis, f"rl:mood:share:{user.id}", 10)
+    key, face = await mood_share.prepare(session, redis, storage, user, body.kind)
+    return StyleShareRead(
+        url=storage.url(key, ttl_sec=mood_share.SHARE_URL_TTL_SEC),
+        expires_in=mood_share.SHARE_URL_TTL_SEC,
+        face=face,
+    )
+
+
+@router.post(
+    "/collage/report",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(_collage_on)],
+)
+async def report_collage(
+    body: MoodReportIn,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    sm: SessionmakerDep,
+) -> Response:
+    """«Пожаловаться на коллаж» (9.4, Google Play: жалоба на ИИ-контент)."""
+    row, created = await mood_builds.report(
+        session,
+        redis,
+        user_id=user.id,
+        build_id=body.build_id,
+        reason=body.reason,
+        comment=body.comment,
+    )
+    report_id = row.id
+    await session.commit()
+    if created and body.reason in ("someone_else", "indecent"):
+        await ops_notify.send(
+            sm,
+            redis,
+            get_settings(),
+            event=ops_notify.OpsEvent.MOOD_REPORT,
+            entity_id=report_id,
+            payload={"report_id": report_id, "reason": body.reason},
+        )
     return Response(status_code=204)
 
 

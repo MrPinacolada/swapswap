@@ -33,6 +33,7 @@ from app.workers.enqueue import (
     enqueue_daily_render,
     enqueue_look_tryon,
     enqueue_moderation,
+    enqueue_mood_build,
     enqueue_onboarding_tryon,
     enqueue_remoderation,
     enqueue_shop_photos,
@@ -60,6 +61,7 @@ DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Aw
 OnboardingTryonEnqueuer = Callable[[int, int, list[list[object]]], Awaitable[None]]
 #: Волна 4 (1.3): (id ответа Нити) → задача ответа.
 StylistAnswerEnqueuer = Callable[[int], Awaitable[None]]
+MoodBuildEnqueuer = Callable[[int], Awaitable[None]]
 # D-0.36: (connector_key) → ручное снятие фида магазина из CRM; False = arq задачу не принял.
 ShopSyncEnqueuer = Callable[[str], Awaitable[bool]]
 # Владелец 21.09: (product_id) → доготовить ОСТАЛЬНЫЕ кадры карточки по сигналу из ленты.
@@ -119,6 +121,7 @@ _SEED_FORBIDDEN_PATHS = (
     "/users/me/tryon-consent",
     "/users/me/trans-border-consent",
     "/users/me/telegram-consent",
+    "/users/me/mood-face-consent",
     "/users/me/telegram-link-token",
     "/users/me/telegram-link",
 )
@@ -443,6 +446,11 @@ def get_stylist_answer_enqueuer() -> StylistAnswerEnqueuer:
     return enqueue_stylist_answer
 
 
+def get_mood_build_enqueuer() -> MoodBuildEnqueuer:
+    """Волна 5 (1.3): сборка коллажа. Зависимостью, чтобы тесты подменяли очередь."""
+    return enqueue_mood_build
+
+
 def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
     """§3.3: отрисовка образа дня на выбранной модели. Отдельно от примерки: без списания,
     модель постоянная, режим рендера зависит от того, чьё фото."""
@@ -505,6 +513,7 @@ FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_remo
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 TryonSavedEnqueueDep = Annotated[TryonSavedEnqueuer, Depends(get_tryon_saved_enqueuer)]
 StylistAnswerEnqueueDep = Annotated[StylistAnswerEnqueuer, Depends(get_stylist_answer_enqueuer)]
+MoodBuildEnqueueDep = Annotated[MoodBuildEnqueuer, Depends(get_mood_build_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
 OnboardingTryonEnqueueDep = Annotated[
     OnboardingTryonEnqueuer, Depends(get_onboarding_tryon_enqueuer)

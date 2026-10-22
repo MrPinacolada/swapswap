@@ -331,7 +331,7 @@
     "MoodBuild.dc.html": {
       "h": 844,
       "is_interactive": true,
-      "title": "M10 · Собираю",
+      "title": "M10 · Рисую",
       "w": 390,
       "x": 0,
       "y": 37884
@@ -392,14 +392,6 @@
       "x": 750,
       "y": 41496
     },
-    "MoodPhoto.dc.html": {
-      "h": 844,
-      "is_interactive": true,
-      "title": "M11в · Своё фото",
-      "w": 390,
-      "x": 4500,
-      "y": 37884
-    },
     "MoodPhrase.dc.html": {
       "h": 844,
       "is_interactive": true,
@@ -435,7 +427,7 @@
     "MoodResultBottom.dc.html": {
       "h": 844,
       "is_interactive": true,
-      "title": "M11‴ · Уточнить",
+      "title": "M11‴ · Действия и «Уточнить»",
       "w": 390,
       "x": 2250,
       "y": 37884
@@ -809,7 +801,7 @@
     "StyleBuilding.dc.html": {
       "h": 844,
       "is_interactive": true,
-      "title": "10в · Собираю",
+      "title": "10в · Рисую",
       "w": 390,
       "x": 3750,
       "y": 40292
@@ -1393,6 +1385,70 @@
       "w": 390,
       "x": 4500,
       "y": 35476
+    },
+    "MoodResultZero.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11 · Пересборки закончились",
+      "w": 390,
+      "x": 4500,
+      "y": 37884
+    },
+    "MoodShareFace.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11г′ · Поделиться: на коллаже ты",
+      "w": 390,
+      "x": 4500,
+      "y": 40292
+    },
+    "MoodErrorCap.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M12″ · Сборка на паузе",
+      "w": 390,
+      "x": 1500,
+      "y": 41496
+    },
+    "MoodConsent.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M10⁰ · Нарисовать с тобой?",
+      "w": 390,
+      "x": 2250,
+      "y": 41496
+    },
+    "MoodConsentNoPhoto.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M10⁰′ · Своего фото нет",
+      "w": 390,
+      "x": 3000,
+      "y": 41496
+    },
+    "MoodResultStale.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11′ · Ответы поменялись, фото не ушло",
+      "w": 390,
+      "x": 3750,
+      "y": 41496
+    },
+    "MoodReport.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11д · Жалоба на коллаж",
+      "w": 390,
+      "x": 4500,
+      "y": 41496
+    },
+    "MoodReportSent.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "M11д′ · Жалоба: спасибо",
+      "w": 390,
+      "x": 5250,
+      "y": 41496
     }
   },
   "createdOnFiles": {
@@ -1622,7 +1678,6 @@
     "MoodResultBottom.dc.html",
     "MoodMeh.dc.html",
     "MoodWordsSheet.dc.html",
-    "MoodPhoto.dc.html",
     "MoodShare.dc.html",
     "StarsDate.dc.html",
     "StarsDateYear.dc.html",
@@ -1660,7 +1715,15 @@
     "StylistReportThanks.dc.html",
     "StylistLimit.dc.html",
     "StyleNitUnread.dc.html",
-    "StyleExplainMore.dc.html"
+    "StyleExplainMore.dc.html",
+    "MoodResultZero.dc.html",
+    "MoodShareFace.dc.html",
+    "MoodErrorCap.dc.html",
+    "MoodConsent.dc.html",
+    "MoodConsentNoPhoto.dc.html",
+    "MoodResultStale.dc.html",
+    "MoodReport.dc.html",
+    "MoodReportSent.dc.html"
   ],
   "pages": [],
   "title": "SWAP: новый акцент"

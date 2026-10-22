@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiUrl } from '../../api/client';
 import { NIGHT } from '../../components/onboarding2/Wheel';
 import { Img } from '../../components/ui/Img';
+import { isLive } from '../../lib/moodCollage';
 import { track } from '../../lib/telemetry';
 import { moodProgress } from '../../lib/moodProgress';
 import { hasUnread, roseQuote } from '../../lib/stylist';
@@ -40,6 +41,10 @@ export function StyleScreen() {
   // обновление: анкету и знак меняют соседние экраны.
   const style = useStyleTab((s) => s.style);
   const stars = useStyleTab((s) => s.stars);
+  const collage = useStyleTab((s) => s.collage);
+  // Волна 5: коллаж рисуется (10в) — карточка «Рисую» с «Смотреть»; готов — картинка вместо досок.
+  const live = collage && collage !== 'off' && isLive(collage.collage) ? collage.collage : null;
+  const done = collage && collage !== 'off' && collage.collage?.status === 'done' ? collage.collage.image_url : null;
   // Первый запуск без связи и без кэша — не вечные заглушки, а «Повторить» (гейт tester 21.10, L-9).
   const [failed, setFailed] = useState(false);
   const reload = useCallback(() => {
@@ -79,8 +84,10 @@ export function StyleScreen() {
       ) : null}
       {style == null ? (
         <Placeholder variant="mood" />
+      ) : live ? (
+        <MoodCard state={style} drawing onOpen={() => nav.navigate('MoodBuild', { buildId: live.build_id })} />
       ) : built ? (
-        <MoodBuilt state={style} onOpen={openMood} />
+        <MoodBuilt state={style} image={done} onOpen={openMood} />
       ) : (
         <MoodCard state={style} onOpen={openMood} />
       )}
@@ -172,8 +179,17 @@ function Placeholder({ variant }: { variant: 'mood' | 'night' }) {
   );
 }
 
-function MoodCard({ state, onOpen }: { state: StyleState | null; onOpen: () => void }) {
-  const partial = state?.stage === 'partial';
+function MoodCard({
+  state,
+  onOpen,
+  drawing = false,
+}: {
+  state: StyleState | null;
+  onOpen: () => void;
+  /** 10в: коллаж рисуется — «Рисую твой мудборд», «Смотреть», без полоски шагов. */
+  drawing?: boolean;
+}) {
+  const partial = !drawing && state?.stage === 'partial';
   // Общий счёт по всем шагам: доски и вопросы после них (владелец 21.10).
   const prog = state ? moodProgress(state) : null;
   const left = prog ? Math.max(0, prog.total - prog.done) : 0;
@@ -196,11 +212,13 @@ function MoodCard({ state, onOpen }: { state: StyleState | null; onOpen: () => v
           <Text style={styles.moodTitle}>Мудборд</Text>
         </View>
         <Text style={styles.moodText}>
-          {partial
-            ? ready
-              ? 'Всё отвечено. Осталось собрать.'
-              : `Пройдено ${prog?.done ?? 0} из ${prog?.total ?? 0} шагов. Ответы сохранены.`
-            : '10 досок свайпом и пара вопросов. Коллаж из твоих вещей.'}
+          {drawing
+            ? 'Рисую твой мудборд. Пришлю, когда будет готов.'
+            : partial
+              ? ready
+                ? 'Всё отвечено. Осталось собрать.'
+                : `Пройдено ${prog?.done ?? 0} из ${prog?.total ?? 0} шагов. Ответы сохранены.`
+              : '10 досок свайпом и пара вопросов. Нарисую твой коллаж.'}
         </Text>
         {partial ? (
           <View style={styles.track}>
@@ -209,7 +227,7 @@ function MoodCard({ state, onOpen }: { state: StyleState | null; onOpen: () => v
         ) : null}
         <View style={styles.darkBtn}>
           <Text style={styles.darkBtnText}>
-            {ready ? 'Собрать' : partial ? `Продолжить · осталось ${left}` : 'Собрать · 4 минуты'}
+            {drawing ? 'Смотреть' : ready ? 'Собрать' : partial ? `Продолжить · осталось ${left}` : 'Собрать · 4 минуты'}
           </Text>
         </View>
       </View>
@@ -217,14 +235,21 @@ function MoodCard({ state, onOpen }: { state: StyleState | null; onOpen: () => v
   );
 }
 
-function MoodBuilt({ state, onOpen }: { state: StyleState; onOpen: () => void }) {
+function MoodBuilt({ state, image, onOpen }: { state: StyleState; image: string | null; onOpen: () => void }) {
   const profile = state.profile!;
   const boards = profile.boards.slice(0, 3);
   return (
     <View style={styles.builtWrap}>
-      {/* Слот коллажа (волна 5): до генерации — её понравившиеся доски. */}
-      <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel="Открыть мудборд" style={styles.collage}>
-        {boards[0] ? (
+      {/* Слот коллажа: нарисованный коллаж (волна 5), до него — её понравившиеся доски. */}
+      <Pressable
+        onPress={onOpen}
+        accessibilityRole="button"
+        accessibilityLabel="Открыть мудборд"
+        style={[styles.collage, image != null && styles.collageImage]}
+      >
+        {image ? (
+          <Img uri={image} style={styles.tileFull} contentFit="cover" />
+        ) : boards[0] ? (
           <Img uri={apiUrl(boards[0].img)} style={boards.length > 1 ? styles.tileBig : styles.tileFull} contentFit="cover" />
         ) : null}
         {boards.length > 1 ? (
@@ -396,6 +421,7 @@ const styles = StyleSheet.create({
     borderColor: '#e6d6dc',
     overflow: 'hidden',
   },
+  collageImage: { padding: 0 },
   tileFull: { flex: 1, borderRadius: 10 },
   tileBig: { flex: 1.1, borderRadius: 10 },
   tileCol: { flex: 1, gap: 8 },
