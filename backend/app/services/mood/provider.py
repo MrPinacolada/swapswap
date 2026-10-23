@@ -27,7 +27,7 @@ from redis.asyncio import Redis
 from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.services.autopost import gpt_image
-from app.services.mood import consts
+from app.services.mood import ai_xmp, consts
 
 _log = logging.getLogger("swap.mood.provider")
 
@@ -118,13 +118,13 @@ def _usd_micro(raw: Any) -> int:
 
 
 def normalize_image(data: bytes) -> tuple[bytes, int, int]:
-    """Картинка провайдера → JPEG q90 без метаданных. Нечитаемое — `ImageError(bad_image)`:
-    деньги ушли, картинки нет."""
+    """Картинка провайдера → JPEG q90 без чужих метаданных, с нашей меткой ИИ в XMP. Нечитаемое —
+    `ImageError(bad_image)`: деньги ушли, картинки нет."""
     try:
         with Image.open(io.BytesIO(data)) as src:
             im = ImageOps.exif_transpose(src).convert("RGB")
             out = io.BytesIO()
-            im.save(out, format="JPEG", quality=90, optimize=True)
+            im.save(out, format="JPEG", quality=90, optimize=True, xmp=ai_xmp())
             return out.getvalue(), im.width, im.height
     except Exception as exc:  # noqa: BLE001 — любой мусор вместо картинки
         raise ImageError("bad_image", charged=True) from exc

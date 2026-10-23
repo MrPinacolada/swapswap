@@ -83,6 +83,17 @@ def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s, "mood_image_provider", "stub")
 
 
+@pytest.fixture(autouse=True)
+def _collage_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверка коллажа по умолчанию ответила «чисто»: без ответа коллаж с её лицом не показывается
+    (владелец 23.10), а в тестах Anthropic нет. Тесты брака и сбоя проверки подменяют её сами."""
+
+    async def _clean(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+        return mood_prompt.Verdict("none", False, False, False, False), None
+
+    monkeypatch.setattr(mood_prompt, "check", _clean)
+
+
 @pytest.fixture
 async def redis() -> Any:
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)

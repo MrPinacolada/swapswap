@@ -299,6 +299,8 @@ class AdminMoodReportItem(BaseModel):
     reason: str
     comment: str | None
     image_url: str | None
+    #: На коллаже её лицо, а смотрит не супер-админ: ссылки нет (владелец 23.10, как D-182).
+    image_hidden: bool = False
     face_used: bool
     model: str | None
     status: str

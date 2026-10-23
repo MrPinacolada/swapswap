@@ -148,6 +148,11 @@ const router = createRouter({
       meta: { title: 'Приглашение' satisfies MetaTitle, robots: 'noindex, nofollow' },
     },
     { path: '/oferta', redirect: '/legal/oferta' },
+    // Ссылки с картинок шеринга (волна 5, 8.2). На проде их перекидывает nginx до загрузки страницы —
+    // так метки видит первый просмотр Метрики. Здесь — запасной путь для дев-сервера: без него
+    // catch-all ниже унёс бы на главную без меток.
+    { path: '/m', redirect: { path: '/', query: { utm_source: 'app_share', utm_campaign: 'mood' } } },
+    { path: '/z', redirect: { path: '/', query: { utm_source: 'app_share', utm_campaign: 'stars' } } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
   scrollBehavior(to, from, savedPosition) {

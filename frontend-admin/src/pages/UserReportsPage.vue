@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { listUserReports, resolveUserReport } from '../api/userReports'
+import MoodReportsTab from '../components/MoodReportsTab.vue'
 import StylistReportsTab from '../components/StylistReportsTab.vue'
 import { SubNav, type SubNavItem } from '../components/ui'
 import { fmtDate } from '../lib/format'
@@ -11,17 +12,20 @@ import type { AdminUserReportItem, UserReportReason, UserReportResolution } from
 
 // D-63: очередь жалоб на пользователей. Открытые по умолчанию; сортировку задаёт бэк
 // (больше уникальных репортёров на цель — выше, потом новизна). Вкладка «Нить» (волна 4, 5.3) —
-// жалобы на ответы Нити, своя очередь; раздел в адресе (`?section=`), как вкладки «Моды».
-type Section = 'people' | 'stylist'
+// жалобы на ответы Нити, своя очередь; «Мудборд» (волна 5, 9.4) — жалобы на коллаж. Раздел в адресе
+// (`?section=`), как вкладки «Моды».
+type Section = 'people' | 'stylist' | 'mood'
 const route = useRoute()
 const router = useRouter()
-const section = ref<Section>(route.query.section === 'stylist' ? 'stylist' : 'people')
+const pick = (v: unknown): Section => (v === 'stylist' || v === 'mood' ? v : 'people')
+const section = ref<Section>(pick(route.query.section))
 const sections: SubNavItem[] = [
   { key: 'people', label: 'Люди' },
   { key: 'stylist', label: 'Нить' },
+  { key: 'mood', label: 'Мудборд' },
 ]
 function setSection(next: string): void {
-  section.value = next === 'stylist' ? 'stylist' : 'people'
+  section.value = pick(next)
   void router.replace({ query: section.value === 'people' ? {} : { section: section.value } })
 }
 
@@ -117,6 +121,7 @@ async function resolve(r: AdminUserReportItem, resolution: UserReportResolution)
   />
 
   <StylistReportsTab v-if="section === 'stylist'" />
+  <MoodReportsTab v-else-if="section === 'mood'" />
   <div v-else-if="loading" class="row"><div class="spinner" /></div>
   <div v-else-if="!reports.length" class="empty">
     {{ tab === 'resolved' ? 'Решённых жалоб нет.' : 'Открытых жалоб нет.' }}

@@ -580,6 +580,11 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                                 tout=chk.output_tokens,
                             )
                         )
+                if face_copy and not verdict.checked and provider.name != "stub":
+                    # Коллаж с её лицом без проверки не показываем (владелец 23.10, security L-4):
+                    # проверка не ответила — сборка «не собрался», лимит не тратится, генерация
+                    # оплачена. Заглушка никуда фото не шлёт, на деве проверки может не быть.
+                    raise ImageError("check")
                 if not verdict.hard:
                     break
                 _log.info("mood build=%s: брак на попытке %s", build_id, attempt + 1)

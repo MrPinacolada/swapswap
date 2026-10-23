@@ -3,6 +3,9 @@
 Очередь жалоб на коллаж: превью подписанной ссылкой, причина, комментарий, «Разобрано» и
 «Исправлено», заметка. Только модератор и выше; просмотр очереди (с id снимков — там бывает её
 лицо) и каждый разбор пишутся в журнал CRM. Ручки работают при любом `MOOD_COLLAGE_ENABLED`.
+
+Коллаж с её лицом видит только супер-админ (владелец 23.10, как фото анкеты D-182): модератору
+приходит жалоба без ссылки и с `image_hidden`.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from app.schemas.style import (
     AdminMoodReportList,
     AdminMoodReportResolveIn,
 )
+from app.services import admin_account_service
 from app.services.mood import builds as mood_builds
 from app.services.storage import StorageProvider
 
@@ -29,9 +33,10 @@ router = APIRouter(prefix="/admin/mood-reports", tags=["admin"])
 PREVIEW_TTL_SEC = 600
 
 
-def _item(row: MoodReport, storage: StorageProvider) -> AdminMoodReportItem:
+def _item(row: MoodReport, storage: StorageProvider, sees_face: bool) -> AdminMoodReportItem:
     url = None
-    if row.collage_key:
+    hidden = row.face_used and not sees_face
+    if row.collage_key and not hidden:
         try:
             url = storage.url(row.collage_key, ttl_sec=PREVIEW_TTL_SEC)
         except Exception:  # noqa: BLE001 — объект мог уйти со сборкой; жалоба остаётся
@@ -43,6 +48,7 @@ def _item(row: MoodReport, storage: StorageProvider) -> AdminMoodReportItem:
         reason=row.reason,
         comment=row.comment,
         image_url=url,
+        image_hidden=hidden,
         face_used=row.face_used,
         model=row.model,
         status=row.status,
@@ -70,8 +76,9 @@ async def list_reports(
         moderator_ip=client_ip(request, get_settings())[:45],
     )
     await session.commit()  # запись журнала просмотров
+    sees_face = admin_account_service.is_superadmin(mod, get_settings())
     return AdminMoodReportList(
-        items=[_item(r, storage) for r in rows], total=total, page=page, limit=limit
+        items=[_item(r, storage, sees_face) for r in rows], total=total, page=page, limit=limit
     )
 
 
@@ -94,4 +101,4 @@ async def resolve_report(
     )
     await session.commit()
     await session.refresh(row)
-    return _item(row, storage)
+    return _item(row, storage, admin_account_service.is_superadmin(mod, get_settings()))

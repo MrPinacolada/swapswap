@@ -4,6 +4,10 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
+  "redirects": [
+    { "source": "/m", "destination": "/?utm_source=app_share&utm_campaign=mood", "permanent": false },
+    { "source": "/z", "destination": "/?utm_source=app_share&utm_campaign=stars", "permanent": false }
+  ],
   "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }],
   "headers": [
     {

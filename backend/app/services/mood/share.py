@@ -26,6 +26,7 @@ from app.core.errors import AppError
 from app.models.new_accent import StyleProfile
 from app.models.user import User
 from app.services.autopost.geometry import FONTS, FONTS_DIR
+from app.services.mood import ai_xmp
 from app.services.storage import StorageProvider
 
 W: Final = 1080
@@ -149,9 +150,13 @@ def _footer(draw: ImageDraw.ImageDraw, link: str, ink: tuple[int, int, int]) -> 
     _centered(draw, FOOT_LINK, link, _font("golos-500", 30), ink)
 
 
-def _jpeg(im: Image.Image) -> bytes:
+def _jpeg(im: Image.Image, xmp: bytes | None = None) -> bytes:
     out = io.BytesIO()
-    im.save(out, format="JPEG", quality=90, optimize=True)  # без EXIF: новая картинка
+    # Без EXIF: новая картинка. У мудборда — метка ИИ в XMP (`ai_xmp`), у карты знака её нет.
+    if xmp:
+        im.save(out, format="JPEG", quality=90, optimize=True, xmp=xmp)
+    else:
+        im.save(out, format="JPEG", quality=90, optimize=True)
     return out.getvalue()
 
 
@@ -175,7 +180,7 @@ def render_mood(collage: bytes, words: Sequence[str], palette: Sequence[str]) ->
     if palette:
         _swatches(draw, y + 40, palette, bg)
     _footer(draw, f"{MOOD_LINK} · {AI_LABEL}", ink)
-    return _jpeg(im)
+    return _jpeg(im, ai_xmp(composite=True))
 
 
 def render_stars(

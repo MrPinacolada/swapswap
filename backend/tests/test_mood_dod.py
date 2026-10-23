@@ -66,6 +66,17 @@ def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s, "mood_image_provider", "stub")
 
 
+@pytest.fixture(autouse=True)
+def _collage_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверка коллажа по умолчанию ответила «чисто»: без ответа коллаж с её лицом не показывается
+    (владелец 23.10), а в тестах Anthropic нет. Тесты брака и сбоя проверки подменяют её сами."""
+
+    async def _clean(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+        return mood_prompt.Verdict("none", False, False, False, False), None
+
+    monkeypatch.setattr(mood_prompt, "check", _clean)
+
+
 @pytest.fixture
 async def redis() -> Any:
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
@@ -643,3 +654,100 @@ async def test_own_words_reach_the_writer_fenced(sm: SM) -> None:
         r"</question id=\1>",
         block,
     ), block
+
+
+# ── решения владельца 23.10: коллаж с лицом в CRM, метка ИИ ──────────────────────────────────
+
+
+async def test_crm_shows_face_collage_only_to_superadmin(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+    checked_ok: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = await _her(sm, mem_storage, "+79000006060", "tryon/dod-crm.jpg")
+    mod = await _user(sm, "+79000006061", moderator=True)
+    boss = await _user(sm, "+79000006062", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", boss)
+    got = await _build(api, sm, redis, mem_storage, uid, Recording())
+    assert got["collage"]["face"] is True
+    r = await api.post(
+        "/style/collage/report",
+        json={"build_id": got["collage"]["build_id"], "reason": "not_me"},
+        headers=_auth(uid),
+    )
+    assert r.status_code == 204
+
+    seen = (await api.get("/admin/mood-reports", headers=_auth(mod))).json()["items"][0]
+    assert (seen["face_used"], seen["image_hidden"], seen["image_url"]) == (True, True, None)
+    report_id = seen["id"]
+    r = await api.post(
+        f"/admin/mood-reports/{report_id}/resolve",
+        json={"status": "reviewed", "note": None},
+        headers=_auth(mod),
+    )
+    assert r.status_code == 200 and r.json()["image_url"] is None
+
+    boss_view = (await api.get("/admin/mood-reports?status=reviewed", headers=_auth(boss))).json()
+    item = boss_view["items"][0]
+    assert item["image_hidden"] is False and item["image_url"].startswith("memory://mood/")
+
+
+async def test_collage_and_story_carry_ai_marker(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+) -> None:
+    import io
+
+    from PIL import Image
+
+    uid = await _user(sm, "+79000006063")
+    await _profile(sm, uid)
+    got = await _build(api, sm, redis, mem_storage, uid)
+    collage = mem_storage.store[got["collage"]["image_url"].removeprefix("memory://")]
+    share = (await api.post("/style/share", json={"kind": "mood"}, headers=_auth(uid))).json()
+    story = mem_storage.store[share["url"].removeprefix("memory://")]
+    for blob, kind in (
+        (collage, b"/trainedAlgorithmicMedia<"),
+        (story, b"compositeWithTrainedAlgorithmicMedia"),
+    ):
+        with Image.open(io.BytesIO(blob)) as im:
+            xmp = im.info.get("xmp") or b""
+            assert kind in (xmp if isinstance(xmp, bytes) else xmp.encode())
+            assert not dict(im.getexif())
+
+
+async def test_face_collage_without_check_is_not_shown(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+    checked_ok: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверка коллажа не ответила: с её лицом — «не собрался» без счёта, без лица — показываем."""
+
+    async def _down(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+        return mood_prompt.SKIPPED, None
+
+    monkeypatch.setattr(mood_prompt, "check", _down)
+    uid = await _her(sm, mem_storage, "+79000006070", "tryon/dod-chk.jpg")
+    got = await _build(api, sm, redis, mem_storage, uid, Recording())
+    assert (got["collage"]["status"], got["collage"]["error"], got["gen_left"]) == (
+        "failed",
+        "check",
+        3,
+    )
+    assert not [k for k in mem_storage.store if k.startswith("mood/")]
+
+    plain = await _user(sm, "+79000006071")
+    await _profile(sm, plain)
+    got = await _build(api, sm, redis, mem_storage, plain, Recording())
+    assert got["collage"]["status"] == "done"

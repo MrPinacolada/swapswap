@@ -81,6 +81,20 @@ def topbar(left="", right="Готово", href="StyleDone.dc.html", back=None):
     )
 
 
+def navbar(title, back, color=INK):
+    """Шапка как у `Screen` в приложении (владелец 23.10: «нет паттерна, где стрелка над текстом»):
+    «‹» в коробке 24×32 и заголовок 21/26 одной строкой, поля 12 сверху и снизу."""
+    return (
+        '<div style="position: relative; flex: none; display: flex; align-items: center; gap: 8px; '
+        f'padding: 12px 0; margin-left: -4px; color: {color}"><a href="{back}" aria-label="Назад" '
+        'style="flex: none; width: 24px; height: 32px; display: flex; align-items: center; color: inherit">'
+        '<span aria-hidden="true" style="width: 10px; height: 10px; margin-left: 2px; box-sizing: border-box; '
+        'border-bottom: 2.5px solid currentColor; border-left: 2.5px solid currentColor; transform: rotate(45deg)">'
+        "</span></a><h1 style=\"margin: 0; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; "
+        f'letter-spacing: -0.6px; font-size: 21px; line-height: 26px; white-space: nowrap; color: inherit">{title}</h1></div>'
+    )
+
+
 def h1(text, top=0):
     return (
         f'<h1 style="margin: {top}px 0 0; font-family: Unbounded, \'Golos Text\', system-ui, sans-serif; '
@@ -191,12 +205,11 @@ def segment(with_photo=True, disabled=False):
 
 
 def quiet_links():
+    """«Пожаловаться на коллаж» ушла со страницы в шторку 👎 (владелец 23.10)."""
     return (
-        '<div style="display: flex; justify-content: space-between; margin-top: 4px">'
+        '<div style="display: flex; margin-top: 4px">'
         f'<a href="MoodResult.dc.html" style="min-height: 44px; display: flex; align-items: center; font-size: 14px; '
-        f'font-weight: 600; color: {ROSE}; text-decoration: none">Вернуть прежний</a>'
-        f'<a href="MoodReport.dc.html" style="min-height: 44px; display: flex; align-items: center; font-size: 14px; '
-        f'font-weight: 600; color: {MUTED}; text-decoration: none">Пожаловаться на коллаж</a></div>'
+        f'font-weight: 600; color: {ROSE}; text-decoration: none">Вернуть прежний</a></div>'
     )
 
 
@@ -250,17 +263,16 @@ def refine(zero=False):
         + REFINE_LIST
         + '<div style="display: flex; align-items: center; justify-content: space-between; min-height: 44px; '
         f'margin-top: 6px"><span style="font-size: 13px; line-height: 18px; color: {MUTED}">{left}</span>{rebuild}</div>'
-        + f'<p style="margin: 0; text-align: center; font-size: 12px; line-height: 16px; color: {MUTED}">Коллаж рисует '
-        "нейросеть по твоим ответам</p>"
     )
 
 
 def result(offset=0, zero=False, top_extra="", note=None):
     inner = (
-        topbar("Твой мудборд")
+        navbar("Твой мудборд", "StyleDone.dc.html")
         + top_extra
         + collage()
-        + ai_note(note or "Иллюстрация ИИ, не точное отражение")
+        # Метку «Иллюстрация ИИ» владелец снял 23.10; строка — только «нарисовала без твоего фото».
+        + (ai_note(note) if note else "")
         + words_and_palette()
         + actions(zero)
         + refine(zero)
@@ -310,6 +322,8 @@ def meh_sheet():
         f'<span style="font-size: 13px; line-height: 18px; color: {MUTED}">Осталось 2 пересборки</span>'
         f'<a href="MoodResult.dc.html" style="min-height: 44px; display: flex; align-items: center; font-size: 15px; '
         f'font-weight: 600; color: {ROSE}; text-decoration: none">Только отметить</a></div>'
+        f'<a href="MoodReport.dc.html" style="align-self: center; min-height: 44px; display: flex; align-items: center; '
+        f'font-size: 14px; font-weight: 600; color: {MUTED}; text-decoration: none">Пожаловаться на коллаж</a>'
     )
     return sheet("Что не так?", body)
 
@@ -362,10 +376,26 @@ CHECK = (
 )
 
 
+def app_btn(text, href, ghost=False, dim=False):
+    """`Button` приложения: основная — графит 54 с радиусом 13, обводка — 1,5 цвета primaryDeep
+    (как «Подходит / Другое фото» на фото онбординга). Бледная — `looksDisabled`, тап не молчит."""
+    look = (
+        f"background: transparent; box-shadow: inset 0 0 0 1.5px {ROSE}; color: {ROSE}"
+        if ghost
+        else "background: #232323; color: #ffffff"
+    )
+    extra = ' aria-disabled="true"' if dim else ""
+    return (
+        f'<a href="{href}"{extra} style="flex: none; min-height: 54px; display: flex; align-items: center; '
+        "justify-content: center; border-radius: 13px; text-decoration: none; font-size: 16px; font-weight: 600; "
+        f'{look}{"; opacity: .4" if dim else ""}">{text}</a>'
+    )
+
+
 def consent(with_photo=True):
-    """M10⁰ после `impeccable bolder` 22.10 («максимально тупой экран»): выбор и есть содержимое —
-    две равные плитки на всю высоту, каждая показывает, что получится (её фото / пример коллажа без
-    фото), подписи-кнопки у большого пальца. Без фото левая плитка — «Добавить фото», подпись бледная."""
+    """M10⁰ на каркасе приложения (владелец 23.10): шапка `Screen` «‹ заголовок», над кнопками — что
+    получится (её фото и пример без фото, с подписями), кнопки `Button`: основная «С моим фото» и обводка
+    «Без фото». Без своего фото основная бледная и ведёт добавить фото, левая плитка — «Добавить фото»."""
     if with_photo:
         left = (
             f'<img src="{HER}" alt="Твоё фото" style="width: 100%; height: 100%; object-fit: cover; '
@@ -384,30 +414,30 @@ def consent(with_photo=True):
             f'<span style="font-size: 15px; font-weight: 600; color: {INK}">Добавить фото</span>'
             f'<span style="font-size: 13px; line-height: 17px; color: {MUTED}">Во весь рост, где ты одна</span></a>'
         )
-        frame_l = f"box-shadow: inset 0 0 0 1.5px {DIM}; border: 0; outline: 1.5px dashed {DIM}; outline-offset: -1.5px"
+        frame_l = f"outline: 1.5px dashed {DIM}; outline-offset: -1.5px"
 
-    def col(frame_html, frame_style, label, locked=False):
-        ring = DIM if locked else INK
-        color = MUTED if locked else INK
+    def col(frame_html, frame_style, caption):
         return (
-            '<div style="flex: 1; display: flex; flex-direction: column; gap: 8px">'
+            '<div style="flex: 1; display: flex; flex-direction: column; gap: 6px">'
             f'<div style="position: relative; flex: 1; border-radius: 16px; overflow: hidden; {frame_style}">'
             f"{frame_html}</div>"
-            '<a href="MoodBuild.dc.html" style="flex: none; height: 48px; display: flex; align-items: center; '
-            f"justify-content: center; border-radius: 13px; background: {SURF}; box-shadow: inset 0 0 0 1.5px {ring}; "
-            f'font-size: 15px; font-weight: 600; color: {color}; text-decoration: none">{label}</a></div>'
+            f'<span style="text-align: center; font-size: 13px; line-height: 18px; color: {MUTED}">{caption}</span></div>'
         )
 
     right = '<img src="mood/collage-example.jpg" alt="Пример коллажа без фото" style="width: 100%; height: 100%; object-fit: cover">'
     body = (
-        topbar(back="MoodColors.dc.html", right="")
-        + h1("Нарисовать с тобой?")
-        + lead("С твоим фото на коллаже будешь ты. Без него нарисую девушку в твоём стиле.")
-        + '<div style="flex: 1; min-height: 0; margin-top: 22px; display: flex; gap: 12px">'
-        + col(left, frame_l, "С моим фото", locked=not with_photo)
-        + col(right, "background: #ece0e5", "Без фото")
+        navbar("Нарисовать с тобой?", "MoodColors.dc.html")
+        + f'<p style="margin: 0; font-size: 15px; line-height: 21px; color: {MUTED}; text-wrap: pretty">С твоим фото '
+        "на коллаже будешь ты. Без него нарисую девушку в твоём стиле.</p>"
+        + '<div style="flex: 1; min-height: 0; margin-top: 18px; display: flex; gap: 12px">'
+        + col(left, frame_l, "Твоё фото")
+        + col(right, "background: #ece0e5", "Пример без фото")
         + "</div>"
-        + f'<p style="margin: 14px 0 0; text-align: center; font-size: 13px; line-height: 18px; color: {MUTED}">'
+        + '<div style="margin-top: 20px; display: flex; flex-direction: column; gap: 10px">'
+        + app_btn("С моим фото", "MoodBuild.dc.html" if with_photo else "Fit.dc.html", dim=not with_photo)
+        + app_btn("Без фото", "MoodBuild.dc.html", ghost=True)
+        + "</div>"
+        + f'<p style="margin: 12px 0 0; text-align: center; font-size: 13px; line-height: 18px; color: {MUTED}">'
         "Передумаешь, поменяешь в профиле.</p>"
     )
     title = "Мудборд: нарисовать с тобой?" if with_photo else "Мудборд: нарисовать с тобой, фото нет"
@@ -603,8 +633,7 @@ def share(face=False):
         'style="width: 100%; height: 100%; object-fit: cover"></div>'
     )
     body = (
-        topbar(right="Закрыть", href="MoodResult.dc.html", back="MoodResult.dc.html")
-        + h1("Поделиться мудбордом", top=4)
+        navbar("Поделиться мудбордом", "MoodResult.dc.html")
         + preview
         + note
         + f'<div style="margin-top: auto; padding-top: 12px">{btn_fill("Поделиться", "MoodResult.dc.html", SHARE_ICON, top=0)}</div>'
@@ -615,7 +644,7 @@ def share(face=False):
 def stars_share():
     s = rd("StarsShare.dc.html")
     if "mood/share-stars.jpg" in s:
-        return s
+        return stars_header(s)
     s = s.replace(
         "Картинка без твоих данных: знак, вкус, палитра и вещи.", "Без имени, номера и даты рождения."
     )
@@ -632,7 +661,17 @@ def stars_share():
         '0 0 0 1px rgba(244,234,235,.08)"><img src="mood/share-stars.jpg" alt="Картинка для сторис: знак, вкус, '
         'палитра, SWAP" style="width: 100%; height: 100%; object-fit: cover"></div>'
     )
-    return s[:i] + preview + s[j:]
+    return stars_header(s[:i] + preview + s[j:])
+
+
+def stars_header(s):
+    """Шапка «‹ заголовок» одной строкой, как у `Screen`, ночным цветом; «Закрыть» снято (владелец 23.10)."""
+    if "margin-left: -4px; color: #F4EAEB" in s:
+        return s
+    a = s.index('<div style="position: relative; display: flex; align-items: center; justify-content: space-between; '
+                'margin-top: 4px; min-height: 44px">')
+    b = s.index("Поделиться картой знака</h1>", a) + len("Поделиться картой знака</h1>")
+    return s[:a] + navbar("Поделиться картой знака", "StarsCard.dc.html", color="#F4EAEB") + s[b:]
 
 
 # ── сборка ───────────────────────────────────────────────────────────────────────────────────
