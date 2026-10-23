@@ -32,7 +32,7 @@ import type { ModelPhotoHandle } from '../../components/wardrobe/ModelPhotoSheet
 import { ModelPhotoSheet } from '../../components/wardrobe/ModelPhotoSheet';
 import type { ModelPickerHandle } from '../../components/wardrobe/ModelPickerScreen';
 import { ModelPickerScreen } from '../../components/wardrobe/ModelPickerScreen';
-import { pointsLabel } from '../../lib/format';
+import { pluralRu, pointsLabel } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { unregisterForPush } from '../../lib/registerForPush';
@@ -40,6 +40,9 @@ import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram
 import { tryOnFigureLine, wardrobeFetchFailure, WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { WardrobeFetchFailure } from '../../lib/wardrobe';
 import { NEW_ACCENT } from '../../lib/newAccent';
+import { accessLine, nextLine, tryonsLeft } from '../../lib/access';
+import { ACCESS_COPY } from '../../lib/payments';
+import { useAccess } from '../../store/access';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { confirmDialog } from '../../store/dialog';
@@ -53,6 +56,7 @@ import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { TryOnModel } from '../../types/wardrobe';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
+import { openAccess } from '../../lib/accessOpen';
 
 /** «1 вещь / 2 вещи / 5 вещей» — RU plural for the «Мои вещи» row subtitle. */
 function pluralItems(n: number): string {
@@ -179,6 +183,13 @@ export function ProfileScreen() {
   // D-72: непрочитанный ответ команды на обращение. Флаг серверный (курсор переживает
   // переустановку и второе устройство), поэтому освежаем его на фокусе, а не помним локально.
   const feedbackUnread = useFeedbackUnread((s) => s.unread);
+  // Волна 6 (P1): строка «Доступ» — срок, оплаченный вперёд, остаток примерок; тап — экран доступа.
+  const access = useAccess((s) => s.features);
+  useFocusEffect(
+    useCallback(() => {
+      if (NEW_ACCENT) void useAccess.getState().refresh();
+    }, []),
+  );
   const refreshFeedbackUnread = useFeedbackUnread((s) => s.refresh);
   useFocusEffect(
     useCallback(() => {
@@ -693,6 +704,36 @@ export function ProfileScreen() {
               </Pressable>
             </>
           ) : null}
+
+          {NEW_ACCENT && access && (access.access_on || access.plan !== 'free') ? (
+            <>
+              <View style={styles.dividerContent} />
+              <Pressable
+                style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
+                onPress={() => void openAccess(nav, { trigger: 'profile' })}
+                accessibilityRole="button"
+                accessibilityLabel={`Доступ. ${accessLine(access) ?? 'Бесплатный доступ'}`}
+              >
+                <View style={styles.contentIcon}>
+                  <Ionicons name="sparkles-outline" size={20} color={color.primaryDeep} />
+                </View>
+                <View style={styles.rowInfo}>
+                  <Text style={styles.rowTitle}>{accessLine(access) ?? 'Бесплатный доступ'}</Text>
+                  <Text style={styles.rowSub} numberOfLines={2}>
+                    {access.plan === 'free'
+                      ? ACCESS_COPY.profileFree
+                      : [nextLine(access), `ещё ${tryonsLabel(tryonsLeft(access) ?? 0)}`]
+                          .filter(Boolean)
+                          .join(' · ')}
+                  </Text>
+                </View>
+                {access.access_on && access.plan !== 'free' && !access.next_plan ? (
+                  <Text style={styles.accessAction}>{ACCESS_COPY.renew}</Text>
+                ) : null}
+                <View style={styles.chevron} />
+              </Pressable>
+            </>
+          ) : null}
         </View>
 
         {/* Настройки/поддержка — одной лёгкой плашкой (мут-иконки, 16/medium, плотнее), чтобы
@@ -909,6 +950,10 @@ export function ProfileScreen() {
   );
 }
 
+function tryonsLabel(n: number): string {
+  return `${n} ${pluralRu(n, 'примерка', 'примерки', 'примерок')}`;
+}
+
 const styles = StyleSheet.create({
   body: { padding: space.gutter, gap: 16 },
 
@@ -1053,6 +1098,7 @@ const styles = StyleSheet.create({
   figureThumbImg: { width: '100%', height: '100%' },
   figureLineSkeleton: { marginTop: 5 },
   rowTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 17 },
+  accessAction: { marginRight: 6, color: color.primaryDeep, fontFamily: font.semibold, fontSize: 15 },
   rowSub: { color: color.muted, fontFamily: font.medium, fontSize: 13, marginTop: 2 },
   dividerContent: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 72 },
   // Настройка-строки — легче (мут-глиф без кружка, 16/medium, плотнее): читается как «настройки».

@@ -1,3 +1,4 @@
+import type { AccessParams } from '../lib/access';
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { ProductOpenSource } from '../lib/funnelEvents';
@@ -105,6 +106,9 @@ export type RootStackParamList = {
   MoodBuild: { buildId: number } | { trigger: CollageTrigger; reason: CollageReason | null; reqId: string };
   // M11г / Z4: картинка для сторис.
   MoodShare: { kind: 'mood' | 'stars' };
+  // Волна 6: доступ на 30 дней — на Android оплата (A1), на iOS экран бота (I1). `photo` — её образ
+  // на ней для кадра сверху (с «Сегодня»); нет — экран без картинки.
+  Access: AccessParams;
   // 10г «Что учитываю в образах».
   StyleExplain: undefined;
   // Волна 4: Нить. `context` — вопрос про образ дня или свою вещь (полоса над полем, 12з / 12ж).

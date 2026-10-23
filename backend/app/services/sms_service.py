@@ -13,6 +13,7 @@ import hmac
 import logging
 import re
 import secrets
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 import httpx
@@ -25,6 +26,9 @@ _log = logging.getLogger("swap.sms")
 
 _PHONE_RE = re.compile(r"^\+[1-9]\d{9,14}$")
 _DAY_SEC = 86_400
+#: Код в привязанный Telegram (волна 6, 4.3): свой кулдаун и суточный кап — константы, не env.
+_TG_RESEND_SEC = 60
+_TG_MAX_PER_DAY = 5
 # Сколько тела ответа провайдера пускаем в лог. Было 160 — и обрыв приходился ровно на
 # «The 'recipient' field is not …», то есть в логе оставался вопрос без ответа: пять суток
 # половина логинов падала на валидации Sigma, а причина не была видна (разбор дампа 2026-08-17).
@@ -340,6 +344,30 @@ class SmsService:
             raise
         await self._store_code(phone, code)
         return code, s.sms_resend_cooldown_sec
+
+    async def request_code_via_bot(self, phone: str, send: Callable[[str], Awaitable[bool]]) -> int:
+        """Код в уже привязанный Telegram (волна 6, `24-wave6-spec.md` 4.3). Возвращает
+        `resend_in`. Тот же слот `sms:code:{phone}`, те же попытки и локаут — второй копии этой
+        логики нет. Свой кулдаун (60 с) и свой суточный кап (5): звонок после Telegram не ждёт.
+
+        `send(code)` доставляет и говорит, дошло ли: нет привязки — не дошло, и код НЕ пишется
+        (угадывать нечего), но кулдаун и кап взводятся одинаково — по ответу нельзя узнать, есть ли
+        у номера бот (решение владельца 4.8). Код пишется только после доставки (урок H-1).
+        """
+        cd_key = self._k("cdtg", phone)
+        if not await self._redis.set(cd_key, "1", ex=_TG_RESEND_SEC, nx=True):
+            raise SmsRateLimited("Слишком часто. Подожди немного.", await self._ttl(cd_key))
+        req_key = self._k("reqtg", phone)
+        await self._redis.set(req_key, 0, ex=_DAY_SEC, nx=True)
+        if int(await self._redis.incr(req_key)) > _TG_MAX_PER_DAY:
+            raise SmsRateLimited("Слишком много запросов за сутки.", await self._ttl(req_key))
+        if await self._redis.exists(self._k("lock", phone)):
+            return _TG_RESEND_SEC  # под локаутом свежий код обнулил бы смысл блокировки
+        s = self._s
+        code = f"{secrets.randbelow(10**s.sms_code_length):0{s.sms_code_length}d}"
+        if await send(code):
+            await self._store_code(phone, code)
+        return _TG_RESEND_SEC
 
     async def _store_code(self, phone: str, code: str) -> None:
         """Живой код + свежий бюджет попыток. Вытесняет метку «сессия без кода»: код есть.

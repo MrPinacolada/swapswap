@@ -319,7 +319,7 @@ def test_why_line_says_weather_top_layer_and_source() -> None:
         today_service.why_line(
             [coat, sweater, wi(shop, "BOTTOMS", "BOTTOMS_JEANS")], rain, has_city=True
         )
-        == "Дождь и +8: пальто сверху. Собрано из того, что ты отметила."
+        == "Дождь и +8: пальто сверху."  # всё из отмеченного — без строки источника (23.10)
     )
     assert (
         today_service.why_line([coat, sweater, jeans], rain, has_city=True)

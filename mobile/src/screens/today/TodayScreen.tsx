@@ -55,6 +55,10 @@ import { useConnectivity } from '../../store/connectivity';
 import { useEvents } from '../../store/events';
 import { useTab2 } from '../../store/tab2';
 import { useToast } from '../../store/toast';
+import { useAccess } from '../../store/access';
+import { endingHiddenToday, hideEndingToday, accessLine, planName } from '../../lib/access';
+import { ACCESS_COPY, paymentsAvailable } from '../../lib/payments';
+import type { OfferTrigger } from '../../types/features';
 import { color, dur, easeOut, font } from '../../theme';
 import type { TodayOut } from '../../types/today';
 import { onWsMessage } from '../../ws/socket';
@@ -65,6 +69,7 @@ import { TodayReactions } from './TodayReactions';
 import { STRIP_H, TodayStrip2 } from './TodayStrip2';
 import { getOnboardingAlternatives } from '../../api/onboarding';
 import type { OnboardingAlternative } from '../../types/onboarding';
+import { openAccess as openAccessFor } from '../../lib/accessOpen';
 
 const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 const POLL_MS = 8000;
@@ -142,6 +147,12 @@ export function TodayScreen() {
   const [reasons, setReasons] = useState<TodayMehReason[]>([]);
   const [pushRowOn, setPushRowOn] = useState(false);
   const [hintClosed, setHintClosed] = useState(false);
+  // Волна 6: доступ на 30 дней — кнопка на стене, плашка конца срока, «доступ закончился».
+  const access = useAccess((s) => s.features);
+  const [endingHidden, setEndingHidden] = useState(true);
+  useEffect(() => {
+    void endingHiddenToday().then(setEndingHidden);
+  }, []);
   const [wallLineOff, setWallLineOff] = useState(true);
   // Высота нижнего блока: сетка вещей не должна уходить под текст (impeccable 19.10).
   const [sectionH, setSectionH] = useState(0);
@@ -267,6 +278,7 @@ export function TodayScreen() {
     useCallback(() => {
       shownAt.current = Date.now();
       void load();
+      void useAccess.getState().refresh();
       // 9з: «Сегодня» — главная вкладка 2.0, ленты Даром с её `EventBanner` больше нет. Отсюда же
       // встаёт в очередь первый полноэкранный анонс (`EventAnnouncementHost`), как раньше с ленты.
       void refreshEvents(true);
@@ -439,6 +451,14 @@ export function TodayScreen() {
     ? null
     : wallHero ?? (onHer || offlineFrame ? look?.look.tryon_result_url ?? null : null);
   const flat = heroUrl == null && items.length > 0;
+  const accessOn = !offline && access?.access_on === true;
+  // Сверху экрана доступа — её образ на ней (бриф 3.7): героиня стены или сегодняшний кадр.
+  const openAccess = (trigger: OfferTrigger) =>
+    void openAccessFor(nav, { trigger, photo: heroUrl ?? look?.look.tryon_result_url ?? null });
+  const endedPlan = screen === 'wall' ? access?.ended_plan ?? null : null;
+  const wallCta =
+    endedPlan && paymentsAvailable ? `Продлить ${planName(endedPlan)}` : ACCESS_COPY.wallCta;
+  const endingRow = accessOn && access?.access_ends_soon === true && !endingHidden;
 
   // Нет связи: холст `TodayOffline` — «вчерашний образ». Но в кэше бывает и сегодняшний (открыла утром,
   // сеть пропала днём) или позавчерашний: называть его «вчерашним» неправда (20.10).
@@ -473,9 +493,12 @@ export function TodayScreen() {
     // ux + impeccable 19.10: прошлый кадр под «Сегодня» без пояснения читается как сбой; первая
     // фраза связывает кадр с полосой, вторая (её прячет «Не сейчас») ведёт к бесплатному утру.
     title = heroLiked ? 'Из любимых' : 'Твой первый образ';
-    body = `Образ на сегодня собран вещами, он внизу.${
-      canEarn && !wallLineOff ? ' Сними свою вещь, и я снова примерю образ на тебе.' : ''
-    }`;
+    body = endedPlan
+      ? // E1 (3.2): первое утро после конца срока — что закончилось и что осталось.
+        `Доступ ${planName(endedPlan)} закончился. Образ на сегодня собран вещами, он внизу. Шкаф и любимые на месте.`
+      : `Образ на сегодня собран вещами, он внизу.${
+          canEarn && !wallLineOff ? ' Сними свою вещь, и я снова примерю образ на тебе.' : ''
+        }`;
   } else if (screen === 'wall') {
     // Стена без героини — не сбой: образ вещами и есть сегодняшний ответ.
     body = `Образ вещами.${look?.why ? ` ${look.why}` : ''}`;
@@ -619,6 +642,27 @@ export function TodayScreen() {
         <View style={[styles.banner, { top: insets.top + 56 }]}>
           <Text style={styles.bannerText}>{stale ? `Нет связи · показываю ${staleWord} образ` : 'Нет связи'}</Text>
         </View>
+      ) : endingRow && access ? (
+        // B1 (3.2): конец срока через ≤ 3 дня, следующий не оплачен. Та же стеклянная строка, что
+        // напоминание про пуши; крестик прячет до завтра.
+        <View style={[styles.pushRow, { top: insets.top + 60 }]}>
+          <Text style={styles.pushRowText}>{accessLine(access)}</Text>
+          <Pressable onPress={() => openAccess('ending')} accessibilityRole="button" style={styles.pushRowBtn}>
+            <Text style={styles.pushRowBtnText}>{ACCESS_COPY.renew}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              setEndingHidden(true);
+              void hideEndingToday();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Скрыть до завтра"
+            hitSlop={4}
+            style={styles.pushRowX}
+          >
+            <Ionicons name="close" size={20} color="rgba(255,255,255,0.8)" />
+          </Pressable>
+        </View>
       ) : pushRowOn ? (
         <View style={[styles.pushRow, { top: insets.top + 60 }]}>
           <Text style={styles.pushRowText}>Утренний образ пушем?</Text>
@@ -664,7 +708,40 @@ export function TodayScreen() {
           </Pressable>
         ) : null}
 
-        {!offline && canEarn && wallHero && !wallLineOff ? (
+        {accessOn && wallHero && !wallLineOff ? (
+          // W1 (3.2, бриф 3.7): доступ — главная кнопка, светлая во всю ширину; «Снять свою вещь» —
+          // стекло с камерой; «Не сейчас» прячет всё на 3 дня. Разный смысл — разный вид.
+          <>
+            <Pressable onPress={() => openAccess('wall')} accessibilityRole="button" style={styles.lightBtn}>
+              <Text style={styles.lightBtnText}>{wallCta}</Text>
+            </Pressable>
+            <View style={[styles.wallActions, styles.mt10]}>
+              {canEarn ? (
+                <Pressable
+                  onPress={addOwn}
+                  accessibilityRole="button"
+                  style={[styles.glassBtn, styles.glassRow, styles.wallBtn]}
+                >
+                  <Ionicons name="camera-outline" size={20} color={color.white} />
+                  <Text style={styles.glassBtnText}>Снять свою вещь</Text>
+                </Pressable>
+              ) : (
+                <View style={styles.wallBtn} />
+              )}
+              <Pressable
+                onPress={() => {
+                  pauseWallLine();
+                  setWallLineOff(true);
+                }}
+                accessibilityRole="button"
+                accessibilityHint="Спрячу на три дня"
+                style={styles.notNowInline}
+              >
+                <Text style={styles.linkText}>Не сейчас</Text>
+              </Pressable>
+            </View>
+          </>
+        ) : !offline && canEarn && wallHero && !wallLineOff ? (
           <View style={styles.wallActions}>
             <Pressable onPress={addOwn} accessibilityRole="button" style={[styles.lightBtn, styles.wallBtn]}>
               <Ionicons name="camera-outline" size={20} color={color.ink} />
@@ -731,15 +808,29 @@ export function TodayScreen() {
           </Animated.View>
         ) : null}
 
-        {!offline && canEarn && !wallHero ? (
+        {/* Стена без кадра: одна строка под реакциями (владелец 23.10). Доступ продаётся — она
+            про доступ; бесплатный путь «Сними свою вещь» остаётся на стене с кадром и в Шкафу. */}
+        {!offline && canEarn && !wallHero && !accessOn ? (
           <Pressable onPress={addOwn} accessibilityRole="button" style={styles.link}>
             <Text style={styles.linkText}>Сними свою вещь, и я снова примерю образ на тебе ›</Text>
           </Pressable>
         ) : null}
 
+        {accessOn && screen === 'wall' && !wallHero ? (
+          <Pressable onPress={() => openAccess('wall')} accessibilityRole="button" style={styles.link}>
+            <Text style={styles.linkText}>{wallCta} ›</Text>
+          </Pressable>
+        ) : null}
+
         {!offline && data.wall_hint && !hintClosed ? (
           <View style={styles.hint}>
-            <Text style={styles.hintText}>В следующий раз образ на тебе станет подпиской</Text>
+            {/* W0 (3.2): слово «подписка» не используем; на Android — хвост к экрану оплаты. */}
+            <Text
+              style={styles.hintText}
+              onPress={accessOn && ACCESS_COPY.hintTail ? () => openAccess('wall') : undefined}
+            >
+              {`Завтра образ соберу вещами.${accessOn ? ACCESS_COPY.hintTail : ''}`}
+            </Text>
             <Pressable
               onPress={() => setHintClosed(true)}
               accessibilityRole="button"
@@ -993,6 +1084,9 @@ const styles = StyleSheet.create({
   hintText: { flex: 1, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: 'rgba(255,255,255,0.86)' },
   hintX: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -12 },
   wallActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  glassRow: { flexDirection: 'row', gap: 8 },
+  mt10: { marginTop: 10 },
+  notNowInline: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   wallBtn: { flex: 1 },
   notNow: { marginTop: 20, minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   stripHost: { position: 'absolute', left: 0, right: 0, bottom: 0, height: STRIP_H },

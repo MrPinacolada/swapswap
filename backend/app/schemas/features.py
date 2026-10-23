@@ -37,6 +37,20 @@ class Features(BaseModel):
     #: Когда можно пересобрать мудборд; `None` — ещё не собран или уже можно.
     mood_rebuild_at: datetime | None = None
     queue_priority: bool = False
+    #: Волна 6 (2.2): оплаченный вперёд срок — тариф и границы; денег и цен здесь нет (M-7).
+    next_plan: Literal["basic", "pro"] | None = None
+    next_starts_at: datetime | None = None
+    next_period_end: datetime | None = None
+    #: До конца ≤ 3 дней и следующий срок не оплачен — плашка «Basic до 12 ноября».
+    access_ends_soon: bool = False
+    #: Можно ли оплатить ещё срок вперёд (горизонт — один срок); переход на Pro — всегда.
+    can_buy_ahead: bool = True
+    #: Остаток пакетов примерок D-55 в вызовах: остаток на экране = бюджет + пакеты (BA).
+    tryon_wallet: int = 0
+    #: Доступ сейчас продаётся (флаг и касса): показывать ли кнопки доступа. Без цен — для iOS тоже.
+    access_on: bool = False
+    #: Срок кончился за последние сутки, нового нет — строка «Доступ Basic закончился» на «Сегодня».
+    ended_plan: Literal["basic", "pro"] | None = None
     #: SWAP 2.0, волна 1 (§2.1): пройти онбординг 2.0. Отдельно от `UserRead.onboarding_required`
     #: старого клиента: тот пишет версию 2 и иначе зацикливался бы на онбординге v2.
     onboarding2_required: bool = False

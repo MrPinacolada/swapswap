@@ -756,6 +756,9 @@ SERVER_ACTOR_EVENTS = frozenset(
         # Волна 5 (9.2): итог сборки коллажа — время, модель, её фото или нет, перерисовка брака;
         # без текстов и ответов анкеты.
         "mood_build_done",
+        # Волна 6 (2.7): создание платежа-периода и выданный период — действия человека.
+        "access_payment_created",
+        "access_period_granted",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────
@@ -1308,6 +1311,8 @@ _SURFACES = frozenset(
     {"feed", "today", "look", "missing", "stylist", "stars", "saved", "search", "wardrobe"}
 )
 _WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
+#: Волна 6: поводы экрана доступа (зеркало `access.OFFER_TRIGGERS`).
+_OFFER_TRIGGERS = frozenset({"wall", "tryon_out", "video", "ending", "profile"})
 #: Входы ухода в магазин (`schemas.shop.SHOP_OUT_ENTRIES`) — словарь шторки «В магазин».
 _OUT_SURFACES = SHOP_OUT_ENTRIES
 #: Волна 1 (PM 19.10): время шага и до ответа — бакетом, без миллисекунд (как `feed_view`).
@@ -1478,6 +1483,18 @@ EVENTS_2_0: dict[str, PropSchema] = {
     "client:mood_report": _closed(
         {"reason": frozenset({"not_me", "indecent", "someone_else", "other"})}
     ),
+    # Волна 6 (`24-wave6-spec.md` 2.7): экран доступа открыт, нажатие оплаты (Android), нажатие
+    # «Открыть Telegram» (iOS). Повод — закрытый список 2.4; без цен и сумм.
+    "client:access_screen_view": _closed(
+        {"trigger": _OFFER_TRIGGERS, "platform": frozenset({"android", "ios"})}
+    ),
+    "client:access_cta_tap": _closed(
+        {
+            "trigger": _OFFER_TRIGGERS,
+            "product_key": frozenset({"basic_30", "pro_30", "tryon_1", "tryon_10"}),
+        }
+    ),
+    "client:bot_offer_tap": _closed({"trigger": _OFFER_TRIGGERS}),
 }
 CLIENT_EVENT_ALLOWLIST = CLIENT_EVENT_ALLOWLIST | frozenset(EVENTS_2_0)
 CLIENT_PROP_SCHEMAS.update(EVENTS_2_0)
@@ -1494,6 +1511,8 @@ CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     | {"StylistLook"}
     # Волна 5: «Нарисовать с тобой?», сборка коллажа, «Поделиться».
     | {"MoodConsent", "MoodBuild", "MoodShare"}
+    # Волна 6: экран доступа (Android — оплата, iOS — бот).
+    | {"Access"}
 )
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых

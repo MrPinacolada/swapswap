@@ -741,10 +741,12 @@ def _weather_head(snap: WeatherSnapshot) -> str:
 
 
 def _source_line(members: list[tuple[LookItem, WardrobeItem]]) -> str | None:
-    """Откуда вещи: рост Шкафа словами (холст `TodayDay2`, `TodayFirstItem`). Всё своё — молчим."""
+    """Откуда вещи: рост Шкафа словами (холст `TodayDay2`, `TodayFirstItem`). Всё своё — молчим.
+    Всё из отмеченного — тоже молчим (владелец 23.10: «Собрано из того, что ты отметила» убрать —
+    под составом образа это и так сказано: «Это вещи из магазинов, которые ты отметила»)."""
     own = [wi for _li, wi in members if wi.source_type == WardrobeSourceType.OWN]
     if not own:
-        return "Собрано из того, что ты отметила."
+        return None
     if len(own) == len(members):
         return None
     words = [w for w in (_word(wi) for wi in own) if w]
@@ -786,7 +788,7 @@ def why_line(
     has_city: bool,
 ) -> str | None:
     """Строка «почему так» под заголовком (спека 08 §5.1, холст `TodayDay2`): погода, что сверху
-    и откуда вещи — «Дождь и +8: пальто сверху. Собрано из того, что ты отметила.»
+    и откуда вещи — «Дождь и +8: пальто сверху. Твои джинсы, остальное из отмеченного.»
 
     Мимо погоды (`weather_note`) — честно «будет прохладно / жарко» вместо совета. Без города —
     совет без погоды и «С погодой подберу точнее» (холст `TodayNoCity`). Коротко: две фразы,

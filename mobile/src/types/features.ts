@@ -7,6 +7,9 @@
  */
 export type Plan = 'free' | 'basic' | 'pro';
 
+/** Волна 6 (2.4): откуда открыт экран доступа — зеркало `access.OFFER_TRIGGERS`. */
+export type OfferTrigger = 'wall' | 'tryon_out' | 'video' | 'ending' | 'profile';
+
 export interface Features {
   plan: Plan;
   /** Конец оплаченного периода (ISO); у бесплатных — `null`. */
@@ -32,6 +35,20 @@ export interface Features {
   /** Когда можно пересобрать мудборд. */
   mood_rebuild_at: string | null;
   queue_priority: boolean;
+  /** Волна 6 (2.2): оплаченный вперёд срок — тариф и границы; денег и цен здесь нет. */
+  next_plan: 'basic' | 'pro' | null;
+  next_starts_at: string | null;
+  next_period_end: string | null;
+  /** До конца ≤ 3 дней и следующий срок не оплачен — плашка «Basic до 12 ноября». */
+  access_ends_soon: boolean;
+  /** Можно ли оплатить ещё срок вперёд (горизонт — один срок). */
+  can_buy_ahead: boolean;
+  /** Остаток пакетов примерок D-55: остаток на экране = бюджет + пакеты. */
+  tryon_wallet: number;
+  /** Доступ сейчас продаётся (флаг и касса): показывать ли кнопки доступа. */
+  access_on: boolean;
+  /** Срок кончился за последние сутки, нового нет — «Доступ Basic закончился». */
+  ended_plan: 'basic' | 'pro' | null;
   /** Волна 1 (§2.1): пройти онбординг 2.0 (отдельно от `onboarding_required` старого клиента). */
   onboarding2_required: boolean;
 }

@@ -8,9 +8,10 @@
 (`credits // credits_for(mode)`). Кошелёк D-55 — в вызовах, он отдельный и тратится ПОСЛЕ
 бюджета (`budget.py`).
 
-Периоды (`period_key`): у платных — 30 дней от оплаты (`subscriptions.budget_period_key`), все
-части; у бесплатных периода нет — разовые счётчики на всю жизнь (`life`), кроме Нити (5 ответов
-на каждые 30 дней от регистрации, `r30-<n>`) и пересборки мудборда (раз в 90 дней, `r90-<n>`).
+Периоды (`period_key`): у платных — оплаченный срок из `access_periods`, ключ `p{id}` (волна 6,
+`24-wave6-spec.md` 1.4), все части; у бесплатных периода нет — разовые счётчики на всю жизнь
+(`life`), кроме Нити (5 ответов на каждые 30 дней от регистрации, `r30-<n>`) и пересборки
+мудборда (раз в 90 дней, `r90-<n>`).
 """
 
 from __future__ import annotations
@@ -20,10 +21,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
-from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.new_accent import SUBSCRIPTION_LIVE_WHERE, Subscription
 from app.models.user import User
 
 Plan = Literal["free", "basic", "pro"]
@@ -107,6 +106,8 @@ LIMITS: Final[dict[str, PlanLimits]] = {
 #: Части, которые у платных идут темпом по неделям (BA 19.10: темп только у образа на ней —
 #: резерв новой вещи и примерки иначе врали бы на кнопке «осталось 2» в первую неделю).
 PACED_PARTS: Final = frozenset({"look"})
+#: Бесплатные разовые части, которые после первой оплаты не возвращаются (волна 6, 1.4; PM M9).
+ONE_TIME_FREE_PARTS: Final = frozenset({"tryon", "tryon_sign"})
 
 
 @dataclass(frozen=True)
@@ -116,21 +117,25 @@ class PlanState:
     period_start: datetime | None
     period_end: datetime | None
     budget_period_key: str | None
+    #: Платила хоть раз (есть строка в `access_periods`): разовые бесплатные части — 0 (1.4).
+    paid_ever: bool = False
 
 
-async def plan_of(session: AsyncSession, user_id: int) -> PlanState:
-    """Тариф = план живой подписки (`active` / `past_due`; `pending` — ещё бесплатный), иначе
-    `free`. Строк у бесплатных нет."""
-    sub = await session.scalar(
-        select(Subscription).where(Subscription.user_id == user_id, text(SUBSCRIPTION_LIVE_WHERE))
+async def plan_of(session: AsyncSession, user_id: int, now: datetime | None = None) -> PlanState:
+    """Тариф = период из `access_periods`, в который попадает `now` (волна 6, 1.4; security H-2):
+    без статусов и кронов, срок кончился — `free` сам. Период, оплаченный вперёд, тарифа не даёт,
+    пока не начался. Ключ бюджета — id периода (`p{id}`, security M-4)."""
+    from app.services import access
+
+    period = await access.live(session, user_id, now or now_utc())
+    if period is None:
+        return PlanState(
+            "free", None, None, None, paid_ever=await access.paid_ever(session, user_id)
+        )
+    plan: Plan = "pro" if period.plan == "pro" else "basic"
+    return PlanState(
+        plan, period.starts_at, period.ends_at, access.budget_key(period), paid_ever=True
     )
-    if sub is None or sub.status == "pending" or sub.plan not in ("basic", "pro"):
-        return PlanState("free", None, None, None)
-    key = sub.budget_period_key or (
-        sub.period_start.date().isoformat() if sub.period_start else None
-    )
-    plan: Plan = "pro" if sub.plan == "pro" else "basic"
-    return PlanState(plan, sub.period_start, sub.period_end, key)
 
 
 def period_key(state: PlanState, part: str, *, registered_at: datetime, now: datetime) -> str:
@@ -149,9 +154,13 @@ def _window_index(registered_at: datetime, now: datetime, days: int) -> int:
     return max(0, (now - registered_at).days // days)
 
 
-def free_allowance(part: str, *, own_items_added: int) -> int:
-    """Потолки бесплатного тарифа с ростом от своих вещей (05 §4; BA 19.10)."""
+def free_allowance(part: str, *, own_items_added: int, paid_ever: bool = False) -> int:
+    """Потолки бесплатного тарифа с ростом от своих вещей (05 §4; BA 19.10). После первой оплаты
+    разовые части (примерка, образ под знак) — 0: срок кончился, а бесплатная примерка не
+    возвращается (волна 6, 1.4)."""
     base = LIMITS["free"]
+    if paid_ever and part in ONE_TIME_FREE_PARTS:
+        return 0
     if part == "tryon":
         return base.tryon_credits + (2 if own_items_added >= 3 else 0)
     if part == "tryon_sign":
@@ -173,7 +182,7 @@ def free_openings(own_items_added: int) -> int:
 def total_credits(state: PlanState, part: str, *, own_items_added: int) -> int:
     """Потолок части в кредитах за период."""
     if state.plan == "free":
-        return free_allowance(part, own_items_added=own_items_added)
+        return free_allowance(part, own_items_added=own_items_added, paid_ever=state.paid_ever)
     limits = LIMITS[state.plan]
     return {
         "look": limits.look_credits,
@@ -190,14 +199,15 @@ def allowance(
     now: datetime,
     credits_per_call: int,
 ) -> int:
-    """Допуск на сейчас. У платных образ на ней идёт темпом: `ceil(total / 4)` на каждую начатую
-    неделю периода, чтобы бюджет не сгорел в первые три дня и «из любимых» наступало позже (csm).
-    Остальные части и бесплатный тариф — весь потолок сразу. Округление вниз до целых вызовов:
-    половина вызова fashn не бывает."""
+    """Допуск на сейчас. У платных образ на ней идёт темпом, чтобы бюджет не сгорел в первые три
+    дня и «из любимых» наступало позже (csm). Первая неделя — двойная порция, половина бюджета
+    периода, остальное ровно за три недели (волна 6, 1.7, решение владельца 23.10): так «каждое
+    утро» работает с первого дня, а итог месяца не растёт. Остальные части и бесплатный тариф —
+    весь потолок сразу. Округление вниз до целых вызовов: половина вызова fashn не бывает."""
     value = total
     if state.plan != "free" and part in PACED_PARTS and state.period_start is not None:
         weeks = max(0, (now - state.period_start).days // 7)
-        value = min(total, math.ceil(total / 4) * (weeks + 1))
+        value = min(total, math.ceil(total / 2) + math.ceil(total / 6) * weeks)
     step = max(1, credits_per_call)
     return (value // step) * step
 

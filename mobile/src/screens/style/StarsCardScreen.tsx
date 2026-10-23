@@ -35,6 +35,7 @@ import { useStyleTab } from '../../store/styleTab';
 import { font } from '../../theme';
 import type { StarsCard, TryonSaved } from '../../types/style';
 import { ItemCard2Sheet, type ItemCard2Handle } from '../wardrobe2/ItemCard2Sheet';
+import { openAccess } from '../../lib/accessOpen';
 
 const Sky = memo(NightSky);
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -103,7 +104,7 @@ export function StarsCardScreen() {
     const out = await startSaved({ product_id: hero.id }, 'stars');
     setStarting(false);
     if (out.kind === 'no_credits') {
-      void showNoCredits();
+      void showNoCredits(() => void openAccess(nav, { trigger: 'tryon_out' }));
       return;
     }
     if (out.kind === 'busy') {

@@ -43,7 +43,7 @@ from app.models.enums import (
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit as TC
 from app.models.user import User
-from app.services import analytics, audit_service
+from app.services import access, analytics, audit_service
 
 _log = logging.getLogger("swap.billing")
 
@@ -71,11 +71,37 @@ class RefundResult(NamedTuple):
     balance: int
 
 
+class Credited(NamedTuple):
+    """Пакет зачислен. Кортеж (user_id, credits, product_key): равен прежнему tuple-ответу."""
+
+    user_id: int
+    credits: int
+    product_key: str
+
+
+#: Итог доведения платежа: пакет, выданный период, отказ в периоде (деньги есть, срока нет).
+Settled = Credited | access.Granted | access.Refused
+
+
 class WebhookOutcome(NamedTuple):
     """Итог вебхука для роутера: что именно случилось и кого уведомлять."""
 
     credited: tuple[int, int, str] | None = None  # (user_id, credits, product_key)
     refunded: RefundResult | None = None
+    #: Волна 6: период выдан / не выдан (оператору — возврат) / отозван возвратом.
+    access: access.Granted | None = None
+    refused: access.Refused | None = None
+    revoked: access.Revoked | None = None
+
+
+def outcome_of(settled: Settled | None) -> WebhookOutcome | None:
+    if settled is None:
+        return None
+    if isinstance(settled, access.Granted):
+        return WebhookOutcome(access=settled)
+    if isinstance(settled, access.Refused):
+        return WebhookOutcome(refused=settled)
+    return WebhookOutcome(credited=settled)
 
 
 class BillingDisabled(AppError):
@@ -136,8 +162,18 @@ class WebhookRetry(AppError):
 
 
 def wallet_of(product_key: str) -> CreditWallet:
-    """Кошелёк продукта — по префиксу ключа (tryon_* | look_*)."""
+    """Кошелёк продукта — по префиксу ключа (tryon_* | look_*). Периоды (`access.is_period`)
+    кошелька не имеют: их ветка в кассе идёт раньше любого обращения к кошельку (security H-1)."""
     return CreditWallet.LOOK if product_key.startswith("look_") else CreditWallet.TRYON
+
+
+def visible_products(s: Settings) -> dict[str, dict[str, int]]:
+    """Пакеты на витрине. С доступом на 30 дней пакеты `look_*` уходят из витрины (1.2): образ на
+    ней после бюджета — «из любимых», а не трата кошелька LOOK. Ключи остаются в каталоге, чтобы
+    зачислились платежи, которые уже в полёте; остатки кошелька не трогаем."""
+    if not s.access_periods_enabled:
+        return dict(s.billing_products)
+    return {k: p for k, p in s.billing_products.items() if not k.startswith("look_")}
 
 
 async def _lock(session: AsyncSession, user_id: int) -> None:
@@ -419,12 +455,20 @@ def products_out(s: Settings) -> list[dict[str, int | str]]:
             "price_rub": p["price_rub"],
             "wallet": wallet_of(key).value.lower(),
         }
-        for key, p in s.billing_products.items()
+        for key, p in visible_products(s).items()
     ]
 
 
 def _yk_auth(s: Settings) -> tuple[str, str]:
     return (s.yookassa_shop_id, s.yookassa_secret_key)
+
+
+def account_mask(phone: str | None) -> str:
+    """Маркер аккаунта в платёжных сообщениях и в описании платежа: «***45» — последние две цифры
+    номера. Человек видит, за какой аккаунт платит: так ссылка привязки бота от чужого аккаунта
+    не уводит её оплату незаметно (security 23.10, H-3). Больше двух цифр не показываем — это ПД."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    return f"***{digits[-2:]}" if len(digits) >= 2 else "***"
 
 
 async def create_payment(
@@ -444,11 +488,22 @@ async def create_payment(
     """
     if not (s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key):
         raise BillingDisabled()
-    product = s.billing_products.get(product_key)
-    if product is None:
-        raise UnknownProduct()
+    is_period = access.is_period(product_key)
+    if is_period:
+        # Волна 6: доступ на 30 дней — продукт той же кассы, но без кошелька (security H-1).
+        if not s.access_periods_enabled:
+            raise access.AccessDisabled()
+        price_rub, credits = int(access.PERIOD_PRODUCTS[product_key]["price_rub"]), 0
+    else:
+        product = s.billing_products.get(product_key)
+        if product is None:
+            raise UnknownProduct()
+        price_rub, credits = product["price_rub"], product["credits"]
 
     async with sm() as session, session.begin():
+        if is_period:
+            # Горизонт — до живого PENDING: устаревший незаплаченный платёж не должен обходить 409.
+            await access.ensure_can_buy(session, user_id, product_key)
         reuse_after = datetime.now(UTC) - timedelta(minutes=s.billing_pending_reuse_min)
         existing = await session.scalar(
             select(Payment)
@@ -469,19 +524,30 @@ async def create_payment(
             id=str(uuid.uuid4()),
             user_id=user_id,
             product_key=product_key,
-            amount_rub=product["price_rub"],
-            credits=product["credits"],
+            amount_rub=price_rub,
+            credits=credits,
             channel=channel,
         )
         session.add(payment)
         payment_id, amount_rub, credits = payment.id, payment.amount_rub, payment.credits
 
     # HTTP к ЮKassa — ВНЕ БД-транзакции (никогда не держим лок через сеть).
+    if is_period:
+        name = access.plan_name(access.plan_of_product(product_key))
+        description = f"Доступ SWAP {name} на 30 дней, аккаунт {account_mask(user_phone)}"
+        item = f"Доступ к сервису SWAP {name} на 30 дней"
+    else:
+        description = (
+            f"Пакет виртуальных примерок SWAP: {credits} шт., аккаунт {account_mask(user_phone)}"
+        )
+        item = f"Виртуальная примерка одежды, пакет {credits} шт."
+    # Рекуррента нет (решение владельца 23.10): `save_payment_method` в теле не бывает никогда —
+    # карта не сохраняется и не списывается повторно (тест-замок).
     body: dict[str, Any] = {
         "amount": {"value": f"{amount_rub}.00", "currency": "RUB"},
         "capture": True,
         "confirmation": {"type": "redirect", "return_url": s.billing_return_url},
-        "description": f"Пакет виртуальных примерок SWAP: {credits} шт.",
+        "description": description,
         "metadata": {"payment_id": payment_id},
     }
     # Фискальный чек через ЮKassa нужен только при ККТ. Режим владельца — НПД (2026-07-30), а
@@ -493,7 +559,7 @@ async def create_payment(
             "customer": {"phone": user_phone},
             "items": [
                 {
-                    "description": f"Виртуальная примерка одежды, пакет {credits} шт.",
+                    "description": item,
                     "quantity": "1.00",
                     "amount": {"value": f"{amount_rub}.00", "currency": "RUB"},
                     "vat_code": 1,  # «без НДС» — верно и для НПД, и для УСН
@@ -620,9 +686,49 @@ def _minutes_since(created_at: Any) -> float:
     return (datetime.now(UTC) - stamp).total_seconds() / 60
 
 
+def _ts(value: Any) -> datetime | None:
+    """Метка времени ЮKassa (`captured_at`, `created_at`) или None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+
+
+async def _settle_period(
+    session: AsyncSession, payment: Payment, data: dict[str, Any]
+) -> access.Granted | access.Refused | None:
+    """Период вместо строк `tryon_credits` (security H-1): тот же лок и та же транзакция, что
+    `SUCCEEDED`. Срок — с момента оплаты (`captured_at`), а не с прихода вебхука или сверки."""
+    result = await access.grant_for_payment(session, payment, _ts(data.get("captured_at")))
+    if isinstance(result, access.Granted):
+        analytics.emit(
+            session,
+            "access_period_granted",
+            props={
+                "plan": result.plan,
+                "source": "upgrade" if result.upgrade else "payment",
+                "stacked": result.stacked,
+            },
+            actor=payment.user_id,  # D-183: оплата — действие человека, хоть и доезжает вебхуком
+        )
+    elif isinstance(result, access.Refused):
+        # Деньги списаны, срок не выдан (удалённый аккаунт или два срока вперёд): оператору —
+        # возврат в кабинете ЮKassa. Роутер шлёт ему служебное сообщение после коммита.
+        _log.error(
+            "billing: платёж-период %s оплачен, период не выдан (%s) — нужен возврат",
+            payment.id,
+            result.reason,
+        )
+        analytics.emit(session, "access_period_refused", props={"reason": result.reason})
+    return result
+
+
 async def _settle_payment(
     session: AsyncSession, s: Settings, payment: Payment, data: dict[str, Any]
-) -> tuple[int, int, str] | None:
+) -> Settled | None:
     """Довести платёж до конца по данным из API ЮKassa. Вызывать в ОТКРЫТОЙ транзакции.
 
     Общий код вебхука и сверки-крона: единственная точка зачисления не должна существовать в
@@ -683,6 +789,8 @@ async def _settle_payment(
         # Не зачисляем и просим доставить ещё раз: молчаливое 200 хоронило платёж в PENDING.
         raise WebhookRetry(f"amount mismatch payment={payment.id}")
     payment.status = PaymentStatus.SUCCEEDED
+    if access.is_period(payment.product_key):
+        return await _settle_period(session, payment, data)
     wallet = wallet_of(payment.product_key)
     # Лок уже взят выше, до чтения guard'ов. `pg_advisory_xact_lock` реентерабелен, повторный
     # вызов был бы безвреден — но убран, чтобы порядок «лок → проверки → запись» читался одним
@@ -706,13 +814,40 @@ async def _settle_payment(
             # (`tryon_purchase_refunded`) делает оператор в кабинете — он без человека.
             actor=payment.user_id,
         )
-        return payment.user_id, payment.credits, payment.product_key
+        return Credited(payment.user_id, payment.credits, payment.product_key)
     return None
+
+
+async def _refund_period(
+    session: AsyncSession, payment: Payment, refund_id: str, kop: int
+) -> access.Revoked | None:
+    """Любой возврат по платежу-периоду отзывает период (1.6), частичный тоже. Маркер «возврат
+    обработан» — та же нулевая строка `refund:{id}` в журнале примерок, что у пакетов: сверка
+    возвратов узнаёт обработанные по ней и не перебирает их трое суток (security M-2)."""
+    _, applied = await _apply(
+        session,
+        user_id=payment.user_id,
+        wallet=CreditWallet.TRYON,
+        tx_type=TryonCreditType.REFUND_CLAWBACK,
+        amount=0,
+        idempotency_key=f"refund:{refund_id}",
+        related_payment_id=payment.id,
+    )
+    if not applied:
+        return None  # повторная доставка того же возврата
+    payment.refunded_kop += kop
+    if payment.status == PaymentStatus.PENDING or payment.refunded_kop >= payment.amount_rub * 100:
+        # PENDING: деньги вернули до зачисления — периода не будет (сверка его не выдаст).
+        payment.status = PaymentStatus.REFUNDED
+    revoked = await access.revoke_for_payment(session, payment.id)
+    analytics.emit(session, "access_period_revoked", props={"reason": "refund"})
+    _log.info("billing: refund %s payment=%s %s коп. → период отозван", refund_id, payment.id, kop)
+    return revoked
 
 
 async def _process_refund(
     sm: async_sessionmaker[AsyncSession], s: Settings, refund_id: str
-) -> RefundResult | None:
+) -> RefundResult | access.Revoked | None:
     """Возврат денег снимает соответствующие примерки с баланса (аудит 2.1).
 
     До этого возврат в кабинете ЮKassa оставлял пользователю весь пакет: тип REFUND_CLAWBACK
@@ -762,6 +897,8 @@ async def _process_refund(
         )
         if payment is None:  # строка исчезнуть не может; сужение типа
             return None
+        if access.is_period(payment.product_key):
+            return await _refund_period(session, payment, refund_id, kop)
         wallet = wallet_of(payment.product_key)
         amount_kop = payment.amount_rub * 100
 
@@ -829,6 +966,14 @@ async def _process_refund(
         )
 
 
+def _refund_outcome(result: RefundResult | access.Revoked | None) -> WebhookOutcome | None:
+    if isinstance(result, access.Revoked):
+        return WebhookOutcome(revoked=result)
+    if isinstance(result, RefundResult):
+        return WebhookOutcome(refunded=result)
+    return None
+
+
 async def process_webhook(
     sm: async_sessionmaker[AsyncSession], s: Settings, body: dict[str, Any]
 ) -> WebhookOutcome | None:
@@ -849,8 +994,7 @@ async def process_webhook(
     event = body.get("event")
     if isinstance(event, str):
         if event.startswith("refund."):
-            refunded = await _process_refund(sm, s, obj_id)
-            return WebhookOutcome(refunded=refunded) if refunded is not None else None
+            return _refund_outcome(await _process_refund(sm, s, obj_id))
         if not event.startswith("payment."):
             # payout.*, deal.* и прочее — не наши. Молча 200 и БЕЗ похода в API: иначе один
             # чужой тип события заставляет ЮKassa сутки ретраить наш же 502.
@@ -861,8 +1005,7 @@ async def process_webhook(
         # Платежа с таким id в ЮKassa нет. Единственный правдоподобный вариант — это id ВОЗВРАТА
         # в теле без поля `event` (ревью D-76): раньше такой запрос уходил в /payments/{id},
         # получал 404 → 502 → бесконечный ретрай, то есть ровно тот баг, который D-76 и чинит.
-        refunded = await _process_refund(sm, s, obj_id)
-        return WebhookOutcome(refunded=refunded) if refunded is not None else None
+        return _refund_outcome(await _process_refund(sm, s, obj_id))
 
     async with sm() as session, session.begin():
         payment = await session.scalar(select(Payment).where(Payment.yookassa_id == obj_id))
@@ -893,8 +1036,7 @@ async def process_webhook(
             # полным пакетом примерок за возвращённые деньги. Ровно тот исход, который правка
             # MED-1 и закрывала.
             await session.flush()
-        credited = await _settle_payment(session, s, payment, data)
-        return WebhookOutcome(credited=credited) if credited is not None else None
+        return outcome_of(await _settle_payment(session, s, payment, data))
 
 
 async def reconcile_pending_payments(
@@ -904,7 +1046,7 @@ async def reconcile_pending_payments(
     settle_after_sec: int = 120,
     max_age_days: int = 3,
     limit: int = 50,
-) -> list[tuple[int, int, str]]:
+) -> list[Settled]:
     """Добрать платежи, по которым вебхук не доехал (аудит 2.2).
 
     Вебхук был ЕДИНСТВЕННОЙ точкой зачисления: ротация секрета без обновления URL в кабинете,
@@ -912,7 +1054,8 @@ async def reconcile_pending_payments(
     примерки нет, навсегда и молча. Зачисление идемпотентно по purchase:{payment_id}, поэтому
     крон и вебхук друг другу не мешают.
 
-    Возвращает зачисленные (user_id, credits, product_key) — вызывающий шлёт WS и бота.
+    Возвращает доведённые: пакеты — `Credited` (равен кортежу (user_id, credits, product_key)),
+    периоды — `access.Granted` / `access.Refused`. Вызывающий шлёт WS, бота и сигнал оператору.
     """
     now = datetime.now(UTC)
     async with sm() as session:
@@ -931,7 +1074,7 @@ async def reconcile_pending_payments(
         ).all()
         pending_ids = [(p.id, p.yookassa_id or "") for p in stale]
 
-    credited: list[tuple[int, int, str]] = []
+    credited: list[Settled] = []
     for payment_id, yk_id in pending_ids:
         try:
             data = await _yk_fetch_payment(s, yk_id)
@@ -972,7 +1115,7 @@ async def _yk_list_refunds(s: Settings, since: datetime, limit: int = 100) -> li
 
 async def reconcile_refunds(
     sm: async_sessionmaker[AsyncSession], s: Settings, *, max_age_days: int = 3
-) -> list[RefundResult]:
+) -> list[RefundResult | access.Revoked]:
     """Добрать возвраты, по которым не доехало уведомление (ревью D-76).
 
     У возврата ровно та же топология отказа, что у зачисления: протухший path-secret, лежащий
@@ -985,7 +1128,7 @@ async def reconcile_refunds(
         items = await _yk_list_refunds(s, since)
     except AppError:
         return []  # ЮKassa недоступна — следующий прогон попробует снова
-    done: list[RefundResult] = []
+    done: list[RefundResult | access.Revoked] = []
     for item in items:
         refund_id = item.get("id")
         if not isinstance(refund_id, str) or item.get("status") != "succeeded":
@@ -1079,3 +1222,26 @@ async def admin_adjust(
                 balance_after=balance,
             )
         return balance
+
+
+async def period_payments_unmatched(sm: async_sessionmaker[AsyncSession], days: int = 30) -> int:
+    """Успешные платежи-периоды без выданного периода — метрика `/health/deep` (6.5). Ноль, кроме
+    отказов (удалённый аккаунт, два срока вперёд): их оператор возвращает в кабинете ЮKassa, и
+    платёж уходит в REFUNDED."""
+    from app.models.new_accent import AccessPeriod
+
+    since = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session:
+        return int(
+            await session.scalar(
+                select(func.count())
+                .select_from(Payment)
+                .where(
+                    Payment.product_key.in_(tuple(access.PERIOD_PRODUCTS)),
+                    Payment.status == PaymentStatus.SUCCEEDED,
+                    Payment.created_at > since,
+                    ~select(AccessPeriod.id).where(AccessPeriod.payment_id == Payment.id).exists(),
+                )
+            )
+            or 0
+        )

@@ -1449,6 +1449,197 @@
       "w": 390,
       "x": 5250,
       "y": 41496
+    },
+    "FlowAccess.dc.html": {
+      "h": 4904,
+      "title": "Доступ на 30 дней: состояния",
+      "w": 4704,
+      "x": -120,
+      "y": 48500
+    },
+    "AccPay.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1 · Доступ на 30 дней",
+      "w": 390,
+      "x": 0,
+      "y": 48800
+    },
+    "AccPayUpgrade.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1′ · Сейчас Basic",
+      "w": 390,
+      "x": 750,
+      "y": 48800
+    },
+    "AccPayAhead.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1″ · Следующий срок оплачен",
+      "w": 390,
+      "x": 1500,
+      "y": 48800
+    },
+    "AccPayPro.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1‴ · Сейчас Pro",
+      "w": 390,
+      "x": 2250,
+      "y": 48800
+    },
+    "AccPayTryon.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1⁗ · Примерки кончились",
+      "w": 390,
+      "x": 3000,
+      "y": 48800
+    },
+    "AccPayCheck.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1⁵ · Проверяю оплату",
+      "w": 390,
+      "x": 3750,
+      "y": 48800
+    },
+    "AccBot.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "I1 · Продолжим в Telegram",
+      "w": 390,
+      "x": 0,
+      "y": 50004
+    },
+    "AccBotConsent.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "I1′ · Согласие на Telegram",
+      "w": 390,
+      "x": 750,
+      "y": 50004
+    },
+    "AccBotSent.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "I1″ · Сообщение уже в Telegram",
+      "w": 390,
+      "x": 1500,
+      "y": 50004
+    },
+    "AccBotOff.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "I1‴ · Бот недоступен",
+      "w": 390,
+      "x": 2250,
+      "y": 50004
+    },
+    "AccPayLate.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "A1⁶ · Оплата ещё не дошла",
+      "w": 390,
+      "x": 3000,
+      "y": 50004
+    },
+    "AccGranted.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "S1 · Доступ включился",
+      "w": 390,
+      "x": 3750,
+      "y": 50004
+    },
+    "TodayWall.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "W1 · Стена, Android",
+      "w": 390,
+      "x": 0,
+      "y": 51208
+    },
+    "AccWallIos.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "W1′ · Стена, iOS",
+      "w": 390,
+      "x": 750,
+      "y": 51208
+    },
+    "AccWallHint.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "W0 · Накануне стены",
+      "w": 390,
+      "x": 1500,
+      "y": 51208
+    },
+    "AccEnding.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "B1 · До конца 3 дня",
+      "w": 390,
+      "x": 2250,
+      "y": 51208
+    },
+    "AccEnded.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "E1 · Доступ закончился",
+      "w": 390,
+      "x": 3000,
+      "y": 51208
+    },
+    "AccTryonOut.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "C1 · Примерки кончились",
+      "w": 390,
+      "x": 3750,
+      "y": 51208
+    },
+    "AccProfile.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "P1 · Профиль: Basic",
+      "w": 390,
+      "x": 0,
+      "y": 52412
+    },
+    "AccProfileIos.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "P1′ · Профиль: бесплатный, iOS",
+      "w": 390,
+      "x": 750,
+      "y": 52412
+    },
+    "AccTgOffer.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "T1 · Бот: пакеты",
+      "w": 390,
+      "x": 1500,
+      "y": 52412
+    },
+    "AccTgPay.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "T2–T3 · Бот: оплата",
+      "w": 390,
+      "x": 2250,
+      "y": 52412
+    },
+    "AccTgRemind.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "T4–T5 · Бот: напоминания",
+      "w": 390,
+      "x": 3000,
+      "y": 52412
     }
   },
   "createdOnFiles": {
@@ -1723,7 +1914,31 @@
     "MoodConsentNoPhoto.dc.html",
     "MoodResultStale.dc.html",
     "MoodReport.dc.html",
-    "MoodReportSent.dc.html"
+    "MoodReportSent.dc.html",
+    "FlowAccess.dc.html",
+    "AccPay.dc.html",
+    "AccPayUpgrade.dc.html",
+    "AccPayAhead.dc.html",
+    "AccPayPro.dc.html",
+    "AccPayTryon.dc.html",
+    "AccPayCheck.dc.html",
+    "AccBot.dc.html",
+    "AccBotConsent.dc.html",
+    "AccBotSent.dc.html",
+    "AccBotOff.dc.html",
+    "AccPayLate.dc.html",
+    "AccGranted.dc.html",
+    "TodayWall.dc.html",
+    "AccWallIos.dc.html",
+    "AccWallHint.dc.html",
+    "AccEnding.dc.html",
+    "AccEnded.dc.html",
+    "AccTryonOut.dc.html",
+    "AccProfile.dc.html",
+    "AccProfileIos.dc.html",
+    "AccTgOffer.dc.html",
+    "AccTgPay.dc.html",
+    "AccTgRemind.dc.html"
   ],
   "pages": [],
   "title": "SWAP: новый акцент"

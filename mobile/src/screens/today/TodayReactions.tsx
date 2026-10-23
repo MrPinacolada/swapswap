@@ -34,8 +34,8 @@ const EXPO = Easing.bezier(...easeOut);
 const LIKE_HOLD_MS = 460;
 /** Старое гаснет до того, как новое начнёт проявляться. */
 const LEAVE_MS = 120;
-/** «Как тебе?» (20 + 22) + отступ 12 + кнопки 56. */
-const ASK_H = 110;
+/** Отступ 20 + кнопки 56. Подпись «Как тебе?» над кнопками владелец убрал 23.10: кнопки говорят сами. */
+const ASK_H = 76;
 /** Строка ответа: отступ 4 + строка 56 (холст `TodayLiked`: 16 + 44). */
 const ROW_H = 60;
 
@@ -132,7 +132,6 @@ export function TodayReactions({ reaction, reduce, onLike, onMeh, onUndo }: Prop
   } else {
     body = (
       <Reanimated.View key="ask" entering={enterAsk} exiting={leave}>
-        <Text style={styles.ask}>Как тебе?</Text>
         <View style={styles.answers}>
           <Reanimated.View style={[styles.mehWrap, mehStyle]}>
             <Pressable
@@ -175,8 +174,7 @@ export function TodayReactions({ reaction, reduce, onLike, onMeh, onUndo }: Prop
 }
 
 const styles = StyleSheet.create({
-  ask: { marginTop: 20, fontFamily: font.semibold, fontSize: 17, lineHeight: 22, color: color.white },
-  answers: { marginTop: 12, flexDirection: 'row', gap: 10 },
+  answers: { marginTop: 20, flexDirection: 'row', gap: 10 },
   mehWrap: { flex: 1 },
   meh: {
     height: 56,

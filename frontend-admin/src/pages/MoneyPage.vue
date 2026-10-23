@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import PageHeader from '../components/ui/PageHeader.vue'
 import SubNav from '../components/ui/SubNav.vue'
 import type { SubNavItem } from '../components/ui/contracts'
+import { getMoneyAccess } from '../api/access'
 import { moneyBadge } from '../stores/money'
 
 /**
@@ -20,6 +21,8 @@ const TABS: { key: string; label: string }[] = [
   { key: 'fixed', label: 'Постоянные' },
   { key: 'features', label: 'Фичи' },
   { key: 'hours', label: 'Часы' },
+  // Волна 6: доступ на 30 дней — выручка по тарифам, продлившие, маржа, лимит НПД.
+  { key: 'access', label: 'Доступ' },
 ]
 
 const route = useRoute()
@@ -48,11 +51,22 @@ const views = {
   fixed: defineAsyncComponent(() => import('../components/money/FixedCostsTab.vue')),
   features: defineAsyncComponent(() => import('../components/money/FeaturesTab.vue')),
   hours: defineAsyncComponent(() => import('../components/money/HoursTab.vue')),
+  access: defineAsyncComponent(() => import('../components/money/AccessTab.vue')),
 } as const
 const view = computed(() => views[tab.value as keyof typeof views])
 
 /** «Сводка» активна и на `/money`, и на `/money/summary` — SubNav сравнивает путь точно. */
 const activeKey = computed(() => tab.value)
+
+// Волна 6 (5.5, гейт 10): плашка лимита НПД на всех вкладках «Денег» с 75 % дохода года.
+const npd = ref<{ pct: number; income: number; limit: number; year: number } | null>(null)
+onMounted(() => {
+  getMoneyAccess()
+    .then((d) => {
+      npd.value = { pct: d.npd_pct, income: d.npd_income_rub, limit: d.npd_limit_rub, year: d.npd_year }
+    })
+    .catch(() => undefined)
+})
 </script>
 
 <template>
@@ -60,6 +74,10 @@ const activeKey = computed(() => tab.value)
     title="Деньги"
     subtitle="Сколько стоит SWAP: привлечение, постоянные, фичи по месяцам и часы — настоящая себестоимость."
   />
+  <div v-if="npd && npd.pct >= 75" class="npd" :class="{ hard: npd.pct >= 90 }" role="status">
+    Доход по НПД за {{ npd.year }}: {{ npd.income.toLocaleString('ru-RU') }} ₽, это
+    {{ Math.round(npd.pct) }} % годового лимита {{ npd.limit.toLocaleString('ru-RU') }} ₽.
+  </div>
   <SubNav
     class="tabs"
     :items="items"
@@ -73,5 +91,15 @@ const activeKey = computed(() => tab.value)
 <style scoped>
 .tabs {
   margin-bottom: var(--s-5);
+}
+.npd {
+  margin-bottom: var(--s-4, 16px);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #c98a00 14%, transparent);
+  font-size: 14px;
+}
+.npd.hard {
+  background: color-mix(in srgb, #b3261e 14%, transparent);
 }
 </style>

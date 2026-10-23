@@ -42,7 +42,12 @@ export async function connectTelegram(
   };
 
   if (consented) return proceed();
-  // Consent-чекпойнт (зеркало D-73): трансграничка называется своими словами до перехода.
+  return confirmTelegramConsent().then((yes) => (yes ? proceed() : false));
+}
+
+/** Consent-чекпойнт (зеркало D-73): трансграничка называется своими словами до перехода. Один
+ *  диалог на все входы — профиль, лента, экран бота волны 6 (бриф 3.7: не галочка на экране). */
+export function confirmTelegramConsent(): Promise<boolean> {
   return confirmDialog({
     title: 'Подключить Telegram?',
     body:
@@ -54,9 +59,8 @@ export async function connectTelegram(
     confirmLabel: 'Подключить',
     cancelLabel: 'Не сейчас',
     danger: false,
-  }).then((yes) => (yes ? proceed() : false));
+  });
 }
-
 
 /**
  * Чат с ботом уже известен — привязка появилась сама после входа по коду из Telegram (D-73).

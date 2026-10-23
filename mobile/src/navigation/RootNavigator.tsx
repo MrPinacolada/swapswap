@@ -34,6 +34,7 @@ import { LookCard2Screen } from '../screens/wardrobe2/LookCard2Screen';
 import { MoodResultScreen } from '../screens/style/MoodResultScreen';
 import { MoodBuildScreen } from '../screens/style/MoodBuildScreen';
 import { MoodConsentScreen } from '../screens/style/MoodConsentScreen';
+import { AccessScreen } from '../screens/access/AccessScreen';
 import { MoodShareScreen } from '../screens/style/MoodShareScreen';
 import { MoodScreen } from '../screens/style/MoodScreen';
 import { StarsBoundaryScreen } from '../screens/style/StarsBoundaryScreen';
@@ -222,6 +223,9 @@ export function RootNavigator() {
               <Stack.Screen name="MoodConsent" component={MoodConsentScreen} />
               <Stack.Screen name="MoodBuild" component={MoodBuildScreen} options={{ gestureEnabled: false }} />
               <Stack.Screen name="MoodShare" component={MoodShareScreen} />
+              {/* Волна 6: доступ на 30 дней. Один маршрут, два файла: на iOS Metro берёт
+                  `AccessScreen.ios.tsx` (бот), касса в iOS-бандл не попадает. */}
+              <Stack.Screen name="Access" component={AccessScreen} />
             </>
           ) : null}
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}

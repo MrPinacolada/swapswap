@@ -128,7 +128,7 @@ export function TodayLookSection({
           <Ionicons name="chevron-forward" size={18} color={color.muted} />
         </Pressable>
       ) : null}
-      {look?.why ? <Text style={styles.why}>{look.why}</Text> : null}
+      {/* Строку «почему» здесь не повторяем: она уже под заголовком «Сегодня» (владелец 23.10). */}
       {own < 3 ? (
         <View style={styles.next}>
           <Text style={styles.nextText}>
@@ -200,9 +200,9 @@ const styles = StyleSheet.create({
   rowTitle: { fontFamily: font.semibold, fontSize: 16, lineHeight: 21, color: color.ink },
   rowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   ask: { marginTop: 16 },
-  why: { marginTop: 18, fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.ink },
   // Следующий шаг отделён от «почему так»: его строка про вещи выше, а не про погоду.
-  next: { marginTop: 24, paddingTop: 20, borderTopWidth: 1, borderTopColor: color.line },
+  // Своей линии нет: у последней строки вещи она уже снизу (без строки «почему» их было две, 23.10).
+  next: { marginTop: 20 },
   nextText: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted },
   cta: { marginTop: 14, minHeight: 56 },
 });

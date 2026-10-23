@@ -2065,6 +2065,10 @@ MOBILE_PAYLOADS += [
     ("client:mood_restore_prev", None),
     ("client:mood_share_open", {"kind": "mood", "face": True}),
     ("client:mood_report", {"reason": "someone_else"}),
+    # Волна 6 (`24-wave6-spec.md` 2.7): экран доступа, оплата на Android, бот на iOS.
+    ("client:access_screen_view", {"trigger": "wall", "platform": "android"}),
+    ("client:access_cta_tap", {"trigger": "tryon_out", "product_key": "pro_30"}),
+    ("client:bot_offer_tap", {"trigger": "ending"}),
 ]
 
 

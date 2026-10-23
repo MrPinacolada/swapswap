@@ -1,0 +1,569 @@
+"""Доступ на 30 дней: Basic и Pro без рекуррента (SWAP 2.0, волна 6, `24-wave6-spec.md` шаги 1, 5).
+
+Касса остаётся на НПД (решение владельца 23.10): период — ещё один продукт кассы D-55, оплата за
+30 дней, без карты на файле и без автосписания. Тариф человека — период из `access_periods`, в
+который попадает `now` (security H-2): ни статусов, ни кронов, срок кончился — тариф `free` сам.
+
+Правила выдачи (1.5) живут здесь одним местом, касса только зовёт `grant_for_payment` под своим
+локом пользователя в транзакции зачисления:
+
+1. ничего не оплачено — период с момента оплаты;
+2. тот же тариф или Basic при живом Pro — стык с концом последнего периода, ничего не сгорает;
+3. Pro при живом Basic — переход: Basic (и текущий, и оплаченный вперёд) пересчитывается в дни
+   Pro по цене, доплаты «по дням» нет;
+4. вперёд — не больше одного срока (решение 23.10); переход на Pro этим правилом не закрыт;
+5. удалённому аккаунту период не выдаётся.
+
+Цены, сроки и потолки — константы (решение 23.10 «в env только окружение»);
+`scripts/check_prices.py` сверяет `PERIOD_PRODUCTS` с офертой.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Literal
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import BigInteger, cast, func, literal, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.models.feature_usage import FeatureUsage
+from app.models.new_accent import AccessPeriod
+from app.models.payment import Payment
+from app.models.user import User
+
+AccessPlan = Literal["basic", "pro"]
+
+#: Каталог периодов (1.2). Ключ — `Payment.product_key`, цена — снимок в `Payment.amount_rub`.
+PERIOD_PRODUCTS: Final[dict[str, dict[str, int | str]]] = {
+    "basic_30": {"plan": "basic", "days": 30, "price_rub": 399},
+    "pro_30": {"plan": "pro", "days": 30, "price_rub": 699},
+}
+PLAN_PRICE_RUB: Final[dict[str, int]] = {"basic": 399, "pro": 699}
+#: Что входит — реальными числами из `entitlements.LIMITS` (3.1; legal: «без потолка» не пишем).
+#: Одни и те же строки на экране оплаты, на сайте, в боте и в оферте; тест сверяет числа с LIMITS.
+PLAN_INCLUDES: Final[dict[str, tuple[str, ...]]] = {
+    "basic": (
+        "Образ на тебе каждое утро: около 10 новых, в остальные дни из любимых",
+        "4 примерки из магазинов",
+        "Нить: 60 ответов",
+        "Видео образа недели: 1",
+        "Мудборд: 5 пересборок",
+    ),
+    "pro": (
+        "Около 16 новых образов на тебе",
+        "10 примерок, и целый образ из магазина на тебе",
+        "Нить: до 60 ответов в день",
+        "Видео образа недели каждую субботу",
+        "Мудборд: 5 пересборок в неделю",
+        "Твои образы в очереди первыми",
+    ),
+}
+#: Поводы, по которым бот присылает тарифы (2.4): стена, кончились примерки, видео недели,
+#: плашка конца срока, профиль.
+OFFER_TRIGGERS: Final = ("wall", "tryon_out", "video", "ending", "profile")
+PERIOD: Final = timedelta(days=30)
+#: Сколько сроков можно оплатить вперёд, кроме текущего (решение 23.10).
+AHEAD_MAX: Final = 1
+#: «Скоро конец»: плашка в приложении и напоминание за 3 дня (2.6).
+ENDING_SOON: Final = timedelta(days=3)
+#: Короткий адрес оферты в сообщениях бота и на сайте (редирект `/oferta` на лендинге).
+OFERTA_URL: Final = "swapswap.ru/oferta"
+MSK: Final = ZoneInfo("Europe/Moscow")
+
+_MONTHS_GEN: Final = (
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+)
+
+
+class AccessDisabled(AppError):
+    def __init__(self) -> None:
+        super().__init__("access_disabled", "Доступ на 30 дней сейчас не продаётся.", 503)
+
+
+class AccessPaidAhead(AppError):
+    """409 при создании платежа: следующий срок уже оплачен (горизонт 1.5, п. 4)."""
+
+    def __init__(self, until: datetime) -> None:
+        super().__init__(
+            "access_paid_ahead",
+            f"Уже оплачено до {day_month(until)}. Следующий срок можно оплатить позже.",
+            409,
+            details={"until": until.isoformat()},
+        )
+
+
+def is_period(product_key: str) -> bool:
+    return product_key in PERIOD_PRODUCTS
+
+
+def plan_of_product(product_key: str) -> AccessPlan:
+    return "pro" if PERIOD_PRODUCTS[product_key]["plan"] == "pro" else "basic"
+
+
+def plan_name(plan: str) -> str:
+    return "Pro" if plan == "pro" else "Basic"
+
+
+def catalog_out(s: Settings) -> list[dict[str, Any]]:
+    """Периоды для `/billing/config` и публичного каталога; при выключенном флаге — пусто."""
+    if not s.access_periods_enabled:
+        return []
+    return [
+        {
+            "key": key,
+            "plan": p["plan"],
+            "days": p["days"],
+            "price_rub": p["price_rub"],
+            "includes": list(PLAN_INCLUDES[str(p["plan"])]),
+        }
+        for key, p in PERIOD_PRODUCTS.items()
+    ]
+
+
+def day_month(dt: datetime) -> str:
+    """«12 ноября» по Москве: так дата выглядит в боте, тостах и на сайте."""
+    local = dt.astimezone(MSK)
+    return f"{local.day} {_MONTHS_GEN[local.month - 1]}"
+
+
+def budget_key(period: AccessPeriod) -> str:
+    """Ключ бюджета — id периода (security M-4): новый период — новый бюджет, и только он."""
+    return f"p{period.id}"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# ── чтение ───────────────────────────────────────────────────────────────────────────────────
+
+
+async def live(
+    session: AsyncSession, user_id: int, now: datetime | None = None
+) -> AccessPeriod | None:
+    """Период, в который попадает `now`. Пересечений нет по построению (стык и обрезка при
+    переходе), но на всякий случай берётся самый поздний по началу."""
+    now = now or _now()
+    period: AccessPeriod | None = await session.scalar(
+        select(AccessPeriod)
+        .where(
+            AccessPeriod.user_id == user_id,
+            AccessPeriod.starts_at <= now,
+            AccessPeriod.ends_at > now,
+            AccessPeriod.revoked_at.is_(None),
+        )
+        .order_by(AccessPeriod.starts_at.desc(), AccessPeriod.id.desc())
+        .limit(1)
+    )
+    return period
+
+
+async def upcoming(
+    session: AsyncSession, user_id: int, now: datetime | None = None
+) -> list[AccessPeriod]:
+    """Оплаченные вперёд: ещё не начались и не отозваны (оплата заранее тарифа не даёт)."""
+    now = now or _now()
+    rows = await session.scalars(
+        select(AccessPeriod)
+        .where(
+            AccessPeriod.user_id == user_id,
+            AccessPeriod.starts_at > now,
+            AccessPeriod.revoked_at.is_(None),
+        )
+        .order_by(AccessPeriod.starts_at)
+    )
+    return list(rows.all())
+
+
+async def paid_ever(session: AsyncSession, user_id: int) -> bool:
+    """Платила хоть раз: разовые бесплатные счётчики после этого не возвращаются (1.4, PM M9)."""
+    found = await session.scalar(
+        select(AccessPeriod.id).where(AccessPeriod.user_id == user_id).limit(1)
+    )
+    return found is not None
+
+
+@dataclass(frozen=True)
+class AccessView:
+    """Состояние доступа без денег — для `features`, профиля, бота и сайта (2.2)."""
+
+    plan: Literal["free", "basic", "pro"]
+    ends_at: datetime | None
+    next_plan: AccessPlan | None
+    next_starts_at: datetime | None
+    next_ends_at: datetime | None
+    ends_soon: bool
+    can_buy_ahead: bool
+    #: Срок кончился за последние сутки и нового нет — строка «Доступ Basic закончился» (E1).
+    ended_plan: AccessPlan | None = None
+
+
+#: Сколько после конца срока «Сегодня» говорит, что доступ закончился (E1, первое утро).
+ENDED_NOTICE: Final = timedelta(days=1)
+
+
+def _can_buy(cur: AccessPeriod | None, ahead: list[AccessPeriod], product_key: str) -> bool:
+    if plan_of_product(product_key) == "pro" and cur is not None and cur.plan == "basic":
+        return True  # переход на Pro пересчитывает очередь, а не встаёт в неё
+    return len(ahead) < AHEAD_MAX
+
+
+async def view(session: AsyncSession, user_id: int, now: datetime | None = None) -> AccessView:
+    now = now or _now()
+    cur = await live(session, user_id, now)
+    ahead = await upcoming(session, user_id, now)
+    nxt = ahead[0] if ahead else None
+    plan: Literal["free", "basic", "pro"] = "free"
+    ended_plan: AccessPlan | None = None
+    if cur is not None:
+        plan = "pro" if cur.plan == "pro" else "basic"
+    elif nxt is None:
+        last = await session.scalar(
+            select(AccessPeriod)
+            .where(
+                AccessPeriod.user_id == user_id,
+                AccessPeriod.revoked_at.is_(None),
+                AccessPeriod.converted_into_id.is_(None),
+                AccessPeriod.ends_at <= now,
+                AccessPeriod.ends_at > now - ENDED_NOTICE,
+            )
+            .order_by(AccessPeriod.ends_at.desc())
+            .limit(1)
+        )
+        ended_plan = _plan(last.plan) if last is not None else None
+    return AccessView(
+        plan=plan,
+        ends_at=cur.ends_at if cur else None,
+        next_plan=("pro" if nxt.plan == "pro" else "basic") if nxt else None,
+        next_starts_at=nxt.starts_at if nxt else None,
+        next_ends_at=nxt.ends_at if nxt else None,
+        ends_soon=cur is not None and nxt is None and cur.ends_at - now <= ENDING_SOON,
+        can_buy_ahead=len(ahead) < AHEAD_MAX,
+        ended_plan=ended_plan,
+    )
+
+
+def selling(s: Settings) -> bool:
+    """Доступ сейчас продаётся: флаг и касса. Без цен — годится и для iOS (`features.access_on`)."""
+    return bool(s.access_periods_enabled and s.billing_enabled and s.yookassa_shop_id)
+
+
+async def ensure_can_buy(
+    session: AsyncSession, user_id: int, product_key: str, now: datetime | None = None
+) -> None:
+    """Горизонт при создании платежа (1.5, п. 4): сверх одного срока вперёд — 409."""
+    now = now or _now()
+    cur = await live(session, user_id, now)
+    ahead = await upcoming(session, user_id, now)
+    if not _can_buy(cur, ahead, product_key):
+        raise AccessPaidAhead(ahead[-1].ends_at)
+
+
+async def offer_keys(
+    session: AsyncSession, user_id: int, trigger: str, now: datetime | None = None
+) -> list[str]:
+    """Какие периоды предложить по поводу (таблица 2.4); пакеты примерок добавляет бот."""
+    now = now or _now()
+    cur = await live(session, user_id, now)
+    ahead = await upcoming(session, user_id, now)
+    plan = cur.plan if cur else "free"
+    if trigger == "video":
+        wanted = {"free": ["basic_30", "pro_30"], "basic": ["pro_30"], "pro": []}[plan]
+    elif trigger == "tryon_out":
+        wanted = {"free": ["basic_30", "pro_30"], "basic": ["pro_30"], "pro": []}[plan]
+    else:  # wall, ending, profile
+        wanted = {
+            "free": ["basic_30", "pro_30"],
+            "basic": ["basic_30", "pro_30"],
+            "pro": ["pro_30"],
+        }[plan]
+    return [k for k in wanted if _can_buy(cur, ahead, k)]
+
+
+# ── выдача (под локом кассы, в транзакции зачисления) ────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Granted:
+    user_id: int
+    period_id: int
+    plan: AccessPlan
+    starts_at: datetime
+    ends_at: datetime
+    stacked: bool
+    upgrade: bool
+
+
+@dataclass(frozen=True)
+class Refused:
+    """Деньги пришли, период не выдан: оператору — возврат в кабинете ЮKassa."""
+
+    user_id: int
+    payment_id: str
+    reason: Literal["deleted", "paid_ahead"]
+
+
+@dataclass(frozen=True)
+class Revoked:
+    user_id: int
+    period_id: int
+    plan: AccessPlan
+
+
+def _round_hour(delta: timedelta) -> timedelta:
+    hours = round(delta.total_seconds() / 3600)
+    return timedelta(hours=max(0, hours))
+
+
+def _plan(value: str) -> AccessPlan:
+    return "pro" if value == "pro" else "basic"
+
+
+async def grant_for_payment(
+    session: AsyncSession, payment: Payment, now: datetime | None = None
+) -> Granted | Refused | None:
+    """Выдать период по успешному платежу. Вызывать под `billing_service._lock` пользователя и
+    `FOR UPDATE` платежа, в той же транзакции, что `SUCCEEDED` (security H-1). Повтор — `None`."""
+    now = now or _now()
+    if await session.scalar(select(AccessPeriod.id).where(AccessPeriod.payment_id == payment.id)):
+        return None
+    user = await session.get(User, payment.user_id)
+    if user is None or user.deleted_at is not None:
+        return Refused(payment.user_id, payment.id, "deleted")
+    plan = plan_of_product(payment.product_key)
+    cur = await live(session, user.id, now)
+    ahead = await upcoming(session, user.id, now)
+
+    if plan == "pro" and cur is not None and cur.plan == "basic":
+        period = AccessPeriod(
+            user_id=user.id,
+            payment_id=payment.id,
+            plan="pro",
+            starts_at=now,
+            ends_at=now + PERIOD,
+            source="upgrade",
+        )
+        session.add(period)
+        await session.flush()  # нужен id для `converted_into_id`
+        left = cur.ends_at - now
+        cur.ends_at_original = cur.ends_at
+        cur.ends_at = now
+        cur.converted_into_id = period.id
+        for future in ahead:
+            if future.plan != "basic":
+                continue  # Pro вперёд при живом Basic не бывает: такой Pro и есть переход
+            left += future.ends_at - future.starts_at
+            future.revoked_at = now
+            future.revoke_reason = "converted"
+            future.converted_into_id = period.id
+        extra = left * PLAN_PRICE_RUB["basic"] / PLAN_PRICE_RUB["pro"]
+        period.ends_at = now + PERIOD + _round_hour(extra)
+        await session.flush()
+        return Granted(user.id, period.id, "pro", now, period.ends_at, False, True)
+
+    if len(ahead) >= AHEAD_MAX:
+        return Refused(user.id, payment.id, "paid_ahead")
+    ends = [p.ends_at for p in [cur, *ahead] if p is not None]
+    start = max([now, *ends])
+    period = AccessPeriod(
+        user_id=user.id,
+        payment_id=payment.id,
+        plan=plan,
+        starts_at=start,
+        ends_at=start + PERIOD,
+        source="payment",
+    )
+    session.add(period)
+    await session.flush()
+    return Granted(user.id, period.id, plan, start, period.ends_at, start > now, False)
+
+
+async def revoke_for_payment(
+    session: AsyncSession, payment_id: str, now: datetime | None = None
+) -> Revoked | None:
+    """Возврат по платежу-периоду отзывает период (1.6). Отзыв Pro, выданного переходом,
+    возвращает пересчитанный Basic: обрезанному — прежний конец, если он ещё впереди; отозванному
+    будущему — жизнь, если его начало ещё впереди. Будущие сроки не сдвигаются. Повтор — `None`."""
+    now = now or _now()
+    period = await session.scalar(
+        select(AccessPeriod).where(AccessPeriod.payment_id == payment_id).with_for_update()
+    )
+    if period is None or period.revoked_at is not None:
+        return None
+    period.revoked_at = now
+    period.revoke_reason = "refund"
+    if period.source == "upgrade":
+        converted = await session.scalars(
+            select(AccessPeriod)
+            .where(AccessPeriod.converted_into_id == period.id)
+            .with_for_update()
+        )
+        for basic in converted.all():
+            if basic.revoke_reason == "converted":
+                if basic.starts_at > now:
+                    basic.revoked_at = None
+                    basic.revoke_reason = None
+                    basic.converted_into_id = None
+            elif basic.ends_at_original is not None and basic.ends_at_original > now:
+                basic.ends_at = basic.ends_at_original
+                basic.ends_at_original = None
+                basic.converted_into_id = None
+    await session.flush()
+    if period.user_id is None:
+        return None
+    return Revoked(period.user_id, period.id, _plan(period.plan))
+
+
+# ── ручной период (CRM, супер-админ) ─────────────────────────────────────────────────────────
+
+
+async def grant_comp(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    plan: AccessPlan,
+    days: int,
+    ticket: str,
+    now: datetime | None = None,
+) -> tuple[AccessPeriod, bool]:
+    """Ручной период (5.4): стыкуется как оплата, в выручку не идёт. Идемпотентно по номеру
+    обращения: повтор возвращает тот же период и `False`."""
+    now = now or _now()
+    existing = await session.scalar(
+        select(AccessPeriod).where(
+            AccessPeriod.user_id == user_id,
+            AccessPeriod.source == "comp",
+            AccessPeriod.ticket == ticket,
+        )
+    )
+    if existing is not None:
+        return existing, False
+    cur = await live(session, user_id, now)
+    ahead = await upcoming(session, user_id, now)
+    start = max([now, *(p.ends_at for p in [cur, *ahead] if p is not None)])
+    period = AccessPeriod(
+        user_id=user_id,
+        plan=plan,
+        starts_at=start,
+        ends_at=start + timedelta(days=days),
+        source="comp",
+        ticket=ticket,
+    )
+    session.add(period)
+    await session.flush()
+    return period, True
+
+
+async def revoke_comp(
+    session: AsyncSession, period_id: int, now: datetime | None = None
+) -> AccessPeriod | None:
+    """Отозвать можно только ручной период; оплаченный отзывается только возвратом."""
+    now = now or _now()
+    period = await session.get(AccessPeriod, period_id, with_for_update=True)
+    if period is None or period.source != "comp":
+        return None
+    if period.revoked_at is None:
+        period.revoked_at = now
+        period.revoke_reason = "manual"
+        await session.flush()
+    return period
+
+
+# ── возврат: расчёт для CRM (деньги возвращают в кабинете ЮKassa, решение 5.8) ─────────────
+
+
+@dataclass(frozen=True)
+class RefundQuote:
+    period_id: int
+    price_rub: int
+    already_refunded_rub: int
+    days_left: float
+    paid_calls: int
+    spent_rub: float
+    amount_rub: int
+    full: bool
+
+
+async def period_spend(
+    session: AsyncSession, s: Settings, period: AccessPeriod, usd_rub: float
+) -> tuple[int, float]:
+    """(платных вызовов, расход ₽) в периоде: `cost_usd_micro`, а у вызовов fashn без него —
+    кредиты по тарифу (как `money.py`)."""
+    row = (
+        await session.execute(
+            select(
+                func.count(),
+                func.coalesce(
+                    func.sum(
+                        func.coalesce(
+                            FeatureUsage.cost_usd_micro,
+                            # BIGINT явно: `credits` — SMALLINT, и цена кредита в микродолларах
+                            # переполняла бы его при связывании.
+                            cast(FeatureUsage.credits, BigInteger)
+                            * literal(int(s.cost_fashn_credit_usd * 1_000_000), BigInteger),
+                        )
+                    ),
+                    0,
+                ),
+            ).where(
+                FeatureUsage.user_id == period.user_id,
+                FeatureUsage.period_key == budget_key(period),
+                or_(FeatureUsage.cost_usd_micro > 0, FeatureUsage.credits > 0),
+            )
+        )
+    ).one()
+    calls, micro = int(row[0] or 0), int(row[1] or 0)
+    return calls, round(micro / 1_000_000 * usd_rub, 2)
+
+
+async def refund_quote(
+    session: AsyncSession,
+    s: Settings,
+    period: AccessPeriod,
+    usd_rub: float,
+    now: datetime | None = None,
+) -> RefundQuote | None:
+    """Формула 1.6: полный возврат, если платных вызовов не было; иначе `цена × оставшиеся дни /
+    30 − расход`, не меньше 0, целыми рублями, за вычетом уже возвращённого."""
+    now = now or _now()
+    if period.payment_id is None:
+        return None
+    payment = await session.get(Payment, period.payment_id)
+    if payment is None:
+        return None
+    already = payment.refunded_kop // 100
+    calls, spent = await period_spend(session, s, period, usd_rub)
+    span_start = max(now, period.starts_at)
+    days_left = max(0.0, (period.ends_at - span_start).total_seconds() / 86400)
+    if calls == 0:
+        amount = payment.amount_rub
+        full = True
+    else:
+        amount = max(0, math.floor(payment.amount_rub * days_left / 30 - spent))
+        full = False
+    return RefundQuote(
+        period_id=period.id,
+        price_rub=payment.amount_rub,
+        already_refunded_rub=already,
+        days_left=round(days_left, 1),
+        paid_calls=calls,
+        spent_rub=spent,
+        amount_rub=max(0, amount - already),
+        full=full,
+    )

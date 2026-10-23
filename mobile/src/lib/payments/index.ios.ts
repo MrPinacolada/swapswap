@@ -60,3 +60,52 @@ export function nudgeBot(wallet: 'tryon' | 'look'): Promise<void> {
 export async function startPurchase(_productKey: string): Promise<void> {
   // недостижимо: UI с кнопками покупки не рендерится при paymentsAvailable=false
 }
+
+// ── Волна 6 (`24-wave6-spec.md` 2.4, 3.4): доступ на 30 дней — на iOS через бот ─────────────
+// Здесь по-прежнему ни цен, ни ссылок на оплату: `bot-offer` отвечает только исходом и ссылкой
+// привязки бота, тарифы и оплату присылает бот в Telegram (решение владельца 23.10).
+
+export interface PeriodProduct {
+  key: 'basic_30' | 'pro_30';
+  plan: 'basic' | 'pro';
+  days: number;
+  price_rub: number;
+  includes: string[];
+}
+
+export interface AccessCatalog {
+  enabled: boolean;
+  periods: PeriodProduct[];
+  packs: BillingProduct[];
+}
+
+/** Каталога с ценами на iOS нет и не будет. */
+export function fetchAccessCatalog(): Promise<AccessCatalog | null> {
+  return Promise.resolve(null);
+}
+
+export type BotOfferOutcome =
+  | 'sent'
+  | 'link_required'
+  | 'consent_required'
+  | 'already_sent'
+  | 'unavailable';
+
+/** Попросить бота прислать тарифы по поводу; бота нет — ссылка привязки (повод на сервере). */
+export function botOffer(
+  trigger: string,
+): Promise<{ outcome: BotOfferOutcome; deep_link: string | null }> {
+  return api<{ outcome: BotOfferOutcome; deep_link: string | null }>('/billing/bot-offer', {
+    method: 'POST',
+    body: JSON.stringify({ trigger }),
+  });
+}
+
+/** Подписи действий доступа на iOS (таблица 3.4, решение 3.6): ведут на экран бота. */
+export const ACCESS_COPY = {
+  wallCta: 'Образы на тебе в Telegram',
+  renew: 'Telegram-бот',
+  tryonOut: 'Telegram-бот',
+  hintTail: '',
+  profileFree: 'Образы на тебе в Telegram',
+} as const;

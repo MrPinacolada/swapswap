@@ -49,14 +49,31 @@ def test_free_tier_grows_with_own_items() -> None:
 def test_weekly_pace_only_for_look_and_whole_calls() -> None:
     start = NOW - timedelta(days=2)  # первая неделя периода
     basic = _paid("basic", start)
-    # образ на ней: ceil(20/4) = 5 на неделю → до целых вызовов balanced (2) = 4
-    assert entitlements.allowance(20, part="look", state=basic, now=NOW, credits_per_call=2) == 4
+    # Волна 6 (1.7): первая неделя — половина бюджета, ceil(20/2) = 10 кредитов, 5 вызовов balanced
+    assert entitlements.allowance(20, part="look", state=basic, now=NOW, credits_per_call=2) == 10
     # резерв новой вещи и примерки — сразу целиком (иначе кнопка врёт «осталось 2»)
     assert entitlements.allowance(4, part="new_item", state=basic, now=NOW, credits_per_call=2) == 4
     assert entitlements.allowance(8, part="tryon", state=basic, now=NOW, credits_per_call=2) == 8
     late = _paid("basic", NOW - timedelta(days=22))  # четвёртая неделя
     assert entitlements.allowance(20, part="look", state=late, now=NOW, credits_per_call=2) == 20
     assert entitlements.allowance(12, part="look", state=FREE, now=NOW, credits_per_call=2) == 12
+
+
+@pytest.mark.parametrize(
+    ("plan", "total", "weeks"),
+    [("basic", 20, (10, 14, 18, 20)), ("pro", 32, (16, 22, 28, 32))],
+)
+def test_first_week_is_a_double_portion(plan: str, total: int, weeks: tuple[int, ...]) -> None:
+    """Волна 6 (1.7, решение владельца 23.10): половина бюджета в первую неделю, остальное ровно
+    за три недели; итог месяца не растёт."""
+    for week, expected in enumerate(weeks):
+        state = _paid(plan, NOW - timedelta(days=7 * week + 1))
+        got = entitlements.allowance(total, part="look", state=state, now=NOW, credits_per_call=1)
+        assert got == expected, (plan, week)
+    late = _paid(plan, NOW - timedelta(days=29))
+    assert (
+        entitlements.allowance(total, part="look", state=late, now=NOW, credits_per_call=1) == total
+    )
 
 
 def test_period_keys() -> None:

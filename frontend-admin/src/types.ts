@@ -1558,3 +1558,82 @@ export interface AdminPromoCampaignRedemptionList {
   items: AdminPromoCampaignRedemption[]
   total: number
 }
+
+// ── Волна 6: доступ на 30 дней (зеркало backend/app/schemas/admin_access.py) ─────────────────
+
+export type AccessPlan = 'basic' | 'pro'
+
+export interface AdminPeriod {
+  id: number
+  plan: AccessPlan
+  starts_at: string
+  ends_at: string
+  ends_at_original: string | null
+  source: 'payment' | 'upgrade' | 'comp'
+  state: 'live' | 'ahead' | 'ended' | 'revoked'
+  revoke_reason: 'refund' | 'converted' | 'manual' | null
+  ticket: string | null
+  /** Только супер-админу. */
+  amount_rub: number | null
+  yookassa_id: string | null
+}
+
+export interface AdminAccessUsage {
+  look: number
+  look_total: number
+  tryon: number
+  tryon_total: number
+  stylist: number
+  video: number
+  mood: number
+  paid_calls: number | null
+  spent_rub: number | null
+}
+
+export interface AdminAccess {
+  user_id: number
+  plan: 'free' | AccessPlan
+  period_end: string | null
+  next_plan: AccessPlan | null
+  next_period_end: string | null
+  tryon_wallet: number
+  periods: AdminPeriod[]
+  usage: AdminAccessUsage | null
+  can_manage: boolean
+}
+
+export interface AdminCompIn {
+  user_id: number
+  plan: AccessPlan
+  days: number
+  ticket: string
+  reason: 'store_review' | 'downtime' | 'support'
+}
+
+export interface AdminRefundQuote {
+  period_id: number
+  yookassa_id: string | null
+  price_rub: number
+  already_refunded_rub: number
+  days_left: number
+  paid_calls: number
+  spent_rub: number
+  amount_rub: number
+  full: boolean
+}
+
+export interface AccessMoney {
+  month: string
+  revenue: { product: 'basic' | 'pro' | 'packs'; payments: number; revenue_rub: number; refunded_rub: number }[]
+  live_basic: number
+  live_pro: number
+  paid_ahead: number
+  upgrades: number
+  ended: number
+  renewed: number
+  margins: { plan: AccessPlan; periods: number; avg_spend_rub: number; net_price_rub: number; margin_rub: number }[]
+  npd_year: number
+  npd_income_rub: number
+  npd_limit_rub: number
+  npd_pct: number
+}

@@ -41,7 +41,7 @@ from app.models.enums import (
 )
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
-from app.models.new_accent import Subscription
+from app.models.new_accent import AccessPeriod
 from app.models.shop import ShopProduct, ShopStore, ShopSwipeLeft
 from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
@@ -248,13 +248,12 @@ async def test_paid_plan_has_no_free_sign_and_uses_tryon(
     now = datetime.now(UTC)
     async with sm() as s, s.begin():
         s.add(
-            Subscription(
+            AccessPeriod(
                 user_id=uid,
                 plan="basic",
-                status="active",
-                period_start=now - timedelta(days=1),
-                period_end=now + timedelta(days=29),
-                budget_period_key=(now - timedelta(days=1)).date().isoformat(),
+                starts_at=now - timedelta(days=1),
+                ends_at=now + timedelta(days=29),
+                source="payment",
             )
         )
     pid = await _product(sm, mem_storage)

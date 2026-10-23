@@ -93,6 +93,14 @@ jobs:
           if [ -n "$ios" ]; then
             echo "::error::iOS payments stub must not contain prices or checkout:"; echo "$ios"; exit 1
           fi
+          # Волна 6 (`24-wave6-spec.md` 2.4, legal): iOS-путь доступа (сразу в Telegram) — без цен,
+          # тарифов, слов про оплату и вызовов кассы; тарифы и оплату присылает бот. Комментарии не в счёт.
+          bot=$(grep -n "₽\|Basic\|Pro\b\|оплат\|тариф\|startPurchase\|fetchAccessCatalog\|basic_30\|pro_30" \
+            src/screens/access/AccessScreen.ios.tsx src/lib/accessOpen.ios.ts \
+            | grep -v '^[^:]*:[0-9]*: *\(\*\|//\|/\*\|{/\*\)' || true)
+          if [ -n "$bot" ]; then
+            echo "::error::iOS access path must not mention prices, plans or payment:"; echo "$bot"; exit 1
+          fi
 
   landing:
     runs-on: ubuntu-latest

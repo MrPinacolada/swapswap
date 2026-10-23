@@ -64,3 +64,54 @@ export async function startPurchase(productKey: string): Promise<void> {
   );
   await Linking.openURL(out.confirmation_url);
 }
+
+// ── Волна 6 (`24-wave6-spec.md` 2.3, 3.4): доступ на 30 дней ──────────────────────────────
+
+/** Basic / Pro за 30 дней: цена и «что входит» — только с сервера (`/billing/config.periods`). */
+export interface PeriodProduct {
+  key: 'basic_30' | 'pro_30';
+  plan: 'basic' | 'pro';
+  days: number;
+  price_rub: number;
+  includes: string[];
+}
+
+export interface AccessCatalog {
+  enabled: boolean;
+  periods: PeriodProduct[];
+  /** Пакеты примерок — рядом с Pro на исчерпанной примерке (таблица 2.4). */
+  packs: BillingProduct[];
+}
+
+export function fetchAccessCatalog(): Promise<AccessCatalog | null> {
+  return api<BillingConfig & { periods?: PeriodProduct[] }>('/billing/config')
+    .then((c) => ({
+      enabled: c.enabled,
+      periods: c.periods ?? [],
+      packs: c.products.filter((p) => p.wallet === 'tryon'),
+    }))
+    .catch(() => null);
+}
+
+export type BotOfferOutcome =
+  | 'sent'
+  | 'link_required'
+  | 'consent_required'
+  | 'already_sent'
+  | 'unavailable';
+
+/** На Android касса в приложении, бот тарифы не присылает; контракт модуля — общий. */
+export function botOffer(
+  _trigger: string,
+): Promise<{ outcome: BotOfferOutcome; deep_link: string | null }> {
+  return Promise.resolve({ outcome: 'unavailable', deep_link: null });
+}
+
+/** Подписи действий доступа на Android (таблица 3.4): ведут на экран оплаты. */
+export const ACCESS_COPY = {
+  wallCta: 'Каждое утро на тебе: Basic',
+  renew: 'Продлить',
+  tryonOut: 'Pro и пакеты',
+  hintTail: ' На тебе каждое утро: Basic ›',
+  profileFree: 'Каждое утро на тебе: Basic',
+} as const;

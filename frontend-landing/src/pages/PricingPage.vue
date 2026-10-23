@@ -7,7 +7,12 @@
 // Иначе скриншот для платёжного провайдера рано или поздно разойдётся с реальным списанием.
 import { computed, onMounted, ref } from 'vue'
 
-import { billingCatalog, type BillingCatalog, type BillingProduct } from '../lib/billing'
+import {
+  billingCatalog,
+  type BillingCatalog,
+  type BillingProduct,
+  type PeriodProduct,
+} from '../lib/billing'
 import { perUnit, plural, rub } from '../lib/format'
 import { MERCHANT } from '../lib/merchant'
 
@@ -20,6 +25,9 @@ const tryonPacks = computed<BillingProduct[]>(() =>
 const lookPacks = computed<BillingProduct[]>(() =>
   (catalog.value?.products ?? []).filter((p) => p.wallet === 'look'),
 )
+// Волна 6: доступ на 30 дней — те же строки «что входит», что в приложении и боте (3.1).
+const periods = computed<PeriodProduct[]>(() => catalog.value?.periods ?? [])
+const planName = (plan: string) => (plan === 'pro' ? 'Pro' : 'Basic')
 
 onMounted(async () => {
   try {
@@ -37,7 +45,12 @@ onMounted(async () => {
 
       <header class="pr__head">
         <h1 class="pr__title">Цены</h1>
-        <p class="pr__lead">
+        <p v-if="periods.length" class="pr__lead">
+          Платное в SWAPSWAP: <strong>доступ на 30 дней</strong> (образ на тебе каждое утро,
+          примерки и Нить) и <strong>пакеты примерок</strong>. Автопродления нет: срок оплачивается
+          заново, когда захочешь.
+        </p>
+        <p v-else class="pr__lead">
           В SWAPSWAP вещи отдают даром — за это платить не нужно и никогда не будет нужно.
           Платная здесь одна функция: <strong>виртуальная примерка</strong>. Приложение
           показывает выбранную вещь на твоей фотографии, чтобы не гадать, сядет ли она.
@@ -64,6 +77,22 @@ onMounted(async () => {
         <RouterLink to="/legal/oferta">публичной оферте</RouterLink>, либо напиши нам на
         <a :href="`mailto:${MERCHANT.email}`">{{ MERCHANT.email }}</a>.
       </div>
+
+      <!-- Волна 6: доступ на 30 дней. Только когда продаётся (флаг на сервере). -->
+      <section v-if="periods.length" class="pr__block" aria-labelledby="pr-access">
+        <h2 id="pr-access" class="pr__h2">Доступ на 30 дней</h2>
+        <p class="pr__note">Оплата сразу за 30 дней. Автопродления нет.</p>
+        <ul class="pr__list">
+          <li v-for="p in periods" :key="p.key" class="pr__row pr__row--period">
+            <span class="pr__count">{{ planName(p.plan) }}</span>
+            <span class="pr__per">{{ p.days }} дней</span>
+            <span class="pr__price display">{{ rub(p.price_rub) }}</span>
+            <ul class="pr__includes">
+              <li v-for="line in p.includes" :key="line">{{ line }}</li>
+            </ul>
+          </li>
+        </ul>
+      </section>
 
       <!-- Примерка вещи: плоский прайс-лист на бумаге. Цена — крупно, Unbounded (по DESIGN.md
            он зарезервирован под мега-слова и крупные числа). -->
@@ -94,7 +123,7 @@ onMounted(async () => {
 
       <!-- Примерка образа: отдельная утопленная плита. Другой контейнер и другая единица —
            чтобы два кошелька не читались как один прайс, разбитый на две половины. -->
-      <section class="pr__plate" aria-labelledby="pr-look">
+      <section v-if="!catalog || lookPacks.length" class="pr__plate" aria-labelledby="pr-look">
         <h2 id="pr-look" class="pr__h2">Примерка образа</h2>
         <p class="pr__note pr__note--plate">
           Собранный комплект целиком — до трёх вещей из твоего гардероба за одну примерку.
@@ -111,7 +140,7 @@ onMounted(async () => {
             <span class="pr__price display">{{ rub(p.price_rub) }}</span>
           </li>
         </ul>
-        <ul v-else-if="!failed" class="pr__list pr__list--plate" aria-hidden="true">
+        <ul v-else-if="!failed && !catalog" class="pr__list pr__list--plate" aria-hidden="true">
           <li v-for="i in 3" :key="i" class="pr__row pr__row--skeleton">
             <span class="pr__sk pr__sk--count" />
             <span class="pr__sk pr__sk--per" />
@@ -355,4 +384,13 @@ onMounted(async () => {
   color: var(--muted);
 }
 .pr__links { margin-top: 0.9rem; font-size: var(--step--1); line-height: 1.8; color: var(--muted); }
+.pr__row--period { grid-template-areas: 'count price' 'per price' 'inc inc'; }
+.pr__includes {
+  grid-area: inc;
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: var(--step--1);
+  line-height: 1.55;
+  color: var(--ink);
+}
 </style>

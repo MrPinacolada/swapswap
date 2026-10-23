@@ -17,7 +17,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
-from app.services import billing_service, tg_bot_service
+from app.services import access, access_notify, billing_service, tg_bot_service
 from app.ws.manager import manager
 
 _log = logging.getLogger("swap.billing")
@@ -37,7 +37,15 @@ async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -
         return 0
     sm = SessionFactory
     credited = await billing_service.reconcile_pending_payments(sm, s)
-    for user_id, credits, product_key in credited:
+    for item in credited:
+        # Волна 6: периоды — свой набор уведомлений; пакеты — кортеж (user_id, credits, key).
+        if isinstance(item, access.Granted | access.Refused):
+            outcome = billing_service.outcome_of(item)
+            if outcome is not None:
+                with contextlib.suppress(Exception):
+                    await access_notify.dispatch(sm, s, outcome)
+            continue
+        user_id, credits, product_key = item
         wallet = billing_service.wallet_of(product_key)
         balance = await billing_service.get_balance(sm, s, user_id, wallet)
         # Тот же набор уведомлений, что и на пути вебхука: человек не должен догадываться,
@@ -67,6 +75,10 @@ async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -
     # доехать по тем же причинам, а сверка по PENDING такое не видит (платёж-то SUCCEEDED).
     refunded = await billing_service.reconcile_refunds(sm, s)
     for r in refunded:
+        if isinstance(r, access.Revoked):
+            with contextlib.suppress(Exception):
+                await access_notify.revoked(sm, s, r)
+            continue
         with contextlib.suppress(Exception):
             await manager.send_to_user(
                 r.user_id,

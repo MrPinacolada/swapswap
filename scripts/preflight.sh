@@ -214,6 +214,8 @@ if [ "$DO_OTA" = 1 ]; then
           grep -q "confirmation_url"        "$f" || { echo "$plat: пропала касса (confirmation_url) — оплата не откроется"; bad=1; }
         else
           grep -q "confirmation_url"        "$f" && { echo "$plat: КАССА В iOS-БАНДЛЕ — Apple 3.1.1/2.3.1, публиковать НЕЛЬЗЯ"; bad=1; }
+          # Волна 6: экран оплаты доступа (Android) в iOS-бандл не попадает — его событие тоже.
+          grep -q "client:access_cta_tap"  "$f" && { echo "$plat: ЭКРАН ОПЛАТЫ ДОСТУПА В iOS-БАНДЛЕ — публиковать НЕЛЬЗЯ"; bad=1; }
         fi
         echo "$plat: $(basename "$f")"
         return $bad

@@ -71,10 +71,33 @@ async def _link_token(api: httpx.AsyncClient, uid: int) -> str:
 
 
 def _start_link(token: str, chat_id: int = 555, upd: int = 100) -> dict[str, Any]:
+    """Как у настоящего Telegram: личный чат, его id совпадает с id человека."""
     return {
         "update_id": upd,
-        "message": {"chat": {"id": chat_id}, "from": {"id": 900}, "text": f"/start link_{token}"},
+        "message": {
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {"id": chat_id},
+            "text": f"/start link_{token}",
+        },
     }
+
+
+def _callback(data: str, chat_id: int, upd: int, *, from_id: int | None = None) -> dict[str, Any]:
+    return {
+        "update_id": upd,
+        "callback_query": {
+            "id": f"cq{upd}",
+            "data": data,
+            "from": {"id": chat_id if from_id is None else from_id},
+            "message": {"chat": {"id": chat_id, "type": "private"}},
+        },
+    }
+
+
+def _buttons(sent: list[tuple[str, dict[str, Any]]]) -> dict[str, str]:
+    """Кнопки последнего сообщения: текст → callback_data."""
+    rows = sent[-1][1]["reply_markup"]["inline_keyboard"]
+    return {b["text"]: b.get("callback_data", "") for row in rows for b in row}
 
 
 async def _hook(api: httpx.AsyncClient, update: dict[str, Any]) -> httpx.Response:
@@ -106,9 +129,7 @@ async def test_telegram_consent_grant_and_audit(
     assert r.status_code == 200 and r.json()["telegram_consent"] is True
     async with sm() as s:
         rows = (
-            (await s.execute(select(UserConsent).where(UserConsent.user_id == uid)))
-            .scalars()
-            .all()
+            (await s.execute(select(UserConsent).where(UserConsent.user_id == uid))).scalars().all()
         )
         assert len(rows) == 1 and rows[0].telegram is True
 
@@ -163,10 +184,12 @@ async def test_link_grants_bonus_once_per_user_and_chat(
     await _hook(api, _start_link(token2, upd=101))
     assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
 
-    # релинк чата к ДРУГОМУ юзеру: старая привязка гаснет, бонус чату больше не положен
+    # релинк чата к ДРУГОМУ юзеру — только после «Переключить» (H-3): старая привязка гаснет,
+    # бонус чату больше не положен
     uid2 = await _user(sm, "+79995552005")
     token3 = await _link_token(api, uid2)
     await _hook(api, _start_link(token3, upd=102))
+    await _hook(api, _callback(_buttons(tg_sent)["Переключить"], 555, 103))
     async with sm() as db:
         old = await db.get(TelegramLink, uid)
         new = await db.get(TelegramLink, uid2)
@@ -308,7 +331,8 @@ async def test_buy_callback_creates_payment_and_url_button(
             "callback_query": {
                 "id": "cq1",
                 "data": "buy:tryon_10",
-                "message": {"chat": {"id": 999}},
+                "from": {"id": 999},
+                "message": {"chat": {"id": 999, "type": "private"}},
             },
         },
     )
@@ -320,6 +344,8 @@ async def test_buy_callback_creates_payment_and_url_button(
     assert url_btn["url"] == "https://yoomoney.ru/checkout/bot"
     price = s.billing_products["tryon_10"]["price_rub"]
     assert str(price) in url_btn["text"]
+    # Маркер аккаунта: видно, за какой аккаунт платишь (H-3).
+    assert "Аккаунт SWAP ***08" in last["text"]
 
 
 async def test_credited_notify_sends_message(
@@ -720,3 +746,93 @@ async def test_link_token_issued_before_deletion_does_not_relink(
     async with sm() as s:
         link = await s.get(TelegramLink, uid)
     assert link is None or link.chat_id is None
+
+
+# --- перехват привязки чужой ссылкой (security 23.10, H-3) --------------------------------------
+
+
+async def test_foreign_link_does_not_steal_linked_chat_without_confirmation(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Её чат привязан к её аккаунту. Ссылка от чужого аккаунта не переносит чат молча: бот
+    спрашивает, называя оба аккаунта маской, и «Оставить» ничего не меняет."""
+    victim = await _user(sm, "+79995553011")
+    attacker = await _user(sm, "+79995553022")
+    await _hook(api, _start_link(await _link_token(api, victim), chat_id=4242, upd=300))
+    await _hook(api, _start_link(await _link_token(api, attacker), chat_id=4242, upd=301))
+    text = tg_sent[-1][1]["text"]
+    assert "***11" in text and "***22" in text
+    async with sm() as db:
+        mine = await db.get(TelegramLink, victim)
+        theirs = await db.get(TelegramLink, attacker)
+    assert mine is not None and mine.chat_id == 4242 and mine.state == TelegramLinkState.ACTIVE
+    assert theirs is None
+
+    await _hook(api, _callback(_buttons(tg_sent)["Оставить"], 4242, 302))
+    async with sm() as db:
+        mine = await db.get(TelegramLink, victim)
+        theirs = await db.get(TelegramLink, attacker)
+    assert mine is not None and mine.chat_id == 4242 and theirs is None
+
+
+async def test_relink_confirmation_is_single_use_and_bound_to_chat(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    a = await _user(sm, "+79995553033")
+    b = await _user(sm, "+79995553044")
+    await _hook(api, _start_link(await _link_token(api, a), chat_id=5151, upd=310))
+    await _hook(api, _start_link(await _link_token(api, b), chat_id=5151, upd=311))
+    switch = _buttons(tg_sent)["Переключить"]
+    # Чужой чат с тем же подтверждением ничего не делает.
+    await _hook(api, _callback(switch, 6161, 312))
+    async with sm() as db:
+        assert (await db.get(TelegramLink, b)) is None
+    # Свой — переключает, второй раз — «устарела».
+    await _hook(api, _callback(switch, 5151, 313))
+    async with sm() as db:
+        old = await db.get(TelegramLink, a)
+        new = await db.get(TelegramLink, b)
+    assert old is not None and old.chat_id is None
+    assert new is not None and new.chat_id == 5151 and new.state == TelegramLinkState.ACTIVE
+    assert "***44" in tg_sent[-1][1]["text"]
+    await _hook(api, _callback(switch, 5151, 314))
+    assert "устарела" in tg_sent[-1][1]["text"]
+
+
+async def test_group_chat_and_foreign_presses_are_ignored(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    uid = await _user(sm, "+79995553055")
+    token = await _link_token(api, uid)
+    group = {
+        "update_id": 320,
+        "message": {
+            "chat": {"id": -100777, "type": "group"},
+            "from": {"id": 4343},
+            "text": f"/start link_{token}",
+        },
+    }
+    await _hook(api, group)
+    async with sm() as db:
+        assert (await db.get(TelegramLink, uid)) is None
+    # Кнопку покупки жмёт не владелица чата — платежа нет.
+    owner = await _user(sm, "+79995553066")
+    await _hook(api, _start_link(await _link_token(api, owner), chat_id=4343, upd=321))
+    sent = len(tg_sent)
+    await _hook(api, _callback("buy:tryon_10", 4343, 322, from_id=9999))
+    assert [m for m, _ in tg_sent[sent:]] == ["answerCallbackQuery"]
+
+
+def test_account_mask_shows_two_last_digits_only() -> None:
+    assert billing_service.account_mask("+79995553077") == "***77"
+    assert billing_service.account_mask(None) == "***"
+    assert billing_service.account_mask("7") == "***"

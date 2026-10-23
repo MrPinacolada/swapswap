@@ -464,6 +464,14 @@ async def _payments_ok(redis: Redis, sm: async_sessionmaker[AsyncSession], s: Se
         # стоять именно это, а не «сверка настроена не так».
         _log.warning("health: зависших платежей (PENDING >30 мин): %s", stuck)
         return f"stuck:{stuck}"
+    try:
+        unmatched = await billing_service.period_payments_unmatched(sm)
+    except Exception:  # noqa: BLE001
+        return "fail"
+    if unmatched:
+        # Волна 6 (6.5): деньги за доступ пришли, а срока нет — нужен возврат или разбор.
+        _log.warning("health: платежей за доступ без выданного срока: %s", unmatched)
+        return f"access_unmatched:{unmatched}"
     if await _worker_beat(redis) == "off":
         _log.warning("health: касса включена в API, но у воркера billing=off — сверки нет")
         return "no_reconcile"

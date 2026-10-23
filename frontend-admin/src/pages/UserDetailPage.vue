@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { banUser, getUser, unbanUser } from '../api/users'
+import AccessBlock from '../components/AccessBlock.vue'
 import { fmtDate } from '../lib/format'
 import { toast } from '../stores/toast'
 import type { AdminUserDetail, ItemStatus } from '../types'
@@ -185,6 +186,9 @@ async function unban(): Promise<void> {
         </div>
       </div>
     </div>
+
+    <!-- Волна 6: доступ на 30 дней — сроки, расход, ручной период, расчёт возврата. -->
+    <AccessBlock :user-id="user.id" />
 
     <h2 class="section">Вещи <span class="muted">{{ user.items.length }}</span></h2>
     <!-- ВСЕХ статусов, включая отклонённые: в карточку заходят, когда с человеком что-то не так,

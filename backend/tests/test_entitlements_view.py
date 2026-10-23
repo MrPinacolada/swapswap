@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.security import create_access_token
-from app.models.new_accent import Subscription
+from app.models.new_accent import AccessPeriod
 from app.models.user import User
 from app.services import free_grants
 
@@ -75,17 +75,19 @@ async def test_paid_plan_paces_look_and_reports_next_step(
     start = datetime.now(UTC) - timedelta(days=1)
     async with sm() as s, s.begin():
         s.add(
-            Subscription(
+            AccessPeriod(
                 user_id=uid,
                 plan="basic",
-                status="active",
-                period_start=start,
-                period_end=start + timedelta(days=30),
-                budget_period_key=start.date().isoformat(),
+                starts_at=start,
+                ends_at=start + timedelta(days=30),
+                source="payment",
             )
         )
     body = (await api.get("/me/entitlements", headers=_h(uid))).json()
     assert body["plan"] == "basic" and body["on_me_openings_left"] is None
-    assert body["look_left"] == 2  # ceil(20/4)=5 кредитов → 2 вызова balanced в первую неделю
+    # Волна 6 (1.7): первая неделя — половина бюджета, 10 кредитов → 5 вызовов balanced
+    assert body["look_left"] == 5
+    assert body["next_plan"] is None and body["access_ends_soon"] is False
+    assert body["can_buy_ahead"] is True and body["tryon_wallet"] == 0
     assert body["tryon_total"] == 4 and body["tryon_left"] == 4  # примерки — сразу целиком
     assert body["stylist_left"] == 60 and body["video_left"] == 1

@@ -94,7 +94,12 @@ export type PushEventType =
   | 'stylist:answered'
   // Волна 5: коллаж мудборда собрался или нет (канал примерки — тоже готовая генерация)
   | 'mood:ready'
-  | 'mood:failed';
+  | 'mood:failed'
+  // Волна 6: доступ на 30 дней — включён, скоро конец, кончился, закрыт возвратом
+  | 'access:granted'
+  | 'access:ending'
+  | 'access:ended'
+  | 'access:revoked';
 
 export interface PushCopy {
   title: string;
@@ -308,6 +313,27 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   'mood:failed': {
     title: 'Мудборд не собрался',
     body: 'Ответы сохранены. Попробуй ещё раз.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  // Волна 6 (2.5, 2.6): зеркало `push_copy_2_0.WAVE_6`. Без тарифа, даты и цены — они в тосте и боте.
+  'access:granted': {
+    title: 'Доступ включён',
+    body: '30 дней образов на тебе уже работают.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'access:ending': {
+    title: 'До конца доступа 3 дня',
+    body: 'Потом образ будет вещами, Шкаф и любимые останутся.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'access:ended': {
+    title: 'Доступ закончился',
+    body: 'Образ вещами, Шкаф и любимые на месте.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'access:revoked': {
+    title: 'Доступ закрыт',
+    body: 'Оформлен возврат. Шкаф и любимые на месте.',
     channel: PUSH_CHANNEL.billing,
   },
 };

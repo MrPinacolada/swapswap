@@ -22,6 +22,7 @@ from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.mood import consts as mood_consts
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
+from app.workers.access_reminders import access_npd_check, access_reminders
 from app.workers.autopost import (
     autopost_generate_daily,
     autopost_generate_deals,
@@ -315,6 +316,11 @@ class WorkerSettings:
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —
         # оферта п. 2.5 обещает зачисление «не позднее 1 часа», и это единственная страховка.
         cron(reconcile_payments, minute=set(range(2, 60, 5))),
+        # Волна 6 (2.6): напоминания о конце доступа — раз в час, днём по Москве; сам крон
+        # молчит при выключенном `ACCESS_PERIODS_ENABLED`.
+        cron(access_reminders, minute=5),
+        # Волна 6 (5.5): доход года против лимита НПД — раз в сутки, 09:15 по Москве.
+        cron(access_npd_check, hour=6, minute=15),
         # D-84: серверная выгрузка конверсий по заявкам на выезд. Каждые 10 минут — Директу на
         # оплате за конверсии нужен свежий сигнал, иначе он перестаёт откручивать; при этом
         # чаще незачем, заявок единицы. Выключено флагом, пока не проверен приём в Директе.

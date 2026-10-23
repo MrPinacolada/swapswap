@@ -601,6 +601,11 @@ class AdminAuditAction(enum.StrEnum):
     """
 
     BILLING_ADJUST = "BILLING_ADJUST"  # ручная коррекция баланса примерок
+    # Волна 6 (`24-wave6-spec.md` 5.4): ручной период доступа (демо для ревью сторов,
+    # компенсация, поддержка) и его отзыв. Денежное по сути: доступ, за который не платили. В
+    # `reason` — номер обращения и тариф, в `amount` — дней.
+    ACCESS_COMP_GRANTED = "ACCESS_COMP_GRANTED"
+    ACCESS_COMP_REVOKED = "ACCESS_COMP_REVOKED"
     USER_BANNED = "USER_BANNED"  # временный бан по жалобе (D-22/D-63)
     ITEM_TAKEDOWN = "ITEM_TAKEDOWN"  # снятие вещи модератором
     SEED_ACCOUNT_DELETED = "SEED_ACCOUNT_DELETED"  # снос посевного аккаунта (необратим)

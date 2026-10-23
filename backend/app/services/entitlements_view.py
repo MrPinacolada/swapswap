@@ -13,12 +13,40 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.models.enums import CreditWallet, PaymentStatus
 from app.models.feature_usage import FeatureUsage
+from app.models.payment import Payment
 from app.models.user import User
 from app.schemas.features import Features
-from app.services import budget, entitlements, fashn_credits, free_grants, onboarding2_service
+from app.services import (
+    access,
+    billing_service,
+    budget,
+    entitlements,
+    fashn_credits,
+    free_grants,
+    onboarding2_service,
+)
 from app.services.entitlements import LIMITS, PlanState
 from app.services.stylist import quota as stylist_quota
+
+#: Сколько стена молчит после создания платежа-периода (2.2, ux): только что оплатившая не должна
+#: видеть «оплати», пока вебхук в пути.
+PENDING_WALL_QUIET = timedelta(minutes=30)
+
+
+async def _period_payment_pending(session: AsyncSession, user_id: int, now: datetime) -> bool:
+    found = await session.scalar(
+        select(Payment.id)
+        .where(
+            Payment.user_id == user_id,
+            Payment.product_key.in_(tuple(access.PERIOD_PRODUCTS)),
+            Payment.status == PaymentStatus.PENDING,
+            Payment.created_at > now - PENDING_WALL_QUIET,
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 def _window(state: PlanState, part: str, user: User, now: datetime) -> tuple[datetime, datetime]:
@@ -72,6 +100,8 @@ async def build(
         )
         openings_left = max(0, entitlements.free_openings(own) - used_openings)
         wall, wall_tomorrow = openings_left == 0, openings_left == 1
+        if wall and await _period_payment_pending(session, user.id, now):
+            wall = False
         sign_left, _, _ = await left("tryon_sign")
         # Волна 3 (5.3): бесплатная под знак — раз на НОМЕР; после перерегистрации бюджет новый,
         # а маркер тот же, и кнопка не должна обещать то, что `claim` не отдаст.
@@ -106,6 +136,8 @@ async def build(
     from app.services.mood import builds as mood_builds
 
     _mood_left, rebuild_at = await mood_builds.left(session, user, now)
+    view = await access.view(session, user.id, now)
+    wallet = await billing_service.get_balance(sm, settings, user.id, CreditWallet.TRYON)
     return Features(
         plan=state.plan,
         period_end=state.period_end,
@@ -121,5 +153,13 @@ async def build(
         video_left=video_left,
         mood_rebuild_at=rebuild_at if rebuild_at and rebuild_at > now else None,
         queue_priority=limits.queue_priority,
+        next_plan=view.next_plan,
+        next_starts_at=view.next_starts_at,
+        next_period_end=view.next_ends_at,
+        access_ends_soon=view.ends_soon,
+        can_buy_ahead=view.can_buy_ahead,
+        tryon_wallet=max(0, wallet),
+        access_on=access.selling(settings),
+        ended_plan=view.ended_plan,
         onboarding2_required=onboarding2_service.required(user, settings),
     )

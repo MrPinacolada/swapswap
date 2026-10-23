@@ -82,6 +82,8 @@ export function routeForPush(
   if (eventType.startsWith('stylist:')) return newAccent ? { kind: 'stylist' } : { kind: 'feed' };
   // Волна 5: коллаж мудборда. Без 2.0 экрана нет — в ленту.
   if (eventType.startsWith('mood:')) return newAccent ? { kind: 'mood' } : { kind: 'feed' };
+  // Волна 6: доступ на 30 дней — «Сегодня»: там плашка конца срока и «доступ закончился».
+  if (eventType.startsWith('access:')) return newAccent ? { kind: 'today' } : { kind: 'feed' };
 
   // Ответ команды на обращение живёт в «Сообщениях» вместе с чатом, но экран у него свой.
   if (eventType === 'feedback:replied') return { kind: 'feedback' };

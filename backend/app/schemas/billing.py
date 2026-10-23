@@ -19,11 +19,24 @@ class BillingProductOut(BaseModel):
     wallet: Literal["tryon", "look"]
 
 
+class PeriodProductOut(BaseModel):
+    """Доступ на 30 дней (волна 6, 2.3): каталог только с сервера, клиент цен не хардкодит.
+    `includes` — что входит, реальными числами (3.1); те же строки в боте, на сайте и в оферте."""
+
+    key: Literal["basic_30", "pro_30"]
+    plan: Literal["basic", "pro"]
+    days: int
+    price_rub: int
+    includes: list[str]
+
+
 class BillingConfigOut(BaseModel):
     enabled: bool  # серверный kill-switch: false → клиент прячет кассу целиком
     products: list[BillingProductOut]
     balance: int  # кошелёк TRYON (wire-имя без префикса — совместимость)
     look_balance: int
+    #: Волна 6: периоды Basic и Pro; пусто, пока `ACCESS_PERIODS_ENABLED` выключен.
+    periods: list[PeriodProductOut] = []
 
 
 class BillingCatalogOut(BaseModel):
@@ -37,6 +50,7 @@ class BillingCatalogOut(BaseModel):
     # Сколько даём бесплатно — чтобы страница не хардкодила и это (D-55: гранты в config).
     free_tryon_credits: int
     free_look_credits: int
+    periods: list[PeriodProductOut] = []
 
 
 class PaymentCreateIn(BaseModel):
@@ -52,6 +66,25 @@ class PaymentCreateOut(BaseModel):
 class BalanceOut(BaseModel):
     balance: int  # TRYON
     look_balance: int
+
+
+OfferTrigger = Literal["wall", "tryon_out", "video", "ending", "profile"]
+
+
+class BotOfferIn(BaseModel):
+    """POST /billing/bot-offer (волна 6, 2.4): только повод. Тариф и цену выбирает сервер по поводу
+    и текущему тарифу — клиент их не присылает (security T3)."""
+
+    trigger: OfferTrigger
+
+
+class BotOfferOut(BaseModel):
+    """Без цен и ссылок на оплату: этот ответ читает iOS (CI-гейт кассы его пропускает)."""
+
+    outcome: Literal["sent", "link_required", "consent_required", "already_sent", "unavailable"]
+    #: `link_required` — ссылка привязки бота с непрозрачным токеном (повод на сервере); `sent` и
+    #: `already_sent` — ссылка на чат бота. Ссылок на оплату здесь не бывает.
+    deep_link: str | None = None
 
 
 class NudgeIn(BaseModel):

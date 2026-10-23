@@ -178,7 +178,11 @@ def check_password_policy(password: str, *, login: str | None, display_name: str
 # D-87: `admin_pending` — промежуточный токен между паролем и passkey. Отдельный тип, а не
 # «access с флажком»: `decode_access_payload` жёстко требует type=="access", поэтому такой токен
 # отвергается всеми обычными ручками по умолчанию, без единой дополнительной проверки.
-TokenType = Literal["access", "refresh", "admin_pending"]
+# Волна 6 (`24-wave6-spec.md` 4.4, security M-6): `pay` — токен страницы оплаты на сайте. Тот же
+# приём, что у `admin_pending`: обычные ручки его не принимают по типу, без единой проверки сверху.
+TokenType = Literal["access", "refresh", "admin_pending", "pay"]
+#: Срок токена оплаты: пока страница открыта; в `sessionStorage` его нет, только в памяти.
+PAY_TOKEN_TTL = timedelta(minutes=15)
 
 
 def _create_token(
@@ -305,6 +309,24 @@ def decode_access_claims(token: str) -> tuple[int, int | None]:
     for legacy tokens minted before it was added (the caller then skips the tv-check); since
     D-139 (R-34) admin CRM tokens carry it too. Raises jwt.InvalidTokenError on any problem."""
     payload = decode_access_payload(token)
+    sub = payload.get("sub")
+    if not isinstance(sub, str) or not sub.isdigit():
+        raise jwt.InvalidTokenError("invalid subject")
+    tv = payload.get("tv")
+    return int(sub), (tv if isinstance(tv, int) else None)
+
+
+def create_pay_token(user_id: int, *, token_version: int) -> str:
+    """Токен `/pay` на сайте (4.4): только касса этого аккаунта, 15 минут, `tv` аккаунта — «выйти
+    везде» гасит и его. Перехваченный токен не открывает ничего, кроме оплаты на этот же аккаунт."""
+    return _create_token(user_id, "pay", PAY_TOKEN_TTL, token_version=token_version)
+
+
+def decode_pay_claims(token: str) -> tuple[int, int | None]:
+    """(user_id, tv) из токена оплаты. Raises jwt.InvalidTokenError, если это не он."""
+    payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    if payload.get("type") != "pay":
+        raise jwt.InvalidTokenError("expected pay token")
     sub = payload.get("sub")
     if not isinstance(sub, str) or not sub.isdigit():
         raise jwt.InvalidTokenError("invalid subject")

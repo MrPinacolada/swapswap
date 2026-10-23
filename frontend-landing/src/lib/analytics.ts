@@ -96,6 +96,10 @@ export type Goal =
   | `moodboard_step_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`
   /** Анкета отправлена, и сервер её принял. */
   | 'moodboard_done'
+  // ── страница оплаты /pay (волна 6, `24-wave6-spec.md` 4.5) ─────────────────────────────
+  /** Шаги оплаты: выбор, код запрошен, аккаунт подтверждён, ушла на ЮKassa. Без номера и токена;
+   *  ни одна цель не содержит другую подстрокой. */
+  | `pay_step_${'choice' | 'code' | 'account' | 'redirect'}`
 
 export function reachGoal(goal: Goal): void {
   window._tmr?.push({ id: TMR_ID, type: 'reachGoal', goal })

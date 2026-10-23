@@ -778,6 +778,12 @@ class Settings(BaseSettings):
     # billing_enabled — серверный kill-switch: false → /billing/config.enabled=false (клиенты
     # прячут кассу), создание платежей 503. Баланс/списание работают всегда (welcome-грант).
     billing_enabled: bool = False
+    # SWAP 2.0, волна 6 (`24-wave6-spec.md` 6.2): продажа доступа на 30 дней (Basic, Pro).
+    # Выключен — каталог без периодов, бот и сайт их не предлагают, стена без кнопки. Купленные
+    # периоды работают и при выключенном флаге: он закрывает продажу, а не отбирает доступ.
+    # Ставить в backend И worker одновременно. Цены, сроки и потолки — константы
+    # `services/access.py`.
+    access_periods_enabled: bool = False
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""  # SECRET — env only
     yookassa_api_url: str = "https://api.yookassa.ru/v3"

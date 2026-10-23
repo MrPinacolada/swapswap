@@ -3,7 +3,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect } from 'react';
 
 import { getIncomingRequests } from '../api/deals';
-import { pointsLabel } from '../lib/format';
+import { formatDayMonth, pointsLabel } from '../lib/format';
 import { haptics } from '../lib/haptics';
 import type { RootStackParamList } from '../navigation/types';
 import { ensureFreshAccess, useAuth } from '../store/auth';
@@ -16,6 +16,7 @@ import { usePoints } from '../store/points';
 import { useSignatureMoment } from '../store/signatureMoment';
 import { useToast } from '../store/toast';
 import { useCredits } from '../store/credits';
+import { useAccess } from '../store/access';
 import { useMoodLive } from '../store/moodLive';
 import { useStyleTab } from '../store/styleTab';
 import { applyStylistAnswer, applyStylistFailed, applyStylistStatus, catchUpStylist } from '../store/stylist';
@@ -231,6 +232,27 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
           haptics.arrive(); // мягкое «пришло», НЕ пик (haptic grammar: moment зарезервирован)
           break;
         }
+        // Волна 6 (2.5): доступ на 30 дней включился — тост с тарифом и датой (в пуше их нет: D-129),
+        // свежий `features`; экран оплаты или бота закроется сам по смене доступа.
+        case 'access:granted': {
+          const plan = msg.plan === 'pro' ? 'Pro' : 'Basic';
+          const end = typeof msg.period_end === 'string' ? formatDayMonth(msg.period_end) : '';
+          const start = typeof msg.starts_at === 'string' ? formatDayMonth(msg.starts_at) : '';
+          useAccess.getState().clearAwait();
+          void useAccess.getState().refresh();
+          showToast(
+            msg.stacked === true && start
+              ? `${plan} оплачен: с ${start} до ${end}`
+              : `${plan} включён${end ? ` до ${end}` : ''}`,
+          );
+          haptics.arrive();
+          break;
+        }
+        case 'access:revoked':
+          // Возврат денег закрыл срок: «Сегодня» и профиль перечитают доступ. Тоста нет — как у
+          // возврата пакета, про деньги с ней говорит владелец (бот уже написал).
+          void useAccess.getState().refresh();
+          break;
         case 'billing:refunded': {
           // Возврат денег снял примерки с баланса (D-76). Экран обязан это показать: иначе
           // человек видит примерки, которых у него уже нет, и упирается в 402 на ровном месте.

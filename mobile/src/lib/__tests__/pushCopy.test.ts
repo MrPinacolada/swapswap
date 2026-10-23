@@ -58,6 +58,11 @@ const RELEASE_1: PushEventType[] = [
   // Волна 5: коллаж мудборда.
   'mood:ready',
   'mood:failed',
+  // Волна 6: доступ на 30 дней (зеркало `push_copy_2_0.WAVE_6`).
+  'access:granted',
+  'access:ending',
+  'access:ended',
+  'access:revoked',
 ];
 
 describe('реестр текстов', () => {

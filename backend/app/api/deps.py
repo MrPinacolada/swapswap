@@ -18,7 +18,7 @@ from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
 from app.core.flags import new_accent_open
 from app.core.redis import redis as _redis
-from app.core.security import decode_access_claims, decode_access_payload
+from app.core.security import decode_access_claims, decode_access_payload, decode_pay_claims
 from app.models.user import User, is_admin_phone
 from app.services import admin_account_service, passkey_service
 from app.services.body_photo_check import BodyCheckProvider, make_body_check_provider
@@ -287,6 +287,38 @@ def require_darom_enabled() -> None:
         raise AppError("not_found", "Не найдено.", 404)
 
 
+async def get_payer(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+) -> User:
+    """Кто платит: обычная сессия приложения ИЛИ токен оплаты сайта (`pay`, волна 6, 4.4). Токен
+    оплаты пускают только ручки кассы, которые явно берут `PayerUser`; остальные его не принимают
+    по типу. Проверки те же: аккаунт жив, `tv` свежий, учётка оператора не платит, бан — 403."""
+    token = (
+        (authorization or "")[7:].strip()
+        if (authorization or "").lower().startswith("bearer ")
+        else ""
+    )
+    try:
+        user_id, tv = decode_pay_claims(token)
+    except jwt.InvalidTokenError:
+        user = await get_current_user(request, authorization, session, redis)
+    else:
+        found = await session.get(User, user_id)
+        if found is None or (tv is not None and tv != found.token_version):
+            raise AppError("unauthorized", "Сессия оплаты истекла. Запроси код заново.", 401)
+        if found.deleted_at is not None:
+            raise AppError("account_deleted", "Аккаунт удалён.", 403)
+        if is_admin_phone(found.phone):
+            raise AppError("forbidden", "Учётка оператора работает только в админке.", 403)
+        user = found
+    if user.banned_until is not None and user.banned_until > datetime.now(UTC):
+        raise AppError("account_banned", "Аккаунт временно ограничен из-за нарушения.", 403)
+    return user
+
+
 async def get_active_user(user: User = Depends(get_current_user)) -> User:
     """A signed-in user who is NOT under a temp-ban (D-22). Gate for actions a banned
     fraudster must not take: «Хочу забрать» (request) and accept."""
@@ -499,6 +531,7 @@ def get_autopost_gpt_image_enqueuer() -> AutopostGptImageEnqueuer:
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
+PayerUser = Annotated[User, Depends(get_payer)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
 SuperAdminUser = Annotated[User, Depends(get_superadmin)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]

@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import admin as admin_api
+from app.api import admin_access as admin_access_api
 from app.api import admin_accounts as admin_accounts_api
 from app.api import admin_analytics as admin_analytics_api
 from app.api import admin_autopost as admin_autopost_api
@@ -33,6 +34,7 @@ from app.api import analytics as analytics_api
 from app.api import app_version as app_version_api
 from app.api import auth as auth_api
 from app.api import billing as billing_api
+from app.api import billing_site as billing_site_api
 from app.api import categories as categories_api
 from app.api import client_logs as client_logs_api
 from app.api import deals as deals_api
@@ -306,6 +308,7 @@ app.include_router(shop_api.router)  # D-0.36: SWAP Shop — товары маг
 app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (feed + wardrobe)
 app.include_router(tryon_api.router)
 app.include_router(billing_api.router)  # D-55: пакеты примерок (ЮKassa)
+app.include_router(billing_site_api.router)  # волна 6: оплата на сайте `/pay`
 app.include_router(deals_api.router)
 app.include_router(events_api.router)
 app.include_router(events_api.admin_router)
@@ -323,6 +326,7 @@ app.include_router(moodboard_api.router)  # D-182: анкета «Твой му�
 app.include_router(admin_moodboard_api.router)  # D-182: CRM «Мудборд» → «Анкеты» (только чтение)
 app.include_router(admin_stylist_api.router)  # SWAP 2.0, волна 4: жалобы на ответы Нити
 app.include_router(admin_mood_api.router)  # SWAP 2.0, волна 5: жалобы на коллаж мудборда
+app.include_router(admin_access_api.router)  # волна 6: доступ на 30 дней в CRM
 app.include_router(post_looks_api.router)  # D-175: образ из канала для приложения
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)

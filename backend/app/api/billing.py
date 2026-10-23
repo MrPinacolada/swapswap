@@ -12,7 +12,7 @@ import logging
 
 from fastapi import APIRouter, Request, Response
 
-from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep
+from app.api.deps import CurrentUser, PayerUser, RedisDep, SessionDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, enforce
@@ -22,11 +22,14 @@ from app.schemas.billing import (
     BillingCatalogOut,
     BillingConfigOut,
     BillingProductOut,
+    BotOfferIn,
+    BotOfferOut,
     NudgeIn,
     PaymentCreateIn,
     PaymentCreateOut,
+    PeriodProductOut,
 )
-from app.services import analytics, billing_service, tg_bot_service
+from app.services import access, access_notify, analytics, billing_service, tg_bot_service
 from app.ws.manager import manager
 
 router = APIRouter(tags=["billing"])
@@ -44,11 +47,12 @@ async def billing_catalog() -> BillingCatalogOut:
         products=[BillingProductOut(**p) for p in billing_service.products_out(s)],
         free_tryon_credits=s.tryon_welcome_credits,
         free_look_credits=s.wardrobe_tryon_free_looks,
+        periods=[PeriodProductOut(**p) for p in access.catalog_out(s)],
     )
 
 
 @router.get("/billing/config", response_model=BillingConfigOut)
-async def billing_config(user: CurrentUser, sm: SessionmakerDep) -> BillingConfigOut:
+async def billing_config(user: PayerUser, sm: SessionmakerDep) -> BillingConfigOut:
     s = _settings
     balance, look_balance = await billing_service.get_balances(sm, s, user.id)
     enabled = bool(s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key)
@@ -57,6 +61,7 @@ async def billing_config(user: CurrentUser, sm: SessionmakerDep) -> BillingConfi
         products=[BillingProductOut(**p) for p in billing_service.products_out(s)],
         balance=balance,
         look_balance=look_balance,
+        periods=[PeriodProductOut(**p) for p in access.catalog_out(s)],
     )
 
 
@@ -86,10 +91,25 @@ async def billing_nudge(
     return Response(status_code=204)
 
 
+@router.post("/billing/bot-offer", response_model=BotOfferOut)
+async def bot_offer(
+    body: BotOfferIn, user: CurrentUser, sm: SessionmakerDep, redis: RedisDep
+) -> BotOfferOut:
+    """Волна 6 (2.4): на iOS вместо экрана оплаты — бот. Бот привязан и согласие есть — тарифы
+    уходят в Telegram (`sent`); бота нет — ссылка привязки, и тарифы придут сразу после неё.
+    Ни цен, ни ссылок на оплату в ответе нет."""
+    await enforce(redis, [Window(f"rl:botoffer:{user.id}", 20, 3600)])
+    outcome, deep_link = await tg_bot_service.bot_offer(sm, redis, _settings, user, body.trigger)
+    async with sm() as session, session.begin():
+        # Канал бота — без человека (D-183): повод и исход, для воронки «экран → оплата».
+        analytics.emit(session, f"bot_offer:{outcome}", props={"trigger": body.trigger})
+    return BotOfferOut(outcome=outcome, deep_link=deep_link)
+
+
 @router.post("/billing/payments", response_model=PaymentCreateOut)
 async def create_payment(
     body: PaymentCreateIn,
-    user: ActiveUser,
+    user: PayerUser,  # приложение или токен оплаты сайта (волна 6, 4.4); бан — 403
     sm: SessionmakerDep,
     session: SessionDep,
     redis: RedisDep,
@@ -106,7 +126,9 @@ async def create_payment(
     )
     analytics.emit(
         session,
-        "tryon_purchase_initiated",
+        "access_payment_created"
+        if access.is_period(body.product_key)
+        else "tryon_purchase_initiated",
         props={"channel": body.channel, "product_key": body.product_key},
         actor=user.id,  # D-183
     )
@@ -135,6 +157,8 @@ async def billing_webhook(
     outcome = await billing_service.process_webhook(sm, s, body)
     if outcome is None:
         return {"ok": True}
+    # Волна 6: период выдан / не выдан / отозван — свои каналы (`access_notify`).
+    await access_notify.dispatch(sm, s, outcome)
     if outcome.credited is not None:
         user_id, credits, product_key = outcome.credited
         wallet = billing_service.wallet_of(product_key)

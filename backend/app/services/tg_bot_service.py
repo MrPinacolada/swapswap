@@ -11,6 +11,11 @@ link_* — здесь; см. api/tg.py — диспетчер). Бот — ро�
   PENDING-платёж — деньги двигаются только у ЮKassa после 3DS). Никаких write-действий
   по сделкам из мессенджера.
 - В сообщениях НЕТ ПД: суммы, количества примерок, статусы — без имён/телефонов/адресов.
+  Исключение — маркер аккаунта «***45» (две последние цифры номера) в платёжных сообщениях и при
+  привязке: по нему видно, за какой аккаунт платишь (security 23.10, H-3).
+- Привязка и кнопки — только из личного чата и только его владелицей. Чат, связанный с другим
+  аккаунтом, переключается по ссылке только после подтверждения кнопкой (H-3: чужая ссылка
+  привязки иначе молча уводила чат и оплату из него на чужой аккаунт).
 - Сообщение о нуле баланса (событие №1) — ТОЛЬКО в ответ на действие юзера (открыл
   примерку), ≤1/сутки (ФЗ-38: транзакционное, не рассылка). Рассылок по расписанию нет.
 """
@@ -20,7 +25,7 @@ from __future__ import annotations
 import logging
 import secrets
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from redis.asyncio import Redis
@@ -34,7 +39,7 @@ from app.core.errors import AppError
 from app.models.enums import CreditWallet, TelegramLinkState
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.user import User
-from app.services import analytics, billing_service, push_service
+from app.services import access, analytics, billing_service, push_service
 
 _log = logging.getLogger("swap.tgbot")
 
@@ -42,8 +47,12 @@ _LINK_TTL_SEC = 600  # D-65 FR-1: одноразовый токен, 10 мин
 _LINK_COOLDOWN_SEC = 30
 _LINK_DAILY_CAP = 10
 _NUDGE_TTL_SEC = 86400  # событие №1: ≤1 сообщение в сутки на юзера
+_RELINK_TTL_SEC = 600  # подтверждение перепривязки чата живёт столько же, сколько ссылка
 _DAY_SEC = 86400
 _SEND_TIMEOUT = 10.0
+#: Волна 6 (2.4): тарифы по одному поводу — не чаще раза в 10 минут, всего не больше 3 в сутки.
+_OFFER_DEDUP_SEC = 600
+_OFFER_DAILY_CAP = 3
 
 
 class TgBotDisabled(AppError):
@@ -63,6 +72,12 @@ class TelegramConsentRequired(AppError):
 class TgRateLimited(AppError):
     def __init__(self) -> None:
         super().__init__("rate_limited", "Слишком часто. Подожди немного.", 429)
+
+
+def _private(chat: dict[str, Any], from_id: Any) -> bool:
+    """Личный чат, и действует его владелица. В группе любой участник видел бы ссылки на оплату
+    и жал бы чужие кнопки; `callback_data` клиент может прислать любую (security 23.10, M-5)."""
+    return chat.get("type") == "private" and from_id is not None and from_id == chat.get("id")
 
 
 def bot_enabled(s: Settings) -> bool:
@@ -202,7 +217,7 @@ def _packages_kb(s: Settings, wallet: CreditWallet | None = None) -> dict[str, A
     и отвечаем url-кнопкой. Балансы независимы — лейбл называет кошелёк словами."""
     btns = [
         {"text": _pack_label(key, p["credits"], p["price_rub"]), "callback_data": f"buy:{key}"}
-        for key, p in s.billing_products.items()
+        for key, p in billing_service.visible_products(s).items()
         if wallet is None or billing_service.wallet_of(key) == wallet
     ]
     # По две в ряд: столбик из семи одинаковых кнопок занимал пол-экрана и выглядел как спам.
@@ -213,9 +228,14 @@ def _packages_kb(s: Settings, wallet: CreditWallet | None = None) -> dict[str, A
 # ── линковка (аутентифицированная сторона, вызывается из api/users.py) ───────────────────────
 
 
-async def issue_link_token(redis: Redis, s: Settings, user_id: int) -> str:
+async def issue_link_token(
+    redis: Redis, s: Settings, user_id: int, *, trigger: str | None = None
+) -> str:
     """Одноразовый deep-link t.me/<bot>?start=link_<token> (D-65 FR-1). Consent-гейт — в роуте
-    (нужен объект User); здесь cooldown 30с + кап 10/день + TTL 600с."""
+    (нужен объект User); здесь cooldown 30с + кап 10/день + TTL 600с.
+
+    `trigger` (волна 6, 2.4) — откуда пришла: лежит на сервере рядом с токеном, в ссылке только
+    непрозрачный токен. После привязки бот сразу присылает тарифы по этому поводу."""
     _guard(s)
     if not await redis.set(f"tg:linkcd:{user_id}", "1", ex=_LINK_COOLDOWN_SEC, nx=True):
         raise TgRateLimited()
@@ -224,7 +244,8 @@ async def issue_link_token(redis: Redis, s: Settings, user_id: int) -> str:
     if int(await redis.incr(day_key)) > _LINK_DAILY_CAP:
         raise TgRateLimited()
     token = secrets.token_urlsafe(24)
-    await redis.set(f"tg:link:{token}", str(user_id), ex=_LINK_TTL_SEC)
+    value = f"{user_id}:{trigger}" if trigger in access.OFFER_TRIGGERS else str(user_id)
+    await redis.set(f"tg:link:{token}", value, ex=_LINK_TTL_SEC)
     return f"https://t.me/{s.tg_bot_username}?start=link_{token}"
 
 
@@ -482,6 +503,255 @@ async def notify_no_credits(
     return True
 
 
+# ── волна 6: доступ на 30 дней (`24-wave6-spec.md` 2.4–2.6, 3.3) ───────────────────────────
+
+
+def _mark_blocked_sync(link: TelegramLink | None) -> None:
+    if link is not None and link.state == TelegramLinkState.ACTIVE:
+        link.state = TelegramLinkState.BLOCKED
+        link.disabled_at = datetime.now(UTC)
+
+
+async def _send_tracked(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    user_id: int,
+    chat_id: int,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> bool:
+    """Отправить и, если Telegram ответил 403 (бот заблокирован), погасить привязку."""
+    status = await _send(s, chat_id, text, reply_markup=reply_markup)
+    if status == 403:
+        async with sm() as session, session.begin():
+            _mark_blocked_sync(await session.get(TelegramLink, user_id))
+    return status == 200
+
+
+def _offer_packs(trigger: str, plan: str, s: Settings) -> list[str]:
+    """Пакеты примерок рядом с тарифами — только на исчерпанной примерке (таблица 2.4)."""
+    if trigger != "tryon_out":
+        return []
+    wanted = ["tryon_1"] if plan == "free" else ["tryon_1", "tryon_10"]
+    return [k for k in wanted if k in billing_service.visible_products(s)]
+
+
+def _offer_text(
+    mask: str, view: access.AccessView, keys: list[str], packs: list[str], s: Settings
+) -> str:
+    if view.plan == "free":
+        head = f"Аккаунт SWAP {mask}, сейчас бесплатный тариф."
+    else:
+        head = (
+            f"Аккаунт SWAP {mask}, сейчас {access.plan_name(view.plan)} до "
+            f"{access.day_month(view.ends_at or datetime.now(UTC))}."
+        )
+    if view.next_plan and view.next_ends_at:
+        head += (
+            f" Потом {access.plan_name(view.next_plan)} до {access.day_month(view.next_ends_at)}."
+        )
+    blocks = [head]
+    for key in keys:
+        plan = access.plan_of_product(key)
+        price = access.PERIOD_PRODUCTS[key]["price_rub"]
+        lines = "\n".join(f"• {line}" for line in access.PLAN_INCLUDES[plan])
+        block = f"{access.plan_name(plan)} на 30 дней, {price} ₽\n{lines}"
+        if plan == "pro" and view.plan == "basic":
+            block += "\nОставшиеся дни Basic пересчитаю в дни Pro."
+        blocks.append(block)
+    if packs:
+        prices = ", ".join(
+            f"{_tryons(s.billing_products[k]['credits'])} за {s.billing_products[k]['price_rub']} ₽"
+            for k in packs
+        )
+        blocks.append(f"Или пакет примерок: {prices}.")
+    if not view.can_buy_ahead and view.next_ends_at:
+        blocks.append(f"Следующий срок уже оплачен до {access.day_month(view.next_ends_at)}.")
+    blocks.append(f"Автопродления нет. Условия: {access.OFERTA_URL}. Отписаться: /stop")
+    return "\n\n".join(blocks)
+
+
+def _offer_kb(keys: list[str], packs: list[str], trigger: str, s: Settings) -> dict[str, Any]:
+    """Платёж создаётся только по нажатию (`buy:<key>:<trigger>`, security T7)."""
+    periods = [
+        {
+            "text": f"{access.plan_name(access.plan_of_product(k))} · "
+            f"{access.PERIOD_PRODUCTS[k]['price_rub']} ₽",
+            "callback_data": f"buy:{k}:{trigger}",
+        }
+        for k in keys
+    ]
+    catalog = s.billing_products
+    pack_btns = [
+        {
+            "text": _pack_label(k, catalog[k]["credits"], catalog[k]["price_rub"]),
+            "callback_data": f"buy:{k}:{trigger}",
+        }
+        for k in packs
+    ]
+    rows = [periods] if periods else []
+    rows += [pack_btns[i : i + 2] for i in range(0, len(pack_btns), 2)]
+    return {"inline_keyboard": rows}
+
+
+def offer_ready(s: Settings) -> bool:
+    """Тарифы в боте вообще можно предлагать: флаг доступа, бот и касса."""
+    return bool(
+        s.access_periods_enabled and bot_enabled(s) and s.billing_enabled and s.yookassa_shop_id
+    )
+
+
+async def _offer_once(redis: Redis, user_id: int, trigger: str) -> bool:
+    """Один и тот же повод — не чаще раза в 10 минут; всего — не больше 3 в сутки (2.4)."""
+    if not await redis.set(f"tg:offer:{user_id}:{trigger}", "1", ex=_OFFER_DEDUP_SEC, nx=True):
+        return False
+    day = f"tg:offerday:{user_id}"
+    await redis.set(day, 0, ex=_DAY_SEC, nx=True)
+    return int(await redis.incr(day)) <= _OFFER_DAILY_CAP
+
+
+async def send_offer(
+    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int, chat_id: int, trigger: str
+) -> bool:
+    """Сообщение с тарифами (T1): маска аккаунта, текущий доступ, что входит числами, «автопродления
+    нет», оферта, /stop; кнопки — по поводу и тарифу (таблица 2.4). False — предложить нечего."""
+    async with sm() as session:
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is not None:
+            return False
+        view = await access.view(session, user_id)
+        keys = await access.offer_keys(session, user_id, trigger)
+    packs = _offer_packs(trigger, view.plan, s)
+    if not keys and not packs:
+        return False
+    return await _send_tracked(
+        sm,
+        s,
+        user_id,
+        chat_id,
+        _offer_text(billing_service.account_mask(user.phone), view, keys, packs, s),
+        reply_markup=_offer_kb(keys, packs, trigger, s),
+    )
+
+
+async def send_site_code(
+    sm: async_sessionmaker[AsyncSession], s: Settings, phone: str, code: str
+) -> bool:
+    """Код оплаты на сайте — в уже привязанный чат этого номера (4.3). Согласие на уведомления
+    не нужно: это ответ на её же запрос, как код входа D-73. Нет привязки — False, и вызывающий
+    код не записывает. Ни код, ни номер не логируются."""
+    if not bot_enabled(s):
+        return False
+    async with sm() as session:
+        chat_id = await session.scalar(
+            select(TelegramLink.chat_id)
+            .join(User, User.id == TelegramLink.user_id)
+            .where(
+                User.phone == phone,
+                User.deleted_at.is_(None),
+                TelegramLink.state == TelegramLinkState.ACTIVE,
+                TelegramLink.chat_id.is_not(None),
+            )
+        )
+    if chat_id is None:
+        return False
+    status = await _send(
+        s,
+        chat_id,
+        f"Код для оплаты на сайте SWAP: {code}\n\nНикому его не сообщай. Если это не ты, "
+        "ничего не делай.",
+    )
+    return status == 200
+
+
+OfferOutcome = Literal["sent", "link_required", "consent_required", "already_sent", "unavailable"]
+
+
+async def bot_offer(
+    sm: async_sessionmaker[AsyncSession], redis: Redis, s: Settings, user: User, trigger: str
+) -> tuple[OfferOutcome, str | None]:
+    """`POST /billing/bot-offer` (2.4): (исход, deep link). Тариф и цену выбирает сервер; в ответе
+    ни цен, ни ссылок на оплату — его читает и iOS (security M-7)."""
+    if not offer_ready(s):
+        return "unavailable", None
+    if not user.telegram_consent:
+        return "consent_required", None
+    chat_id, absence = await _chat_or_absence(sm, user.id)
+    if chat_id is None:
+        if absence == "consent_off":
+            return "consent_required", None
+        return "link_required", await issue_link_token(redis, s, user.id, trigger=trigger)
+    # Ссылка на чат бота (не на оплату): «Открыть Telegram» на экране после `sent`.
+    chat_link = f"https://t.me/{s.tg_bot_username}"
+    if not await _offer_once(redis, user.id, trigger):
+        return "already_sent", chat_link
+    sent = await send_offer(sm, s, user.id, chat_id, trigger)
+    return ("sent", chat_link) if sent else ("unavailable", None)
+
+
+async def notify_access_granted(
+    sm: async_sessionmaker[AsyncSession], s: Settings, g: access.Granted
+) -> bool:
+    """T3: «Оплата прошла. Basic до 12 ноября». True — дошло ботом (иначе вызывающий шлёт пуш)."""
+    chat_id = await _active_chat_id(sm, g.user_id) if bot_enabled(s) else None
+    if chat_id is None:
+        return False
+    name = access.plan_name(g.plan)
+    if g.stacked:
+        text = (
+            f"Оплата прошла. {name} с {access.day_month(g.starts_at)} "
+            f"до {access.day_month(g.ends_at)}."
+        )
+    else:
+        text = f"Оплата прошла. {name} до {access.day_month(g.ends_at)}."
+    if g.upgrade:
+        text += " Оставшиеся дни Basic пересчитала в дни Pro."
+    return await _send_tracked(sm, s, g.user_id, chat_id, text, reply_markup=_open_app_kb(s))
+
+
+async def notify_access_revoked(
+    sm: async_sessionmaker[AsyncSession], s: Settings, r: access.Revoked
+) -> bool:
+    chat_id = await _active_chat_id(sm, r.user_id) if bot_enabled(s) else None
+    if chat_id is None:
+        return False
+    return await _send_tracked(
+        sm,
+        s,
+        r.user_id,
+        chat_id,
+        f"Доступ {access.plan_name(r.plan)} закрыт: оформлен возврат. Образ вещами, Шкаф и "
+        "любимые на месте.",
+        reply_markup=_open_app_kb(s),
+    )
+
+
+async def notify_access_reminder(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    user_id: int,
+    *,
+    kind: str,
+    plan: str,
+    ends_at: datetime,
+) -> bool:
+    """T4 / T5: служебно, без цены; «Продлить» присылает тарифы по кнопке (2.6)."""
+    chat_id = await _active_chat_id(sm, user_id) if bot_enabled(s) else None
+    if chat_id is None:
+        return False
+    name = access.plan_name(plan)
+    if kind == "ending":
+        text = f"Доступ {name} до {access.day_month(ends_at)}."
+    else:
+        text = f"Доступ {name} закончился. Образ вещами, Шкаф и любимые на месте."
+    kb = (
+        {"inline_keyboard": [[{"text": "Продлить", "callback_data": "offer:ending"}]]}
+        if offer_ready(s)
+        else _open_app_kb(s)
+    )
+    return await _send_tracked(sm, s, user_id, chat_id, text, reply_markup=kb)
+
+
 # ── вебхук: входящие апдейты бота ────────────────────────────────────────────────────────────
 
 
@@ -521,7 +791,7 @@ async def handle_update(
         return (True, None)  # ретрай Telegram — уже обработан
 
     if route == "callback":
-        return (True, await _handle_callback(sm, s, update["callback_query"]))
+        return (True, await _handle_callback(redis, sm, s, update["callback_query"]))
 
     msg = update["message"]
     chat_id = (msg.get("chat") or {}).get("id")
@@ -529,6 +799,8 @@ async def handle_update(
         return (True, None)
 
     if route == "link":
+        if not _private(msg.get("chat") or {}, (msg.get("from") or {}).get("id")):
+            return (True, None)  # привязка только из личного чата: группа не аккаунт
         payload = msg["text"].split(maxsplit=1)[1].strip()
         return (True, await _handle_link(redis, sm, s, chat_id, payload[5:]))
     if route == "stop":
@@ -545,15 +817,73 @@ async def _handle_link(
     chat_id: int,
     token: str,
 ) -> str | None:
-    from datetime import UTC, datetime
-
     raw = await redis.getdel(f"tg:link:{token}")  # одноразовость: жжём атомарно
     if raw is None:
         await _send(
             s, chat_id, "Ссылка устарела. Открой Профиль → Telegram в приложении SWAP ещё раз."
         )
         return "tg_link_expired"
-    user_id = int(raw)
+    uid_s, _, trig = (raw.decode() if isinstance(raw, bytes) else str(raw)).partition(":")
+    user_id = int(uid_s)
+    # Старые токены (без повода) живут ещё 10 минут после выката — формат принимается оба.
+    trigger = trig if trig in access.OFFER_TRIGGERS else None
+    # Чат уже связан с ДРУГИМ аккаунтом → молча не перекладываем (security 23.10, H-3). Иначе
+    # чужая ссылка привязки уводила её Telegram на чужой аккаунт, и оплата из бота шла туда же.
+    async with sm() as session:
+        other = await session.scalar(
+            select(TelegramLink).where(
+                TelegramLink.chat_id == chat_id, TelegramLink.user_id != user_id
+            )
+        )
+        old_phone = (
+            await session.scalar(select(User.phone).where(User.id == other.user_id))
+            if other is not None
+            else None
+        )
+        new_phone = await session.scalar(
+            select(User.phone).where(User.id == user_id, User.deleted_at.is_(None))
+        )
+    if other is not None and new_phone is not None:
+        nonce = secrets.token_urlsafe(9)
+        await redis.set(
+            f"tg:relink:{nonce}", f"{user_id}:{chat_id}:{trigger or ''}", ex=_RELINK_TTL_SEC
+        )
+        old, new = billing_service.account_mask(old_phone), billing_service.account_mask(new_phone)
+        await _send(
+            s,
+            chat_id,
+            f"Этот Telegram связан с аккаунтом SWAP {old}.\n\nСсылка открыта для аккаунта {new}. "
+            "Переключить бота на него? Если ссылку прислал кто-то другой, нажми «Оставить»: иначе "
+            "оплата из бота пойдёт на чужой аккаунт.",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "Переключить", "callback_data": f"relink:{nonce}"},
+                        {"text": "Оставить", "callback_data": f"relink_keep:{nonce}"},
+                    ]
+                ]
+            },
+        )
+        return "tg_relink_asked"
+    return await _link_chat(sm, s, chat_id, user_id, redis=redis, trigger=trigger)
+
+
+async def _link_chat(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    chat_id: int,
+    user_id: int,
+    *,
+    redis: Redis | None = None,
+    trigger: str | None = None,
+) -> str:
+    """Привязать чат к аккаунту: новый чат по ссылке или подтверждённое переключение.
+
+    Волна 6 (2.4, решение владельца 1): ссылка пришла с платной точки (`trigger`) — сразу после
+    «бот подключён» бот присылает тарифы. Один оффер на токен (токен одноразовый) и общий потолок
+    3 в сутки."""
+    from datetime import UTC, datetime
+
     async with sm() as session, session.begin():
         # Токен живёт 10 минут и мог быть выдан ДО удаления аккаунта: без этой проверки он снова
         # записал бы chat_id на удалённый аккаунт (и начислил бонус), обходя гашение привязки в
@@ -562,9 +892,10 @@ async def _handle_link(
         owner = await session.get(User, user_id, with_for_update=True)
         stale = owner is None or owner.deleted_at is not None
         granted = False
+        mask = billing_service.account_mask(owner.phone if owner is not None else None)
         if not stale:
-            # Релинк (BA gap 8): chat_id активен у ДРУГОГО юзера → отвязываем старого (без
-            # бонусов).
+            # Релинк (BA gap 8): chat_id у ДРУГОГО юзера → отвязываем старого (без бонусов).
+            # Сюда доходит только подтверждённое переключение (`_handle_link`, H-3).
             other = await session.scalar(
                 select(TelegramLink).where(
                     TelegramLink.chat_id == chat_id, TelegramLink.user_id != user_id
@@ -616,20 +947,58 @@ async def _handle_link(
         await _send(
             s,
             chat_id,
-            f"Готово, бот подключён 🎉\n\nДарим {_tryons(s.tryon_bot_bonus_credits)} — "
-            "уже на балансе.\n\nНапишу, когда зачислится оплата или закончатся примерки.\n"
-            "Баланс и пакеты — /balance",
+            f"Готово, бот подключён к аккаунту {mask} 🎉\n\n"
+            f"Дарим {_tryons(s.tryon_bot_bonus_credits)} — уже на балансе.\n\n"
+            "Напишу, когда зачислится оплата или закончатся примерки.\nБаланс и пакеты — /balance",
             reply_markup=_open_app_kb(s),
         )
     else:
         await _send(
             s,
             chat_id,
-            "Готово, бот подключён ✅\n\nНапишу, когда зачислится оплата или закончатся "
-            "примерки.\nБаланс и пакеты — /balance",
+            f"Готово, бот подключён к аккаунту {mask} ✅\n\nНапишу, когда зачислится оплата или "
+            "закончатся примерки.\nБаланс и пакеты — /balance",
             reply_markup=_open_app_kb(s),
         )
+    if (
+        trigger is not None
+        and redis is not None
+        and offer_ready(s)
+        and await _active_chat_id(sm, user_id) == chat_id
+        and await _offer_once(redis, user_id, trigger)
+    ):
+        await send_offer(sm, s, user_id, chat_id, trigger)
     return "tg_linked"
+
+
+async def _handle_relink(
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    chat_id: int,
+    data: str,
+) -> str | None:
+    """Ответ на «Переключить» / «Оставить» (H-3). Подтверждение одноразовое и только для того
+    чата, которому его показали."""
+    keep = data.startswith("relink_keep:")
+    key = f"tg:relink:{data.split(':', 1)[1]}"
+    raw = await redis.get(key)
+    if raw is not None:
+        uid_s, _, rest = (raw.decode() if isinstance(raw, bytes) else str(raw)).partition(":")
+        chat_s, _, trig = rest.partition(":")
+        if chat_s != str(chat_id):
+            return None  # подтверждение выдано другому чату: не гасим его чужим нажатием
+        raw = await redis.getdel(key)  # одноразовость: второе нажатие уже ничего не найдёт
+    if raw is None:
+        await _send(
+            s, chat_id, "Ссылка устарела. Открой Профиль → Telegram в приложении SWAP ещё раз."
+        )
+        return "tg_link_expired"
+    if keep:
+        await _send(s, chat_id, "Оставила как было: бот на прежнем аккаунте.")
+        return "tg_relink_kept"
+    trigger = trig if trig in access.OFFER_TRIGGERS else None
+    return await _link_chat(sm, s, chat_id, int(uid_s), redis=redis, trigger=trigger)
 
 
 def bot_bonus_allowed(platform: str | None) -> bool:
@@ -706,33 +1075,84 @@ async def _handle_balance(
         await _send(s, chat_id, "Чат не привязан. Открой Профиль → Telegram в приложении SWAP.")
         return None
     balance, look_balance = await billing_service.get_balances(sm, s, link.user_id)
+    async with sm() as session:
+        phone = await session.scalar(select(User.phone).where(User.id == link.user_id))
+        view = await access.view(session, link.user_id) if s.access_periods_enabled else None
+        keys = await access.offer_keys(session, link.user_id, "profile") if offer_ready(s) else []
+    status = ""
+    if view is not None:
+        # Волна 6: статус доступа рядом с балансом (/balance и /buy).
+        status = (
+            "Доступ: бесплатный\n\n"
+            if view.plan == "free" or view.ends_at is None
+            else f"Доступ: {access.plan_name(view.plan)} до {access.day_month(view.ends_at)}\n\n"
+        )
     line = (
+        f"Аккаунт SWAP {billing_service.account_mask(phone)}\n\n{status}"
         f"Твой баланс\n\nПримерки вещи: {balance}\nПримерки образа: {look_balance}\n\n"
         "Образ — примерка нескольких вещей сразу, целым комплектом."
     )
     if show_packages and s.billing_enabled and s.yookassa_shop_id:
+        kb = _packages_kb(s)
+        if keys:
+            kb["inline_keyboard"] = (
+                _offer_kb(keys, [], "profile", s)["inline_keyboard"] + kb["inline_keyboard"]
+            )
+            line += f"\n\nАвтопродления нет. Условия: {access.OFERTA_URL}"
         await _send(
             s,
             chat_id,
             f"{line}\n\nДокупить (оплата на странице ЮKassa):",
-            reply_markup=_packages_kb(s),
+            reply_markup=kb,
         )
     else:
         await _send(s, chat_id, line, reply_markup=_open_app_kb(s))
     return None
 
 
+async def _handle_offer_button(
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    chat_id: int,
+    trigger: str,
+) -> str | None:
+    """«Продлить» под напоминанием (T4, T5): тарифы как ответ на её нажатие (2.6)."""
+    if trigger not in access.OFFER_TRIGGERS or not offer_ready(s):
+        return None
+    async with sm() as session:
+        link = await _user_by_chat(session, chat_id)
+    if link is None:
+        await _send(s, chat_id, "Чат не привязан. Открой приложение SWAP.")
+        return None
+    if await _offer_once(redis, link.user_id, trigger) and not await send_offer(
+        sm, s, link.user_id, chat_id, trigger
+    ):
+        await _send(s, chat_id, "Сейчас продлить нечего: следующий срок уже оплачен.")
+    return None
+
+
 async def _handle_callback(
-    sm: async_sessionmaker[AsyncSession], s: Settings, cq: dict[str, Any]
+    redis: Redis, sm: async_sessionmaker[AsyncSession], s: Settings, cq: dict[str, Any]
 ) -> str | None:
     """buy:<key> → PENDING-платёж (channel=bot) → url-кнопка «Оплатить N ₽». Сам callback
-    денег не двигает — оплата только на hosted-странице ЮKassa."""
+    денег не двигает — оплата только на hosted-странице ЮKassa. relink:* — подтверждение
+    переключения чата на другой аккаунт (H-3)."""
     cq_id = cq.get("id")
     data = cq.get("data")
-    chat_id = ((cq.get("message") or {}).get("chat") or {}).get("id")
+    chat = (cq.get("message") or {}).get("chat") or {}
+    chat_id = chat.get("id")
     if cq_id:
         await _api(s, "answerCallbackQuery", {"callback_query_id": cq_id})
-    if chat_id is None or not isinstance(data, str) or not data.startswith("buy:"):
+    if chat_id is None or not isinstance(data, str):
+        return None
+    if not _private(chat, (cq.get("from") or {}).get("id")):
+        return None  # группа или чужое нажатие (M-5)
+    if data.startswith(("relink:", "relink_keep:")):
+        return await _handle_relink(redis, sm, s, chat_id, data)
+    if data.startswith("offer:"):
+        return await _handle_offer_button(redis, sm, s, chat_id, data[6:])
+    if not data.startswith("buy:"):
         return None
     async with sm() as session:
         link = await _user_by_chat(session, chat_id)
@@ -746,7 +1166,8 @@ async def _handle_callback(
             await _send(s, chat_id, "Аккаунт недоступен.")
             return None
         user_id, user_phone = user.id, user.phone
-    product_key = data[4:]
+    product_key, _, trig = data[4:].partition(":")
+    trigger = trig if trig in access.OFFER_TRIGGERS else None
     try:
         payment = await billing_service.create_payment(
             sm,
@@ -759,15 +1180,42 @@ async def _handle_callback(
     except AppError as exc:
         await _send(s, chat_id, exc.message)
         return None
+    is_period = access.is_period(product_key)
     async with sm() as session, session.begin():
         analytics.emit(
             session,
-            "tryon_purchase_initiated",
-            props={"channel": "bot", "product_key": product_key},
-            # D-183: шаг воронки примерки, человек известен по привязке. Собственные события
-            # бота (`tg_*` / `bot_*`) по-прежнему без человека.
+            "access_payment_created" if is_period else "tryon_purchase_initiated",
+            props=(
+                {"channel": "bot", "product_key": product_key, "trigger": trigger or "none"}
+                if is_period
+                else {"channel": "bot", "product_key": product_key}
+            ),
+            # D-183: шаг воронки, человек известен по привязке. Собственные события бота
+            # (`tg_*` / `bot_*`) по-прежнему без человека.
             actor=user_id,
         )
+        upgrade = False
+        if is_period:
+            cur = await access.live(session, user_id)
+            is_pro = access.plan_of_product(product_key) == "pro"
+            upgrade = is_pro and cur is not None and cur.plan == "basic"
+    if is_period:
+        # T2 (3.3): аккаунт маской, тариф и цена; платёж уже создан по нажатию.
+        note = "\nОставшиеся дни Basic пересчитаю в дни Pro." if upgrade else ""
+        await _send(
+            s,
+            chat_id,
+            f"Аккаунт SWAP {billing_service.account_mask(user_phone)}. "
+            f"{access.plan_name(access.plan_of_product(product_key))} на 30 дней, "
+            f"{payment.amount_rub} ₽.{note}\n\n"
+            "Оплата на странице ЮKassa, включу сразу после оплаты.",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": f"Оплатить {payment.amount_rub} ₽", "url": payment.confirmation_url}]
+                ]
+            },
+        )
+        return None
     if billing_service.wallet_of(product_key) == CreditWallet.LOOK:
         pack_name = f"{_looks(payment.credits)} (примерка образа)"
     else:
@@ -775,6 +1223,7 @@ async def _handle_callback(
     await _send(
         s,
         chat_id,
+        f"Аккаунт SWAP {billing_service.account_mask(user_phone)}\n\n"
         f"{pack_name} — {payment.amount_rub} ₽\n\nОплата на защищённой странице ЮKassa.\n"
         "Зачислю сразу после оплаты и напишу сюда.",
         reply_markup={

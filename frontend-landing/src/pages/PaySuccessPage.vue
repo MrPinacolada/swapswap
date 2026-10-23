@@ -1,76 +1,28 @@
 <script setup lang="ts">
-// D-55 PR-L1: return_url ЮKassa. Поллим баланс до зачисления (webhook асинхронный) и зовём
-// обратно в приложение. Без токена (другой браузер/сессия истекла) — честный текст: платёж
-// зачисляется по вебхуку независимо от этой страницы.
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { billingBalance, getPayToken } from '../lib/billing'
-
-const state = ref<'polling' | 'done' | 'unknown'>('polling')
-let timer: ReturnType<typeof setInterval> | null = null
-let baseline: number | null = null
-let ticks = 0
-
-onMounted(async () => {
-  const token = getPayToken()
-  if (!token) {
-    state.value = 'unknown'
-    return
-  }
-  try {
-    const b0 = await billingBalance(token)
-    baseline = b0.balance + b0.look_balance // кошельки независимы — ждём прироста любого
-  } catch {
-    state.value = 'unknown'
-    return
-  }
-  timer = setInterval(async () => {
-    ticks += 1
-    if (ticks > 30) {
-      // ~60с: вебхук мог прийти до baseline-замера — не висим вечно.
-      if (timer) clearInterval(timer)
-      state.value = 'unknown'
-      return
-    }
-    try {
-      const b = await billingBalance(token!)
-      if (baseline !== null && b.balance + b.look_balance > baseline) {
-        if (timer) clearInterval(timer)
-        state.value = 'done'
-      }
-    } catch {
-      /* транзиентная сеть — следующий тик */
-    }
-  }, 2000)
-})
-
-onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-})
+// return_url ЮKassa (D-55 + волна 6, `24-wave6-spec.md` 4.2 п. 7, решение 4.8 п. 2). Токен оплаты
+// живёт только в памяти страницы оплаты и после перехода на ЮKassa уже потерян, поэтому здесь
+// без опроса: доступ и пакеты зачисляет вебхук независимо от этой страницы, а включение видно в
+// приложении (тост) и в боте («Оплата прошла»).
 </script>
 
 <template>
   <section class="page">
     <div class="container page__inner">
       <header class="page__head">
-        <h1 v-if="state === 'done'" class="page__title">Примерки зачислены ✅</h1>
-        <h1 v-else-if="state === 'polling'" class="page__title">Ждём подтверждение оплаты…</h1>
-        <h1 v-else class="page__title">Оплата обрабатывается</h1>
+        <h1 class="page__title">Оплата принята</h1>
       </header>
 
-      <p v-if="state === 'done'" class="ps__text">
-        Пакет зачислен — баланс уже обновился в приложении SWAPSWAP. Возвращайся и примеряй.
+      <p class="ps__text">
+        Доступ или примерки включатся в течение пары минут, приложение и бот сообщат. Страницу можно
+        закрыть.
       </p>
-      <p v-else-if="state === 'polling'" class="ps__text">
-        Обычно это занимает несколько секунд. Страницу можно закрыть — примерки зачислятся
-        автоматически, баланс виден в приложении.
-      </p>
-      <p v-else class="ps__text">
-        Если оплата прошла, примерки зачислятся автоматически в течение пары минут — проверь
-        баланс в приложении SWAPSWAP. Вопросы —
-        <a href="mailto:support@swapswap.ru">support@swapswap.ru</a>.
+      <p class="ps__text ps__muted">
+        Не включилось за полчаса? Напиши нам:
+        <a href="mailto:support@swapswap.ru">support@swapswap.ru</a>, второй раз платить не нужно.
       </p>
 
-      <RouterLink to="/pay" class="ps__back">← К пакетам</RouterLink>
+      <a href="/open" class="btn btn--primary ps__open">Открыть SWAP</a>
+      <RouterLink to="/pay" class="ps__back">← К оплате</RouterLink>
     </div>
   </section>
 </template>
@@ -80,7 +32,7 @@ onBeforeUnmount(() => {
   padding-top: calc(68px + clamp(1.6rem, 5vw, 3.2rem));
   padding-bottom: clamp(3.5rem, 8vw, 6rem);
 }
-.page__inner { max-width: 560px; }
+.page__inner { max-width: 560px; display: grid; justify-items: start; }
 .page__title {
   font-family: var(--font-body);
   font-weight: 700;
@@ -90,11 +42,13 @@ onBeforeUnmount(() => {
   color: var(--ink);
 }
 .ps__text { margin-top: 1rem; font-size: var(--step-0); line-height: 1.6; color: var(--ink); }
+.ps__muted { color: var(--muted); font-size: var(--step--1); }
 .ps__text a { color: var(--primary-deep); }
+.ps__open { margin-top: 1.6rem; min-height: 54px; }
 .ps__back {
   display: inline-flex;
   align-items: center;
-  margin-top: 1.6rem;
+  margin-top: 0.8rem;
   min-height: 44px;
   font-weight: 500;
   font-size: var(--step--1);

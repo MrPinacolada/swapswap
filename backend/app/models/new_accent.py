@@ -120,7 +120,11 @@ def _in(column: str, values: tuple[str, ...]) -> str:
 
 
 class Subscription(Base, IdCreatedMixin):
-    """Подписка Basic / Pro. План человека — план живой строки, иначе `free` (строк у бесплатных
+    """Каркас рекуррента волны 0. **Не используется:** в волне 6 рекуррента нет (касса на НПД,
+    решение владельца 23.10), тариф берётся из `access_periods`. Таблица остаётся до выпила после
+    релиза: миграции до волны 7 только добавочные.
+
+    Подписка Basic / Pro. План человека — план живой строки, иначе `free` (строк у бесплатных
     нет). `payment_method_id` — токен рекуррента ЮKassa: ни в одной `*Out`-схеме и CRM-DTO, в
     логах только `external_id` (security 19.10)."""
 
@@ -197,6 +201,60 @@ class SubscriptionPayment(Base):
     )
 
     __table_args__ = (Index("ix_subscription_payments_sub", "subscription_id"),)
+
+
+# ── m18, волна 6: доступ на 30 дней (`24-wave6-spec.md` шаг 1) ───────────────────────────────
+
+ACCESS_PLANS: Final = ("basic", "pro")
+#: Откуда период: оплата, пересчёт Basic в Pro при переходе, ручная выдача из CRM.
+ACCESS_SOURCES: Final = ("payment", "upgrade", "comp")
+#: Почему период отозван: возврат денег, пересчитан в Pro, отозван оператором (только `comp`).
+ACCESS_REVOKE_REASONS: Final = ("refund", "converted", "manual")
+
+
+class AccessPeriod(Base, IdCreatedMixin):
+    """Один оплаченный срок доступа (1.3). Тариф человека — период, в который попадает `now`
+    (`starts_at <= now < ends_at`, не отозван): статусов и кронов нет, срок кончился — тариф
+    `free` сам (security H-2). Ключ бюджета — `p{id}`, а не дата: возврат и новая покупка в тот же
+    день дают новый бюджет только новым периодом (security M-4).
+
+    `user_id` — `SET NULL`: денежная история переживает физическое удаление (BA). `payment_id`
+    UNIQUE — один платёж даёт ровно один период; NULL у ручного (`comp`)."""
+
+    __tablename__ = "access_periods"
+
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    payment_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("payments.id", ondelete="SET NULL"), unique=True
+    )
+    plan: Mapped[str] = mapped_column(String(8), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: Прежний конец Basic, обрезанного переходом на Pro (1.5, п. 3); отзыв Pro его возвращает.
+    ends_at_original: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Период Pro, в который пересчитан этот Basic (обрезанный или будущий).
+    converted_into_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("access_periods.id", ondelete="SET NULL")
+    )
+    source: Mapped[str] = mapped_column(String(8), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(String(10))
+    #: Номер обращения у ручного периода (`comp`) — он же причина в аудите.
+    ticket: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (
+        CheckConstraint(_in("plan", ACCESS_PLANS), name="ck_access_periods_plan"),
+        CheckConstraint(_in("source", ACCESS_SOURCES), name="ck_access_periods_source"),
+        CheckConstraint(
+            f"revoke_reason IS NULL OR {_in('revoke_reason', ACCESS_REVOKE_REASONS)}",
+            name="ck_access_periods_revoke_reason",
+        ),
+        # `>=`, а не `>`: переход на Pro в ту же секунду, что и оплата Basic, обрезает Basic в ноль.
+        CheckConstraint("ends_at >= starts_at", name="ck_access_periods_span"),
+        Index("ix_access_periods_user_ends", "user_id", "ends_at"),
+    )
 
 
 # ── m5: кэш цепочки рендера (§2.4) ───────────────────────────────────────────────────────────

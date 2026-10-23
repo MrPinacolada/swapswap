@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "backend" / "app" / "core" / "config.py"
+ACCESS = ROOT / "backend" / "app" / "services" / "access.py"
 OFERTA = ROOT / "backend" / "app" / "legal" / "oferta.md"
 LANDING = ROOT / "frontend-landing" / "src"
 
@@ -31,6 +32,30 @@ def products_from_config() -> dict[str, dict[str, int]]:
         if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "billing_products":
             return ast.literal_eval(node.value)  # type: ignore[arg-type]
     raise SystemExit("не нашёл billing_products в config.py — проверка цен сломана, почини её")
+
+
+def periods_from_code() -> dict[str, dict[str, int | str]]:
+    """Волна 6: `PERIOD_PRODUCTS` из services/access.py — тоже литерал, тоже без импорта."""
+    tree = ast.parse(ACCESS.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "PERIOD_PRODUCTS":
+            return ast.literal_eval(node.value)  # type: ignore[arg-type]
+    raise SystemExit("не нашёл PERIOD_PRODUCTS в access.py — проверка цен сломана, почини её")
+
+
+def periods_from_oferta() -> set[tuple[str, int, int]] | None:
+    """Строки раздела «Доступ на 30 дней» вида `| Basic | 30 дней | 399 ₽ |`. None — раздела нет:
+    оферта 2.0 пишется в конце волны (решение владельца 6.8) и обязана появиться до включения
+    `ACCESS_PERIODS_ENABLED`."""
+    text = OFERTA.read_text(encoding="utf-8")
+    if "доступ на 30 дней" not in text.lower():
+        return None
+    found: set[tuple[str, int, int]] = set()
+    for line in text.splitlines():
+        m = re.match(r"^\|\s*(Basic|Pro)\s*\|\s*(\d+)\s*дн[а-я]*\s*\|\s*(\d+)\s*₽\s*\|", line)
+        if m:
+            found.add((m.group(1).lower(), int(m.group(2)), int(m.group(3))))
+    return found
 
 
 def prices_from_oferta() -> set[tuple[str, int, int]]:
@@ -64,8 +89,23 @@ def main() -> int:
     for wallet, credits, price in sorted(from_oferta - from_code):
         errors.append(f"есть в оферте, нет в коде: {wallet} {credits} шт — {price} ₽ (продаём не то)")
 
+    periods = periods_from_code()
+    period_code = {(str(v["plan"]), int(v["days"]), int(v["price_rub"])) for v in periods.values()}
+    period_oferta = periods_from_oferta()
+    if period_oferta is None:
+        print(
+            "  внимание: в оферте нет раздела «Доступ на 30 дней» — нужен до включения "
+            "ACCESS_PERIODS_ENABLED"
+        )
+    else:
+        for plan, days, price in sorted(period_code - period_oferta):
+            errors.append(f"есть в коде, нет в оферте: {plan} {days} дней — {price} ₽")
+        for plan, days, price in sorted(period_oferta - period_code):
+            errors.append(f"есть в оферте, нет в коде: {plan} {days} дней — {price} ₽")
+
     # Лендинг обязан брать каталог с бэка. Хардкод цифры = второй источник правды.
     price_values = {str(v["price_rub"]) for v in products.values()}
+    price_values |= {str(v["price_rub"]) for v in periods.values()}
     for path in LANDING.rglob("*"):
         if path.suffix not in {".vue", ".ts"} or not path.is_file():
             continue

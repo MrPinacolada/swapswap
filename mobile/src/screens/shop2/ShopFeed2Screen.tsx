@@ -124,6 +124,7 @@ import type {
 import { FeedCard2, type FeedStatus, type FeedTryon } from './FeedCard2';
 import { FeedTryOnFailInsert } from './FeedTryOnFailInsert';
 import { FeedLookInsert, FeedPushAskInsert } from './FeedInserts';
+import { openAccess } from '../../lib/accessOpen';
 
 const PAGE = 10;
 const FIRST_VISIT_KEY = 'feed2_first_visit_v1';
@@ -705,7 +706,8 @@ export function ShopFeed2Screen() {
         return next;
       });
       if (out.kind === 'started') follow(p, out.run);
-      else if (out.kind === 'no_credits') void showNoCredits();
+      else if (out.kind === 'no_credits')
+        void showNoCredits(() => void openAccess(nav, { trigger: 'tryon_out' }));
       else if (out.kind === 'busy') showToast('Примерка уже идёт, покажу, как будет готово.');
       else if (out.code === 'model_required')
         showToast('Добавь фото или размер, и примерю на тебе ›', {

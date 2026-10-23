@@ -55,6 +55,7 @@ from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.new_accent import (
+    AccessPeriod,
     FeedDailyStat,
     FreeGrant,
     MoodBuild,
@@ -259,4 +260,5 @@ __all__ = [
     "MoodReport",
     "Subscription",
     "SubscriptionPayment",
+    "AccessPeriod",
 ]
