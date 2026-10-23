@@ -160,6 +160,9 @@ async def grant_comp(
     user = await session.get(User, body.user_id, with_for_update=True)
     if user is None or user.deleted_at is not None:
         raise AppError("not_found", "Пользователь не найден.", 404)
+    # Тот же лок, что у зачисления оплаты (security волны 6, L-7): иначе ручной период и
+    # одновременная оплата увидели бы одну очередь и встали бы внахлёст.
+    await billing_service._lock(session, user.id)
     period, created = await access.grant_comp(
         session, user_id=user.id, plan=body.plan, days=body.days, ticket=body.ticket
     )
@@ -240,6 +243,7 @@ async def refund_quote(
         spent_rub=quote.spent_rub,
         amount_rub=quote.amount_rub,
         full=quote.full,
+        converted_into_id=quote.converted_into_id,
     )
 
 

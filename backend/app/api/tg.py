@@ -53,11 +53,13 @@ async def tg_webhook(
     header = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     # Гейт — только секреты (PR-B2): линковка/платежи бота живут независимо от флага
     # OTP-фолбэка; сам OTP-флоу дополнительно закрыт telegram_code_fallback_enabled ниже.
+    # Байты, а не строки (security 10-19 L-1): `compare_digest` на не-ASCII строке бросает
+    # `TypeError`, и путь `/tg/webhook/%C3%A9` давал 500 вместо 404.
     if not (
         s.tg_webhook_path_secret
         and s.tg_webhook_header_secret
-        and hmac.compare_digest(path_secret, s.tg_webhook_path_secret)
-        and hmac.compare_digest(header, s.tg_webhook_header_secret)
+        and hmac.compare_digest(path_secret.encode(), s.tg_webhook_path_secret.encode())
+        and hmac.compare_digest(header.encode(), s.tg_webhook_header_secret.encode())
     ):
         raise HTTPException(status_code=404)  # не раскрываем существование вебхука
     try:

@@ -35,7 +35,10 @@ def test_limits_match_05_v5_3() -> None:
     assert (basic.look_credits, basic.new_item_credits, basic.tryon_credits) == (20, 4, 8)
     assert (pro.look_credits, pro.new_item_credits, pro.tryon_credits) == (32, 4, 20)
     assert (basic.stylist_answers, pro.stylist_answers, free.stylist_answers) == (60, None, 5)
-    assert (basic.mood_rebuild_days, pro.mood_rebuild_days, free.mood_rebuild_days) == (30, 7, 90)
+    assert (basic.mood_rebuild_days, pro.mood_rebuild_days, free.mood_rebuild_days) == (7, 7, 90)
+    # Владелец 23.10: мудборд Basic 1, Pro 3 в неделю, бесплатный 3 за 90 дней.
+    assert (basic.mood_builds_per_window, pro.mood_builds_per_window) == (1, 3)
+    assert free.mood_builds_per_window == 3
     assert pro.queue_priority and not basic.queue_priority
 
 

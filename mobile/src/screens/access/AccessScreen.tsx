@@ -229,9 +229,10 @@ export function AccessScreen() {
     return () => sub.remove();
   }, [poll, stage]);
 
-  // Сокет обогнал опрос.
+  // Сокет обогнал опрос — или пришёл, пока она ещё в браузере: тогда ожидание уже снято, опроса по
+  // возвращении не будет, и закрываться надо здесь (tester волны 6).
   useEffect(() => {
-    if (features && before.current && accessStamp(features) !== before.current && stage === 'checking') {
+    if (features && before.current && accessStamp(features) !== before.current && stage !== 'opening') {
       done(features);
     }
   }, [features, stage, done]);
@@ -242,8 +243,11 @@ export function AccessScreen() {
     if (!choice || choice.kind === 'paid' || !features) return;
     haptics.commit();
     track('client:access_cta_tap', { trigger, product_key: choice.product.key });
-    before.current = accessStamp(features);
     setStage('opening');
+    // Отпечаток — со свежих данных, а не с закэшированных: иначе их приход, пока она в браузере,
+    // выглядел бы как «доступ сменился», и экран закрылся бы с ложным тостом (tester волны 6).
+    const fresh = await useAccess.getState().refresh();
+    before.current = accessStamp(fresh ?? features);
     try {
       useAccess.getState().awaitPayment();
       await startPurchase(choice.product.key);
@@ -323,9 +327,10 @@ export function AccessScreen() {
                     </View>
                     <Text style={styles.rowSub}>{o.sub}</Text>
                     {o.lines.map((line) => (
-                      <Text key={line} style={styles.line}>
-                        {line}
-                      </Text>
+                      <View key={line} style={styles.item}>
+                        <Text style={styles.itemDot}>•</Text>
+                        <Text style={styles.itemText}>{line}</Text>
+                      </View>
                     ))}
                     {o.note ? <Text style={styles.note}>{o.note}</Text> : null}
                   </Pressable>
@@ -423,6 +428,10 @@ const styles = StyleSheet.create({
   price: { fontFamily: font.bold, fontSize: 17, lineHeight: 22, color: color.ink },
   rowSub: { marginTop: 1, marginLeft: 34, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   line: { marginTop: 3, marginLeft: 34, fontFamily: font.regular, fontSize: 14, lineHeight: 19, color: color.ink },
+  // Пункт «что входит»: перенос встаёт под текст, а не под точку.
+  item: { flexDirection: 'row', gap: 8, marginTop: 3, marginLeft: 34 },
+  itemDot: { fontFamily: font.regular, fontSize: 14, lineHeight: 19, color: color.muted },
+  itemText: { flex: 1, fontFamily: font.regular, fontSize: 14, lineHeight: 19, color: color.ink },
   note: { marginTop: 8, marginLeft: 34, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.primaryDeep },
   packsLabel: { marginTop: 6, marginLeft: 2, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
   packs: { borderRadius: 16, borderWidth: 1, borderColor: color.line, paddingHorizontal: 16 },

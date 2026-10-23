@@ -13,8 +13,7 @@ import hmac
 import logging
 import re
 import secrets
-from collections.abc import Awaitable, Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from redis.asyncio import Redis
@@ -26,9 +25,16 @@ _log = logging.getLogger("swap.sms")
 
 _PHONE_RE = re.compile(r"^\+[1-9]\d{9,14}$")
 _DAY_SEC = 86_400
-#: Код в привязанный Telegram (волна 6, 4.3): свой кулдаун и суточный кап — константы, не env.
+#: Код в привязанный Telegram (волна 6, 4.3): свой кулдаун — константа, не env. Суточный кап
+#: общий со звонком (`sms_max_requests_per_day`, security волны 6, M-B).
 _TG_RESEND_SEC = 60
-_TG_MAX_PER_DAY = 5
+
+#: Слот кода. `login` — вход в приложение (`/auth/verify`); `pay` — оплата на сайте
+#: (`/billing/site/session`, волна 6). У каждого свои код, попытки, кулдаун, суточный кап и локаут:
+#: сайт не трогает вход (security и tester волны 6). Код оплаты не входит в приложение и не создаёт
+#: аккаунт, а запросы кодов на сайте не тратят суточный кап входа и не перезаписывают код из звонка.
+SmsSlot = Literal["login", "pay"]
+_SLOT_PREFIX: dict[str, str] = {"login": "", "pay": "pay"}
 # Сколько тела ответа провайдера пускаем в лог. Было 160 — и обрыв приходился ровно на
 # «The 'recipient' field is not …», то есть в логе оставался вопрос без ответа: пять суток
 # половина логинов падала на валидации Sigma, а причина не была видна (разбор дампа 2026-08-17).
@@ -243,22 +249,22 @@ class SmsService:
         self._s = settings
 
     @staticmethod
-    def _k(kind: str, phone: str) -> str:
-        return f"sms:{kind}:{phone}"
+    def _k(kind: str, phone: str, slot: SmsSlot = "login") -> str:
+        return f"sms:{_SLOT_PREFIX[slot]}{kind}:{phone}"
 
-    async def request_code(self, phone: str) -> tuple[str, int]:
+    async def request_code(self, phone: str, *, slot: SmsSlot = "login") -> tuple[str, int]:
         """Issue a code. Returns (code, resend_in_sec). The code is for dev surfacing
-        only — the API must NOT expose it outside dev mode."""
+        only — the API must NOT expose it outside dev mode. `slot` — вход или оплата на сайте."""
         s = self._s
         # resend cooldown — SET NX EX, so a too-soon resend is rejected
-        cd_key = self._k("cd", phone)
+        cd_key = self._k("cd", phone, slot)
         if not await self._redis.set(cd_key, "1", ex=s.sms_resend_cooldown_sec, nx=True):
             raise SmsRateLimited("Слишком часто. Подожди немного.", await self._ttl(cd_key))
 
         # daily cap. QS-L16 (B-65): establish the bucket WITH its TTL atomically (SET NX EX) before
         # counting — the old INCR-then-EXPIRE left a crash window that could strand the key with no
         # TTL, permanently capping that number. SET NX only creates on first use; INCR then counts.
-        req_key = self._k("req", phone)
+        req_key = self._k("req", phone, slot)
         await self._redis.set(req_key, 0, ex=_DAY_SEC, nx=True)
         count = await self._redis.incr(req_key)
         if count > s.sms_max_requests_per_day:
@@ -274,7 +280,7 @@ class SmsService:
         else:
             code = f"{secrets.randbelow(10**s.sms_code_length):0{s.sms_code_length}d}"
         if demo:
-            await self._store_code(phone, code)
+            await self._store_code(phone, code, slot)
             return code, s.sms_resend_cooldown_sec
         # Security review 2026-09-30 (остаток H-1): код пишется в Valkey только ПОСЛЕ ответа
         # шлюза. Раньше он записывался до вызова провайдера вместе со сбросом счётчика попыток —
@@ -282,7 +288,7 @@ class SmsService:
         # откатываются (ниже), так что цикл «/request-code + догадки в /verify, пока Sigma
         # отвечает» ограничивался только пер-IP окном. Теперь в этом окне проверять нечего:
         # прежний код и метка гасятся сразу, новый появляется, когда шлюз его принял.
-        await self._redis.delete(self._k("code", phone), self._k("pending", phone))
+        await self._redis.delete(self._k("code", phone, slot), self._k("pending", phone, slot))
         try:
             await self._provider.send(phone, code)
         except SmsUnroutablePhone:
@@ -327,7 +333,7 @@ class SmsService:
             # (тот держится капом), и его сохранение — ровно жалоба 2026-08-17.
             await self._redis.delete(cd_key)
             if exc.maybe_delivered:
-                await self._store_code(phone, code)
+                await self._store_code(phone, code, slot)
             else:
                 # Кода нет, но СЕССИЯ у человека есть: он запросил код, и не дошёл он по нашей
                 # вине. Метка открывает Telegram-фолбэк (D-73), который иначе требует живого
@@ -336,40 +342,46 @@ class SmsService:
                 # является и `verify_code` её не читает: код выпустит только бот и только
                 # после сверки контакта (`code_for_verified_telegram`), так что окно перебора
                 # H-1 не открывается — проверить нечего, пока номер не подтвердил Telegram.
-                await self._redis.set(self._k("pending", phone), "1", ex=s.sms_code_ttl_sec)
+                # Только вход: Telegram-фолбэк D-73 выпускает код входа, оплате метка не нужна.
+                if slot == "login":
+                    await self._redis.set(self._k("pending", phone), "1", ex=s.sms_code_ttl_sec)
                 # Только если ключ жив: между INCR и этим откатом могли истечь сутки, и DECR
                 # создал бы счётчик со значением −1 и без TTL.
                 if await self._redis.exists(req_key):
                     await self._redis.decr(req_key)
             raise
-        await self._store_code(phone, code)
+        await self._store_code(phone, code, slot)
         return code, s.sms_resend_cooldown_sec
 
-    async def request_code_via_bot(self, phone: str, send: Callable[[str], Awaitable[bool]]) -> int:
-        """Код в уже привязанный Telegram (волна 6, `24-wave6-spec.md` 4.3). Возвращает
-        `resend_in`. Тот же слот `sms:code:{phone}`, те же попытки и локаут — второй копии этой
-        логики нет. Свой кулдаун (60 с) и свой суточный кап (5): звонок после Telegram не ждёт.
+    async def issue_code_for_bot(self, phone: str) -> tuple[str | None, int]:
+        """Код оплаты на сайте для привязанного Telegram (волна 6, `24-wave6-spec.md` 4.3): (код,
+        `resend_in`). Слот `pay`: тот же, что у кода оплаты звонком, — общий суточный кап и
+        локаут на оба канала (security волны 6, M-B: свой кап у Telegram поднимал бюджет перебора с
+        15 до 40 в сутки). Свой кулдаун (60 с): звонок после Telegram не ждёт.
 
-        `send(code)` доставляет и говорит, дошло ли: нет привязки — не дошло, и код НЕ пишется
-        (угадывать нечего), но кулдаун и кап взводятся одинаково — по ответу нельзя узнать, есть ли
-        у номера бот (решение владельца 4.8). Код пишется только после доставки (урок H-1).
+        Код пишется ВСЕГДА, есть у номера бот или нет; доставляет вызывающий, в фоне после ответа.
+        Иначе номер выдавал бы себя (решение владельца 4.8, tester волны 6, F5): без кода неверная
+        догадка отвечала `code_expired`, с кодом — `invalid_code`, а локаут наступал только у
+        номеров с ботом; и по времени ответа, ушло ли сообщение в Telegram (security L-1). Код,
+        который никуда не ушёл, перебору не проще доставленного: его тоже никто не видит, бюджет —
+        кап × попытки. И это слот оплаты: угаданный код даёт только токен оплаты существующего
+        аккаунта, не вход и не новый аккаунт.
         """
-        cd_key = self._k("cdtg", phone)
+        cd_key = self._k("cdtg", phone, "pay")
         if not await self._redis.set(cd_key, "1", ex=_TG_RESEND_SEC, nx=True):
             raise SmsRateLimited("Слишком часто. Подожди немного.", await self._ttl(cd_key))
-        req_key = self._k("reqtg", phone)
-        await self._redis.set(req_key, 0, ex=_DAY_SEC, nx=True)
-        if int(await self._redis.incr(req_key)) > _TG_MAX_PER_DAY:
-            raise SmsRateLimited("Слишком много запросов за сутки.", await self._ttl(req_key))
-        if await self._redis.exists(self._k("lock", phone)):
-            return _TG_RESEND_SEC  # под локаутом свежий код обнулил бы смысл блокировки
         s = self._s
+        req_key = self._k("req", phone, "pay")
+        await self._redis.set(req_key, 0, ex=_DAY_SEC, nx=True)
+        if int(await self._redis.incr(req_key)) > s.sms_max_requests_per_day:
+            raise SmsRateLimited("Слишком много запросов за сутки.", await self._ttl(req_key))
+        if await self._redis.exists(self._k("lock", phone, "pay")):
+            return None, _TG_RESEND_SEC  # под локаутом свежий код обнулил бы смысл блокировки
         code = f"{secrets.randbelow(10**s.sms_code_length):0{s.sms_code_length}d}"
-        if await send(code):
-            await self._store_code(phone, code)
-        return _TG_RESEND_SEC
+        await self._store_code(phone, code, "pay")
+        return code, _TG_RESEND_SEC
 
-    async def _store_code(self, phone: str, code: str) -> None:
+    async def _store_code(self, phone: str, code: str, slot: SmsSlot = "login") -> None:
         """Живой код + свежий бюджет попыток. Вытесняет метку «сессия без кода»: код есть.
 
         Одной транзакцией MULTI/EXEC (волна 1 SWAP 2.0, §1.4): раньше код писался ДО сброса
@@ -377,14 +389,14 @@ class SmsService:
         сравнивали уже новый код — до 10 сравнений на свежий код на стенде `h1_reissue_probe.py`.
         """
         async with self._redis.pipeline(transaction=True) as tx:
-            tx.delete(self._k("att", phone), self._k("pending", phone))
-            tx.set(self._k("code", phone), code, ex=self._s.sms_code_ttl_sec)
+            tx.delete(self._k("att", phone, slot), self._k("pending", phone, slot))
+            tx.set(self._k("code", phone, slot), code, ex=self._s.sms_code_ttl_sec)
             await tx.execute()
 
-    async def verify_code(self, phone: str, code: str) -> None:
+    async def verify_code(self, phone: str, code: str, *, slot: SmsSlot = "login") -> None:
         """Raise on lockout / expiry / mismatch. Success burns the code + counters."""
         s = self._s
-        lock_key = self._k("lock", phone)
+        lock_key = self._k("lock", phone, slot)
         if await self._redis.exists(lock_key):
             wait = await self._ttl(lock_key)
             raise SmsRateLimited("Слишком много попыток. Попробуй позже.", wait)
@@ -400,10 +412,10 @@ class SmsService:
         # −1 — до 7–9 сравнений на свежий код (стенд `h1_reissue_probe.py`). Теперь сначала
         # проверяем, что код вообще есть: без кода попытка не тратится, потому что её и не
         # списывали, и возвращать нечего.
-        code_key = self._k("code", phone)
+        code_key = self._k("code", phone, slot)
         if not await self._redis.exists(code_key):
             raise SmsCodeExpired()
-        att_key = self._k("att", phone)
+        att_key = self._k("att", phone, slot)
         # INCR и чтение кода — одной транзакцией (security 19.10 L-3): перевыпуск кода между ними
         # сравнил бы попытки старой серии с новым кодом.
         pipe = self._redis.pipeline(transaction=True)
@@ -414,7 +426,7 @@ class SmsService:
         attempts = int(attempts)
         if attempts > s.sms_max_verify_attempts:
             await self._redis.set(lock_key, "1", ex=s.sms_lockout_sec)
-            await self._redis.delete(code_key, self._k("pending", phone))
+            await self._redis.delete(code_key, self._k("pending", phone, slot))
             raise SmsRateLimited("Слишком много попыток. Попробуй позже.", s.sms_lockout_sec)
 
         if stored is None:
@@ -425,14 +437,14 @@ class SmsService:
         if not hmac.compare_digest(str(stored), code):
             if attempts >= s.sms_max_verify_attempts:
                 await self._redis.set(lock_key, "1", ex=s.sms_lockout_sec)
-                await self._redis.delete(self._k("code", phone), self._k("pending", phone))
+                await self._redis.delete(code_key, self._k("pending", phone, slot))
             raise SmsCodeInvalid()
 
         await self._redis.delete(
-            self._k("code", phone),
-            self._k("att", phone),
-            self._k("cd", phone),
-            self._k("pending", phone),
+            code_key,
+            att_key,
+            self._k("cd", phone, slot),
+            self._k("pending", phone, slot),
         )
 
     async def _ttl(self, key: str) -> int:

@@ -1505,44 +1505,12 @@
       "x": 3750,
       "y": 48800
     },
-    "AccBot.dc.html": {
-      "h": 844,
-      "is_interactive": true,
-      "title": "I1 · Продолжим в Telegram",
-      "w": 390,
-      "x": 0,
-      "y": 50004
-    },
-    "AccBotConsent.dc.html": {
-      "h": 844,
-      "is_interactive": true,
-      "title": "I1′ · Согласие на Telegram",
-      "w": 390,
-      "x": 750,
-      "y": 50004
-    },
-    "AccBotSent.dc.html": {
-      "h": 844,
-      "is_interactive": true,
-      "title": "I1″ · Сообщение уже в Telegram",
-      "w": 390,
-      "x": 1500,
-      "y": 50004
-    },
-    "AccBotOff.dc.html": {
-      "h": 844,
-      "is_interactive": true,
-      "title": "I1‴ · Бот недоступен",
-      "w": 390,
-      "x": 2250,
-      "y": 50004
-    },
     "AccPayLate.dc.html": {
       "h": 844,
       "is_interactive": true,
       "title": "A1⁶ · Оплата ещё не дошла",
       "w": 390,
-      "x": 3000,
+      "x": 2250,
       "y": 50004
     },
     "AccGranted.dc.html": {
@@ -1550,7 +1518,7 @@
       "is_interactive": true,
       "title": "S1 · Доступ включился",
       "w": 390,
-      "x": 3750,
+      "x": 3000,
       "y": 50004
     },
     "TodayWall.dc.html": {
@@ -1640,6 +1608,30 @@
       "w": 390,
       "x": 3000,
       "y": 52412
+    },
+    "AccIosSent.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "I1 · iOS: сразу в Telegram",
+      "w": 390,
+      "x": 0,
+      "y": 50004
+    },
+    "AccIosOff.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "I1′ · iOS: бот недоступен",
+      "w": 390,
+      "x": 750,
+      "y": 50004
+    },
+    "AccWallFlat.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "W1″ · Стена без кадра",
+      "w": 390,
+      "x": 1500,
+      "y": 50004
     }
   },
   "createdOnFiles": {
@@ -1922,10 +1914,6 @@
     "AccPayPro.dc.html",
     "AccPayTryon.dc.html",
     "AccPayCheck.dc.html",
-    "AccBot.dc.html",
-    "AccBotConsent.dc.html",
-    "AccBotSent.dc.html",
-    "AccBotOff.dc.html",
     "AccPayLate.dc.html",
     "AccGranted.dc.html",
     "TodayWall.dc.html",
@@ -1938,7 +1926,10 @@
     "AccProfileIos.dc.html",
     "AccTgOffer.dc.html",
     "AccTgPay.dc.html",
-    "AccTgRemind.dc.html"
+    "AccTgRemind.dc.html",
+    "AccIosSent.dc.html",
+    "AccIosOff.dc.html",
+    "AccWallFlat.dc.html"
   ],
   "pages": [],
   "title": "SWAP: новый акцент"

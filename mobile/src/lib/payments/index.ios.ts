@@ -89,6 +89,7 @@ export type BotOfferOutcome =
   | 'link_required'
   | 'consent_required'
   | 'already_sent'
+  | 'nothing_to_offer'
   | 'unavailable';
 
 /** Попросить бота прислать тарифы по поводу; бота нет — ссылка привязки (повод на сервере). */

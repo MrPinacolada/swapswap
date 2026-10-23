@@ -6,7 +6,7 @@ import type { RootStackParamList } from '../navigation/types';
 import { accessStamp, useAccess } from '../store/access';
 import { useProfile } from '../store/profile';
 import { useToast } from '../store/toast';
-import { accessLine, type AccessParams } from './access';
+import { accessLine, statusLine, type AccessParams } from './access';
 import { haptics } from './haptics';
 import { botOffer } from './payments';
 import { track } from './telemetry';
@@ -39,6 +39,10 @@ export async function openAccess(
       return;
     }
     out = await botOffer(params.trigger).catch(() => null);
+  }
+  if (out?.outcome === 'nothing_to_offer') {
+    toast.show(statusLine(useAccess.getState().features));
+    return;
   }
   if (!out || out.outcome === 'unavailable' || !out.deep_link) {
     toast.show('Бот сейчас недоступен. Загляни позже.');

@@ -74,7 +74,8 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         queue_priority=False,
     ),
     # 05 v5.3: Basic 399 ₽ — 20 образ (≈ 10 новых пар) + 4 резерв новых вещей + 8 (4 примерки),
-    # Нить 60 (61-й коротко), видео образа недели раз в период, мудборд раз в 30 дней.
+    # Нить 60 (61-й коротко), видео образа недели раз в период. Мудборд — 1 пересборка в неделю
+    # (владелец 23.10, было 5 за период).
     "basic": PlanLimits(
         look_credits=20,
         new_item_credits=4,
@@ -82,13 +83,14 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         tryon_sign_credits=0,
         stylist_answers=60,
         video_per_period=1,
-        mood_rebuild_days=30,
-        mood_builds_per_window=5,
+        mood_rebuild_days=7,
+        mood_builds_per_window=1,
         daily_look_cap=3,
         queue_priority=False,
     ),
     # 05 v5.3: Pro 699 ₽ — 32 + 4 + 20 (10 примерок, целый образ из магазина), Нить без потолка,
-    # видео каждую субботу, мудборд раз в 7 дней, очередь рендера первой.
+    # видео каждую субботу, очередь рендера первой. Мудборд — 3 пересборки в неделю (владелец
+    # 23.10, было 5).
     "pro": PlanLimits(
         look_credits=32,
         new_item_credits=4,
@@ -97,7 +99,7 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         stylist_answers=None,
         video_per_period=5,
         mood_rebuild_days=7,
-        mood_builds_per_window=5,
+        mood_builds_per_window=3,
         daily_look_cap=3,
         queue_priority=True,
     ),

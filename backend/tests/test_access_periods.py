@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.enums import PaymentStatus
+from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit
@@ -337,6 +338,183 @@ async def test_refunding_upgrade_pro_restores_both_basics(
     assert (await _plan(sm, uid)).plan == "basic"
 
 
+async def test_refunding_a_converted_basic_cuts_pro_and_never_revives_it(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security волны 6, M-A: Basic живой и Basic вперёд, потом Pro. Возврат по будущему Basic
+    срезает его долю с Pro; возврат Pro после этого не оживляет Basic, за который деньги вернули."""
+    uid = await _user(sm, "+79996660013")
+    _api_ok(monkeypatch)
+    b1_pay = await _payment(sm, uid, "basic_30", 1)
+    b2_pay = await _payment(sm, uid, "basic_30", 2)
+    pro_pay = await _payment(sm, uid, "pro_30", 3)
+    for p in (b1_pay, b2_pay, pro_pay):
+        await _settle(sm, p)
+    b1, pro, b2 = await _periods(sm, uid)
+    assert pro.source == "upgrade" and b2.revoke_reason == "converted"
+    pro_end = pro.ends_at
+
+    # CRM: по Pro — только его 30 дней и не больше цены; по Basic — его ушедшие в Pro дни.
+    async with sm() as s:
+        s.add(
+            FeatureUsage(
+                feature="tryon",
+                user_id=uid,
+                part="tryon",
+                period_key=f"p{pro.id}",
+                cost_usd_micro=100_000,  # 0,1 $ × 100 ₽ = 10 ₽
+            )
+        )
+        await s.commit()
+        q_pro = await access.refund_quote(s, get_settings(), pro, 100.0)
+        q_b2 = await access.refund_quote(s, get_settings(), b2, 100.0)
+    assert q_pro is not None and q_pro.amount_rub <= 699 and q_pro.days_left <= 30.0
+    assert q_b2 is not None and q_b2.converted_into_id == pro.id
+    assert q_b2.full and q_b2.amount_rub == 399 and abs(q_b2.days_left - 30.0) < 0.1
+
+    _refund_api(monkeypatch, b2_pay.yookassa_id or "", 399)
+    out = await billing_service.process_webhook(
+        sm, get_settings(), {"event": "refund.succeeded", "object": {"id": "rf-b2"}}
+    )
+    # Pro живёт дальше, только короче: «доступ закрыт» тут неправда — уведомления нет.
+    assert out is None or out.revoked is None
+    b1, pro, b2 = await _periods(sm, uid)
+    assert b2.revoke_reason == "refund"
+    share = timedelta(hours=round(30 * 24 * 399 / 699))
+    assert pro.ends_at == pro_end - share and pro.revoked_at is None
+
+    _refund_api(monkeypatch, pro_pay.yookassa_id or "", 699)
+    await billing_service.process_webhook(
+        sm, get_settings(), {"event": "refund.succeeded", "object": {"id": "rf-pro"}}
+    )
+    b1, pro, b2 = await _periods(sm, uid)
+    assert pro.revoke_reason == "refund"
+    assert b2.revoked_at is not None and b2.revoke_reason == "refund"  # не ожил
+    assert b1.ends_at_original is None and (await _plan(sm, uid)).plan == "basic"
+
+
+async def test_refund_quote_for_basic_counts_only_what_pro_has_not_lived(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security волны 6, остаток M-A: Pro уже прожил дни, перенесённые из Basic. Полного
+    возврата по Basic нет — только то, что ещё срежется с Pro; свои 30 дней Pro он не трогает."""
+    uid = await _user(sm, "+79996660017")
+    _api_ok(monkeypatch)
+    b1_pay = await _payment(sm, uid, "basic_30", 1)
+    await _settle(sm, b1_pay)
+    await _settle(sm, await _payment(sm, uid, "pro_30", 2))
+    b1, pro = await _periods(sm, uid)
+    extra = pro.ends_at - pro.starts_at - access.PERIOD  # ≈ 17 дней из Basic
+    later = pro.starts_at + access.PERIOD + extra / 2  # половину перенесённого Pro уже прожил
+    async with sm() as s:
+        q = await access.refund_quote(s, get_settings(), b1, 100.0, now=later)
+    assert q is not None and q.converted_into_id == pro.id and not q.full
+    assert abs(q.days_left - 15.0) < 0.2 and q.amount_rub in (199, 200)
+    async with sm() as s:
+        q = await access.refund_quote(s, get_settings(), b1, 100.0, now=pro.ends_at)
+    assert q is not None and q.amount_rub == 0  # всё прожито — возвращать нечего
+    async with sm() as s, s.begin():
+        assert await access.revoke_for_payment(s, b1_pay.id, now=later) is None  # Pro жив
+    _, pro = await _periods(sm, uid)
+    assert pro.ends_at == pro.starts_at + access.PERIOD + extra - (extra - extra / 2)
+
+
+async def test_two_converted_basics_share_the_pro_tail_in_quotes(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security волны 6, LOW: два Basic ушли в один Pro, Pro частично прожит. Расчёты по обоим
+    до первого возврата вместе не обещают больше, чем срежется с хвоста Pro."""
+    uid = await _user(sm, "+79996660018")
+    _api_ok(monkeypatch)
+    for n, key in ((1, "basic_30"), (2, "basic_30"), (3, "pro_30")):
+        await _settle(sm, await _payment(sm, uid, key, n))
+    b1, pro, b2 = await _periods(sm, uid)
+    later = pro.starts_at + access.PERIOD + timedelta(days=5)
+    tail = pro.ends_at - later
+    async with sm() as s:
+        q1 = await access.refund_quote(s, get_settings(), b1, 100.0, now=later)
+        q2 = await access.refund_quote(s, get_settings(), b2, 100.0, now=later)
+    assert q1 is not None and q2 is not None and not q1.full and not q2.full
+    tail_rub = 399 * (tail.total_seconds() / 86400) * 699 / 399 / 30
+    assert q1.amount_rub + q2.amount_rub <= tail_rub
+
+
+async def test_webhooks_out_of_payment_order_still_stack(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester волны 6, F3: оплата A раньше B, но вебхук B пришёл первым. Раньше A видела B
+    «вперёд» на момент своей оплаты и уходила в отказ горизонта; очередь — на момент зачисления."""
+    uid = await _user(sm, "+79996660014")
+    a = await _payment(sm, uid, "basic_30", 1)
+    b = await _payment(sm, uid, "basic_30", 2)
+    now = datetime.now(UTC)
+    _api_ok(monkeypatch, now - timedelta(minutes=1))
+    await _settle(sm, b)
+    _api_ok(monkeypatch, now - timedelta(minutes=5))
+    out = await _settle(sm, a)
+    assert out is not None and out.refused is None and out.access is not None
+    first, second = await _periods(sm, uid)
+    assert second.starts_at == first.ends_at  # стык без нахлёста
+
+
+async def test_hidden_look_packs_are_not_for_sale(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security волны 6, L-5: убранные с витрины `look_*` не покупаются и прямым запросом."""
+
+    async def fake_create(_s: Any, idem: str, _b: dict[str, Any]) -> dict[str, Any]:
+        return {"id": f"yk-{idem[:8]}", "confirmation": {"confirmation_url": "https://y/x"}}
+
+    monkeypatch.setattr(billing_service, "_yk_create", fake_create)
+    uid = await _user(sm, "+79996660015")
+    r = await api.post(
+        "/billing/payments", json={"product_key": "look_5", "channel": "app"}, headers=_auth(uid)
+    )
+    assert r.status_code == 422 and r.json()["error"] == "unknown_product"
+    monkeypatch.setattr(get_settings(), "access_periods_enabled", False)
+    r = await api.post(
+        "/billing/payments", json={"product_key": "look_5", "channel": "app"}, headers=_auth(uid)
+    )
+    assert r.status_code == 200, r.text  # без флага витрина прежняя
+
+
+async def test_non_ascii_webhook_secret_is_404_not_500(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 10-19, L-1: `compare_digest` на не-ASCII строке бросал `TypeError` и давал 500."""
+    monkeypatch.setattr(get_settings(), "tg_webhook_path_secret", "pathsec")
+    monkeypatch.setattr(get_settings(), "tg_webhook_header_secret", "headsec")
+    assert (await api.post("/billing/webhook/%C3%A9", json={})).status_code == 404
+    hook = {"X-Telegram-Bot-Api-Secret-Token": "x"}
+    assert (await api.post("/tg/webhook/%C3%A9", json={}, headers=hook)).status_code == 404
+
+
+async def test_metadata_fallback_never_rebinds_a_payment(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 10-19, L-3: платёж уже привязан к одному id ЮKassa; вебхук по другому id с нашей
+    `metadata` не перезаписывает привязку (иначе возврат по старому id потерял бы цель)."""
+    uid = await _user(sm, "+79996660016")
+    p = await _payment(sm, uid, "basic_30")
+
+    async def fetch(_s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
+        return {
+            "id": yk_id,
+            "status": "succeeded",
+            "amount": {"value": "399.00", "currency": "RUB"},
+            "metadata": {"payment_id": p.id},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch)
+    hook = {"event": "payment.succeeded", "object": {"id": "yk-alien-1"}}
+    assert await billing_service.process_webhook(sm, get_settings(), hook) is None
+    async with sm() as s:
+        row = await s.get(Payment, p.id)
+        assert row is not None and row.yookassa_id == p.yookassa_id
+        assert row.status == PaymentStatus.PENDING
+    assert await _periods(sm, uid) == []
+
+
 async def test_deleted_account_gets_no_period(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
     uid = await _user(sm, "+79996660009")
     p = await _payment(sm, uid, "basic_30")
@@ -421,17 +599,18 @@ def test_includes_match_the_plan_limits() -> None:
     """3.1: «что входит» — реальные числа из LIMITS; оферта и экраны берут эти же строки."""
     basic, pro = entitlements.LIMITS["basic"], entitlements.LIMITS["pro"]
     b, p = access.PLAN_INCLUDES["basic"], access.PLAN_INCLUDES["pro"]
-    assert f"около {basic.look_credits // 2} новых" in b[0]
+    assert f"Около {basic.look_credits // 2} новых" in b[0]
     assert b[1].startswith(f"{basic.tryon_credits // 2} примерки")
-    assert f"{basic.stylist_answers} ответов" in b[2]
-    assert b[3].endswith(f": {basic.video_per_period}")
-    assert f"{basic.mood_builds_per_window} пересборок" in b[4]
+    assert b[2].startswith(f"{basic.stylist_answers} ответов")
+    assert b[3].startswith(f"{basic.video_per_period} видео")
+    assert b[4] == f"{basic.mood_builds_per_window} пересборка мудборда в неделю"
+    assert basic.mood_rebuild_days == 7
     assert f"Около {pro.look_credits // 2} новых" in p[0]
     assert p[1].startswith(f"{pro.tryon_credits // 2} примерок")
-    assert pro.stylist_answers is None and "60 ответов в день" in p[2]
-    assert (
-        f"{pro.mood_builds_per_window} пересборок в неделю" in p[4] and pro.mood_rebuild_days == 7
-    )
-    assert pro.queue_priority and "первыми" in p[5]
+    assert "целого образа" in p[2]
+    assert pro.stylist_answers is None and p[3] == "До 60 ответов Нити в день"
+    assert p[5] == f"{pro.mood_builds_per_window} пересборки мудборда в неделю"
+    assert pro.mood_rebuild_days == 7
+    assert pro.queue_priority and "первыми" in p[6]
     for line in (*b, *p):
         assert "—" not in line and "без потолка" not in line

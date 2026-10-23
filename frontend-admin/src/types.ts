@@ -1620,6 +1620,8 @@ export interface AdminRefundQuote {
   spent_rub: number
   amount_rub: number
   full: boolean
+  /** Дни этого Basic ушли в Pro #id: возврат по нему срежет их с Pro. */
+  converted_into_id: number | null
 }
 
 export interface AccessMoney {

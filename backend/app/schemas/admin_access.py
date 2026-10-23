@@ -72,6 +72,8 @@ class AdminRefundQuoteOut(BaseModel):
     spent_rub: float
     amount_rub: int
     full: bool
+    # Дни этого Basic ушли в Pro #id: возврат по нему срежет их с Pro (security волны 6, M-A).
+    converted_into_id: int | None = None
 
 
 class AccessRevenueOut(BaseModel):

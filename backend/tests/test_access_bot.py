@@ -22,7 +22,7 @@ from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
 from app.models.telegram_link import TelegramLink
 from app.models.user import User
-from app.services import access, access_notify, push_service, tg_bot_service
+from app.services import access, access_money, access_notify, push_service, tg_bot_service
 from app.workers import access_reminders
 from app.ws.manager import manager
 
@@ -129,7 +129,7 @@ async def test_bot_offer_outcomes(
     assert msg["chat_id"] == 7001
     assert "Аккаунт SWAP ***03, сейчас бесплатный тариф." in msg["text"]
     assert "Автопродления нет. Условия: swapswap.ru/oferta. Отписаться: /stop" in msg["text"]
-    assert "4 примерки из магазинов" in msg["text"] and "—" not in msg["text"]
+    assert "• 4 примерки\n" in msg["text"] and "—" not in msg["text"]
     assert _labels(msg) == ["Basic · 399 ₽", "Pro · 699 ₽"]
     # Платёж создаётся только по нажатию: в кнопках callback, а не ссылки на оплату.
     assert all("url" not in b for row in msg["reply_markup"]["inline_keyboard"] for b in row)
@@ -164,11 +164,48 @@ async def test_offer_buttons_follow_trigger_and_plan(
 
     pro = await _user(sm, "+79996670012", chat=7012)
     await _period(sm, pro, "pro", now - timedelta(days=3))
-    assert (await _offer(api, pro, "video"))["outcome"] == "unavailable"
+    count = len(_sends(tg_sent))
+    assert (await _offer(api, pro, "video"))["outcome"] == "nothing_to_offer"
+    assert len(_sends(tg_sent)) == count
+
+
+async def test_paid_ahead_hides_the_ahead_button(
+    api: httpx.AsyncClient, sm: SM, tg_sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Спека 2.8: следующий Basic оплачен — кнопки «Basic вперёд» нет, переход на Pro остаётся."""
+    now = datetime.now(UTC)
+    uid = await _user(sm, "+79996670014", chat=7014)
+    await _period(sm, uid, "basic", now - timedelta(days=3))
+    await _period(sm, uid, "basic", now + timedelta(days=27))
+    assert (await _offer(api, uid, "wall"))["outcome"] == "sent"
+    assert _labels(_sends(tg_sent)[-1]) == ["Pro · 699 ₽"]
+
+
+async def test_nothing_to_offer_does_not_spend_the_dedup_slot(
+    api: httpx.AsyncClient, sm: SM, tg_sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Tester волны 6, F4: Pro с оплаченным следующим сроком. Раньше первое нажатие давало
+    «бот недоступен», повторное — «уже в Telegram», хотя ничего не ушло. Теперь оба раза одно и
+    то же, без сообщения и без траты слота «одно сообщение на повод за 10 минут»."""
+    now = datetime.now(UTC)
+    pro = await _user(sm, "+79996670013", chat=7013)
+    first = await _period(sm, pro, "pro", now - timedelta(days=3))
+    async with sm() as s:
+        cur = await s.get(AccessPeriod, first)
+        assert cur is not None
+        nxt = cur.ends_at
+    await _period(sm, pro, "pro", nxt)
+    for _ in range(2):
+        body = await _offer(api, pro, "profile")
+        assert body == {"outcome": "nothing_to_offer", "deep_link": None}
+    assert _sends(tg_sent) == []
 
 
 async def test_link_from_paid_spot_sends_tariffs_once(
-    api: httpx.AsyncClient, sm: SM, tg_sent: list[tuple[str, dict[str, Any]]]
+    api: httpx.AsyncClient,
+    sm: SM,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     uid = await _user(sm, "+79996670021")
     link = (await _offer(api, uid, "wall"))["deep_link"]
@@ -182,7 +219,15 @@ async def test_link_from_paid_spot_sends_tariffs_once(
         },
     }
     hook = {"X-Telegram-Bot-Api-Secret-Token": "headsec"}
+    pushes: list[tuple[str, list[int]]] = []
+
+    async def fake_push(_sm: Any, **kw: Any) -> None:
+        pushes.append((kw["event_type"], list(kw["user_ids"])))
+
+    monkeypatch.setattr(push_service, "notify", fake_push)
     assert (await api.post("/tg/webhook/pathsec", json=update, headers=hook)).status_code == 200
+    # Гейты (H-3, security L-3): о привязке хозяйка узнаёт в приложении.
+    assert pushes == [("tg:linked", [uid])]
     texts = [m["text"] for m in _sends(tg_sent)]
     assert texts[0].startswith("Готово, бот подключён к аккаунту ***21")
     assert texts[1].startswith("Аккаунт SWAP ***21, сейчас бесплатный тариф.")
@@ -301,6 +346,58 @@ async def test_granted_goes_ws_then_bot_else_push(
         sm, get_settings(), access.Granted(lone, 2, "pro", now, now, False, False)
     )
     assert pushes == ["access:granted"]
+
+
+async def test_revoked_goes_ws_then_bot_else_push(
+    sm: SM, tg_sent: list[tuple[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Спека 5.3: отзыв возвратом — сокет всегда, бот, если привязан, иначе пуш-константа."""
+    ws: list[dict[str, Any]] = []
+    pushes: list[str] = []
+
+    async def fake_ws(_uid: int, payload: dict[str, Any]) -> None:
+        ws.append(payload)
+
+    async def fake_push(_sm: Any, **kw: Any) -> None:
+        pushes.append(kw["event_type"])
+
+    monkeypatch.setattr(manager, "send_to_user", fake_ws)
+    monkeypatch.setattr(push_service, "notify", fake_push)
+    linked = await _user(sm, "+79996670056", chat=7056)
+    await access_notify.revoked(sm, get_settings(), access.Revoked(linked, 1, "basic"))
+    assert ws[-1] == {"type": "access:revoked", "plan": "basic"}
+    assert len(_sends(tg_sent)) == 1 and pushes == []
+
+    lone = await _user(sm, "+79996670057")
+    await access_notify.revoked(sm, get_settings(), access.Revoked(lone, 2, "pro"))
+    assert ws[-1] == {"type": "access:revoked", "plan": "pro"}
+    assert pushes == ["access:revoked"]
+
+
+async def test_npd_check_sends_one_message_per_threshold(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Спека 5.6: доход года против лимита НПД — по одному служебному сообщению на 75 % и 90 %."""
+    ops: list[str] = []
+    income = [1_700_000]
+
+    async def fake_ops(_s: Any, text: str) -> None:
+        ops.append(text)
+
+    async def fake_income(_session: Any, _year: int) -> int:
+        return income[0]
+
+    monkeypatch.setattr(tg_bot_service, "notify_ops", fake_ops)
+    monkeypatch.setattr(access_money, "year_income", fake_income)
+    monkeypatch.setattr(access_reminders, "SessionFactory", sm)
+    monkeypatch.setattr(access_reminders, "redis", FakeRedis(decode_responses=True))
+    assert await access_reminders.access_npd_check({}) == 0  # 71 %
+    income[0] = 1_850_000  # 77 %
+    assert await access_reminders.access_npd_check({}) == 1
+    assert await access_reminders.access_npd_check({}) == 0  # тот же порог — молчим
+    income[0] = 2_200_000  # 92 %
+    assert await access_reminders.access_npd_check({}) == 1
+    assert len(ops) == 2 and "77 %" in ops[0] and "92 %" in ops[1]
 
 
 async def test_reminders_three_days_and_end_day_once(

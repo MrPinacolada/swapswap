@@ -98,6 +98,7 @@ export type BotOfferOutcome =
   | 'link_required'
   | 'consent_required'
   | 'already_sent'
+  | 'nothing_to_offer'
   | 'unavailable';
 
 /** На Android касса в приложении, бот тарифы не присылает; контракт модуля — общий. */

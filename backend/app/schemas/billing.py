@@ -81,7 +81,16 @@ class BotOfferIn(BaseModel):
 class BotOfferOut(BaseModel):
     """Без цен и ссылок на оплату: этот ответ читает iOS (CI-гейт кассы его пропускает)."""
 
-    outcome: Literal["sent", "link_required", "consent_required", "already_sent", "unavailable"]
+    # `nothing_to_offer`: предложить нечего (Pro и следующий срок) — клиент показывает статус
+    # «Pro до …. Потом до …», без слов про оплату (ответ читает и iOS).
+    outcome: Literal[
+        "sent",
+        "link_required",
+        "consent_required",
+        "already_sent",
+        "nothing_to_offer",
+        "unavailable",
+    ]
     #: `link_required` — ссылка привязки бота с непрозрачным токеном (повод на сервере); `sent` и
     #: `already_sent` — ссылка на чат бота. Ссылок на оплату здесь не бывает.
     deep_link: str | None = None

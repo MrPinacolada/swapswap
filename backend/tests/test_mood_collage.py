@@ -1153,3 +1153,30 @@ def test_push_copy_events_and_money_know_mood() -> None:
     assert bad[2] == "schema_bad_value"
     assert "mood_build_done" in analytics.SERVER_ACTOR_EVENTS
     assert "mood" in money_monthly.FEATURE_KEYS
+
+
+async def test_paid_plans_rebuild_weekly(sm: SM) -> None:
+    """Владелец 23.10: мудборд Basic — 1 пересборка в неделю, Pro — 3; окно — неделя внутри
+    оплаченного периода, последняя неделя обрезана концом периода."""
+    from app.models.new_accent import AccessPeriod
+
+    now = datetime.now(UTC)
+    for phone, plan, limit in (("+79000005101", "basic", 1), ("+79000005102", "pro", 3)):
+        uid = await _user(sm, phone)
+        async with sm() as s, s.begin():
+            p = AccessPeriod(
+                user_id=uid,
+                plan=plan,
+                starts_at=now - timedelta(days=10),
+                ends_at=now + timedelta(days=20),
+                source="payment",
+            )
+            s.add(p)
+            await s.flush()
+            pid = p.id
+        async with sm() as s:
+            user = await s.get(User, uid)
+            assert user is not None
+            w = await mood_builds.window(s, user, now)
+        assert w.key == f"p{pid}-w7-1" and w.limit == limit
+        assert w.end is not None and abs((w.end - (now + timedelta(days=4))).total_seconds()) < 5

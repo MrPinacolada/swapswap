@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -62,7 +63,13 @@ def _auth(uid: int) -> dict[str, str]:
 
 
 async def _user(
-    sm: SM, phone: str, *, chat: int | None = None, consented: bool = True, mod: bool = False
+    sm: SM,
+    phone: str,
+    *,
+    chat: int | None = None,
+    consented: bool = True,
+    mod: bool = False,
+    tg_consent: bool = True,
 ) -> int:
     async with sm() as s, s.begin():
         u = User(
@@ -70,6 +77,7 @@ async def _user(
             name="Аня",
             is_moderator=mod,
             consent_given_at=datetime.now(UTC) if consented else None,
+            telegram_consent=tg_consent,
         )
         s.add(u)
         await s.flush()
@@ -92,23 +100,71 @@ async def test_telegram_code_does_not_reveal_whether_the_number_has_a_bot(
     api: httpx.AsyncClient, sm: SM, tg_sent: list[dict[str, Any]]
 ) -> None:
     await _user(sm, "+79996680001", chat=8001)
+    await _user(sm, "+79996680003", chat=8003, tg_consent=False)
     r1 = await api.post("/billing/site/code", json={"phone": "+79996680001", "via": "telegram"})
     r2 = await api.post("/billing/site/code", json={"phone": "+79996680002", "via": "telegram"})
-    assert r1.status_code == r2.status_code == 200
-    assert r1.json() == r2.json() == {"resend_in": 60, "channel": "telegram", "dev_code": None}
+    r3 = await api.post("/billing/site/code", json={"phone": "+79996680003", "via": "telegram"})
+    assert r1.status_code == r2.status_code == r3.status_code == 200
+    assert (
+        r1.json()
+        == r2.json()
+        == r3.json()
+        == {
+            "resend_in": 60,
+            "channel": "telegram",
+            "dev_code": None,
+        }
+    )
+    # Сообщение ушло только привязанному с согласием (security L-2: отозвала — не пишем).
     [msg] = tg_sent
     assert msg["chat_id"] == 8001 and msg["text"].startswith("Код для оплаты на сайте SWAP: ")
     code = msg["text"].split(": ")[1].split()[0]
-    # Код из Telegram подтверждает аккаунт; у номера без бота кода нет вовсе — угадывать нечего.
     ok = await api.post("/billing/site/session", json={"phone": "+79996680001", "code": code})
     assert ok.status_code == 200, ok.text
-    none = await api.post("/billing/site/session", json={"phone": "+79996680002", "code": code})
-    assert none.status_code == 400 and none.json()["error"] == "code_expired"
+    # Неверный код отвечает одинаково, есть бот или нет (tester F5): код записан и у номера без
+    # бота, догадка встречает живой код, попытки и локаут те же.
+    wrong = "0000" if code != "0000" else "1111"
+    for phone in ("+79996680002", "+79996680003"):
+        r = await api.post("/billing/site/session", json={"phone": phone, "code": wrong})
+        assert r.status_code == 400 and r.json()["error"] == "invalid_code", r.text
     # Свой кулдаун у Telegram; звонок после него не блокирован.
     again = await api.post("/billing/site/code", json={"phone": "+79996680002", "via": "telegram"})
     assert again.status_code == 429
     call = await api.post("/billing/site/code", json={"phone": "+79996680002", "via": "call"})
     assert call.status_code == 200 and call.json()["channel"] == "dev"
+
+
+async def test_site_codes_have_their_own_slot_and_never_log_in(
+    api: httpx.AsyncClient, sm: SM, tg_sent: list[dict[str, Any]]
+) -> None:
+    """Security и tester волны 6. Коды сайта — свой слот: кап на оба канала сайта общий (M-B:
+    15 догадок, а не 40), но вход в приложение они не тратят и не перезаписывают, а код оплаты не
+    принимает `/auth/verify` — перебором не войти и не создать аккаунт."""
+    phone = "+79996680004"
+    await _user(sm, phone, chat=8004)
+    cap = get_settings().sms_max_requests_per_day
+    login = await api.post("/auth/request-code", json={"phone": phone})
+    assert login.status_code == 200, login.text
+    login_code = login.json()["dev_code"]
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        for i in range(cap):
+            via = "telegram" if i % 2 == 0 else "call"
+            await redis.delete(f"sms:paycd:{phone}", f"sms:paycdtg:{phone}")  # не про кулдаун
+            r = await api.post("/billing/site/code", json={"phone": phone, "via": via})
+            assert r.status_code == 200, (i, r.text)
+        await redis.delete(f"sms:paycd:{phone}", f"sms:paycdtg:{phone}")
+        over = await api.post("/billing/site/code", json={"phone": phone, "via": "telegram"})
+        assert over.status_code == 429
+    finally:
+        await redis.aclose()
+    pay_code = tg_sent[-1]["text"].split(": ")[1].split()[0]
+    if pay_code != login_code:
+        r = await api.post("/auth/verify", json={"phone": phone, "code": pay_code})
+        assert r.status_code == 400, r.text  # код оплаты не входит
+    # Код входа пережил три кода сайта: не перезаписан и не съеден их капом.
+    r = await api.post("/auth/verify", json={"phone": phone, "code": login_code})
+    assert r.status_code == 200, r.text
 
 
 async def test_session_never_creates_an_account(api: httpx.AsyncClient, sm: SM) -> None:
@@ -274,6 +330,42 @@ async def test_refund_quote_formula(
     q = (await api.get(f"/admin/access/{pid}/refund-quote", headers=_auth(boss))).json()
     # 399 × 20 / 30 − 50 = 216, вниз до рубля: прошедшие секунды дают 215.
     assert q["full"] is False and q["spent_rub"] == 50.0 and q["amount_rub"] in (215, 216)
+    assert q["converted_into_id"] is None
+
+    # Расход больше остатка — 0, не минус (5.6).
+    async with sm() as s, s.begin():
+        s.add(
+            FeatureUsage(
+                feature="tryon",
+                user_id=her,
+                part="tryon",
+                period_key=f"p{pid}",
+                cost_usd_micro=3_000_000,  # ещё 300 ₽
+            )
+        )
+    q = (await api.get(f"/admin/access/{pid}/refund-quote", headers=_auth(boss))).json()
+    assert q["amount_rub"] == 0 and q["full"] is False
+
+
+async def test_refund_quote_on_the_last_day(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch, usd: None
+) -> None:
+    """5.6: последний день — к возврату почти ничего, если вызовы были; без вызовов — полный."""
+    her = await _user(sm, "+79996680053")
+    pid = await _paid_period(sm, her, days_ago=29.9)
+    boss = await _user(sm, "+79996680054", mod=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", boss)
+    q = (await api.get(f"/admin/access/{pid}/refund-quote", headers=_auth(boss))).json()
+    assert q["full"] is True and q["amount_rub"] == 399
+    async with sm() as s, s.begin():
+        s.add(
+            FeatureUsage(
+                feature="tryon", user_id=her, part="tryon", period_key=f"p{pid}", cost_usd_micro=1
+            )
+        )
+    q = (await api.get(f"/admin/access/{pid}/refund-quote", headers=_auth(boss))).json()
+    # 399 × 0,1 / 30 ≈ 1,33 ₽ минус копейки расхода — вниз до рубля.
+    assert q["full"] is False and q["days_left"] <= 0.1 and q["amount_rub"] in (0, 1)
 
 
 async def test_money_access_tab_counts_paid_not_comp(

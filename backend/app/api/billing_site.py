@@ -14,7 +14,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+import logging
+
+from fastapi import APIRouter, BackgroundTasks, Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -37,6 +39,7 @@ from app.services import access, analytics, billing_service, tg_bot_service
 
 router = APIRouter(tags=["billing"])
 _settings = get_settings()
+_log = logging.getLogger("swap.billing_site")
 
 
 class SiteAccountRequired(AppError):
@@ -77,9 +80,22 @@ async def account_of(
     )
 
 
+async def _deliver_site_code(
+    sm: async_sessionmaker[AsyncSession], s: Settings, phone: str, code: str
+) -> None:
+    try:
+        await tg_bot_service.send_site_code(sm, s, phone, code)
+    except Exception:  # фоновая задача: падение не должно шуметь трейсом с номером
+        _log.warning("billing_site: код в Telegram не доставлен")
+
+
 @router.post("/billing/site/code", response_model=SiteCodeOut)
 async def site_code(
-    body: SiteCodeIn, request: Request, redis: RedisDep, sm: SessionmakerDep
+    body: SiteCodeIn,
+    request: Request,
+    background: BackgroundTasks,
+    redis: RedisDep,
+    sm: SessionmakerDep,
 ) -> SiteCodeOut:
     s = _settings
     _cassa_on(s)
@@ -102,14 +118,14 @@ async def site_code(
     sms = _sms_service(redis)
     phone = body.phone
     if body.via == "telegram":
-
-        async def deliver(code: str) -> bool:
-            return await tg_bot_service.send_site_code(sm, s, phone, code)
-
-        resend_in = await sms.request_code_via_bot(phone, deliver)
+        # Код пишется всегда, а доставка — в фоне после ответа: ни ответ, ни его время не говорят,
+        # есть ли у номера бот (4.8; security волны 6, L-1; tester F5).
+        code, resend_in = await sms.issue_code_for_bot(phone)
+        if code is not None:
+            background.add_task(_deliver_site_code, sm, s, phone, code)
         out = SiteCodeOut(resend_in=resend_in, channel="telegram")
     else:
-        code, resend_in = await sms.request_code(phone)
+        code, resend_in = await sms.request_code(phone, slot="pay")
         async with sm() as session, session.begin():
             # D-136: звонок — трата, счётчик по номеру, как у кода входа.
             await session.execute(
@@ -147,7 +163,8 @@ async def site_session(
             ),
         ],
     )
-    await _sms_service(redis).verify_code(body.phone, body.code)
+    # Слот оплаты: коды сайта не входят в приложение и не создают аккаунт (security волны 6).
+    await _sms_service(redis).verify_code(body.phone, body.code, slot="pay")
     async with sm() as session:
         user = await session.scalar(select(User).where(User.phone == body.phone))
         ready = (

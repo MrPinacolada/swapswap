@@ -99,7 +99,9 @@ export type PushEventType =
   | 'access:granted'
   | 'access:ending'
   | 'access:ended'
-  | 'access:revoked';
+  | 'access:revoked'
+  // Волна 6, гейты: к аккаунту привязан чат с ботом (привязка или перепривязка)
+  | 'tg:linked';
 
 export interface PushCopy {
   title: string;
@@ -334,6 +336,11 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   'access:revoked': {
     title: 'Доступ закрыт',
     body: 'Оформлен возврат. Шкаф и любимые на месте.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'tg:linked': {
+    title: 'Telegram подключён',
+    body: 'К аккаунту привязан чат с ботом. Если это не ты, отключи в профиле.',
     channel: PUSH_CHANNEL.billing,
   },
 };

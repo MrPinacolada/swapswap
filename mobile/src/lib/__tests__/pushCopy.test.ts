@@ -63,6 +63,7 @@ const RELEASE_1: PushEventType[] = [
   'access:ending',
   'access:ended',
   'access:revoked',
+  'tg:linked',
 ];
 
 describe('реестр текстов', () => {

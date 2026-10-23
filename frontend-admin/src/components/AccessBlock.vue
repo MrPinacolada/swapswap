@@ -150,7 +150,11 @@ function copy(text: string): void {
             <td v-if="access.can_manage">{{ p.amount_rub != null ? rub(p.amount_rub) : '—' }}</td>
             <td v-if="access.can_manage" class="acc-actions">
               <button
-                v-if="p.source !== 'comp' && p.state !== 'revoked' && p.amount_rub != null"
+                v-if="
+                  p.source !== 'comp' &&
+                  (p.state !== 'revoked' || p.revoke_reason === 'converted') &&
+                  p.amount_rub != null
+                "
                 class="btn small ghost"
                 type="button"
                 @click="quote(p)"
@@ -181,6 +185,10 @@ function copy(text: string): void {
                   · уже возвращено {{ rub(quotes[p.id].already_refunded_rub) }}
                 </template>
               </span>
+              <div v-if="quotes[p.id].converted_into_id" class="muted">
+                Дни этого Basic пересчитаны в Pro #{{ quotes[p.id].converted_into_id }}: возврат срежет
+                их с Pro.
+              </div>
               <div v-if="quotes[p.id].yookassa_id" class="acc-yk">
                 Платёж в кабинете ЮKassa:
                 <button class="mono link" type="button" @click="copy(quotes[p.id].yookassa_id!)">

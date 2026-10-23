@@ -22,6 +22,7 @@ link_* — здесь; см. api/tg.py — диспетчер). Бот — ро�
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import secrets
 from datetime import UTC, datetime
@@ -637,9 +638,12 @@ async def send_offer(
 async def send_site_code(
     sm: async_sessionmaker[AsyncSession], s: Settings, phone: str, code: str
 ) -> bool:
-    """Код оплаты на сайте — в уже привязанный чат этого номера (4.3). Согласие на уведомления
-    не нужно: это ответ на её же запрос, как код входа D-73. Нет привязки — False, и вызывающий
-    код не записывает. Ни код, ни номер не логируются."""
+    """Код оплаты на сайте — в уже привязанный чат этого номера (4.3). Нет привязки или согласия
+    на Telegram — False. Зовётся фоном после ответа: код уже записан, и ни ответ, ни его время
+    не говорят, есть ли бот (4.8). Ни код, ни номер не логируются.
+
+    Согласие обязательно (security волны 6, L-2): запрос с сайта анонимный, и без этой проверки
+    кто угодно слал бы до трёх сообщений в сутки в чат человека, отозвавшего согласие."""
     if not bot_enabled(s):
         return False
     async with sm() as session:
@@ -649,6 +653,7 @@ async def send_site_code(
             .where(
                 User.phone == phone,
                 User.deleted_at.is_(None),
+                User.telegram_consent.is_(True),
                 TelegramLink.state == TelegramLinkState.ACTIVE,
                 TelegramLink.chat_id.is_not(None),
             )
@@ -664,7 +669,14 @@ async def send_site_code(
     return status == 200
 
 
-OfferOutcome = Literal["sent", "link_required", "consent_required", "already_sent", "unavailable"]
+OfferOutcome = Literal[
+    "sent",
+    "link_required",
+    "consent_required",
+    "already_sent",
+    "nothing_to_offer",
+    "unavailable",
+]
 
 
 async def bot_offer(
@@ -681,6 +693,13 @@ async def bot_offer(
         if absence == "consent_off":
             return "consent_required", None
         return "link_required", await issue_link_token(redis, s, user.id, trigger=trigger)
+    # Предложить нечего (Pro с оплаченным следующим сроком): до слота дедупа, иначе первое нажатие
+    # давало «бот недоступен», а повторное — «сообщение уже в Telegram» (tester волны 6, F4).
+    async with sm() as session:
+        view = await access.view(session, user.id)
+        keys = await access.offer_keys(session, user.id, trigger)
+    if not keys and not _offer_packs(trigger, view.plan, s):
+        return "nothing_to_offer", None
     # Ссылка на чат бота (не на оплату): «Открыть Telegram» на экране после `sent`.
     chat_link = f"https://t.me/{s.tg_bot_username}"
     if not await _offer_once(redis, user.id, trigger):
@@ -943,6 +962,17 @@ async def _link_chat(
             s, chat_id, "Ссылка устарела. Открой Профиль → Telegram в приложении SWAP ещё раз."
         )
         return "tg_link_expired"
+    # Гейты волны 6 (H-3, security L-3): привязанный чат получает коды оплаты на сайте, поэтому о
+    # каждой привязке и перепривязке хозяйка аккаунта узнаёт пушем — молча чат не прицепить.
+    # Сбой пуша не должен глушить ответ бота: привязка уже сохранена (security, к сведению).
+    with contextlib.suppress(Exception):
+        await push_service.notify(
+            sm,
+            user_ids=[user_id],
+            event_type="tg:linked",
+            entity_id=user_id,
+            dedup=str(int(datetime.now(UTC).timestamp())),
+        )
     if granted:
         await _send(
             s,

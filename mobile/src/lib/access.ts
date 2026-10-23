@@ -26,6 +26,12 @@ export function nextLine(f: Features | null): string | null {
   return `Потом ${same ? '' : `${planName(f.next_plan)} `}до ${formatDayMonth(f.next_period_end)}`;
 }
 
+/** «Pro до 12 ноября. Потом до 12 декабря»: предложить нечего (Pro со следующим сроком). Статус
+ *  без слов про оплату — строка идёт и в iOS-бандл. */
+export function statusLine(f: Features | null): string {
+  return [accessLine(f), nextLine(f)].filter(Boolean).join('. ') || 'Доступ уже есть';
+}
+
 /** Остаток примерок: бюджет периода плюс пакеты (BA: иначе после бюджета «0», а примерка идёт). */
 export function tryonsLeft(f: Features | null): number | null {
   if (!f) return null;

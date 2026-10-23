@@ -290,7 +290,7 @@ async function pay(): Promise<void> {
               <b class="pay__optPrice">{{ rub(o.price) }}</b>
             </span>
             <span class="pay__optSub">{{ o.sub }}</span>
-            <span v-for="line in o.lines" :key="line" class="pay__optLine">{{ line }}</span>
+            <span v-for="line in o.lines" :key="line" class="pay__optLine pay__optLine--item">{{ line }}</span>
             <span v-if="o.note" class="pay__optNote">{{ o.note }}</span>
           </label>
         </template>
@@ -470,6 +470,8 @@ async function pay(): Promise<void> {
 .pay__optPrice { margin-left: auto; font-variant-numeric: tabular-nums; }
 .pay__optSub { margin-left: 2.1rem; font-size: var(--step--1); color: var(--muted); }
 .pay__optLine { margin-left: 2.1rem; font-size: var(--step--1); line-height: 1.45; color: var(--ink); }
+.pay__optLine--item { padding-left: 1em; text-indent: -1em; }
+.pay__optLine--item::before { content: '•'; display: inline-block; width: 1em; text-indent: 0; }
 .pay__optNote { margin: 0.35rem 0 0 2.1rem; font-size: var(--step--1); font-weight: 600; color: var(--primary-deep); }
 .pay__dot {
   flex: none;

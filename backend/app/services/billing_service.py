@@ -495,7 +495,10 @@ async def create_payment(
             raise access.AccessDisabled()
         price_rub, credits = int(access.PERIOD_PRODUCTS[product_key]["price_rub"]), 0
     else:
-        product = s.billing_products.get(product_key)
+        # Только с витрины (security волны 6, L-5): `look_*`, убранные из неё при доступе на 30
+        # дней, иначе покупались бы прямым `POST /billing/payments` или кнопкой бота `buy:look_*`.
+        # Платежи, которые уже в полёте, зачисляются: зачисление смотрит каталог, а не витрину.
+        product = visible_products(s).get(product_key)
         if product is None:
             raise UnknownProduct()
         price_rub, credits = product["price_rub"], product["credits"]
@@ -1023,6 +1026,18 @@ async def process_webhook(
                 # Гонка «вебхук обогнал наш UPDATE yookassa_id» реальна, поэтому просим повтор,
                 # а не хороним платёж (крон-сверка добьёт, если повторы не помогут).
                 raise WebhookRetry(f"unknown payment {obj_id}")
+            if payment.yookassa_id not in (None, obj_id):
+                # Security 10-19 L-3: платёж уже привязан к другому id ЮKassa. Затереть его — и
+                # возврат по старому id (`_process_refund` ищет только по `yookassa_id`) потеряет
+                # цель. Второй платёж с нашей `metadata` из нашего кода не создать
+                # (`Idempotence-Key = payment_id`), так что это чужое — не трогаем.
+                _log.error(
+                    "billing: payment %s already bound to %s, webhook for %s ignored",
+                    payment.id,
+                    payment.yookassa_id,
+                    obj_id,
+                )
+                return None
             payment.yookassa_id = obj_id
             # ФЛАШ ОБЯЗАТЕЛЕН (security review правок 2026-08-20, H-1). Сессия создаётся с
             # `autoflush=False` (core/db.py), а `_settle_payment` ниже делает

@@ -241,8 +241,9 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
           useAccess.getState().clearAwait();
           void useAccess.getState().refresh();
           showToast(
+            // Без «оплачен»: файл общий и едет в iOS-бандл, где слов про оплату нет (security L-6).
             msg.stacked === true && start
-              ? `${plan} оплачен: с ${start} до ${end}`
+              ? `${plan} с ${start} до ${end}`
               : `${plan} включён${end ? ` до ${end}` : ''}`,
           );
           haptics.arrive();

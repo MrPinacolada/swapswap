@@ -129,6 +129,8 @@ class Settings(BaseSettings):
     # Сверх этого — коды, которые Telegram-бот выпускает после явного отказа шлюза (D-73,
     # `sms_service.code_for_verified_telegram`): только владельцу номера в Telegram и не больше
     # капа тикетов (`tg_code_service._TICKET_DAILY_CAP`), в `sms_max_requests_per_day` не входят.
+    # Коды оплаты на сайте (волна 6) — свой слот `sms:pay*` с тем же капом и локаутом: в этот кап
+    # не входят и вход в приложение не дают (`sms_service.SmsSlot`).
     sms_code_length: int = 4
     sms_code_ttl_sec: int = 600
     sms_max_requests_per_day: int = 3

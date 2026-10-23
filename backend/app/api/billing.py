@@ -143,9 +143,10 @@ async def billing_webhook(
     path_secret: str, request: Request, sm: SessionmakerDep
 ) -> dict[str, bool]:
     s = _settings
+    # Байты, а не строки (security 10-19 L-1): не-ASCII путь давал `TypeError` и 500 вместо 404.
     if not (
         s.billing_webhook_path_secret
-        and hmac.compare_digest(path_secret, s.billing_webhook_path_secret)
+        and hmac.compare_digest(path_secret.encode(), s.billing_webhook_path_secret.encode())
     ):
         raise AppError("not_found", "Не найдено.", 404)  # не раскрываем существование вебхука
     try:

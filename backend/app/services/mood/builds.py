@@ -54,8 +54,8 @@ class Window:
 
 
 async def window(session: AsyncSession, user: User, now: datetime | None = None) -> Window:
-    """Окно лимита: бесплатный — 90 дней от регистрации (`r90-<n>`), Basic — период подписки,
-    Pro — недели внутри периода (`<период>-w7-<n>`), 5.1."""
+    """Окно лимита: бесплатный — 90 дней от регистрации (`r90-<n>`); Basic и Pro — недели
+    внутри периода (`<период>-w7-<n>`; владелец 23.10: Basic 1, Pro 3 в неделю)."""
     now = now or entitlements.now_utc()
     state = await entitlements.plan_of(session, user.id)
     limits = entitlements.LIMITS[state.plan]
@@ -68,12 +68,13 @@ async def window(session: AsyncSession, user: User, now: datetime | None = None)
             user.created_at + timedelta(days=days * (n + 1)),
         )
     base = state.budget_period_key or "period"
-    if state.plan == "pro" and state.period_start is not None:
-        n = max(0, (now - state.period_start).days // 7)
-        end = state.period_start + timedelta(days=7 * (n + 1))
+    days = limits.mood_rebuild_days
+    if days < 30 and state.period_start is not None:
+        n = max(0, (now - state.period_start).days // days)
+        end = state.period_start + timedelta(days=days * (n + 1))
         if state.period_end is not None:
             end = min(end, state.period_end)
-        return Window(f"{base}-w7-{n}", limits.mood_builds_per_window, end)
+        return Window(f"{base}-w{days}-{n}", limits.mood_builds_per_window, end)
     return Window(base, limits.mood_builds_per_window, state.period_end)
 
 

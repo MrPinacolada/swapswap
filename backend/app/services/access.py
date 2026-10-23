@@ -47,20 +47,22 @@ PLAN_PRICE_RUB: Final[dict[str, int]] = {"basic": 399, "pro": 699}
 #: Что входит — реальными числами из `entitlements.LIMITS` (3.1; legal: «без потолка» не пишем).
 #: Одни и те же строки на экране оплаты, на сайте, в боте и в оферте; тест сверяет числа с LIMITS.
 PLAN_INCLUDES: Final[dict[str, tuple[str, ...]]] = {
+    # Коротко, по пункту в строку, число первым (владелец 23.10: «слишком длинно»).
     "basic": (
-        "Образ на тебе каждое утро: около 10 новых, в остальные дни из любимых",
-        "4 примерки из магазинов",
-        "Нить: 60 ответов",
-        "Видео образа недели: 1",
-        "Мудборд: 5 пересборок",
+        "Около 10 новых образов на твоём фото",
+        "4 примерки",
+        "60 ответов Нити",
+        "1 видео образа недели",
+        "1 пересборка мудборда в неделю",
     ),
     "pro": (
-        "Около 16 новых образов на тебе",
-        "10 примерок, и целый образ из магазина на тебе",
-        "Нить: до 60 ответов в день",
-        "Видео образа недели каждую субботу",
-        "Мудборд: 5 пересборок в неделю",
-        "Твои образы в очереди первыми",
+        "Около 16 новых образов на твоём фото",
+        "10 примерок",
+        "Примерка целого образа из магазина",
+        "До 60 ответов Нити в день",
+        "Видео образа недели по субботам",
+        "3 пересборки мудборда в неделю",
+        "Твои образы первыми в очереди",
     ),
 }
 #: Поводы, по которым бот присылает тарифы (2.4): стена, кончились примерки, видео недели,
@@ -339,8 +341,14 @@ async def grant_for_payment(
     session: AsyncSession, payment: Payment, now: datetime | None = None
 ) -> Granted | Refused | None:
     """Выдать период по успешному платежу. Вызывать под `billing_service._lock` пользователя и
-    `FOR UPDATE` платежа, в той же транзакции, что `SUCCEEDED` (security H-1). Повтор — `None`."""
-    now = now or _now()
+    `FOR UPDATE` платежа, в той же транзакции, что `SUCCEEDED` (security H-1). Повтор — `None`.
+
+    `now` — момент оплаты (`captured_at`): с него начинается срок, если стыковать не с чем. Очередь
+    (живой срок, оплаченные вперёд, переход на Pro) — на момент зачисления (tester волны 6, F3):
+    вебхуки двух оплат приходят не в том порядке, в каком платили, и ранняя оплата увидела бы
+    позднюю «вперёд» и получила бы отказ горизонта за законный срок."""
+    paid_at = now or _now()
+    now = max(paid_at, _now())
     if await session.scalar(select(AccessPeriod.id).where(AccessPeriod.payment_id == payment.id)):
         return None
     user = await session.get(User, payment.user_id)
@@ -379,8 +387,17 @@ async def grant_for_payment(
 
     if len(ahead) >= AHEAD_MAX:
         return Refused(user.id, payment.id, "paid_ahead")
-    ends = [p.ends_at for p in [cur, *ahead] if p is not None]
-    start = max([now, *ends])
+    # Стык и с тем, что закончилось между оплатой и зачислением: оплаченное время не перекрывается.
+    ended_since = await session.scalars(
+        select(AccessPeriod.ends_at).where(
+            AccessPeriod.user_id == user.id,
+            AccessPeriod.revoked_at.is_(None),
+            AccessPeriod.ends_at > paid_at,
+            AccessPeriod.ends_at <= now,
+        )
+    )
+    ends = [p.ends_at for p in [cur, *ahead] if p is not None] + list(ended_since.all())
+    start = max([paid_at, *ends])
     period = AccessPeriod(
         user_id=user.id,
         payment_id=payment.id,
@@ -399,15 +416,28 @@ async def revoke_for_payment(
 ) -> Revoked | None:
     """Возврат по платежу-периоду отзывает период (1.6). Отзыв Pro, выданного переходом,
     возвращает пересчитанный Basic: обрезанному — прежний конец, если он ещё впереди; отозванному
-    будущему — жизнь, если его начало ещё впереди. Будущие сроки не сдвигаются. Повтор — `None`."""
+    будущему — жизнь, если его начало ещё впереди. Будущие сроки не сдвигаются. Повтор — `None`.
+
+    Возврат по Basic, чьи дни ушли в Pro (security волны 6, M-A): Basic отзывается навсегда, а Pro
+    теряет его долю. Иначе деньги вернулись, а дни остались в Pro, и возврат Pro потом оживил бы
+    Basic, за который деньги уже вернули."""
     now = now or _now()
     period = await session.scalar(
         select(AccessPeriod).where(AccessPeriod.payment_id == payment_id).with_for_update()
     )
-    if period is None or period.revoked_at is not None:
+    if period is None:
         return None
-    period.revoked_at = now
+    if period.revoked_at is not None and period.revoke_reason != "converted":
+        return None
+    into_pro = period.converted_into_id is not None
+    if into_pro:
+        await _cut_converted_share(session, period, now)
+    period.revoked_at = period.revoked_at or now
     period.revoke_reason = "refund"
+    if into_pro:
+        # Pro живёт дальше, только короче: «Доступ закрыт» тут неправда — без уведомления.
+        await session.flush()
+        return None
     if period.source == "upgrade":
         converted = await session.scalars(
             select(AccessPeriod)
@@ -415,6 +445,8 @@ async def revoke_for_payment(
             .with_for_update()
         )
         for basic in converted.all():
+            if basic.revoke_reason == "refund":
+                continue  # деньги за этот Basic уже вернули — не оживляем
             if basic.revoke_reason == "converted":
                 if basic.starts_at > now:
                     basic.revoked_at = None
@@ -428,6 +460,44 @@ async def revoke_for_payment(
     if period.user_id is None:
         return None
     return Revoked(period.user_id, period.id, _plan(period.plan))
+
+
+def converted_span(period: AccessPeriod) -> timedelta:
+    """Сколько времени Basic ушло в Pro при переходе: у обрезанного живого — от точки перехода до
+    прежнего конца, у отозванного будущего — весь срок."""
+    if period.converted_into_id is None:
+        return timedelta(0)
+    if period.ends_at_original is not None:
+        return max(timedelta(0), period.ends_at_original - period.ends_at)
+    return max(timedelta(0), period.ends_at - period.starts_at)
+
+
+def _share(basic: AccessPeriod) -> timedelta:
+    """Доля Basic в Pro по формуле перехода (время Pro)."""
+    return _round_hour(converted_span(basic) * PLAN_PRICE_RUB["basic"] / PLAN_PRICE_RUB["pro"])
+
+
+def _cuttable(
+    basic: AccessPeriod,
+    pro: AccessPeriod | None,
+    now: datetime,
+    reserved: timedelta = timedelta(0),
+) -> timedelta:
+    """Сколько из доли этого Basic ещё можно срезать с Pro (время Pro): доля по формуле перехода,
+    но не больше непрожитого хвоста сверх собственных 30 дней Pro (security волны 6, остаток M-A:
+    прожитые в Pro дни Basic уже не вернуть, и возврат за них — подарок). `reserved` — хвост,
+    который приходится на другие невозвращённые Basic того же Pro (для расчёта в CRM)."""
+    if pro is None or pro.revoked_at is not None:
+        return timedelta(0)
+    tail = max(timedelta(0), pro.ends_at - max(now, pro.starts_at + PERIOD) - reserved)
+    return min(_share(basic), tail)
+
+
+async def _cut_converted_share(session: AsyncSession, basic: AccessPeriod, now: datetime) -> None:
+    """Срезать с Pro долю этого Basic — только непрожитый хвост; свои 30 дней Pro не трогаем."""
+    pro = await session.get(AccessPeriod, basic.converted_into_id, with_for_update=True)
+    if pro is not None:
+        pro.ends_at -= _cuttable(basic, pro, now)
 
 
 # ── ручной период (CRM, супер-админ) ─────────────────────────────────────────────────────────
@@ -498,6 +568,8 @@ class RefundQuote:
     spent_rub: float
     amount_rub: int
     full: bool
+    # Дни этого Basic ушли в Pro: возврат по нему срежет их с Pro (`revoke_for_payment`).
+    converted_into_id: int | None = None
 
 
 async def period_spend(
@@ -540,7 +612,11 @@ async def refund_quote(
     now: datetime | None = None,
 ) -> RefundQuote | None:
     """Формула 1.6: полный возврат, если платных вызовов не было; иначе `цена × оставшиеся дни /
-    30 − расход`, не меньше 0, целыми рублями, за вычетом уже возвращённого."""
+    30 − расход`, не меньше 0 и не больше цены, целыми рублями, за вычетом уже возвращённого.
+
+    Оставшиеся дни — только собственные 30 дней периода (security волны 6, M-A): у Pro после
+    перехода дни, пересчитанные из Basic, возвращаются по своему Basic, а не по Pro. У Basic, чьи
+    дни ушли в Pro, оставшиеся — это ушедшие дни: возврат по нему срежет их с Pro."""
     now = now or _now()
     if period.payment_id is None:
         return None
@@ -549,14 +625,35 @@ async def refund_quote(
         return None
     already = payment.refunded_kop // 100
     calls, spent = await period_spend(session, s, period, usd_rub)
-    span_start = max(now, period.starts_at)
-    days_left = max(0.0, (period.ends_at - span_start).total_seconds() / 86400)
-    if calls == 0:
+    converted = period.converted_into_id is not None and period.revoke_reason != "refund"
+    if converted:
+        # Только то, что ещё срежется с Pro, обратно в дни Basic: прожитое в Pro не возвращаем.
+        pro = await session.get(AccessPeriod, period.converted_into_id)
+        # Хвост Pro делят все невозвращённые Basic, ушедшие в него (security волны 6, LOW): иначе
+        # два расчёта до первого возврата оба обещали бы полный, хотя хвоста хватает на один.
+        others = await session.scalars(
+            select(AccessPeriod).where(
+                AccessPeriod.converted_into_id == period.converted_into_id,
+                AccessPeriod.id != period.id,
+                or_(AccessPeriod.revoke_reason.is_(None), AccessPeriod.revoke_reason != "refund"),
+            )
+        )
+        reserved = sum((_share(o) for o in others.all()), timedelta(0))
+        cut = _cuttable(period, pro, now, reserved)
+        left = cut * PLAN_PRICE_RUB["pro"] / PLAN_PRICE_RUB["basic"]
+        whole = left >= converted_span(period) - timedelta(hours=1)  # час — округление доли
+    else:
+        own_end = min(period.ends_at, period.starts_at + PERIOD)
+        left = own_end - max(now, period.starts_at)
+        whole = True
+    days_left = max(0.0, left.total_seconds() / 86400)
+    if calls == 0 and whole:
         amount = payment.amount_rub
         full = True
     else:
         amount = max(0, math.floor(payment.amount_rub * days_left / 30 - spent))
         full = False
+    amount = min(amount, payment.amount_rub)
     return RefundQuote(
         period_id=period.id,
         price_rub=payment.amount_rub,
@@ -566,4 +663,5 @@ async def refund_quote(
         spent_rub=spent,
         amount_rub=max(0, amount - already),
         full=full,
+        converted_into_id=period.converted_into_id if converted else None,
     )

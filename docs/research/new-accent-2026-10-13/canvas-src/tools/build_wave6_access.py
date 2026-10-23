@@ -128,20 +128,22 @@ def fine(text):
 
 # ── A1: Android, экран оплаты ────────────────────────────────────────────────────────────────
 
+# Зеркало `access.PLAN_INCLUDES` (коротко, число первым — владелец 23.10).
 BASIC = [
-    "Образ на тебе каждое утро: около 10 новых, в остальные дни из любимых",
-    "4 примерки из магазинов",
-    "Нить: 60 ответов",
-    "Видео образа недели: 1",
-    "Мудборд: 5 пересборок",
+    "Около 10 новых образов на твоём фото",
+    "4 примерки",
+    "60 ответов Нити",
+    "1 видео образа недели",
+    "1 пересборка мудборда в неделю",
 ]
 PRO = [
-    "Около 16 новых образов на тебе",
-    "10 примерок, и целый образ из магазина на тебе",
-    "Нить: до 60 ответов в день",
-    "Видео образа недели каждую субботу",
-    "Мудборд: 5 пересборок в неделю",
-    "Твои образы в очереди первыми",
+    "Около 16 новых образов на твоём фото",
+    "10 примерок",
+    "Примерка целого образа из магазина",
+    "До 60 ответов Нити в день",
+    "Видео образа недели по субботам",
+    "3 пересборки мудборда в неделю",
+    "Твои образы первыми в очереди",
 ]
 TERMS = 'Автопродления нет: через 30 дней предложу продлить. Оплата на странице ЮKassa. <a href="ProfileDocs.dc.html">Условия</a>'
 
@@ -163,7 +165,11 @@ def plan(name, price, sub, lines, on=False, note="", off=False):
         if on
         else f"background: transparent; box-shadow: inset 0 0 0 1px {LINE}"
     )
-    items = "".join(f'<li style="margin-top: 3px">{t}</li>' for t in lines)
+    items = "".join(
+        f'<li style="margin-top: 3px; display: flex; gap: 8px"><span style="color: {MUTED}">•</span>'
+        f"<span>{t}</span></li>"
+        for t in lines
+    )
     tail = (
         f'<p style="margin: 8px 0 0 34px; font-size: 13px; line-height: 18px; font-weight: 600; color: {ROSE}">{note}</p>'
         if note
@@ -323,83 +329,23 @@ def a1_late():
     return screen("Доступ: оплата ещё не дошла", pay(FREE, rows, bottom))
 
 
-# ── I1: iOS, экран бота ──────────────────────────────────────────────────────────────────────
-
-
-def bot(state="none", sheet_html=""):
-    frame = (
-        '<div style="flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; '
-        'margin-top: 8px">'
-        f'<img src="{HER}" alt="Ты в образе" style="height: 100%; max-height: 420px; aspect-ratio: 3 / 4; '
-        'border-radius: 20px; object-fit: cover; object-position: 50% 18%; background: #ece0e5"></div>'
-    )
-    lead = (
-        f'<p style="flex: none; margin: 18px 0 0; font-size: 16px; line-height: 22px; color: {INK}; text-wrap: pretty">'
-        "Бот присылает уведомления и код входа без SMS.</p>"
-    )
-    if state == "sent":
-        status = (
-            '<div role="status" style="flex: none; margin-top: 12px; display: flex; align-items: center; gap: 8px; '
-            'font-size: 15px; line-height: 20px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" '
-            f'aria-hidden="true" style="flex: none; fill: none; stroke: {INK}; stroke-width: 2; stroke-linecap: round; '
-            'stroke-linejoin: round"><circle cx="12" cy="12" r="9"></circle><path d="m8 12.5 2.7 2.7L16 10"></path>'
-            "</svg>Сообщение уже в Telegram</div>"
-        )
-        action = '<div style="height: 18px"></div>' + app_btn("Открыть Telegram", "AccTgOffer.dc.html", icon=PLANE)
-    elif state == "off":
-        status = (
-            f'<p role="status" style="flex: none; margin: 12px 0 0; font-size: 15px; line-height: 20px; color: {MUTED}">'
-            "Бот сейчас недоступен. Загляни позже.</p>"
-        )
-        action = '<div style="height: 54px"></div>'
-    else:
-        status = ""
-        target = "AccBotConsent.dc.html" if state == "none" else "AccTgOffer.dc.html"
-        action = '<div style="height: 18px"></div>' + app_btn("Открыть Telegram", target, icon=PLANE)
-    body = navbar("Продолжим в Telegram", "AccWallIos.dc.html") + frame + lead + status + action
-    titles = {
-        "none": "Доступ iOS: бот не подключён",
-        "consent": "Доступ iOS: согласие на Telegram",
-        "sent": "Доступ iOS: сообщение в Telegram",
-        "off": "Доступ iOS: бот недоступен",
-    }
-    html = screen(titles[state], body)
-    if sheet_html:
-        html = html.replace("\n</div>\n</x-dc>", sheet_html + "\n</div>\n</x-dc>", 1)
-    return html
-
-
-def sheet(label, body):
-    return (
-        '<div aria-hidden="true" style="position: absolute; inset: 0; z-index: 20; background: rgba(20,17,19,.5)"></div>'
-        f'<section role="dialog" aria-label="{label}" style="position: absolute; left: 0; right: 0; bottom: 0; '
-        f"z-index: 21; padding: 10px 24px 34px; background: {BG}; border-radius: 24px 24px 0 0; display: flex; "
-        'flex-direction: column; gap: 12px"><span aria-hidden="true" style="align-self: center; width: 40px; height: 4px; '
-        f'margin-bottom: 2px; border-radius: 2px; background: {LINE}"></span>{body}</section>'
-    )
-
-
-def consent_sheet():
-    """Существующий диалог `connectTelegram` (iOS, TG_NUDGES): текст из кода как есть."""
-    body = (
-        "<b style=\"font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; font-size: 22px; "
-        'line-height: 27px; letter-spacing: -0.3px">Подключить Telegram?</b>'
-        f'<p style="margin: 0; font-size: 15px; line-height: 22px; color: {MUTED}">Откроем чат с ботом: он напишет, '
-        "когда зачислится пополнение или закончатся примерки и подарит +2 примерки за подключение.</p>"
-        f'<p style="margin: 0; font-size: 15px; line-height: 22px; color: {MUTED}">Telegram — зарубежный сервис: '
-        "продолжая, ты соглашаешься на передачу технической метки чата и фактов событий (без имени, номера и "
-        "переписки). Подробнее — в Политике конфиденциальности. Отключить можно в любой момент в профиле.</p>"
-        '<div style="display: flex; flex-direction: column; gap: 10px; margin-top: 4px">'
-        + app_btn("Подключить", "AccTgOffer.dc.html")
-        + f'<a href="AccBot.dc.html" style="min-height: 44px; display: flex; align-items: center; justify-content: center; '
-        f'font-size: 15px; font-weight: 500; color: {MUTED}; text-decoration: none">Не сейчас</a></div>'
-    )
-    return sheet("Подключить Telegram?", body)
-
-
 # ── «Сегодня»: стена, накануне, конец срока, тост ────────────────────────────────────────────
 
-TODAY = rd("Today.dc.html")
+ASK_LABEL = (
+    '<p style="margin: 20px 0 0; font-size: 17px; line-height: 22px; font-weight: 600">Как тебе?</p>'
+)
+
+
+def no_ask(html):
+    """«Как тебе?» над реакциями владелец убрал 23.10 (по симулятору) — в производных артбордах тоже."""
+    return html.replace(ASK_LABEL, "").replace(
+        'gap: 10px; margin-top: 12px"><a href="TodayNotQuite',
+        'gap: 10px; margin-top: 20px"><a href="TodayNotQuite',
+    )
+
+
+TODAY = no_ask(rd("Today.dc.html"))
+FLAT = no_ask(rd("TodayFlat.dc.html"))
 SECTION_RE = re.compile(r'<section aria-label="Образ на сегодня".*?</section>', re.S)
 SECTION_OPEN = (
     '<section aria-label="Образ на сегодня" style="position: absolute; left: 24px; right: 24px; bottom: 212px; '
@@ -476,7 +422,9 @@ WALL_TEXT = "Образ на сегодня собран вещами, он вн
 
 def wall(ios=False):
     cta, href = (
-        ("Образы на тебе в Telegram", "AccBot.dc.html") if ios else ("Каждое утро на тебе: Basic", "AccPay.dc.html")
+        ("Образы на тебе в Telegram", "AccIosSent.dc.html")
+        if ios
+        else ("Каждое утро на тебе: Basic", "AccPay.dc.html")
     )
     inner = (
         KICKER.format(t="Ты выбрала его 15 октября")
@@ -485,6 +433,22 @@ def wall(ios=False):
         + wall_actions(cta, href)
     )
     return today_with("Сегодня: стена, iOS" if ios else "Сегодня: стена, Android", inner, strip_wall=True)
+
+
+def wall_flat():
+    """Стена без кадра (образ вещами): под реакциями одна строка — доступ (владелец 23.10)."""
+    s = retitle(FLAT, "Сегодня: стена без кадра, iOS")
+    sec = SECTION_RE.search(s).group(0)
+    old = "Сегодня без примерки на тебе. Вот образ по вещам: пальто сверху, свитер под него."
+    assert old in sec
+    link = (
+        '<a href="AccIosSent.dc.html" style="margin-top: 4px; min-height: 44px; display: flex; '
+        "align-items: center; color: #ffffff; text-decoration: none; font-size: 14px; "
+        'font-weight: 600">Образы на тебе в Telegram ›</a>'
+    )
+    new = sec.replace(old, "Образ вещами. Сухо и +8: пуховик сверху.")
+    new = new[: -len("</section>")] + link + "</section>"
+    return s.replace(sec, new)
 
 
 def ended():
@@ -601,7 +565,8 @@ def tg_bubble(text, time, buttons=()):
             rows.append(f'<div style="display: flex; gap: 4px">{cells}</div>')
         btns = f'<div style="margin-top: 4px; display: flex; flex-direction: column; gap: 4px">{"".join(rows)}</div>'
     paras = "".join(
-        f'<p style="margin: {0 if i == 0 else 8}px 0 0">{p}</p>' for i, p in enumerate(text.split("\n\n"))
+        f'<p style="margin: {0 if i == 0 else 8}px 0 0">{p.replace(chr(10), "<br>")}</p>'
+        for i, p in enumerate(text.split("\n\n"))
     )
     return (
         '<div style="align-self: flex-start; max-width: 320px; display: flex; flex-direction: column">'
@@ -657,14 +622,11 @@ def tg(title, messages):
 
 
 T1 = (
-    "Аккаунт SWAP ***45, сейчас бесплатный тариф.\n\n"
-    "<b>Basic на 30 дней, 399 ₽:</b> каждое утро образ на твоём фото, около 10 новых сочетаний за 30 дней, "
-    "в остальные дни из любимых. 4 примерки из магазинов, 60 ответов Нити, видео образа недели 1 раз, "
-    "5 пересборок мудборда.\n\n"
-    "<b>Pro на 30 дней, 699 ₽:</b> около 16 новых сочетаний за 30 дней. 10 примерок, в том числе целый образ "
-    "из магазина на тебе. Нить до 60 ответов в день, видео образа недели каждую субботу, 5 пересборок мудборда "
-    "в неделю, твои образы в очереди первыми.\n\n"
-    'Автопродления нет. Условия: <span style="color: #168acd">swapswap.ru/oferta</span>. Отписаться: '
+    "Аккаунт SWAP ***45, сейчас бесплатный тариф.\n\n<b>Basic на 30 дней, 399 ₽</b>\n"
+    + "\n".join(f"• {t}" for t in BASIC)
+    + "\n\n<b>Pro на 30 дней, 699 ₽</b>\n"
+    + "\n".join(f"• {t}" for t in PRO)
+    + '\n\nАвтопродления нет. Условия: <span style="color: #168acd">swapswap.ru/oferta</span>. Отписаться: '
     '<span style="color: #168acd">/stop</span>'
 )
 LINK_ICON = "↗"
@@ -717,10 +679,13 @@ OUT = {
     "AccPayTryon.dc.html": a1_tryon(),
     "AccPayCheck.dc.html": a1_check(),
     # ряд 2 — iOS, экран бота
-    "AccBot.dc.html": bot("none"),
-    "AccBotConsent.dc.html": bot("consent", consent_sheet()),
-    "AccBotSent.dc.html": bot("sent"),
-    "AccBotOff.dc.html": bot("off"),
+    "AccIosSent.dc.html": with_overlay(
+        wall(True), "iOS: сообщение уже в Telegram", toast("Сообщение уже в Telegram")
+    ),
+    "AccIosOff.dc.html": with_overlay(
+        wall(True), "iOS: бот недоступен", toast("Бот сейчас недоступен. Загляни позже.")
+    ),
+    "AccWallFlat.dc.html": wall_flat(),
     "AccPayLate.dc.html": a1_late(),
     "AccGranted.dc.html": with_overlay(TODAY, "Сегодня: доступ включился", toast("Basic включён до 12 ноября")),
     # ряд 3 — «Сегодня» и лента
@@ -744,7 +709,7 @@ OUT = {
         "Профиль: доступ Basic, Android",
     ),
     "AccProfileIos.dc.html": profile(
-        access_card("Бесплатный доступ", "Образы на тебе в Telegram", "Telegram-бот", "AccBot.dc.html"),
+        access_card("Бесплатный доступ", "Образы на тебе в Telegram", "", "AccIosSent.dc.html"),
         "Профиль: бесплатный доступ, iOS",
     ),
     "AccTgOffer.dc.html": tg_offer(),
@@ -760,12 +725,11 @@ GRID = {
     "AccPayPro.dc.html": ("A1‴ · Сейчас Pro", 3, 0),
     "AccPayTryon.dc.html": ("A1⁗ · Примерки кончились", 4, 0),
     "AccPayCheck.dc.html": ("A1⁵ · Проверяю оплату", 5, 0),
-    "AccBot.dc.html": ("I1 · Продолжим в Telegram", 0, 1),
-    "AccBotConsent.dc.html": ("I1′ · Согласие на Telegram", 1, 1),
-    "AccBotSent.dc.html": ("I1″ · Сообщение уже в Telegram", 2, 1),
-    "AccBotOff.dc.html": ("I1‴ · Бот недоступен", 3, 1),
-    "AccPayLate.dc.html": ("A1⁶ · Оплата ещё не дошла", 4, 1),
-    "AccGranted.dc.html": ("S1 · Доступ включился", 5, 1),
+    "AccIosSent.dc.html": ("I1 · iOS: сразу в Telegram", 0, 1),
+    "AccIosOff.dc.html": ("I1′ · iOS: бот недоступен", 1, 1),
+    "AccWallFlat.dc.html": ("W1″ · Стена без кадра", 2, 1),
+    "AccPayLate.dc.html": ("A1⁶ · Оплата ещё не дошла", 3, 1),
+    "AccGranted.dc.html": ("S1 · Доступ включился", 4, 1),
     "TodayWall.dc.html": ("W1 · Стена, Android", 0, 2),
     "AccWallIos.dc.html": ("W1′ · Стена, iOS", 1, 2),
     "AccWallHint.dc.html": ("W0 · Накануне стены", 2, 2),
@@ -779,134 +743,117 @@ GRID = {
     "AccTgRemind.dc.html": ("T4–T5 · Бот: напоминания", 4, 3),
 }
 
-# Карточки справа от артборда: что видит / дальше.
+# Карточки справа от артборда: что видит / дальше — короткими пунктами.
 CARDS = {
     "AccPay.dc.html": (
         "Экран оплаты, Android",
-        "Её образ на ней, «Сейчас бесплатный доступ». Basic и Pro строками-выбором, у каждой цена и что входит "
-        "числами. Со стены, из профиля и с плашки отмечен Basic. Одна кнопка «Оплатить 399 ₽», под ней "
-        "«Автопродления нет…» и «Условия».",
-        "Кнопка: страница ЮKassa во внешнем браузере; вернулась в приложение: A1⁵ «Проверяю оплату».",
+        ["Basic и Pro строками-выбором, цена и что входит", "Отмечен Basic", "«Оплатить 399 ₽», «Автопродления нет»"],
+        ["ЮKassa во внешнем браузере", "Вернулась: A1⁵"],
     ),
     "AccPayUpgrade.dc.html": (
         "Сейчас Basic",
-        "Basic вперёд одной строкой «ещё 30 дней того же» и Pro, отмеченный, с пометкой про пересчёт дней.",
-        "Pro начинается сейчас; остаток Basic переходит в дни Pro по цене (1.5, п. 3).",
+        ["Basic вперёд одной строкой", "Pro отмечен, пометка про пересчёт дней"],
+        ["Pro начинается сейчас", "Остаток Basic уходит в дни Pro по цене"],
     ),
     "AccPayAhead.dc.html": (
         "Следующий срок оплачен",
-        "Basic вперёд бледный, без точки: «Оплачено до 12 декабря». Pro можно: пересчёт и оплаченного вперёд.",
-        "Горизонт: один срок вперёд (1.5, п. 4); на второй сервер ответит 409.",
+        ["Basic вперёд бледный: «Оплачено до 12 декабря»", "Pro можно"],
+        ["Второй срок вперёд: 409"],
     ),
     "AccPayPro.dc.html": (
         "Сейчас Pro",
-        "Одна строка: Pro вперёд с 12 ноября. Basic при живом Pro не предлагаем (таблица 2.4).",
-        "Оплата встаёт в очередь после текущего Pro, ничего не сгорает.",
+        ["Только Pro вперёд с 12 ноября"],
+        ["Встаёт после текущего, ничего не сгорает"],
     ),
     "AccPayTryon.dc.html": (
         "С примерки: кончились",
-        "Заголовок «Ещё примерки». Pro отмечен; ниже «Или пакет примерок»: 1 за 49 ₽, 10 за 249 ₽. У бесплатных "
-        "сверху ещё Basic, пакет один: 49 ₽.",
-        "Кнопка меняется по выбору: «Перейти на Pro · 699 ₽» или «Оплатить 249 ₽».",
+        ["«Ещё примерки», Pro отмечен", "Пакеты 1 за 49 ₽, 10 за 249 ₽"],
+        ["Кнопка по выбору: Pro или пакет"],
     ),
     "AccPayCheck.dc.html": (
         "Проверяю оплату",
-        "Вернулась из браузера: строки бледнеют, на кнопке крутилка «Проверяю оплату». Опрос раз в 3 с.",
-        "Тариф сменился: экран закрывается сам, тост S1. Через 2 минуты без ответа: A1⁶.",
+        ["Строки бледнеют, крутилка на кнопке", "Опрос раз в 3 с"],
+        ["Дошла: экран закрылся, тост S1", "2 минуты без ответа: A1⁶"],
     ),
-    "AccBot.dc.html": (
-        "Экран бота, iOS",
-        "Её образ, «Продолжим в Telegram», «Бот присылает уведомления и код входа без SMS», «Открыть Telegram». "
-        "Ни цен, ни тарифов, ни слов про оплату.",
-        "Согласия нет: I1′. Есть: deep link в бота с токеном и триггером; после «подключён» бот сразу шлёт T1.",
+    "AccIosSent.dc.html": (
+        "iOS: сразу в Telegram",
+        ["Экрана нет, кнопка открывает чат с ботом", "Бот привязан: тост «Сообщение уже в Telegram»"],
+        ["Не привязан: ссылка, после «подключён» T1", "Нет согласия: пишется нажатием", "Оплатила: тост S1"],
     ),
-    "AccBotConsent.dc.html": (
-        "Согласие на Telegram",
-        "Существующий диалог `connectTelegram`, текст из кода как есть (юр-тексты правим в конце).",
-        "«Подключить»: согласие, токен, Telegram. «Не сейчас»: остаётся на I1.",
+    "AccIosOff.dc.html": (
+        "iOS: бот недоступен",
+        ["Тост «Бот сейчас недоступен. Загляни позже.»"],
+        ["Остаётся на «Сегодня»"],
     ),
-    "AccBotSent.dc.html": (
-        "Сообщение уже в Telegram",
-        "Бот привязан: `bot-offer` ответил `sent` или `already_sent`. Строка с галочкой и «Открыть Telegram».",
-        "Оплатила в боте: экран закрывается сам, тост S1.",
-    ),
-    "AccBotOff.dc.html": (
-        "Бот недоступен",
-        "`bot-offer` ответил `unavailable`: «Бот сейчас недоступен. Загляни позже.» Кнопки нет.",
-        "Назад стрелкой.",
+    "AccWallFlat.dc.html": (
+        "Стена без кадра",
+        ["Образ вещами, реакции", "Одна строка доступа"],
+        ["iOS: сразу в Telegram", "Android: A1"],
     ),
     "AccPayLate.dc.html": (
         "Оплата ещё не дошла",
-        "Через 2 минуты опроса: «Если деньги списались, доступ включится сам. Второй раз платить не нужно.» "
-        "Кнопки оплаты нет, чтобы не заплатила дважды.",
-        "«Проверить ещё раз»: снова A1⁵. «Написать нам»: поддержка.",
+        ["«Второй раз платить не нужно»", "Кнопки оплаты нет"],
+        ["«Проверить ещё раз» или «Написать нам»"],
     ),
     "AccGranted.dc.html": (
         "Доступ включился",
-        "Тост сверху: «Basic включён до 12 ноября». Тот же текст уходит пушем, если её нет в приложении.",
-        "WS `access:granted`; «Сегодня» перечитывает тариф.",
+        ["Тост «Basic включён до 12 ноября»", "Нет в приложении: пуш"],
+        ["«Сегодня» перечитывает доступ"],
     ),
     "TodayWall.dc.html": (
         "Стена, Android",
-        "Любимый образ на ней с датой. Главная кнопка светлая: «Каждое утро на тебе: Basic». «Снять свою вещь» "
-        "стеклом с камерой и «Не сейчас».",
-        "Кнопка доступа: A1 с Basic. «Не сейчас»: прячет строку и кнопки на 3 дня. Пока платёж в обработке, стены нет.",
+        ["Любимый образ с датой", "Светлая «Каждое утро на тебе: Basic»", "Стекло «Снять свою вещь», «Не сейчас»"],
+        ["Кнопка: A1", "«Не сейчас»: прячет на 3 дня"],
     ),
     "AccWallIos.dc.html": (
         "Стена, iOS",
-        "То же, кнопка доступа: «Образы на тебе в Telegram» (решение владельца 23.10, риск ревью Apple за ним).",
-        "I1 с триггером `wall`.",
+        ["Кнопка «Образы на тебе в Telegram»"],
+        ["Сразу в Telegram"],
     ),
     "AccWallHint.dc.html": (
         "Накануне стены",
-        "Строка под реакциями: «Завтра образ соберу вещами. На тебе каждое утро: Basic ›». На iOS только первая "
-        "фраза. Слово «подписка» убрано.",
-        "Android: тап по строке ведёт на A1. Крестик прячет.",
+        ["«Завтра образ соберу вещами…» под реакциями", "iOS: без хвоста про Basic"],
+        ["Android: A1", "Крестик прячет"],
     ),
     "AccEnding.dc.html": (
         "До конца 3 дня",
-        "Стеклянная строка под датой, как напоминание про пуши: «Basic до 12 ноября», «Продлить», крестик. На iOS "
-        "вместо «Продлить» стоит «Telegram-бот».",
-        "Android: A1′. iOS: I1 с `ending`. Крестик: до завтра. Следующий срок оплачен: строки нет.",
+        ["Стекло «Basic до 12 ноября», «Продлить»", "iOS: «Telegram-бот»"],
+        ["Крестик: до завтра", "Следующий срок оплачен: строки нет"],
     ),
     "AccEnded.dc.html": (
         "Доступ закончился",
-        "Первое утро после конца: стена со строкой «Доступ Basic закончился…», кнопка «Продлить Basic».",
-        "Дальше обычная стена W1.",
+        ["Первое утро: «Доступ Basic закончился…»", "«Продлить Basic»"],
+        ["Дальше обычная стена"],
     ),
     "AccTryonOut.dc.html": (
         "Примерки кончились",
-        "В ленте 2.0 шторки примерки нет, поэтому на нуле тост с действием «Примерки кончились. Pro и пакеты ›», "
-        "на iOS «Telegram-бот ›». Остаток примерок виден в карточке «Доступ» профиля.",
-        "Android: A1⁗. iOS: I1 с `tryon_out`.",
+        ["Тост «Примерки кончились. Pro и пакеты ›»", "iOS: «Telegram-бот ›»"],
+        ["Android: A1⁗", "iOS: сразу в Telegram"],
     ),
     "AccProfile.dc.html": (
         "Профиль: доступ",
-        "Карточка над «Образ на мне каждое утро»: «Basic до 12 ноября», «Потом до 12 декабря · ещё 3 примерки». "
-        "Без оплаченного вперёд справа «Продлить».",
-        "Тап: A1 (тут A1″, следующий срок оплачен).",
+        ["«Basic до 12 ноября»", "«Потом до 12 декабря · ещё 3 примерки»"],
+        ["Тап: A1"],
     ),
     "AccProfileIos.dc.html": (
         "Профиль: бесплатный, iOS",
-        "«Бесплатный доступ», «Образы на тебе в Telegram», справа «Telegram-бот».",
-        "I1 с `profile`.",
+        ["«Бесплатный доступ»", "«Образы на тебе в Telegram»"],
+        ["Сразу в Telegram"],
     ),
     "AccTgOffer.dc.html": (
-        "Бот: пакеты",
-        "Сразу после «бот подключён»: аккаунт ***45, тариф, что входит с ценами, «Автопродления нет», оферта, "
-        "/stop. Кнопки по таблице 2.4.",
-        "Кнопка тарифа: T2. Платёж создаётся только по нажатию.",
+        "Бот: тарифы",
+        ["Сразу после «подключён»", "Аккаунт ***45, тарифы списком", "Оферта, /stop"],
+        ["Кнопка тарифа: T2"],
     ),
     "AccTgPay.dc.html": (
         "Бот: оплата",
-        "T2: аккаунт, тариф и цена, «Оплатить 399 ₽» ссылкой на ЮKassa. T3: «Оплата прошла. Basic до 12 ноября», "
-        "«Открыть SWAP».",
-        "Приложение ловит `access:granted`: тост S1.",
+        ["T2: «Оплатить 399 ₽» ссылкой на ЮKassa", "T3: «Оплата прошла. Basic до 12 ноября»"],
+        ["Приложение: тост S1"],
     ),
     "AccTgRemind.dc.html": (
         "Бот: напоминания",
-        "За 3 дня и в день окончания, днём по Москве. Без цены; «Продлить» присылает T1.",
-        "Пуш с тем же текстом. Следующий срок оплачен: напоминаний нет.",
+        ["За 3 дня и в день окончания", "Без цены"],
+        ["«Продлить»: T1", "Тот же текст пушем"],
     ),
 }
 for name, html in OUT.items():
@@ -919,30 +866,35 @@ FW = 120 + (COLS - 1) * 750 + 390 + 24 + 300 + 120
 FH = 300 + ROWS * 1204 - 360 + 148
 ROW_TITLES = [
     "Android: оплата в приложении",
-    "iOS: через Telegram-бот, без цен и тарифов на экране",
+    "iOS: кнопка сразу в Telegram; стена без кадра",
     "«Сегодня» и лента: где она узнаёт о доступе",
     "Профиль и сообщения бота",
 ]
 
 
 def card(title, sees, nxt, left, top):
-    sees, nxt = (re.sub(r"`([^`]*)`", r"\1", t) for t in (sees, nxt))  # имена из кода — без кавычек разметки
-    lab =f'<span style="display: block; font-size: 12px; line-height: 16px; font-weight: 700; color: {ROSE}">'
+    lab = f'<span style="display: block; font-size: 12px; line-height: 16px; font-weight: 700; color: {ROSE}">'
+
+    def bullets(items):
+        lis = "".join(f'<li style="margin-top: 2px">{t}</li>' for t in items)
+        return f'<ul style="margin: 2px 0 0; padding-left: 18px">{lis}</ul>'
+
     return (
         f'<div style="position: absolute; left: {left}px; top: {top}px; width: 300px; box-sizing: border-box; '
         f'padding: 16px 18px 18px; background: {SURF}; border-radius: 16px; color: {INK}">'
         f'<b style="display: block; font-size: 18px; line-height: 24px">{title}</b>'
-        f'<p style="margin: 10px 0 0; font-size: 15px; line-height: 21px">{lab}Что видит</span>{sees}</p>'
-        f'<p style="margin: 10px 0 0; font-size: 15px; line-height: 21px">{lab}Дальше</span>{nxt}</p></div>'
+        f'<div style="margin-top: 10px; font-size: 15px; line-height: 21px">{lab}Что видит</span>{bullets(sees)}</div>'
+        f'<div style="margin-top: 10px; font-size: 15px; line-height: 21px">{lab}Дальше</span>{bullets(nxt)}</div></div>'
     )
 
 
 parts = [
-    f'<div style="position: absolute; left: 120px; top: 44px; width: 3000px; font-size: 19px; line-height: 26px; '
-    'color: #b9a6ae">Волна 6 (23.10): доступ на 30 дней без автопродления, Basic 399 ₽ и Pro 699 ₽. Android платит '
-    "в приложении, страница ЮKassa открывается во внешнем браузере. На iOS там же стоит экран Telegram-бота: на "
-    "экране нет цен, тарифов и слов про оплату, пакеты присылает бот. Тексты и состояния: 24-wave6-spec.md, шаг 3 "
-    "и бриф 3.7. Даты на экранах условные.</div>"
+    '<ul style="position: absolute; left: 120px; top: 36px; margin: 0; padding-left: 22px; font-size: 19px; '
+    'line-height: 27px; color: #b9a6ae">'
+    "<li>Волна 6: доступ на 30 дней без автопродления, Basic 399 ₽, Pro 699 ₽</li>"
+    "<li>Android: оплата на странице ЮKassa во внешнем браузере</li>"
+    "<li>iOS: экрана нет, кнопка сразу в Telegram, тарифы присылает бот</li>"
+    "<li>Тексты: 24-wave6-spec.md, шаг 3; даты условные</li></ul>"
 ]
 for r, t in enumerate(ROW_TITLES):
     parts.append(
@@ -965,6 +917,14 @@ wr("FlowAccess.dc.html", frame)
 
 canvas_path = os.path.join(root, "canvas.json")
 canvas = json.load(open(canvas_path, encoding="utf-8"))
+# I1 «экран бота» снят (владелец 23.10): кнопка на iOS сразу ведёт в Telegram.
+RETIRED = ("AccBot.dc.html", "AccBotConsent.dc.html", "AccBotSent.dc.html", "AccBotOff.dc.html")
+for name in RETIRED:
+    canvas["boards"].pop(name, None)
+    if name in canvas["order"]:
+        canvas["order"].remove(name)
+    if os.path.exists(os.path.join(root, name)):
+        os.remove(os.path.join(root, name))
 canvas["boards"]["FlowAccess.dc.html"] = {"h": FH, "title": "Доступ на 30 дней: состояния", "w": FW, "x": FX, "y": FY}
 if "FlowAccess.dc.html" not in canvas["order"]:
     canvas["order"].append("FlowAccess.dc.html")
