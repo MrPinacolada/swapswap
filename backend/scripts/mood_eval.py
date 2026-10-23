@@ -311,8 +311,13 @@ PERSONAS = (
 
 
 def _provider(settings: Settings, model: str, kv: MemKV) -> HiggsfieldProvider:
-    s = settings.model_copy(update={"mood_image_model": model, "mood_gen_timeout_sec": 300})
-    return HiggsfieldProvider(s, kv, client_factory=_client)  # type: ignore[arg-type]
+    return HiggsfieldProvider(
+        settings,
+        kv,  # type: ignore[arg-type]
+        client_factory=_client,
+        model=model,
+        timeout_sec=300,
+    )
 
 
 async def _reserve_for(p: HiggsfieldProvider, req: DrawRequest) -> float:

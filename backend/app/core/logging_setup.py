@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from app.core.config import get_settings
+from app.services.mood import consts as mood_consts
 
 _FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 
@@ -50,7 +52,13 @@ _NOISE_FLOOR_INFO = ("httpx", "arq")
 _REDACT_ONLY = ("uvicorn.access", "uvicorn.error", "uvicorn")
 
 # Имена настроек, значения которых НИКОГДА не должны попасть в лог (подстрока в имени поля).
-_SECRET_FIELD_HINTS = ("token", "secret", "password", "api_key", "_key")
+# `credentials` — ключ Higgsfield `key-id:key-secret` (security 22.10, M-7).
+_SECRET_FIELD_HINTS = ("token", "secret", "password", "api_key", "_key", "credentials")
+#: Хосты, где путь — сам доступ к файлу: открытая ссылка CloudFront Higgsfield на коллаж с её
+#: лицом, S3 заливки референсов, любой файловый хост Higgsfield (security 22.10, M-3, N3). Хосты
+#: нашего S3 — из настроек. API провайдеров (`_API_HOSTS`) пишутся с путём: по нему разбирают сбои.
+_FILE_HOST_SUFFIXES = ("cloudfront.net", "amazonaws.com", "higgsfield.ai")
+_API_HOSTS = frozenset({"api.higgsfield.ai"})
 # Короткие значения не маскируем: "on"/"off"/дефолты дали бы ложные срабатывания по всему логу.
 _MIN_SECRET_LEN = 12
 
@@ -157,6 +165,42 @@ class _StripAccessQuery(logging.Filter):
         return True
 
 
+class _ScrubHttpxUrls(logging.Filter):
+    """httpx на INFO пишет URL целиком: `HTTP Request: GET <url> "HTTP/1.1 200 OK"`. Ссылка на
+    готовый коллаж у CDN провайдера открыта всем, у кого она есть, а подписанная ссылка на наш
+    S3 (её фото для запасного OpenAI) несёт подпись в query. Лог уходит в Loki на 30 дней и
+    наружу через `/admin/logs/dump` (security 22.10, M-3).
+
+    Значения query — `*` у всех, имена остаются; у хостов-хранилищ путь — `/…`. Пути API (`/v1/
+    messages`, `/requests/<id>/status`) не трогаем: по ним разбирают сбои.
+    """
+
+    def __init__(self, file_hosts: tuple[str, ...]) -> None:
+        super().__init__()
+        self._file_hosts = file_hosts
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not (isinstance(args, tuple) and len(args) >= 2 and "HTTP Request" in str(record.msg)):
+            return True
+        parts = urlsplit(str(args[1]))
+        host = parts.hostname or ""
+        path = parts.path
+        if host not in _API_HOSTS and (
+            host.endswith(_FILE_HOST_SUFFIXES) or host in self._file_hosts
+        ):
+            path = "/…"
+        query = f"?{_mask_query(parts.query)}" if parts.query else ""
+        record.args = (args[0], f"{parts.scheme}://{parts.netloc}{path}{query}", *args[2:])
+        return True
+
+
+def _storage_hosts() -> tuple[str, ...]:
+    s = get_settings()
+    hosts = {urlsplit(u).hostname for u in (s.s3_endpoint, s.s3_public_url_base) if u}
+    return tuple(h for h in hosts if h)
+
+
 def _known_secrets() -> tuple[str, ...]:
     """Значения секретных настроек — по имени поля, а не по списку: новый секрет в config.py
     попадает под маскировку сам, без правки этого файла."""
@@ -189,6 +233,7 @@ def setup_logging() -> None:
     for name in (*_NOISE_FLOOR_INFO, *_NOISE_FLOOR_WARNING, *_REDACT_ONLY):
         logging.getLogger(name).addFilter(redact)
     logging.getLogger("uvicorn.access").addFilter(_StripAccessQuery())
+    logging.getLogger("httpx").addFilter(_ScrubHttpxUrls(_storage_hosts()))
     _log_effective_providers()
 
 
@@ -255,12 +300,12 @@ def _log_flags() -> None:
         "mood: collage=%s provider=%s model=%s key=%s refs=%d usd_day=%s",
         _onoff(s.mood_collage_enabled),
         s.mood_image_provider,
-        {"higgsfield": s.mood_image_model, "openai": s.mood_openai_model}.get(
+        {"higgsfield": mood_consts.MODEL, "openai": mood_consts.OPENAI_MODEL}.get(
             s.mood_image_provider, "-"
         ),
         _key_fingerprint(s.higgsfield_credentials),
         _mood_ref_count(),
-        s.mood_gen_usd_per_day,
+        mood_consts.USD_PER_DAY,
     )
     for problem in s.mood_problems:
         log.error("mood: %s", problem)

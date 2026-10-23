@@ -146,13 +146,22 @@ async def _purge_new_accent(session: AsyncSession, user: User, user_id: int) -> 
     # удалении у Higgsfield (best effort, обещать нельзя). Жалобы на коллаж живут свой срок.
     from app.core.redis import redis as app_redis
     from app.services.mood import builds as mood_builds
+    from app.services.mood import share as mood_share
 
     keys.extend(await mood_builds.collage_keys(session, user_id))
+    # Коллажи из её жалоб: после «Сбросить» и пересборок у них нет строки сборки, а ниже жалоба
+    # теряет ключ — без этой строки объект с её лицом не нашёл бы никто (security 22.10, N1).
+    keys.extend(await mood_builds.reported_keys(session, user_id))
+    # Картинки шеринга (на мудборде может быть её лицо) — сразу, не через суточный свип.
+    keys.extend(await mood_share.purge_user(app_redis, user_id, ("mood", "stars")))
     await mood_builds.queue_delete_requests(
         app_redis, await mood_builds.face_request_ids(session, user_id)
     )
+    # Жалоба остаётся без человека и без картинки: коллаж удаляется вместе со всеми (4.4).
     await session.execute(
-        update(MoodReport).where(MoodReport.user_id == user_id).values(user_id=None)
+        update(MoodReport)
+        .where(MoodReport.user_id == user_id)
+        .values(user_id=None, collage_key=None)
     )
     await session.execute(delete(MoodBuild).where(MoodBuild.user_id == user_id))
     await session.execute(
@@ -190,6 +199,13 @@ async def delete_account(
     wardrobe_keys: list[str] = []
     autopost_keys: list[str] = []
     async with sm() as session, session.begin():
+        # Волна 5: лок сборок коллажа — ДО строки `users`, в том же порядке, что конец сборки в
+        # воркере. Иначе дедлок: удаление держит `users` и ждёт сборку, воркер держит сборку и
+        # ждёт `users` по внешнему ключу; Postgres убивал воркер, и готовый коллаж оставался в
+        # хранилище без строки (tester 22.10, M-5).
+        from app.services.mood import builds as mood_builds
+
+        await mood_builds.lock(session, user_id)
         user = await session.get(User, user_id, with_for_update=True)
         if user is None or user.deleted_at is not None:
             return  # already gone (idempotent)
@@ -264,6 +280,9 @@ async def delete_account(
             )
         )
         user.telegram_consent = False
+        # Согласие на её фото в коллаже (`mood_face`, гейт legal 22.10) — туда же: после
+        # реактивации M10⁰ спрашивает снова, а не рисует с лицом по старому «да» (security M-5).
+        user.mood_face_consent = None
         # D-0.49 фаза B (юрист §5 п.2): намерения «ушла в магазин» и оба агрегата вкуса (по
         # категории, по магазину) — СРАЗУ, в этой же транзакции, не дожидаясь grace ретеншна.
         # CASCADE на их `user_id` не сработает: удаление мягкое, строка `users` остаётся — та же

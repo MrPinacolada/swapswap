@@ -43,6 +43,7 @@ from app.services import (
     push_service,
 )
 from app.services.mood import builds as mood_builds
+from app.services.mood import consts as mood_consts
 from app.services.mood import prompt as mood_prompt
 from app.services.mood import share as mood_share
 from app.services.mood.provider import (
@@ -279,14 +280,7 @@ class HF:
 
 
 def _hf(scn: HF, *, kv: FakeKV | None = None, tick: float = 0.0) -> HiggsfieldProvider:
-    s = get_settings().model_copy(
-        update={
-            "higgsfield_credentials": "kid:ksecret",
-            "higgsfield_base_url": BASE,
-            "mood_image_model": QWEN,
-            "mood_gen_timeout_sec": 60,
-        }
-    )
+    s = get_settings().model_copy(update={"higgsfield_credentials": "kid:ksecret"})
     now = [0.0]
 
     def clock() -> float:
@@ -305,6 +299,9 @@ def _hf(scn: HF, *, kv: FakeKV | None = None, tick: float = 0.0) -> HiggsfieldPr
         client_factory=factory,
         sleep=no_sleep,
         clock=clock,  # type: ignore[arg-type]
+        model=QWEN,
+        base_url=BASE,
+        timeout_sec=60,
     )
 
 
@@ -379,9 +376,8 @@ async def test_hf_timeout_in_progress_counts_as_charged() -> None:
     assert not scn.cancelled
 
 
-@pytest.mark.parametrize(
-    ("code", "reason"), [(400, "busy"), (401, "auth"), (4031, "credits"), (422, "bad_input")]
-)
+# 400 — не ошибка, а ожидание места (3.2): `test_mood_dod.test_hf_waits_on_400_*`.
+@pytest.mark.parametrize(("code", "reason"), [(401, "auth"), (4031, "credits"), (422, "bad_input")])
 async def test_hf_submit_errors(code: int, reason: str) -> None:
     with pytest.raises(ImageError) as exc:
         await _hf(HF(["completed"], submit=[code])).draw(_req())
@@ -575,7 +571,7 @@ async def test_daily_service_cap_closes_builds(
 ) -> None:
     uid = await _user(sm, "+79000005006")
     await _profile(sm, uid)
-    cap = int(get_settings().mood_gen_usd_per_day * 1_000_000)
+    cap = mood_consts.USD_PER_DAY * 1_000_000
     await redis.set(mood_builds.usd_day_key(), cap)
     r = await _start(api, uid)
     assert (r.status_code, r.json()["error"]) == (503, "mood_unavailable")
@@ -593,7 +589,7 @@ async def test_demo_account_has_own_daily_cap_and_no_photo(
     phone = "+79000005007"
     s = get_settings()
     monkeypatch.setattr(s, "demo_login_phone", phone)
-    monkeypatch.setattr(s, "mood_demo_per_day", 1)
+    monkeypatch.setattr(mood_consts, "DEMO_PER_DAY", 1)
     uid = await _user(sm, phone, face=True, photo="tryon/me.jpg")
     await _profile(sm, uid)
     rec = Recording()
@@ -630,7 +626,7 @@ async def test_worker_builds_collage_and_keeps_two(
     assert (c["status"], c["face"], c["face_skip"], c["has_prev"]) == ("done", False, None, False)
     assert c["image_url"].startswith("memory://mood/") and c["width"] and c["height"]
     # Доски «Это я» и «Хочу так» уходят референсами, «Красиво» — нет.
-    assert len(rec.calls[0].refs) == 2 and rec.calls[0].idem_key.endswith(":0")
+    assert len(rec.calls[0].refs) == 2 and len(rec.calls[0].idem_key) == 32
 
     second = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
     third = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
@@ -704,7 +700,7 @@ async def test_worker_sends_her_photo_only_with_consent(
     assert checked == ["tryon/her.jpg"]
     async with sm() as s:
         b = await s.scalar(select(MoodBuild).where(MoodBuild.user_id == yes))
-    assert b is not None and b.consent_v == get_settings().mood_face_consent_v
+    assert b is not None and b.consent_v == mood_consts.FACE_CONSENT_V
 
 
 async def test_worker_skips_photo_with_child(
@@ -1017,8 +1013,8 @@ async def test_face_consent_grant_and_revoke(
             )
         )
     assert [(c.mood_face, c.mood_face_v) for c in rows[-2:]] == [
-        (True, get_settings().mood_face_consent_v),
-        (False, get_settings().mood_face_consent_v),
+        (True, mood_consts.FACE_CONSENT_V),
+        (False, mood_consts.FACE_CONSENT_V),
     ]
     rec = Recording()
     got = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")

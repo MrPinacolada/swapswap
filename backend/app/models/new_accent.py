@@ -469,11 +469,16 @@ class MoodBuild(Base, IdCreatedMixin):
     prompt_v: Mapped[str | None] = mapped_column(String(16))
     refs_v: Mapped[str | None] = mapped_column(String(16))
     seed: Mapped[int | None] = mapped_column(BigInteger)
-    #: Id задачи у провайдера — для просьбы об удалении, если было её фото (шаг 4.4).
+    #: Id задачи у провайдера, давшей картинку.
     provider_request_id: Mapped[str | None] = mapped_column(String(64))
+    #: Id ВСЕХ задач, куда ушло её фото, — и брак, и `nsfw`, и сбой (m17, гейты 22.10 M-4): из них
+    #: просьба об удалении у провайдера при отзыве согласия, «Сбросить» и удалении аккаунта (4.4).
+    face_request_ids: Mapped[list[str]] = mapped_column(
+        ARRAY(String(64)), nullable=False, server_default=sa_text("'{}'")
+    )
     face_used: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
-    #: Согласие на фото было, но фото не ушло: `child` / `many` / `none` (проверка снимка) или
-    #: `no_photo`. Экран говорит почему (2.5).
+    #: Согласие на фото было, но фото не ушло: `child` / `many` (проверка снимка), `unchecked`
+    #: (проверки не было) или `no_photo`. Экран говорит почему (2.5).
     face_skip: Mapped[str | None] = mapped_column(String(12))
     consent_v: Mapped[str | None] = mapped_column(String(16))
     #: Оплаченных вызовов генерации, включая брак (деньги — в `feature_usage`).

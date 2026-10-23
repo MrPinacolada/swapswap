@@ -240,6 +240,11 @@ class StyleCollageRead(BaseModel):
     gen_next_at: datetime | None = None
 
 
+class StyleCollageFailRead(BaseModel):
+    build_id: int
+    error: str | None = None
+
+
 class StyleCollageStateRead(BaseModel):
     """`GET /style/collage`: живая сборка, иначе последняя готовая, иначе `null`; плюс решение
     по её фото (`face_consent`: `null` — ещё не решала, экран M10⁰) и запас сборок."""
@@ -249,6 +254,9 @@ class StyleCollageStateRead(BaseModel):
     has_body_photo: bool = False
     gen_left: int | None = None
     gen_next_at: datetime | None = None
+    #: Последняя неудачная сборка — M10 по ней узнаёт причину своего сбоя, когда `collage` уже
+    #: прежний готовый (пауза сервиса — не общий «Не собрался», tester 22.10 L-9).
+    last_failed: StyleCollageFailRead | None = None
 
 
 class StyleShareIn(BaseModel):

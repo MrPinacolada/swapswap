@@ -17,14 +17,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { shareStyle } from '../../api/style';
-import { MOOD } from '../../components/style/MoodParts';
+import { MOOD, PaletteMist } from '../../components/style/MoodParts';
 import { Img } from '../../components/ui/Img';
 import { haptics } from '../../lib/haptics';
 import { shareImageFile } from '../../lib/nativeSharing';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
+import { useStyleTab } from '../../store/styleTab';
 import { useToast } from '../../store/toast';
-import { font } from '../../theme';
+import { font, space, type as textStyle } from '../../theme';
 import type { StyleShare } from '../../types/style';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -44,6 +45,8 @@ export function MoodShareScreen() {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const stars = kind === 'stars';
+  const style = useStyleTab((s) => s.style);
+  const palette = stars ? [] : (style?.profile?.palette ?? []).map((c) => c.hex);
 
   useEffect(() => {
     let alive = true;
@@ -97,21 +100,29 @@ export function MoodShareScreen() {
     <View
       style={[
         styles.root,
-        { backgroundColor: stars ? NIGHT : MOOD.paper, paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 },
+        { backgroundColor: stars ? NIGHT : MOOD.paper, paddingTop: insets.top, paddingBottom: insets.bottom + 16 },
       ]}
     >
       <StatusBar style={stars ? 'light' : 'dark'} />
+      <PaletteMist palette={palette} />
+      {/* Шапка как у `Screen` («‹ заголовок» одной строкой, владелец 23.10), но своего цвета:
+          у карты знака ночная бумага, а `Screen` рисует шапку цветом текста дня. */}
       <View style={styles.header}>
-        <Pressable onPress={() => nav.goBack()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Назад" style={styles.back}>
-          <Ionicons name="chevron-back" size={24} color={ink} />
+        <Pressable
+          onPress={() => nav.goBack()}
+          hitSlop={{ top: 12, bottom: 12, left: 16, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Назад"
+          style={styles.back}
+        >
+          <View style={[styles.chevron, { borderColor: ink }]} />
         </Pressable>
-        <Pressable onPress={() => nav.goBack()} hitSlop={8} accessibilityRole="button" style={styles.close}>
-          <Text style={[styles.closeText, { color: muted }]}>Закрыть</Text>
-        </Pressable>
+        <Text style={[styles.title, { color: ink }]} numberOfLines={1} accessibilityRole="header">
+          {stars ? 'Поделиться картой знака' : 'Поделиться мудбордом'}
+        </Text>
       </View>
-      <Text style={[styles.title, { color: ink }]} accessibilityRole="header">
-        {stars ? 'Поделиться картой знака' : 'Поделиться мудбордом'}
-      </Text>
+      {/* Холст `StarsShare`: у карты знака строка — подзаголовком, у мудборда — под превью. */}
+      {stars ? <Text style={[styles.lead, { color: muted }]}>{note}</Text> : null}
 
       <View style={[styles.preview, { width: previewW, height: previewH }, stars && styles.previewNight]}>
         {share ? (
@@ -129,7 +140,9 @@ export function MoodShareScreen() {
           <ActivityIndicator color={muted} />
         )}
       </View>
-      <Text style={[styles.note, { color: share?.face ? ink : muted }, share?.face && styles.noteStrong]}>{note}</Text>
+      {stars ? null : (
+        <Text style={[styles.note, { color: share?.face ? ink : muted }, share?.face && styles.noteStrong]}>{note}</Text>
+      )}
 
       <View style={styles.flex} />
       <Pressable
@@ -158,13 +171,21 @@ export function MoodShareScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 24 },
+  root: { flex: 1, paddingHorizontal: space.gutter },
   flex: { flex: 1 },
-  header: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  back: { width: 44, height: 44, marginLeft: -10, alignItems: 'center', justifyContent: 'center' },
-  close: { minHeight: 44, justifyContent: 'center' },
-  closeText: { fontFamily: font.semibold, fontSize: 15 },
-  title: { marginTop: 4, fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.5 },
+  // Как шапка `Screen`: поля 16 сверху и снизу, «‹» в коробке 24×32, заголовок 21/26.
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: space.md, paddingBottom: space.md },
+  back: { width: 24, height: 32, alignItems: 'flex-start', justifyContent: 'center' },
+  chevron: {
+    width: 10,
+    height: 10,
+    borderBottomWidth: 2.5,
+    borderLeftWidth: 2.5,
+    transform: [{ rotate: '45deg' }],
+    marginLeft: 2,
+  },
+  title: { ...textStyle.screen, flexShrink: 1 },
+  lead: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   preview: {
     alignSelf: 'center',
     marginTop: 16,

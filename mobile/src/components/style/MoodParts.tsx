@@ -6,7 +6,7 @@
  * отдаёт картинку по частям, поэтому «проявление» наше — пятна резче к каждому шагу.
  */
 import { useEffect } from 'react';
-import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import Animated, {
   Easing,
   FadeIn,
@@ -45,6 +45,49 @@ export const STEP_LABEL: Record<CollageStep, string> = {
 function rgba(hex: string, a: number) {
   const n = /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1), 16) : 0x9b9590;
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/** Пятна холста v97–v100 на 390×844: круг `s` с размытием 70 и прозрачностью .42, цвета палитры по порядку. */
+const MIST: { x: number; y: number; s: number }[] = [
+  { x: -90, y: 40, s: 300 },
+  { x: 250, y: -60, s: 280 },
+  { x: -40, y: 420, s: 260 },
+  { x: 230, y: 330, s: 240 },
+  { x: 90, y: 640, s: 300 },
+  { x: 260, y: 600, s: 260 },
+];
+
+/**
+ * Её палитра размытыми пятнами на бумаге экранов коллажа (M10⁰, M10, M11, шеринг). Без нативного блюра —
+ * радиальным градиентом на круг плюс ореол 60, как пятна анкеты (`PaperSpots`). Палитры нет — одна бумага.
+ */
+export function PaletteMist({ palette }: { palette: string[] }) {
+  const { width, height } = useWindowDimensions();
+  if (!palette.length) return null;
+  const kx = width / 390;
+  const ky = height / 844;
+  return (
+    <View style={styles.mist} pointerEvents="none">
+      {MIST.map((m, i) => {
+        const hex = palette[i % palette.length] ?? '#CEC8C2';
+        return (
+          <View
+            key={`${i}:${hex}`}
+            style={[
+              styles.spot,
+              {
+                left: m.x * kx - 60,
+                top: m.y * ky - 60,
+                width: m.s + 120,
+                height: m.s + 120,
+                experimental_backgroundImage: `radial-gradient(circle closest-side, ${rgba(hex, 0.42)} 0%, ${rgba(hex, 0.3)} 40%, ${rgba(hex, 0)} 100%)`,
+              },
+            ]}
+          />
+        );
+      })}
+    </View>
+  );
 }
 
 export interface RecipeCard {
@@ -120,11 +163,14 @@ export function PaletteFrame({
   step,
   label,
   width,
+  height = Math.round(width * 1.5),
 }: {
   palette: string[];
   step: CollageStep | null;
   label?: string | null;
   width: number;
+  /** 2:3 по умолчанию; на сбое ниже (холст `MoodError`: 288×360) — под ним карточка и кнопка. */
+  height?: number;
 }) {
   const reduce = useReducedMotion();
   const sharp = useSharedValue(0);
@@ -162,7 +208,7 @@ export function PaletteFrame({
     <View
       accessibilityRole="image"
       accessibilityLabel={label ? `Коллаж рисуется: ${label}` : 'Коллаж рисуется'}
-      style={[styles.frame, { width, height: Math.round(width * 1.5) }]}
+      style={[styles.frame, { width, height }]}
     >
       <Animated.View style={[StyleSheet.absoluteFill, driftStyle]}>
         {spot(true)}
@@ -203,6 +249,7 @@ const styles = StyleSheet.create({
     borderColor: MOOD.line,
   },
   spot: { position: 'absolute' },
+  mist: { ...StyleSheet.absoluteFill, overflow: 'hidden' },
   pill: {
     position: 'absolute',
     left: 12,

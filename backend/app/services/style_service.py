@@ -161,6 +161,8 @@ def _stage(row: StyleProfile | None) -> str:
 
 
 _STATUS_RANK: Final = {"me": 0, "want": 1, "pretty": 2}
+#: Поля ответов, которые коллаж не перерисовывают: ревизия на них не растёт (6.3).
+_NOT_COLLAGE_INPUT: Final = frozenset({"reaction", "meh", "words_override"})
 _ALT_MAX: Final = 5
 
 
@@ -291,7 +293,11 @@ async def save_answers(
         sent["avoid"] = ["none"]  # «Ничего из этого» снимает остальные
     answers.update(sent)
     row.answers = answers
-    row.answers_rev = (row.answers_rev or 0) + 1
+    # Ревизия — «вход коллажа поменялся» (`stale` на M11). Реакция, «Не очень» и смена слова
+    # коллаж не перерисовывают (6.3), иначе ♥ вешала «Ответы поменялись» и звала тратить сборку
+    # (tester 22.10, M-1).
+    if set(body.model_fields_set) - _NOT_COLLAGE_INPUT:
+        row.answers_rev = (row.answers_rev or 0) + 1
     if row.completed_at is not None:
         _store(row, style_profile.compute(answers))
     await session.flush()

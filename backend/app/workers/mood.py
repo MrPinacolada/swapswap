@@ -6,7 +6,10 @@
 Деньги: каждый внешний вызов — строка `feature_usage` (`mood_prompt`, `mood_gen`, `mood_check`), а
 засчитанная в лимит сборка — `mood_build`, только готовая. Сбой лимит не тратит.
 Её фото: отдельная копия ≤ 1024 px без EXIF под случайным ключом, подписанная ссылка на 10 минут,
-удаление сразу после задачи; к провайдеру в хранилище не загружается (гейт legal 22.10).
+удаление сразу после задачи; к провайдеру в хранилище не загружается (гейт legal 22.10). Уходит
+только проверенный снимок, только получателю из согласия и только пока согласие живо: оно
+перечитывается перед каждой генерацией (гейты 22.10, security H-1, H-2, M-6). Id каждой задачи с
+её фото копится в сборке — для просьбы об удалении при отзыве и удалении аккаунта (M-4).
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -41,7 +44,7 @@ from app.services import (
     push_service,
 )
 from app.services.images import process_image_async
-from app.services.mood import REF_SUFFIXES, REFS_DIR
+from app.services.mood import REF_SUFFIXES, REFS_DIR, consts
 from app.services.mood import builds as mood_builds
 from app.services.mood import prompt as mood_prompt
 from app.services.mood.provider import (
@@ -66,6 +69,9 @@ SLOTS_KEY = "mood:gen:slots"
 SLOT_WAIT_SEC = 30
 #: Места под референсы у модели: Qwen — 3, Grok — 10, Flare — 16.
 REF_SLOTS = {"alibaba/qwen-image-3/edit": 3, "xai/grok-imagine-image-2.0": 10}
+#: Кому может уйти её фото: получатель из согласия `mood_face` — Higgsfield (гейт legal 22.10);
+#: заглушка никуда не отправляет. Запасной OpenAI в согласии не назван (security 22.10, M-6).
+FACE_PROVIDERS = frozenset({"higgsfield", "stub"})
 
 
 async def _send(user_id: int, message: dict[str, Any]) -> None:
@@ -144,12 +150,14 @@ def mood_input(profile: StyleProfile, build: MoodBuild, face: bool) -> mood_prom
 
 async def _slot(redis: Redis) -> bool:
     """Глобальный семафор генераций (3.4): не больше N одновременно. Ждём до 30 с."""
-    limit = get_settings().mood_gen_concurrency
+    limit = consts.GEN_CONCURRENCY
     deadline = time.monotonic() + SLOT_WAIT_SEC
     while True:
         try:
             n = int(await redis.incr(SLOTS_KEY))
-            await redis.expire(SLOTS_KEY, 900)
+            # Срок — только новому ключу: продление на каждом `incr` держало бы вечно места,
+            # утёкшие после убитого воркера (гейты 22.10, security L-3 / tester L-6).
+            await redis.expire(SLOTS_KEY, 900, nx=True)
         except Exception:  # noqa: BLE001 — Valkey лежит: без семафора, провайдер сам ответит 400
             return True
         if n <= limit:
@@ -177,7 +185,7 @@ async def _spend(
     with contextlib.suppress(Exception):
         total = int(await redis.incrby(key, micro))
         await redis.expire(key, 2 * 86_400)
-        cap = settings.mood_gen_usd_per_day * 1_000_000
+        cap = consts.USD_PER_DAY * 1_000_000
         if total >= cap and total - micro < cap:
             await ops_notify.send(
                 sm,
@@ -247,10 +255,10 @@ async def _face_check(
     settings: Settings, storage: StorageProvider, redis: Redis, key: str
 ) -> str | None:
     """Проверка снимка перед отправкой (2.5): один человек, не ребёнок. → причина отказа или
-    `None`. Вердикт кэшируется на 30 дней по ключу снимка. Сверки лиц нет."""
+    `None`. Вердикт модели кэшируется на 30 дней по ключу снимка. Сверки лиц нет."""
     from app.services.body_photo_check import make_body_check_provider
 
-    cache = f"mood:facecheck:{hashlib.sha256(key.encode()).hexdigest()[:24]}"
+    cache = f"mood:facecheck2:{hashlib.sha256(key.encode()).hexdigest()[:24]}"
     with contextlib.suppress(Exception):
         hit = await redis.get(cache)
         if hit is not None:
@@ -260,7 +268,11 @@ async def _face_check(
         raw = await storage.get(key)
         verdict = await make_body_check_provider(settings).check(image=raw, mime="image/jpeg")
     except Exception:  # noqa: BLE001 — нет снимка или проверки: фото не уходит
-        return "none"
+        return "unchecked"
+    if verdict.check != "done":
+        # Проверки не было (сбой Anthropic, кончились кредиты, выключатель): непроверенный снимок
+        # не уходит, и пропуск не кэшируется — следующая сборка проверит заново (security H-1).
+        return "unchecked"
     blocked = sorted(FACE_BLOCK & set(verdict.reasons))
     reason = blocked[0] if blocked else None
     with contextlib.suppress(Exception):
@@ -277,10 +289,56 @@ async def _drop_face(storage: StorageProvider, redis: Redis, copy_key: str | Non
         await redis.zrem(FACE_PENDING, copy_key)
 
 
+async def _face_allowed(sm: async_sessionmaker[AsyncSession], user_id: int) -> bool:
+    """Согласие на её фото — живое прямо сейчас: читается перед каждой генерацией, не один раз на
+    сборку. Отзыв в очереди, на тексте, на проверке или между попытками отрезает фото (H-2). Те же
+    условия, что у цели `mood_face`: своё согласие, трансграничное, не удалена, не демо (N2)."""
+    async with sm() as s:
+        user = await s.get(User, user_id)
+        return consent_gate.foreign_allowed(user, "mood_face")
+
+
+async def _note_face_request(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    build_id: int,
+    user_id: int,
+    request_id: str | None,
+) -> None:
+    """Задача, куда ушло её фото, — в журнал сборки, удачная или нет (M-4). Если согласие отозвали
+    или аккаунт удалили, пока задача шла, — просьба об удалении сразу: сводку тогда уже собрали."""
+    if not request_id:
+        return
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(MoodBuild)
+            .where(MoodBuild.id == build_id)
+            .values(
+                face_used=True,
+                face_request_ids=func.array_append(MoodBuild.face_request_ids, request_id[:64]),
+            )
+        )
+    if not await _face_allowed(sm, user_id):
+        await mood_builds.queue_delete_requests(redis, [request_id])
+
+
+def _idem(req_id: str, build_id: int, attempt: int) -> str:
+    """`Idempotency-Key` без наших id и ключа клиента — непрозрачный отпечаток, тот же на повторе
+    запуска (спека 2.3, security L-6)."""
+    return hashlib.sha256(f"{req_id}:{build_id}:{attempt}".encode()).hexdigest()[:32]
+
+
 async def _fail(
     sm: async_sessionmaker[AsyncSession], build_id: int, error: str
 ) -> MoodBuild | None:
     async with sm() as s, s.begin():
+        uid = await s.scalar(select(MoodBuild.user_id).where(MoodBuild.id == build_id))
+        if uid is None:
+            return None
+        # Порядок локов как у конца сборки и удаления аккаунта: сначала `mood:{uid}`, потом
+        # строка. Иначе удаление (держит `users`, ждёт сборку) и сбой (держит сборку, ждёт
+        # `users` по внешнему ключу) ловят дедлок (tester M-5).
+        await mood_builds.lock(s, uid)
         row = await s.get(MoodBuild, build_id, with_for_update=True)
         if row is None or row.status in ("done", "failed"):
             return None
@@ -382,6 +440,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         return
 
     face_copy: str | None = None
+    orphan: str | None = None
     started = time.monotonic()
     try:
         async with sm() as s:
@@ -400,6 +459,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                 and onboarding2_service.has_body_photo(user)
                 and not demo
                 and use_claude
+                and provider.name in FACE_PROVIDERS
             )
             # Дальше — без сессии: всё нужное забираем простыми значениями.
             inp = mood_input(profile, build, want_face)
@@ -455,6 +515,15 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         paid = 0
         try:
             for attempt in range(2):
+                if face_copy and not await _face_allowed(sm, user_id):
+                    # Выключила фото посреди сборки — дальше рисуем без неё (H-2).
+                    refs = [r for r in refs if r.url is None] or _board_refs(
+                        answers, 1, need_one=True
+                    )
+                    await _drop_face(storage, redis, face_copy)
+                    face_copy = None
+                    face_used = False
+                    face_skip = None
                 negative = written.negative + (
                     ", any text, any lettering, any logo" if attempt else ""
                 )
@@ -463,11 +532,13 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                     negative=negative,
                     refs=tuple(refs),
                     seed=seed + attempt,
-                    idem_key=f"{req_id}:{build_id}:{attempt}",
+                    idem_key=_idem(req_id, build_id, attempt),
                 )
                 try:
                     result = await provider.draw(req)
                 except ImageError as exc:
+                    if face_copy:
+                        await _note_face_request(sm, redis, build_id, user_id, exc.request_id)
                     if exc.charged:
                         paid += 1
                         await _record_gen(
@@ -482,6 +553,8 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                             plan,
                         )
                     raise
+                if face_copy:
+                    await _note_face_request(sm, redis, build_id, user_id, result.request_id)
                 paid += 1
                 await _record_gen(
                     sm, redis, settings, user_id, build_id, provider, result.cost_usd_micro, w, plan
@@ -520,6 +593,9 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         image, width, height = normalize_image(result.image)
         key = f"mood/{user_id}/{build_id}-{secrets.token_hex(6)}.jpg"
         await storage.put(key, image, "image/jpeg")
+        # До записи в БД картинка ничья: если конец сборки не запишется (дедлок с удалением
+        # аккаунта, обрыв), её не найдёт ни один свип — удаляем в обработчике (tester M-5).
+        orphan = key
 
         async with sm() as s, s.begin():
             await mood_builds.lock(s, user_id)
@@ -541,7 +617,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             row.provider_request_id = result.request_id
             row.face_used = face_used
             row.face_skip = face_skip
-            row.consent_v = settings.mood_face_consent_v if face_used else None
+            row.consent_v = consts.FACE_CONSENT_V if face_used else None
             row.gen_paid = paid
             row.finished_at = datetime.now(UTC)
             await mood_builds.count(s, row, w, plan)
@@ -563,6 +639,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                 },
                 actor=user_id,
             )
+        orphan = None
         await _notify_ready(sm, redis, user_id, build_id)
     except ImageError as exc:
         reason = exc.reason
@@ -581,6 +658,9 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             await _notify_failed(sm, user_id, build_id, reason)
     except Exception:
         _log.exception("mood build=%s crashed", build_id)
+        if orphan:
+            with contextlib.suppress(Exception):
+                await storage.delete(orphan)
         if await _fail(sm, build_id, "crash"):
             await _notify_failed(sm, user_id, build_id, "crash")
     finally:
@@ -625,16 +705,22 @@ def _t_bucket(secs: float) -> str:
 
 
 async def sweep_mood_stale(ctx: dict[str, Any]) -> int:
-    """Сборка дольше `mood_build_stale_sec` — `failed(timeout)` без списания (2.7)."""
-    settings = get_settings()
+    """Сборка дольше `mood_build_stale_sec` — `failed(timeout)` без списания (2.7). В очереди срок
+    идёт от постановки, в работе — от старта: худший путь воркера (текст, проверка, место, две
+    генерации с ожиданием) длиннее 300 с от постановки, и живую сборку убивало (tester L-7)."""
     sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
-    cutoff = datetime.now(UTC) - timedelta(seconds=settings.mood_build_stale_sec)
+    cutoff = datetime.now(UTC) - timedelta(seconds=consts.BUILD_STALE_SEC)
     async with sm() as s:
         stale = list(
             await s.scalars(
                 select(MoodBuild.id).where(
-                    MoodBuild.status.in_(mood_builds.LIVE_STATUSES),
-                    MoodBuild.created_at < cutoff,
+                    or_(
+                        and_(MoodBuild.status == "queued", MoodBuild.created_at < cutoff),
+                        and_(
+                            MoodBuild.status == "building",
+                            func.coalesce(MoodBuild.started_at, MoodBuild.created_at) < cutoff,
+                        ),
+                    )
                 )
             )
         )
@@ -692,8 +778,9 @@ async def mood_weekly(ctx: dict[str, Any]) -> int:
     settings = get_settings()
     sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
     redis: Redis = ctx.get("app_redis") or app_redis
+    storage: StorageProvider = ctx.get("storage") or make_storage(settings)
     async with sm() as s, s.begin():
-        await mood_builds.sweep_reports(s)
+        await mood_builds.sweep_reports(s, storage)
     try:
         ids = sorted(
             (r.decode() if isinstance(r, bytes) else str(r))

@@ -35,6 +35,7 @@ from arq import func
 from arq.worker import Worker
 
 from app.core.config import get_settings
+from app.services.mood import consts as mood_consts
 from app.workers.autopost import (
     autopost_gpt_image,
     autopost_packshot,
@@ -81,7 +82,7 @@ def _media_worker() -> Worker:
             # SWAP 2.0, волна 1 (§2.5): видео первого образа (fashn до четырёх минут).
             func(run_look_video, timeout=300),
             # Волна 5: коллаж мудборда (генерация у провайдера до двух минут, вся сборка до пяти).
-            func(run_mood_build, timeout=_settings.mood_build_stale_sec + 60),
+            func(run_mood_build, timeout=mood_consts.BUILD_STALE_SEC + 60),
         ],
         queue_name=_settings.arq_media_queue,
         redis_settings=WorkerSettings.redis_settings,

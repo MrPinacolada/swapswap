@@ -77,6 +77,7 @@ from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
 from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
 from app.services.images import process_image_async, read_upload_capped
+from app.services.mood import consts as mood_consts
 from app.services.storage import StorageProvider, storage_key
 
 router = APIRouter(tags=["users"])
@@ -686,7 +687,7 @@ async def submit_mood_face_consent(
         sm,
         user_id=user.id,
         granted=body.granted,
-        version=_settings.mood_face_consent_v,
+        version=mood_consts.FACE_CONSENT_V,
         platform=body.platform,
         doc_hash_pp=legal_service.document_hash("privacy"),
     )

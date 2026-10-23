@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import { getCollage, startCollage } from '../../api/style';
 import { getTryOnModel } from '../../api/wardrobe';
-import { MOOD, PaletteFrame, Recipe, recipeCards, STEP_LABEL } from '../../components/style/MoodParts';
+import { MOOD, PaletteFrame, PaletteMist, Recipe, recipeCards, STEP_LABEL } from '../../components/style/MoodParts';
 import { haptics } from '../../lib/haptics';
 import { failureCopy, isCollageOff, isLive, newReqId, nextDate } from '../../lib/moodCollage';
 import { askPushPrimer } from '../../lib/pushPrimer';
@@ -29,7 +29,7 @@ import type { RootStackParamList } from '../../navigation/types';
 import { useMoodLive } from '../../store/moodLive';
 import { useStyleTab } from '../../store/styleTab';
 import { font } from '../../theme';
-import type { CollageStep, StyleCollage } from '../../types/style';
+import type { CollageStep, StyleCollage, StyleCollageState } from '../../types/style';
 import { sendWs } from '../../ws/socket';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -78,7 +78,11 @@ export function MoodBuildScreen() {
     done.current = true;
     haptics.moment();
     void useStyleTab.getState().refresh();
-    nav.replace('MoodResult');
+    // Пришли с M11 («Нарисовать иначе»): вернуться на тот же M11 — он перечитает коллаж на
+    // фокусе, — а не класть второй сверху (tester 22.10, L-8).
+    const routes = nav.getState()?.routes ?? [];
+    if (routes[routes.length - 2]?.name === 'MoodResult') nav.goBack();
+    else nav.replace('MoodResult');
   }, [nav]);
 
   const fail = useCallback((error: string | null) => {
@@ -87,12 +91,14 @@ export function MoodBuildScreen() {
     void useStyleTab.getState().refresh();
   }, []);
 
-  /** Ответ сервера про НАШУ сборку: шаг, готово или сбой. Чужая готовая — наша не удалась. */
+  /** Ответ сервера про НАШУ сборку: шаг, готово или сбой. Чужая готовая — наша не удалась;
+   *  причину берём из `last_failed`, иначе пауза сервиса читалась бы общим «Не собрался»
+   *  (tester 22.10, L-9). */
   const apply = useCallback(
-    (c: StyleCollage | null, mine: number) => {
+    (c: StyleCollage | null, mine: number, lastFailed?: StyleCollageState['last_failed']) => {
       if (c == null) return;
       if (c.build_id !== mine) {
-        if (!isLive(c)) fail(null);
+        if (!isLive(c)) fail(lastFailed?.build_id === mine ? lastFailed.error : null);
         return;
       }
       if (c.status === 'done') finish();
@@ -157,7 +163,7 @@ export function MoodBuildScreen() {
     const tick = () =>
       getCollage()
         .then((st) => {
-          if (alive) apply(st.collage, buildId);
+          if (alive) apply(st.collage, buildId, st.last_failed);
         })
         .catch(() => undefined);
     void tick();
@@ -236,12 +242,13 @@ export function MoodBuildScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
         <StatusBar style="dark" />
+        <PaletteMist palette={palette} />
         <Header onLater={later} />
         <Text style={styles.title} accessibilityRole="header">
           Рисую твой мудборд
         </Text>
         <Recipe cards={cards} words={words} />
-        <PaletteFrame palette={palette} step={null} width={frameW} />
+        <PaletteFrame palette={palette} step={null} width={frameW} height={Math.round(frameW * 1.25)} />
         <View style={styles.card} accessibilityLiveRegion="polite">
           <Text style={styles.cardTitle}>{copy.title}</Text>
           <Text style={styles.cardBody}>{copy.body}</Text>
@@ -259,7 +266,7 @@ export function MoodBuildScreen() {
           <Pressable
             onPress={() => nav.goBack()}
             accessibilityRole="button"
-            style={({ pressed }) => [styles.ctaLine, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.ctaClose, pressed && styles.pressed]}
           >
             <Text style={styles.ctaLineText}>Закрыть</Text>
           </Pressable>
@@ -271,6 +278,7 @@ export function MoodBuildScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
       <StatusBar style="dark" />
+      <PaletteMist palette={palette} />
       <Header onLater={later} />
       <Text style={styles.title} accessibilityRole="header">
         Рисую твой мудборд
@@ -330,5 +338,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   ctaLineText: { fontFamily: font.semibold, fontSize: 16, color: MOOD.ink },
+  // Холст `MoodErrorCap`: единственное действие экрана — полноразмерная кнопка в рамке цвета текста.
+  ctaClose: {
+    height: 56,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderColor: MOOD.ink,
+    backgroundColor: MOOD.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   pressed: { opacity: 0.85 },
 });

@@ -27,6 +27,7 @@ from redis.asyncio import Redis
 from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.services.autopost import gpt_image
+from app.services.mood import consts
 
 _log = logging.getLogger("swap.mood.provider")
 
@@ -37,6 +38,9 @@ MAX_IMAGE_BYTES = 32 * 1024 * 1024
 #: Ссылка на загруженный в Higgsfield референс живёт у нас в кэше столько (их срок не указан).
 REF_URL_TTL_SEC = 12 * 3600
 _RETRYABLE = {500, 502, 503, 504}
+#: 400 на запуске — места под одновременные задачи кончились: ждать и повторить (3.2).
+BUSY_WAIT_SEC = 5.0
+BUSY_RETRIES = 3
 
 
 @dataclass(frozen=True)
@@ -182,14 +186,14 @@ class HiggsfieldProvider:
     sleep: Sleep = asyncio.sleep
     clock: Callable[[], float] = time.monotonic
     name: str = "higgsfield"
+    #: Модель, адрес и срок — константы (`consts`); eval и тесты подставляют свои.
+    model: str = consts.MODEL
+    base_url: str = consts.HIGGSFIELD_BASE_URL
+    timeout_sec: float = consts.GEN_TIMEOUT_SEC
     _estimates: dict[tuple[str, str, int], tuple[float, int]] = field(default_factory=dict)
 
-    @property
-    def model(self) -> str:
-        return self.settings.mood_image_model
-
     def _base(self) -> str:
-        return self.settings.higgsfield_base_url.rstrip("/")
+        return self.base_url.rstrip("/")
 
     def _headers(self, idem: str | None = None) -> dict[str, str]:
         h = {
@@ -246,7 +250,9 @@ class HiggsfieldProvider:
 
     async def estimate(self, req: DrawRequest) -> int:
         """Цена до запуска (`POST /estimate/<model>`), кэш на сутки по модели, разрешению и
-        числу референсов. Не ответили — 0: учёт подправит факт, генерация не встаёт."""
+        числу референсов. Суммы нет (сбой, у Flare — описание вместо числа) — запасная цена
+        `consts.USD_FALLBACK_MICRO`: на нуле суточный потолок молча выключался (security M-2).
+        Генерация на этом не встаёт."""
         ck = (self.model, req.resolution, len(req.refs))
         hit = self._estimates.get(ck)
         if hit and self.clock() - hit[0] < 86_400:
@@ -262,12 +268,13 @@ class HiggsfieldProvider:
             usd = _usd_micro(resp.json().get("usd")) if resp.status_code < 400 else 0
         except (httpx.HTTPError, ValueError):
             usd = 0
-        if usd:
-            self._estimates[ck] = (self.clock(), usd)
+        if not usd:
+            return consts.USD_FALLBACK_MICRO
+        self._estimates[ck] = (self.clock(), usd)
         return usd
 
     async def draw(self, req: DrawRequest) -> DrawResult:
-        timeout = float(self.settings.mood_gen_timeout_sec)
+        timeout = float(self.timeout_sec)
         async with self.client_factory(60.0) as client:
             urls = await self._urls(client, req)
             body = self._input(req, urls)
@@ -313,23 +320,33 @@ class HiggsfieldProvider:
         self, client: httpx.AsyncClient, body: Mapping[str, Any], idem: str
     ) -> tuple[str, str, str | None]:
         """Запуск с одним повтором на сеть и 5xx — с тем же `Idempotency-Key`, второго счёта нет.
-        Возвращает `(request_id, status, cancel_url)`."""
+        400 — у них кончились места под одновременные задачи: ждём 5 с, не больше трёх раз
+        (3.2; tester 22.10, M-3). Возвращает `(request_id, status, cancel_url)`."""
         reason = "transport"
-        for attempt in range(2):
-            if attempt:
-                await self.sleep(2.0)
+        net_retries = 0
+        busy_waits = 0
+        while True:
             try:
                 resp = await client.post(
                     f"{self._base()}/{self.model}", headers=self._headers(idem), json=dict(body)
                 )
             except httpx.TransportError as exc:
                 reason = f"transport:{type(exc).__name__}"
-                continue
-            if resp.status_code in _RETRYABLE:
-                reason = f"http_{resp.status_code}"
+                resp = None
+            if resp is None or resp.status_code in _RETRYABLE:
+                if resp is not None:
+                    reason = f"http_{resp.status_code}"
+                net_retries += 1
+                if net_retries > 1:
+                    raise ImageError(reason)
+                await self.sleep(2.0)
                 continue
             if resp.status_code == 400:
-                raise ImageError("busy")  # сверх лимита одновременных задач у них — 400 (3.2)
+                busy_waits += 1
+                if busy_waits > BUSY_RETRIES:
+                    raise ImageError("busy")
+                await self.sleep(BUSY_WAIT_SEC)
+                continue
             if resp.status_code == 403 and "not_enough_credits" in resp.text:
                 # Кончился баланс: не ключ, а деньги — владельцу другой сигнал (eval 22.10).
                 raise ImageError("credits")
@@ -349,7 +366,6 @@ class HiggsfieldProvider:
             cancel = data.get("cancel_url")
             status = str(data.get("status") or "queued")
             return rid, status, cancel if isinstance(cancel, str) else None
-        raise ImageError(reason)
 
     async def _status(self, client: httpx.AsyncClient, request_id: str) -> Mapping[str, Any]:
         try:
@@ -402,7 +418,7 @@ class OpenAIProvider:
 
     @property
     def model(self) -> str:
-        return self.settings.mood_openai_model
+        return consts.OPENAI_MODEL
 
     async def estimate(self, req: DrawRequest) -> int:
         # 1024×1536 medium ≈ 1584 токена выхода по $40/млн + вход; точнее — по факту `usage`.
@@ -425,16 +441,16 @@ class OpenAIProvider:
             ext = "png" if ref.mime == "image/png" else "jpg"
             files.append(("image[]", (f"ref_{i}.{ext}", await self._bytes(ref), ref.mime)))
         fields = {
-            "model": s.mood_openai_model,
+            "model": consts.OPENAI_MODEL,
             "prompt": f"{req.prompt}\nAvoid: {req.negative}",
             "size": "1024x1536",
-            "quality": s.mood_openai_quality,
+            "quality": consts.OPENAI_QUALITY,
             "output_format": "jpeg",
             "n": "1",
         }
         url = f"{s.openai_base_url.rstrip('/')}/v1/images/edits"
         try:
-            async with self.client_factory(float(s.mood_gen_timeout_sec)) as client:
+            async with self.client_factory(float(consts.GEN_TIMEOUT_SEC)) as client:
                 resp = await client.post(
                     url,
                     headers={"Authorization": f"Bearer {s.openai_api_key}"},
@@ -504,11 +520,13 @@ class StubProvider:
 
 
 def make_provider(settings: Settings, redis: Redis | None = None) -> MoodImageProvider | None:
-    """`None` — генерации нет (`off` или нет ключа): ручка отвечает `mood_unavailable`."""
+    """`None` — генерации нет (`off`, нет ключа, заглушка на проде): сборка отвечает
+    `mood_unavailable`, как и пишет стартовый гард. Склейка досок на проде тратила бы лимит на
+    не-коллаж (security 22.10, L-9)."""
     kind = settings.mood_image_provider
     if kind == "stub":
-        return StubProvider()
-    if kind == "higgsfield" and settings.higgsfield_credentials:
+        return None if settings.is_prod else StubProvider()
+    if kind == "higgsfield" and ":" in settings.higgsfield_credentials:
         return HiggsfieldProvider(settings, redis)
     if kind == "openai" and settings.openai_api_key:
         return OpenAIProvider(settings)

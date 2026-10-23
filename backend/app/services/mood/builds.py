@@ -28,6 +28,7 @@ from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import MoodBuild, MoodReport, StyleProfile
 from app.models.user import User
 from app.services import audit_service, consent_gate, entitlements, onboarding2_service
+from app.services.mood import consts
 from app.services.storage import StorageProvider
 
 _log = logging.getLogger("swap.mood")
@@ -112,7 +113,23 @@ async def _service_open(redis: Redis, settings: Settings) -> None:
         spent = int(await redis.get(usd_day_key()) or 0)
     except RedisError:
         return
-    if spent >= settings.mood_gen_usd_per_day * 1_000_000:
+    if spent >= consts.USD_PER_DAY * 1_000_000:
+        raise MoodUnavailable()
+
+
+async def _person_open(session: AsyncSession, settings: Settings, user_id: int) -> None:
+    """Платные генерации человека за сутки — и удачные, и брак (`mood_gen`). Сбой лимит не тратит,
+    поэтому без этого потолка фраза, провоцирующая буквы, сжигала суточный потолок сервиса за час
+    одной учёткой (security 22.10, M-1). Ответ — как у паузы сервиса: экран M10 «на паузе»."""
+    since = datetime.now(UTC) - timedelta(days=1)
+    n = await session.scalar(
+        select(func.count()).where(
+            FeatureUsage.feature == "mood_gen",
+            FeatureUsage.user_id == user_id,
+            FeatureUsage.created_at >= since,
+        )
+    )
+    if int(n or 0) >= consts.GEN_PER_USER_DAY:
         raise MoodUnavailable()
 
 
@@ -127,7 +144,7 @@ async def _demo_gate(redis: Redis, settings: Settings, user: User) -> None:
         count = int((await pipe.execute())[0])
     except RedisError as exc:
         raise MoodUnavailable() from exc
-    if count > settings.mood_demo_per_day:
+    if count > consts.DEMO_PER_DAY:
         raise RateLimited(3600)
 
 
@@ -166,6 +183,7 @@ async def create(
             "mood_build_busy", "Коллаж уже рисуется.", 409, details={"build_id": live.id}
         )
     await _service_open(redis, settings)
+    await _person_open(session, settings, user.id)
     rest, next_at = await left(session, user)
     if rest <= 0:
         raise AppError(
@@ -282,12 +300,19 @@ async def state(
     """`GET /style/collage`."""
     build = await current(session, user.id)
     rest, next_at = await left(session, user)
+    failed = await session.scalar(
+        select(MoodBuild)
+        .where(MoodBuild.user_id == user.id, MoodBuild.status == "failed")
+        .order_by(MoodBuild.id.desc())
+        .limit(1)
+    )
     return {
         "collage": await read(session, storage, settings, user, build) if build else None,
         "face_consent": user.mood_face_consent,
         "has_body_photo": onboarding2_service.has_body_photo(user),
         "gen_left": rest,
         "gen_next_at": next_at,
+        "last_failed": {"build_id": failed.id, "error": failed.error} if failed else None,
     }
 
 
@@ -347,13 +372,15 @@ async def prune(session: AsyncSession, storage: StorageProvider, user_id: int) -
     )
     done = [r for r in rows if r.status == "done"]
     keep = {r.collage_key for r in done[:2]}
+    reported = await reported_keys(session, user_id)
     removed = 0
     for r in rows:
         if r.collage_key in keep:
             continue
         key = r.collage_key
         r.collage_key = None
-        if key and key not in keep:
+        # Коллаж из жалобы живёт срок жалобы — превью в CRM (9.4); объект снимет `sweep_reports`.
+        if key and key not in keep and key not in reported:
             try:
                 await storage.delete(key)
                 removed += 1
@@ -380,18 +407,23 @@ async def collage_keys(session: AsyncSession, user_id: int) -> list[str]:
 
 
 async def face_request_ids(session: AsyncSession, user_id: int) -> list[str]:
-    """Id задач провайдера, где было её фото — для просьбы об удалении (4.4)."""
-    return [
-        rid
-        for rid in await session.scalars(
+    """Id всех задач провайдера, куда ушло её фото, — для просьбы об удалении (4.4). Из журнала
+    сборки (m17): брак, `nsfw` и сбои тоже, не только последняя попытка (гейты 22.10, M-4)."""
+    ids = set(
+        await session.scalars(
+            select(func.unnest(MoodBuild.face_request_ids)).where(MoodBuild.user_id == user_id)
+        )
+    )
+    ids |= set(
+        await session.scalars(
             select(MoodBuild.provider_request_id).where(
                 MoodBuild.user_id == user_id,
                 MoodBuild.face_used.is_(True),
                 MoodBuild.provider_request_id.is_not(None),
             )
         )
-        if rid
-    ]
+    )
+    return sorted(rid for rid in ids if rid)
 
 
 DELETE_REQUESTS_KEY = "mood:delete_requests"
@@ -408,10 +440,25 @@ async def queue_delete_requests(redis: Redis | None, request_ids: list[str]) -> 
         _log.warning("mood delete requests not queued: n=%d", len(request_ids))
 
 
+async def reported_keys(session: AsyncSession, user_id: int) -> set[str]:
+    """Ключи коллажей, на которые она пожаловалась: живут срок жалобы (9.4, tester L-3)."""
+    return {
+        k
+        for k in await session.scalars(
+            select(MoodReport.collage_key).where(
+                MoodReport.user_id == user_id, MoodReport.collage_key.is_not(None)
+            )
+        )
+        if k
+    }
+
+
 async def purge(session: AsyncSession, storage: StorageProvider, user_id: int) -> list[str]:
     """«Сбросить мудборд» (4.3): её сборки и их картинки. → ключи для удаления после коммита.
-    Лимит не возвращается: он в `feature_usage`."""
-    keys = await collage_keys(session, user_id)
+    Коллаж из жалобы остаётся на срок жалобы (9.4). Лимит не возвращается: он в
+    `feature_usage`."""
+    reported = await reported_keys(session, user_id)
+    keys = [k for k in await collage_keys(session, user_id) if k not in reported]
     await session.execute(delete(MoodBuild).where(MoodBuild.user_id == user_id))
     return keys
 
@@ -531,7 +578,35 @@ async def resolve(
     return row
 
 
-async def sweep_reports(session: AsyncSession, keep_days: int = 90) -> int:
+async def sweep_reports(
+    session: AsyncSession, storage: StorageProvider | None = None, keep_days: int = 90
+) -> int:
+    """Жалобы старше срока — вон, и коллажи из них, если на ключ больше не ссылается ни сборка,
+    ни другая жалоба (после «Сбросить» объект жил ради жалобы, 9.4)."""
     cutoff = datetime.now(UTC) - timedelta(days=keep_days)
+    old_keys = {
+        k
+        for k in await session.scalars(
+            select(MoodReport.collage_key).where(
+                MoodReport.created_at < cutoff, MoodReport.collage_key.is_not(None)
+            )
+        )
+        if k
+    }
     res = await session.execute(delete(MoodReport).where(MoodReport.created_at < cutoff))
+    if storage is not None and old_keys:
+        live = set(
+            await session.scalars(
+                select(MoodBuild.collage_key).where(MoodBuild.collage_key.in_(old_keys))
+            )
+        ) | set(
+            await session.scalars(
+                select(MoodReport.collage_key).where(MoodReport.collage_key.in_(old_keys))
+            )
+        )
+        for key in old_keys - live:
+            try:
+                await storage.delete(key)
+            except Exception:  # noqa: BLE001 — строка жалобы уже снята
+                _log.warning("mood report collage delete failed", exc_info=True)
     return int(res.rowcount or 0)  # type: ignore[attr-defined]

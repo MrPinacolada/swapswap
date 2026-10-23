@@ -1967,27 +1967,10 @@ class Settings(BaseSettings):
     # `higgsfield` — основной (решение 22.10), `openai` — запасной путь переключением env, `stub` —
     # дев и тесты (склейка её досок, без денег), `off` — сборки нет (503 `mood_unavailable`).
     mood_image_provider: Literal["higgsfield", "openai", "stub", "off"] = "off"
-    # Модель у провайдера: выбирает eval (шаг 10). Кандидаты Higgsfield с картинками на вход —
-    # `alibaba/qwen-image-3/edit`, `xai/grok-imagine-image-2.0`, `marketing-studio/image/flare`.
-    mood_image_model: str = "alibaba/qwen-image-3/edit"
     # SECRET: `key-id:key-secret`. Отдельный ключ dev и prod; env у backend и worker — оба.
+    # Модель, потолки, тайм-ауты и версия текста согласия — константы `app/services/mood/consts.py`
+    # (владелец 23.10: в env только то, что меняется от окружения).
     higgsfield_credentials: str = ""
-    higgsfield_base_url: str = "https://api.higgsfield.ai"
-    # Запасной путь OpenAI — свои модель и качество, не `autopost_gpt_image_*`.
-    mood_openai_model: str = "gpt-image-1"
-    mood_openai_quality: Literal["low", "medium", "high"] = "medium"
-    # Генерация: опрос до этого срока, потом отмена в очереди или «оплачено» в работе (3.2).
-    mood_gen_timeout_sec: int = Field(120, ge=20, le=600)
-    # Не больше N генераций одновременно на весь сервис: у Higgsfield около 4, сверх — 400 (3.4).
-    mood_gen_concurrency: int = Field(3, ge=1, le=10)
-    # Суточный потолок расхода на генерацию по всем, $ по оценке провайдера (решение 22.10).
-    mood_gen_usd_per_day: float = Field(5.0, ge=0.0)
-    # Сборка целиком: дольше — свип ставит `failed(timeout)` без списания (2.7).
-    mood_build_stale_sec: int = Field(300, ge=60)
-    # Демо-логин сторов: свой суточный потолок на общий аккаунт, всегда без её фото (5.5).
-    mood_demo_per_day: int = Field(3, ge=1)
-    # Версия текста экрана «Нарисовать с тобой?» (M10⁰): пишется в журнал согласий и в сборку.
-    mood_face_consent_v: str = "mf-1"
     # Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}:{position}` эти
     # секунды: пять запросов на каждую страницу ленты — лишнее, а профиль между страницами не
     # меняется. Ключи по позиции ленты (K-LEAK): детский профиль не течёт во взрослый.

@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
 import uuid
 from collections.abc import Sequence
 from typing import Final
@@ -249,6 +250,9 @@ async def prepare(
         cache = f"mood:share:mood:{user.id}:{build.id}"
         face = build.face_used
     else:
+        if not user.sun_sign:
+            # Как у `GET /stars/card`: без знака карты нет (tester 22.10, L-1 — было 500).
+            raise AppError("no_sign", "Знак ещё не указан.", 409)
         card = await stars_card.card(session, redis, storage, user)
         fp = hashlib.sha256(
             json.dumps(
@@ -291,3 +295,22 @@ async def prepare(
     except RedisError:
         pass
     return key, face
+
+
+async def purge_user(redis: Redis, user_id: int, kinds: Sequence[str]) -> list[str]:
+    """Картинки шеринга человека — для «Сбросить» (`mood`) и удаления аккаунта (оба вида), не
+    ждать суточного свипа: на картинке мудборда может быть её лицо (гейты 22.10, tester L-4,
+    security L-2). → ключи объектов для удаления после коммита; кэш повторов стирается.
+    Valkey лежит — остаётся суточный свип."""
+    keys: list[str] = []
+    try:
+        for kind in kinds:
+            async for raw in redis.scan_iter(match=f"mood:share:{kind}:{user_id}:*", count=500):
+                ck = raw.decode() if isinstance(raw, bytes) else str(raw)
+                val = await redis.get(ck)
+                if val:
+                    keys.append(val.decode() if isinstance(val, bytes) else str(val))
+                await redis.delete(ck)
+    except Exception:  # noqa: BLE001 — зовётся внутри удаления аккаунта: его не роняем
+        logging.getLogger("swap.mood").warning("mood share purge skipped: n=%d", len(keys))
+    return [k for k in keys if k.startswith("mood-share/")]

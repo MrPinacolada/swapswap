@@ -189,6 +189,8 @@ export interface StyleCollageState {
   has_body_photo: boolean;
   gen_left: number | null;
   gen_next_at: string | null;
+  /** Последняя неудачная сборка: M11 её не показывает, а M10 узнаёт причину своего сбоя. */
+  last_failed?: { build_id: number; error: string | null } | null;
 }
 
 export interface StyleCollageIn {

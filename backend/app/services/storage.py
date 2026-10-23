@@ -72,7 +72,9 @@ def is_public_key(key: str) -> bool:
 # Security L-3 (D-182): фото лица и фигуры из анкеты мудборда смотрит только супер-админ по
 # 10-минутной ссылке, и через 30 дней они удаляются. Годовой immutable-кэш оставлял бы копию в
 # кэше браузера CRM на год после удаления — здесь `no-store`.
-_NO_STORE_PREFIXES: tuple[str, ...] = ("moodboard/",)
+# Волна 5 (спека 4.1): коллаж, где может быть её лицо, картинка шеринга и копия её фото —
+# без кэша на диске клиента и браузера CRM (security 22.10, L-1; тот же класс, что D-182 L-3).
+_NO_STORE_PREFIXES: tuple[str, ...] = ("moodboard/", "mood/", "mood-share/", "mood-face/")
 
 
 def cache_control_for(key: str) -> str:

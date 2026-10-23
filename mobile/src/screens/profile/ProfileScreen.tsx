@@ -46,6 +46,7 @@ import { confirmDialog } from '../../store/dialog';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useShopSearchRecents } from '../../store/shopSearchRecents';
+import { useStyleTab } from '../../store/styleTab';
 import { useFeedbackUnread } from '../../store/feedback';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
@@ -104,6 +105,8 @@ export function ProfileScreen() {
   const city = useProfile((s) => s.district);
   const publicHidden = useProfile((s) => s.publicHidden);
   const moodFace = useProfile((s) => s.moodFaceConsent);
+  // Коллаж выключен на сервере — переключатель фото ни к чему не ведёт (tester 22.10, L-10).
+  const collageOff = useStyleTab((s) => s.collage === 'off');
   const refreshProfile = useProfile((s) => s.refresh);
   const applyUser = useProfile((s) => s.applyUser);
   const setDistrict = useProfile((s) => s.setDistrict);
@@ -732,7 +735,7 @@ export function ProfileScreen() {
             />
           </View>
 
-          {NEW_ACCENT ? (
+          {NEW_ACCENT && !collageOff ? (
             <>
               <View style={styles.dividerSet} />
               <View style={styles.setRow}>

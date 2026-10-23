@@ -782,8 +782,18 @@ async def features_grid(
     for feature in _MOOD_COST:
         for mo, micro in (await _usage_usd_by_month(session, feature)).items():
             mood_rub[mo] = mood_rub.get(mo, 0.0) + micro / 1e6 * fx.rate
+    # Засчитанная сборка пишется строкой с `calls=0` (вызовы — у `mood_gen`), поэтому сборки
+    # месяца — число строк, а не сумма `calls` (tester 22.10, M-2: было всегда 0).
+    mood_month = _msk_month(FeatureUsage.created_at)
     mood_calls = {
-        mo: v[0] for mo, v in (await _usage_tokens_by_month(session, "mood_build")).items()
+        str(mo): int(n or 0)
+        for mo, n in (
+            await session.execute(
+                select(mood_month, func.count())
+                .where(FeatureUsage.feature == "mood_build")
+                .group_by(mood_month)
+            )
+        ).all()
     }
     #: Фичи, у которых рубли месяца посчитаны точно, а не `вызовы × ставка`.
     exact_rub: dict[str, dict[str, float]] = {

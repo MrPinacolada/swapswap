@@ -19,6 +19,7 @@ from app.services.bg_removal import make_bg_removal_provider
 from app.services.body_photo import run_check_photo_sweep
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
+from app.services.mood import consts as mood_consts
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
 from app.workers.autopost import (
@@ -258,7 +259,7 @@ class WorkerSettings:
         func(autopost_gpt_image, timeout=gpt_image_job_timeout_sec(_settings)),
         # Волна 5: коллаж мудборда живёт в медиа-очереди (`run.py`), здесь — на переходное окно,
         # как у задач выше: попавшая в общую очередь задача не зависнет. Свой потолок времени.
-        func(run_mood_build, timeout=_settings.mood_build_stale_sec + 60),
+        func(run_mood_build, timeout=mood_consts.BUILD_STALE_SEC + 60),
         # Утренний пуш «Мудборд готов», если сборка закончилась в тихие часы (9.1).
         func(push_mood_ready, keep_result=0),
     ]

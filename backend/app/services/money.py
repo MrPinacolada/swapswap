@@ -45,6 +45,7 @@ from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import activity, fashn_credits
 from app.services.fx import FxRate
+from app.services.mood import consts as mood_consts
 
 #: Оценка выходных токенов одного vision-прохода: модель возвращает форс-тул с десятком коротких
 #: полей. Порядок величины проверяем фактическим usage, как только он накопится.
@@ -492,8 +493,8 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             what="текст и проверка на быстрой модели, картинка у провайдера генерации (оценка)",
             unit_rub=round(mood_build_rub_est(s, fx), 2),
             free="free — 3 сборки за 90 дней от регистрации, basic — 5 за период, pro — 5 в неделю",
-            cap=f"сервис — {s.mood_gen_usd_per_day:g} $ в сутки на всех; демо — "
-            f"{s.mood_demo_per_day} в сутки",
+            cap=f"сервис — {mood_consts.USD_PER_DAY:g} $ в сутки на всех; демо — "
+            f"{mood_consts.DEMO_PER_DAY} в сутки",
             # Весь запас окна (до 5) можно потратить за одни сутки — это и есть потолок в сутки.
             ceiling_rub=round(5 * mood_build_rub_est(s, fx), 2),
             ceiling_kind="day",

@@ -142,6 +142,8 @@ async def reset(
     # у провайдера (4.4), как при удалении аккаунта.
     face_ids = await mood_builds.face_request_ids(session, user.id)
     keys = await mood_builds.purge(session, storage, user.id)
+    # Картинки шеринга мудборда — сразу, а не суточным свипом (гейты 22.10, L-2 / L-4).
+    keys += await mood_share.purge_user(redis, user.id, ("mood",))
     await style_service.reset(session, redis, user.id)
     await session.commit()
     for key in keys:
@@ -223,9 +225,15 @@ async def collage_start(
     "/collage/restore", response_model=StyleCollageRead, dependencies=[Depends(_collage_on)]
 )
 async def collage_restore(
-    body: StyleCollageIn, user: ActiveUser, session: SessionDep, storage: StorageDep
+    body: StyleCollageIn,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    storage: StorageDep,
 ) -> StyleCollageRead:
-    """«Вернуть прежний» (6.3): без генерации и без счёта."""
+    """«Вернуть прежний» (6.3): без генерации и без счёта. Каждый вызов — новая строка сборки,
+    поэтому свой потолок в минуту (security 22.10, L-7)."""
+    await _rl(redis, f"rl:mood:restore:{user.id}", 10)
     settings = get_settings()
     row = await mood_builds.restore_prev(session, user, body.req_id)
     await mood_builds.prune(session, storage, user.id)

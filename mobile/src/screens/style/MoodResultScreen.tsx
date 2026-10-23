@@ -5,7 +5,7 @@
  * Коллаж 2:3 рисует нейросеть по её ответам (с ней на нём — по согласию `mood_face`). Реакция —
  * ♡ и 👎 значками в углу коллажа, как плитки Нити; «Поделиться» — единственная заливка; «Нарисовать
  * иначе» с остатком пересборок; «С моим фото | Без моего фото» — переключатель согласия, сборку не
- * тратит (бриф impeccable 22.10). Тихие ссылки: «Вернуть прежний», «Пожаловаться на коллаж».
+ * тратит (бриф impeccable 22.10). Тихая ссылка «Вернуть прежний»; жалоба — в шторке 👎 (23.10).
  *
  * Решения владельца 21.10 с волны 3 остаются: шапка как у профиля, слово меняется тапом по нему
  * (M11б), «изменить» и точки палитры не рисуем. Коллаж выключен на сервере (404) или ещё не
@@ -37,7 +37,7 @@ import {
   restoreCollage,
   setMoodFaceConsent,
 } from '../../api/style';
-import { MOOD } from '../../components/style/MoodParts';
+import { MOOD, PaletteMist } from '../../components/style/MoodParts';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { haptics } from '../../lib/haptics';
@@ -302,8 +302,16 @@ export function MoodResultScreen() {
   const liked = profile.reaction === 'like';
 
   return (
-    // Отдельная страница — шапка как у профиля: «‹» и заголовок (владелец 21.10), бумага фоном.
-    <Screen title="Твой мудборд" onBack={() => nav.goBack()} background={<View style={styles.paper} />}>
+    // Отдельная страница — шапка как у профиля: «‹» и заголовок (владелец 21.10), бумага с её палитрой фоном.
+    <Screen
+      title="Твой мудборд"
+      onBack={() => nav.goBack()}
+      background={
+        <View style={styles.paper}>
+          <PaletteMist palette={profile.palette.map((p) => p.hex)} />
+        </View>
+      }
+    >
       <StatusBar style="dark" />
       <ScrollView
         contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + 24 }]}
@@ -364,8 +372,8 @@ export function MoodResultScreen() {
             </View>
           ) : null}
         </View>
-        {image ? <Text style={styles.ai}>{skip ?? 'Иллюстрация ИИ, не точное отражение'}</Text> : null}
-        {image && skip ? <Text style={styles.aiSecond}>Иллюстрация ИИ, не точное отражение</Text> : null}
+        {/* Метку «Иллюстрация ИИ» под коллажем владелец 23.10 снял; метка на картинке шеринга остаётся. */}
+        {image && skip ? <Text style={styles.ai}>{skip}</Text> : null}
 
         <Text style={styles.words}>
           {profile.words.map((w, i) => (
@@ -423,17 +431,11 @@ export function MoodResultScreen() {
               })}
             </View>
 
-            {image ? (
+            {/* «Пожаловаться на коллаж» — в шторке 👎, не на странице (владелец 23.10). */}
+            {image && c?.has_prev ? (
               <View style={styles.quiet}>
-                {c?.has_prev ? (
-                  <Pressable onPress={() => void restore()} disabled={busy} accessibilityRole="button" style={styles.quietBtn}>
-                    <Text style={styles.link}>Вернуть прежний</Text>
-                  </Pressable>
-                ) : (
-                  <View />
-                )}
-                <Pressable onPress={openReport} accessibilityRole="button" style={styles.quietBtn}>
-                  <Text style={styles.quietMuted}>Пожаловаться на коллаж</Text>
+                <Pressable onPress={() => void restore()} disabled={busy} accessibilityRole="button" style={styles.quietBtn}>
+                  <Text style={styles.link}>Вернуть прежний</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -485,11 +487,10 @@ export function MoodResultScreen() {
           <View style={styles.rebuildRow}>
             <Text style={styles.rebuildNote}>{line ?? ''}</Text>
             <Pressable onPress={() => void draw('refine')} disabled={!canDraw} accessibilityRole="button" style={styles.quietBtn}>
-              <Text style={[styles.link, !canDraw && styles.offText]}>Пересобрать</Text>
+              <Text style={[styles.link, styles.linkBig, !canDraw && styles.offText]}>Пересобрать</Text>
             </Pressable>
           </View>
         ) : null}
-        {on ? <Text style={styles.caption}>Коллаж рисует нейросеть по твоим ответам</Text> : null}
         <Pressable onPress={() => void reset()} accessibilityRole="button" style={styles.resetBtn}>
           <Text style={styles.resetText}>Сбросить мудборд</Text>
         </Pressable>
@@ -537,9 +538,23 @@ export function MoodResultScreen() {
           <View style={styles.sheetRow}>
             <Text style={styles.rebuildNote}>{on && image ? (line ?? '') : ''}</Text>
             <Pressable onPress={() => void sendMeh(false)} accessibilityRole="button" style={styles.quietBtn}>
-              <Text style={styles.link}>Только отметить</Text>
+              <Text style={[styles.link, styles.linkBig]}>Только отметить</Text>
             </Pressable>
           </View>
+          {/* Жалоба обязана быть в приложении (Google Play, AI-Generated Content; гейт legal 22.10):
+              со страницы она ушла сюда, к остальному «не то». */}
+          {image ? (
+            <Pressable
+              onPress={() => {
+                mehSheet.current?.dismiss();
+                openReport();
+              }}
+              accessibilityRole="button"
+              style={styles.reportLink}
+            >
+              <Text style={styles.quietMuted}>Пожаловаться на коллаж</Text>
+            </Pressable>
+          ) : null}
         </BottomSheetView>
       </BottomSheetModal>
 
@@ -604,7 +619,7 @@ export function MoodResultScreen() {
                 onPress={() => void sendReport()}
                 disabled={!report || (report === 'other' && !reportText.trim())}
                 accessibilityRole="button"
-                style={[styles.cta, (!report || (report === 'other' && !reportText.trim())) && styles.shareOff]}
+                style={[styles.cta, styles.ctaReport, (!report || (report === 'other' && !reportText.trim())) && styles.shareOff]}
               >
                 <Text style={styles.ctaText}>Отправить</Text>
               </Pressable>
@@ -684,7 +699,7 @@ const styles = StyleSheet.create({
   scroll: { paddingHorizontal: 24 },
   full: { width: '100%', height: '100%' },
   stale: {
-    marginTop: 12,
+    marginTop: 4,
     minHeight: 48,
     paddingLeft: 14,
     paddingRight: 6,
@@ -719,7 +734,6 @@ const styles = StyleSheet.create({
   },
   busy: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(243,238,231,0.6)', alignItems: 'center', justifyContent: 'center' },
   ai: { marginTop: 8, marginHorizontal: 2, fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: MOOD.muted },
-  aiSecond: { marginHorizontal: 2, fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: MOOD.muted },
   words: { marginTop: 12, fontFamily: font.bold, fontSize: 22, lineHeight: 26, color: MOOD.ink },
   share: {
     marginTop: 16,
@@ -772,14 +786,18 @@ const styles = StyleSheet.create({
   quiet: { marginTop: 4, flexDirection: 'row', justifyContent: 'space-between' },
   quietBtn: { minHeight: 44, justifyContent: 'center' },
   link: { fontFamily: font.semibold, fontSize: 14, color: MOOD.rose },
+  // Холст: «Пересобрать» у остатка и «Только отметить» в шторке — 15, «Вернуть прежний» — 14.
+  linkBig: { fontSize: 15 },
   quietMuted: { fontFamily: font.semibold, fontSize: 14, color: MOOD.muted },
+  reportLink: { alignSelf: 'center', minHeight: 44, justifyContent: 'center' },
   rule: { marginTop: 22, height: 1, backgroundColor: MOOD.line },
   shopHead: { marginTop: 12, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   shopTitle: { flex: 1, fontFamily: font.semibold, fontSize: 14, lineHeight: 18, color: MOOD.muted },
   shopTiles: { marginTop: 2, flexDirection: 'row', gap: 10 },
+  // Низ M11 плотнее волны 3 на 40 px (холст v97): плитки 88×88, строки «Уточнить» 52.
   tile: {
     width: 88,
-    height: 110,
+    height: 88,
     borderRadius: 14,
     backgroundColor: MOOD.surface,
     borderWidth: 1,
@@ -791,27 +809,26 @@ const styles = StyleSheet.create({
   refineTitle: { marginTop: 24, fontFamily: font.bold, fontSize: 18, lineHeight: 23, color: MOOD.ink },
   refineBody: { marginTop: 4, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: MOOD.muted },
   refine: { marginTop: 10, borderRadius: 16, backgroundColor: MOOD.surface, borderWidth: 1, borderColor: MOOD.line, overflow: 'hidden' },
-  refineRow: { minHeight: 56, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  refineRow: { minHeight: 52, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
   refineLine: { borderBottomWidth: 1, borderBottomColor: MOOD.line },
   refineRowTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: MOOD.ink },
   refineRowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 17, color: MOOD.muted },
   rebuildRow: { marginTop: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   rebuildNote: { flex: 1, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MOOD.muted },
-  caption: { marginTop: 2, textAlign: 'center', fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: MOOD.muted },
   resetBtn: { marginTop: 8, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   resetText: { fontFamily: font.regular, fontSize: 13, color: MOOD.muted },
   sheetBg: { backgroundColor: MOOD.surface },
   sheet: { paddingHorizontal: 24, paddingTop: 6 },
   sheetTitle: { fontFamily: font.bold, fontSize: 20, lineHeight: 26, color: MOOD.ink },
-  sheetBody: { marginTop: 4, marginBottom: 6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: MOOD.muted },
+  sheetBody: { marginTop: 6, marginBottom: 6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: MOOD.muted },
   sheetRow: { marginTop: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   chips: { marginTop: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 13, borderWidth: 1, borderColor: MOOD.line, backgroundColor: MOOD.surface, justifyContent: 'center' },
   chipOn: { backgroundColor: MOOD.dark, borderColor: MOOD.dark },
   chipText: { fontFamily: font.semibold, fontSize: 14, color: MOOD.ink },
   chipOnText: { color: MOOD.surface },
-  // Холст `MoodWordsSheet`: ручка цвета линии, как у остальных шторок, а не системная серая.
-  sheetHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: color.line },
+  // Холст `MoodWordsSheet`, `MoodMeh`: ручка тёплая `#d8c9cf`, а не системная серая.
+  sheetHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#d8c9cf' },
   radio: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12 },
   radioLine: { borderTopWidth: 1, borderTopColor: MOOD.line },
   radioDot: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: '#b9aab1' },
@@ -847,6 +864,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
   },
   cta: { marginTop: 16, height: 56, borderRadius: 13, backgroundColor: MOOD.dark, alignItems: 'center', justifyContent: 'center' },
+  ctaReport: { marginTop: 12 },
   ctaText: { fontFamily: font.semibold, fontSize: 16, color: '#ffffff' },
   ctaLine: {
     marginTop: 18,
