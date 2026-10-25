@@ -493,6 +493,9 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         slots = REF_SLOTS.get(provider.model, 16)
         refs: list[RefImage] = []
         face_reason: str | None = None
+        if want_face and not await _face_allowed(sm, user_id):
+            # Отозвала, пока писался текст: снимок не уходит и на проверку (security M3, волна 7).
+            want_face = False
         if want_face and tryon_key:
             face_reason = await _face_check(settings, storage, redis, tryon_key)
             if face_reason is None:

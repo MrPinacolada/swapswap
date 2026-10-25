@@ -4,7 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { listTextTemplates, updateTextTemplate, type AutopostKind, type AutopostTextTemplate } from '../api/autopost'
 import { EmptyState, PageHeader, SubNav } from '../components/ui'
-import { AUTOPOST_KINDS, AUTOPOST_SUBNAV, KIND_LABEL, captionLength, fmtMsk, isAutopostKind } from '../lib/autopost'
+import { AUTOPOST_SUBNAV, offeredKinds, KIND_LABEL, captionLength, fmtMsk, isAutopostKind } from '../lib/autopost'
 import { plural } from '../lib/format'
 import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
@@ -31,7 +31,7 @@ const busyId = ref<number | null>(null)
 
 /** Вкладки видов: «Звёзды» — как в подменю раздела (§18.7). */
 const kindTabs = computed(() =>
-  AUTOPOST_KINDS.map((k) => ({ key: k, label: k === 'zodiac_look' ? 'Звёзды' : KIND_LABEL[k] })),
+  offeredKinds().map((k) => ({ key: k, label: k === 'zodiac_look' ? 'Звёзды' : KIND_LABEL[k] })),
 )
 const activeCount = computed(() => rows.value.filter((r) => r.is_active).length)
 

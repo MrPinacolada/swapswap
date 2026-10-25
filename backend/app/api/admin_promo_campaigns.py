@@ -9,9 +9,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
-from app.api.deps import SessionDep, SessionmakerDep, SuperAdminUser
+from app.api.deps import SessionDep, SessionmakerDep, SuperAdminUser, require_darom_enabled
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import client_ip
@@ -55,7 +55,13 @@ def _row(r: svc.Row, now: datetime) -> PromoCampaignRow:
     )
 
 
-@router.post("", response_model=PromoCampaignCreatedOut, status_code=status.HTTP_201_CREATED)
+# Волна 7 (security L5): выпуск кодов на баллы — только при живом Даром; отзыв доступен всегда.
+@router.post(
+    "",
+    response_model=PromoCampaignCreatedOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_darom_enabled)],
+)
 async def create_campaign(
     body: PromoCampaignCreateIn,
     mod: SuperAdminUser,

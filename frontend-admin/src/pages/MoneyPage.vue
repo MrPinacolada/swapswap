@@ -23,6 +23,8 @@ const TABS: { key: string; label: string }[] = [
   { key: 'hours', label: 'Часы' },
   // Волна 6: доступ на 30 дней — выручка по тарифам, продлившие, маржа, лимит НПД.
   { key: 'access', label: 'Доступ' },
+  // Волна 7: расход тарифов против заложенного — окупаются ли Basic и Pro.
+  { key: 'budgets', label: 'Бюджеты' },
 ]
 
 const route = useRoute()
@@ -52,6 +54,7 @@ const views = {
   features: defineAsyncComponent(() => import('../components/money/FeaturesTab.vue')),
   hours: defineAsyncComponent(() => import('../components/money/HoursTab.vue')),
   access: defineAsyncComponent(() => import('../components/money/AccessTab.vue')),
+  budgets: defineAsyncComponent(() => import('../components/money/BudgetsTab.vue')),
 } as const
 const view = computed(() => views[tab.value as keyof typeof views])
 

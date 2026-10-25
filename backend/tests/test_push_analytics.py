@@ -20,7 +20,7 @@ def _auth(uid: int) -> dict[str, str]:
 
 async def _user(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone)
+        u = User(phone=phone, trans_border_consent=True)  # волна 7 (L7): токен — с согласием
         s.add(u)
         await s.flush()
         return u.id

@@ -5,6 +5,7 @@ document API; neuro prod-guards (D-29)."""
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -193,7 +194,15 @@ async def test_geo_consent_withdrawal_purges_item_geo(
 
 async def _user(sm: async_sessionmaker[AsyncSession], phone: str, *, trans_border: bool) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, name="Аня", district="Хамовники", trans_border_consent=trans_border)
+        # Волна 7 (M1): точечная выдача требует базового согласия — у пользователей оно есть.
+        u = User(
+            phone=phone,
+            name="Аня",
+            district="Хамовники",
+            trans_border_consent=trans_border,
+            consent_given_at=datetime.now(UTC),
+            consent_version=get_settings().consent_version,
+        )
         s.add(u)
         await s.flush()
         return u.id

@@ -79,9 +79,12 @@ function logout(): void {
           {{ moneyBadge.pendingHours }}
         </span>
       </RouterLink>
-      <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
-      <RouterLink class="nav-link" to="/neuro-audit">Вердикты нейронки</RouterLink>
-      <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
+      <!-- Волна 7 (4.2): разделы Даром прячутся при выключенном Даром (гард уводит и прямой адрес). -->
+      <template v-if="!auth.daromOff">
+        <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
+        <RouterLink class="nav-link" to="/neuro-audit">Вердикты нейронки</RouterLink>
+        <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
+      </template>
       <!-- D-175/D-176: посты в Telegram-канал. Подсвечен на всех подстраницах раздела. -->
       <RouterLink
         class="nav-link"
@@ -95,7 +98,7 @@ function logout(): void {
       <RouterLink class="nav-link" to="/users">Люди</RouterLink>
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>
-      <RouterLink class="nav-link" to="/pickup-requests">Заявки на вывоз</RouterLink>
+      <RouterLink v-if="!auth.daromOff" class="nav-link" to="/pickup-requests">Заявки на вывоз</RouterLink>
       <!-- «Твой мудборд»: анкеты с лендинга /mood. Подсвечен и на карточке анкеты. -->
       <RouterLink
         class="nav-link"
@@ -107,7 +110,7 @@ function logout(): void {
       <!-- D-151 / D-166: промокоды на баллы, одноразовые и для листовок (только владелец). Пункт
            подсвечен на обеих вкладках раздела. -->
       <RouterLink
-        v-if="auth.isSuperadmin"
+        v-if="auth.isSuperadmin && !auth.daromOff"
         class="nav-link"
         :class="{ 'router-link-active': route.path.startsWith('/promo-') }"
         to="/promo-codes"
@@ -116,7 +119,7 @@ function logout(): void {
       </RouterLink>
       <!-- D-0.36: магазины-партнёры (SWAP Shop) и очередь узлов категорий. -->
       <RouterLink class="nav-link" to="/shop/stores">Магазины</RouterLink>
-      <RouterLink class="nav-link" to="/seed-accounts">Посевные аккаунты</RouterLink>
+      <RouterLink v-if="!auth.daromOff" class="nav-link" to="/seed-accounts">Посевные аккаунты</RouterLink>
       <RouterLink class="nav-link" to="/analytics">Аналитика</RouterLink>
       <RouterLink class="nav-link" to="/notify-targets">Уведомления</RouterLink>
       <RouterLink class="nav-link" to="/passkeys">Ключи входа</RouterLink>

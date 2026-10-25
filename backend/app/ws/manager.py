@@ -22,6 +22,8 @@ from redis.asyncio import Redis
 from starlette.websockets import WebSocket
 
 _FANOUT_CHANNEL = "ws:fanout"
+#: Служебное событие шины: закрыть сокеты человека (клиенту не уходит).
+_CLOSE = "_close"
 _log = logging.getLogger("swap.ws")
 
 
@@ -74,8 +76,19 @@ class ConnectionManager:
         else:
             await self._deliver_local(user_id, message)
 
+    async def close_user(self, user_id: int) -> None:
+        """Закрыть все сокеты человека во всех процессах: удаление аккаунта (волна 7, 1.5, security
+        L2). Токен проверяется только на рукопожатии, поэтому открытый сокет иначе жил бы дальше."""
+        await self.send_to_user(user_id, {"type": _CLOSE})
+
     async def _deliver_local(self, user_id: int, message: dict[str, Any]) -> None:
         """Best-effort fanout to all of a user's live sockets IN THIS PROCESS. Drops dead ones."""
+        if message.get("type") == _CLOSE:
+            for ws in list(self._rooms.get(user_id, ())):
+                with contextlib.suppress(Exception):
+                    await ws.close(code=4001)
+                self.disconnect(user_id, ws)
+            return
         dead: list[WebSocket] = []
         for ws in list(self._rooms.get(user_id, ())):
             try:

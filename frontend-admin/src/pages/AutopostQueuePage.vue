@@ -17,7 +17,7 @@ import { ApiError } from '../api/client'
 import PostCard from '../components/autopost/PostCard.vue'
 import { EmptyState, PageHeader, Pager, SubNav, type SubNavItem } from '../components/ui'
 import {
-  AUTOPOST_KINDS,
+  offeredKinds,
   AUTOPOST_SUBNAV,
   KIND_LABEL,
   gptImagePending,
@@ -98,7 +98,7 @@ const hasNext = computed(() => page.value * LIMIT < total.value)
 /** Фильтр вида: «Звёзды» — как вкладка раздела, чтобы одно слово значило одно и то же. */
 const KIND_FILTERS: { v: AutopostKind | 'all'; l: string }[] = [
   { v: 'all', l: 'Все' },
-  ...AUTOPOST_KINDS.map((k) => ({ v: k, l: k === 'zodiac_look' ? 'Звёзды' : KIND_LABEL[k] })),
+  ...offeredKinds().map((k) => ({ v: k, l: k === 'zodiac_look' ? 'Звёзды' : KIND_LABEL[k] })),
 ]
 
 async function load(silent = false): Promise<void> {

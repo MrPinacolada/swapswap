@@ -2,17 +2,45 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { getUserConsents } from '../api/access'
 import { banUser, getUser, unbanUser } from '../api/users'
 import AccessBlock from '../components/AccessBlock.vue'
 import { fmtDate } from '../lib/format'
+import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
-import type { AdminUserDetail, ItemStatus } from '../types'
+import type { AdminConsentRow, AdminUserDetail, ItemStatus } from '../types'
 
 const route = useRoute()
 const router = useRouter()
 const id = Number(route.params.id)
 
 const user = ref<AdminUserDetail | null>(null)
+// Волна 7 (4.4): журнал согласий — что, когда, платформа, версия текста. `null` — не загрузился.
+const consents = ref<AdminConsentRow[] | null>(null)
+const PURPOSES: { key: keyof AdminConsentRow; label: string }[] = [
+  { key: 'trans_border', label: 'За рубежом' },
+  { key: 'geo', label: 'Гео' },
+  { key: 'telegram', label: 'Telegram' },
+  { key: 'mood_face', label: 'Фото в коллаже' },
+  { key: 'tryon', label: 'Примерка' },
+]
+/** «25.10.2026, 14:03» — с годом: журнал хранится три года. */
+function when(iso: string): string {
+  return new Date(iso).toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+/** Что изменилось относительно предыдущей (более старой) строки: журнал пишет флаги всех целей. */
+function changed(i: number, key: keyof AdminConsentRow): boolean {
+  const rows = consents.value
+  if (!rows) return false
+  const prev = rows[i + 1]
+  return prev == null || prev[key] !== rows[i]![key]
+}
 const loading = ref(true)
 const busy = ref(false)
 const days = ref(30)
@@ -56,7 +84,12 @@ async function load(): Promise<void> {
     loading.value = false
   }
 }
-onMounted(load)
+onMounted(() => {
+  void load()
+  getUserConsents(id)
+    .then((r) => (consents.value = r))
+    .catch(() => (consents.value = null))
+})
 
 async function ban(): Promise<void> {
   const u = user.value
@@ -154,19 +187,20 @@ async function unban(): Promise<void> {
     </div>
 
     <div class="grid">
-      <div class="card stat">
+      <!-- Волна 7 (4.2): баллы, сделки и рейтинг — Даром; при выключенном Даром их нет. -->
+      <div v-if="!auth.daromOff" class="card stat">
         <div class="stat-label">Баллы</div>
         <div class="stat-value">{{ user.points }}</div>
         <div class="muted">заморожено {{ user.points_held }} · занято заявками {{ user.points_committed }}</div>
       </div>
-      <div class="card stat">
+      <div v-if="!auth.daromOff" class="card stat">
         <div class="stat-label">Сделки</div>
         <div class="stat-value">{{ user.deals_done }}</div>
         <div class="muted">
           сейчас {{ user.deals_live }}<span v-if="user.deals_disputed"> · споров {{ user.deals_disputed }}</span>
         </div>
       </div>
-      <div class="card stat">
+      <div v-if="!auth.daromOff" class="card stat">
         <div class="stat-label">Рейтинг</div>
         <div class="stat-value">{{ user.rating.toFixed(1) }}</div>
         <div class="muted">штраф {{ user.rating_penalty.toFixed(1) }}</div>
@@ -190,6 +224,37 @@ async function unban(): Promise<void> {
     <!-- Волна 6: доступ на 30 дней — сроки, расход, ручной период, расчёт возврата. -->
     <AccessBlock :user-id="user.id" />
 
+    <h2 class="section">Журнал согласий <span v-if="consents" class="muted">{{ consents.length }}</span></h2>
+    <!-- Только чтение: ответить на обращение о данных и разобрать спор о согласии. Изменившаяся
+         цель в строке выделена — журнал пишет флаги всех целей на момент каждого изменения. -->
+    <div v-if="consents == null" class="empty">Журнал не загрузился.</div>
+    <div v-else-if="!consents.length" class="empty">Записей нет.</div>
+    <div v-else class="card consent-log">
+      <table class="t">
+        <thead>
+          <tr>
+            <th>Когда</th>
+            <th v-for="p in PURPOSES" :key="p.key">{{ p.label }}</th>
+            <th>Платформа</th>
+            <th>Версия текста</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(r, i) in consents" :key="`${r.created_at}-${i}`">
+            <td class="nowrap" :title="r.created_at">{{ when(r.created_at) }}</td>
+            <td v-for="p in PURPOSES" :key="p.key">
+              <span class="badge" :class="[r[p.key] ? 'green' : 'grey', { hot: changed(i, p.key) }]">
+                {{ r[p.key] ? 'да' : 'нет' }}
+              </span>
+            </td>
+            <td>{{ r.platform ?? '—' }}</td>
+            <td class="mono">{{ r.consent_version ?? '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <template v-if="!auth.daromOff">
     <h2 class="section">Вещи <span class="muted">{{ user.items.length }}</span></h2>
     <!-- ВСЕХ статусов, включая отклонённые: в карточку заходят, когда с человеком что-то не так,
          и «десять вещей подряд отклонены модерацией» — как раз тот ответ, за которым пришли. -->
@@ -207,10 +272,37 @@ async function unban(): Promise<void> {
         </div>
       </div>
     </div>
+    </template>
   </template>
 </template>
 
 <style scoped>
+.consent-log {
+  overflow-x: auto;
+  padding: 0 12px;
+}
+.t {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.t th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 8px 8px 6px 0;
+}
+.t td {
+  padding: 8px 8px 8px 0;
+  border-top: 1px solid var(--line);
+}
+.nowrap {
+  white-space: nowrap;
+}
+.hot {
+  outline: 2px solid var(--ink, #272128);
+  outline-offset: 1px;
+}
 .head {
   display: flex;
   gap: 16px;

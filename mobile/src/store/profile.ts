@@ -7,6 +7,7 @@ import {
   markHintSeen as postHintSeen,
 } from '../api/users';
 import type { UserHint } from '../types/shopApi';
+import type { Fit } from '../types/onboarding';
 import type { OnboardingFacts, User } from '../types/user';
 import { useAuth } from './auth';
 
@@ -55,6 +56,12 @@ interface ProfileState {
   publicHidden: boolean;
   /** Волна 5: её фото в коллаже мудборда. `null` — ещё не решала (или старый бэк). */
   moodFaceConsent: boolean | null;
+  /** Волна 7: «Образ на мне каждое утро». */
+  dailyOnMe: boolean;
+  /** Волна 7: телефон для строки «Выйти» (маска) и мерки для сетки профиля 2.0. */
+  phone: string | null;
+  fit: Fit | null;
+  setFit: (fit: Fit) => void;
   /** Баннер «сердечко ≠ заявка» (gates 2026-08-12). Default TRUE (fail-safe): пока /users/me
    * не ответил или бэк поля не шлёт, баннер не показываем — «не показать» дешевле, чем
    * показывать на каждом свайпе при рассинхроне. Сервер — единственный источник false. */
@@ -128,6 +135,9 @@ export const useProfile = create<ProfileState>((set, get) => ({
   telegramConsent: false,
   publicHidden: false,
   moodFaceConsent: null,
+  dailyOnMe: true,
+  phone: null,
+  fit: null,
   favoriteHintSeen: true,
   requestHintSeen: true,
   dailyLookPromoDue: false,
@@ -150,6 +160,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
     }
   },
   setDistrict: (district) => set({ district }),
+  setFit: (fit) => set({ fit }),
   markFavoriteHintSeen: () => {
     if (get().favoriteHintSeen) return;
     hintLatchUserId = get().userId;
@@ -194,6 +205,9 @@ export const useProfile = create<ProfileState>((set, get) => ({
       telegramConsent: me.telegram_consent,
       publicHidden: me.public_hidden,
       moodFaceConsent: me.mood_face_consent ?? null,
+      dailyOnMe: me.daily_on_me_enabled ?? true,
+      phone: me.phone ?? null,
+      fit: me.fit ?? null,
       // Только явный false открывает показ; undefined (старый бэк) = «видел» (fail-safe);
       // локальная защёлка этой сессии бьёт отставший сервер.
       favoriteHintSeen: me.id === hintLatchUserId || me.favorite_hint_seen !== false,

@@ -11,6 +11,7 @@ import { useAuth } from '../../store/auth';
 import { useConsent } from '../../store/consent';
 import { color, font, radius, space, type as textStyle } from '../../theme';
 import type { ConsentIn } from '../../types/legal';
+import { registerForPush } from '../../lib/registerForPush';
 
 /** RN Platform.OS is broader than the API enum; only these three are valid consent platforms. */
 function consentPlatform(): ConsentIn['platform'] {
@@ -59,6 +60,8 @@ export function ConsentGate() {
         tos: true,
         platform: consentPlatform(),
       });
+      // Токен пушей без согласия сервер не хранит (волна 7): отправить его заново сейчас.
+      if (flags.trans_border) void registerForPush({ force: true });
       setConsentRequired(false); // RootNavigator advances to Onboarding/Tabs reactively
     } catch (e) {
       if (e instanceof ApiClientError && e.code === 'consent_version_mismatch') {

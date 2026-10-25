@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { getMoneyFeatures } from '../../api/money'
 import { fmtDate } from '../../lib/format'
@@ -43,7 +44,11 @@ const breakdown = ref(false)
  *  Стартовое значение — по часам устройства; после ответа бэка (15 M6) — его `months`:
  *  1-го числа в другом часовом поясе локальный месяц мог не входить в список, и ни один чип
  *  не был активен. */
-const month = ref(lastCompletedMonth())
+const qMonth = useRoute().query.month
+// Волна 7: из «Бюджетов» приходят с `?month=` — тот же месяц, что смотрели там.
+const month = ref(
+  typeof qMonth === 'string' && /^\d{4}-\d{2}$/.test(qMonth) ? qMonth : lastCompletedMonth(),
+)
 
 const d = computed(() => block.data)
 const months = computed(() => d.value?.months ?? [])

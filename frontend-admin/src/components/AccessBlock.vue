@@ -35,7 +35,12 @@ const STATE: Record<AdminPeriod['state'], { label: string; cls: string }> = {
   ended: { label: 'закончился', cls: 'grey' },
   revoked: { label: 'отозван', cls: 'danger' },
 }
-const REVOKE = { refund: 'возврат', converted: 'пересчитан в Pro', manual: 'вручную' } as const
+const REVOKE = {
+  refund: 'возврат',
+  converted: 'пересчитан в Pro',
+  manual: 'вручную',
+  deleted: 'аккаунт удалён',
+} as const
 const REASONS = [
   { key: 'store_review', label: 'Демо для ревью сторов' },
   { key: 'downtime', label: 'Компенсация простоя' },

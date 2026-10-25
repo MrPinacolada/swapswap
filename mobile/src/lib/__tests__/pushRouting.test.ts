@@ -140,3 +140,20 @@ describe('SWAP 2.0: волна 3 — фоновая примерка и пуши
     expect(routeForPush('shop:taste_drop', 42, off)).toEqual({ kind: 'feed' });
   });
 });
+
+describe('SWAP 2.0: волна 7 — Даром-пуши без экранов Даром', () => {
+  it('уже доставленные `deal:*` и `item:*` в 2.0 ведут на «Сегодня»', () => {
+    const on = { newAccent: true };
+    expect(routeForPush('deal:accepted', 3, on)).toEqual({ kind: 'today' });
+    expect(routeForPush('deal:message', 3, on)).toEqual({ kind: 'today' });
+    expect(routeForPush('item:moderated:active', 8, on)).toEqual({ kind: 'today' });
+    expect(routeForPush('item:watched', 8, on)).toEqual({ kind: 'today' });
+  });
+
+  it('в 1.x — как раньше: сделки и «Моя одежда»; ответ команды и офлайн-свопы не тронуты', () => {
+    expect(routeForPush('deal:accepted', 3)).toEqual({ kind: 'deals' });
+    expect(routeForPush('item:watched', 8)).toEqual({ kind: 'myItems' });
+    expect(routeForPush('feedback:replied', 0, { newAccent: true })).toEqual({ kind: 'feedback' });
+    expect(routeForPush('event:updated', 4, { newAccent: true })).toEqual({ kind: 'event', eventId: 4 });
+  });
+});

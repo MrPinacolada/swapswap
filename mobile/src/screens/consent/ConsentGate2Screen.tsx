@@ -12,6 +12,7 @@ import { useAuth } from '../../store/auth';
 import { useConsent } from '../../store/consent';
 import { entryPlatform } from '../../store/entryConsent';
 import { color, font, space } from '../../theme';
+import { registerForPush } from '../../lib/registerForPush';
 
 /**
  * SWAP 2.0, волна 1 (§1.2): гейт согласия для тех, кто уже вошёл. Сессия переживает обновление
@@ -52,6 +53,8 @@ export function ConsentGate2Screen() {
         tos: true,
         platform: entryPlatform(),
       });
+      // Токен пушей без согласия сервер не хранит (волна 7): отправить его заново сейчас.
+      void registerForPush({ force: true });
       setConsentRequired(false);
     } catch (e) {
       if (e instanceof ApiClientError && e.code === 'consent_version_mismatch') {

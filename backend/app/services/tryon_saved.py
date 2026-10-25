@@ -31,7 +31,7 @@ from app.core import ratelimit
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import CreditWallet, LookSlot
+from app.models.enums import CreditWallet, LookSlot, WardrobeSourceType
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.shop import ShopProduct, ShopStore
@@ -305,6 +305,19 @@ async def _target(
     slot = SLOT_OF_GROUP.get(group or "")
     if slot is None:
         raise _not_tryable()
+    own_raw = (
+        wi.source_type == WardrobeSourceType.OWN
+        and wardrobe_service.display_key(wi) == wi.original_photo_key
+    )
+    if own_raw and not user.trans_border_consent:
+        # Своя вещь без вырезки (или с выбранным оригиналом) уходит в fashn оригиналом, а на
+        # оригинале бывает её квартира: и на готовой фигуре это её данные за рубежом (security M4
+        # гейта волны 7).
+        raise AppError(
+            "trans_border_consent_required",
+            "Чтобы примерить свою вещь, включи согласие на обработку фото за рубежом.",
+            403,
+        )
     return wi, slot, False
 
 

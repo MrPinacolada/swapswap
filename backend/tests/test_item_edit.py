@@ -56,7 +56,10 @@ async def _live_item(
 ) -> tuple[int, int, int]:
     """→ (item_id, owner_id, category_id). По умолчанию — вещь из ленты с ценой и состоянием."""
     async with sm() as s, s.begin():
-        user = User(phone=phone, name="Аня", city="Москва", district="Хамовники")
+        # Волна 7 (M-6): модерация зовёт модель только с согласием владельца.
+        user = User(
+            phone=phone, name="Аня", city="Москва", district="Хамовники", trans_border_consent=True
+        )
         cat = Category(
             key=f"C{phone[-4:]}", name="Джинсы", group_key="BOTTOMS", base_price_points=6
         )

@@ -25,18 +25,24 @@ from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
 from app.models.user import User
+from app.models.user_consent import UserConsent
 from app.schemas.admin_access import (
     AccessMarginOut,
     AccessMoneyOut,
     AccessRevenueOut,
     AdminAccessOut,
     AdminCompIn,
+    AdminConsentRowOut,
     AdminPeriodOut,
     AdminRefundQuoteOut,
     AdminUsageOut,
+    BudgetPartOut,
+    BudgetPlanOut,
+    BudgetsOut,
 )
 from app.services import (
     access,
+    access_budgets,
     access_money,
     admin_account_service,
     audit_service,
@@ -273,3 +279,59 @@ async def money_access(
         npd_limit_rub=r.npd_limit_rub,
         npd_pct=r.npd_pct,
     )
+
+
+@router.get("/admin/money/budgets", response_model=BudgetsOut)
+async def money_budgets(
+    _mod: ModeratorUser,
+    session: SessionDep,
+    redis: RedisDep,
+    month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+) -> BudgetsOut:
+    """Волна 7 (4.3): сколько тарифы тратят против заложенного — агрегат без ПД, как «Фичи»."""
+    s = get_settings()
+    key = month or money_monthly.current_month()
+    usd = (await fx.usd_rub(redis, s)).rate
+    plans = await access_budgets.report(session, s, key, usd)
+    return BudgetsOut(
+        month=key,
+        usd_rub=usd,
+        plans=[
+            BudgetPlanOut(
+                plan=p.plan,
+                people=p.people,
+                price_rub=p.price_rub,
+                cost_per_person_rub=p.cost_per_person_rub,
+                margin_rub=p.margin_rub,
+                parts=[BudgetPartOut(**vars(x)) for x in p.parts],
+            )
+            for p in plans
+        ],
+    )
+
+
+@router.get("/admin/users/{user_id}/consents", response_model=list[AdminConsentRowOut])
+async def user_consents(
+    user_id: int, _mod: ModeratorUser, session: SessionDep
+) -> list[AdminConsentRowOut]:
+    """Волна 7 (4.4): журнал согласий человека по целям — чтобы ответить на обращение о данных и
+    разобрать спор о согласии. Только чтение; журнал append-only."""
+    rows = await session.scalars(
+        select(UserConsent)
+        .where(UserConsent.user_id == user_id)
+        .order_by(UserConsent.created_at.desc(), UserConsent.id.desc())
+        .limit(200)
+    )
+    return [
+        AdminConsentRowOut(
+            created_at=r.created_at,
+            consent_version=r.consent_version,
+            platform=r.platform,
+            trans_border=bool(r.trans_border),
+            geo=bool(r.geo_pd),
+            telegram=bool(r.telegram),
+            mood_face=bool(r.mood_face),
+            tryon=bool(r.tryon),
+        )
+        for r in rows.all()
+    ]

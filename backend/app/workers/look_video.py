@@ -14,7 +14,7 @@ import logging
 import time
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.core.config import FASHN_VIDEO_CREDITS, get_settings
 from app.core.db import SessionFactory
@@ -40,12 +40,19 @@ async def run_look_video(ctx: dict[str, Any], user_id: int, look_id: int) -> Non
     )
 
 
-async def _set_state(user_id: int, look_id: int, **values: Any) -> bool:
-    """`False` — строки образа уже нет (удалили, пока видео рендерилось)."""
+async def _set_state(
+    user_id: int, look_id: int, *, frame_key: str | None = None, **values: Any
+) -> bool:
+    """`False` — строки образа уже нет (удалили, пока видео рендерилось). С `frame_key` — пишем,
+    только если аккаунт жив и у образа всё ещё тот кадр, с которого делали видео (волна 7,
+    security H-3): иначе «Удалить фото» или удаление аккаунта посреди рендера оставили бы видео
+    её тела."""
     async with SessionFactory() as session, session.begin():
-        result = await session.execute(
-            update(Look).where(Look.id == look_id, Look.user_id == user_id).values(**values)
-        )
+        stmt = update(Look).where(Look.id == look_id, Look.user_id == user_id)
+        if frame_key is not None:
+            alive = select(User.id).where(User.id == user_id, User.deleted_at.is_(None))
+            stmt = stmt.where(Look.tryon_result_key == frame_key, Look.user_id.in_(alive))
+        result = await session.execute(stmt.values(**values))
         return bool(getattr(result, "rowcount", 0))
 
 
@@ -101,8 +108,11 @@ async def process_look_video(
             if data:
                 key = storage_key("mp4", "tryon-video")
                 await storage.put(key, data, "video/mp4")
-                if not await _set_state(user_id, look_id, video_key=key, video_state="ready"):
-                    # Образ удалили, пока шло видео: файл не должен осиротеть с лицом и телом.
+                if not await _set_state(
+                    user_id, look_id, frame_key=frame_key, video_key=key, video_state="ready"
+                ):
+                    # Образ удалили, фото удалили или аккаунт удалён, пока шло видео: файл не
+                    # должен осиротеть с лицом и телом.
                     with contextlib.suppress(Exception):
                         await storage.delete(key)
                 if redis is not None:

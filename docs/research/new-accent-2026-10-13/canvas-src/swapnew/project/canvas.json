@@ -235,7 +235,7 @@
     "FlowProfile.dc.html": {
       "h": 3692,
       "title": "Профиль: состояния",
-      "w": 3954,
+      "w": 6204,
       "x": -120,
       "y": 23140
     },
@@ -518,14 +518,6 @@
       "title": "15′ · Низ профиля",
       "w": 390,
       "x": 750,
-      "y": 23440
-    },
-    "ProfileData.dc.html": {
-      "h": 844,
-      "is_interactive": true,
-      "title": "15ж · Запросить мои данные",
-      "w": 390,
-      "x": 2250,
       "y": 23440
     },
     "ProfileDelete.dc.html": {
@@ -1632,6 +1624,38 @@
       "w": 390,
       "x": 1500,
       "y": 50004
+    },
+    "ProfileIos.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15ᵢ · Профиль, iOS бесплатный",
+      "w": 390,
+      "x": 2250,
+      "y": 23440
+    },
+    "ProfileEnded.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15⁗ · Доступ закончился",
+      "w": 390,
+      "x": 3000,
+      "y": 23440
+    },
+    "ProfilePrivacyAbroadOff.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15г″ · Выключить сервисы за рубежом",
+      "w": 390,
+      "x": 4500,
+      "y": 25848
+    },
+    "ProfileDeleteIos.dc.html": {
+      "h": 844,
+      "is_interactive": true,
+      "title": "15е′ · Удаление аккаунта, iOS",
+      "w": 390,
+      "x": 5250,
+      "y": 25848
     }
   },
   "createdOnFiles": {
@@ -1825,7 +1849,6 @@
     "ProfilePrivacyOff.dc.html",
     "ProfileDocs.dc.html",
     "ProfileDelete.dc.html",
-    "ProfileData.dc.html",
     "FlowStylist.dc.html",
     "StylistRef.dc.html",
     "StylistThinking.dc.html",
@@ -1929,7 +1952,11 @@
     "AccTgRemind.dc.html",
     "AccIosSent.dc.html",
     "AccIosOff.dc.html",
-    "AccWallFlat.dc.html"
+    "AccWallFlat.dc.html",
+    "ProfileIos.dc.html",
+    "ProfileEnded.dc.html",
+    "ProfilePrivacyAbroadOff.dc.html",
+    "ProfileDeleteIos.dc.html"
   ],
   "pages": [],
   "title": "SWAP: новый акцент"

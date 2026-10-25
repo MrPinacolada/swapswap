@@ -109,6 +109,20 @@ async def register(
         redis,
         [Window(f"rl:pushreg:{user.id}", _settings.push_register_per_hour, 3600)],
     )
+    if not user.trans_border_consent:
+        # Пуши идут через FCM/APNs: без трансграничного согласия токен не храним (волна 7,
+        # security L7). Строку с этим токеном снимаем и у прежнего владельца телефона — иначе его
+        # пуши приходили бы ей. Ответ — ошибка, а не 204: на 2xx клиент запомнил бы токен как
+        # отправленный и после согласия больше его не прислал (tester второго захода, N1). Код
+        # свой, не `trans_border_consent_required`: на тот клиент поднимает модалку согласия, а
+        # регистрация идёт фоном на каждом старте (tester третьего захода, N5).
+        await session.execute(delete(DeviceToken).where(DeviceToken.token == body.device_token))
+        await session.commit()
+        raise AppError(
+            "push_consent_required",
+            "Уведомления приходят через сервисы за рубежом: включи их в «Данных и приватности».",
+            409,
+        )
     await session.execute(
         pg_insert(DeviceToken)
         .values(

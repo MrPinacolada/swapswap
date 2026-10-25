@@ -75,6 +75,11 @@ def _pushed_key(uid: int) -> str:
     return f"shop:savedpush:taste_pushed:{uid}"
 
 
+async def forget(redis: Redis, uid: int) -> None:
+    """Удаление аккаунта (волна 7, 1.5, security L1): метки пушей о вкусе — сразу."""
+    await redis.delete(_drop_at_key(uid), _new_at_key(uid), _pushed_key(uid))
+
+
 async def measured(session: AsyncSession, user_id: int) -> bool:
     """Мудборд собран или не меньше 9 сердец в Shop."""
     built = await session.scalar(

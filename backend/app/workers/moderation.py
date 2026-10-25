@@ -12,8 +12,9 @@ from app.core.db import SessionFactory
 from app.models.category import Category
 from app.models.enums import BgStatus, ItemStatus
 from app.models.item import Item
+from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics
+from app.services import analytics, consent_gate
 from app.services.moderation import ModerationProvider
 from app.services.moderation_service import process_item_moderation
 
@@ -48,6 +49,23 @@ async def process_report_recheck(
     if row is None or row[0].status != ItemStatus.ACTIVE:
         return None  # already gone / already demoted since the report
     item, category_key = row
+    async with sm() as session:
+        owner = await session.get(User, item.owner_id)
+    if not consent_gate.foreign_allowed(owner, "vision"):
+        # Волна 7 (M-6): без согласия владельца модель не зовём, а жалобы разбирает человек —
+        # иначе отзыв согласия защищал бы вещь от жалоб (tester №2, security L4).
+        async with sm() as session, session.begin():
+            item = await session.get(Item, item_id, with_for_update=True)
+            if item is None or item.status != ItemStatus.ACTIVE:
+                return None
+            item.status = ItemStatus.NEEDS_REVIEW
+            item.moderation_meta = {
+                **(item.moderation_meta or {}),
+                "reported_recheck": "manual",
+                "fallback": "no_consent",
+            }
+            analytics.emit(session, "item_reported_recheck:manual", item_id=item.id)
+        return "manual"
     try:
         result = await provider.moderate(
             item_id=item.id,

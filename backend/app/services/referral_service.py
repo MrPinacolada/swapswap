@@ -400,7 +400,13 @@ async def confirm(
         # При нулевой награде строка журнала НЕ пишется — не «пишется на ноль». Нулевая запись
         # в append-only журнале это шум, который потом придётся объяснять при разборе баланса, а
         # смысл «связь есть, баллов нет» полностью несёт сам `Referral(CREDITED)`.
-        if status is ReferralStatus.CREDITED and settings.referral_reward_points > 0:
+        # Волна 7 (2.6, security L-2): награда в баллах — только пока жив Даром; в 2.0 ссылка без
+        # награды, баллы после закрытия Даром ничего не покупают.
+        if (
+            status is ReferralStatus.CREDITED
+            and settings.referral_reward_points > 0
+            and settings.darom_enabled
+        ):
             await points_service.apply_ledger_entry(
                 session,
                 user_id=link.owner_user_id,

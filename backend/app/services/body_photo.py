@@ -85,8 +85,9 @@ async def drop_own_photo(storage: StorageProvider, key: str | None) -> None:
 async def forget_own(session: AsyncSession, *, user: User) -> tuple[str | None, list[str]]:
     """«Удалить моё фото» (волна 3, 5.7, legal 20.10), в открытой транзакции. Фигура возвращается
     к готовой по размеру верха (размера нет — не выбрана, образ дня возьмёт среднюю); кадры кэша
-    цепочки на её фото и кадры примерок, нарисованные не на готовой фигуре, уходят — на них её
-    тело. Образы остаются, без кадра. → (прежний ключ, объекты к удалению после commit)."""
+    цепочки на её фото, кадры и видео образов, нарисованные не на готовой фигуре, и одиночные
+    примерки уходят — на них её тело. Образы остаются, без кадра. → (прежний ключ, объекты к
+    удалению после commit)."""
     old: str | None = user.tryon_model_key
     objects: list[str] = []
     if old and not model_presets.is_preset_key(old):
@@ -112,12 +113,33 @@ async def forget_own(session: AsyncSession, *, user: User) -> tuple[str | None, 
             .where(Look.user_id == user.id, Look.tryon_result_key.in_(frames))
             .values(tryon_result_key=None, render_state=None)
         )
-        await session.execute(
-            delete(TryOnResult).where(
-                TryOnResult.user_id == user.id, TryOnResult.result_key.in_(frames)
+    # Волна 7 (security H-3): видео образов, нарисованных на её фото, — то же тело.
+    videos = [
+        str(k)
+        for k in await session.scalars(
+            select(Look.video_key).where(
+                Look.user_id == user.id,
+                Look.video_key.is_not(None),
+                Look.rendered_on_preset.is_not(True),
             )
         )
-    return old, [*objects, *frames]
+    ]
+    if videos:
+        await session.execute(
+            update(Look)
+            .where(Look.user_id == user.id, Look.video_key.in_(videos))
+            .values(video_key=None, video_state=None)
+        )
+    # Одиночные примерки — все: у строки не записано, на её фото она или на готовой фигуре, а
+    # оставить её тело дороже, чем перемерить на готовой фигуре.
+    singles = [
+        str(k)
+        for k in await session.scalars(
+            select(TryOnResult.result_key).where(TryOnResult.user_id == user.id)
+        )
+    ]
+    await session.execute(delete(TryOnResult).where(TryOnResult.user_id == user.id))
+    return old, list(dict.fromkeys([*objects, *frames, *videos, *singles]))
 
 
 #: Временный префикс снимков, не прошедших проверку (тикет «Всё равно использовать», 10 минут).
@@ -139,7 +161,6 @@ async def sweep_check_photos(storage: StorageProvider, *, now: datetime | None =
         with contextlib.suppress(Exception):
             await storage.delete(key)
     return len(doomed)
-
 
 
 async def run_check_photo_sweep(ctx: dict[str, Any]) -> int:

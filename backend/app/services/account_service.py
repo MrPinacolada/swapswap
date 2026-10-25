@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import secrets
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, delete, exists, func, or_, select, text, update
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import Update
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.analytics_event import AnalyticsEvent
 from app.models.deal import Deal
@@ -23,13 +25,17 @@ from app.models.enums import (
     LIVE_DEAL_STATUSES,
     DealStatus,
     ItemStatus,
+    ReferralClaimStatus,
     TelegramLinkState,
     WardrobeSourceType,
 )
+from app.models.event import EventSeen
+from app.models.feature_quota_hit import FeatureQuotaHit
 from app.models.item import Item
 from app.models.look import Look
 from app.models.new_accent import (
     SUBSCRIPTION_LIVE_WHERE,
+    AccessPeriod,
     MoodBuild,
     MoodReport,
     ShopView,
@@ -39,14 +45,19 @@ from app.models.new_accent import (
     StylistReport,
     Subscription,
 )
+from app.models.referral import ReferralLink, ReferralPhoneClaim
+from app.models.shop import ShopFavorite, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.telegram_link import TelegramLink
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_consent import UserConsent
 from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_store_taste import UserStoreTaste
+from app.models.wardrobe_custom_category import WardrobeCustomCategory
+from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics, model_presets, render_cache
 from app.services.storage import StorageProvider
@@ -249,8 +260,20 @@ async def delete_account(
         # (D-33 gate) forces FRESH, specific, informed re-consent — reusing a pre-deletion consent
         # after the subject affirmatively deleted is not lawful consent (ст.9). The append-only
         # UserConsent audit rows stay (evidence of the prior lawful processing).
+        old_consent_version = user.consent_version
         user.consent_given_at = None
         user.consent_version = None
+        # Волна 7 (security M-2): и быстрые флаги целей. Гейт зарубежных вызовов смотрит на них, а
+        # не на снимок, — без сброса после возврата аккаунта передачи шли бы по старому «да».
+        user.trans_border_consent = False
+        user.geo_consent = False
+        # Волна 7 (security L-4): украденный refresh не оживает после возврата аккаунта.
+        user.token_version += 1
+        # Волна 7 (1.5): служебные поля входа и рекламный источник — не нужны после удаления.
+        user.onboarding_state = None
+        user.push_ask_state = None
+        user.acq_source = user.acq_medium = user.acq_campaign = user.acq_content = None
+        user.acq_term = None
         # BA-gap fix: retire the user's still-open items so a deleted account's giveaways leave the
         # feed and can't spawn a deal with an absent giver. Live-deal items can't exist here (the
         # 409 above blocks deletion) → every non-terminal item is safe to close → REJECTED (out of
@@ -283,6 +306,24 @@ async def delete_account(
         # Согласие на её фото в коллаже (`mood_face`, гейт legal 22.10) — туда же: после
         # реактивации M10⁰ спрашивает снова, а не рисует с лицом по старому «да» (security M-5).
         user.mood_face_consent = None
+        # Строка журнала: отзыв всех целей удалением (security L6 волны 7) — иначе последняя
+        # строка показывала бы «да» при сброшенных флагах.
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=old_consent_version or get_settings().consent_version,
+                phone_pd=True,  # договор, учёт удаления (ст. 6 ч. 1 п. 5)
+                geo_pd=False,
+                trans_border=False,
+                push_transborder=False,
+                age18=True,
+                tos=True,
+                tryon=False,
+                telegram=False,
+                mood_face=False,
+                platform="account_deleted",
+            )
+        )
         # D-0.49 фаза B (юрист §5 п.2): намерения «ушла в магазин» и оба агрегата вкуса (по
         # категории, по магазину) — СРАЗУ, в этой же транзакции, не дожидаясь grace ретеншна.
         # CASCADE на их `user_id` не сработает: удаление мягкое, строка `users` остаётся — та же
@@ -415,6 +456,46 @@ async def delete_account(
         from app.services.autopost.service import on_account_deleted
 
         autopost_keys = await on_account_deleted(session, user_id)
+        # Волна 7 (1.5): строки образов с реакциями и причинами — сразу (кадры и видео сняты выше,
+        # состав образа уходит каскадом `look_items`). Раньше обнулялись только кадры.
+        await session.execute(delete(Look).where(Look.user_id == user_id))
+        # «Сохранённое» и «мимо» — сразу, а не через 30 дней ретеншна: шторка обещает, что
+        # удалённое не вернётся и при возврате аккаунта.
+        await session.execute(delete(ShopFavorite).where(ShopFavorite.user_id == user_id))
+        await session.execute(delete(ShopSwipeLeft).where(ShopSwipeLeft.user_id == user_id))
+        await session.execute(
+            delete(WardrobeCustomCategory).where(WardrobeCustomCategory.user_id == user_id)
+        )
+        await session.execute(
+            delete(WardrobeDrawerPref).where(WardrobeDrawerPref.user_id == user_id)
+        )
+        await session.execute(delete(FeatureQuotaHit).where(FeatureQuotaHit.user_id == user_id))
+        await session.execute(delete(EventSeen).where(EventSeen.user_id == user_id))
+        # Ссылку приглашения гасим сменой токена, а не удалением: CASCADE снёс бы строки `referrals`
+        # и заявки — учёт рефералки (security L3 волны 7). Неподтверждённые заявки по ней — сразу.
+        link_ids = select(ReferralLink.id).where(ReferralLink.owner_user_id == user_id)
+        await session.execute(
+            delete(ReferralPhoneClaim).where(
+                ReferralPhoneClaim.referral_link_id.in_(link_ids),
+                ReferralPhoneClaim.status == ReferralClaimStatus.PENDING,
+            )
+        )
+        await session.execute(
+            update(ReferralLink)
+            .where(ReferralLink.owner_user_id == user_id)
+            .values(token=secrets.token_urlsafe(8))
+        )
+        # Доступ на 30 дней сгорает (решение владельца 23.10): живой и оплаченные вперёд периоды
+        # отзываются; платежи и кредиты остаются (учёт). Возврат денег — по запросу, как в волне 6.
+        await session.execute(
+            update(AccessPeriod)
+            .where(
+                AccessPeriod.user_id == user_id,
+                AccessPeriod.revoked_at.is_(None),
+                AccessPeriod.ends_at > func.now(),
+            )
+            .values(revoked_at=func.now(), revoke_reason="deleted")
+        )
         # SWAP 2.0, волна 0 (§3.8): удаление мягкое, FK CASCADE новых таблиц не срабатывают —
         # чистим явно, в этой же транзакции.
         new_accent_keys = await _purge_new_accent(session, user, user_id)

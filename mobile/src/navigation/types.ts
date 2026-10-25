@@ -32,6 +32,9 @@ export type RootStackParamList = {
   Onboarding2: undefined;
   // SWAP 2.0: профиль открывается аватаром из шапки «Сегодня», вкладки у него нет.
   Me: undefined;
+  // Волна 7: «Данные и приватность» и «Документы» профиля 2.0.
+  Privacy2: undefined;
+  ProfileDocs: undefined;
   // B-12: nested params so a pushed screen (e.g. «Мои вещи» empty-state) can pop back and select a tab.
   Tabs: NavigatorScreenParams<TabParamList>;
   DealChat: { deal: Deal };

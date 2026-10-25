@@ -15,6 +15,24 @@ export const ROUTE = {
   analyticsEvents: 'analytics-events',
 } as const
 
+/**
+ * Волна 7 (4.2): разделы Даром. При выключенном Даром пункт меню скрыт, прямой адрес ведёт на
+ * «Эвенты». Меняющие ручки закрыл сервер (`require_darom_enabled`), здесь только вид.
+ */
+export const DAROM_PATHS = [
+  '/moderation',
+  '/neuro-audit',
+  '/deals',
+  '/pickup-requests',
+  '/promo-codes',
+  '/promo-campaigns',
+  '/seed-accounts',
+] as const
+
+export function isDaromPath(path: string): boolean {
+  return DAROM_PATHS.some((p) => path === p || path.startsWith(`${p}/`))
+}
+
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -118,5 +136,6 @@ router.beforeEach(async (to) => {
   if (to.name === ROUTE.admins && auth.me && !auth.isSuperadmin) return { path: '/events' }
   // Шаг 3а аналитики v2: сырые события (`session_id`, props) — тоже только супер-админ.
   if (to.name === ROUTE.analyticsEvents && auth.me && !auth.isSuperadmin) return { path: '/analytics' }
+  if (auth.daromOff && isDaromPath(to.path)) return { path: '/events' }
   return true
 })

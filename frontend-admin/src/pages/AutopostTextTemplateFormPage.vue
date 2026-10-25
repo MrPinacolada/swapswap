@@ -19,7 +19,7 @@ import { ApiError } from '../api/client'
 import TgPostPreview from '../components/autopost/TgPostPreview.vue'
 import { PageHeader } from '../components/ui'
 import {
-  AUTOPOST_KINDS,
+  offeredKinds,
   CAPTION_LIMIT,
   KIND_BUTTON,
   KIND_LABEL,
@@ -344,7 +344,7 @@ const bodyPlaceholder = computed(() => {
         <span class="label">Вид поста</span>
         <div class="seg" role="radiogroup" aria-label="Вид поста">
           <button
-            v-for="k in AUTOPOST_KINDS"
+            v-for="k in offeredKinds()"
             :key="k"
             type="button"
             role="radio"

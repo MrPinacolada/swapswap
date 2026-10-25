@@ -139,6 +139,9 @@ async def _user(
             phone=phone,
             city="Казань",
             trans_border_consent=consent,
+            # Волна 7 (M1): выдача цели требует базового согласия — у пользователей оно есть.
+            consent_given_at=datetime.now(UTC),
+            consent_version=get_settings().consent_version,
             mood_face_consent=face,
             tryon_model_key=photo,
             is_moderator=moderator,

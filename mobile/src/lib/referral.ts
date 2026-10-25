@@ -23,9 +23,13 @@ export const REFERRAL_SHARE_TEXT =
  * activity-таргетов роняет `message` и отправляет голую ссылку, а Android `url` игнорирует вовсе.
  * Ломается молча: шторка открывается, отправка проходит, в чате оказывается не то.
  */
-export function referralShareMessage(link: string): string {
-  return `${REFERRAL_SHARE_TEXT}\n${link}`;
+export function referralShareMessage(link: string, text: string = REFERRAL_SHARE_TEXT): string {
+  return `${text}\n${link}`;
 }
+
+/** SWAP 2.0 (волна 7): Даром в сборке 2.0 нет, приглашение — про образы на ней, без награды. */
+export const REFERRAL_SHARE_TEXT_2 =
+  'Смотри, SWAP собирает образы из вещей магазинов и примеряет их на твоём фото.';
 
 /**
  * Исход тапа по «Скинуть подруге».
@@ -43,6 +47,8 @@ export interface ReferralShareDeps {
   share: (message: string) => Promise<unknown>;
   /** Тихий запасной путь. Зовётся, только если шторка не открылась вовсе. */
   copy: (text: string) => void;
+  /** Текст перед ссылкой; без него — приглашение 1.x. */
+  text?: string;
 }
 
 /**
@@ -64,7 +70,7 @@ export async function runReferralShare(deps: ReferralShareDeps): Promise<Referra
     return 'failed'; // ссылки нет — копировать нечего
   }
 
-  const message = referralShareMessage(link);
+  const message = referralShareMessage(link, deps.text);
   try {
     await deps.share(message);
     return 'opened';

@@ -35,14 +35,25 @@ const FIGURES: { key: Exclude<Figure, 'unknown'>; label: string; img: number }[]
   { key: 'round', label: 'Округлая линия в талии', img: require('../../../assets/figures/figure-round.png') },
 ];
 
-export function FigureTiles({ value, onChange }: { value: Figure | null; onChange: (f: Figure) => void }) {
+export function FigureTiles({
+  value,
+  onChange,
+  bare = false,
+}: {
+  value: Figure | null;
+  onChange: (f: Figure) => void;
+  /** Без своей шапки — в шторке профиля заголовок «Фигура» уже есть (холст `ProfileEdit`). */
+  bare?: boolean;
+}) {
   const picked = FIGURES.find((f) => f.key === value);
   return (
     <View>
-      <View style={styles.sectionHead}>
-        <Text style={styles.sectionTitle}>Фигура</Text>
-        <Text style={styles.sectionNote}>точность не нужна</Text>
-      </View>
+      {bare ? null : (
+        <View style={styles.sectionHead}>
+          <Text style={styles.sectionTitle}>Фигура</Text>
+          <Text style={styles.sectionNote}>точность не нужна</Text>
+        </View>
+      )}
       <View style={styles.figures} accessibilityRole="radiogroup" accessibilityLabel="Фигура">
         {FIGURES.map((f) => {
           const on = value === f.key;

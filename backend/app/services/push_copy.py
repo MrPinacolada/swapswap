@@ -136,6 +136,18 @@ def _with_2_0() -> None:
 
 _with_2_0()
 
+#: Волна 7 (2.2): пуши линии Даром. При `darom_enabled=false` `push_service` их не отправляет — один
+#: замок на все пути (API, вердикты CRM, задачи модерации). `event:*` (офлайн-события) и
+#: `feedback:replied` — не Даром. Ключи удаляются из реестров в волне 8, после дня флага.
+DAROM_PREFIXES: tuple[str, ...] = ("deal:", "item:")
+DAROM_PUSH_KEYS: frozenset[str] = frozenset(k for k in _REGISTRY if k.startswith(DAROM_PREFIXES))
+
+
+def is_darom(event_type: str) -> bool:
+    """По префиксу, а не по реестру: Даром шлёт и ключи, которых в реестре нет (`deal:disputed`)."""
+    return event_type.startswith(DAROM_PREFIXES)
+
+
 _FALLBACK = PushCopy("SWAP", "Есть что-то новое. Открой приложение.")
 
 

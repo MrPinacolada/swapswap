@@ -85,6 +85,8 @@ class UserRead(BaseModel):
     # Волна 5 (2.5): её фото с лицом → коллаж мудборда. None — ещё не решала (экран M10⁰ перед
     # первой сборкой), false — «Без моего фото»; переключатель в «Согласиях» профиля.
     mood_face_consent: bool | None = None
+    # Волна 7 (1.4): выключатель «Образ на мне каждое утро» в профиле 2.0.
+    daily_on_me_enabled: bool = True
     # Telegram-канал (D-55 PR-B2 / D-65 FR-6): согласие на трансграничную передачу в Telegram.
     # false → перед выдачей link-токена мобилка показывает consent-чекпойнт.
     telegram_consent: bool
@@ -265,6 +267,39 @@ class TelegramConsentIn(BaseModel):
     @classmethod
     def _platform(cls, v: str | None) -> str | None:
         return normalize_consent_platform(v)
+
+
+class ConsentsOut(BaseModel):
+    """Волна 7 (1.2): состояние согласий по целям для «Данных и приватности». `tryon_photo` — не
+    цель, а «есть её фото» (переключатель «Примерка на моём фото», владелец 23.10)."""
+
+    trans_border: bool
+    geo: bool
+    telegram: bool
+    mood_face: bool
+    tryon_photo: bool
+
+
+class ConsentChangeIn(BaseModel):
+    """Тело `PUT /users/me/consents/{purpose}`: сам вызов — утвердительное действие; `platform` —
+    аудит, нормализуется (незнакомое — «не указана»), а не отвергается: отзыв обязан записаться."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platform: str | None = None
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: str | None) -> str | None:
+        return normalize_consent_platform(v)
+
+
+class PrefsIn(BaseModel):
+    """Волна 7 (1.4): настройки профиля. Пока одна — выключатель «Образ на мне каждое утро»."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    daily_on_me_enabled: bool
 
 
 # `PushConsentIn` удалена вместе с `POST/DELETE /users/me/push-consent` (owner 2026-08-31, D-129):

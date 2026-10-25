@@ -92,6 +92,14 @@ def _gone_key(uid: int) -> str:
     return f"shop:savedpush:gone:{uid}"
 
 
+async def forget(redis: Redis, uid: int) -> None:
+    """Удаление аккаунта (волна 7, 1.5, security L1): её счётчики и метки пушей — сразу, не по
+    сроку. Дневные ключи с датой ищутся сканом по её id."""
+    keys = [_week_key(uid), _drop_key(uid), _look_key(uid), _gone_key(uid)]
+    keys += [k async for k in redis.scan_iter(match=f"shop:savedpush:day:{uid}:*", count=200)]
+    await redis.delete(*keys)
+
+
 # ── Текст «подешевела» ──────────────────────────────────────────────────────────────────────
 
 _WORD = re.compile(r"[A-Za-zА-Яа-яЁё-]+")

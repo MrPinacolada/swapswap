@@ -644,7 +644,10 @@ async def refund_quote(
         whole = left >= converted_span(period) - timedelta(hours=1)  # час — округление доли
     else:
         own_end = min(period.ends_at, period.starts_at + PERIOD)
-        left = own_end - max(now, period.starts_at)
+        # Сгорел при удалении аккаунта: остаток считаем на день удаления, а не на день обращения
+        # за возвратом (tester №7 волны 7) — дни после удаления она не прожила.
+        at = period.revoked_at if period.revoke_reason == "deleted" and period.revoked_at else now
+        left = own_end - max(at, period.starts_at)
         whole = True
     days_left = max(0.0, left.total_seconds() / 86400)
     if calls == 0 and whole:

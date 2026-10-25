@@ -13,7 +13,7 @@ import time
 from typing import Annotated, Any
 
 import jwt
-from fastapi import APIRouter, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -27,6 +27,7 @@ from app.api.deps import (
     StorageDep,
     SuperAdminUser,
     admin_revoked_key,
+    require_darom_enabled,
     seed_token_key,
 )
 from app.core.config import get_settings
@@ -130,6 +131,9 @@ from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+#: Волна 7 (2.4): меняющие ручки Даром — 404 при выключенном Даром; просмотр остаётся на срок
+#: хранения. CRM прячет разделы сама, но закрывает сервер.
+_DAROM = Depends(require_darom_enabled)
 _log = logging.getLogger("swap.admin")
 _settings = get_settings()
 
@@ -156,7 +160,7 @@ def _to_read(view: DealActionView) -> DealRead:
     )
 
 
-@router.post("/deals/{deal_id}/resolve", response_model=DealRead)
+@router.post("/deals/{deal_id}/resolve", response_model=DealRead, dependencies=[_DAROM])
 async def resolve_deal(
     deal_id: int, outcome: DisputeOutcome, _mod: ModeratorUser, sm: SessionmakerDep
 ) -> DealRead:
@@ -184,7 +188,9 @@ async def resolve_deal(
     return _to_read(view)
 
 
-@router.post("/deals/{deal_id}/post-dispute/resolve", response_model=DealRead)
+@router.post(
+    "/deals/{deal_id}/post-dispute/resolve", response_model=DealRead, dependencies=[_DAROM]
+)
 async def resolve_post_dispute(
     deal_id: int, outcome: PostDisputeOutcome, _mod: ModeratorUser, sm: SessionmakerDep
 ) -> DealRead:
@@ -317,7 +323,11 @@ async def _forget_reports(redis: Redis, item_id: int) -> None:
         _log.warning("admin: report set reset failed (item %s)", item_id)
 
 
-@router.post("/moderation/items/{item_id}/approve", response_model=ItemModerationActionResult)
+@router.post(
+    "/moderation/items/{item_id}/approve",
+    response_model=ItemModerationActionResult,
+    dependencies=[_DAROM],
+)
 async def moderation_approve(
     item_id: int,
     body: ManualApproveIn,
@@ -346,7 +356,11 @@ async def moderation_approve(
     )
 
 
-@router.post("/moderation/items/{item_id}/reject", response_model=ItemModerationActionResult)
+@router.post(
+    "/moderation/items/{item_id}/reject",
+    response_model=ItemModerationActionResult,
+    dependencies=[_DAROM],
+)
 async def moderation_reject(
     item_id: int, body: ManualRejectIn, mod: ModeratorUser, sm: SessionmakerDep
 ) -> ItemModerationActionResult:
@@ -405,7 +419,9 @@ async def moderation_live(
     ]
 
 
-@router.post("/moderation/items/{item_id}/takedown", response_model=TakedownResultOut)
+@router.post(
+    "/moderation/items/{item_id}/takedown", response_model=TakedownResultOut, dependencies=[_DAROM]
+)
 async def moderation_takedown(
     item_id: int, body: TakedownIn, mod: ModeratorUser, sm: SessionmakerDep, request: Request
 ) -> TakedownResultOut:
@@ -469,7 +485,11 @@ async def moderation_takedown(
     )
 
 
-@router.post("/moderation/items/{item_id}/restore", response_model=ItemModerationActionResult)
+@router.post(
+    "/moderation/items/{item_id}/restore",
+    response_model=ItemModerationActionResult,
+    dependencies=[_DAROM],
+)
 async def moderation_restore(
     item_id: int, mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep
 ) -> ItemModerationActionResult:
@@ -855,7 +875,12 @@ async def get_deal(
     )
 
 
-@router.delete("/chat-messages/{message_id}/photo", status_code=204, response_class=Response)
+@router.delete(
+    "/chat-messages/{message_id}/photo",
+    status_code=204,
+    response_class=Response,
+    dependencies=[_DAROM],
+)
 async def remove_chat_photo(
     message_id: int,
     mod: ModeratorUser,
@@ -1285,7 +1310,12 @@ async def list_pickup_requests(
     ]
 
 
-@router.post("/pickup-requests/{request_id}/status", status_code=204, response_class=Response)
+@router.post(
+    "/pickup-requests/{request_id}/status",
+    status_code=204,
+    response_class=Response,
+    dependencies=[_DAROM],
+)
 async def set_pickup_request_status(
     request_id: int, body: PickupStatusIn, _mod: ModeratorUser, sm: SessionmakerDep
 ) -> Response:
@@ -1393,7 +1423,11 @@ async def list_seed_accounts(
     return [_seed_item(u, storage, (a, t, live, done)) for u, a, t, live, done in rows]
 
 
-@router.post("/seed-accounts", response_model=SeedAccountItem, status_code=201)
+# Волна 7 (security L5): заводить посев и входить в него — только при живом Даром; пауза и
+# удаление остаются (они снижают риск, а не добавляют).
+@router.post(
+    "/seed-accounts", response_model=SeedAccountItem, status_code=201, dependencies=[_DAROM]
+)
 async def create_seed_account(
     body: SeedAccountCreate, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
 ) -> SeedAccountItem:
@@ -1487,7 +1521,7 @@ async def delete_seed_account(
     return Response(status_code=204)
 
 
-@router.post("/seed-accounts/{seed_id}/token", response_model=SeedTokenOut)
+@router.post("/seed-accounts/{seed_id}/token", response_model=SeedTokenOut, dependencies=[_DAROM])
 async def issue_seed_token(
     seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep, request: Request
 ) -> SeedTokenOut:

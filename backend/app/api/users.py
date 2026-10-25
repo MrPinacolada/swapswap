@@ -8,8 +8,9 @@ import contextlib
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Response, UploadFile
+from redis.asyncio import Redis
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import (
     ActiveUser,
@@ -38,11 +39,14 @@ from app.schemas.item import FeedItemRead
 from app.schemas.style import MoodFaceConsentIn
 from app.schemas.user import (
     BlockedUserRead,
+    ConsentChangeIn,
     ConsentIn,
+    ConsentsOut,
     FeedPositionIn,
     FeedPositionRead,
     FitRead,
     OnboardingFacts,
+    PrefsIn,
     PublicProfileRead,
     TelegramConsentIn,
     TgLinkStatusOut,
@@ -52,10 +56,13 @@ from app.schemas.user import (
     UserRead,
     UserReportIn,
     UserUpdate,
+    normalize_consent_platform,
 )
 from app.services import (
     account_service,
+    analytics,
     auth_service,
+    consents,
     daily_look_service,
     entitlements_view,
     favorite_service,
@@ -64,11 +71,15 @@ from app.services import (
     fit_service,
     item_service,
     legal_service,
+    onboarding2_service,
     onboarding_service,
     rating_service,
     render_cache,
+    shop_look_card,
     shop_profile,
+    shop_saved_push,
     style_service,
+    taste_push,
     tg_bot_service,
     user_block_service,
     wardrobe_service,
@@ -79,6 +90,7 @@ from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
 from app.services.images import process_image_async, read_upload_capped
 from app.services.mood import consts as mood_consts
 from app.services.storage import StorageProvider, storage_key
+from app.ws.manager import manager as ws_manager
 
 router = APIRouter(tags=["users"])
 _settings = get_settings()
@@ -116,6 +128,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         consent_version=user.consent_version,
         tryon_consent=user.tryon_consent,
         mood_face_consent=user.mood_face_consent,
+        daily_on_me_enabled=user.daily_on_me_enabled,
         telegram_consent=user.telegram_consent,
         # D-129 (owner 2026-08-31): согласие ОДНО. Поле осталось в контракте ради бандлов 0.1.1,
         # до которых ещё не доехал OTA, — они по нему считают, показывать ли галку в праймере, —
@@ -196,7 +209,12 @@ async def me(
     return out
 
 
-@router.get("/users/{user_id}/public", response_model=PublicProfileRead)
+# Волна 7 (2.5): в 2.0 публичного профиля нет — ручка живёт, пока жив Даром.
+@router.get(
+    "/users/{user_id}/public",
+    response_model=PublicProfileRead,
+    dependencies=[Depends(require_darom_enabled)],
+)
 async def public_profile(
     user_id: int, viewer: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> PublicProfileRead:
@@ -535,12 +553,19 @@ async def delete_avatar(user: CurrentUser, session: SessionDep, storage: Storage
 
 @router.post("/users/me/consent", response_model=UserRead)
 async def submit_consent(
-    body: ConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+    body: ConsentIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
 ) -> UserRead:
     """Post-login 152-ФЗ consent capture (B-08, D-28). Append-only audit row + refreshed snapshot;
     on success consent_required becomes false and the mobile ConsentGate clears. Re-submittable
     (e.g. granting geo later) — each call appends an audit row and re-stamps the snapshot."""
     capture = _validate_consent(body)
+    # Каждый вызов — строка append-only журнала (хранится три года): тот же лимит, что у выдачи
+    # целей (security второго захода волны 7, остаток M-8).
+    await _consent_rate(redis, user.id)
     stale_frames = await auth_service.submit_consent(sm, user_id=user.id, capture=capture)
     await render_cache.drop_objects(storage, stale_frames)  # волна 0: кадры тела при отзыве
     async with sm() as session:
@@ -631,11 +656,16 @@ async def put_feed_position(
 
 @router.post("/users/me/tryon-consent", response_model=UserRead)
 async def submit_tryon_consent(
-    body: TryOnConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+    body: TryOnConsentIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
 ) -> UserRead:
     """Point-of-use Цель 5 consent for virtual try-on (B-13/D-37). The user grants it when they
     first tap «Примерить» (body photo → foreign provider = sensitive trans-border). Appends an
     audit row + flips User.tryon_consent; afterwards POST /tryon is allowed."""
+    await _consent_rate(redis, user.id)
     await auth_service.grant_tryon_consent(
         sm,
         user_id=user.id,
@@ -651,12 +681,17 @@ async def submit_tryon_consent(
 
 @router.post("/users/me/trans-border-consent", response_model=UserRead)
 async def submit_trans_border_consent(
-    body: TransBorderConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+    body: TransBorderConsentIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
 ) -> UserRead:
     """Точечное согласие Цели 4, выдаваемое ПОСЛЕ отказа: 403 trans_border_consent_required на
     публикации/примерке показывает в приложении карточку с невыставленной галкой, и её включение
     приходит сюда. Не трогает остальные цели (в отличие от POST /users/me/consent, который
     перезаписывает все разом) — снятое на старте согласие иначе было не вернуть."""
+    await _consent_rate(redis, user.id)
     await auth_service.grant_trans_border_consent(
         sm,
         user_id=user.id,
@@ -683,6 +718,8 @@ async def submit_mood_face_consent(
     идут без фото, id прошлых задач с ним — в сводку просьб об удалении (4.4). Галочку «на фото
     я одна» и текст о передаче владелец 22.10 убрал с экрана в политику; что на снимке один
     взрослый человек, по-прежнему проверяет `body_check` перед отправкой."""
+    if body.granted:
+        await _consent_rate(redis, user.id)
     revoked = await auth_service.set_mood_face_consent(
         sm,
         user_id=user.id,
@@ -704,10 +741,15 @@ async def submit_mood_face_consent(
 
 @router.post("/users/me/telegram-consent", response_model=UserRead)
 async def submit_telegram_consent(
-    body: TelegramConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+    body: TelegramConsentIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
 ) -> UserRead:
     """Point-of-use согласие на Telegram-канал (D-55 PR-B2 / D-65 FR-6): трансграничная передача
     chat_id + фактов событий. Мобилка вызывает его ПЕРВЫМ, link-токен — только после успеха."""
+    await _consent_rate(redis, user.id)
     await auth_service.grant_telegram_consent(
         sm,
         user_id=user.id,
@@ -718,6 +760,122 @@ async def submit_telegram_consent(
     # выполнялся и бонус не начислялся. Догоняем его здесь, в момент осознанного согласия;
     # анти-фарм по chat_id тот же, повторно не сработает.
     await tg_bot_service.grant_bonus_on_consent(sm, _settings, user.id, body.platform)
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        return await _user_read(session, refreshed, storage=storage)
+
+
+async def _consent_rate(redis: Redis, user_id: int) -> None:
+    """Лимит выдачи согласий: журнал append-only, его не раздуть спамом (security M-8, M1). Отзыв
+    под лимит не идёт: он не сложнее выдачи и не зависит от Valkey (L8)."""
+    await enforce(redis, [Window(f"rl:consent:{user_id}", consents.CHANGES_PER_HOUR, 3600)])
+
+
+def _consents_out(user: User) -> ConsentsOut:
+    return ConsentsOut(
+        trans_border=bool(user.trans_border_consent),
+        geo=bool(user.geo_consent),
+        telegram=bool(user.telegram_consent),
+        mood_face=user.mood_face_consent is True,
+        tryon_photo=onboarding2_service.has_body_photo(user),
+    )
+
+
+@router.get("/users/me/consents", response_model=ConsentsOut)
+async def my_consents(user: CurrentUser) -> ConsentsOut:
+    """Волна 7 (1.2): состояние согласий по целям для «Данных и приватности»."""
+    return _consents_out(user)
+
+
+async def _change_consent(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    redis: Redis,
+    user_id: int,
+    purpose: consents.Purpose,
+    *,
+    on: bool,
+    platform: str | None,
+) -> ConsentsOut:
+    if on:
+        await _consent_rate(redis, user_id)
+    effects = await consents.set_purpose(
+        sm,
+        user_id=user_id,
+        purpose=purpose,
+        on=on,
+        platform=platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    await render_cache.drop_objects(storage, effects.stale_keys)
+    if effects.face_request_ids:
+        from app.services.mood import builds as mood_builds
+
+        await mood_builds.queue_delete_requests(redis, effects.face_request_ids)
+    async with sm() as session:
+        refreshed = await session.get(User, user_id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        return _consents_out(refreshed)
+
+
+@router.put("/users/me/consents/{purpose}", response_model=ConsentsOut)
+async def grant_consent(
+    purpose: consents.Purpose,
+    body: ConsentChangeIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
+) -> ConsentsOut:
+    """Выдать цель (волна 7, 1.2). Требует действующего базового согласия."""
+    return await _change_consent(
+        sm, storage, redis, user.id, purpose, on=True, platform=body.platform
+    )
+
+
+@router.delete("/users/me/consents/{purpose}", response_model=ConsentsOut)
+async def revoke_consent(
+    purpose: consents.Purpose,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    platform: str | None = None,
+) -> ConsentsOut:
+    """Отозвать цель (ст. 9 ч. 2 152-ФЗ): не сложнее выдачи, последствия — сразу (матрица в
+    `services/consents.py`)."""
+    return await _change_consent(
+        sm,
+        storage,
+        redis,
+        user.id,
+        purpose,
+        on=False,
+        platform=normalize_consent_platform(platform),
+    )
+
+
+@router.patch("/users/me/prefs", response_model=UserRead)
+async def update_prefs(
+    body: PrefsIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+) -> UserRead:
+    """Волна 7 (1.4): выключатель «Образ на мне каждое утро». Утренняя задача перепроверяет его
+    перед рендером, а пуш с обещанием примерки ей не уходит."""
+    async with sm() as session, session.begin():
+        row = await session.get(User, user.id, with_for_update=True)
+        if row is None or row.deleted_at is not None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        if row.daily_on_me_enabled != body.daily_on_me_enabled:
+            row.daily_on_me_enabled = body.daily_on_me_enabled
+            analytics.emit(
+                session,
+                "daily_on_me_toggled",
+                props={"on": body.daily_on_me_enabled},
+                actor=user.id,
+            )
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:
@@ -783,4 +941,11 @@ async def delete_me(
     await feed_deck.forget(redis, user.id)
     # Волна 3: лупа стиль-профиля и кэш карты знака.
     await style_service.forget(redis, user.id)
+    # Волна 7 (1.5, security L2): открытые сокеты закрываются сразу, а не по жизни токена.
+    await ws_manager.close_user(user.id)
+    # Волна 7 (1.5, security L1): образы, унесённые с карточки, и метки пушей о сохранённом.
+    with contextlib.suppress(Exception):
+        await redis.delete(shop_look_card.applied_key(user.id))
+        await shop_saved_push.forget(redis, user.id)
+        await taste_push.forget(redis, user.id)
     return Response(status_code=204)

@@ -209,7 +209,8 @@ ACCESS_PLANS: Final = ("basic", "pro")
 #: Откуда период: оплата, пересчёт Basic в Pro при переходе, ручная выдача из CRM.
 ACCESS_SOURCES: Final = ("payment", "upgrade", "comp")
 #: Почему период отозван: возврат денег, пересчитан в Pro, отозван оператором (только `comp`).
-ACCESS_REVOKE_REASONS: Final = ("refund", "converted", "manual")
+#: Волна 7 (m19): `deleted` — аккаунт удалён, срок сгорает (решение владельца 23.10).
+ACCESS_REVOKE_REASONS: Final = ("refund", "converted", "manual", "deleted")
 
 
 class AccessPeriod(Base, IdCreatedMixin):

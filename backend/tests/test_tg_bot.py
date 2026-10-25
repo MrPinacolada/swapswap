@@ -4,6 +4,7 @@ OTP-флоу регрессионно покрыт test_tg_code_fallback.py."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -35,7 +36,14 @@ async def _user(
     last_platform: str | None = None,
 ) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, telegram_consent=telegram_consent, last_platform=last_platform)
+        # Волна 7 (M1): выдача цели требует базового согласия — у пользователей оно есть.
+        u = User(
+            phone=phone,
+            telegram_consent=telegram_consent,
+            last_platform=last_platform,
+            consent_given_at=datetime.now(UTC),
+            consent_version=get_settings().consent_version,
+        )
         s.add(u)
         await s.flush()
         return u.id

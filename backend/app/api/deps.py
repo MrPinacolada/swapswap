@@ -115,6 +115,9 @@ _SEED_FORBIDDEN_PREFIXES = (
     "/onboarding",
     # Волна 3 (5.2): фоновая примерка на её фигуре — платный вызов и фото тела.
     "/tryon/saved",
+    # Волна 7 (security M-5): согласия по целям и настройки профиля — префиксами.
+    "/users/me/consents",
+    "/users/me/prefs",
 )
 _SEED_FORBIDDEN_PATHS = (
     "/users/me/consent",
@@ -148,6 +151,10 @@ async def check_seed_token_state(redis: Redis, user: User, payload: dict[str, ob
         raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
     if user.seed_disabled_at is not None:
         raise AppError("seed_paused", "Посевной аккаунт на паузе.", 403)
+    # Посев — инструмент Даром: с выключенным Даром и выданный раньше токен больше не работает
+    # (security второго захода волны 7, LOW).
+    if not get_settings().darom_enabled:
+        raise AppError("seed_paused", "Посевные аккаунты выключены вместе с Даром.", 403)
     if not isinstance(jti, str) or await redis.get(seed_token_key(user.id)) != jti:
         # Токен вытеснен более поздней выдачей — либо это старая вкладка CRM, либо утёкшая копия.
         raise AppError("unauthorized", "Доступ к аккаунту перевыдан. Обнови страницу.", 401)

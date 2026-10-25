@@ -614,3 +614,29 @@ def test_includes_match_the_plan_limits() -> None:
     assert pro.queue_priority and "первыми" in p[6]
     for line in (*b, *p):
         assert "—" not in line and "без потолка" not in line
+
+
+async def test_refund_quote_for_period_burnt_by_deletion_counts_to_the_deletion_day(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester волны 7, №7: доступ сгорел при удалении аккаунта — остаток на день удаления, а не на
+    день, когда она попросила вернуть деньги (дни после удаления она не прожила)."""
+    from sqlalchemy import update
+
+    uid = await _user(sm, "+79996660031")
+    _api_ok(monkeypatch)
+    await _settle(sm, await _payment(sm, uid, "basic_30", 1))
+    [p] = await _periods(sm, uid)
+    deleted_at = p.starts_at + timedelta(days=10)
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(AccessPeriod)
+            .where(AccessPeriod.id == p.id)
+            .values(revoked_at=deleted_at, revoke_reason="deleted")
+        )
+    [p] = await _periods(sm, uid)
+    async with sm() as s:
+        q = await access.refund_quote(
+            s, get_settings(), p, 100.0, now=p.starts_at + timedelta(days=25)
+        )
+    assert q is not None and abs(q.days_left - 20.0) < 0.1

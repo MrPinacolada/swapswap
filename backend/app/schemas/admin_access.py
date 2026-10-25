@@ -20,7 +20,7 @@ class AdminPeriodOut(BaseModel):
     ends_at_original: datetime | None
     source: Literal["payment", "upgrade", "comp"]
     state: Literal["live", "ahead", "ended", "revoked"]
-    revoke_reason: Literal["refund", "converted", "manual"] | None
+    revoke_reason: Literal["refund", "converted", "manual", "deleted"] | None
     ticket: str | None
     #: Только супер-админу.
     amount_rub: int | None = None
@@ -105,3 +105,42 @@ class AccessMoneyOut(BaseModel):
     npd_income_rub: int
     npd_limit_rub: int
     npd_pct: float
+
+
+class BudgetPartOut(BaseModel):
+    part: str
+    people: int
+    credits: int
+    avg_used_pct: float | None
+    capped_pct: float | None
+    cost_rub: float
+
+
+class BudgetPlanOut(BaseModel):
+    plan: Literal["free", "basic", "pro"]
+    people: int
+    price_rub: int | None
+    cost_per_person_rub: float
+    margin_rub: float | None
+    parts: list[BudgetPartOut]
+
+
+class BudgetsOut(BaseModel):
+    """Волна 7 (4.3): «Деньги» → «Бюджеты» — расход тарифов против заложенного, без ПД."""
+
+    month: str
+    usd_rub: float
+    plans: list[BudgetPlanOut]
+
+
+class AdminConsentRowOut(BaseModel):
+    """Волна 7 (4.4): строка журнала согласий в карточке человека."""
+
+    created_at: datetime
+    consent_version: str | None
+    platform: str | None
+    trans_border: bool
+    geo: bool
+    telegram: bool
+    mood_face: bool
+    tryon: bool

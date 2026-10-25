@@ -17,7 +17,9 @@ import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { OnboardingV2Screen } from '../screens/onboarding/OnboardingV2Screen';
 import { Onboarding2Navigator } from '../screens/onboarding2/Onboarding2Navigator';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
-import { ProfileScreen } from '../screens/profile/ProfileScreen';
+import { Privacy2Screen } from '../screens/profile/Privacy2Screen';
+import { Profile2Screen } from '../screens/profile/Profile2Screen';
+import { ProfileDocsScreen } from '../screens/profile/ProfileDocsScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { ShopProductScreen } from '../screens/shop/ShopProductScreen';
 import { ShopLookScreen } from '../screens/shop/ShopLookScreen';
@@ -168,7 +170,13 @@ export function RootNavigator() {
             />
           ) : null}
           <Stack.Screen name="Tabs" component={NEW_ACCENT ? TabNavigator2 : TabNavigator} />
-          {NEW_ACCENT ? <Stack.Screen name="Me" component={ProfileScreen} /> : null}
+          {NEW_ACCENT ? (
+            <>
+              <Stack.Screen name="Me" component={Profile2Screen} />
+              <Stack.Screen name="Privacy2" component={Privacy2Screen} />
+              <Stack.Screen name="ProfileDocs" component={ProfileDocsScreen} />
+            </>
+          ) : null}
           <Stack.Screen name="DealChat" component={DealChatScreen} />
           {/* Примерка favorites-2026-09-15 §4в: список сделок своим экраном, из лотка «Свопы». */}
           <Stack.Screen name="Swaps" component={SwapsScreen} />

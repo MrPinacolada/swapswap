@@ -49,6 +49,7 @@ const RELEASE_1: PushEventType[] = [
   // SWAP 2.0, волна 1 (§5.7): утренний образ и образ недели.
   'today:ready',
   'today:week',
+  'today:ready_things',
   // Волна 3: фоновая примерка вещи и пуши о вкусе.
   'look:tryon_saved_ready',
   'shop:taste_drop',

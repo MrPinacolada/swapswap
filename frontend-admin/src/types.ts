@@ -1268,6 +1268,8 @@ export interface AdminMe {
   passkeys_enabled_count: number
   amr: string[]
   must_enroll_passkey: boolean
+  /** Волна 7 (4.2): Даром выключен — CRM прячет его разделы. Старый бэк поля не шлёт = включён. */
+  darom_enabled?: boolean
 }
 
 export interface AdminLoginOut {
@@ -1571,7 +1573,7 @@ export interface AdminPeriod {
   ends_at_original: string | null
   source: 'payment' | 'upgrade' | 'comp'
   state: 'live' | 'ahead' | 'ended' | 'revoked'
-  revoke_reason: 'refund' | 'converted' | 'manual' | null
+  revoke_reason: 'refund' | 'converted' | 'manual' | 'deleted' | null
   ticket: string | null
   /** Только супер-админу. */
   amount_rub: number | null
@@ -1638,4 +1640,44 @@ export interface AccessMoney {
   npd_income_rub: number
   npd_limit_rub: number
   npd_pct: number
+}
+
+/** Волна 7 (4.3): «Деньги» → «Бюджеты». Зеркало `BudgetsOut` из `schemas/admin_access.py`. */
+export interface BudgetPart {
+  part: string
+  people: number
+  credits: number
+  /** Средняя доля потраченного от заложенного; `null` — у части нет потолка в кредитах. */
+  avg_used_pct: number | null
+  /** Доля людей, потративших всю часть. */
+  capped_pct: number | null
+  cost_rub: number
+}
+
+export interface BudgetPlan {
+  plan: 'free' | 'basic' | 'pro'
+  people: number
+  price_rub: number | null
+  cost_per_person_rub: number
+  /** Цена минус расход на человека, до налога и комиссии; `null` у бесплатного и без трат. */
+  margin_rub: number | null
+  parts: BudgetPart[]
+}
+
+export interface BudgetsMoney {
+  month: string
+  usd_rub: number
+  plans: BudgetPlan[]
+}
+
+/** Волна 7 (4.4): строка журнала `user_consents` в карточке человека. */
+export interface AdminConsentRow {
+  created_at: string
+  consent_version: string | null
+  platform: string | null
+  trans_border: boolean
+  geo: boolean
+  telegram: boolean
+  mood_face: boolean
+  tryon: boolean
 }

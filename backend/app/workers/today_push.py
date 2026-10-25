@@ -119,6 +119,10 @@ async def _push_one(
         if st.look is None:
             return False
         event = "today:week" if st.look.kind == "week" else "today:ready"
+        if event == "today:ready" and not today_service.render_allowed(user):
+            # Волна 7 (1.10): фото нет или «Образ на мне» выключен — примерки не будет, пуш её не
+            # обещает.
+            event = "today:ready_things"
         look_id = st.look.id
         grown = list(st.grown or [])
     for wid in grown:  # вещи роста Шкафа — на вырезку фона (N-1)

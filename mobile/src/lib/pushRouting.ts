@@ -90,11 +90,10 @@ export function routeForPush(
   // Ответ команды на обращение живёт в «Сообщениях» вместе с чатом, но экран у него свой.
   if (eventType === 'feedback:replied') return { kind: 'feedback' };
 
-  // Все сделки, включая чат и споры: одна дверь — сегмент «Сделки».
-  if (eventType.startsWith('deal:')) return { kind: 'deals' };
-
-  // Модерация, «заметили», снятие — «Моя одежда».
-  if (eventType.startsWith('item:')) return { kind: 'myItems' };
+  // Все сделки, включая чат и споры: одна дверь — сегмент «Сделки». Модерация, «заметили», снятие
+  // — «Моя одежда». В 2.0 экранов Даром нет (волна 7, 2.3): уже доставленный пуш ведёт на «Сегодня».
+  if (eventType.startsWith('deal:')) return newAccent ? { kind: 'today' } : { kind: 'deals' };
+  if (eventType.startsWith('item:')) return newAccent ? { kind: 'today' } : { kind: 'myItems' };
 
   // Анонс офлайн-свопа. Без id карточку не открыть — уводим в ленту, где анонс живёт плашкой.
   if (eventType.startsWith('event:')) {

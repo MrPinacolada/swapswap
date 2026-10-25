@@ -1,5 +1,13 @@
 import { api } from './client'
-import type { AccessMoney, AdminAccess, AdminCompIn, AdminPeriod, AdminRefundQuote } from '../types'
+import type {
+  AccessMoney,
+  AdminAccess,
+  AdminCompIn,
+  AdminConsentRow,
+  AdminPeriod,
+  AdminRefundQuote,
+  BudgetsMoney,
+} from '../types'
 
 /** Волна 6 (`24-wave6-spec.md` шаг 5): доступ на 30 дней в CRM. Суммы — только супер-админу. */
 export function getUserAccess(userId: number): Promise<AdminAccess> {
@@ -23,4 +31,14 @@ export function refundQuote(periodId: number): Promise<AdminRefundQuote> {
 
 export function getMoneyAccess(month?: string): Promise<AccessMoney> {
   return api<AccessMoney>(`/admin/money/access${month ? `?month=${month}` : ''}`)
+}
+
+/** Волна 7 (4.3): расход тарифов против заложенного за месяц — агрегат без ПД. */
+export function getMoneyBudgets(month?: string): Promise<BudgetsMoney> {
+  return api<BudgetsMoney>(`/admin/money/budgets${month ? `?month=${month}` : ''}`)
+}
+
+/** Волна 7 (4.4): журнал согласий человека, новые сверху. Только чтение. */
+export function getUserConsents(userId: number): Promise<AdminConsentRow[]> {
+  return api<AdminConsentRow[]>(`/admin/users/${userId}/consents`)
 }

@@ -41,7 +41,8 @@ from app.models.enums import (
 )
 from app.models.favorite import Favorite
 from app.models.item import Item
-from app.services import analytics, feed_ranking, push_service
+from app.models.user import User
+from app.services import analytics, consent_gate, feed_ranking, push_service
 from app.services.category_service import (
     ATOMIC_LABEL_LEXICON,
     ATOMIC_TO_GROUP,
@@ -379,6 +380,21 @@ async def process_item_moderation(
     async with sm() as session:
         item = await session.get(Item, item_id)
         if item is None or item.status != ItemStatus.PENDING:
+            return
+        # Волна 7 (security M-6): фото вещи уходит зарубежной модели — только с согласием владельца
+        # на момент вызова, а не постановки задачи. Нет согласия — вещь ждёт человека в CRM.
+        if not consent_gate.foreign_allowed(await session.get(User, item.owner_id), "vision"):
+            _log.info("moderation item=%s: нет согласия владельца, модель не зовём", item_id)
+            # Вещь ждёт человека сразу, а не до ночного свипа (tester №2 волны 7).
+            async with sm() as tx, tx.begin():
+                locked = await tx.get(Item, item_id, with_for_update=True)
+                if locked is not None and locked.status == ItemStatus.PENDING:
+                    locked.status = ItemStatus.NEEDS_REVIEW
+                    locked.moderation_meta = {
+                        **(locked.moderation_meta or {}),
+                        "fallback": "no_consent",
+                    }
+                    analytics.emit(tx, "item_moderated:needs_review", item_id=item_id)
             return
         category_id = item.category_id
         # D-44: the moderation hint is the item's type-GROUP (e.g. BOTTOMS), not the atomic category

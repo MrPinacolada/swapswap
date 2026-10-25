@@ -333,7 +333,8 @@ async def _fill_shop_slot(
     )
 
 
-def _render_allowed(user: User) -> bool:
+def render_allowed(user: User) -> bool:
+    """Будет ли утром образ на ней: своё фото, выключатель «Образ на мне», согласие."""
     if not onboarding2_service.has_body_photo(user) or not user.daily_on_me_enabled:
         return False
     return consent_gate.foreign_allowed(user, "tryon_body", body_key=user.tryon_model_key)
@@ -590,7 +591,7 @@ async def open_today(
         screen = "no_photo_later" if (day - since).days > NO_PHOTO_LATER_DAYS else "no_photo"
         tryon = "none"
     elif tryon == "none" and look.render_state is None:
-        if not allow_render or not _render_allowed(user):
+        if not allow_render or not render_allowed(user):
             tryon = "none"
         else:
             openings = await _free_openings(session, settings, user)

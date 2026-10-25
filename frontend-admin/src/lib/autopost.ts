@@ -1,6 +1,7 @@
 import { ApiError } from '../api/client'
 import type { AutopostKind, AutopostPlaceholder, AutopostPost, AutopostStatus } from '../api/autopost'
 import type { SubNavItem } from '../components/ui'
+import { auth } from '../stores/auth'
 
 // Общая грамматика раздела «Автопостинг» (D-175/D-176, спек tg-autopost-2026-10-07 §2, §7).
 // Проверки здесь — ЗЕРКАЛО серверных (§2) для подсказки по ходу набора. Авторитет — ответ бэка:
@@ -18,6 +19,11 @@ export const AUTOPOST_SUBNAV: SubNavItem[] = [
 
 /** Порядок видов во всех фильтрах и вкладках раздела: образы рядом, сделки последними. */
 export const AUTOPOST_KINDS: AutopostKind[] = ['daily_look', 'zodiac_look', 'deal_done']
+
+/** Волна 7 (4.2): при выключенном Даром вид «Сделка Даром» не предлагается (сервер его не создаёт). */
+export function offeredKinds(): AutopostKind[] {
+  return auth.daromOff ? AUTOPOST_KINDS.filter((k) => k !== 'deal_done') : AUTOPOST_KINDS
+}
 
 export function isAutopostKind(v: unknown): v is AutopostKind {
   return typeof v === 'string' && (AUTOPOST_KINDS as string[]).includes(v)

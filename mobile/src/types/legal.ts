@@ -1,7 +1,7 @@
 /** Mirrors backend schemas/legal.py. Public docs surfaced before login (152-ФЗ gate).
  * `recsys` (D-0.49, юрист §5 п.5): «Правила применения рекомендательных технологий»,
  * ст. 10.2-2 149-ФЗ. Информирует, а не принимается: в обязательные галки консента не входит. */
-export type LegalSlug = 'privacy' | 'tos' | 'community-rules' | 'pd-consent' | 'recsys';
+export type LegalSlug = 'privacy' | 'tos' | 'community-rules' | 'pd-consent' | 'oferta' | 'recsys';
 
 /** Item in the GET /legal/documents list (no body). */
 export interface LegalDocumentSummary {

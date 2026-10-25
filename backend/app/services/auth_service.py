@@ -27,7 +27,7 @@ from app.core.security import create_access_token, create_refresh_token, decode_
 from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
-from app.services import analytics, consent_gate, render_cache
+from app.services import analytics, consent_gate, consents, render_cache
 from app.services.points_service import grant_signup_bonus
 
 _log = logging.getLogger(__name__)
@@ -129,6 +129,13 @@ async def reactivate(sm: async_sessionmaker[AsyncSession], user_id: int) -> None
         if user is None or user.deleted_at is None:
             return  # gone / already active
         user.deleted_at = None
+        # Волна 7 (security M-2): быстрые флаги целей — тоже заново. Удаление их уже сбрасывает, а
+        # здесь — для аккаунтов, удалённых раньше этой правки: гейт зарубежных вызовов смотрит на
+        # флаги, и по старому «да» передачи шли бы до нового согласия.
+        user.trans_border_consent = False
+        user.geo_consent = False
+        user.telegram_consent = False
+        user.mood_face_consent = None
         # Anonymized funnel signal (no user_id — analytics is PD-free by design, D-34). The per-user
         # accountability legal asked for is the forced re-consent UserConsent row written after
         # (consent_required=True → ConsentGate → /users/me/consent) — an append-only audit.
@@ -216,6 +223,9 @@ async def write_consent(
     """Тело `submit_consent` в открытой транзакции вызывающего (волна 1, §1.1: запись согласия с
     экрана номера идёт одной транзакцией с созданием пользователя). Возвращает ключи кадров кэша
     рендера, которые вызывающий удаляет после commit (при отзыве трансграничного согласия)."""
+    # Лок строки до журнала: параллельный `consents.set_purpose` не разведёт строку и флаги
+    # (security L9 волны 7). Строки ещё может не быть — её создают в этой же транзакции.
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
     now = datetime.now(UTC)
     session.add(
         UserConsent(
@@ -243,6 +253,8 @@ async def write_consent(
             consent_version=capture.version,
             trans_border_consent=capture.trans_border,
             geo_consent=capture.geo_pd,
+            # Отзыв гео этой же формой стирает и её координаты, как `set_purpose` (security M2).
+            **({} if capture.geo_pd else {"lat": None, "lon": None}),
         )
     )
     if not capture.geo_pd:
@@ -285,9 +297,13 @@ async def grant_tryon_consent(
     forward. This is specific, informed consent at the moment the body photo is first sent abroad —
     legally stronger than a global re-consent bump. Re-granting just appends another audit row."""
     async with atomic(sm) as session:
-        user = await session.get(User, user_id)
+        # Лок строки: параллельное переключение не разведёт журнал и флаги (волна 7, M-8).
+        user = await session.get(User, user_id, with_for_update=True)
         if user is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        if user.tryon_consent:
+            return  # повтор — без новой строки журнала (security M1 волны 7)
+        consents.require_base(user)
         session.add(
             UserConsent(
                 user_id=user_id,
@@ -323,11 +339,16 @@ async def set_mood_face_consent(
     from app.services.mood import builds as mood_builds
 
     async with atomic(sm) as session:
-        user = await session.get(User, user_id)
+        # Лок строки: параллельное переключение не разведёт журнал и флаги (волна 7, M-8).
+        user = await session.get(User, user_id, with_for_update=True)
         if user is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
         if granted and consent_gate.is_demo_2_0(user):
             raise AppError("mood_face_demo", "В демо-режиме коллаж рисуется без фото.", 403)
+        if user.mood_face_consent is granted:
+            return []  # то же решение — без новой строки журнала (security M1 волны 7)
+        if granted:
+            consents.require_base(user)
         session.add(
             UserConsent(
                 user_id=user_id,
@@ -376,9 +397,13 @@ async def grant_trans_border_consent(
     ручки на пуши больше нет. Значит и текст, который человек видит перед этой отметкой, обязан
     называть обе передачи — фото и идентификатор устройства (`legal/pd-consent.md` §11.1)."""
     async with atomic(sm) as session:
-        user = await session.get(User, user_id)
+        # Лок строки: параллельное переключение не разведёт журнал и флаги (волна 7, M-8).
+        user = await session.get(User, user_id, with_for_update=True)
         if user is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        if user.trans_border_consent:
+            return  # повтор — без новой строки журнала (security M1 волны 7)
+        consents.require_base(user)
         session.add(
             UserConsent(
                 user_id=user_id,
@@ -411,9 +436,13 @@ async def grant_telegram_consent(
     fast-гейта + append-only аудит-строка (telegram=True) с текущими остальными флагами.
     Берётся В МОМЕНТ подключения бота (кнопка в приложении), до выдачи link-токена."""
     async with atomic(sm) as session:
-        user = await session.get(User, user_id)
+        # Лок строки: параллельное переключение не разведёт журнал и флаги (волна 7, M-8).
+        user = await session.get(User, user_id, with_for_update=True)
         if user is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        if user.telegram_consent:
+            return  # повтор — без новой строки журнала (security M1 волны 7)
+        consents.require_base(user)
         session.add(
             UserConsent(
                 user_id=user_id,

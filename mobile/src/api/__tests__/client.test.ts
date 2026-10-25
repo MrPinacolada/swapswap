@@ -12,7 +12,7 @@ jest.mock('react-native', () => ({
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 
-import { ApiClientError, api } from '../client';
+import { ApiClientError, api, setTransBorderConsentHandler } from '../client';
 import { reportTransport, useConnectivity } from '../../store/connectivity';
 
 type FetchMock = jest.Mock<Promise<unknown>, [string, RequestInit]>;
@@ -134,4 +134,31 @@ it('успешный ответ снимает плашку', async () => {
   await api('/geo/cities');
   expect(useConnectivity.getState().offline).toBe(false);
   expect(useConnectivity.getState().recovered).toBe(true);
+});
+
+
+describe('модалка согласия на передачу за рубеж', () => {
+  afterEach(() => setTransBorderConsentHandler(null));
+
+  it('поднимается на `trans_border_consent_required`', async () => {
+    const ask = jest.fn();
+    setTransBorderConsentHandler(ask);
+    mockFetch(async () =>
+      reply(403, JSON.stringify({ error: 'trans_border_consent_required', message: 'm', status_code: 403 })),
+    );
+    await expect(api('/items')).rejects.toBeInstanceOf(ApiClientError);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('НЕ поднимается на отказ фоновой регистрации пушей (волна 7, tester N5)', async () => {
+    // Регистрация токена идёт на каждом старте: модалка поверх любого экрана, в том числе поверх
+    // экрана согласий, была бы давлением, а не вопросом.
+    const ask = jest.fn();
+    setTransBorderConsentHandler(ask);
+    mockFetch(async () =>
+      reply(409, JSON.stringify({ error: 'push_consent_required', message: 'm', status_code: 409 })),
+    );
+    await expect(api('/push/register', { method: 'POST' })).rejects.toBeInstanceOf(ApiClientError);
+    expect(ask).not.toHaveBeenCalled();
+  });
 });

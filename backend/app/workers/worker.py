@@ -219,8 +219,9 @@ async def _shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
     functions = [
-        moderate_item,
-        remoderate_item,
+        # Волна 7 (security M-6): модерация вещей — линия Даром, при выключенном флаге не идёт.
+        _darom_only(moderate_item),
+        _darom_only(remoderate_item),
         remove_background,
         run_look_tryon,
         run_daily_look_render,

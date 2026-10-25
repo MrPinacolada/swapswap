@@ -173,3 +173,5 @@ class AdminMeOut(BaseModel):
     passkeys_enabled_count: int
     amr: list[str]
     must_enroll_passkey: bool
+    # Волна 7 (4.2): линия Даром жива — CRM показывает её разделы. Закрывает сервер, это вид.
+    darom_enabled: bool = True

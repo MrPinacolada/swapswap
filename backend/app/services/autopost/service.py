@@ -3058,6 +3058,8 @@ async def _make_deal_post(
 ) -> AutopostPost | None:
     if deal.settled_at is None:  # отфильтровано запросом; сужение типа
         return None
+    if not get_settings().darom_enabled:
+        return None  # волна 7 (2.4): посты о сделках Даром — только пока Даром жив
     values = deal_values(
         city=city,
         category_key=category_key,

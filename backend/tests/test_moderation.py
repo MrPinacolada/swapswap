@@ -60,7 +60,7 @@ from app.services.storage import MemoryStorageProvider
 
 async def _pending_item(sm: async_sessionmaker[AsyncSession], base_price: int = 6) -> int:
     async with sm() as s, s.begin():
-        user = User(phone="+79990003333")
+        user = User(phone="+79990003333", trans_border_consent=True)
         category = Category(key="TOPS_BOTTOMS", name="Верх и низ", base_price_points=base_price)
         s.add_all([user, category])
         await s.flush()
@@ -516,7 +516,7 @@ async def _pending_declared(
     sm: async_sessionmaker[AsyncSession], declared: ItemCondition, base_price: int = 6
 ) -> int:
     async with sm() as s, s.begin():
-        user = User(phone="+79990005555")
+        user = User(phone="+79990005555", trans_border_consent=True)
         category = Category(key="TOPS_BOTTOMS", name="Верх и низ", base_price_points=base_price)
         s.add_all([user, category])
         await s.flush()
@@ -1176,7 +1176,7 @@ async def _pending_item_in_group(
     sm: async_sessionmaker[AsyncSession], group_key: str, *, base_price: int = 6
 ) -> int:
     async with sm() as s, s.begin():
-        user = User(phone="+79990004444")
+        user = User(phone="+79990004444", trans_border_consent=True)
         category = Category(
             key=f"{group_key}_X", name="X", group_key=group_key, base_price_points=base_price
         )
@@ -1281,7 +1281,7 @@ async def test_resubmit_changes_category(sm: async_sessionmaker[AsyncSession]) -
     from app.services.item_service import resubmit_item
 
     async with sm() as s, s.begin():
-        user = User(phone="+79990005555")
+        user = User(phone="+79990005555", trans_border_consent=True)
         c1 = Category(key="A_X", name="A", group_key="BOTTOMS", base_price_points=6)
         c2 = Category(key="B_X", name="B", group_key="OUTERWEAR", base_price_points=12)
         s.add_all([user, c1, c2])
@@ -1367,7 +1367,7 @@ async def _pending_item_zm(
 ) -> int:
     n = next(_zm_seq)
     async with sm() as s, s.begin():
-        user = User(phone=f"+7999100{n:04d}")
+        user = User(phone=f"+7999100{n:04d}", trans_border_consent=True)
         category = Category(
             key=atomic_key or f"{group_key}_Z{n}", name="Z",
             group_key=group_key, base_price_points=6,

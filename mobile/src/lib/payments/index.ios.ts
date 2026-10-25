@@ -109,4 +109,9 @@ export const ACCESS_COPY = {
   tryonOut: 'Telegram-бот',
   hintTail: '',
   profileFree: 'Образы на тебе в Telegram',
+  /** Волна 7: шторка удаления аккаунта — без слов про оплату (холст `ProfileDeleteIos`). */
+  deleteAccess: (line: string, ahead: boolean): string =>
+    ahead
+      ? `Срок доступа ${line} и следующий срок закончатся сейчас.`
+      : `Срок доступа ${line} закончится сейчас.`,
 } as const;

@@ -28,7 +28,8 @@ def _auth(user_id: int) -> dict[str, str]:
 
 async def _user(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, district="Хамовники", city="Москва")
+        # Волна 7 (M-6): модерация зовёт модель только с согласием владельца.
+        u = User(phone=phone, district="Хамовники", city="Москва", trans_border_consent=True)
         s.add(u)
         await s.flush()
         return u.id
@@ -173,3 +174,23 @@ async def test_recheck_rejects_bad_item(sm: async_sessionmaker[AsyncSession]) ->
     async with sm() as s:
         it = await s.get(Item, item)
         assert it is not None and it.status == ItemStatus.REJECTED  # confirmed bad → out of deck
+
+
+async def test_recheck_without_owner_consent_goes_to_a_human(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Волна 7 (tester №2, security L4): без согласия владельца модель не зовём, а вещь уходит в
+    ручную очередь — отзыв согласия не защищает вещь от жалоб."""
+    from sqlalchemy import update
+
+    owner = await _user(sm, "+79993000061")
+    async with sm() as s, s.begin():
+        await s.execute(update(User).where(User.id == owner).values(trans_border_consent=False))
+    cid = await _category(sm)
+    item = await _item(sm, owner, cid)
+    outcome = await process_report_recheck(sm, item, _RejectingProvider())
+    assert outcome == "manual"
+    async with sm() as s:
+        it = await s.get(Item, item)
+        assert it is not None and it.status == ItemStatus.NEEDS_REVIEW
+        assert (it.moderation_meta or {}).get("fallback") == "no_consent"

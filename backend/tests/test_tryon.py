@@ -4,6 +4,7 @@ the /tryon happy path on the stub provider, plus pure provider helpers."""
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -116,7 +117,15 @@ async def test_me_exposes_tryon_consent_default_false(
 async def test_grant_tryon_consent_flips_gate_and_writes_audit(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
-    uid = await _user(sm, "+79995550003", trans_border_consent=True, geo_consent=True)
+    uid = await _user(
+        sm,
+        "+79995550003",
+        trans_border_consent=True,
+        geo_consent=True,
+        # Волна 7 (M1): выдача цели требует базового согласия — у пользователей оно есть.
+        consent_given_at=datetime.now(UTC),
+        consent_version=get_settings().consent_version,
+    )
     r = await api.post("/users/me/tryon-consent", json={"platform": "android"}, headers=_auth(uid))
     assert r.status_code == 200 and r.json()["tryon_consent"] is True
     async with sm() as s:

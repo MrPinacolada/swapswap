@@ -183,3 +183,36 @@ export function grantTransBorderConsent(platform?: string | null): Promise<User>
     body: JSON.stringify({ platform: platform ?? null }),
   });
 }
+
+/** Волна 7 (1.2): согласия по целям для «Данных и приватности». `tryon_photo` — «есть её фото». */
+export interface Consents {
+  trans_border: boolean;
+  geo: boolean;
+  telegram: boolean;
+  mood_face: boolean;
+  tryon_photo: boolean;
+}
+export type ConsentPurpose = 'trans_border' | 'geo' | 'telegram' | 'mood_face';
+
+export function getConsents(): Promise<Consents> {
+  return api<Consents>('/users/me/consents');
+}
+
+export function grantConsent(purpose: ConsentPurpose, platform: string): Promise<Consents> {
+  return api<Consents>(`/users/me/consents/${purpose}`, {
+    method: 'PUT',
+    body: JSON.stringify({ platform }),
+  });
+}
+
+/** Отзыв (ст. 9 ч. 2 152-ФЗ): последствия сервер делает сразу — матрица в `services/consents.py`. */
+export function revokeConsent(purpose: ConsentPurpose, platform: string): Promise<Consents> {
+  return api<Consents>(`/users/me/consents/${purpose}?platform=${encodeURIComponent(platform)}`, {
+    method: 'DELETE',
+  });
+}
+
+/** Волна 7 (1.4): выключатель «Образ на мне каждое утро». */
+export function setPrefs(body: { daily_on_me_enabled: boolean }): Promise<User> {
+  return api<User>('/users/me/prefs', { method: 'PATCH', body: JSON.stringify(body) });
+}

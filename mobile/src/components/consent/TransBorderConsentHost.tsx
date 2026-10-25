@@ -8,6 +8,7 @@ import { color, font, radius, space, type as textStyle } from '../../theme';
 import { Button } from '../ui/Button';
 import { ConsentCheckbox } from './ConsentCheckbox';
 import { LegalLink } from './LegalLink';
+import { registerForPush } from '../../lib/registerForPush';
 
 /**
  * Возврат согласия Цели 4 (фото вещи → зарубежный модератор) В МОМЕНТ ОТКАЗА.
@@ -59,6 +60,8 @@ export function TransBorderConsentHost() {
     setError(null);
     try {
       await grantTransBorderConsent(Platform.OS);
+      // Токен пушей без согласия сервер не хранит (волна 7): отправить его заново сейчас.
+      void registerForPush({ force: true });
       const granted = ask?.onGranted;
       close();
       granted?.();
