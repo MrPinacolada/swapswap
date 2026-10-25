@@ -49,19 +49,19 @@ const SRC = join(__dirname, '..', '..');
 const read = (p: string) => readFileSync(join(SRC, p), 'utf8');
 
 describe('замки по исходнику (владелец 05.10)', () => {
-  it('одна кнопка «Примерить в гардеробе», метки «твой / из сохранённых / из Shop»', () => {
+  it('одна кнопка «Примерить в гардеробе», метки «твой / из сохранённых / из магазина»', () => {
     const view = read('components/shop/ShopLookCardView.tsx');
     expect(view).toMatch(/cta: 'Примерить в гардеробе'/);
     expect(view).toMatch(/own: 'твой'/);
     expect(view).toMatch(/saved: 'из сохранённых'/);
-    expect(view).toMatch(/shop: NEW_ACCENT \? 'из магазина' : 'из Shop'/);
+    expect(view).toMatch(/shop: 'из магазина'/);
     // Подсказок про свайп на карточке нет (владелец 05.10): ни в текстах, ни в копии.
     expect(view).not.toMatch(/<Text[^>]*>[^<{]*[Сс]вайп|: '[^']*[Сс]вайп/);
   });
 
   it('после «Примерить» — конструктор образа с автозапуском примерки', () => {
-    const screen = read('screens/shop/ShopFeedScreen.tsx');
-    expect(screen).toMatch(/rootNav\.navigate\('LookComposer', \{ lookId: look_id, autoTryOn: true \}\)/);
+    const screen = read('screens/shop2/ShopFeed2Screen.tsx');
+    expect(screen).toMatch(/nav\.navigate\('LookComposer', \{ lookId: look_id, autoTryOn: true \}\)/);
     const composer = read('screens/wardrobe/LookComposerScreen.tsx');
     expect(composer).toMatch(/if \(!autoTryOn \|\| autoFired\.current \|\| preparing\) return;/);
     // Пока вещи готовятся (сырой кадр магазина), сцена под вуалью, а «Примерить» не нажимается.
@@ -70,19 +70,16 @@ describe('замки по исходнику (владелец 05.10)', () => {
     expect(composer).toMatch(/PREP_MAX_MS = 90_000/);
   });
 
-  it('не раньше 8-й карточки и без гардероба не встаёт', () => {
+  it('не раньше 8-й карточки', () => {
     const store = read('store/shopLook.ts');
     expect(store).toMatch(/LOOK_AFTER_CARDS = 8/);
-    expect(store).toMatch(/if \(!WARDROBE_ENABLED\) return;/);
   });
 });
 
-describe('экран образа из пуша (07.10)', () => {
+describe('экран образа из ссылки канала (D-175)', () => {
   const read = (p: string) => readFileSync(join(__dirname, '..', '..', p), 'utf8');
 
-  it('пуш «Новый образ» открывает экран, а не ленту', () => {
-    const runtime = read('lib/pushRuntime.ts');
-    expect(runtime).toMatch(/case 'shopLook':[\s\S]{0,400}?navigationRef\.navigate\('ShopLook'\);/);
+  it('экран образа зарегистрирован в стеке', () => {
     expect(read('store/shopLook.ts')).not.toMatch(/requestNow/);
     expect(read('navigation/RootNavigator.tsx')).toMatch(/name="ShopLook" component=\{ShopLookScreen\}/);
   });

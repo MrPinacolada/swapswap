@@ -270,5 +270,4 @@ async def admin_me(
         passkeys_enabled_count=keys,
         amr=bearer_amr(authorization),
         must_enroll_passkey=acct is not None and keys == 0,
-        darom_enabled=get_settings().darom_enabled,
     )

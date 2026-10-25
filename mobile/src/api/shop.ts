@@ -2,7 +2,7 @@
  * SWAP Shop (D-0.36, спек 08-ui-final §1.5): лента товаров магазинов-партнёров, карточка,
  * магазин, фильтры, сохранить/скрыть, уход к магазину, счётчик непросмотренного.
  *
- * Все ручки за `SHOP_FEED_ENABLED` на бэке (выключен → 404) и за `SHOP_FEED` в мобилке: пока
+ * Все ручки за `SHOP_FEED_ENABLED` на бэке (выключен → 404): пока
  * флаг выключен, этот модуль никто не вызывает (`lib/shopFeed.ts`). Ответы проходят через
  * терпимый разбор `lib/shopApi` — OTA и деплой бэка едут независимо.
  */
@@ -17,8 +17,6 @@ import {
   parseSearchParsed,
   parseShopLookCard,
   parsePostLook,
-  parseShopMissed,
-  parseStoreRead,
   parseUnseenCount,
   parseWardrobeToggle,
   searchHeaders,
@@ -33,17 +31,14 @@ import type {
   ShopPosition,
   ShopProductDetail,
   ShopLookCard,
-  ShopMissed,
   ShopSearchParsed,
-  ShopStoreRead,
   ShopOutEntry,
   ShopWardrobeEntry,
   ShopWardrobeResponse,
 } from '../types/shopApi';
 import { postLookApplyBody } from '../lib/postLook';
-import { SHOP_FEED } from '../lib/shopFeed';
 import { api } from './client';
-import type { SwipeSignals } from './swipes';
+import type { SwipeSignals } from '../types/swipeSignals';
 
 /**
  * S-LOG (план ленты 25.09): довесок к решению по карточке Shop — сердце, снятие сердца, скип,
@@ -161,13 +156,6 @@ export function addProductToWardrobe(
   }).then(parseWardrobeToggle);
 }
 
-/** Убрать товар из гардероба. Идемпотентно: вещи нет — не ошибка, а то же состояние. */
-export function removeProductFromWardrobe(id: number): Promise<ShopWardrobeResponse> {
-  return api<unknown>(`/shop/products/${id}/wardrobe`, { method: 'DELETE' }).then(
-    parseWardrobeToggle,
-  );
-}
-
 /**
  * «Я листаю фото этой карточки — доготовь остальные кадры» (владелец 21.09).
  *
@@ -204,17 +192,9 @@ export function skipProduct(
   }).then(() => undefined);
 }
 
-/** Полка «Мимо» (05.10): свежие свайпы влево в ленте Shop. Без флага Shop ручки нет, и запрос не
- * шлём: полка остаётся из одних вещей, как была. */
-export function getShopMissed(): Promise<ShopMissed[]> {
-  if (!SHOP_FEED) return Promise.resolve([]);
-  return api<unknown>('/shop/missed').then(parseShopMissed);
-}
-
 /** Карточка образа для колоды (05.10). `null` — собрать нечего. Без гардероба ручки нет (404),
  * и вызывающий карточку просто не ставит. */
 export function getShopLookCard(): Promise<ShopLookCard | null> {
-  if (!SHOP_FEED) return Promise.resolve(null);
   return api<unknown>('/shop/look-card').then(parseShopLookCard);
 }
 
@@ -277,14 +257,6 @@ export function productOut(
     method: 'POST',
     body: JSON.stringify(body),
   });
-}
-
-/** Экран магазина (14): шапка в грамматике публичного профиля + сетка товаров по курсору. */
-export function getShopStore(id: number, cursor?: string | null): Promise<ShopStoreRead> {
-  const p = new URLSearchParams();
-  if (cursor != null && cursor !== '') p.set('cursor', cursor);
-  const qs = p.toString();
-  return api<unknown>(`/shop/stores/${id}${qs ? `?${qs}` : ''}`).then(parseStoreRead);
 }
 
 /** Источники чипов фильтров по позиции ленты; со `scope` (поиск 02.10) ещё и «нашлось N»,

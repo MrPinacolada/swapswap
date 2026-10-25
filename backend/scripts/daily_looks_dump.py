@@ -103,8 +103,8 @@ def _sweet_spot(prof: list[tuple[float, float]]) -> float:
 
 
 def _resolve_url() -> str | None:
-    """Адрес базы: переменная окружения, иначе настройки приложения (тот же приём, что в
-    `wardrobe_baseline.py` — в контейнере DATABASE_URL уже есть, но имя может отличаться)."""
+    """Адрес базы: переменная окружения, иначе настройки приложения (в контейнере DATABASE_URL
+    уже есть, но имя может отличаться)."""
     url = os.environ.get("DATABASE_URL")
     if not url:
         try:
@@ -149,8 +149,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         q = q.where(Look.daily_on.is_not(None), Look.daily_on >= since)
         if only:
             q = q.where(Look.id == int(only))
-        if os.environ.get("SEED") != "1":
-            q = q.where(User.is_seed.is_(False))
         rows = (await session.execute(q.order_by(Look.daily_on.desc(), Look.id))).all()
         ids = [lk.id for lk, _ in rows]
 

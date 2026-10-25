@@ -212,36 +212,3 @@ export function parseOtaApplied(raw: string | null): OtaApplied | null {
 /** Стадии телеметрии `client:ota_update`. Перечисление, а не текст ошибки (D-60, legal-гейт). */
 export type OtaStage = 'shown' | 'applied' | 'timeout' | 'failed' | 'cancelled';
 
-/** Стадия шторки примерки в терминах `components/feed/TryOnSheet.tsx`. */
-export type TryOnStage = 'idle' | 'busy' | 'done';
-
-export interface TryOnSnapshot {
-  /** Шторка открыта ЛОГИЧЕСКИ (`openRef`), а не просто смонтирована. */
-  open: boolean;
-  stage: TryOnStage;
-  /** На экране лежит результат (свежий или восстановленный из сессионного кэша). */
-  hasResult: boolean;
-  /** Показана касса «примерки закончились». */
-  noCredits: boolean;
-  /** Открывается оплата. */
-  buying: boolean;
-  /** Человек ушёл во ВНЕШНЮЮ активность из этой шторки (галерея, браузер ЮKassa) и мы ждём его
-   *  обратно. Возврат из оплаты — это не «человек отошёл», это середина пути. */
-  awaitingExternalReturn: boolean;
-}
-
-/**
- * Блокирует ли примерка перезагрузку. Самый дорогой из всех блокирующих случаев и потому вынесен
- * отдельно: результат примерки НЕ сохраняется на бэке — он живёт в модульной переменной шторки и
- * умрёт вместе с рантаймом. За него платят баллами или деньгами через ЮKassa, так что
- * перезагрузка в этот момент = человек заплатил и не увидел ничего, причём без ошибки на экране.
- *
- * Свободна шторка ровно в одном состоянии: открыта, пуста и ничего не ждёт. Всё остальное —
- * включая кассу и возврат из внешней оплаты — занято.
- */
-export function tryOnBlocksReload(s: TryOnSnapshot): boolean {
-  if (!s.open) return false;
-  if (s.awaitingExternalReturn) return true;
-  if (s.stage !== 'idle') return true;
-  return s.hasResult || s.noCredits || s.buying;
-}

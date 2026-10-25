@@ -6,7 +6,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { referralShareMessage, REFERRAL_SHARE_TEXT_2, runReferralShare } from '../../../lib/referral';
 
 const read = (rel: string): string => readFileSync(join(__dirname, '..', '..', '..', rel), 'utf8');
 const PROFILE = read('screens/profile/Profile2Screen.tsx');
@@ -65,25 +64,5 @@ describe('«Данные и приватность»', () => {
     expect(PRIVACY).toContain('title="Удалить фото и выключить примерку?"');
     expect(PRIVACY).toContain('title="Выключить сервисы за рубежом?"');
     expect(PRIVACY.match(/quietCancel/g)?.length).toBe(2);
-  });
-});
-
-describe('приглашение в 2.0', () => {
-  it('без Даром и без награды', () => {
-    expect(REFERRAL_SHARE_TEXT_2).not.toMatch(/даром|балл|бонус|отда/i);
-    expect(referralShareMessage('https://swapswap.ru/i/x', REFERRAL_SHARE_TEXT_2)).toBe(
-      `${REFERRAL_SHARE_TEXT_2}\nhttps://swapswap.ru/i/x`,
-    );
-  });
-
-  it('`runReferralShare` отправляет переданный текст', async () => {
-    const share = jest.fn().mockResolvedValue(undefined);
-    await runReferralShare({
-      getLink: () => Promise.resolve('https://swapswap.ru/i/y'),
-      share,
-      copy: jest.fn(),
-      text: REFERRAL_SHARE_TEXT_2,
-    });
-    expect(share).toHaveBeenCalledWith(`${REFERRAL_SHARE_TEXT_2}\nhttps://swapswap.ru/i/y`);
   });
 });

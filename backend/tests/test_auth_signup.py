@@ -1,5 +1,6 @@
-"""Auth → user: signup bonus credited once per phone (D-01); consent_required signal (B-08);
-post-login consent capture writes the audit row + denormalized snapshot (D-28a)."""
+"""Auth → user: one row per phone, `is_new` only on the creating login (атрибуция и онбординг);
+consent_required signal (B-08); post-login consent capture writes the audit row + denormalized
+snapshot (D-28a). Стартового бонуса нет с выпилом Даром (25.10)."""
 
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services.auth_service import ConsentCapture, get_or_create_user, submit_consent
-from app.services.points_service import get_balance
 from app.services.storage import MemoryStorageProvider
 
 
@@ -31,15 +31,14 @@ def _capture(
     )
 
 
-async def test_first_verify_creates_user_grants_bonus_flags_consent(
+async def test_first_verify_creates_user_without_consent(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     uid, is_new, consent_required = await get_or_create_user(
-        sm, "+79990000001", signup_bonus=9, consent_version="1.0"
+        sm, "+79990000001", consent_version="1.0"
     )
     assert is_new and consent_required  # new user → consent required, none captured at verify
     async with sm() as s:
-        assert await get_balance(s, uid) == 9
         # verify captures NO consent anymore (B-08): the audit table stays empty until submit.
         rows = (await s.scalars(select(UserConsent).where(UserConsent.user_id == uid))).all()
         assert len(rows) == 0
@@ -47,48 +46,25 @@ async def test_first_verify_creates_user_grants_bonus_flags_consent(
         assert user is not None and user.consent_given_at is None
 
 
-async def test_repeat_verify_no_double_bonus(sm: async_sessionmaker[AsyncSession]) -> None:
-    uid1, new1, _ = await get_or_create_user(
-        sm, "+79990000002", signup_bonus=9, consent_version="1.0"
-    )
-    uid2, new2, _ = await get_or_create_user(
-        sm, "+79990000002", signup_bonus=9, consent_version="1.0"
-    )
+async def test_repeat_verify_same_user_not_new(sm: async_sessionmaker[AsyncSession]) -> None:
+    """SWAP 2.0 (волна 0, §3.5): признак «новичок» (онбординг, аналитика) — строку `users`
+    создал этот вход; раньше им было начисление стартового бонуса."""
+    uid1, new1, _ = await get_or_create_user(sm, "+79990000002", consent_version="1.0")
+    uid2, new2, _ = await get_or_create_user(sm, "+79990000002", consent_version="1.0")
     assert new1 and not new2 and uid1 == uid2
-    async with sm() as s:
-        assert await get_balance(s, uid1) == 9  # still 9 — bonus granted once
-
-
-async def test_darom_off_no_signup_bonus_but_new_user_still_detected(
-    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """SWAP 2.0 (волна 0, §3.5): с закрытием Даром баллов за регистрацию нет, а признак «новичок»
-    (онбординг, аналитика) берётся из того, что строку `users` создал этот вход."""
-    from app.core.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "darom_enabled", False)
-    uid1, new1, _ = await get_or_create_user(
-        sm, "+79990000099", signup_bonus=9, consent_version="1.0"
-    )
-    uid2, new2, _ = await get_or_create_user(
-        sm, "+79990000099", signup_bonus=9, consent_version="1.0"
-    )
-    assert new1 and not new2 and uid1 == uid2
-    async with sm() as s:
-        assert await get_balance(s, uid1) == 0
 
 
 async def test_consent_required_clears_after_submit(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     uid, _, req_before = await get_or_create_user(
-        sm, "+79990000003", signup_bonus=9, consent_version="1.0"
+        sm, "+79990000003", consent_version="1.0"
     )
     assert req_before is True
     await submit_consent(sm, user_id=uid, capture=_capture())
     # Same version after capture → a subsequent login no longer flags consent_required.
     _, _, req_after = await get_or_create_user(
-        sm, "+79990000003", signup_bonus=9, consent_version="1.0"
+        sm, "+79990000003", consent_version="1.0"
     )
     assert req_after is False
     async with sm() as s:
@@ -102,7 +78,7 @@ async def test_consent_required_clears_after_submit(
 async def test_submit_consent_appends_and_updates_snapshot(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
-    uid, _, _ = await get_or_create_user(sm, "+79990000004", signup_bonus=9, consent_version="1.0")
+    uid, _, _ = await get_or_create_user(sm, "+79990000004", consent_version="1.0")
     await submit_consent(sm, user_id=uid, capture=_capture(trans_border=False, geo=False))
     async with sm() as s:
         user = await s.get(User, uid)
@@ -126,7 +102,7 @@ async def test_reactivation_flow(
 ) -> None:
     """QS-L3 (B-65, D-33 gate): a soft-deleted account → /auth/verify returns a reactivation prompt
     (NO tokens, still deleted) → /auth/reactivate restores it with FORCED re-consent. Ticket is
-    single-use; the signup bonus is NOT re-granted; deletion is honored until the user confirms."""
+    single-use; deletion is honored until the user confirms."""
     import app.api.auth as auth_api
     from app.services import account_service
 
@@ -138,11 +114,11 @@ async def test_reactivation_flow(
     monkeypatch.setattr(auth_api.SmsService, "verify_code", _skip_sms)
 
     phone = "+79990009100"
-    uid, is_new, _ = await get_or_create_user(sm, phone, signup_bonus=9, consent_version="1.0")
+    uid, is_new, _ = await get_or_create_user(sm, phone, consent_version="1.0")
     assert is_new
     await submit_consent(sm, user_id=uid, capture=_capture())
     async with sm() as s:
-        assert (await s.get(User, uid)).consent_given_at is not None
+        assert (await s.get(User, uid)).consent_given_at is not None  # type: ignore[union-attr]
 
     await account_service.delete_account(sm, user_id=uid, storage=mem_storage)
     async with sm() as s:
@@ -155,14 +131,13 @@ async def test_reactivation_flow(
     assert vb["reactivation_required"] is True and vb["reactivation_ticket"]
     assert vb["access_token"] == "" and vb["refresh_token"] == ""
     async with sm() as s:
-        assert (await s.get(User, uid)).deleted_at is not None  # still deleted until confirmed
+        assert (await s.get(User, uid)).deleted_at is not None  # type: ignore[union-attr]
 
     # confirm → reactivate: tokens + forced re-consent
     rb = (await api.post("/auth/reactivate", json={"ticket": vb["reactivation_ticket"]})).json()
     assert rb["access_token"] and rb["is_new_user"] is False and rb["consent_required"] is True
     async with sm() as s:
-        assert (await s.get(User, uid)).deleted_at is None  # restored
-        assert await get_balance(s, uid) == 9  # bonus NOT re-granted
+        assert (await s.get(User, uid)).deleted_at is None  # type: ignore[union-attr]
 
     # ticket is single-use
     again = await api.post("/auth/reactivate", json={"ticket": vb["reactivation_ticket"]})
@@ -224,7 +199,7 @@ async def test_deleting_an_account_takes_the_model_photo_but_spares_the_shared_f
     """
     from app.services import account_service
 
-    mine, _, _ = await get_or_create_user(sm, "+79992220041", signup_bonus=9, consent_version="1.0")
+    mine, _, _ = await get_or_create_user(sm, "+79992220041", consent_version="1.0")
     async with sm() as s, s.begin():
         u = await s.get(User, mine)
         assert u is not None
@@ -238,7 +213,7 @@ async def test_deleting_an_account_takes_the_model_photo_but_spares_the_shared_f
         assert (await s.get(User, mine)).tryon_model_key is None
 
     shared, _, _ = await get_or_create_user(
-        sm, "+79992220042", signup_bonus=9, consent_version="1.0"
+        sm, "+79992220042", consent_version="1.0"
     )
     async with sm() as s, s.begin():
         u = await s.get(User, shared)
@@ -268,7 +243,7 @@ async def test_deleting_an_account_purges_everything_2_0_knows(
     from app.models.shop import ShopProduct, ShopStore
     from app.services import account_service
 
-    uid, _, _ = await get_or_create_user(sm, "+79992220051", signup_bonus=9, consent_version="1.0")
+    uid, _, _ = await get_or_create_user(sm, "+79992220051", consent_version="1.0")
     await mem_storage.put("tryon-cache/a.jpg", b"frame", "image/jpeg")
     await mem_storage.put("style/collage.jpg", b"collage", "image/jpeg")
     async with sm() as s, s.begin():

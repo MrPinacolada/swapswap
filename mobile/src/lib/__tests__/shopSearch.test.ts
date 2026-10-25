@@ -355,29 +355,17 @@ describe('замки на находки гейтов 04.10', () => {
   it('недавние запросы стираются при удалении аккаунта, а не при выходе', () => {
     // Владелец 04.10: выход недавние не трогает (тот же человек вернётся к своим запросам),
     // удаление аккаунта стирает их вместе со всем остальным.
-    const profile = src('screens/profile/ProfileScreen.tsx');
+    const profile = src('screens/profile/Profile2Screen.tsx');
     expect(profile).toMatch(
       /deleteAccount\(\)\s*\.then\(\(\) => \{[\s\S]{0,400}useShopSearchRecents\.getState\(\)\.clear\(\);[\s\S]{0,40}signOut\(\)/,
     );
     expect(src('store/auth.ts')).not.toMatch(/useShopSearchRecents/);
   });
 
-  it('разбор запроса накрывает колоду скелетоном, а не размонтирует её', () => {
-    // Дека держит курсор сама: размонтированная под тем же запросом начинала с первой карточки
-    // поверх уже пролистанных. Поэтому `submitting` в выбор состояния ленты не входит.
-    const screen = src('screens/shop/ShopFeedScreen.tsx');
-    expect(screen).toMatch(/loaded: products != null,/);
-    expect(screen).not.toMatch(/loaded: products != null && !submitting/);
-    expect(screen).toMatch(/\{submitting \? \(\s*<View style=\{styles\.stageCover\}>/);
-    // Каждая синхронная ветка отправки гасит флаг: иначе отброшенный по поколению ответ
-    // оставлял скелетон навсегда.
-    const submit = /const submitSearch = useCallback\(([\s\S]*?)\n  \);/.exec(screen)?.[1] ?? '';
-    expect([...submit.matchAll(/setSubmitting\(false\)/g)].length).toBeGreaterThanOrEqual(3);
-  });
-
-  it('«Назад» на Android перехватывается только пока лента в фокусе', () => {
-    const screen = src('screens/shop/ShopFeedScreen.tsx');
-    expect(screen).toMatch(/if \(!searchOpen \|\| !feedFocused\) return;[\s\S]{0,120}hardwareBackPress/);
+  it('«Назад» на Android перехватывается только пока поиск открыт и лента в фокусе', () => {
+    expect(src('screens/shop2/ShopFeed2Screen.tsx')).toMatch(
+      /if \(!searchOpen \|\| !focused\) return;[\s\S]{0,120}hardwareBackPress/,
+    );
   });
 });
 

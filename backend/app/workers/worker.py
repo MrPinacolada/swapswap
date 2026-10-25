@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import functools
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any
 
 from arq import cron, func
 from arq.connections import RedisSettings
-from arq.typing import WorkerCoroutine
 
 from app.core.config import get_settings
 from app.core.logging_setup import setup_logging
@@ -17,15 +14,12 @@ from app.core.redis import redis
 from app.services import push, push_service
 from app.services.bg_removal import make_bg_removal_provider
 from app.services.body_photo import run_check_photo_sweep
-from app.services.moderation import make_moderation_provider
-from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.mood import consts as mood_consts
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
 from app.workers.access_reminders import access_npd_check, access_reminders
 from app.workers.autopost import (
     autopost_generate_daily,
-    autopost_generate_deals,
     autopost_generate_zodiac,
     autopost_gpt_image,
     autopost_packshot,
@@ -35,19 +29,10 @@ from app.workers.autopost import (
     packshot_job_timeout_sec,
 )
 from app.workers.billing_reconcile import reconcile_payments
-from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.events_expiry import run_event_sweep
 from app.workers.fashion import JOB_TIMEOUT_SEC as FASHION_JOB_TIMEOUT_SEC
 from app.workers.fashion import fashion_trends_tick
-from app.workers.feed_ranking import (
-    heal_feed_counters_cron,
-    recompute_feed_scores,
-)
-from app.workers.feed_signals import (
-    flush_signal_aggregates,
-    recompute_coec_baseline,
-    recompute_taste_profiles,
-)
+from app.workers.feed_signals import recompute_coec_baseline, recompute_taste_profiles
 from app.workers.feed_stats import feed_stats_daily
 from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import (
@@ -55,13 +40,6 @@ from app.workers.look_tryon import (
     run_look_tryon,
     run_tryon_saved,
     sweep_stuck_tryon_saved,
-)
-from app.workers.metrika_conversions import run_pickup_conversion_upload
-from app.workers.moderation import (
-    moderate_item,
-    remoderate_item,
-    run_wardrobe_bg_sweep,
-    sweep_stuck_pending,
 )
 from app.workers.mood import (
     mood_weekly,
@@ -96,27 +74,10 @@ from app.workers.stylist import (
     sweep_stylist_retention,
 )
 from app.workers.today_push import today_morning_push
-from app.workers.wardrobe import remove_background
+from app.workers.wardrobe import remove_background, run_wardrobe_bg_sweep
 from app.ws.manager import manager
 
 _settings = get_settings()
-
-
-def _darom_only(job: Callable[..., Awaitable[Any]]) -> WorkerCoroutine:
-    """SWAP 2.0 (волна 0, §1.1): крон линии Даром — при `DAROM_ENABLED=false` (день релиза) no-op.
-
-    Флаг читается на каждом срабатывании, а не при сборке списка: тесты подменяют синглтон
-    настроек. `functools.wraps` сохраняет `__qualname__`, а по нему ARQ называет крон
-    (`cron:<qualname>`), так что имя задачи и её ключи в Valkey остаются прежними.
-    """
-
-    @functools.wraps(job)
-    async def wrapper(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        if not get_settings().darom_enabled:
-            return None
-        return await job(ctx, *args, **kwargs)
-
-    return cast(WorkerCoroutine, wrapper)
 
 
 class _DropHeartbeatChatter(logging.Filter):
@@ -167,12 +128,10 @@ def quiet_arq_logging() -> None:
 async def _startup(ctx: dict[str, Any]) -> None:
     setup_logging()  # worker — отдельный процесс: свой root-конфиг (LOG_LEVEL), иначе INFO теряется
     quiet_arq_logging()
-    # Storage is shared by the moderation provider (D-29, reads photo bytes) and the
-    # retention worker (D-32, deletes purged photos). Built once here.
+    # Storage is shared by the media jobs and the retention worker (D-32, deletes purged photos).
+    # Built once here.
     storage = make_storage(_settings)
     ctx["storage"] = storage
-    # Flip NEURO_PROVIDER=stub + restart to revert to auto-approve (kill-switch).
-    ctx["moderation_provider"] = make_moderation_provider(_settings, storage)
     # D-66: self-host background removal (stub | onnx U2Net). Reads/writes photos via `storage`.
     ctx["bg_removal_provider"] = make_bg_removal_provider(_settings)
     # Пэкшот перед вырезкой (fashn, платный, необязательный). `None` — выключен или без ключа:
@@ -193,13 +152,13 @@ async def _startup(ctx: dict[str, Any]) -> None:
         _settings.bg_removal_provider,
         "on" if ctx["packshot_provider"] is not None else "off",
     )
-    # Publish worker-originated WS events (item:moderated, deal timeouts) to the Valkey fanout so
-    # they reach the socket living in the web process — the worker holds no sockets of its own.
+    # Publish worker-originated WS events (примерка, Нить, мудборд) to the Valkey fanout so they
+    # reach the socket living in the web process — the worker holds no sockets of its own.
     manager.set_publisher(redis)
-    # Пуш-конфигурация ВОРКЕРА, отдельной строкой. Здесь живут самые ценные пуши релиза 1 (отмена
-    # по таймауту, авто-закрытие T6, обе ступени напоминаний), а переменные окружения Coolify
-    # задаёт по ресурсам ОТДЕЛЬНО: «у бэкенда PUSH_* есть, у воркера нет» — состояние, которое
-    # больше не видно ниоткуда (/health/deep живёт в API-процессе). Пусть будет видно в логе.
+    # Пуш-конфигурация ВОРКЕРА, отдельной строкой. Отсюда уходят утренний образ, готовые примерки,
+    # Нить и мудборд, а переменные окружения Coolify задаёт по ресурсам ОТДЕЛЬНО: «у бэкенда PUSH_*
+    # есть, у воркера нет» — состояние, которое больше не видно ниоткуда (/health/deep живёт в
+    # API-процессе). Пусть будет видно в логе.
     logging.getLogger("swap.push").info(
         "worker push: provider=%s copy_mode=%s fcm=%s apns=%s",
         _settings.push_provider,
@@ -219,9 +178,6 @@ async def _shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
     functions = [
-        # Волна 7 (security M-6): модерация вещей — линия Даром, при выключенном флаге не идёт.
-        _darom_only(moderate_item),
-        _darom_only(remoderate_item),
         remove_background,
         run_look_tryon,
         run_daily_look_render,
@@ -270,15 +226,8 @@ class WorkerSettings:
         # два часа крутился в краш-петле, а монитор был зелёным). Первым в списке намеренно:
         # это единственный крон, который ничего не делает и потому не может не отработать.
         cron(worker_heartbeat, minute=set(range(60))),
-        # Deal timeouts (T1c/T6; T5 снят по D-141) + reminders, every 5 minutes (D-20/D-26).
-        cron(_darom_only(run_deal_timeouts), minute=set(range(0, 60, 5))),
         # D-49: auto-end published events past ends_at, every 5 minutes.
         cron(run_event_sweep, minute=set(range(0, 60, 5))),
-        # Feed ranking: flush impressions + recompute feed_score for ACTIVE items, every 5 minutes.
-        cron(_darom_only(recompute_feed_scores), minute=set(range(0, 60, 5))),
-        # feed-signals §3 (труба A): слить Valkey-буферы dwell/zoom в Item. Свой слот (+1 мин к
-        # ранжированию) — сигналы в score v1 не подключены, гнать их одним коммитом незачем.
-        cron(_darom_only(flush_signal_aggregates), minute=set(range(1, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
         # SWAP 2.0, волна 1 (§5.7): утренний пуш «Сегодня», 9:00 по поясу города каждого.
@@ -300,19 +249,14 @@ class WorkerSettings:
         cron(sweep_mood_share, minute=27),
         # Раз в неделю: сводка просьб об удалении у Higgsfield и чистка жалоб старше 90 дней.
         cron(mood_weekly, weekday=0, hour=7, minute=40),
-        # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
-        cron(_darom_only(heal_feed_counters_cron), hour=3, minute=15),
         # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.
-        # Слот 03:20 — после heal (03:15), и НЕ слот retention.py (03:00): тот снёс бы сырьё
-        # раньше пересчёта.
+        # Слот 03:20 — НЕ слот retention.py (03:00): тот снёс бы сырьё раньше пересчёта.
         cron(recompute_taste_profiles, hour=3, minute=20),
         # feed-signals §12.1: недельный COEC-baseline (favorite-rate по бакетам session_seq),
         # понедельник 03:40 — позиции NULL-яются в 14 дней, недельное окно всегда внутри.
-        # С волны 2 кривая считается по ленте магазинов и живёт без Даром (security 20.10).
+        # Кривая считается по ленте магазинов (с волны 2, security 20.10).
         cron(recompute_coec_baseline, weekday=0, hour=3, minute=40),
-        # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
-        cron(_darom_only(sweep_stuck_pending), minute={0, 30}),
-        # Зависшие вырезки фона Шкафа — и без Даром (2.0: вещи в Шкаф переносит и сервер).
+        # Зависшие вырезки фона Шкафа → FAILED с «Повторить».
         cron(run_wardrobe_bg_sweep, minute={15, 45}),
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —
         # оферта п. 2.5 обещает зачисление «не позднее 1 часа», и это единственная страховка.
@@ -322,10 +266,6 @@ class WorkerSettings:
         cron(access_reminders, minute=5),
         # Волна 6 (5.5): доход года против лимита НПД — раз в сутки, 09:15 по Москве.
         cron(access_npd_check, hour=6, minute=15),
-        # D-84: серверная выгрузка конверсий по заявкам на выезд. Каждые 10 минут — Директу на
-        # оплате за конверсии нужен свежий сигнал, иначе он перестаёт откручивать; при этом
-        # чаще незачем, заявок единицы. Выключено флагом, пока не проверен приём в Директе.
-        cron(_darom_only(run_pickup_conversion_upload), minute=set(range(7, 60, 10))),
         # SWAP Shop (08-ui-final §1.4): ежесуточное снятие фидов в `shop_sync_hour_utc` (2:00 UTC =
         # 5:00 МСК, ночь у всех трёх городов). Минута 10 — мимо слотов :00/:15/:20 ретеншна и
         # ранжирования. Сам крон только раскладывает `shop_sync_store` по коннекторам; спит,
@@ -352,10 +292,9 @@ class WorkerSettings:
         cron(feed_stats_daily, hour=0, minute=33),
         # D-175/D-176, автопостинг в Telegram-канал (`workers/autopost.py`). Спека ставит 04:00 и
         # 04:10 UTC, но минуты :00 и :10 заняты кронами «каждые 5 минут» — сдвиг на 9 минут, в
-        # единственный свободный ряд (:x9). Образ дня 04:09 (07:09 МСК), сделки 04:19 (07:19 МСК).
+        # единственный свободный ряд (:x9). Образ дня 04:09 (07:09 МСК).
         cron(autopost_generate_daily, hour=4, minute=9),
-        cron(_darom_only(autopost_generate_deals), hour=4, minute=19),
-        # D-184 (§18.5): рубрика знака 04:29 UTC (07:29 МСК), после образа дня и сделок; флаги
+        # D-184 (§18.5): рубрика знака 04:29 UTC (07:29 МСК), после образа дня; флаги
         # `AUTOPOST_ENABLED` и `AUTOPOST_ZODIAC_ENABLED` проверяет сама задача.
         cron(autopost_generate_zodiac, hour=4, minute=29),
         # Страховка: просрочка образа дня (тик 20:59 UTC = 23:59 МСК), зависшие отправки,
@@ -373,10 +312,11 @@ class WorkerSettings:
             timeout=FASHION_JOB_TIMEOUT_SEC,
         ),
     ]
-    # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
-    # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns
-    # transient retries itself; ARQ keeps one crash-class replay (idempotent by PENDING-check).
-    job_timeout = 2 * (1 + MAX_VISION_CALLS_PER_PASS) * _settings.neuro_timeout_sec
+    # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5). Бюджет считался под
+    # лестницу модерации вещей Даром (2 × (1 + 6 вызовов) × таймаут нейро = 420 с при 30 с); её
+    # больше нет, но на этот потолок без своего `timeout` опираются примерка, Нить и онбординг —
+    # число оставлено прежним.
+    job_timeout = 2 * 7 * _settings.neuro_timeout_sec
     max_tries = 2
     on_startup = _startup
     on_shutdown = _shutdown

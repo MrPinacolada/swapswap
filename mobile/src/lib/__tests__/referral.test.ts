@@ -3,7 +3,6 @@
  * на вид, а поведение уже неверное. Поэтому они и живут чистыми функциями.
  */
 import {
-  referralCountLine,
   hasPendingReferral,
   pendingReferrerName,
   referralCallFor,
@@ -18,10 +17,11 @@ import {
 } from '../referral';
 
 describe('текст приглашения', () => {
-  it('утверждён владельцем и уходит дословно', () => {
+  it('утверждён владельцем и уходит дословно: про образы, без Даром и без награды', () => {
     expect(REFERRAL_SHARE_TEXT).toBe(
-      'Смотри, тут отдают одежду даром. Листаешь как в тиндере, что понравилось, забираешь себе.',
+      'Смотри, SWAP собирает образы из вещей магазинов и примеряет их на твоём фото.',
     );
+    expect(REFERRAL_SHARE_TEXT).not.toMatch(/даром|балл|бонус|отда/i);
   });
 
   it('несёт ссылку внутри себя, а не рядом', () => {
@@ -245,29 +245,3 @@ describe('shouldFetchPendingReferral', () => {
   });
 });
 
-describe('счётчик пришедших по ссылке', () => {
-  it('молчит на нуле: «пришло 0 человек» это не информация, а укор', () => {
-    expect(referralCountLine(0)).toBeNull();
-    expect(referralCountLine(-3)).toBeNull();
-    expect(referralCountLine(Number.NaN)).toBeNull();
-  });
-
-  it('склоняет по-русски на всех классах числительных', () => {
-    expect(referralCountLine(1)).toBe('По твоей ссылке уже 1 человек');
-    expect(referralCountLine(2)).toBe('По твоей ссылке уже 2 человека');
-    expect(referralCountLine(5)).toBe('По твоей ссылке уже 5 человек');
-    // Подводные 11-14: по последней цифре напрашивается «человек/человека», верно «человек».
-    expect(referralCountLine(11)).toBe('По твоей ссылке уже 11 человек');
-    expect(referralCountLine(12)).toBe('По твоей ссылке уже 12 человек');
-    expect(referralCountLine(21)).toBe('По твоей ссылке уже 21 человек');
-    expect(referralCountLine(22)).toBe('По твоей ссылке уже 22 человека');
-    expect(referralCountLine(111)).toBe('По твоей ссылке уже 111 человек');
-  });
-
-  it('без глагола: он согласуется по числу иначе, чем существительное', () => {
-    // «пришёл 1 / пришли 3 / пришло 7» — три разные формы поверх трёх форм существительного.
-    for (const n of [1, 2, 5, 11, 21]) {
-      expect(referralCountLine(n)).not.toMatch(/пришёл|пришли|пришло/);
-    }
-  });
-});

@@ -1,21 +1,18 @@
 /**
- * Единое избранное «вещи + товары» (D-0.36, экран 17). Закрывает пробел §8 QA-отчёта
+ * Сохранённые товары (D-0.36, экран 17; вещей Даром нет с 25.10). Закрывает пробел §8 QA-отчёта
  * 2026-09-21: «`/favorites/all` на мобилке: потребителя нет, контракт сверен только по
  * бэк-схеме». Теперь потребитель есть, и разбор ответа заперт здесь.
  *
  * Что проверяется: порядок сервера не переставляется, мусор выпадает строкой (а не роняет
  * список и не рисует пустую карточку), цена на момент сохранения и `price_drop` читаются
- * терпимо, конверт старого `/favorites` даёт ровно те же строки из одних вещей.
+ * терпимо.
  */
 import {
-  entryItems,
-  itemEntries,
   parseFavoriteEntries,
   parseFavoriteProduct,
   priceDropLabel,
 } from '../favoriteEntries';
-import { favoriteImportCandidates, favoriteImportRows, favoriteImportTaken } from '../wardrobe';
-import type { FavoriteItem } from '../../types/favorite';
+import { favoriteImportCandidates, favoriteImportRows } from '../wardrobe';
 
 const card = {
   id: 11,
@@ -43,28 +40,6 @@ const product = (over: Record<string, unknown> = {}): Record<string, unknown> =>
   seen: true,
   ...over,
 });
-
-const item = (id: number): FavoriteItem =>
-  ({
-    item_id: id,
-    title: `вещь ${id}`,
-    photos: [],
-    price_points: 9,
-    condition: null,
-    category_name: 'Верх',
-    distance_bucket: 'own',
-    state: 'available',
-    has_precise_location: false,
-    approx_lat: null,
-    approx_lon: null,
-    approx_radius_m: null,
-    tryon_photo_ok: null,
-    group_key: null,
-    owner_id: null,
-    owner_name: null,
-    owner_avatar_url: null,
-    owner_is_seed: false,
-  }) as FavoriteItem;
 
 describe('parseFavoriteProduct', () => {
   it('полная форма бэка читается поле-в-поле', () => {
@@ -105,30 +80,26 @@ describe('parseFavoriteProduct', () => {
 });
 
 describe('parseFavoriteEntries', () => {
-  it('порядок сервера сохраняется, вещи и товары вперемешку', () => {
+  it('порядок сервера сохраняется', () => {
     const rows = parseFavoriteEntries([
       { kind: 'product', saved_at: '2026-09-21T10:00:00Z', product: product() },
-      { kind: 'item', saved_at: '2026-09-20T10:00:00Z', item: item(5) },
       { kind: 'product', saved_at: '2026-09-19T10:00:00Z', product: product({ id: 12 }) },
     ]);
-    expect(rows.map((r) => r.kind)).toEqual(['product', 'item', 'product']);
-    expect(rows[0]?.product?.id).toBe(11);
-    expect(rows[1]?.item?.item_id).toBe(5);
+    expect(rows.map((r) => r.product.id)).toEqual([11, 12]);
     expect(rows[0]?.saved_at).toBe('2026-09-21T10:00:00Z');
   });
 
-  it('мусор выпадает строкой, остальной список живёт', () => {
+  it('мусор и строки Даром выпадают строкой, остальной список живёт', () => {
     const rows = parseFavoriteEntries([
-      { kind: 'item', saved_at: 'x', item: null },
+      { kind: 'item', saved_at: 'x', item: { item_id: 5 } },
       { kind: 'product', saved_at: 'x', product: null },
       { kind: 'коробка', saved_at: 'x' },
-      { kind: 'item', saved_at: 'x', item: { title: 'без id' } },
       null,
       42,
-      { kind: 'item', saved_at: 'x', item: item(7) },
+      { kind: 'product', saved_at: 'x', product: product({ id: 7 }) },
     ]);
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.item?.item_id).toBe(7);
+    expect(rows[0]?.product.id).toBe(7);
   });
 
   it('не массив (404-тело, объект ошибки) — пустой список, не бросок', () => {
@@ -138,27 +109,8 @@ describe('parseFavoriteEntries', () => {
   });
 
   it('элемент без saved_at читается: порядок задаёт сервер, а не клиент', () => {
-    const rows = parseFavoriteEntries([{ kind: 'item', item: item(1) }]);
+    const rows = parseFavoriteEntries([{ kind: 'product', product: product() }]);
     expect(rows[0]?.saved_at).toBe('');
-  });
-});
-
-describe('конверт старого /favorites и выборка вещей', () => {
-  it('itemEntries: те же вещи в том же порядке, товаров нет', () => {
-    const rows = itemEntries([item(1), item(2)]);
-    expect(rows.map((r) => r.kind)).toEqual(['item', 'item']);
-    expect(rows.every((r) => r.product === null)).toBe(true);
-    expect(rows.map((r) => r.item?.item_id)).toEqual([1, 2]);
-  });
-
-  it('entryItems: только вещи, порядок списка', () => {
-    const rows = parseFavoriteEntries([
-      { kind: 'product', saved_at: 'a', product: product() },
-      { kind: 'item', saved_at: 'b', item: item(5) },
-      { kind: 'item', saved_at: 'c', item: item(6) },
-    ]);
-    expect(entryItems(rows).map((i) => i.item_id)).toEqual([5, 6]);
-    expect(entryItems(null)).toEqual([]);
   });
 });
 
@@ -174,31 +126,23 @@ describe('чип «Дешевле на N ₽»', () => {
  * Владелец 28.09 после выката Shop: сохранённые товары не появлялись в гардеробе там, где
  * «добавить из избранного». Обе точки импорта теперь читают единое избранное через эти строки.
  */
-describe('favoriteImportRows: вещи и товары для гардероба', () => {
+describe('favoriteImportRows: сохранённые товары для Шкафа', () => {
   const rows = () =>
     favoriteImportRows(
       parseFavoriteEntries([
         { kind: 'product', product: product({ id: 11, in_wardrobe: false }) },
-        { kind: 'item', item: { ...item(11), photos: ['https://s3/i.jpg'], in_wardrobe: true } },
         { kind: 'product', product: product({ id: 12, sold_out: true }) },
         { kind: 'product', product: product({ id: 13, status: 'HIDDEN' }) },
         { kind: 'product', product: product({ id: 14, in_wardrobe: true }) },
       ]),
     );
 
-  it('товар и вещь с одинаковым id — разные строки; распроданное и снятое не предлагаем', () => {
-    expect(rows().map((r) => r.key)).toEqual(['p:11', 'i:11', 'p:14']);
-    expect(rows()[0]).toMatchObject({
-      kind: 'product',
-      id: 11,
-      title: 'Пальто',
-      photos: ['https://cdn/a.jpg'],
-      state: 'available',
-    });
+  it('распроданное и снятое не предлагаем', () => {
+    expect(rows().map((r) => r.key)).toEqual(['p:11', 'p:14']);
+    expect(rows()[0]).toMatchObject({ id: 11, title: 'Пальто', photos: ['https://cdn/a.jpg'] });
   });
 
-  it('уже лежащее в шкафу отсеивает общий фильтр импорта — и вещи, и товары', () => {
+  it('уже лежащее в Шкафу отсеивает фильтр импорта', () => {
     expect(favoriteImportCandidates(rows()).map((r) => r.key)).toEqual(['p:11']);
-    expect(favoriteImportTaken(rows()).map((r) => r.key)).toEqual(['i:11', 'p:14']);
   });
 });

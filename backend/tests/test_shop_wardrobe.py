@@ -96,7 +96,7 @@ async def _user(sm: SM, phone: str) -> int:
 async def _category(sm: SM) -> None:
     async with sm() as s, s.begin():
         s.add(
-            Category(key="DRESSES_DRESSES", name="Платья", base_price_points=9, group_key="DRESSES")
+            Category(key="DRESSES_DRESSES", name="Платья", group_key="DRESSES")
         )
 
 
@@ -200,7 +200,6 @@ async def test_add_makes_a_snapshot_and_enqueues_the_cutout(
     assert wi.id == body["wardrobe_item_id"]
     assert wi.source_type is WardrobeSourceType.SHOP_PRODUCT
     assert wi.shop_product_id == pid
-    assert wi.item_id is None, "у товара нет связанной вещи ленты — это другое поле"
     # Снимок: название и атомик застыли, группа и тепло выведены из нашей же категории.
     assert wi.title == "Платье в цветочек"
     assert wi.category_key == "DRESSES_DRESSES"
@@ -554,9 +553,6 @@ async def test_counters_keep_shop_goods_out_of_own_items(
     assert page["own_total"] == 1, "товар магазина посчитали как свою вещь"
     assert page["own_live_total"] == 1
     assert page["shop_total"] == 1
-    # Разбор — только про свои вещи: про товар магазина спрашивать «носишь ли ты это» нечего.
-    deck = await api.get("/wardrobe/review-deck", headers=_auth(uid))
-    assert all(it["source_type"] == "OWN" for it in deck.json())
 
 
 async def test_item_survives_the_product_leaving_the_catalogue(
@@ -620,44 +616,6 @@ async def test_shop_item_can_be_worn_in_a_look(
     )
     assert r.status_code == 200, r.text
     assert [it["item"]["id"] for it in r.json()["items"]] == [wid]
-
-
-async def test_shop_item_cannot_be_published_to_the_feed(
-    api: httpx.AsyncClient,
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    shop_on: None,
-    wardrobe_on: None,
-) -> None:
-    """Вещи у человека НЕТ физически: отдать товар магазина даром нельзя. Отдельный код ошибки —
-    подсказка «отдавать можно только свои» на товаре читалась бы как «сначала купи»."""
-    uid = await _user(sm, "+79995559030")
-    await _category(sm)
-    store_id = await _store(sm)
-    pid = await _product(sm, mem_storage, store_id)
-    add = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
-    wid = add.json()["wardrobe_item_id"]
-    async with sm() as s:
-        cid = await s.scalar(select(Category.id).where(Category.key == "DRESSES_DRESSES"))
-
-    r = await api.post(
-        "/items",
-        data={
-            "category_id": str(cid),
-            "title": "Платье в цветочек",
-            "declared_condition": "GOOD",
-            "wardrobe_item_id": str(wid),
-        },
-        files=[],
-        headers=_auth(uid),
-    )
-    assert r.status_code == 422, r.text
-    body = r.json()
-    assert body["error"] == "wardrobe_item_from_shop"
-    assert body["status_code"] == 422 and body["message"]
-    async with sm() as s:
-        wi = await s.get(WardrobeItem, wid)
-        assert wi is not None and wi.published_item_id is None
 
 
 # ── Воркер вырезки ───────────────────────────────────────────────────────────────────────────
@@ -885,11 +843,6 @@ async def test_card_carries_in_wardrobe_everywhere_it_is_shown(
         if e["kind"] == "product"
     }
     assert saved[mine]["in_wardrobe"] is True and saved[other]["in_wardrobe"] is False
-    grid = {
-        c["id"]: c
-        for c in (await api.get(f"/shop/stores/{store_id}", headers=_auth(uid))).json()["items"]
-    }
-    assert grid[mine]["in_wardrobe"] is True and grid[other]["in_wardrobe"] is False
 
 
 async def test_in_wardrobe_is_per_person_and_dies_with_the_master_flag(

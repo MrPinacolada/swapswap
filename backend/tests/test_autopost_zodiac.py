@@ -388,9 +388,9 @@ def test_zodiac_scene_creative_valid_and_renders_rubric() -> None:
     assert out == render.render(
         (ASSETS / "zodiac-scene.png").read_bytes(), geo, [], values, scene=buf.getvalue()
     )
-    # Холст у рубрики разрешён, а у сделки по-прежнему нет.
+    # Вид поста о сделке Даром снят m20: такой шаблон геометрия не принимает вовсе.
     bad = dict(geo, kind="deal_done")
-    with pytest.raises(geometry.GeometryError, match="холст"):
+    with pytest.raises(geometry.GeometryError, match="неизвестный вид"):
         geometry.validate(bad)
 
 
@@ -813,7 +813,9 @@ def test_migration_constants_match_models() -> None:
     assert mig.revision == "a9f2c4e7d1b3" and mig.down_revision == "d8a1f3c6e2b7"
     from app.models import autopost as models
 
-    assert mig.KIND_CHECK == models.KIND_CHECK and "zodiac_look" in models.KIND_CHECK
+    # m20 сняла `deal_done`: в этой миграции значение заморожено литералом прежним.
+    assert mig.KIND_CHECK == "kind IN ('daily_look', 'deal_done', 'zodiac_look')"
+    assert models.KIND_CHECK == "kind IN ('daily_look', 'zodiac_look')"
     assert mig.ZODIAC_LIVE_SIGN_WHERE == models.ZODIAC_LIVE_SIGN_WHERE
     assert mig.ZODIAC_DAY_WHERE == models.ZODIAC_DAY_WHERE
     assert all(k in models.SIGN_CHECK for k in ZODIAC_SIGN_KEYS)
@@ -1197,11 +1199,11 @@ async def test_zodiac_schedule_after_daily_look_and_counts_as_busy(
         zod = AutopostPost(
             kind="zodiac_look", status="draft", for_date=today, sign="scorpio", occasion="weekly"
         )
-        deal = AutopostPost(kind="deal_done", status="draft")
+        filler = AutopostPost(kind="daily_look", status="rejected", for_date=today)
         manual = AutopostPost(
             kind="zodiac_look", status="draft", for_date=today, sign="leo", occasion="manual"
         )
-        session.add_all([daily, zod, deal, manual])
+        session.add_all([daily, zod, filler, manual])
     morning = scheduling.msk_at(today, 7)
     async with sm() as session:
         # Владелец 16.10: собранный кнопкой пост рубрики уходит сразу после одобрения, как
@@ -1220,21 +1222,12 @@ async def test_zodiac_schedule_after_daily_look_and_counts_as_busy(
         assert daily is not None
         daily.status = "rejected"
         await session.commit()
-        # Без образа дня — начало окна, без правила «не раньше 11:00» (оно у сделок).
+        # Без образа дня — начало окна.
         assert await service._schedule(session, s, zod, now=morning) == scheduling.msk_at(today, 9)
         zod.status, zod.scheduled_for = "approved", scheduling.msk_at(today, 9)
         await session.commit()
-        deal = await session.get(AutopostPost, 3)
-        assert deal is not None
-        # Сделка видит пост рубрики в `taken`: 11:00 занято паузой от 09:00 — ровно 11:00.
-        assert await service._schedule(session, s, deal, now=morning) == scheduling.msk_at(
-            today, 11
-        )
-        zod.scheduled_for = scheduling.msk_at(today, 11)
-        await session.commit()
-        assert await service._schedule(session, s, deal, now=morning) == scheduling.msk_at(
-            today, 13
-        )
+        # Одобренная рубрика занимает слот: она в `taken` у соседей.
+        assert scheduling.msk_at(today, 9) in await service._busy_times(session, s, exclude_id=0)
         # Внеочередной режим рубрике недоступен: флаг у неё всегда false, слот считается.
         assert zod.out_of_turn is False
 
@@ -1730,7 +1723,6 @@ async def test_recent_moods_include_zodiac(sm: SM) -> None:
                 data={"values": {"mood": "ярко"}},
             )
         )
-        s.add(AutopostPost(kind="deal_done", status="draft", data={"values": {"mood": "сделка"}}))
     async with sm() as s:
         assert await service._recent_moods(s) == ["ярко", "уютно"]
 

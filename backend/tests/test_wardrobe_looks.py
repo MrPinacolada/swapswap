@@ -584,22 +584,3 @@ async def test_saving_the_same_daily_look_twice_returns_one_copy(
     assert second.status_code == 201, second.text
     assert second.json()["id"] == first["id"], "создалась вторая копия"
     assert len((await api.get("/wardrobe/looks", headers=_auth(uid))).json()) == 1
-
-
-async def test_a_saved_daily_look_says_so(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
-) -> None:
-    """Признак `saved` — то, чем кнопка отличает «сохрани» от «сохранено». Без него интерфейс
-    молчит, и человек жмёт второй раз не по невнимательности."""
-    uid = await _user(sm, "+79996660331")
-    wid = await _add_own(api, uid)
-    daily = await _daily_look(sm, uid, wid)
-
-    before = (await api.get(f"/wardrobe/looks/{daily}", headers=_auth(uid))).json()
-    assert before["saved"] is False
-    await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
-    # Признак живёт в слейте: именно он кормит и ленту, и полноэкранный экран.
-    slate = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    mine = [lk for lk in slate["looks"] if lk["id"] == daily]
-    if mine:
-        assert mine[0]["saved"] is True

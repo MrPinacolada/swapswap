@@ -108,7 +108,7 @@ async def _tryon(sm: async_sessionmaker, uid: int, at: datetime) -> None:
 
     async with sm() as s, s.begin():
         key = f"t/{at.timestamp()}"
-        s.add(TryOnResult(user_id=uid, item_id=None, result_key=key, created_at=at))
+        s.add(TryOnResult(user_id=uid, result_key=key, created_at=at))
         s.add(
             TryonCredit(
                 user_id=uid,
@@ -294,7 +294,7 @@ async def test_приглашённый_с_ключом_не_супер(
     await _key(sm, uid, b"a")
     hdr = _hdr(create_admin_access_token(uid, with_passkey=True))
     # Обычные модераторские ручки — открыты.
-    assert (await api.get("/admin/deals", headers=hdr)).status_code == 200
+    assert (await api.get("/admin/users", headers=hdr)).status_code == 200
     assert (await api.get("/admin/money/summary", headers=hdr)).status_code == 200
     for method, path in (
         ("GET", "/admin/accounts"),
@@ -321,6 +321,5 @@ async def test_учётка_crm_не_активна_за_30_дней(sm: async_s
     await _tryon(sm, crm, recent)
     async with sm() as s:
         rep = await money.report(s, get_settings(), RATE)
-        withseed = await money.report(s, get_settings(), RATE, include_seed=True)
-    assert rep.active_users_30d == 1 and withseed.active_users_30d == 1
-    assert crm not in [r.user_id for r in withseed.rows]
+    assert rep.active_users_30d == 1
+    assert crm not in [r.user_id for r in rep.rows]

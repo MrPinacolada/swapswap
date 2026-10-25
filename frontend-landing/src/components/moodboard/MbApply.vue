@@ -11,7 +11,7 @@ import { createApplication, MoodApiError, NetworkError, type Draft } from '../..
  * Шаг 1: контакты и согласие. Создаёт заявку (`POST /moodboard/application`), бэк в ответ
  * ставит HttpOnly-куку черновика; здесь её не видно и не нужно видеть (спека §4а).
  *
- * Защиты те же, что у формы вывоза (PickupRequestForm): honeypot `hp_website`, время с
+ * Защиты те же, что были у снятой 25.10 формы вывоза: honeypot `hp_website`, время с
  * открытия формы `form_open_ms` (сервер режет быстрее 3 с), SmartCaptcha с флагом
  * `captcha_unavailable`, если виджет не загрузился. Контакты в localStorage не пишутся никогда:
  * в очередь недоставленного уходят только ответы анкеты.

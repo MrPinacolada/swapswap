@@ -194,7 +194,6 @@ async def verify(
     user_id, is_new, consent_required = await auth_service.get_or_create_user(
         sm,
         body.phone,
-        signup_bonus=_settings.signup_bonus_points,
         consent_version=_settings.consent_version,
         entry_consent=_entry_consent(body.consent),
     )

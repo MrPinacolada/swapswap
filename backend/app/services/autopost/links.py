@@ -17,7 +17,6 @@ from app.models.enums import AutopostKind, is_look_kind
 _UTM = {"utm_source": "telegram", "utm_medium": "channel"}
 
 LOOK_BUTTON = "Примерить образ"  # владелец 10.10
-DEAL_BUTTON = "Отдать или забрать вещь"
 
 
 def look_url(s: Settings, public_id: str, *, sign: str | None = None) -> str:
@@ -30,22 +29,18 @@ def look_url(s: Settings, public_id: str, *, sign: str | None = None) -> str:
     return f"{s.autopost_open_url}?{urlencode(q)}"
 
 
-def deal_url(s: Settings) -> str:
-    q = {"to": "darom", **_UTM, "utm_campaign": AutopostKind.DEAL_DONE.value}
-    return f"{s.autopost_open_url}?{urlencode(q)}"
-
-
 def button(
     s: Settings, kind: AutopostKind, public_id: str | None, *, sign: str | None = None
 ) -> tuple[str, str]:
-    """(текст, url) единственной кнопки под постом. `sign` — ключ знака у поста рубрики."""
-    if is_look_kind(kind):
-        if not public_id:
-            raise ValueError("у образа нет public_id")
-        return LOOK_BUTTON, look_url(
-            s, public_id, sign=sign if kind == AutopostKind.ZODIAC_LOOK else None
-        )
-    return DEAL_BUTTON, deal_url(s)
+    """(текст, url) единственной кнопки под постом. `sign` — ключ знака у поста рубрики. Кнопка
+    только у образов: посты о сделках Даром (D-176) ушли вместе с Даром 25.10."""
+    if not is_look_kind(kind):
+        raise ValueError(f"у вида {kind.value} нет кнопки")
+    if not public_id:
+        raise ValueError("у образа нет public_id")
+    return LOOK_BUTTON, look_url(
+        s, public_id, sign=sign if kind == AutopostKind.ZODIAC_LOOK else None
+    )
 
 
 def message_url(s: Settings, chat_id: str | None, message_id: int | None) -> str | None:

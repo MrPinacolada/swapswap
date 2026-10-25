@@ -43,7 +43,6 @@ def _auth(uid: int) -> dict[str, str]:
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "shop_feed_enabled", True)
 
 
@@ -81,7 +80,7 @@ async def _own(sm: SM, uid: int, *, own: bool = True, **attrs: object) -> int:
 
 async def _store(sm: SM) -> int:
     async with sm() as s, s.begin():
-        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=9, group_key="BOTTOMS"))
+        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", group_key="BOTTOMS"))
         st = ShopStore(
             connector_key="admitad_a",
             network=ShopNetwork.ADMITAD,
@@ -144,15 +143,9 @@ def test_missing_caption_genitive_and_material() -> None:
     assert stars_card.missing_caption("KIDS_TOYS", None) is None
 
 
-async def test_card_needs_a_sign_and_the_2_0_flag(api: httpx.AsyncClient, sm: SM) -> None:
+async def test_card_needs_a_sign(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990095001", sign=None)
     assert (await api.get("/stars/card", headers=_auth(uid))).status_code == 409
-    s = get_settings()
-    s.new_accent_enabled = False
-    try:
-        assert (await api.get("/stars/card", headers=_auth(uid))).status_code == 404
-    finally:
-        s.new_accent_enabled = True
 
 
 async def test_empty_wardrobe_is_z2a_without_a_date(api: httpx.AsyncClient, sm: SM) -> None:

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import ops
 from app.core.config import get_settings
-from app.core.security import create_access_token, create_admin_access_token, dummy_hash
+from app.core.security import create_admin_access_token, dummy_hash
 from app.models.admin_account import AdminAccount
 from app.models.admin_audit_log import AdminAuditLog
 from app.models.admin_invite import AdminInvite
@@ -219,7 +219,7 @@ async def test_accept_creates_admin_user_and_account(
     async with sm() as s:
         user = await s.scalar(select(User).where(User.phone == "admin:anya.k"))
         assert user is not None and is_admin_phone(user.phone)
-        assert user.is_moderator and not user.is_seed and user.public_hidden
+        assert user.is_moderator
         assert user.name == "Аня" and user.deleted_at is None
         assert not (
             user.trans_border_consent
@@ -444,8 +444,7 @@ async def test_gate_without_keys_allows_only_enrollment(
     hdr = _hdr(token)
     for method, path in (
         ("GET", "/admin/logs/dump"),
-        ("POST", "/admin/seed-accounts/1/token"),
-        ("GET", "/admin/deals"),
+        ("GET", "/admin/users"),
         ("GET", "/admin/invites"),
         ("POST", "/admin/passkeys/1/disable"),
     ):
@@ -476,12 +475,12 @@ async def test_gate_with_keys_requires_webauthn_regardless_of_flag(
     await _key(sm, uid, b"a")
     assert get_settings().webauthn_required is False
     hdr = _hdr(token)
-    r = await api.get("/admin/deals", headers=hdr)
+    r = await api.get("/admin/users", headers=hdr)
     assert r.status_code == 401 and r.json()["error"] == "passkey_required"
     assert (await api.get("/admin/me", headers=hdr)).status_code == 200
     assert (await api.post("/admin/logout", headers=hdr)).status_code == 204
     ok = await api.get(
-        "/admin/deals", headers=_hdr(create_admin_access_token(uid, with_passkey=True))
+        "/admin/users", headers=_hdr(create_admin_access_token(uid, with_passkey=True))
     )
     assert ok.status_code == 200, ok.text
     # Логин с ключами → pending-токен, не сессия.
@@ -498,7 +497,7 @@ async def test_super_path_d87_unchanged_with_zero_keys(
     """(г) супер при нуле ключей ходит везде даже с включённым флагом — D-87 не тронут."""
     _sid, super_hdr = await _super(sm, monkeypatch, "+79995550014")
     monkeypatch.setattr(get_settings(), "webauthn_required", True)
-    assert (await api.get("/admin/deals", headers=super_hdr)).status_code == 200
+    assert (await api.get("/admin/users", headers=super_hdr)).status_code == 200
     assert (await api.get("/admin/accounts", headers=super_hdr)).status_code == 200
     # И у супера нет строки в admin_accounts (R-24) — список пуст.
     assert (await api.get("/admin/accounts", headers=super_hdr)).json() == []
@@ -534,13 +533,6 @@ async def test_r42_super_only_routes_forbid_invited_with_passkey(
     monkeypatch.setattr(ops_service, "list_log_services", labels)
     monkeypatch.setattr(ops_service, "_loki_page", page)
 
-    created = await api.post(
-        "/admin/seed-accounts",
-        headers=super_hdr,
-        json={"slug": "r42seed", "name": "Марина", "city": "Казань"},
-    )
-    assert created.status_code == 201, created.text
-    seed_id = int(created.json()["id"])
     # Второй ВКЛЮЧЁННЫЙ адресат обязателен: последнего гард удалить не даёт (409, не 204).
     async with sm() as s, s.begin():
         doomed = OpsNotifyTarget(kind=OpsNotifyTargetKind.MODERATOR, user_id=uid)
@@ -553,7 +545,6 @@ async def test_r42_super_only_routes_forbid_invited_with_passkey(
     routes: list[tuple[str, str, dict[str, Any] | None]] = [
         ("GET", "/admin/logs/dump", None),
         ("GET", "/admin/logs/services", None),
-        ("DELETE", f"/admin/seed-accounts/{seed_id}", None),
         # HR5 2026-10-19 (M-4): выключение адресата — как удаление, только супер-админ.
         ("PATCH", f"/admin/notify-targets/{target_id}", {"enabled": False}),
         ("DELETE", f"/admin/notify-targets/{target_id}", None),
@@ -562,10 +553,6 @@ async def test_r42_super_only_routes_forbid_invited_with_passkey(
     for method, path, body in routes:
         r = await api.request(method, path, headers=inv_hdr, json=body)
         assert r.status_code == 403 and r.json()["error"] == "forbidden", (path, r.text)
-
-    # Приглашённый с ключом по-прежнему выдаёт seed-токен — это не в R-42.
-    tok = await api.post(f"/admin/seed-accounts/{seed_id}/token", headers=inv_hdr)
-    assert tok.status_code == 200, tok.text
 
     for method, path, body in routes:
         r = await api.request(method, path, headers=super_hdr, json=body)
@@ -765,77 +752,6 @@ async def test_pseudonymize_phones_skips_admin_rows(
         assert await s.scalar(select(User).where(User.phone == "+79995550019")) is None
 
 
-async def test_public_profile_and_items_404_for_admin_row(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R-56: админ-строка не перечисляется через публичный профиль (тот же 404, что и opt-out)."""
-    _sid, super_hdr = await _super(sm, monkeypatch, "+79995550020")
-    uid, _inv, _tok = await _enroll(api, super_hdr, "anya")
-    viewer = await _user(sm, "+79995550021")
-    other = await _user(sm, "+79995550022")
-    hdr = _hdr(create_access_token(viewer))
-    missing = await api.get("/users/999999/public", headers=hdr)
-    for path in (f"/users/{uid}/public", f"/users/{uid}/items"):
-        r = await api.get(path, headers=hdr)
-        assert r.status_code == 404 and r.text == missing.text, path
-    assert (await api.get(f"/users/{other}/public", headers=hdr)).status_code == 200
-
-
-async def test_public_profile_visible_for_moderator_with_real_phone(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Ревью 14 C-1 / прод-линия 16 H-2: критерий «учётка CRM» — префикс `admin:`, а НЕ флаг
-    `is_moderator`. Владелец раздаёт вещи с личного аккаунта, у которого флаг стоит; по флагу
-    его профиль уходил в «Профиль недоступен» у всех живых юзеров. Реальный телефон +
-    `public_hidden=False` → 200 и на профиле, и на вещах."""
-    owner = await _moderator(sm, "+79995550030")  # is_moderator=True, обычный номер
-    viewer = await _user(sm, "+79995550031")
-    hdr = _hdr(create_access_token(viewer))
-    assert not is_admin_phone("+79995550030")
-    profile = await api.get(f"/users/{owner}/public", headers=hdr)
-    assert profile.status_code == 200, profile.text
-    assert profile.json()["id"] == owner
-    assert (await api.get(f"/users/{owner}/items", headers=hdr)).status_code == 200
-
-
-async def test_liquidity_cohort_counts_neither_owner_moderator_nor_admin_row(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Главная метрика MVP (% вещей, нашедших хозяина за 72 ч) считает только вещи людей в
-    счёте (`activity.counted_where`). Решение владельца 12.10 №4 (D-183, шаг 3а): модераторы
-    пользователями не считаются нигде, поэтому вещь владельца-модератора с реальным телефоном
-    выпадает так же, как вещь учётки CRM (до 3а — ревью 14 W-1 её оставляло)."""
-    from app.models.category import Category
-    from app.models.enums import ItemStatus
-    from app.models.item import Item
-
-    sid, super_hdr = await _super(sm, monkeypatch, "+79995550035")
-    crm_uid, _inv, _tok = await _enroll(api, super_hdr, "anya")
-    plain_uid = await _user(sm, "+79995550036")
-    async with sm() as s, s.begin():
-        cat = Category(key="LIQ_ADMIN_TEST", name="Куртки", base_price_points=10)
-        s.add(cat)
-        await s.flush()
-        for uid in (sid, crm_uid, plain_uid):
-            u = await s.get(User, uid)
-            assert u is not None
-            u.city = "moscow"
-            s.add(
-                Item(
-                    owner_id=uid,
-                    category_id=cat.id,
-                    title="Куртка",
-                    price_points=10,
-                    photos=["k.jpg"],
-                    status=ItemStatus.ACTIVE,
-                    activated_at=datetime.now(UTC),
-                )
-            )
-    r = await api.get("/admin/analytics/liquidity", headers=super_hdr)
-    assert r.status_code == 200, r.text
-    assert sum(row["items_activated"] for row in r.json()) == 1
-
-
 async def test_crm_token_is_refused_outside_admin(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -918,13 +834,13 @@ async def test_invite_label_rejects_contacts(
 async def test_people_list_hides_admin_rows_by_default(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R-59 (минимум): в «Людях» операторы спрятаны, как посевные; тумблер возвращает."""
+    """R-59 (минимум): в «Людях» операторы спрятаны; тумблер «служебные» возвращает."""
     _sid, super_hdr = await _super(sm, monkeypatch, "+79995550023")
     uid, _inv, _tok = await _enroll(api, super_hdr, "anya")
     await _user(sm, "+79995550024")
     rows = (await api.get("/admin/users", headers=super_hdr)).json()
     assert uid not in {row["id"] for row in rows}
-    rows = (await api.get("/admin/users", params={"seed": "true"}, headers=super_hdr)).json()
+    rows = (await api.get("/admin/users", params={"staff": "true"}, headers=super_hdr)).json()
     assert uid in {row["id"] for row in rows}
 
 

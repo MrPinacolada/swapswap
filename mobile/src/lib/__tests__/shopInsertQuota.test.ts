@@ -35,13 +35,13 @@ describe('потолки дня', () => {
 
 describe('потолок сессии в ленте (замки по исходнику)', () => {
   const screen = readFileSync(
-    join(__dirname, '..', '..', 'screens', 'shop', 'ShopFeedScreen.tsx'),
+    join(__dirname, '..', '..', 'screens', 'shop2', 'ShopFeed2Screen.tsx'),
     'utf8',
   );
 
   it('обе вставки спрашивают один счётчик сессии', () => {
     expect(screen).toMatch(/insertSession\.current\.count < INSERTS_PER_SESSION/);
-    expect(screen).toMatch(/noteShopHeart\(product, askAt, canPlaceInsert\(\)\)/);
+    expect(screen).toMatch(/noteShopHeart\(p, at, mode === 'feed' && canPlaceInsert\(\)\)/);
     expect((screen.match(/canPlace: canPlaceInsert/g) ?? []).length).toBe(1);
   });
 });

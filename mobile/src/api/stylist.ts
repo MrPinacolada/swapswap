@@ -1,4 +1,4 @@
-import type { PhotoFile } from './items';
+import type { PhotoFile } from '../types/photo';
 import type {
   StylistMehReason,
   StylistMessage,

@@ -28,7 +28,6 @@ import { navigationRef } from '../navigation/ref';
 import type { RootStackParamList } from '../navigation/types';
 import { useAuth } from '../store/auth';
 import { useDeepLinkHold } from '../store/deepLinkHold';
-import { useFeedMode } from '../store/feedMode';
 import { useProfile } from '../store/profile';
 import type { PostLookSource } from '../types/shopApi';
 import { deferredDeeplinkResult, requestDeferredDeeplinkOnce } from './appMetrica';
@@ -46,7 +45,6 @@ import {
   type PendingLink,
   type PendingSource,
 } from './deepLink';
-import { SHOP_FEED } from './shopFeed';
 
 let pending: PendingLink | null = null;
 let arrivalDone = false;
@@ -121,13 +119,8 @@ function gateOpen(): boolean {
 function route(link: DeepLink, source: PostLookSource): void {
   try {
     if (link.kind === 'darom') {
-      useFeedMode.getState().setFeedPosition('free');
-      navigationRef.navigate('Tabs', { screen: 'Feed' });
-      return;
-    }
-    if (!SHOP_FEED) {
-      // Экранов Shop в этой сборке нет (`RootNavigator`): ведём в ленту, а не в никуда.
-      navigationRef.navigate('Tabs', { screen: 'Feed' });
+      // Ссылки из старых постов о сделках: Даром закрыт — на «Сегодня».
+      navigationRef.navigate('Tabs', { screen: 'Today' });
       return;
     }
     // push, а не navigate: `ShopLook` из пуша «Новый образ» мог уже лежать в стеке, и navigate
@@ -169,7 +162,6 @@ async function arrival(): Promise<void> {
     else savePending(deferred, 'deferred');
     return;
   }
-  if (!SHOP_FEED) return;
   try {
     const look = await getLatestPostLook();
     if (look && gateOpen()) route({ kind: 'look', publicId: look.public_id }, 'latest');
@@ -250,7 +242,7 @@ export const deepLinking: LinkingOptions<RootStackParamList> = {
   config: {
     screens: {
       ShopLook: 'look/:publicId',
-      Tabs: { screens: { Feed: 'darom' } },
+      Tabs: { screens: { Today: 'darom' } },
     },
   },
   getInitialURL() {

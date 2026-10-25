@@ -103,14 +103,6 @@ def test_consent_gate_is_fail_closed_and_spares_the_stock_figure() -> None:
 # ── кэш в цепочке воркера ────────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Кэш кадров — только тем, кому 2.0 открыт (подпись волны 0, security L-3)."""
-    from app.core.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
-
-
 class _Fashn:
     """Считает вызовы; кадр шага — метка из вещи и входного кадра (видно, на чём рисовали)."""
 
@@ -155,7 +147,7 @@ async def _chain(
 
 
 async def test_second_look_pays_only_for_new_steps(
-    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, accent_on: None
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.models.look import Look
     from app.workers import look_tryon as worker
@@ -184,7 +176,7 @@ async def test_second_look_pays_only_for_new_steps(
 
 
 async def test_partial_failure_keeps_successful_steps_and_missing_object_is_a_miss(
-    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, accent_on: None
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.models.look import Look
     from app.workers import look_tryon as worker
@@ -264,33 +256,8 @@ async def test_budget_flow_charges_per_step_and_stops_when_exhausted(
     assert lk2 is not None and lk2.tryon_failed_slot == "TOP"
 
 
-async def test_cache_is_off_for_users_outside_2_0(
-    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """До релиза кэш кадров тела не ведётся у тех, кому 2.0 не открыт: срока кэша ещё нет в
-    privacy (юр-тексты — в конце 2.0)."""
-    from app.core.config import get_settings
-    from app.models.look import Look
-    from app.workers import look_tryon as worker
-
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", False)
-    storage = MemoryStorageProvider()
-    storage.store.update({"models/m.jpg": b"body", "g1": b"g1"})
-    uid = await _user(sm, "+79995550614")
-    async with sm() as s, s.begin():
-        lk = Look(user_id=uid)
-        s.add(lk)
-        await s.flush()
-        look_id = lk.id
-    monkeypatch.setattr(worker, "make_tryon_provider", lambda _s: _Fashn())
-    await _chain(sm, storage, uid, look_id, _plan((1, "g1")))
-    assert not [k for k in storage.store if k.startswith("tryon-cache/")]
-    async with sm() as s:
-        assert (await s.scalars(select(RenderCache))).all() == []
-
-
 async def test_full_hit_is_free_for_daily_look_but_paid_run_redraws_last_step(
-    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, accent_on: None
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Подпись волны 0 (tester MAJOR-2). Образ дня с полным попаданием не зовёт fashn вовсе.
     Оплаченная ручная примерка того же образа на тех же байтах тела берёт из кэша префикс, но
@@ -333,7 +300,7 @@ async def test_full_hit_is_free_for_daily_look_but_paid_run_redraws_last_step(
 
 
 async def test_render_cache_metric_lands_in_analytics(
-    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, accent_on: None
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§2.4/§3.9: `look_render_cache {hit_steps, total_steps, calls}` — событием, без человека."""
     from app.models.analytics_event import AnalyticsEvent

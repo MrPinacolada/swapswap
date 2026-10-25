@@ -15,8 +15,6 @@
  */
 
 import {
-  SEARCH_HINT_WORDS,
-  matchesQuery,
   searchCategories,
   searchEmptyHint,
   searchPlaceholder,
@@ -248,19 +246,6 @@ describe('подсказки поиска не расходятся с сами�
   // ЭТО и есть замок на M-01-«хуже-чем-баг»: плейсхолдер звал искать «платье», пустой экран —
   // «куртка»/«сумка», и ни одно из слов не находило ничего. Слово-пример, которое ничего не
   // находит, — это тупик, в который приложение отправляет пользователя своими же руками.
-  it('каждое слово-пример из плейсхолдера и пустого экрана что-то находит', () => {
-    for (const word of SEARCH_HINT_WORDS) {
-      expect({ word, found: find(word).length > 0 }).toEqual({ word, found: true });
-    }
-  });
-
-  it('тексты подсказок собраны из тех же слов, что проверены выше', () => {
-    for (const kids of [false, true]) {
-      const copy = `${searchPlaceholder(kids)} ${searchEmptyHint(kids)}`;
-      const used = SEARCH_HINT_WORDS.filter((w) => copy.includes(w));
-      expect(used.length).toBe(4); // 2 в плейсхолдере + 2 в пустом экране
-    }
-  });
 
   it('плейсхолдер и пустой экран у детского слоя свои', () => {
     expect(searchPlaceholder(true)).not.toBe(searchPlaceholder(false));
@@ -280,12 +265,5 @@ describe('стеммер (кирпич, на котором всё держит�
     expect(stemRu('топ')).toBe('топ');
     expect(stemRu('низ')).toBe('низ');
     expect(stemRu('юбки')).toBe('юбк');
-  });
-
-  it('matchesQuery — та же логика на голом тексте (для переиспользования)', () => {
-    expect(matchesQuery('Платья', 'платье')).toBe(true);
-    expect(matchesQuery('Платья', 'куртка')).toBe(false);
-    expect(matchesQuery('Детские платья и юбки', 'детские платья')).toBe(true);
-    expect(matchesQuery('Платья', '')).toBe(false);
   });
 });

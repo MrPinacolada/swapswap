@@ -36,9 +36,8 @@ SessionFactory: async_sessionmaker[AsyncSession] = async_sessionmaker(
 async def atomic(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
     """Одна транзакция на мутацию и связанную с ней смену статусов.
 
-    Жила в `points_service` (D-07: строка журнала баллов и смена статуса сделки коммитятся вместе),
-    но ею давно пользуются вход и чат, а в SWAP 2.0 — бюджеты и подписки; баллы при этом уходят
-    вместе с Даром. Переехала сюда (волна 0, §3.2), `points_service.atomic` остаётся реэкспортом.
+    Жила в `points_service` (D-07), переехала сюда в волне 0 (§3.2); журнал баллов снят вместе с
+    Даром, а транзакцией пользуются вход, бюджеты и подписки.
     """
     async with sm() as session, session.begin():
         yield session

@@ -1,16 +1,12 @@
-"""Реферальная регистрация (D-132) — вся логика ссылок, заявок по номеру и начислений.
+"""Реферальная регистрация (D-132) — вся логика ссылок и заявок по номеру. Награды нет (волна 7).
 
 Контракт: docs/architecture/referral-spec.md. Роутер (`api/referrals.py`) тонкий, как везде.
 
-Три вещи, которые здесь несущие и которые нельзя «упростить» при следующей правке:
+Две вещи, которые здесь несущие и которые нельзя «упростить» при следующей правке:
 
 1. **Сырой номер не сохраняется нигде, включая логи.** HMAC считается на лету из строки, которую
    принёс запрос, и дальше по коду едет только он. В логах — `phone_hmac[:8]`, не больше.
-2. **Начисление живёт в одной транзакции с advisory-локом** (инвариант №1 проекта: баланс =
-   Σ журнала). Инфраструктурный сбой откатывает всё целиком — в отличие от `acquisition_service`,
-   который любую ошибку глотает: там UTM-метка, здесь реальные баллы, и состояние «баллы
-   начислены, реферал потерян» недопустимо.
-3. **Отказ — физическое удаление строки, а не статус** (инвариант 1 из §1 спеки). Мягкий флаг при
+2. **Отказ — физическое удаление строки, а не статус** (инвариант 1 из §1 спеки). Мягкий флаг при
    проверке читается как фиктивная реализация права субъекта, а запись `Referral` при отказе
    сохранила бы ровно ту связь, против которой человек и возразил.
 """
@@ -33,19 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.db import atomic
 from app.core.ratelimit import forget_referral_token_phone
-from app.models.enums import PointsTxType, ReferralClaimStatus, ReferralStatus
-from app.models.points_transaction import PointsTransaction
+from app.models.enums import ReferralClaimStatus, ReferralStatus
 from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
 from app.models.user import User
-from app.services import points_service
 from app.services.sms_service import normalize_phone
 
 _log = logging.getLogger("swap.referral")
-
-# Кап начислений — скользящие 24 часа от `created_at`, а не календарные сутки UTC. Календарная
-# граница дарит окно «5 вечером + 5 сразу после полуночи»; скользящее окно такого шва не имеет,
-# а для честного человека разница неощутима — он в кап не упирается вовсе.
-_CAP_WINDOW = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -168,8 +157,8 @@ async def resolve_token(session: AsyncSession, token: str) -> ReferralLink | Non
     return link
 
 
-async def stats(session: AsyncSession, user_id: int) -> tuple[int, int]:
-    """Агрегат для карточки в профиле: (подтверждённых друзей, начислено баллов).
+async def stats(session: AsyncSession, user_id: int) -> int:
+    """Агрегат для профиля: сколько подтверждённых друзей.
 
     ⚠️ Только ПОДТВЕРЖДЁННЫЕ. «Сколько всего перешло по ссылке» не считаем и не отдаём (инвариант
     3): по разнице между «перешло» и «подтвердило» реакция конкретного человека становится
@@ -180,15 +169,7 @@ async def stats(session: AsyncSession, user_id: int) -> tuple[int, int]:
         .select_from(Referral)
         .where(Referral.referrer_user_id == user_id, Referral.status == ReferralStatus.CREDITED)
     )
-    points = await session.scalar(
-        select(func.coalesce(func.sum(PointsTransaction.amount), 0)).where(
-            PointsTransaction.user_id == user_id,
-            PointsTransaction.type.in_(
-                (PointsTxType.REFERRAL_REWARD, PointsTxType.REFERRAL_CLAWBACK)
-            ),
-        )
-    )
-    return int(credited or 0), int(points or 0)
+    return int(credited or 0)
 
 
 # ---- заявка по номеру -----------------------------------------------------------------------
@@ -295,23 +276,6 @@ async def _decide(
     """
     if link.owner_user_id == invitee_id:
         return ReferralStatus.VOID_SELF
-    # ЛОК ДО ЧТЕНИЯ СЧЁТЧИКОВ — не украшение, а условие работы капа (ревью 2026-09-02).
-    #
-    # Раньше `credited_today` считался ЗДЕСЬ, а advisory-лок на пригласившей брался двумя вызовами
-    # позже, внутри `apply_ledger_entry`. Классический TOCTOU: N параллельных `POST /confirm`
-    # каждый видел «сегодня ноль» и каждый начислял — при капе 5 и полусотне одновременных заявок
-    # уходило 350 баллов вместо 35. Дыра спала при `REFERRAL_REWARD_POINTS=0` (кап тогда не
-    # проверяется вовсе) и просыпалась ровно в момент включения награды.
-    #
-    # Тот же приём, что в `billing_service._process_payment`: лок → чтение guard'ов → запись, и
-    # порядок читается одним куском. `pg_advisory_xact_lock` реентерабелен, поэтому повторный
-    # захват того же ключа в `apply_ledger_entry` безвреден.
-    #
-    # Порядок блокировок не меняется: строка заявки берётся `FOR UPDATE` в `confirm` ПЕРВОЙ и
-    # всегда первой, advisory(пригласившая) — после неё; встречного пути «сначала advisory, потом
-    # заявка» в коде нет (заявки трогают только `confirm`, `decline` и воркер ретеншна, и ни один
-    # из них advisory-локов не берёт). Цикла не образуется.
-    await session.execute(select(func.pg_advisory_xact_lock(link.owner_user_id)))
     referrer = await session.get(User, link.owner_user_id)
     now = datetime.now(UTC)
     if (
@@ -320,46 +284,18 @@ async def _decide(
         or (referrer.banned_until is not None and referrer.banned_until > now)
     ):
         return ReferralStatus.VOID_REFERRER_GONE
-    # При нулевой награде кап не считаем ВОВСЕ. Он ограничивает начисления, а начислений нет:
-    # с ним связи 6-го и следующих друзей за сутки погибали бы навсегда ради лимита, который
-    # ничего не защищает. «0 = связи копятся» (§5) должно означать именно это.
-    if settings.referral_reward_points > 0:
-        credited_today = await session.scalar(
-            select(func.count())
-            .select_from(Referral)
-            .where(
-                Referral.referrer_user_id == link.owner_user_id,
-                Referral.status == ReferralStatus.CREDITED,
-                Referral.created_at >= now - _CAP_WINDOW,
-            )
-        )
-        if int(credited_today or 0) >= settings.referral_daily_cap:
-            return ReferralStatus.VOID_CAP_EXCEEDED
     return ReferralStatus.CREDITED
 
 
 async def confirm(
     sm: async_sessionmaker[AsyncSession], settings: Settings, user_id: int
 ) -> ReferralStatus | None:
-    """«Да, всё верно» → терминальный `Referral` + начисление. Возвращает исход (None = нечего
-    подтверждать).
+    """«Да, всё верно» → терминальный `Referral`. Возвращает исход (None = нечего подтверждать).
 
-    ВСЁ внутри одной транзакции с `pg_advisory_xact_lock` на пригласившей — как любая мутация
-    баланса. Лок берётся в `_decide`, ДО подсчёта суточного капа (иначе кап обходится гонкой, см.
-    комментарий там), и повторно, уже безвредно, внутри `apply_ledger_entry`. Порядок блокировок
-    безопасен: строка заявки берётся FOR UPDATE ПЕРВОЙ и всегда первой, встречного пути «сначала
-    advisory, потом заявка» в коде нет, значит цикла не образуется.
-
-    От ДВОЙНОГО начисления держат два уровня (§4):
+    От второй записи о приглашённом держат два уровня (§4):
       1. `FOR UPDATE` на заявке: два параллельных тапа сериализуются, второй видит уже
          потреблённую заявку;
       2. `UNIQUE(invitee_user_id)` на `referrals` — второй записи о приглашённом не существует.
-
-    ⚠️ `idempotency_key='referral:{id}'` третьим уровнем НЕ является, хотя раньше был записан
-    именно так (поймано гейтом `tester` 2026-09-02). Ключ строится из id УЖЕ созданной строки
-    `Referral`, поэтому от появления ВТОРОЙ строки он не защищает — он защищает от ретрая одной
-    и той же операции, а не от гонки разных. Формулировка «три независимых уровня» давала ложное
-    чувство запаса и возвращалась бы в код как «по спеке».
     """
     async with atomic(sm) as session:
         user = await session.get(User, user_id)
@@ -396,25 +332,8 @@ async def confirm(
             status=status,
         )
         session.add(referral)
-        await session.flush()  # нужен id: он же ключ идемпотентности строки журнала
-        # При нулевой награде строка журнала НЕ пишется — не «пишется на ноль». Нулевая запись
-        # в append-only журнале это шум, который потом придётся объяснять при разборе баланса, а
-        # смысл «связь есть, баллов нет» полностью несёт сам `Referral(CREDITED)`.
-        # Волна 7 (2.6, security L-2): награда в баллах — только пока жив Даром; в 2.0 ссылка без
-        # награды, баллы после закрытия Даром ничего не покупают.
-        if (
-            status is ReferralStatus.CREDITED
-            and settings.referral_reward_points > 0
-            and settings.darom_enabled
-        ):
-            await points_service.apply_ledger_entry(
-                session,
-                user_id=link.owner_user_id,
-                tx_type=PointsTxType.REFERRAL_REWARD,
-                amount=settings.referral_reward_points,
-                idempotency_key=f"referral:{referral.id}",
-                related_referral_id=referral.id,
-            )
+        # Награды нет (волна 7, 2.6; баллы ушли вместе с Даром): смысл «связь есть» полностью несёт
+        # сам `Referral(CREDITED)`.
         _consume(claim, user_id)
         # ПД в строке нет: ни номера, ни его хэша, ни имён — только идентификаторы наших же
         # сущностей, по которым разбирается фрод.

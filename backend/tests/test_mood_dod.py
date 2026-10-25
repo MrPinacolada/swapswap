@@ -61,7 +61,6 @@ GOOD = mood_prompt.Verdict("none", False, False, False, False)
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "mood_collage_enabled", True)
     monkeypatch.setattr(s, "mood_image_provider", "stub")
 

@@ -1,4 +1,4 @@
-import type { DealStatus, EventStatus } from '../types'
+import type { EventStatus } from '../types'
 
 // ── Месяцы: одна грамматика на всю CRM (15 M4). Два падежа, два размера:
 //  · именительный — заголовки колонок и месяц как название («май ’26», «сентябрь 2026»);
@@ -129,11 +129,3 @@ export const EVENT_STATUS: Record<EventStatus, { label: string; cls: string }> =
   CANCELLED: { label: 'Отменён', cls: 'danger' },
 }
 
-export const DEAL_STATUS: Record<DealStatus, string> = {
-  REQUESTED: 'Заявка',
-  AGREED: 'Договорились',
-  GIVER_CONFIRMED: 'Отдал',
-  DISPUTED: 'Спор',
-  COMPLETED: 'Завершена',
-  CANCELLED: 'Отменена',
-}

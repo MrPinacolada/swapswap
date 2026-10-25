@@ -3,8 +3,8 @@ import { computed } from 'vue'
 
 import type { FunnelStage } from '../../types'
 
-// D-60: горизонтальная воронка. Ширина — от ПЕРВОЙ ступени (честный per-record dropoff,
-// entity-joined по item_id/deal_id — в отличие от агрегатных ratio, у которых свой блок).
+// D-60: горизонтальная воронка. Ширина — от ПЕРВОЙ ступени (dropoff по ступеням — в отличие
+// от агрегатных ratio, у которых свой блок).
 // Одна серия, ordered-категории — один цвет на все ступени (dataviz: не ramp по величине).
 const props = withDefaults(
   defineProps<{ stages: FunnelStage[]; barColor?: string }>(),

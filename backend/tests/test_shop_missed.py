@@ -1,8 +1,8 @@
 """«Мимо» и снятие скрытия в ленте Shop.
 
 05.10 смахнутые товары легли на полку «Мимо» в избранном. 15.10 владелец полку снял (лента 2.0:
-вернуть пролистнутое или убранное крестиком — листнуть назад): `GET /shop/missed` отдаёт старым
-клиентам пустой 200, а `reclaim` остался — им снимается крестик.
+вернуть пролистнутое или убранное крестиком — листнуть назад), 25.10 вместе с 1.x ушла и ручка
+`GET /shop/missed`. `reclaim` остался — им снимается крестик.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ async def _user(sm: SM, phone: str) -> int:
 async def _store(sm: SM) -> int:
     async with sm() as s, s.begin():
         s.add(
-            Category(key="DRESSES_DRESSES", name="Платья", base_price_points=9, group_key="DRESSES")
+            Category(key="DRESSES_DRESSES", name="Платья", group_key="DRESSES")
         )
         st = ShopStore(
             connector_key="admitad_a",
@@ -93,20 +93,6 @@ async def _age_skip(sm: SM, uid: int, pid: int, hours: float) -> None:
         )
 
 
-async def test_missed_shelf_is_empty_even_with_fresh_skips(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
-) -> None:
-    """Полка снята (15.10): старый клиент получает пустой 200, а не 404 и не скрытое."""
-    uid = await _user(sm, "+79995552001")
-    store_id = await _store(sm)
-    pid = await _product(sm, store_id, "a")
-    await _skip(api, uid, pid)
-
-    r = await api.get("/shop/missed", headers=_auth(uid))
-
-    assert r.status_code == 200 and r.json() == []
-
-
 async def test_reclaim_returns_the_product_to_the_feed(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
@@ -148,10 +134,3 @@ async def test_reclaim_refuses_without_a_fresh_skip_or_a_live_product(
     sold = await api.post(f"/shop/products/{gone}/reclaim", headers=_auth(uid))
     assert sold.status_code == 409 and sold.json()["error"] == "item_not_available"
 
-
-async def test_missed_is_behind_the_shop_flag(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(get_settings(), "shop_feed_enabled", False)
-    uid = await _user(sm, "+79995552007")
-    assert (await api.get("/shop/missed", headers=_auth(uid))).status_code == 404

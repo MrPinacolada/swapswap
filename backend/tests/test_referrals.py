@@ -27,8 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.security import create_access_token
-from app.models.enums import PointsTxType, ReferralClaimStatus, ReferralStatus
-from app.models.points_transaction import PointsTransaction
+from app.models.enums import ReferralClaimStatus, ReferralStatus
 from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
 from app.models.user import User
 from app.services import referral_service
@@ -40,15 +39,13 @@ INVITEE_PHONE = "+79001112233"
 
 @pytest.fixture(autouse=True)
 def referral_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ключ HMAC + включённая награда + просторные квоты.
+    """Ключ HMAC + просторные квоты.
 
     Мутация — setattr на синглтоне `get_settings()`. Никаких `cache_clear()`: он затирает
     override'ы соседних тестов (памятка conftest).
     """
     s = get_settings()
     monkeypatch.setattr(s, "referral_phone_hmac_key", HMAC_KEY)
-    monkeypatch.setattr(s, "referral_reward_points", 7)
-    monkeypatch.setattr(s, "referral_daily_cap", 5)
     monkeypatch.setattr(s, "referral_claim_ttl_days", 30)
     monkeypatch.setattr(s, "referral_ip_burst_per_window", 100)
     monkeypatch.setattr(s, "referral_ip_per_day", 500)
@@ -81,16 +78,6 @@ async def _referrals(sm: async_sessionmaker[AsyncSession]) -> list[Referral]:
     async with sm() as s:
         rows = await s.scalars(select(Referral).order_by(Referral.id))
         return list(rows.all())
-
-
-async def _balance(sm: async_sessionmaker[AsyncSession], user_id: int) -> int:
-    async with sm() as s:
-        total = await s.scalar(
-            select(func.coalesce(func.sum(PointsTransaction.amount), 0)).where(
-                PointsTransaction.user_id == user_id
-            )
-        )
-        return int(total or 0)
 
 
 async def _token(api: httpx.AsyncClient, referrer_id: int) -> str:
@@ -460,231 +447,7 @@ async def test_pending_is_null_without_an_invite(
     assert r.status_code == 200 and r.json() is None
 
 
-async def test_pending_ignores_a_claim_left_after_registration(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Серверное прочтение «is_new_user» (§4.1): приглашения приводят НОВЫХ людей.
-
-    Без этой проверки давний пользователь открыл бы чужую ссылку, вбил собственный номер и
-    подарил приятелю начисление. Клиент шторку и не покажет, но защита обязана жить на сервере.
-    Заявка тут появляется ПОСЛЕ аккаунта — единственное отличие от `_invited`.
-    """
-    referrer = await _user(sm, "+79000000001", "Аня")
-    token = await _token(api, referrer)
-    invitee = await _user(sm, INVITEE_PHONE, "Лена")
-    # Номер уже принадлежит аккаунту, поэтому ручка заявку и не создаст — кладём её напрямую,
-    # чтобы проверить именно серверный гард, а не удачу на входе.
-    async with sm() as s, s.begin():
-        link_id = await s.scalar(select(ReferralLink.id).where(ReferralLink.token == token))
-        s.add(
-            ReferralPhoneClaim(
-                phone_hmac=referral_service.phone_hmac(get_settings(), INVITEE_PHONE) or "",
-                referral_link_id=link_id or 0,
-                expires_at=datetime.now(UTC) + timedelta(days=30),
-            )
-        )
-
-    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
-    assert (await api.post("/referrals/confirm", headers=_auth(invitee))).status_code == 200
-    assert await _referrals(sm) == []
-    assert await _balance(sm, referrer) == 0
-
-
-async def test_confirm_credits_the_referrer_once(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    referrer, invitee, _ = await _invited(api, sm)
-    r = await api.post("/referrals/confirm", headers=_auth(invitee))
-    assert r.status_code == 200 and r.json() == {"ok": True}
-
-    rows = await _referrals(sm)
-    assert len(rows) == 1
-    assert rows[0].status is ReferralStatus.CREDITED
-    assert (rows[0].referrer_user_id, rows[0].invitee_user_id) == (referrer, invitee)
-    assert await _balance(sm, referrer) == 7
-    assert await _balance(sm, invitee) == 0  # приглашённый получает свои 9 стартовых и ничего сверх
-
-    async with sm() as s:
-        tx = (
-            await s.scalars(select(PointsTransaction).where(PointsTransaction.user_id == referrer))
-        ).all()
-    assert len(tx) == 1
-    assert tx[0].type is PointsTxType.REFERRAL_REWARD
-    assert tx[0].idempotency_key == f"referral:{rows[0].id}"
-    assert tx[0].related_referral_id == rows[0].id
-
-    # Заявка потреблена: шторка больше не всплывает.
-    claim = (await _claims(sm))[0]
-    assert claim.status is ReferralClaimStatus.CONSUMED
-    assert claim.consumed_user_id == invitee
-    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
-
-    # Повтор ничего не добавляет — три уровня идемпотентности (§4).
-    assert (await api.post("/referrals/confirm", headers=_auth(invitee))).status_code == 200
-    assert len(await _referrals(sm)) == 1
-    assert await _balance(sm, referrer) == 7
-
-
-async def test_confirm_with_zero_reward_keeps_the_link_without_a_ledger_row(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Выкатываемся с нулём: «связи копятся, начисления нет» (§5).
-
-    Нулевая строка в append-only журнале — шум, который потом придётся объяснять при разборе
-    баланса, поэтому её нет. Смысл «связь есть, баллов нет» полностью несёт `Referral(CREDITED)`.
-    """
-    monkeypatch.setattr(get_settings(), "referral_reward_points", 0)
-    referrer, invitee, _ = await _invited(api, sm)
-    await api.post("/referrals/confirm", headers=_auth(invitee))
-    rows = await _referrals(sm)
-    assert len(rows) == 1 and rows[0].status is ReferralStatus.CREDITED
-    assert await _balance(sm, referrer) == 0
-    async with sm() as s:
-        assert (await s.scalar(select(func.count()).select_from(PointsTransaction))) == 0
-
-
-async def test_confirm_void_self(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Владелец ссылки = приглашённый. Ручка заявку такому не создаст, но исход всё равно обязан
-    быть терминальным и без начисления — гард живёт в `_decide`, а не в удаче на входе."""
-    owner = await _user(sm, "+79000000001", "Аня")
-    token = await _token(api, owner)
-    async with sm() as s, s.begin():
-        link_id = await s.scalar(select(ReferralLink.id).where(ReferralLink.token == token))
-        s.add(
-            ReferralPhoneClaim(
-                phone_hmac=referral_service.phone_hmac(get_settings(), "+79000000001") or "",
-                referral_link_id=link_id or 0,
-                expires_at=datetime.now(UTC) + timedelta(days=30),
-            )
-        )
-        # Заявка обязана выглядеть оставленной ДО регистрации, иначе гард «только новым» отсечёт
-        # её раньше, чем дело дойдёт до VOID_SELF, и тест проверял бы не то.
-        await s.execute(update(User).where(User.id == owner).values(created_at=datetime.now(UTC)))
-    await api.post("/referrals/confirm", headers=_auth(owner))
-    rows = await _referrals(sm)
-    assert len(rows) == 1 and rows[0].status is ReferralStatus.VOID_SELF
-    assert await _balance(sm, owner) == 0
-
-
-@pytest.mark.parametrize("gone", ["deleted", "banned"])
-async def test_confirm_void_referrer_gone(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], gone: str
-) -> None:
-    referrer, invitee, _ = await _invited(api, sm)
-    values = (
-        {"deleted_at": datetime.now(UTC)}
-        if gone == "deleted"
-        else {"banned_until": datetime.now(UTC) + timedelta(days=7)}
-    )
-    async with sm() as s, s.begin():
-        await s.execute(update(User).where(User.id == referrer).values(**values))
-    await api.post("/referrals/confirm", headers=_auth(invitee))
-    rows = await _referrals(sm)
-    assert len(rows) == 1 and rows[0].status is ReferralStatus.VOID_REFERRER_GONE
-    assert await _balance(sm, referrer) == 0
-
-
-async def test_confirm_void_cap_exceeded(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Суточный кап начислений на пригласившую: остаточный фрод (две SIM у одного человека)
-    логикой не закрывается и лечится только капом (D-132)."""
-    monkeypatch.setattr(get_settings(), "referral_daily_cap", 1)
-    referrer = await _user(sm, "+79000000001", "Аня")
-    token = await _token(api, referrer)
-
-    async def _invite(phone: str) -> int:
-        await api.post("/referrals/claim-phone", json=_claim_body(token, phone))
-        uid = await _user(sm, phone, "Гостья")
-        await api.post("/referrals/confirm", headers=_auth(uid))
-        return uid
-
-    await _invite("+79001110001")
-    await _invite("+79001110002")
-
-    rows = await _referrals(sm)
-    assert [r.status for r in rows] == [ReferralStatus.CREDITED, ReferralStatus.VOID_CAP_EXCEEDED]
-    assert await _balance(sm, referrer) == 7  # ровно одно начисление, второе погашено капом
-
-
-async def test_cap_is_not_bypassed_by_concurrent_confirms(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Кап обходился гонкой, пока считался ДО лока (ревью 2026-09-02, HIGH).
-
-    `credited_today` читался в `_decide`, а advisory-лок на пригласившей брался двумя вызовами
-    позже, внутри `apply_ledger_entry`. Классический TOCTOU: N параллельных подтверждений каждый
-    видел «сегодня ноль» и каждый начислял — при капе 5 и полусотне заявок уходило 350 баллов
-    вместо 35. Дыра спала при нулевой награде (кап тогда не проверяется вовсе) и просыпалась ровно
-    при включении семёрки, поэтому тест ОБЯЗАН гоняться с ненулевой наградой.
-
-    Брат-близнец `test_concurrent_hold_prevents_negative_balance` из `test_points_service`: там
-    лок держит инвариант баланса, здесь — суточный кап.
-    """
-    monkeypatch.setattr(get_settings(), "referral_daily_cap", 1)
-    referrer = await _user(sm, "+79000000001", "Аня")
-    token = await _token(api, referrer)
-    invitees = []
-    for phone in ("+79001110001", "+79001110002"):
-        assert (
-            await api.post("/referrals/claim-phone", json=_claim_body(token, phone))
-        ).status_code == 200
-        invitees.append(await _user(sm, phone, "Гостья"))
-
-    responses = await asyncio.gather(
-        *(api.post("/referrals/confirm", headers=_auth(uid)) for uid in invitees)
-    )
-    assert [r.status_code for r in responses] == [200, 200]  # обеим отвечено одинаково
-
-    rows = await _referrals(sm)
-    assert sorted(r.status.value for r in rows) == sorted(
-        (ReferralStatus.CREDITED.value, ReferralStatus.VOID_CAP_EXCEEDED.value)
-    )
-    assert await _balance(sm, referrer) == 7  # одно начисление, а не два
-
-
-async def test_expired_claim_is_not_confirmable(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    referrer, invitee, _ = await _invited(api, sm)
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(ReferralPhoneClaim).values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
-        )
-    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
-    await api.post("/referrals/confirm", headers=_auth(invitee))
-    assert await _referrals(sm) == []
-    assert await _balance(sm, referrer) == 0
-
-
 # ---- ТРИ ИНВАРИАНТА ОТКАЗА (§1 спеки) --------------------------------------------------------
-
-
-async def test_decline_physically_deletes_claim_and_creates_no_referral(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """ИНВАРИАНТ 1. «Это не я» удаляет строку ФИЗИЧЕСКИ, а не ставит ей статус.
-
-    Мягкий флаг при проверке читается как фиктивная реализация права субъекта. И записи
-    `Referral` при отказе не создаётся ВОВСЕ — даже со статусом «отказано»: она сохранила бы
-    ровно ту связь «этот номер приглашал вот этот человек», против которой он и возразил, а
-    удаление заявки поверх неё было бы декорацией.
-    """
-    referrer, invitee, _ = await _invited(api, sm)
-    assert len(await _claims(sm)) == 1
-
-    r = await api.post("/referrals/decline", headers=_auth(invitee))
-    assert r.status_code == 200 and r.json() == {"ok": True}
-
-    assert await _claims(sm) == []  # строки нет — ни со статусом VOID, ни с каким-либо ещё
-    assert await _referrals(sm) == []  # и записи об исходе тоже нет
-    assert await _balance(sm, referrer) == 0
-    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
-
-    # Повторный отказ — тихий no-op, а не 404 и не 500.
-    assert (await api.post("/referrals/decline", headers=_auth(invitee))).status_code == 200
 
 
 async def test_decline_removes_the_hmac_from_the_token_quota_set(
@@ -706,42 +469,6 @@ async def test_decline_removes_the_hmac_from_the_token_quota_set(
         assert not await client.sismember(key, digest)
     finally:
         await client.aclose()
-
-
-async def test_decline_then_confirm_credits_nothing(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Отказ — надёжная блокировка, а не гонка: после него подтвердить уже нечего."""
-    referrer, invitee, _ = await _invited(api, sm)
-    await api.post("/referrals/decline", headers=_auth(invitee))
-    await api.post("/referrals/confirm", headers=_auth(invitee))
-    assert await _referrals(sm) == []
-    assert await _balance(sm, referrer) == 0
-
-
-async def test_silence_is_never_converted_into_a_credit(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """ИНВАРИАНТ 2. Молчание НЕ конвертируется в начисление.
-
-    Закрыла шторку, вышла из приложения, не нажала ничего — по умолчанию не происходит НИЧЕГО.
-    Воркер ретеншна, единственный, кто трогает заявки по расписанию, умеет только удалять: он не
-    создаёт ни строки `Referral`, ни строки журнала. Отказ обязан быть блокировкой, а не гонкой
-    с фоновой задачей.
-    """
-    referrer, invitee, _ = await _invited(api, sm)
-    async with sm() as s, s.begin():  # окно вышло, человек так и не ответил
-        await s.execute(
-            update(ReferralPhoneClaim).values(expires_at=datetime.now(UTC) - timedelta(days=1))
-        )
-
-    purged = await purge_referral_claims(sm)
-
-    assert purged == 1
-    assert await _claims(sm) == []  # заявка снесена физически
-    assert await _referrals(sm) == []  # исход не появился
-    assert await _balance(sm, referrer) == 0  # и баллов не появилось
-    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
 
 
 async def test_retention_keeps_live_claims_and_survives_a_credited_outcome(
@@ -783,10 +510,9 @@ async def test_me_never_reveals_declines_or_invited_count(
     await api.post("/referrals/decline", headers=_auth(no))
 
     body = (await api.get("/referrals/me", headers=_auth(referrer))).json()
-    assert set(body) == {"token", "link", "credited_count", "points_earned"}
+    assert set(body) == {"token", "link", "credited_count"}
     assert "invited_count" not in body
     assert body["credited_count"] == 1  # отказавшаяся не видна вообще никак
-    assert body["points_earned"] == 7
 
 
 # ---- ПД: сырой номер не всплывает ------------------------------------------------------------
@@ -820,3 +546,167 @@ async def test_confirm_and_decline_require_auth(api: httpx.AsyncClient) -> None:
     assert (await api.post("/referrals/confirm")).status_code == 401
     assert (await api.post("/referrals/decline")).status_code == 401
     assert (await api.get("/referrals/pending")).status_code == 401
+
+
+async def test_pending_ignores_a_claim_left_after_registration(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Серверное прочтение «is_new_user» (§4.1): приглашения приводят НОВЫХ людей.
+
+    Без этой проверки давний пользователь открыл бы чужую ссылку, вбил собственный номер и
+    подарил приятелю начисление. Клиент шторку и не покажет, но защита обязана жить на сервере.
+    Заявка тут появляется ПОСЛЕ аккаунта — единственное отличие от `_invited`.
+    """
+    referrer = await _user(sm, "+79000000001", "Аня")
+    token = await _token(api, referrer)
+    invitee = await _user(sm, INVITEE_PHONE, "Лена")
+    # Номер уже принадлежит аккаунту, поэтому ручка заявку и не создаст — кладём её напрямую,
+    # чтобы проверить именно серверный гард, а не удачу на входе.
+    async with sm() as s, s.begin():
+        link_id = await s.scalar(select(ReferralLink.id).where(ReferralLink.token == token))
+        s.add(
+            ReferralPhoneClaim(
+                phone_hmac=referral_service.phone_hmac(get_settings(), INVITEE_PHONE) or "",
+                referral_link_id=link_id or 0,
+                expires_at=datetime.now(UTC) + timedelta(days=30),
+            )
+        )
+
+    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
+    assert (await api.post("/referrals/confirm", headers=_auth(invitee))).status_code == 200
+    assert await _referrals(sm) == []
+
+
+async def test_confirm_records_the_link_once(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    referrer, invitee, _ = await _invited(api, sm)
+    r = await api.post("/referrals/confirm", headers=_auth(invitee))
+    assert r.status_code == 200 and r.json() == {"ok": True}
+
+    rows = await _referrals(sm)
+    assert len(rows) == 1
+    assert rows[0].status is ReferralStatus.CREDITED
+    assert (rows[0].referrer_user_id, rows[0].invitee_user_id) == (referrer, invitee)
+
+    # Заявка потреблена: шторка больше не всплывает.
+    claim = (await _claims(sm))[0]
+    assert claim.status is ReferralClaimStatus.CONSUMED
+    assert claim.consumed_user_id == invitee
+    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
+
+    # Повтор ничего не добавляет — три уровня идемпотентности (§4).
+    assert (await api.post("/referrals/confirm", headers=_auth(invitee))).status_code == 200
+    assert len(await _referrals(sm)) == 1
+
+
+async def test_confirm_void_self(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Владелец ссылки = приглашённый. Ручка заявку такому не создаст, но исход всё равно обязан
+    быть терминальным и без начисления — гард живёт в `_decide`, а не в удаче на входе."""
+    owner = await _user(sm, "+79000000001", "Аня")
+    token = await _token(api, owner)
+    async with sm() as s, s.begin():
+        link_id = await s.scalar(select(ReferralLink.id).where(ReferralLink.token == token))
+        s.add(
+            ReferralPhoneClaim(
+                phone_hmac=referral_service.phone_hmac(get_settings(), "+79000000001") or "",
+                referral_link_id=link_id or 0,
+                expires_at=datetime.now(UTC) + timedelta(days=30),
+            )
+        )
+        # Заявка обязана выглядеть оставленной ДО регистрации, иначе гард «только новым» отсечёт
+        # её раньше, чем дело дойдёт до VOID_SELF, и тест проверял бы не то.
+        await s.execute(update(User).where(User.id == owner).values(created_at=datetime.now(UTC)))
+    await api.post("/referrals/confirm", headers=_auth(owner))
+    rows = await _referrals(sm)
+    assert len(rows) == 1 and rows[0].status is ReferralStatus.VOID_SELF
+
+
+@pytest.mark.parametrize("gone", ["deleted", "banned"])
+async def test_confirm_void_referrer_gone(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], gone: str
+) -> None:
+    referrer, invitee, _ = await _invited(api, sm)
+    values = (
+        {"deleted_at": datetime.now(UTC)}
+        if gone == "deleted"
+        else {"banned_until": datetime.now(UTC) + timedelta(days=7)}
+    )
+    async with sm() as s, s.begin():
+        await s.execute(update(User).where(User.id == referrer).values(**values))
+    await api.post("/referrals/confirm", headers=_auth(invitee))
+    rows = await _referrals(sm)
+    assert len(rows) == 1 and rows[0].status is ReferralStatus.VOID_REFERRER_GONE
+
+
+async def test_expired_claim_is_not_confirmable(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    referrer, invitee, _ = await _invited(api, sm)
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ReferralPhoneClaim).values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
+    await api.post("/referrals/confirm", headers=_auth(invitee))
+    assert await _referrals(sm) == []
+
+
+async def test_decline_physically_deletes_claim_and_creates_no_referral(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """ИНВАРИАНТ 1. «Это не я» удаляет строку ФИЗИЧЕСКИ, а не ставит ей статус.
+
+    Мягкий флаг при проверке читается как фиктивная реализация права субъекта. И записи
+    `Referral` при отказе не создаётся ВОВСЕ — даже со статусом «отказано»: она сохранила бы
+    ровно ту связь «этот номер приглашал вот этот человек», против которой он и возразил, а
+    удаление заявки поверх неё было бы декорацией.
+    """
+    referrer, invitee, _ = await _invited(api, sm)
+    assert len(await _claims(sm)) == 1
+
+    r = await api.post("/referrals/decline", headers=_auth(invitee))
+    assert r.status_code == 200 and r.json() == {"ok": True}
+
+    assert await _claims(sm) == []  # строки нет — ни со статусом VOID, ни с каким-либо ещё
+    assert await _referrals(sm) == []  # и записи об исходе тоже нет
+    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None
+
+    # Повторный отказ — тихий no-op, а не 404 и не 500.
+    assert (await api.post("/referrals/decline", headers=_auth(invitee))).status_code == 200
+
+
+async def test_decline_then_confirm_credits_nothing(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Отказ — надёжная блокировка, а не гонка: после него подтвердить уже нечего."""
+    referrer, invitee, _ = await _invited(api, sm)
+    await api.post("/referrals/decline", headers=_auth(invitee))
+    await api.post("/referrals/confirm", headers=_auth(invitee))
+    assert await _referrals(sm) == []
+
+
+async def test_silence_is_never_converted_into_a_credit(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """ИНВАРИАНТ 2. Молчание НЕ конвертируется в начисление.
+
+    Закрыла шторку, вышла из приложения, не нажала ничего — по умолчанию не происходит НИЧЕГО.
+    Воркер ретеншна, единственный, кто трогает заявки по расписанию, умеет только удалять: он не
+    создаёт ни строки `Referral`, ни строки журнала. Отказ обязан быть блокировкой, а не гонкой
+    с фоновой задачей.
+    """
+    referrer, invitee, _ = await _invited(api, sm)
+    async with sm() as s, s.begin():  # окно вышло, человек так и не ответил
+        await s.execute(
+            update(ReferralPhoneClaim).values(expires_at=datetime.now(UTC) - timedelta(days=1))
+        )
+
+    purged = await purge_referral_claims(sm)
+
+    assert purged == 1
+    assert await _claims(sm) == []  # заявка снесена физически
+    assert await _referrals(sm) == []  # исход не появился
+    assert (await api.get("/referrals/pending", headers=_auth(invitee))).json() is None

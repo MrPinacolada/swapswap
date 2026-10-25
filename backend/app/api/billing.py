@@ -45,7 +45,7 @@ async def billing_catalog() -> BillingCatalogOut:
     return BillingCatalogOut(
         enabled=bool(s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key),
         products=[BillingProductOut(**p) for p in billing_service.products_out(s)],
-        free_tryon_credits=s.tryon_welcome_credits,
+        free_tryon_credits=s.tryon_welcome_credits_2_0,
         free_look_credits=s.wardrobe_tryon_free_looks,
         periods=[PeriodProductOut(**p) for p in access.catalog_out(s)],
     )

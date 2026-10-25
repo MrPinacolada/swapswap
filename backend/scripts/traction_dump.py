@@ -5,7 +5,6 @@
 ЗАПУСК В КОНТЕЙНЕРЕ (Coolify → терминал ресурса backend):
 
     python scripts/traction_dump.py            # всё время + окна 7/30 дней
-    SEED=1 python scripts/traction_dump.py     # включить посевные аккаунты в счёт людей
 
 Если скрипт ещё не доехал деплоем — положить файлом и запустить так:
 
@@ -14,9 +13,8 @@
 Только чтение: транзакция открывается `READ ONLY`, запись база отобьёт сама.
 
 КОГО СЧИТАЕМ — `activity.counted_where`, одно правило с CRM и остальными скриптами (D-183, шаг 3а):
-из людей вычтены учётки CRM (`admin:%`, D-138), модераторы, свои номера команды, демо-аккаунт
-ревью сторов и посевные аккаунты (`is_seed`, D-86), если не задан SEED=1. Удалённые аккаунты
-(`deleted_at`) показаны отдельной строкой и в «живые» не входят.
+из людей вычтены учётки CRM (`admin:%`, D-138), модераторы, свои номера команды и демо-аккаунт
+ревью сторов. Удалённые аккаунты (`deleted_at`) показаны отдельной строкой и в «живые» не входят.
 
 ЧЕГО ЗДЕСЬ НЕТ, И ЭТО НАДО ЧИТАТЬ ДО ВЫВОДОВ:
 
@@ -24,7 +22,7 @@
   есть только сборки, которые его шлют. Это нижняя граница, не DAU из кабинета стора.
 * Уходы в магазин (`shop_out_clicks`) — без человека by design (там только subid). Людей,
   уходивших в магазин, даёт `shop_out_intents`: время огрублено до суток, строки живут 120 дней.
-* Сессии Shop из `analytics_events` посев не вычитают: у Shop-событий нет user_id (D-60).
+* Сессии Shop из `analytics_events` команду не вычитают: у Shop-событий нет user_id (D-60).
 * Решения по карточкам Shop (`shop_interactions`) пишутся только при `FEED_SIGNALS_ENABLED`.
 * Выручки партнёров нет: статистика Admitad в базу не импортируется.
 """
@@ -37,7 +35,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-# Корень проекта — в путь поиска модулей руками (см. тот же блок в funnel_dump.py).
+# Корень проекта — в путь поиска модулей руками: в образе проект скопирован в /app без установки.
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
@@ -86,12 +84,10 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    with_seed = os.environ.get("SEED") == "1"
     # Номера команды и демо-аккаунта — для строки «вычтены»; сам предикат — `counted_where`.
     phones = ", ".join(f"'{p}'" for p in excluded_phones())
-    # Предикат «человек в счёте» на alias `u` (и `g` у отдающей в сделках) — `activity`.
-    counted = counted_where(with_seed=with_seed)
-    counted_giver = counted_where(with_seed=with_seed, alias="g")
+    # Предикат «человек в счёте» на alias `u` — `activity`.
+    counted = counted_where()
     live = f"{counted} AND u.deleted_at IS NULL"
     now = datetime.now(UTC)
 
@@ -111,14 +107,12 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         excl = await one(
             "SELECT count(*) FILTER (WHERE u.phone LIKE 'admin:%') AS crm, "
             "count(*) FILTER (WHERE u.is_moderator AND u.phone NOT LIKE 'admin:%') AS mods, "
-            f"count(*) FILTER (WHERE u.phone IN ({phones})) AS own, "
-            "count(*) FILTER (WHERE u.is_seed) AS seed FROM users u"
+            f"count(*) FILTER (WHERE u.phone IN ({phones})) AS own FROM users u"
         )
         print(
             f"  вычтены: учётки CRM {excl.crm}, модераторы {excl.mods}, "
             f"номера команды и демо {excl.own}"
         )
-        print(f"  посевные: {'ВКЛЮЧЕНЫ (SEED=1)' if with_seed else f'вычтены, {excl.seed}'}")
 
         # ── ЛЮДИ ──────────────────────────────────────────────────────────────────────────
         _head("ЛЮДИ")
@@ -183,39 +177,18 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             f"FROM users u WHERE {live} GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
         ):
             _row(f"  {r.c}", r.n, _pct(r.n, tot.alive))
-        print("  стартовая лента (feed_position, живые):")
-        for r in await rows(
-            f"SELECT u.feed_position AS p, count(*) AS n FROM users u WHERE {live} "
-            "GROUP BY 1 ORDER BY 2 DESC"
-        ):
-            _row(f"  {r.p}", r.n, _pct(r.n, tot.alive))
-        # Колонка у всех строк родилась как `free` и меняется только когда человек открыл
-        # приложение с Shop: доля по всем живым меряет спящие аккаунты, а не стартовую ленту.
-        # Поэтому те же позиции — по открывавшим, по новым и по прошедшим онбординг v2 (в его
-        # конце клиент сам ставит `main`, `OnboardingV2Screen.finish`).
-        print("  ... у открывавших за 7 дней:")
-        for r in await rows(
-            f"SELECT u.feed_position AS p, count(*) AS n FROM users u WHERE {live} "
-            "AND u.last_app_seen_on >= current_date - 6 GROUP BY 1 ORDER BY 2 DESC"
-        ):
-            _row(f"  {r.p}", r.n, _pct(r.n, act.d7))
         ob = await one(
-            "SELECT count(*) FILTER (WHERE u.onboarding_version >= 2) AS done, "
-            "count(*) FILTER (WHERE u.onboarding_version >= 2 AND u.feed_position = 'free') "
-            "AS back "
+            "SELECT count(*) FILTER (WHERE u.onboarding_version >= 2) AS done "
             f"FROM users u WHERE {live}"
         )
-        _row("прошли онбординг v2 (живые)", ob.done, "в конце клиент ставит ленту Shop")
-        _row("... из них сейчас стоят на free", ob.back, "ушли в Даром сами или запись не дошла")
+        _row("прошли онбординг v2 (живые)", ob.done)
         fresh = await one(
             "SELECT count(*) AS n, "
-            "count(*) FILTER (WHERE u.feed_position <> 'free') AS pos, "
             "count(*) FILTER (WHERE EXISTS "
             "(SELECT 1 FROM shop_interactions x WHERE x.user_id = u.id)) AS shop "
             f"FROM users u WHERE {live} AND u.created_at >= now() - interval '7 days'"
         )
         _row("новых за 7 дней (живые)", fresh.n)
-        _row("... стоят на Shop или Kids", fresh.pos, _pct(fresh.pos, fresh.n))
         _row("... свайпали Shop", fresh.shop, _pct(fresh.shop, fresh.n))
 
         # «Размечен» = хоть одна acq_* не пуста, а не `acq_source IS NOT NULL`: Директ размечает
@@ -358,14 +331,12 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "WITH p AS (SELECT x.user_id, count(*) AS n, "
             "count(*) FILTER (WHERE x.outcome = 'HEART') AS hearts, "
             "count(DISTINCT (x.created_at AT TIME ZONE 'Europe/Moscow')::date) AS days, "
-            "bool_or(u.created_at >= now() - interval '7 days') AS fresh, "
-            "bool_or(u.feed_position = 'free') AS on_free "
+            "bool_or(u.created_at >= now() - interval '7 days') AS fresh "
             f"FROM shop_interactions x JOIN users u ON u.id = x.user_id WHERE {counted} "
             "AND x.created_at >= now() - interval '7 days' GROUP BY x.user_id) "
             "SELECT count(*) AS people, count(*) FILTER (WHERE fresh) AS fresh, "
             "count(*) FILTER (WHERE hearts > 0) AS hearted, "
             "count(*) FILTER (WHERE days >= 2) AS returned, "
-            "count(*) FILTER (WHERE on_free) AS on_free, "
             "coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY n), 0) AS med, "
             "coalesce(percentile_cont(0.9) WITHIN GROUP (ORDER BY n), 0) AS p90, "
             "coalesce(max(n), 0) AS top FROM p"
@@ -374,7 +345,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         _row("  зарегистрированы в эти же 7 дней", sp.fresh, _pct(sp.fresh, sp.people))
         _row("  ставили сердечко (журнал HEART)", sp.hearted, _pct(sp.hearted, sp.people))
         _row("  свайпали в 2+ разных дня (МСК)", sp.returned, _pct(sp.returned, sp.people))
-        _row("  сейчас стоят на ленте Даром", sp.on_free, _pct(sp.on_free, sp.people))
         _row(
             "  решений на человека: медиана / p90 / макс",
             f"{sp.med:.0f}/{sp.p90:.0f}/{sp.top}",
@@ -415,7 +385,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "coalesce(session_id, actor_id || ':' || "
             "((created_at AT TIME ZONE 'Europe/Moscow')::date)::text)"
         )
-        print("  цепочка Shop по событиям, по неделям (посев и команду не вычесть, D-60):")
+        print("  цепочка Shop по событиям, по неделям (команду не вычесть, D-60):")
         print(
             f"  {'':<8}{'сессий':>8}{'сердечек':>10}{'сохран.':>9}{'экран':>8}"
             f"{'открытий':>9}{'уходов':>8}"
@@ -506,7 +476,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             )
             _row("примерок товаров Shop (результатов)", tried.n)
             _row("... у людей", tried.people)
-        print("  примерки товаров по способу выбора кадра, 30 дней (события, с посевом):")
+        print("  примерки товаров по способу выбора кадра, 30 дней (события, с командой):")
         for r in await rows(
             "SELECT coalesce(props->>'frame', '— нет') AS f, count(*) AS n FROM analytics_events "
             "WHERE event_type = 'tryon_succeeded' AND props->>'source' = 'shop' "
@@ -518,11 +488,11 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "WHERE event_type = 'shop_out_context' "
             "AND props->>'after_tryon' = 'true' AND created_at >= now() - interval '30 days'"
         )
-        _row("уходов в магазин после примерки, 30 дней", after.n, "с посевом и командой")
+        _row("уходов в магазин после примерки, 30 дней", after.n, "с командой")
         # Откуда нажата кнопка «В магазин» (поле `entry` события `shop_out_context`, 05.10):
         # `tryon` — из шторки примерки, остальное — откуда открыт экран товара. Уходы до бэка
         # 05.10 контекста не имеют вовсе, сборки до поля дают строку «нет».
-        print("  уходы в магазин по месту нажатия, 30 дней (события, с посевом и командой):")
+        print("  уходы в магазин по месту нажатия, 30 дней (события, с командой):")
         for r in await rows(
             "SELECT coalesce(nullif(props->>'entry', ''), '— нет, старая сборка') AS e, "
             "coalesce(sum((props->>'count')::int), 0) AS n "
@@ -531,72 +501,8 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         ):
             _row(f"  {r.e}", r.n)
 
-        # ── ДАРОМ ─────────────────────────────────────────────────────────────────────────
-        _head("SWAP ДАРОМ")
-        items = await one(
-            "SELECT count(*) AS published, "
-            "count(*) FILTER (WHERE i.activated_at >= now() - interval '30 days') AS d30, "
-            "count(DISTINCT i.owner_id) AS givers "
-            f"FROM items i JOIN users u ON u.id = i.owner_id "
-            f"WHERE i.activated_at IS NOT NULL AND {counted}"
-        )
-        _row("вещей опубликовано (прошли модерацию)", items.published)
-        _row("... за 30 дней", items.d30)
-        _row("людей, публиковавших вещи", items.givers)
-        print("  вещи по статусу сейчас:")
-        for r in await rows(
-            "SELECT i.status AS s, count(*) AS n FROM items i JOIN users u ON u.id = i.owner_id "
-            f"WHERE {counted} GROUP BY 1 ORDER BY 2 DESC"
-        ):
-            _row(f"  {r.s}", r.n)
-        deals = await one(
-            "SELECT count(*) AS created, "
-            "count(*) FILTER (WHERE d.created_at >= now() - interval '30 days') AS created30, "
-            "count(*) FILTER (WHERE d.status = 'COMPLETED') AS done, "
-            "count(*) FILTER (WHERE d.status = 'COMPLETED' "
-            "AND d.settled_at >= now() - interval '30 days') AS done30, "
-            "count(*) FILTER (WHERE d.status = 'CANCELLED') AS cancelled, "
-            "count(DISTINCT d.receiver_id) FILTER (WHERE d.status = 'COMPLETED') AS receivers "
-            "FROM deals d JOIN users g ON g.id = d.giver_id JOIN users u ON u.id = d.receiver_id "
-            f"WHERE {counted} AND {counted_giver}"
-        )
-        _row("заявок «Хочу забрать» (сделок) всего", deals.created)
-        _row("... за 30 дней", deals.created30)
-        _row("передач завершено (COMPLETED)", deals.done)
-        _row("... за 30 дней", deals.done30)
-        _row("сделок отменено", deals.cancelled)
-        _row("людей, забравших вещь", deals.receivers)
-        # Та же формула, что `liquidity_cohort_sql` (CRM «Ликвидность»), но когорты по месяцам и
-        # без вещей моложе 72 часов: у них часы ещё идут, и они занижали бы свежий месяц.
-        print("  ликвидность 72 ч по месяцу публикации (как в CRM, без вещей моложе 72 ч):")
-        for r in await rows(
-            "SELECT to_char(date_trunc('month', i.activated_at AT TIME ZONE 'Europe/Moscow'), "
-            "'YYYY-MM') AS m, count(*) AS n, "
-            "count(*) FILTER (WHERE i.status = 'HANDED_OVER' "
-            "AND i.terminal_at <= i.activated_at + interval '72 hours') AS ok "
-            "FROM items i JOIN users u ON u.id = i.owner_id "
-            f"WHERE i.activated_at IS NOT NULL AND {counted} "
-            "AND i.activated_at <= now() - interval '72 hours' GROUP BY 1 ORDER BY 1"
-        ):
-            _row(f"  {r.m}", f"{r.ok}/{r.n}", _pct(r.ok, r.n))
-        liq = await one(
-            "SELECT count(*) AS n, count(*) FILTER (WHERE i.status = 'HANDED_OVER' "
-            "AND i.terminal_at <= i.activated_at + interval '72 hours') AS ok "
-            "FROM items i JOIN users u ON u.id = i.owner_id "
-            f"WHERE {counted} AND i.activated_at >= now() - interval '33 days' "
-            "AND i.activated_at <= now() - interval '72 hours'"
-        )
-        _row("ликвидность 72 ч, когорта 30 дней", f"{liq.ok}/{liq.n}", _pct(liq.ok, liq.n))
-        print("  города вещей в ленте сейчас (ACTIVE):")
-        for r in await rows(
-            "SELECT coalesce(u.city, '— не указан') AS c, count(*) AS n "
-            "FROM items i JOIN users u ON u.id = i.owner_id "
-            f"WHERE i.status = 'ACTIVE' AND {counted} GROUP BY 1 ORDER BY 2 DESC LIMIT 8"
-        ):
-            _row(f"  {r.c}", r.n)
-
-        # ── ГАРДЕРОБ, ПРИМЕРКА, ДЕНЬГИ, ПРОМО ─────────────────────────────────────────────
-        _head("ГАРДЕРОБ, ПРИМЕРКА, ДЕНЬГИ, ПРОМО")
+        # ── ГАРДЕРОБ, ПРИМЕРКА, ДЕНЬГИ ────────────────────────────────────────────────────
+        _head("ГАРДЕРОБ, ПРИМЕРКА, ДЕНЬГИ")
         wr = await one(
             "SELECT count(*) FILTER (WHERE n >= 1) AS any1, "
             "count(*) FILTER (WHERE n >= 3) AS any3, count(*) FILTER (WHERE n >= 10) AS any10, "
@@ -625,7 +531,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "FROM analytics_events "
             "WHERE event_type IN ('tryon_succeeded', 'look_tryon_succeeded')"
         )
-        _row("примерок вещи удалось (всё время)", tr.item_all, "analytics_events, с посевом")
+        _row("примерок вещи удалось (всё время)", tr.item_all, "analytics_events, с командой")
         _row("... за 30 дней", tr.item30)
         _row("примерок образа удалось (всё время)", tr.look_all)
         _row("... за 30 дней", tr.look30)
@@ -643,13 +549,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         _row("... возвращено, ₽", pay.refunded_rub)
         _row("платящих людей", pay.payers)
         _row("платежей висит в PENDING", pay.pending)
-        promo = await one(
-            "SELECT count(*) AS n, coalesce(sum(t.amount), 0) AS pts, "
-            "count(DISTINCT t.user_id) AS people "
-            f"FROM points_transactions t JOIN users u ON u.id = t.user_id "
-            f"WHERE t.type = 'PROMO' AND {counted}"
-        )
-        _row("погашений промокодов", promo.n, f"{promo.people} чел., {promo.pts} баллов")
 
         await conn.rollback()
     await engine.dispose()

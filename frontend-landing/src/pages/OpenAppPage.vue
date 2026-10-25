@@ -14,7 +14,6 @@ import { appDeeplink, openTrackerOverrides, parseOpenTarget } from '../lib/openT
  * `swap://` он отбивает. Поэтому кнопка бота или поста в канале ведёт сюда, а отсюда открывается
  * приложение:
  *   ?look=<public_id> → `swap://look/<public_id>` (образ дня из канала);
- *   ?to=darom         → `swap://darom` (пост о сделке Даром);
  *   иначе             → голое `swap://`, как было (кнопки бота).
  *
  * Открыть пытаемся сразу. Не ушли за 1,2 с (приложения нет или встроенный браузер Telegram на iOS
@@ -23,20 +22,16 @@ import { appDeeplink, openTrackerOverrides, parseOpenTarget } from '../lib/openT
  * приложению (§6.2 п. 3), и человек видит тот же образ.
  */
 const route = useRoute()
-const target = parseOpenTarget(route.query.look, route.query.to)
+const target = parseOpenTarget(route.query.look)
 const appHref = appDeeplink(target)
 const overrides = openTrackerOverrides(target)
 const playHref = playUrl('open', overrides)
 const appStoreHref = appStoreUrl('open', overrides)
 
-const title =
-  target?.kind === 'look' ? 'Открываем образ…' : target?.kind === 'darom' ? 'Открываем SWAP Даром…' : 'Открываем SWAPSWAP…'
-const hint =
-  target?.kind === 'look'
-    ? 'Поставь его, и после входа покажем образ из поста.'
-    : target?.kind === 'darom'
-      ? 'Поставь его, чтобы отдавать и забирать вещи даром.'
-      : 'Оно бесплатное, ставится из магазина приложений.'
+const title = target ? 'Открываем образ…' : 'Открываем SWAPSWAP…'
+const hint = target
+  ? 'Поставь его, и после входа покажем образ из поста.'
+  : 'Оно бесплатное, есть платные функции. Ставится из магазина приложений.'
 
 // На iPhone первым App Store, на остальных Google Play: своя кнопка ближе к пальцу.
 const iosFirst = detectPlatform() === 'ios'

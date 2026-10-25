@@ -102,27 +102,6 @@ class Window:
     window_sec: int
 
 
-def _request_windows(settings: Settings, user_id: int, ip: str) -> list[Window]:
-    # Settings keys keep the `swipe_*` names (D-04 params); they now govern the request action.
-    return [
-        Window(
-            f"rl:request:user:{user_id}",
-            settings.swipe_rate_user_per_window,
-            settings.swipe_rate_user_window_sec,
-        ),
-        Window(
-            f"rl:request:burst:{user_id}",
-            settings.swipe_burst_user_per_window,
-            settings.swipe_burst_user_window_sec,
-        ),
-        Window(
-            f"rl:request:ip:{ip}",
-            settings.swipe_rate_ip_per_window,
-            settings.swipe_rate_ip_window_sec,
-        ),
-    ]
-
-
 async def enforce(redis: Redis, windows: list[Window]) -> None:
     """Raise RateLimited(retry_after) if any window is full; otherwise record the action."""
     now = time.time()
@@ -164,7 +143,7 @@ async def enforce_fixed(redis: Redis, windows: list[Window]) -> None:
 
     Здесь ключ = `{key}:{номер окна}`, значение — только счётчик, срок жизни — граница окна по
     сетке эпохи (EXPIREAT, а не TTL от первого действия: TTL выдал бы и время первого). Увеличение
-    и срок идут одной транзакцией (MULTI, как у `enforce_promo_attempt`), поэтому пачка
+    и срок идут одной транзакцией (MULTI), поэтому пачка
     параллельных запросов пропускает ровно `limit`; отклонённая попытка бюджет тратит. Цена
     фиксированного окна — до 2× лимита на стыке двух окон: для анти-DoS потолка это допустимо."""
     now = _clock()
@@ -184,26 +163,6 @@ async def enforce_fixed(redis: Redis, windows: list[Window]) -> None:
             retry_after = max(retry_after, max(int(ends[i] - now), 0) + 1)
     if retry_after:
         raise RateLimited(retry_after)
-
-
-async def enforce_request(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
-    await enforce(redis, _request_windows(settings, user_id, ip))
-
-
-def _swipe_signal_windows(settings: Settings, user_id: int) -> list[Window]:
-    """feed-signals.md §4.4: /swipes/* до сигнального довеска жили без лимита ВООБЩЕ (осознанно,
-    D-18: zero-cost). С довеском у свайпа появилась write-amplification (строка interactions +
-    Valkey-агрегат) → анти-DoS-потолок, НЕ UX-лимитер: 90/мин не мешает живой decluttering-сессии,
-    но останавливает скрипт, накручивающий dwell/zoom чужой вещи. Ключи настроек —
-    swipe_signal_* (swipe_rate_* занят тормозом заявок «Хочу забрать», см. config.py)."""
-    return [
-        Window(f"rl:swipesig:min:{user_id}", settings.swipe_signal_rate_per_min, 60),
-        Window(f"rl:swipesig:day:{user_id}", settings.swipe_signal_rate_per_day, 86_400),
-    ]
-
-
-async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    await enforce(redis, _swipe_signal_windows(settings, user_id))
 
 
 #: Потолок попыток примерки товара Shop (см. `_shop_action_windows`, security 05.10 M-2).
@@ -263,20 +222,6 @@ async def enforce_shop_action(
     redis: Redis, settings: Settings, *, user_id: int, action: str
 ) -> None:
     await enforce_fixed(redis, _shop_action_windows(settings, user_id, action))
-
-
-def _feed_read_windows(settings: Settings, user_id: int) -> list[Window]:
-    """Гейт 25.09 (A04): анти-DoS-потолок чтения ленты Даром, как у `feed` в Shop. Окна
-    фиксированные (`enforce_fixed`): у страницы ленты есть аналитика с псевдонимом сессии, и
-    времена запросов под ключом с `user_id` связывать с ней нельзя."""
-    return [
-        Window(f"rl:feed:min:{user_id}", settings.feed_read_rate_per_min, 60),
-        Window(f"rl:feed:day:{user_id}", settings.feed_read_rate_per_day, 86_400),
-    ]
-
-
-async def enforce_feed_read(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    await enforce_fixed(redis, _feed_read_windows(settings, user_id))
 
 
 #: Анти-DoS-потолок чтения образа из Telegram-канала (security L-5, 07.10).
@@ -415,75 +360,6 @@ async def refund_autopost_gpt_image(redis: Redis) -> None:
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 
 
-# --- Upload cost-guard (B-53) ---------------------------------------------------------------
-# The moderation escalation ladder spends up to ~6 vision calls per pass, so per-user spend must
-# be bounded: a daily create+resubmit counter (same UTC-day-bucket pattern as try-on). The cap is
-# deliberately generous (Settings.items_max_uploads_per_day) — a decluttering afternoon of 25
-# uploads is a target-persona session, not abuse; this only stops wallet-DoS loops.
-
-
-class UploadQuotaExceeded(QuotaHit):
-    feature = "item_upload"
-
-    def __init__(self, *, user_id: int | None = None) -> None:
-        super().__init__(
-            error="upload_quota_exceeded",
-            message="На сегодня загрузки закончились. Продолжишь завтра — вещи никуда не денутся.",
-            status_code=429,
-            user_id=user_id,
-        )
-
-
-def _upload_quota_key(user_id: int) -> str:
-    day = int(time.time() // 86_400)  # UTC day index
-    return f"upload:quota:{user_id}:{day}"
-
-
-async def enforce_upload_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """Check-and-count one upload/resubmit against today's budget (counted only when admitted,
-    like `enforce` — a rejected attempt costs nothing)."""
-    key = _upload_quota_key(user_id)
-    raw = await redis.get(key)
-    if (int(raw) if raw is not None else 0) >= settings.items_max_uploads_per_day:
-        raise UploadQuotaExceeded(user_id=user_id)
-    pipe = redis.pipeline(transaction=False)
-    pipe.incr(key)
-    pipe.expire(key, 2 * 86_400)
-    await pipe.execute()
-
-
-# --- Report cost-guard (§6, security-gate M2) -----------------------------------------------
-# A report can fan out into a PAID vision re-check (remoderate_item → provider.moderate). Without
-# a cap, a couple of accounts could script /report across the whole catalog and amplify into
-# catalog-sized weekly LLM spend. Same per-user UTC-day-bucket pattern as upload/try-on.
-
-
-class ReportQuotaExceeded(AppError):
-    def __init__(self) -> None:
-        super().__init__(
-            error="report_quota_exceeded",
-            message="На сегодня жалоб достаточно. Продолжишь завтра.",
-            status_code=429,
-        )
-
-
-def _report_quota_key(user_id: int) -> str:
-    day = int(time.time() // 86_400)  # UTC day index
-    return f"report:quota:{user_id}:{day}"
-
-
-async def enforce_report_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """Check-and-count one report against today's budget (counted only when admitted)."""
-    key = _report_quota_key(user_id)
-    raw = await redis.get(key)
-    if (int(raw) if raw is not None else 0) >= settings.report_max_per_user_per_day:
-        raise ReportQuotaExceeded()
-    pipe = redis.pipeline(transaction=False)
-    pipe.incr(key)
-    pipe.expire(key, 2 * 86_400)
-    await pipe.execute()
-
-
 # --- Vision auto-detect cost-guard (D-67) ---------------------------------------------------
 # Each /vision/detect admit fires ONE paid Claude Haiku vision call (photo → group+title). Same
 # per-user UTC-day-bucket as upload/report. The client is meant to call it once per form session
@@ -513,38 +389,6 @@ async def enforce_vision_detect_quota(redis: Redis, settings: Settings, *, user_
     raw = await redis.get(key)
     if (int(raw) if raw is not None else 0) >= settings.vision_detect_max_per_day:
         raise VisionDetectQuotaExceeded(user_id=user_id)
-    pipe = redis.pipeline(transaction=False)
-    pipe.incr(key)
-    pipe.expire(key, 2 * 86_400)
-    await pipe.execute()
-
-
-# --- User-report cost-guard (D-63, Play UGC) -------------------------------------------------
-# A user report lands in the human CRM queue (no paid fanout), so the cap is about queue
-# flooding/brigading, not spend. Same per-user UTC-day-bucket pattern as the item-report quota;
-# the 24h per-pair dedup (SET NX, keyed in the endpoint) handles repeats on ONE target.
-
-
-class UserReportQuotaExceeded(AppError):
-    def __init__(self) -> None:
-        super().__init__(
-            error="report_quota_exceeded",
-            message="На сегодня жалоб достаточно. Продолжишь завтра.",
-            status_code=429,
-        )
-
-
-def _user_report_quota_key(user_id: int) -> str:
-    day = int(time.time() // 86_400)  # UTC day index
-    return f"user-report:quota:{user_id}:{day}"
-
-
-async def enforce_user_report_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """Check-and-count one USER report against today's budget (counted only when admitted)."""
-    key = _user_report_quota_key(user_id)
-    raw = await redis.get(key)
-    if (int(raw) if raw is not None else 0) >= settings.report_user_max_per_day:
-        raise UserReportQuotaExceeded()
     pipe = redis.pipeline(transaction=False)
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
@@ -583,85 +427,8 @@ async def enforce_feedback_quota(redis: Redis, settings: Settings, *, user_id: i
     await pipe.execute()
 
 
-# --- Pickup-request anti-abuse (D-78) --------------------------------------------------------
-# ПЕРВЫЙ публичный неаутентифицированный POST в проекте: юзера нет, значит единственный ключ —
-# IP, и слой обязан работать ВСЕГДА, а не только когда включена капча (CAPTCHA_ENABLED=false на
-# выкате). Отсюда три бюджета:
-#   - burst 1/5мин на IP — повторный тап «Отправить» и примитивный скрипт;
-#   - 3/сутки на IP — потолок для одного посетителя (заявка на вывоз — событие редкое);
-#   - глобальный cap на эндпоинт — потолок ущерба при ботнете с ротацией IP: очередь модератора
-#     физически разбирается руками, залить её на неделю вперёд не должно быть возможно.
-# Ключи в пространстве `rl:*`, как и остальные окна.
-
-
-def _pickup_windows(settings: Settings, ip: str) -> list[Window]:
-    return [
-        Window(
-            f"rl:pickup:ip:{ip}",
-            settings.pickup_ip_burst_per_window,
-            settings.pickup_ip_burst_window_sec,
-        ),
-        Window(f"rl:pickup:ip:day:{ip}", settings.pickup_ip_per_day, 86_400),
-    ]
-
-
-def _pickup_global_key() -> str:
-    day = int(time.time() // 86_400)  # UTC day index
-    return f"rl:pickup:global:{day}"
-
-
 def _seconds_to_utc_midnight() -> int:
     return 86_400 - int(time.time()) % 86_400
-
-
-def _pickup_nocaptcha_global_key() -> str:
-    day = int(time.time() // 86_400)  # UTC day index — тот же приём, что у общего cap'а
-    return f"rl:pickup:nocaptcha:global:{day}"
-
-
-async def enforce_pickup_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
-    """Check-and-count одну публичную заявку. Глобальный cap проверяется ПЕРВЫМ и списывается
-    ПОСЛЕДНИМ: так отбитый по IP запрос не съедает общий дневной бюджет, а упёршийся в общий
-    cap не тратит личное окно посетителя (в обе стороны — «отказ не стоит бюджета», как в
-    `enforce`)."""
-    key = _pickup_global_key()
-    raw = await redis.get(key)
-    if (int(raw) if raw is not None else 0) >= settings.pickup_global_per_day:
-        raise RateLimited(_seconds_to_utc_midnight())
-    await enforce(redis, _pickup_windows(settings, ip))
-    pipe = redis.pipeline(transaction=False)
-    pipe.incr(key)
-    pipe.expire(key, 2 * 86_400)
-    await pipe.execute()
-
-
-async def enforce_pickup_no_captcha_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
-    """Ужесточённое окно для пути «капча не загрузилась» (клиентский флаг, спуфится за секунду).
-
-    Ревью D-78: одного окна по IP тут мало. Личная квота 3/сутки уже списана шагом раньше, и
-    отдельный час-лимит лишь растягивал те же три заявки на три часа — обойти капчу стоило
-    ровно столько же, сколько её пройти. Поэтому рядом стоит ГЛОБАЛЬНЫЙ дневной потолок на
-    этот путь: сколько бы адресов ни перебрал скрипт, мимо проверки за сутки пройдёт
-    ограниченное число заявок, и очередь модератора не утонет.
-    """
-    key = _pickup_nocaptcha_global_key()
-    raw = await redis.get(key)
-    if (int(raw) if raw is not None else 0) >= settings.pickup_global_per_day_no_captcha:
-        raise RateLimited(_seconds_to_utc_midnight())
-    await enforce(
-        redis,
-        [
-            Window(
-                f"rl:pickup:nocaptcha:{ip}",
-                settings.pickup_ip_per_hour_no_captcha,
-                3_600,
-            )
-        ],
-    )
-    pipe = redis.pipeline(transaction=False)
-    pipe.incr(key)
-    pipe.expire(key, 2 * 86_400)
-    await pipe.execute()
 
 
 # --- Анкета «Твой мудборд» (D-182) ------------------------------------------------------------
@@ -693,7 +460,7 @@ MOODBOARD_IP_PER_DAY = 5
 # Широкое окно на подсеть /24 (/64), как `referral_subnet_per_day`: CGNAT оператора не упирается,
 # аренда /24 ради 256 отдельных квот не окупается.
 MOODBOARD_SUBNET_PER_DAY = 120
-# Потолок ущерба при ботнете с ротацией IP — как `pickup_global_per_day`. Тест на десяток людей
+# Потолок ущерба при ботнете с ротацией IP — как был у формы вывоза. Тест на десяток людей
 # до него не дойдёт никогда.
 MOODBOARD_GLOBAL_PER_DAY = 200
 # Путь «капча не загрузилась», отдельно на создании и на отправке: честному человеку нужно по
@@ -718,7 +485,7 @@ MOODBOARD_UPLOAD_LOCK_SEC = 30
 
 
 def _day_key(prefix: str) -> str:
-    day = int(time.time() // 86_400)  # UTC day index — тот же приём, что у пикапа
+    day = int(time.time() // 86_400)  # UTC day index
     return f"{prefix}:{day}"
 
 
@@ -867,22 +634,6 @@ class WardrobeOwnUploadQuotaExceeded(QuotaHit):
         )
 
 
-class WardrobeFeedAddQuotaExceeded(QuotaHit):
-    # Своя строка в сетке «Фичи»: импорт из ленты платит столько же, сколько своё фото, но упирается
-    # в свой потолок — смешав их в одном источнике, мы не увидели бы, какой из путей жжёт бюджет.
-    feature = "wardrobe_add_feed"
-
-    def __init__(self, *, user_id: int | None = None) -> None:
-        super().__init__(
-            error="wardrobe_feed_quota_exceeded",
-            message=(
-                "На сегодня хватит вещей из ленты. Продолжишь завтра — избранное никуда не денется."
-            ),
-            status_code=429,
-            user_id=user_id,
-        )
-
-
 class WardrobeShopAddQuotaExceeded(QuotaHit):
     # Четвёртый источник наполнения шкафа (владелец 22.09: товар магазина до покупки). Свой код и
     # своя строка в «Фичах»: смешав с лентой, мы бы не увидели, какой из путей жжёт бюджет.
@@ -980,7 +731,7 @@ async def _enforce_day_bucket(
     user_id: int | None = None,
 ) -> None:
     """Check-and-count против дневного потолка. Считаем только допущенные — отклонённая попытка
-    бюджета не тратит (тот же контракт, что у `enforce`/`enforce_upload_quota`).
+    бюджета не тратит (тот же контракт, что у `enforce`).
 
     `user_id` — для протокола `QuotaHit` (D-138 (draft)): отказ уносит с собой человека, и
     обработчик ошибок пишет «упёрлись в лимит» без участия эндпоинта."""
@@ -1005,19 +756,6 @@ async def enforce_wardrobe_own_upload_quota(
         _wardrobe_own_upload_quota_key(user_id),
         settings.wardrobe_own_uploads_max_per_day,
         WardrobeOwnUploadQuotaExceeded,
-        user_id=user_id,
-    )
-
-
-async def enforce_wardrobe_feed_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """D-142: импорт из ленты стоит столько же, сколько своё фото — ONNX плюс платный пэкшот.
-    Заряжается на СОЗДАНИИ строки, а не на входе в ручку: идемпотентный повтор той же вещи ничего
-    не ставит в очередь и бюджета тратить не должен."""
-    await _enforce_day_bucket(
-        redis,
-        _wardrobe_feed_quota_key(user_id),
-        settings.wardrobe_feed_adds_max_per_day,
-        WardrobeFeedAddQuotaExceeded,
         user_id=user_id,
     )
 
@@ -1137,9 +875,9 @@ def _referral_global_key() -> str:
 async def enforce_referral_claim_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
     """Check-and-count заявки: глобальный потолок + окна по адресу и по подсети.
 
-    Порядок — как в `enforce_pickup_quota`: глобальный cap проверяется ПЕРВЫМ и списывается
-    ПОСЛЕДНИМ, чтобы отбитый по IP запрос не съедал общий бюджет, а упёршийся в общий cap не
-    тратил личное окно посетителя. Отклонённая попытка бюджета не тратит (контракт `enforce`).
+    Глобальный cap проверяется ПЕРВЫМ и списывается ПОСЛЕДНИМ, чтобы отбитый по IP запрос не
+    съедал общий бюджет, а упёршийся в общий cap не тратил личное окно посетителя. Отклонённая
+    попытка бюджета не тратит (контракт `enforce`).
     """
     key = _referral_global_key()
     raw = await redis.get(key)
@@ -1282,89 +1020,3 @@ async def forget_referral_token_phone(redis: Redis, *, token: str, phone_hmac: s
     pipe.srem(_referral_token_phones_key(token, day), phone_hmac)
     pipe.srem(_referral_token_phones_key(token, day - 1), phone_hmac)
     await pipe.execute()
-
-
-async def enforce_pickup_repeat_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
-    """Бюджет для ветки «такая заявка уже есть» (security review 2026-08-19, M-9).
-
-    Дедуп в `api/pickup.py` стоит ДО квот намеренно (ревью D-78): при обратном порядке повторный
-    тап «Отправить» ловил 429 из бурст-окна, и человек, у которого ответ потерялся в сети, не знал,
-    ушла заявка или нет. Но «до квот» означало ещё и «бесплатно», а это уже оракул: отправь чужой
-    номер, потом свой — если свой прошёл, у чужого открытой заявки НЕ было (бюджет не тратился),
-    если упёрся в 429 — была. Плюс в ответ отдавался `public_ref` того человека.
-
-    Поэтому ветка дедупа теперь списывает СУТОЧНОЕ окно — то же самое, что и создание, так что по
-    расходу бюджета две ветки неразличимы и оракул исчезает. Бурст-окно при этом НЕ трогаем: в нём
-    и живёт законный повторный тап, ради которого D-78 и переставлял порядок.
-    """
-    await enforce(redis, [Window(f"rl:pickup:ip:day:{ip}", settings.pickup_ip_per_day, 86_400)])
-
-
-# --- Промокоды на баллы (D-151) ---------------------------------------------------------------
-# Три слоя: окна попыток (человек час/сутки + подсеть час), счётчик НЕУДАЧ за сутки и блок
-# погашения после порога. Окна считают ВСЕ попытки, включая успешные: это тормоз перебора, а у
-# честного человека попыток единицы. Неудача — любой содержательный отказ (единый 400): считать
-# «только неверные коды» значило бы отдать оракул «этот код существует, но уже погашен».
-# Все ключи под `rl:promo:*` — тестовая уборка `rl:*` их покрывает, а сам код в ключи не попадает.
-
-
-class PromoAttemptsExceeded(RateLimited):
-    def __init__(self, retry_after: int):
-        super().__init__(retry_after)
-        self.message = "Слишком много попыток. Попробуй позже."
-
-
-def _promo_fail_key(user_id: int) -> str:
-    return f"rl:promo:fail:{user_id}"
-
-
-def _promo_block_key(user_id: int) -> str:
-    return f"rl:promo:block:{user_id}"
-
-
-async def enforce_promo_attempt(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
-    """Блок после серии неудач → окна попыток.
-
-    Security 24.09 (M-1): общий `enforce` сначала считает, потом записывает, и параллельная пачка
-    запросов проходила вся (50 из 50 при лимите 5). Здесь окна — фиксированные счётчики, и
-    увеличение со сроком жизни идёт ОДНОЙ транзакцией Valkey (MULTI): решение принимается по уже
-    увеличенному значению, поэтому пачка из N запросов пропускает ровно `limit`. Отклонённая
-    попытка бюджет тратит — для промокода это осознанно: перебирающему не положено «бесплатных»
-    попыток.
-    """
-    ttl = await redis.ttl(_promo_block_key(user_id))
-    if ttl and ttl > 0:
-        raise PromoAttemptsExceeded(int(ttl))
-    windows = [
-        (f"rl:promo:user:h:{user_id}", settings.promo_attempts_user_per_hour, 3600),
-        (f"rl:promo:user:d:{user_id}", settings.promo_attempts_user_per_day, 86_400),
-        (f"rl:promo:net:h:{ip_bucket(ip)}", settings.promo_attempts_subnet_per_hour, 3600),
-    ]
-    pipe = redis.pipeline(transaction=True)
-    for key, _limit, window in windows:
-        pipe.incr(key)
-        pipe.expire(key, window, nx=True)
-        pipe.ttl(key)
-    res = await pipe.execute()
-    retry_after = 0
-    for i, (_key, limit, window) in enumerate(windows):
-        count, _, key_ttl = res[3 * i], res[3 * i + 1], res[3 * i + 2]
-        if int(count) > limit:
-            retry_after = max(retry_after, int(key_ttl) if key_ttl and key_ttl > 0 else window)
-    if retry_after:
-        raise PromoAttemptsExceeded(retry_after)
-
-
-async def record_promo_failure(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """+1 к суточному счётчику неудач; на пороге — блок погашения на `promo_fail_block_hours`.
-
-    Окно счётчика — сутки от ПЕРВОЙ неудачи (TTL ставится только при создании ключа), а не
-    скользящее: для порога «10 за сутки» этого достаточно и не требует Lua.
-    """
-    key = _promo_fail_key(user_id)
-    pipe = redis.pipeline(transaction=True)
-    pipe.incr(key)
-    pipe.expire(key, 86_400, nx=True)
-    count, _ = await pipe.execute()
-    if int(count) >= settings.promo_fail_block_threshold:
-        await redis.set(_promo_block_key(user_id), "1", ex=settings.promo_fail_block_hours * 3600)

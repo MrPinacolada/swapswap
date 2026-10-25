@@ -401,8 +401,8 @@ async def paid_report(session: AsyncSession, s: Settings) -> list[dict[str, Any]
                 "title": spec.title,
                 "free_rule": (
                     # D-171: бонус за бота не начисляется на Android.
-                    f"{s.tryon_welcome_credits} на старте + {s.tryon_bot_bonus_credits} за бота "
-                    "(кроме Android)"
+                    f"{s.tryon_welcome_credits_2_0} на старте"
+                    f" + {s.tryon_bot_bonus_credits} за бота (кроме Android)"
                     if spec.wallet is CreditWallet.TRYON
                     else f"{s.wardrobe_tryon_free_looks} бесплатный образ у каждого"
                 ),

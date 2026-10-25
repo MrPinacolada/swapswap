@@ -19,7 +19,7 @@ import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from '
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import type { PhotoFile } from '../../api/items';
+import type { PhotoFile } from '../../types/photo';
 import { tryOnLook } from '../../api/wardrobe';
 import { lookTryOnResultProps, tryOnPhotoPickedProps } from '../../lib/funnelEvents';
 import { haptics } from '../../lib/haptics';

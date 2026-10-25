@@ -50,7 +50,6 @@ def _jpeg(color: tuple[int, int, int] = (180, 170, 170), size: tuple[int, int] =
 @pytest.fixture
 def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "shop_feed_enabled", True)
     monkeypatch.setattr(s, "wardrobe_enabled", True)
 
@@ -96,7 +95,7 @@ async def _catalog(
     async with sm() as s, s.begin():
         for key, group in {(k, g) for k, g in groups}:
             if await s.scalar(select(Category).where(Category.key == key)) is None:
-                s.add(Category(key=key, name=key, base_price_points=9, group_key=group))
+                s.add(Category(key=key, name=key, group_key=group))
         st = ShopStore(
             connector_key="admitad_a",
             network=ShopNetwork.ADMITAD,
@@ -144,11 +143,6 @@ WARDROBE = [
     ("BOTTOMS_JEANS", "BOTTOMS"),
     ("OUTERWEAR_COATS", "OUTERWEAR"),
 ]
-
-
-async def test_router_is_closed_outside_2_0(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990080001")
-    assert (await api.get("/onboarding/state", headers=_auth(uid))).status_code == 404
 
 
 async def test_state_and_client_transitions(

@@ -392,17 +392,3 @@ async def copy_look(
     await session.flush()
     return copy, src.tryon_result_key
 
-
-async def saved_sources(
-    session: AsyncSession, *, user_id: int, src_look_ids: list[int]
-) -> set[int]:
-    """Какие из этих образов дня человек уже сохранил к себе (D-120).
-
-    Нужно кнопке: молчащая кнопка «Сохранить в образы» на уже сохранённом образе и есть причина,
-    по которой её жмут второй раз."""
-    if not src_look_ids:
-        return set()
-    rows = await session.scalars(
-        select(Look.src_look_id).where(Look.user_id == user_id, Look.src_look_id.in_(src_look_ids))
-    )
-    return {r for r in rows if r is not None}

@@ -232,5 +232,5 @@ def test_wall_setting_rejects_garbage_without_failing_start() -> None:
 
     s = Settings(app_update_min_supported="2.0")
     assert s.app_update_min_supported == ""
-    assert any("APP_UPDATE_MIN_SUPPORTED" in p for p in s.new_accent_problems)
+    assert any("APP_UPDATE_MIN_SUPPORTED" in p for p in s.update_wall_problems)
     assert Settings(app_update_min_supported=" 2.0.0 ").app_update_min_supported == "2.0.0"

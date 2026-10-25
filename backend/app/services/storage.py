@@ -266,10 +266,11 @@ class S3StorageProvider:
         return presigned
 
 
-def storage_key(ext: str, prefix: str = "items") -> str:
+def storage_key(ext: str, prefix: str) -> str:
     """Server-generated opaque key — client filename is never trusted (no path traversal). `prefix`
-    both segments the object namespace AND picks the bucket (see _PUBLIC_PREFIXES): "items"/"events"
-    → public bucket; "avatars"/"tryon"/"tryon-src"/"chat" → private bucket."""
+    both segments the object namespace AND picks the bucket (see _PUBLIC_PREFIXES): "events" →
+    public bucket; "wardrobe"/"tryon"/"tryon-src" → private bucket. Без значения по умолчанию:
+    прежний дефолт `items` (вещи Даром) клал в ПУБЛИЧНЫЙ бакет всё, что забыло назвать префикс."""
     return f"{prefix}/{uuid4().hex}.{ext}"
 
 

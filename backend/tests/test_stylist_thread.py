@@ -34,11 +34,6 @@ def _cid() -> str:
 
 
 @pytest.fixture
-def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
-
-
-@pytest.fixture
 def queued(api: httpx.AsyncClient) -> Iterator[list[int]]:
     """Очередь ответов Нити — список id, без настоящего ARQ."""
     got: list[int] = []
@@ -71,14 +66,8 @@ async def _finish(sm: SM, answer_id: int) -> None:
         row.status = "done"
 
 
-async def test_closed_outside_2_0(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990400001")
-    r = await api.get("/stylist/thread", headers=_auth(uid))
-    assert r.status_code == 404
-
-
 async def test_send_creates_pair_and_enqueues_once(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400002")
     cid = _cid()
@@ -100,7 +89,7 @@ async def test_send_creates_pair_and_enqueues_once(
 
 
 async def test_one_answer_in_flight(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400003")
     first = await _send(api, uid, text="Что надеть завтра?")
@@ -112,7 +101,7 @@ async def test_one_answer_in_flight(
 
 
 async def test_consent_off_is_403_without_rows(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400004", consent=False)
     r = await _send(api, uid, text="Что надеть?")
@@ -126,7 +115,7 @@ async def test_consent_off_is_403_without_rows(
 
 
 async def test_bad_questions(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400005")
     assert (await _send(api, uid)).status_code == 422
@@ -140,7 +129,7 @@ async def test_bad_questions(
 
 
 async def test_context_must_be_hers(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     owner = await _user(sm, "+79990400006")
     stranger = await _user(sm, "+79990400007")
@@ -157,7 +146,7 @@ async def test_context_must_be_hers(
 
 
 async def test_free_limit_gives_template_without_model(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400008")
     async with sm() as s, s.begin():
@@ -179,7 +168,7 @@ async def test_free_limit_gives_template_without_model(
 
 
 async def test_count_answer_once_and_clear_keeps_quota(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400009")
     r = await _send(api, uid, text="Что надеть?")
@@ -234,7 +223,7 @@ async def test_entitlements_stylist_left_reads_feature_usage(sm: SM) -> None:
 
 
 async def test_retry_only_failed(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400011")
     r = await _send(api, uid, text="Что надеть?")
@@ -257,7 +246,7 @@ async def test_retry_only_failed(
 
 
 async def test_thread_pages(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, queued: list[int]
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400013")
     async with sm() as s, s.begin():
@@ -283,7 +272,6 @@ async def test_thread_pages(
 async def test_prod_without_live_provider_answers_unavailable(
     api: httpx.AsyncClient,
     sm: SM,
-    accent_on: None,
     queued: list[int],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

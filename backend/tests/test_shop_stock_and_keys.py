@@ -107,7 +107,7 @@ def _product(
 
 async def _seed(sm: SM) -> int:
     async with sm() as s, s.begin():
-        s.add(Category(key=CAT, name="Платья", base_price_points=9, group_key="DRESSES"))
+        s.add(Category(key=CAT, name="Платья", group_key="DRESSES"))
         store = ShopStore(
             connector_key="admitad_x",
             network=ShopNetwork.ADMITAD,
@@ -418,28 +418,6 @@ async def test_live_card_is_never_adopted_by_another_key(sm: SM) -> None:
 
 
 # ── Ревью пакета: сетка магазина, пути CRM, лечение снимка, слитые строки ─────────────────────
-
-
-async def test_store_grid_hides_sold_out_and_missing_like_the_feed(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
-) -> None:
-    """«Распроданного в выдаче 0» касается и сетки магазина: иначе карточка, убранная из колоды,
-    всплывала бы на соседнем экране (и та, что пропала из фида, и распроданная, ожившая в CRM)."""
-    store_id = await _seed(sm)
-    uid = await _user(sm, "+79990000108")
-    fine, gone, missing = _product("fine"), _product("gone", available=False), _product("miss")
-    await _sync(sm, store_id, [fine, gone, missing], 0)
-    await _sync(sm, store_id, [fine, gone], 1)
-    rows = await _rows(sm)
-    async with sm() as s, s.begin():
-        row = await s.get(ShopProduct, rows["gone"].id)
-        assert row is not None
-        row.status = ShopProductStatus.ACTIVE  # как после старого пути CRM
-
-    r = await api.get(f"/shop/stores/{store_id}", headers=_auth(uid))
-    assert r.status_code == 200, r.text
-    assert [it["id"] for it in r.json()["items"]] == [rows["fine"].id]
-    assert r.json()["products_count"] == 1
 
 
 async def test_crm_paths_do_not_revive_a_card_sold_out_by_feed(sm: SM) -> None:

@@ -1,7 +1,7 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 
-import type { PhotoFile } from '../api/items';
+import type { PhotoFile } from '../types/photo';
 
 export const MAX_PHOTOS = 5; // mirrors backend Settings.max_photos
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_photo_bytes

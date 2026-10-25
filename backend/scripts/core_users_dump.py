@@ -2,8 +2,8 @@
 # ruff: noqa: S608, E501 — SQL собирается из констант модуля и liveness_dump; строки SQL длинные.
 """Ядро: самые возвращающиеся люди за 30 дней, по объекту на человека (запрос владельца 12.10,
 «что делает ядро»). Отбор тот же, что у корзины «4–9 дней» дашборда «Пульс»: дней со свайпами в
-любой ленте за 30 дней не меньше MIN_DAYS (4), день по Москве, свайп — сердечко или пропуск Shop,
-сердечко или смахивание Даром (`app/services/activity.py`: `ACTIONS` / `SWIPE_KEYS`).
+ленте за 30 дней не меньше MIN_DAYS (4), день по Москве, свайп — сердечко или пропуск Shop
+(`app/services/activity.py`: `ACTIONS` / `SWIPE_KEYS`).
 
 ЗАПУСК В КОНТЕЙНЕРЕ (Coolify → терминал ресурса backend, рядом должен лежать liveness_dump.py):
 
@@ -11,10 +11,9 @@
     MIN_DAYS=3 python scripts/core_users_dump.py          # порог дней со свайпами
     SHOW_IDS=1 python scripts/core_users_dump.py          # добавить user_id (только для себя, не пересылать)
 
-КОГО СЧИТАЕМ. В отличие от дашборда, команда и посевные аккаунты НЕ выбрасываются, а помечаются
-(`profile.is_team`); `meta.count_dashboard` — сколько из списка совпадает с дашбордом. «Команда» —
-всё, что `activity.counted_where` выносит из счёта, кроме посева: учётки CRM, модераторы, номера
-команды, демо-аккаунт.
+КОГО СЧИТАЕМ. В отличие от дашборда, команда НЕ выбрасывается, а помечается (`profile.is_team`);
+`meta.count_dashboard` — сколько из списка совпадает с дашбордом. «Команда» — всё, что
+`activity.counted_where` выносит из счёта: учётки CRM, модераторы, номера команды, демо-аккаунт.
 
 ПРИВАТНОСТЬ. Ни телефона, ни имени, ни Telegram, ни координат. Идентификатор — `id`, HMAC от
 user_id на jwt_secret: стабилен между прогонами, без секрета не обращается. Текста поисковых
@@ -292,11 +291,11 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
     )
     swipe_kinds = ", ".join(f"'{k}'" for k in SWIPE_KEYS)
     win = f"now() - interval '{WINDOW} days'"
-    # «Команда» = вне счёта дашборда по любой причине, кроме посева (тот помечается отдельно):
-    # учётки CRM, модераторы, номера команды, демо-аккаунт (D-183, шаг 3а). Иначе
-    # `meta.count_dashboard` разошёлся бы с дашбордом на модераторах.
-    team_sql = f"NOT ({counted_where(with_seed=True, alias='u')})"
-    by_team_sql = f"NOT ({counted_where(with_seed=True, alias='ru')})"
+    # «Команда» = вне счёта дашборда по любой причине: учётки CRM, модераторы, номера команды,
+    # демо-аккаунт (D-183, шаг 3а). Иначе `meta.count_dashboard` разошёлся бы с дашбордом на
+    # модераторах.
+    team_sql = f"NOT ({counted_where(alias='u')})"
+    by_team_sql = f"NOT ({counted_where(alias='ru')})"
 
     engine = create_async_engine(url)
     async with engine.connect() as conn:
@@ -320,8 +319,8 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             r["id"]: r
             for r in await q(
                 "SELECT u.id, u.created_at, u.last_platform, u.city, u.acq_source, u.acq_medium, "
-                "u.acq_campaign, u.is_seed, u.deleted_at, u.trans_border_consent, u.telegram_consent, "
-                "u.feed_position, u.last_app_seen_on, u.tryon_model_key, "
+                "u.acq_campaign, u.deleted_at, u.trans_border_consent, u.telegram_consent, "
+                "u.last_app_seen_on, u.tryon_model_key, "
                 f"{team_sql} AS team "
                 "FROM users u WHERE u.id = ANY(:ids)",
                 ids=ids,
@@ -331,7 +330,7 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             r["uid"]: r
             for r in await q(
                 "SELECT r.invitee_user_id AS uid, "
-                f"{by_team_sql} AS by_team, ru.is_seed AS by_seed "
+                f"{by_team_sql} AS by_team "
                 "FROM referrals r JOIN users ru ON ru.id = r.referrer_user_id "
                 "WHERE r.invitee_user_id = ANY(:ids)",
                 ids=ids,
@@ -407,21 +406,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             ids=ids,
         ):
             outs[r["uid"]][r["store"]] = int(r["n"])
-
-        # Даром, чат.
-        cnt: dict[int, Counter[str]] = defaultdict(Counter)
-        for r in await q(
-            f"SELECT 'requests' AS k, receiver_id AS uid, count(*) AS n FROM deals WHERE receiver_id = ANY(:ids) AND created_at >= {win} GROUP BY 2 "
-            f"UNION ALL SELECT 'accepted_as_giver', giver_id, count(*) FROM deals WHERE giver_id = ANY(:ids) AND accepted_at >= {win} GROUP BY 2 "
-            f"UNION ALL SELECT 'completed_as_receiver', receiver_id, count(*) FROM deals WHERE receiver_id = ANY(:ids) AND status::text = 'COMPLETED' AND settled_at >= {win} GROUP BY 2 "
-            f"UNION ALL SELECT 'completed_as_giver', giver_id, count(*) FROM deals WHERE giver_id = ANY(:ids) AND status::text = 'COMPLETED' AND settled_at >= {win} GROUP BY 2 "
-            f"UNION ALL SELECT 'items_uploaded', owner_id, count(*) FROM items WHERE owner_id = ANY(:ids) AND created_at >= {win} GROUP BY 2 "
-            "UNION ALL SELECT 'items_active_now', owner_id, count(*) FROM items WHERE owner_id = ANY(:ids) AND status::text = 'ACTIVE' GROUP BY 2 "
-            f"UNION ALL SELECT 'items_rejected', owner_id, count(*) FROM items WHERE owner_id = ANY(:ids) AND status::text = 'REJECTED' AND created_at >= {win} GROUP BY 2 "
-            f"UNION ALL SELECT 'chat_messages', sender_id, count(*) FROM chat_messages WHERE sender_id = ANY(:ids) AND created_at >= {win} GROUP BY 2",
-            ids=ids,
-        ):
-            cnt[r["uid"]][r["k"]] = int(r["n"])
 
         # Гардероб и образы: образы дня — строки looks с daily_on, они же история показов.
         wardrobe: dict[int, Counter[str]] = defaultdict(Counter)
@@ -550,8 +534,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         inv = invited.get(uid)
         if p.get("team"):
             who = "команда"
-        elif p.get("is_seed"):
-            who = "посевной аккаунт (сервисный, D-86)"
         elif inv and inv["by_team"]:
             who = "приглашён командой (реферал)"
         else:
@@ -596,9 +578,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "session_max_sec": af["session_max_sec"],
                 "last_seen_on": _iso(p.get("last_app_seen_on")),
                 "last_action_at": _iso(last_at.get(uid)),
-                "last_feed": {"main": "Shop", "kids": "Kids", "free": "Даром"}.get(
-                    p.get("feed_position") or "", p.get("feed_position")
-                ),
                 "start_feed_share": af["start_feed_share"],
                 "top_action_hours_msk": h or None,
             },
@@ -619,25 +598,12 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
                 "kids_toggled": af["kids_toggled"],
                 "kids_decisions": s["kids"],
                 "shop_to_wardrobe": nz(k["shop_wardrobe"]),
-            },
-            "darom": {
-                "darom_likes": nz(k["darom_like"]),
-                "darom_skips_kept": nz(k["darom_skip"]),
-                "darom_requests": cnt[uid]["requests"],
-                "darom_accepted_as_giver": cnt[uid]["accepted_as_giver"],
-                "darom_completed_as_receiver": cnt[uid]["completed_as_receiver"],
-                "darom_completed_as_giver": cnt[uid]["completed_as_giver"],
-                "items_uploaded": cnt[uid]["items_uploaded"],
-                "items_active_now": cnt[uid]["items_active_now"],
-                "items_rejected": cnt[uid]["items_rejected"],
                 "deck_end_count": af["deck_end_count"],
-                "chat_messages": cnt[uid]["chat_messages"],
             },
             "wardrobe": {
                 "wardrobe_items": sum(wd.values()),
                 "wardrobe_own_photo": wd["OWN"],
                 "wardrobe_from_shop": wd["SHOP_PRODUCT"],
-                "wardrobe_from_darom": wd["FEED_ITEM"],
                 "looks_created_30d": nz(lk.get("own_30d")),
                 "looks_total": nz(lk.get("own_total")),
                 "daily_look_seen_days": nz(lk.get("daily_days")),
@@ -678,14 +644,14 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
         "window_days": WINDOW,
         "min_swipe_days": min_days,
         "definition": f"дней со свайпами за последние {WINDOW} дней ≥ {min_days}; день по Москве; свайп — "
-        "сердечко или пропуск Shop, сердечко или смахивание Даром; как swipe_days в liveness_dump.py",
+        "сердечко или пропуск Shop; как swipe_days в liveness_dump.py",
         "count_total": len(people),
         "count_dashboard_like": len(dashboard),
-        "note_dashboard": "в дашборде команда и посевные исключены, удалённые аккаунты в счёт входят; "
+        "note_dashboard": "в дашборде команда исключена, удалённые аккаунты в счёт входят; "
         "здесь все помечены в profile.is_team и profile.deleted",
         "interaction_retention_days": retention,
         "caveats": [
-            "Решения в лентах (сердечки и смахивания Shop и Даром) хранятся interaction_retention_days дней (90): окно 30 дней они покрывают целиком.",
+            "Решения в ленте (сердечки и смахивания Shop) хранятся interaction_retention_days дней (90): окно 30 дней они покрывают целиком.",
             "Образы дня (looks.daily_on) — это показы автоподбора, не сборка; looks_created считает только собранные самим человеком.",
             "id — HMAC от user_id на секрете бэка: стабилен между прогонами, пересылать можно.",
         ],
@@ -711,8 +677,6 @@ async def main() -> int:  # noqa: C901, PLR0912, PLR0915 — линейный о
             "swipe_days": x["activity_30d"]["swipe_days"],
             "shop_hearts": x["shop"]["shop_hearts"],
             "shop_out": x["shop"]["shop_out"],
-            "darom_completed": x["darom"]["darom_completed_as_receiver"]
-            + x["darom"]["darom_completed_as_giver"],
             "wardrobe_items": x["wardrobe"]["wardrobe_items"],
             "looks_created": x["wardrobe"]["looks_created_30d"],
             "tryon_started": x["tryon"]["tryon_started"],

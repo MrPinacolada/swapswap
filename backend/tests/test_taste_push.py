@@ -53,7 +53,6 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(push_service, "notify", fake_notify)
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
     # Пуши о вкусе — только людям 2.0 (гейт tester 21.10, H-1).
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
     return calls
 
 
@@ -62,7 +61,7 @@ async def _world(sm: SM, redis: Redis, phone: str, *, mood: bool = True) -> tupl
         if (await s.scalar(select(Category).where(Category.key == "BOTTOMS_SKIRTS"))) is None:
             s.add(
                 Category(
-                    key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=9, group_key="BOTTOMS"
+                    key="BOTTOMS_SKIRTS", name="Юбки", group_key="BOTTOMS"
                 )
             )
         u = User(
@@ -218,13 +217,3 @@ async def test_switch_turns_it_off(
     await shop_saved_push.run(sm, redis, now=TUESDAY)
     assert sent == []
 
-
-async def test_people_outside_2_0_get_no_taste_push(
-    sm: SM, redis: Redis, sent: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Гейт tester 21.10 (H-1): бэк выкатят до релиза 2.0 — людям 1.x «в твоём стиле» не слать."""
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", False)
-    _uid, st = await _world(sm, redis, "+79995557007")
-    await _product(sm, st, "y")
-    await shop_saved_push.run(sm, redis, now=TUESDAY)
-    assert [c["event_type"] for c in sent if c["event_type"].startswith("shop:taste")] == []

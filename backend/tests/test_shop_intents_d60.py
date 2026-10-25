@@ -114,7 +114,7 @@ async def _seed(sm: SM) -> tuple[int, int]:
     """Один пользователь, один выпущенный магазин, один товар. Возвращает (user_id, product_id)."""
     async with sm() as s, s.begin():
         u = User(phone="+79995560001", name="Аня")
-        s.add(Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"))
+        s.add(Category(key="DRESSES", name="Платья", group_key="DRESSES"))
         store = ShopStore(
             connector_key="admitad_d60",
             network=ShopNetwork.ADMITAD,

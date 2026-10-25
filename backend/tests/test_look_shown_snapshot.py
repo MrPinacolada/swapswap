@@ -1,10 +1,8 @@
-"""Снимок «что увидел человек» под кадром образа дня (owner 2026-09-04).
+"""Снимок «что увидел человек» под кадром образа дня (owner 2026-09-04) в разборе CRM.
 
-Почему это отдельный файл, а не пара кейсов в `test_wardrobe_daily.py`: там проверяется ВЫДАЧА, а
-здесь — побочный след выдачи, который живёт дольше неё. Подпись под карточкой пересчитывается на
-каждом открытии по свежей погоде, а разбор в CRM идёт спустя дни, когда той погоды уже нет нигде.
-Значит единственная гарантия правды — что снимок снят в момент показа и потом не переписан.
-Именно эти два свойства тут и заперты.
+Подпись под карточкой пересчитывалась на каждом открытии по свежей погоде, а разбор в CRM идёт
+спустя дни, когда той погоды уже нет нигде. Снимок писала выдача 1.x (`/wardrobe/daily`), снятая
+вместе с линией Даром 25.10; CRM по-прежнему читает сохранённое и кадры на своём фото прячет.
 """
 
 from __future__ import annotations
@@ -14,7 +12,6 @@ import io
 import httpx
 import pytest
 from PIL import Image
-from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -24,19 +21,8 @@ from app.core.security import create_access_token
 from app.main import app
 from app.models.look import Look
 from app.models.user import User
-from app.services import look_caption, weather
+from app.models.wardrobe_item import WardrobeItem
 from app.services.weather import WeatherSnapshot
-
-WARM = WeatherSnapshot(
-    temp_c=17.3,
-    feels_like_c=16.5,
-    wind_ms=3.8,
-    condition="clouds",
-    window_min_feels_c=16.5,
-    window_max_feels_c=20.1,
-    window_swing_c=3.6,
-    window_hours=8,
-)
 
 CHILLY = WeatherSnapshot(
     temp_c=2.0,
@@ -106,137 +92,40 @@ async def _add(api: httpx.AsyncClient, uid: int, group: str, warmth: str | None 
     return int(r.json()["id"])
 
 
-async def _wardrobe(api: httpx.AsyncClient, uid: int) -> None:
-    """Шкаф, из которого подбор собирается: два верха и два низа дают порог разнообразия."""
-    await _add(api, uid, "TOPS", "LIGHT")
-    await _add(api, uid, "TOPS", "MID")
-    await _add(api, uid, "BOTTOMS", "MID")
-    await _add(api, uid, "BOTTOMS", "LIGHT")
-
-
-async def _forget_weather(city: str = "Казань") -> None:
-    """Забыть кэш погоды города. Ключ берётся из самого модуля, а не переписывается строкой:
-    разъедется формат — тест начнёт молча чистить не тот ключ и перестанет проверять то, ради
-    чего написан."""
-    key = weather._CACHE_KEY.format(city=city)  # noqa: SLF001 — тестовая кухня
-    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    await r.delete(key, f"stale:{key}")
-    await r.aclose()
-
-
-async def _looks(sm: async_sessionmaker, uid: int) -> list[Look]:
-    async with sm() as s:
-        return list((await s.scalars(select(Look).where(Look.user_id == uid))).all())
-
-
-async def test_snapshot_records_the_line_the_person_read(
-    api: httpx.AsyncClient, sm: async_sessionmaker, wardrobe_on: None
-) -> None:
-    """Снимок снимается на выдаче и содержит ГОТОВУЮ фразу, а не сырьё для неё.
-
-    Готовую именно потому, что собрать её умеет только клиент: слова «Сейчас» и «облачно» живут в
-    мобилке. Хранили бы сырьё — CRM пришлось бы держать третью копию тех же строк и тихо расходиться
-    с экраном.
-    """
-    app.dependency_overrides[get_weather_provider] = lambda: _Weather(WARM)
-    uid = await _user(sm, "+79995551101")
-    await _wardrobe(api, uid)
-
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert body["looks"], "шкаф собран так, чтобы образ был"
-    badge_text = body["looks"][0]["weather_badge"]["text"]
-
-    looks = await _looks(sm, uid)
-    assert len(looks) == 1
-    shown = looks[0].shown_as
-    assert shown is not None
-    assert looks[0].shown_at is not None
-    # Фраза совпадает с той, что уехала клиенту в этом же ответе, — иначе CRM показывала бы
-    # правдоподобную, но другую строку.
-    assert shown["caption"] == look_caption.caption(WARM.feels_like_c, WARM.condition, badge_text)
-    assert shown["caption"].startswith("Сейчас +17° · облачно · ")
-    assert shown["feels_like_c"] == WARM.feels_like_c
-    assert shown["condition"] == "clouds"
-    assert shown["badge_text"] == badge_text
-    # Баллы вещей — снимком: у вещи потом могут переопределить утепление, и пересчёт задним
-    # числом описывал бы решение, которого подбор не принимал.
-    assert shown["scores"], "баллы участников обязаны попасть в снимок"
-
-
-async def test_snapshot_is_written_once_and_survives_a_weather_change(
-    api: httpx.AsyncClient, sm: async_sessionmaker, wardrobe_on: None
-) -> None:
-    """Второе открытие в тот же день НЕ переписывает снимок, даже если погода стала другой.
-
-    Это и есть требование владельца: «надо чтобы там было как показалось юзеру». Перезапись
-    отвечала бы на другой вопрос — «что человек видел в последний раз», — и разбор поехал бы.
-    """
-    app.dependency_overrides[get_weather_provider] = lambda: _Weather(WARM)
-    uid = await _user(sm, "+79995551102")
-    await _wardrobe(api, uid)
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-
-    first = (await _looks(sm, uid))[0]
-    assert first.shown_as is not None
-    caption_then, at_then = first.shown_as["caption"], first.shown_at
-
-    # Погода развернулась на 18 градусов и сменила состояние — снимок обязан остаться прежним.
-    # Кэш города чистится руками: снимок лежит в Валки час, и без сброса второй запрос получил бы
-    # ту же тёплую погоду, то есть проверка молча выродилась бы в сравнение двух одинаковых
-    # ответов и перестала бы что-либо запирать.
-    await _forget_weather()
-    app.dependency_overrides[get_weather_provider] = lambda: _Weather(CHILLY)
-    second_body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-
-    again = (await _looks(sm, uid))[0]
-    assert again.shown_as is not None
-    assert again.shown_as["caption"] == caption_then
-    assert again.shown_at == at_then
-    # А вот КЛИЕНТУ уходит уже свежий бадж: на экране подпись обязана обновляться, замораживается
-    # только след для разбора. Если эти две вещи слипнутся, сломается либо экран, либо CRM.
-    assert second_body["weather"]["condition"] == "snow"
-
-
-async def test_no_weather_leaves_no_snapshot(
-    api: httpx.AsyncClient, sm: async_sessionmaker, wardrobe_on: None
-) -> None:
-    """Погоды нет — подписи на экране тоже нет, и снимок остаётся пустым.
-
-    Пустота здесь содержательна: она отличает «человек прочитал вот это» от «человеку не показали
-    ничего». Подставить сюда пересчёт значило бы придумать строку, которой на экране не было.
-    """
-
-    class _Dead:
-        async def fetch(self, *, lat: float, lon: float) -> WeatherSnapshot:
-            raise RuntimeError("провайдер лёг")
-
-    app.dependency_overrides[get_weather_provider] = lambda: _Dead()
-    uid = await _user(sm, "+79995551103")
-    await _wardrobe(api, uid)
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-
-    assert body["looks"], "без погоды подбор идёт без отсева, а не пустеет"
-    look = (await _looks(sm, uid))[0]
-    assert look.shown_as is None
-    assert look.shown_at is None
-
-
 async def test_admin_sees_the_stored_line_not_a_recount(
     api: httpx.AsyncClient, sm: async_sessionmaker, wardrobe_on: None
 ) -> None:
     """Ручка CRM отдаёт СОХРАНЁННУЮ подпись, а не пересчитанную по погоде на момент просмотра.
 
-    Проверяется сменой погоды между показом и просмотром: если бы ручка считала сама, строка
-    поехала бы вслед за погодой — ровно то, чего владелец просил не делать.
+    Снимок писала выдача образов дня 1.x (`/wardrobe/daily`, снята 25.10), поэтому он кладётся в
+    строку напрямую. Погода при просмотре другая: если бы ручка считала сама, строка поехала бы
+    вслед за ней — ровно то, чего владелец просил не делать.
     """
-    app.dependency_overrides[get_weather_provider] = lambda: _Weather(WARM)
-    uid = await _user(sm, "+79995551104")
-    await _wardrobe(api, uid)
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    stored = (await _looks(sm, uid))[0].shown_as
-    assert stored is not None
+    from datetime import UTC, date, datetime
 
+    from app.models.enums import LookSlot
+    from app.models.look_item import LookItem
+
+    uid = await _user(sm, "+79995551104")
+    await _add(api, uid, "TOPS", "LIGHT")
     async with sm() as s, s.begin():
+        q = select(WardrobeItem.id).where(WardrobeItem.user_id == uid)
+        wid = int((await s.scalars(q)).one())
+        stored = {
+            "caption": "Сейчас +18°, облачно",
+            "condition": "clouds",
+            "temp_c": 18.0,
+            "scores": {str(wid): 0.7},
+        }
+        lk = Look(
+            user_id=uid,
+            daily_on=date.today(),
+            shown_at=datetime.now(UTC),
+            shown_as=stored,
+        )
+        s.add(lk)
+        await s.flush()
+        s.add(LookItem(look_id=lk.id, wardrobe_item_id=wid, slot=LookSlot.TOP))
         mod = User(phone="+79995551190", district="Вахитовский", city="Казань", is_moderator=True)
         s.add(mod)
         await s.flush()

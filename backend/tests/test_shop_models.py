@@ -184,7 +184,7 @@ async def test_category_delete_sets_null_not_cascade(sm: SM) -> None:
     """Снятие категории не уносит каталог: `category_key` → NULL у товара и у карты узлов."""
     _, store_id, product_id = await _seed(sm)
     async with sm() as s, s.begin():
-        s.add(Category(key="OUTERWEAR_COATS", name="Пальто", base_price_points=9))
+        s.add(Category(key="OUTERWEAR_COATS", name="Пальто"))
         await s.flush()
         p = await s.get(ShopProduct, product_id)
         assert p is not None

@@ -128,7 +128,7 @@ export function OnbWaitScreen({ navigation, route }: Props) {
 
   const enterHold = useCallback(() => {
     setPhase('hold');
-    void askPushPrimer('onboarding_wait', 'taker');
+    void askPushPrimer('onboarding_wait');
   }, []);
 
   /** Вход без примерки закончен: шаг `done` на сервере, затем «Сегодня». */

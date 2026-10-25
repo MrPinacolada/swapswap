@@ -11,7 +11,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, File, Response, UploadFile
 from sqlalchemy import select
 
 from app.api.deps import (
@@ -21,7 +21,6 @@ from app.api.deps import (
     RedisDep,
     SessionDep,
     StorageDep,
-    require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -57,7 +56,6 @@ from app.services.tryon_video import MEDIA_TTL_SEC
 router = APIRouter(
     prefix="/onboarding",
     tags=["onboarding"],
-    dependencies=[Depends(require_new_accent_enabled)],
 )
 
 #: Тикет «Всё равно использовать»: снимок лежит во временном `tryon-check/` 10 минут.

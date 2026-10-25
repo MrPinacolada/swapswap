@@ -12,7 +12,7 @@ const users = ref<AdminUserListItem[]>([])
 const loading = ref(true)
 const q = ref('')
 const banned = ref(false)
-const seed = ref(false)
+const staff = ref(false)
 const tg = ref(false)
 const stats = ref<AdminTelegramStats | null>(null)
 let debounce: ReturnType<typeof setTimeout> | null = null
@@ -23,7 +23,7 @@ async function load(): Promise<void> {
     users.value = await listUsers({
       q: q.value.trim(),
       banned: banned.value,
-      seed: seed.value,
+      staff: staff.value,
       tg: tg.value,
     })
   } catch (e) {
@@ -39,9 +39,9 @@ function onSearch(): void {
   debounce = setTimeout(load, 300)
 }
 
-function toggle(which: 'banned' | 'seed' | 'tg'): void {
+function toggle(which: 'banned' | 'staff' | 'tg'): void {
   if (which === 'banned') banned.value = !banned.value
-  else if (which === 'seed') seed.value = !seed.value
+  else if (which === 'staff') staff.value = !staff.value
   else tg.value = !tg.value
   void load()
 }
@@ -94,8 +94,8 @@ function isBanned(u: AdminUserListItem): boolean {
       <button class="btn small" :class="tg ? '' : 'ghost'" type="button" @click="toggle('tg')">
         С ботом
       </button>
-      <button class="btn small" :class="seed ? '' : 'ghost'" type="button" @click="toggle('seed')">
-        Посевные
+      <button class="btn small" :class="staff ? '' : 'ghost'" type="button" @click="toggle('staff')">
+        Служебные
       </button>
     </div>
   </div>
@@ -121,9 +121,6 @@ function isBanned(u: AdminUserListItem): boolean {
         <th>Кто</th>
         <th>Телефон</th>
         <th>Где</th>
-        <th>Вещи</th>
-        <th>Сделки</th>
-        <th>Рейтинг</th>
         <th>Бот</th>
         <th>Пришёл</th>
         <th />
@@ -133,8 +130,6 @@ function isBanned(u: AdminUserListItem): boolean {
       <tr v-for="u in users" :key="u.id">
         <td>
           <RouterLink class="person" :to="`/users/${u.id}`">
-            <img v-if="u.avatar_url" :src="u.avatar_url" class="ava" alt="" />
-            <div v-else class="ava" />
             <span>
               <strong>{{ u.name ?? '—' }}</strong>
               <span class="muted"> #{{ u.id }}</span>
@@ -144,12 +139,6 @@ function isBanned(u: AdminUserListItem): boolean {
         <td class="mono">{{ u.phone }}</td>
         <td class="muted">{{ u.city ?? '—' }}{{ u.district ? `, ${u.district}` : '' }}</td>
         <td>
-          {{ u.items_live }}
-          <span v-if="u.items_total !== u.items_live" class="muted">/ {{ u.items_total }}</span>
-        </td>
-        <td>{{ u.deals_done }}</td>
-        <td>{{ u.rating.toFixed(1) }}</td>
-        <td>
           <span v-if="u.tg" class="badge" :class="TG[u.tg].cls">{{ TG[u.tg].label }}</span>
           <span v-else class="muted">—</span>
         </td>
@@ -158,7 +147,6 @@ function isBanned(u: AdminUserListItem): boolean {
           <span v-if="u.deleted_at" class="badge grey">Удалён</span>
           <span v-else-if="isBanned(u)" class="badge danger">Забанен</span>
           <span v-else-if="u.is_moderator" class="badge rose">Модератор</span>
-          <span v-else-if="u.is_seed" class="badge grey">Посевной</span>
         </td>
       </tr>
     </tbody>
@@ -198,14 +186,6 @@ function isBanned(u: AdminUserListItem): boolean {
 }
 .person:hover strong {
   text-decoration: underline;
-}
-.ava {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--surface-sunk);
-  flex: 0 0 auto;
 }
 .mono {
   font-variant-numeric: tabular-nums;

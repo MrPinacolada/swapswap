@@ -11,8 +11,7 @@
  * Слова, которых здесь быть не может (§0 спеки Shop): «сосед», «рядом», «в твоём районе», «матч».
  * Длинного тире в пользовательских строках нет.
  */
-import { formatRub } from './shopScreen';
-import type { ShopProductCard, ShopProductStatus } from '../types/shop';
+import type { ShopProductCard } from '../types/shop';
 
 // ── Метка на карточке ─────────────────────────────────────────────────────────────────────────
 
@@ -40,78 +39,13 @@ export function productFactChips(product: Pick<ShopProductCard, 'in_wardrobe'>):
   return product.in_wardrobe ? [IN_WARDROBE_CHIP] : [];
 }
 
-// ── Строка «В гардероб» на экране товара ──────────────────────────────────────────────────────
+// ── Отказ «В шкаф» на экране товара и в ленте ─────────────────────────────────────────────────
 
-export type ShopWardrobeRowState =
-  /** Строки нет: фича выключена, товар ещё грузится или его уже не купить и в шкафу его нет. */
-  | 'hidden'
-  /** Можно добавить. */
-  | 'idle'
-  /** Запрос в полёте (в обе стороны: и добавление, и снятие). */
-  | 'busy'
-  /** Уже в гардеробе; повторный тап убирает. */
-  | 'in';
-
-export interface ShopWardrobeRowInput {
-  /** `WARDROBE_ENABLED` — серверный флаг, зазеркаленный в бандл (`lib/wardrobe`). */
-  readonly enabled: boolean;
-  /** Статус товара; `null` — карточка ещё не приехала. */
-  readonly status: ShopProductStatus | null;
-  /** Ответ сервера про ЭТОТ товар плюс оптимистичный отклик экрана. */
-  readonly inWardrobe: boolean;
-  /** Запрос в полёте. */
-  readonly busy: boolean;
-}
-
-/**
- * Порядок веток — это и есть правило.
- *
- * 1. Выключенная фича и незагруженная карточка перебивают всё: состояния у строки ещё нет.
- * 2. `busy` важнее «в гардеробе»: пока летит запрос, обещать результат рано (тот же порядок, что
- *    в `wardrobeRow.wardrobeRowState`).
- * 3. Факт «уже в шкафу» важнее статуса товара. Распроданный товар добавить нельзя — бэк отвечает
- *    422 `sold_out`, — но если он УЖЕ лежит в шкафу, спрятать строку значит отобрать единственный
- *    способ его оттуда убрать и промолчать о том, что он там есть.
- * 4. Не-ACTIVE и не в шкафу — строки нет: предлагать заведомо отказанное действие незачем.
- */
-export function shopWardrobeRowState(input: ShopWardrobeRowInput): ShopWardrobeRowState {
-  if (!input.enabled || input.status == null) return 'hidden';
-  if (input.busy) return 'busy';
-  if (input.inWardrobe) return 'in';
-  return input.status === 'ACTIVE' ? 'idle' : 'hidden';
-}
-
-/** Тексты строки. Держатся здесь, а не в разметке: их читает тест и правит редактура. */
-export const SHOP_WARDROBE_COPY = {
-  addTitle: 'В гардероб',
-  // Подпись в ОДНУ строку (владелец 22.09: «как будто раздут»): на 390 прежняя строка «…как вещь
-  // впишется в твои образы» переносилась, и блок вырастал до 110 pt рядом со строкой магазина в 64.
-  addSub: 'Посмотришь, как впишется в образы',
-  addA11y: 'Добавить в гардероб. Посмотришь, как впишется в образы',
-  inTitle: 'В гардеробе',
-  inSub: 'Тапни ещё раз, чтобы убрать',
-  inA11y: 'Вещь в гардеробе. Тапни ещё раз, чтобы убрать',
+const SHOP_WARDROBE_COPY = {
   /** Отказ, который человек может исправить сам, объясняем словами; остальное — текстом бэка. */
   soldOut: 'Этот товар распродан. Добавить его в гардероб не получится.',
   addFailed: 'Не получилось добавить в гардероб.',
-  removeFailed: 'Не получилось убрать из гардероба.',
-
-  // ── Шторка вещи в гардеробе (D-0.47) ────────────────────────────────────────────────────────
-  /** Почему у этой вещи нет «Отдать даром». Говорит и то, что вещь РАБОТАЕТ: без второй половины
-   *  метка читалась бы как «эта вещь тут лишняя». */
-  sheetNote:
-    'Это товар магазина: для образов и примерки он как своя вещь, а отдать его даром нельзя.',
-  sheetLinkTitle: 'Смотреть в магазине',
-  /** Товара больше нет в продаже: ссылку гасим, факт называем. */
-  sheetGone: 'Сейчас нет в продаже',
 } as const;
-
-/** Строка магазина и сегодняшней цены под ссылкой: «O'STIN · 2 499 ₽». */
-export function shopProductLine(product: { store_name: string; price: number }): string {
-  const store = product.store_name.trim();
-  const price = formatRub(product.price);
-  return store === '' ? price : `${store} · ${price}`;
-}
 
 /**
  * Что сказать на отказ добавления.
@@ -123,12 +57,6 @@ export function shopProductLine(product: { store_name: string; price: number }):
 export function shopWardrobeAddError(err: ShopWardrobeError): string {
   if (err?.code === 'sold_out') return SHOP_WARDROBE_COPY.soldOut;
   return messageOr(err, SHOP_WARDROBE_COPY.addFailed);
-}
-
-/** То же для снятия. Своих переводимых кодов у него нет: убрать вещь из своего шкафа можно
- *  всегда, и единственный отказ тут — связь. */
-export function shopWardrobeRemoveError(err: ShopWardrobeError): string {
-  return messageOr(err, SHOP_WARDROBE_COPY.removeFailed);
 }
 
 type ShopWardrobeError = { code?: string; message?: string } | null;

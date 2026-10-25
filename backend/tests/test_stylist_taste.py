@@ -41,7 +41,6 @@ GREEN = {"axis": "color", "value": "GREEN", "polarity": "like"}
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "shop_feed_enabled", True)
     monkeypatch.setattr(s, "feed_signals_enabled", True)
 

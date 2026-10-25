@@ -11,7 +11,7 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, File, Query, Response, UploadFile, status
 
 from app.api.deps import (
     ActiveUser,
@@ -21,7 +21,6 @@ from app.api.deps import (
     SessionmakerDep,
     StorageDep,
     StylistAnswerEnqueueDep,
-    require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -44,9 +43,7 @@ from app.services.stylist import reactions, reports, thread
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter(
-    prefix="/stylist", tags=["stylist"], dependencies=[Depends(require_new_accent_enabled)]
-)
+router = APIRouter(prefix="/stylist", tags=["stylist"])
 
 
 async def _enqueue_or_fail(

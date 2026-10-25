@@ -243,10 +243,11 @@ describe('точка непрочитанного', () => {
     expect(before.map((t) => t.has_unread_reply)).toEqual([true, true]);
   });
 
-  it('профиль рисует точку по флагу стора, а текст пункта не трогает', () => {
-    const src = read('screens/profile/ProfileScreen.tsx');
-    expect(src).toContain('feedbackUnread === true ? <View style={styles.setUnreadDot} /> : null');
-    expect(src).toContain('<Text style={styles.setTitle}>Написать нам</Text>');
+  it('профиль рисует «Есть ответ» по флагу стора, а текст пункта не трогает', () => {
+    const src = read('screens/profile/Profile2Screen.tsx');
+    expect(src).toContain('{feedbackUnread === true ? (');
+    expect(src).toContain('<Text style={styles.answerText}>Есть ответ</Text>');
+    expect(src).toContain('<Text style={styles.rowTitle}>Написать нам</Text>');
   });
 });
 

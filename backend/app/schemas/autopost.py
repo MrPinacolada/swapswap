@@ -7,10 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import DealSettledBy
 from app.schemas.shop import ShopProductCard
 
-KindLit = Literal["daily_look", "deal_done", "zodiac_look"]
+KindLit = Literal["daily_look", "zodiac_look"]
 #: D-184: повод шаблона текста рубрики (`season` или null).
 TemplateOccasionLit = Literal["season"]
 PackshotStatusLit = Literal["none", "pending", "done", "failed"]
@@ -148,18 +147,6 @@ class PostSignOut(BaseModel):
     glyph: str
 
 
-class PostDealAdmin(BaseModel):
-    id: int
-    city: str | None
-    category: str | None
-    settled_by: DealSettledBy | None
-    settled_at: datetime | None
-
-
-class PostFlags(BaseModel):
-    account_deleted: bool = False
-
-
 class PostLayoutItem(BaseModel):
     """§14.2: дельта вещи поверх автораскладки — как `LookLayout` гардероба: `dx`/`dy` в долях
     холста, `scale`, `deg` поверх наклона слота, `z` — счётчик выноса наверх (null — слой из
@@ -216,7 +203,6 @@ class PostOut(BaseModel):
     image_url: str | None
     data: dict[str, Any]
     for_date: date | None
-    deal_id: int | None
     post_look_public_id: str | None
     text_template_id: int | None
     creative_template_id: int | None
@@ -230,8 +216,6 @@ class PostOut(BaseModel):
     decided_at: datetime | None
     created_at: datetime
     look: PostLookAdmin | None
-    deal: PostDealAdmin | None
-    flags: PostFlags
     #: §12.2: внеочередной образ — одобренный уходит сразу, не сгорает в конце дня.
     out_of_turn: bool = False
     #: §12.1: у всех вещей образа готов пэкшот — образ дня можно одобрять. У сделки всегда true

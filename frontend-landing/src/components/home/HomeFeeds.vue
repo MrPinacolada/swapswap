@@ -2,10 +2,9 @@
 import ArtImage from './ArtImage.vue'
 import coatAvif from '../../assets/deck-coat.avif'
 import coatWebp from '../../assets/deck-coat.webp'
-import jeansAvif from '../../assets/deck-jeans.avif'
-import jeansWebp from '../../assets/deck-jeans.webp'
-// What (концепт 2026-09-26): три ленты карточками-зинами, хром товара как в приложении. Реальные
-// бренды не показываем — в карточках «МАГАЗИН».
+// What (концепт 2026-09-26): ленты карточками-зинами, хром товара как в приложении. Реальные
+// бренды не показываем — в карточках «МАГАЗИН». Третья карточка, SWAP Даром, снята вместе с
+// линией 25.10.
 
 // «SWAP Kids» как в приложении (mobile/src/components/kids/KidsIdentity.tsx, KIDS_LETTERS): не
 // ярлык, а слово, у каждой буквы свой цвет из детского паттерна. Цвета держать в синхроне с мобилкой.
@@ -26,7 +25,7 @@ const KIDS_LETTERS: [string, string | null][] = [
   <section id="feeds" class="feeds">
     <div class="feeds__inner">
       <div class="feeds__head">
-        <h2 class="feeds__title">Три ленты в одном приложении</h2>
+        <h2 class="feeds__title">Две ленты в одном приложении</h2>
         <p class="feeds__lead">Переключаются тапом по заголовку. Внутри только одежда: платья, обувь, сумки, аксессуары и детское.</p>
       </div>
 
@@ -62,23 +61,6 @@ const KIDS_LETTERS: [string, string | null][] = [
           <p class="zine__text">Детское из тех же магазинов, для девочек и мальчиков. Растут быстро, выбирать удобно.</p>
         </article>
 
-        <article class="zine zine--darom">
-          <div class="zine__photo">
-            <picture class="zine__pic">
-              <source type="image/avif" :srcset="jeansAvif" />
-              <img :src="jeansWebp" alt="Джинсы даром" loading="lazy" decoding="async" width="480" height="624" />
-            </picture>
-            <span class="zine__price zine__price--points">7 баллов</span>
-            <div class="zine__band">
-              <p class="zine__name zine__name--first">Джинсы прямые</p>
-              <!-- Чип хозяйки как в приложении (CardChrome.ownerChip): белая пилюля 28, круг во всю
-                   высоту с первой буквой имени, под названием вещи. -->
-              <span class="zine__owner"><span class="zine__avatar" aria-hidden="true">Л</span>Лена</span>
-            </div>
-          </div>
-          <p class="zine__feed">SWAP <span class="zine__tag zine__tag--darom">Даром</span></p>
-          <p class="zine__text">Вещи от людей, бесплатно. Здесь же кнопка «Отдать» для всего, что ты больше не носишь.</p>
-        </article>
       </div>
     </div>
   </section>
@@ -95,6 +77,8 @@ const KIDS_LETTERS: [string, string | null][] = [
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 28px;
+  /* Карточек две (Даром снят 25.10): ширина как у трёх в 1120, иначе зины растягивались вдвое. */
+  max-width: 740px;
 }
 .zine {
   background: var(--surface);
@@ -109,7 +93,6 @@ const KIDS_LETTERS: [string, string | null][] = [
 }
 .zine--shop { transform: rotate(-1.2deg); }
 .zine--kids { transform: rotate(0.9deg); }
-.zine--darom { transform: rotate(-0.6deg); }
 .zine:hover { transform: rotate(0deg) translateY(-6px); box-shadow: 10px 12px 0 var(--accent); }
 .zine__photo {
   position: relative;
@@ -136,7 +119,6 @@ const KIDS_LETTERS: [string, string | null][] = [
   transform: rotate(-3deg);
   box-shadow: 2px 2px 0 var(--accent);
 }
-.zine__price--points { background: var(--accent); color: var(--ink); box-shadow: 2px 2px 0 var(--zine-ink); }
 .zine__band {
   position: absolute;
   left: 0;
@@ -148,33 +130,6 @@ const KIDS_LETTERS: [string, string | null][] = [
 }
 .zine__store { font-size: 12px; font-weight: 600; letter-spacing: 0.03em; opacity: 0.85; line-height: 1.2; }
 .zine__name { margin-top: 4px; font-size: 17px; font-weight: 700; line-height: 1.3; }
-.zine__name--first { margin-top: 0; }
-.zine__owner {
-  margin-top: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 28px;
-  padding-right: 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-}
-.zine__avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  background: var(--primary-soft);
-  border: 1px solid rgba(39, 33, 40, 0.12);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 700;
-}
 .zine__feed {
   margin-top: 20px;
   display: flex;
@@ -188,7 +143,6 @@ const KIDS_LETTERS: [string, string | null][] = [
 }
 .zine__tag { font-size: 18px; border-radius: 5px; transform: rotate(-4deg); }
 .zine__tag--shop { background: var(--btn-bg); color: #fff; padding: 2px 7px 4px; }
-.zine__tag--darom { font-size: inherit; color: var(--accent-deep); transform: rotate(-3deg); }
 .zine__text { margin-top: 10px; font-size: 16px; line-height: 1.55; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   .zine { transition: none; }

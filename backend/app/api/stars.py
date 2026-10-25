@@ -9,7 +9,7 @@ import logging
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict
 
 from app.api.deps import (
@@ -17,7 +17,6 @@ from app.api.deps import (
     RedisDep,
     SessionDep,
     StorageDep,
-    require_new_accent_enabled,
 )
 from app.core.errors import AppError
 from app.core.ratelimit import RateLimited, Window, enforce, enforce_fixed
@@ -29,9 +28,7 @@ from app.services.style_dicts import DICTS
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter(
-    prefix="/stars", tags=["stars"], dependencies=[Depends(require_new_accent_enabled)]
-)
+router = APIRouter(prefix="/stars", tags=["stars"])
 
 
 class VenusIn(BaseModel):

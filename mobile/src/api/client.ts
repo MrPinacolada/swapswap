@@ -241,18 +241,6 @@ export async function api<T>(
   return (await request<T>(path, init, retried, timeoutMs)).data;
 }
 
-/**
- * То же, что `api()`, плюс заголовки ответа — для ручек, которые сообщают что-то сверх тела
- * (лента Даром, волна E: X-Feed-Decision / X-Feed-Replace). Ответ без заголовков (моки тестов,
- * старый сервер) — `headers: null`, вызывающий обязан это пережить.
- */
-export function apiWithHeaders<T>(
-  path: string,
-  init: RequestInit = {},
-): Promise<{ data: T; headers: Headers | null }> {
-  return request<T>(path, init, false, DEFAULT_TIMEOUT_MS);
-}
-
 async function request<T>(
   path: string,
   init: RequestInit,

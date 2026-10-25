@@ -474,13 +474,13 @@ function remove(): void {
   void run('remove', () => removePost(p.value.id), 'Пост снят из канала')
 }
 
-// ── Перегенерация: другой текст / другой креатив с тем же образом или сделкой ──────────────────
+// ── Перегенерация: другой текст / другой креатив с тем же образом ──────────────────
 
 const textOptions = computed(() =>
   props.textTemplates.filter((t) => t.kind === p.value.kind && t.is_active && !t.archived_at),
 )
-/** Число мест под фото, которое нужно креативу: состав образа (или 1 у сделки). */
-const slotsNeeded = computed(() => (p.value.kind === 'deal_done' ? 1 : (p.value.look?.members.length ?? null)))
+/** Число мест под фото, которое нужно креативу: состав образа. */
+const slotsNeeded = computed(() => p.value.look?.members.length ?? null)
 /** §14: у шаблона с холстом `layouts` пуст — он подходит под любое число вещей. */
 const creativeOptions = computed(() =>
   props.creatives.filter(
@@ -539,14 +539,6 @@ const creativeKey = computed(() => {
 
 // ── Состав ──────────────────────────────────────────────────────────────────────────────────────
 
-const SETTLED_BY: Record<string, string> = {
-  receiver: 'забрала, подтвердила получательница',
-  RECEIVER: 'забрала, подтвердила получательница',
-  auto: 'автозачёт через 72 ч',
-  AUTO: 'автозачёт через 72 ч',
-  timeout: 'автозачёт через 72 ч',
-  TIMEOUT: 'автозачёт через 72 ч',
-}
 
 function isInternal(url: string): boolean {
   return url.startsWith('/') && !url.startsWith('//')
@@ -557,9 +549,7 @@ const titleLine = computed(() => {
     if (p.value.for_date) return `Образ на ${fmtForDate(p.value.for_date)}`
     return isZodiac.value ? 'Образ по знаку' : 'Образ дня'
   }
-  const d = p.value.deal
-  if (!d) return 'Сделка Даром'
-  return d.city ? `Сделка #${d.id}, ${d.city}` : `Сделка #${d.id}`
+  return KIND_LABEL[p.value.kind]
 })
 </script>
 
@@ -669,7 +659,6 @@ const titleLine = computed(() => {
             "
             >{{ post.look.stylist.ok ? 'Стилист: Opus' : 'Стилист: по правилам' }}</span
           >
-          <span v-if="post.flags?.account_deleted" class="badge danger">аккаунт удалён</span>
         </div>
       </header>
 
@@ -692,9 +681,6 @@ const titleLine = computed(() => {
       <p v-else-if="post.status === 'publishing'" class="note">Отправляется в Telegram прямо сейчас.</p>
       <p v-else-if="post.status === 'published'" class="note">
         В канале с {{ fmtMsk(post.published_at) }}.
-        <template v-if="post.flags?.account_deleted">
-          Отдающая удалила аккаунт: пост лучше снять из канала.
-        </template>
       </p>
       <p v-else-if="post.status === 'failed'" class="note note--bad" role="status">
         <strong>Не отправился.</strong> {{ post.fail_reason || 'Telegram отказал после повторов.' }}
@@ -924,35 +910,6 @@ const titleLine = computed(() => {
         <p v-if="post.look.stylist?.why" class="why cap">
           <span class="muted">Стилист:</span> {{ post.look.stylist.why }}
         </p>
-      </section>
-      <section v-else-if="post.deal" class="block" aria-label="Сделка">
-        <div class="block__head">
-          <h3 class="cap muted">Сделка</h3>
-          <!-- §15.6: у сделки в ZIP одно фото вещи. -->
-          <button
-            class="btn small ghost"
-            type="button"
-            :disabled="busy !== null"
-            title="ZIP с фото вещи"
-            @click="downloadPhotos"
-          >
-            {{ busy === 'photos' ? 'Готовлю…' : 'Скачать фото' }}
-          </button>
-        </div>
-        <dl class="facts">
-          <div v-if="post.deal.city"><dt>Город</dt><dd>{{ post.deal.city }}</dd></div>
-          <div v-if="post.deal.category"><dt>Категория</dt><dd>{{ post.deal.category }}</dd></div>
-          <div v-if="post.deal.settled_at">
-            <dt>Передана</dt>
-            <dd>
-              {{ fmtMsk(post.deal.settled_at) }}
-              <template v-if="post.deal.settled_by">
-                · {{ SETTLED_BY[post.deal.settled_by] ?? post.deal.settled_by }}
-              </template>
-            </dd>
-          </div>
-        </dl>
-        <RouterLink :to="`/deals/${post.deal.id}`" class="cap">Открыть сделку #{{ post.deal.id }} в CRM</RouterLink>
       </section>
 
       <dl class="facts facts--templates">
@@ -1230,7 +1187,7 @@ const titleLine = computed(() => {
   flex: none;
 }
 /* Скрытый <input type=file>: кнопка рядом открывает выбор файла, фокус живёт на ней.
-   Тот же класс, что в PromoCampaignsPage: не display:none, чтобы `.click()` работал везде. */
+   Не display:none, чтобы `.click()` работал везде. */
 .sr-only {
   position: absolute;
   width: 1px;

@@ -26,8 +26,6 @@ from app.api import admin_money as admin_money_api
 from app.api import admin_money_report as admin_money_report_api
 from app.api import admin_mood as admin_mood_api
 from app.api import admin_moodboard as admin_moodboard_api
-from app.api import admin_promo as admin_promo_api
-from app.api import admin_promo_campaigns as admin_promo_campaigns_api
 from app.api import admin_shop as admin_shop_api
 from app.api import admin_stylist as admin_stylist_api
 from app.api import analytics as analytics_api
@@ -37,32 +35,25 @@ from app.api import billing as billing_api
 from app.api import billing_site as billing_site_api
 from app.api import categories as categories_api
 from app.api import client_logs as client_logs_api
-from app.api import deals as deals_api
 from app.api import entitlements as entitlements_api
 from app.api import events as events_api
 from app.api import favorites as favorites_api
 from app.api import feedback as feedback_api
 from app.api import fit as fit_api
 from app.api import geo as geo_api
-from app.api import items as items_api
 from app.api import legal as legal_api
 from app.api import moodboard as moodboard_api
 from app.api import onboarding2 as onboarding2_api
 from app.api import ops as ops_api
-from app.api import pickup as pickup_api
-from app.api import points as points_api
 from app.api import post_looks as post_looks_api
-from app.api import promo as promo_api
 from app.api import push as push_api
 from app.api import referrals as referrals_api
 from app.api import shop as shop_api
 from app.api import stars as stars_api
 from app.api import style as style_api
 from app.api import stylist as stylist_api
-from app.api import swipes as swipes_api
 from app.api import tg as tg_api
 from app.api import today as today_api
-from app.api import tryon as tryon_api
 from app.api import tryon_saved as tryon_saved_api
 from app.api import users as users_api
 from app.api import vision as vision_api
@@ -115,7 +106,7 @@ async def _heartbeat(interval_sec: float = _HEARTBEAT_INTERVAL_SEC) -> None:
     """Пишет `heartbeat uptime=<секунды>` раз в `interval_sec`, пока задачу не отменят.
 
     Интервал — аргумент со значением по умолчанию, а НЕ поле `Settings`: соседние величины того же
-    рода живут константами модуля (`_LADDER_DEADLINE_SEC` в moderation_service, `_MIN_SECRET_LEN` в
+    рода живут константами модуля (`_MIN_SECRET_LEN` в
     logging_setup, `_FANOUT_CHANNEL` в ws/manager), а в `Settings` у нас попадает то, что реально
     крутят на деплое из Coolify. Период тика снаружи крутить незачем, зато аргумент даёт тестам
     миллисекунды вместо ожидания реальной минуты — и не плодит ещё одну переменную окружения.
@@ -293,23 +284,16 @@ async def health() -> dict[str, str]:
 
 
 app.include_router(auth_api.router)
-app.include_router(points_api.router)
-app.include_router(promo_api.router)  # D-151: погашение промокода (за PROMO_ENABLED)
 app.include_router(users_api.router)
 app.include_router(categories_api.router)
-app.include_router(items_api.router)
-app.include_router(swipes_api.router)
 app.include_router(favorites_api.router)
 app.include_router(feedback_api.router)  # D-72: «Написать нам» (alpha bug/wish channel)
-app.include_router(pickup_api.router)  # D-78: публичная форма заявки на вывоз (без auth)
 app.include_router(referrals_api.router)  # D-132: приглашения (две ручки публичные, без auth)
 app.include_router(wardrobe_api.router)  # D-66: personal wardrobe (behind WARDROBE_ENABLED)
 app.include_router(shop_api.router)  # D-0.36: SWAP Shop — товары магазинов (за SHOP_FEED_ENABLED)
-app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (feed + wardrobe)
-app.include_router(tryon_api.router)
+app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (wardrobe)
 app.include_router(billing_api.router)  # D-55: пакеты примерок (ЮKassa)
 app.include_router(billing_site_api.router)  # волна 6: оплата на сайте `/pay`
-app.include_router(deals_api.router)
 app.include_router(events_api.router)
 app.include_router(events_api.admin_router)
 app.include_router(admin_api.router)
@@ -318,8 +302,6 @@ app.include_router(admin_money_api.router)  # D-138 (draft): «Деньги» �
 app.include_router(admin_money_report_api.router)  # D-138 (draft): «Деньги» — сводка и «Фичи»
 app.include_router(admin_accounts_api.router)  # D-139 (draft): инвайты + именные учётки CRM
 app.include_router(admin_shop_api.router)  # D-0.36: раздел «Магазины» в CRM (08-ui-final §3)
-app.include_router(admin_promo_api.router)  # D-151: промокоды на баллы (только супер-админ)
-app.include_router(admin_promo_campaigns_api.router)  # D-166: промокоды для листовок
 app.include_router(admin_autopost_api.router)  # D-175/D-176: автопостинг в Telegram-канал
 app.include_router(admin_fashion_api.router)  # D-181: мода в образе дня (§17)
 app.include_router(moodboard_api.router)  # D-182: анкета «Твой мудборд» (без auth, кука swap_mb)

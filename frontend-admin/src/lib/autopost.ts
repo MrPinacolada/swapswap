@@ -1,7 +1,6 @@
 import { ApiError } from '../api/client'
 import type { AutopostKind, AutopostPlaceholder, AutopostPost, AutopostStatus } from '../api/autopost'
 import type { SubNavItem } from '../components/ui'
-import { auth } from '../stores/auth'
 
 // Общая грамматика раздела «Автопостинг» (D-175/D-176, спек tg-autopost-2026-10-07 §2, §7).
 // Проверки здесь — ЗЕРКАЛО серверных (§2) для подсказки по ходу набора. Авторитет — ответ бэка:
@@ -17,12 +16,11 @@ export const AUTOPOST_SUBNAV: SubNavItem[] = [
   { key: 'creative', label: 'Шаблоны креативов', to: '/autopost/creatives' },
 ]
 
-/** Порядок видов во всех фильтрах и вкладках раздела: образы рядом, сделки последними. */
-export const AUTOPOST_KINDS: AutopostKind[] = ['daily_look', 'zodiac_look', 'deal_done']
+/** Порядок видов во всех фильтрах и вкладках раздела. Посты о сделках Даром сняты 25.10. */
+export const AUTOPOST_KINDS: AutopostKind[] = ['daily_look', 'zodiac_look']
 
-/** Волна 7 (4.2): при выключенном Даром вид «Сделка Даром» не предлагается (сервер его не создаёт). */
 export function offeredKinds(): AutopostKind[] {
-  return auth.daromOff ? AUTOPOST_KINDS.filter((k) => k !== 'deal_done') : AUTOPOST_KINDS
+  return AUTOPOST_KINDS
 }
 
 export function isAutopostKind(v: unknown): v is AutopostKind {
@@ -32,14 +30,12 @@ export function isAutopostKind(v: unknown): v is AutopostKind {
 export const KIND_LABEL: Record<AutopostKind, string> = {
   daily_look: 'Образ дня',
   zodiac_look: 'Знак зодиака',
-  deal_done: 'Сделка Даром',
 }
 
 /** Подпись кнопки под постом в канале (§5): в превью показываем ту же. */
 export const KIND_BUTTON: Record<AutopostKind, string> = {
   daily_look: 'Примерить образ',
   zodiac_look: 'Примерить образ',
-  deal_done: 'Отдать или забрать вещь',
 }
 
 /**

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import ArtImage from './ArtImage.vue'
 import PhoneFeed from './PhoneFeed.vue'
-// How (концепт 2026-09-26): три комикс-панели с наклоном и жёсткой тенью. Номера 1–3 здесь по
-// делу — это порядок жизни вещи: выбрала, примерила, отпустила.
+// How (концепт 2026-09-26): комикс-панели с наклоном и жёсткой тенью. Номера здесь по делу — это
+// порядок: выбрала, примерила. Третья панель «отпустила» (Даром) снята вместе с линией 25.10.
 </script>
 
 <template>
@@ -32,18 +32,6 @@ import PhoneFeed from './PhoneFeed.vue'
             <p class="panel__num">2</p>
             <h3 class="panel__title">Примеряешь до покупки</h3>
             <p class="panel__text">Положи вещь из магазина в свой гардероб и собери с ней образ. Не сложилось, значит, покупать не нужно.</p>
-          </div>
-        </article>
-
-        <article class="panel panel--3">
-          <div class="panel__art">
-            <ArtImage name="panel-hands" alt="Руки передают свитер за столиком кафе" class="panel__img" />
-            <span class="panel__chip panel__chip--give">Отдаю</span>
-          </div>
-          <div class="panel__body">
-            <p class="panel__num">3</p>
-            <h3 class="panel__title">Отпускаешь то, что не носишь</h3>
-            <p class="panel__text">Вещь уходит бесплатно той, кто будет её носить. Тебе за это баллы. Это не деньги: чем их больше, тем раньше ты в очереди на вещи даром.</p>
           </div>
         </article>
       </div>
@@ -86,6 +74,9 @@ import PhoneFeed from './PhoneFeed.vue'
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 18px;
+  /* Панелей две (третья, Даром, снята 25.10): ширина как у трёх в 1200, иначе квадратные
+     картинки панелей вырастали вдвое. */
+  max-width: 800px;
 }
 .panel {
   background: var(--bg);
@@ -98,7 +89,6 @@ import PhoneFeed from './PhoneFeed.vue'
 }
 .panel--1 { transform: rotate(-1.4deg); }
 .panel--2 { transform: rotate(1.1deg); }
-.panel--3 { transform: rotate(-0.8deg); }
 .panel:hover { transform: rotate(0deg) translateY(-6px); box-shadow: 10px 12px 0 var(--accent); }
 .panel__art { position: relative; aspect-ratio: 1; overflow: hidden; border-bottom: 3px solid var(--zine-ink); }
 .panel__img { position: absolute; inset: 0; }
@@ -115,8 +105,6 @@ import PhoneFeed from './PhoneFeed.vue'
   line-height: 1.2;
 }
 .panel__chip--left { left: 16px; background: var(--surface); }
-/* Зелёный — только семантика «отдаю» (DESIGN.md). */
-.panel__chip--give { right: 16px; background: var(--give-tint); color: var(--give-deep); }
 .panel__body { padding: 22px 22px 26px; }
 .panel__num { font-family: var(--font-display); font-weight: 800; font-size: 15px; color: var(--accent-deep); }
 .panel__title { margin-top: 6px; font-weight: 700; font-size: 23px; line-height: 1.15; }

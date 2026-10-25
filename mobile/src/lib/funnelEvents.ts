@@ -1,7 +1,7 @@
 /**
  * События воронок аналитики v2, волна 2 (`docs/research/analytics-v2-2026-10-12`, §4 «Волна 2» и
  * §5): открытие товара с источником, выбор фото для примерки, просмотр результата примерки
- * образа, открытие чата сделки и свайпы всех лент в `client:session_end`. Здесь чистая часть —
+ * образа и свайпы лент в `client:session_end`. Здесь чистая часть —
  * словари значений, форма props и защёлка «один раз»; шлют экраны. Без RN, заперто
  * `lib/__tests__/funnelEvents.test.ts`.
  *
@@ -9,9 +9,7 @@
  * вне словаря роняют событие целиком. Поэтому словари здесь те же, что на сервере, и в props нет
  * ни id товара, ни магазина, ни свободного текста: строка несёт человека (D-183).
  */
-import type { DealRole } from './deal';
 import type { FeedName } from './feedEvents';
-import type { FeedPosition } from './shopFeed';
 
 // ── client:product_open {source} ─────────────────────────────────────────────────────────────
 
@@ -56,16 +54,6 @@ export function productOpenProps(source: unknown): ProductOpenProps {
   };
 }
 
-/** Источник открытия из колоды магазинной ленты. Запрос сильнее ленты: поиск есть и в Kids, а
- * вопрос к ряду `search` один — находит ли поиск то, что открывают. */
-export function shopDeckOpenSource(s: {
-  kids: boolean;
-  searched: boolean;
-}): 'feed' | 'kids' | 'search' {
-  if (s.searched) return 'search';
-  return s.kids ? 'kids' : 'feed';
-}
-
 /**
  * Защёлка «один раз на ключ». Событие открытия экрана уходит один раз на его маршрут и предмет
  * (`openKey`), а не на каждый монтаж, фокус или повторный прогон эффекта: возврат на экран
@@ -101,7 +89,7 @@ export function openKey(routeKey: string, subjectId: number): string {
 
 /** `saved` — фото, выбранное раньше и взятое снова (повтор примерки образа с тем же кадром). */
 export type TryOnPhotoSource = 'camera' | 'gallery' | 'saved';
-/** Что примеряют: вещь Даром, товар Shop, образ. */
+/** Что примеряют: `item` — исторически вещь Даром (словарь бэка), товар Shop, образ. */
 export type TryOnSubject = 'item' | 'product' | 'look';
 export type TryOnPhotoPickedProps = { source: TryOnPhotoSource; subject: TryOnSubject };
 
@@ -124,37 +112,18 @@ export function lookTryOnResultProps(s: {
   return { partial: s.type === 'look:tryon_partial' || s.failedSlot != null };
 }
 
-// ── client:chat_open {role} ──────────────────────────────────────────────────────────────────
-
-export type ChatOpenProps = { role: DealRole };
-
-/** Props открытия чата или `null`, пока роль не известна (профиль ещё не загрузился): тогда
- * экран ждёт её, а не шлёт событие без роли, которое бэк уронил бы. */
-export function chatOpenProps(role: DealRole | null): ChatOpenProps | null {
-  return role == null ? null : { role };
-}
-
 // ── client:session_end: свайпы по лентам ─────────────────────────────────────────────────────
 
 /** Свайпы захода по лентам. Целые, с нуля на каждом заходе (`telemetry.beginEpisode`). */
 export type FeedSwipes = Record<FeedName, number>;
 
 export function emptyFeedSwipes(): FeedSwipes {
-  return { shop: 0, kids: 0, free: 0 };
+  return { shop: 0, kids: 0 };
 }
 
 /** Ключи в `client:session_end` рядом с прежними `swipes_take` / `swipes_skip` (те — только
  * Даром, как и были: на них стоят старые ряды отчётов). */
-export function feedSwipeProps(s: FeedSwipes): { sw_shop: number; sw_kids: number; sw_free: number } {
-  return { sw_shop: s.shop, sw_kids: s.kids, sw_free: s.free };
+export function feedSwipeProps(s: FeedSwipes): { sw_shop: number; sw_kids: number } {
+  return { sw_shop: s.shop, sw_kids: s.kids };
 }
 
-/**
- * Какая лента у колоды Даром (`FeedScreen`). С живым Shop она стоит только на позиции `free`, и
- * «Детское» там — фильтр, а не лента. Без Shop позиция `kids` — режим SWAP Kids, его и считаем
- * Kids, как `client:feed_switch`. `main` при выключенном на сервере Shop показывает Даром — это
- * `free`, а не Shop.
- */
-export function freeDeckFeed(position: FeedPosition): FeedName {
-  return position === 'kids' ? 'kids' : 'free';
-}

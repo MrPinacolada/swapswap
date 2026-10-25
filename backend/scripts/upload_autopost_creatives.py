@@ -15,7 +15,7 @@
 Кредов не спрашивает: те же переменные окружения, что у бэкенда (`DATABASE_URL`, `S3_*`).
 
     cd backend && STORAGE_BACKEND=s3 .venv/bin/python scripts/upload_autopost_creatives.py
-    cd backend && .venv/bin/python scripts/upload_autopost_creatives.py look-scene deal-1
+    cd backend && .venv/bin/python scripts/upload_autopost_creatives.py look-scene zodiac-scene
     cd backend && .venv/bin/python scripts/upload_autopost_creatives.py --check   # без заливки
 """
 

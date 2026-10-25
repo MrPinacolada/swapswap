@@ -11,7 +11,6 @@ export interface ReferralLink {
   token: string;
   link: string;
   credited_count: number;
-  points_earned: number;
 }
 
 /** `GET /referrals/pending`. Тело может быть и `null` целиком — это обычный случай (человека

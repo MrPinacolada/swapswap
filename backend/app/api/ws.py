@@ -14,9 +14,8 @@ import jwt
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 
-from app.api.deps import check_seed_token_state, get_redis
+from app.api.deps import get_redis
 from app.core.db import SessionFactory
-from app.core.errors import AppError
 from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User, is_admin_phone
 from app.services import presence
@@ -56,7 +55,7 @@ async def ws_endpoint(
 
     # QS-L5 (B-65): revalidate the account like REST does — a deleted/temp-banned user with a still
     # valid ≤30-min access token must not hold an open socket. (Rooms are keyed by JWT sub, so this
-    # is defense-in-depth, not a room-hijack fix — no deal:{id} join primitive exists.)
+    # is defense-in-depth, not a room-hijack fix.)
     async with SessionFactory() as session:
         user = await session.get(User, user_id)
     now = datetime.now(UTC)
@@ -65,7 +64,7 @@ async def ws_endpoint(
         or user.deleted_at is not None
         # QS-L1 — зеркало `deps.get_current_user`: токен, отозванный бампом `token_version`
         # (выход со всех устройств, отключение учётки), REST отбивает сразу, а сокет раньше
-        # открывал до конца TTL — до 30 минут событий сделок и чата (сверка спеки 2026-09-30).
+        # открывал до конца TTL — до 30 минут событий (сверка спеки 2026-09-30).
         or (tv is not None and tv != user.token_version)
         or (user.banned_until is not None and user.banned_until > now)
         # D-139, security M-3: оператор CRM (`admin:{login}`) — не пользователь; его токен вне
@@ -74,13 +73,10 @@ async def ws_endpoint(
     ):
         await websocket.close(code=4001)
         return
-    # D-86: посевной токен из CRM — те же правила жизни, что в REST (вытеснен, пауза, не посев).
+    # Посевной токен (D-86) — зеркало `deps.get_current_user`: посевных больше нет.
     if payload.get("seed") is not None:
-        try:
-            await check_seed_token_state(redis, user, payload)
-        except AppError:
-            await websocket.close(code=4001)
-            return
+        await websocket.close(code=4001)
+        return
 
     await manager.connect(user_id, websocket, subprotocol=subprotocol)
     marked_at = view_at = mood_at = 0.0

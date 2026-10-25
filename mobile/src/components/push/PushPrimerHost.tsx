@@ -12,15 +12,12 @@ import { PushPrePrompt } from './PushPrePrompt';
 /**
  * Хост праймера уведомлений — сосед навигатора в `App.tsx`, а не житель экрана.
  *
- * ПОЧЕМУ СОСЕД. Триггеров два, и они на РАЗНЫХ экранах: публикация первой вещи уводит человека в
- * «Мои вещи» (`UploadItemScreen`), первая заявка живёт в «Избранном». Прежний праймер был
- * смонтирован внутри `FavoritesScreen` — из загрузки вещи его было не достать в принципе, поэтому
- * отдающая, ради которой половина текста и написана, не видела его в нужный момент никогда.
+ * ПОЧЕМУ СОСЕД. Триггеров два, и они на РАЗНЫХ экранах: ожидание примерки входа (`OnbWaitScreen`)
+ * и сборка коллажа мудборда (`MoodBuildScreen`).
  *
- * ПОЧЕМУ УСТУПАЕТ ПОЛНОЭКРАННЫМ. Сразу после публикации показывается благодарность за отданную
- * вещь (`ItemSentHost`), а это нативная модалка. Шторка поверх неё — не «два показа», а сломанный
- * экран: верхняя перехватывает тапы, нижняя молча остаётся под ней. Ждём освобождения через тот же
- * реестр занятости, которым пользуется анонс образа дня (`store/fullScreen.ts`).
+ * ПОЧЕМУ УСТУПАЕТ ПОЛНОЭКРАННЫМ. Шторка поверх нативной модалки (объявление события, стена
+ * обновления) — не «два показа», а сломанный экран: верхняя перехватывает тапы, нижняя молча
+ * остаётся под ней. Ждём освобождения через реестр занятости (`store/fullScreen.ts`).
  */
 export function PushPrimerHost() {
   const pending = usePushPrimer((s) => s.pending);
@@ -30,7 +27,7 @@ export function PushPrimerHost() {
 
   const sheetRef = useRef<BottomSheetModal>(null);
   // Что сейчас НА ЭКРАНЕ. Отдельно от `pending` в сторе: исход обнуляет `pending`, и если рисовать
-  // из него, роль и текст успели бы смениться прямо во время анимации закрытия.
+  // из него, текст успел бы смениться прямо во время анимации закрытия.
   const [shown, setShown] = useState<PrimerPending | null>(null);
   const settled = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -59,7 +56,7 @@ export function PushPrimerHost() {
     return onFullScreenFree(show);
   }, [pending, markShown]);
 
-  const trigger = shown?.trigger ?? 'first_request';
+  const trigger = shown?.trigger ?? 'onboarding_wait';
 
   const onAllow = useCallback(() => {
     if (busy) return;

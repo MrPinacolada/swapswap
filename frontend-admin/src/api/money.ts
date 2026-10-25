@@ -95,10 +95,10 @@ export function putMoneySettings(capital_rub: number | null): Promise<MoneySetti
 // ── Вычисляемое
 
 /** `month` — YYYY-MM; без него бэк берёт последний завершённый месяц (07). */
-export function getMoneySummary(month?: string, seed = false): Promise<MoneySummaryOut> {
-  return api<MoneySummaryOut>(`${P}/summary${qs({ month, seed: seed || undefined })}`)
+export function getMoneySummary(month?: string): Promise<MoneySummaryOut> {
+  return api<MoneySummaryOut>(`${P}/summary${qs({ month })}`)
 }
 
-export function getMoneyFeatures(months = 12, seed = false): Promise<FeaturesMonthlyOut> {
-  return api<FeaturesMonthlyOut>(`${P}/features${qs({ months, seed: seed || undefined })}`)
+export function getMoneyFeatures(months = 12): Promise<FeaturesMonthlyOut> {
+  return api<FeaturesMonthlyOut>(`${P}/features${qs({ months })}`)
 }

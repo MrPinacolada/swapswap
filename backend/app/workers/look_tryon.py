@@ -30,7 +30,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
-from app.core.flags import new_accent_open
 from app.core.redis import redis as _budget_redis
 from app.models.enums import CreditWallet
 from app.models.feature_usage import FeatureUsage
@@ -425,7 +424,7 @@ async def process_look_tryon(
             # наследуется от BaseException, поэтому убийство задачи по `job_timeout` ARQ или
             # редеплой Coolify посреди цепочки проскакивали мимо этого обработчика — списание не
             # возвращалось, `look:tryon_failed` не уходил, человек оставался без образа и без
-            # кредита. Синхронный путь (`api/tryon.py`) ловит BaseException ровно по этой причине;
+            # кредита. Синхронная примерка 1.x ловила BaseException ровно по этой причине;
             # сюда правку не донесли.
             #
             # Аудит 2.5: компенсация ВНЕ цикла шагов. Внутри `_process_look_tryon` возврат делался
@@ -498,8 +497,6 @@ async def _count_opening(user_id: int, look_id: int) -> None:
             if user is None or look is None or look.daily_on is None:
                 return
             if look.render_state not in ("ready", "partial"):
-                return
-            if not new_accent_open(settings, user_id=user.id, phone=user.phone):
                 return
             if (await entitlements.plan_of(session, user.id)).plan != "free":
                 return
@@ -594,13 +591,8 @@ async def _process_look_tryon(
         mode = generation_mode or settings.tryon_generation_mode
         body_sha = render_cache.body_hash(body)
         own_photo = not model_presets.is_preset_key(body_key)
-        # Подпись волны 0 (security L-3): кэш кадров тела — только тем, кому 2.0 уже открыт, до
-        # строки о сроке кэша в privacy (юр-тексты — в конце 2.0). С релизом открыт всем.
-        async with sm() as session:
-            owner = await session.get(User, user_id)
-        cache_on = owner is not None and new_accent_open(
-            settings, user_id=owner.id, phone=owner.phone
-        )
+        # Кэш кадров тела (волна 0) — всем: срок кэша описан в privacy.
+        cache_on = True
         # Подпись волны 0 (tester MAJOR-2б): кадры пишем только с ПОСТОЯННОГО тела (образ дня на
         # выбранной фигуре). Ручная примерка идёт на разовом фото `tryon-src/`, которое удаляется
         # сразу после прогона (D-37): его кадры пригодились бы только при повторной загрузке

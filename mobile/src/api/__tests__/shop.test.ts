@@ -16,7 +16,6 @@ import {
   getShopFeed,
   getShopFilters,
   getShopProduct,
-  getShopStore,
   markFavoritesSeen,
   productOut,
   skipProduct,
@@ -48,6 +47,14 @@ beforeEach(() => {
 });
 
 describe('колода и карточка', () => {
+  it('getShopProduct / getShopFilters: пути', async () => {
+    mockFetch(200, { id: 7, title: 'x', price: 1, pictures: [], store: { id: 3, name: 'А' }, skus: [] });
+    await getShopProduct(7);
+    mockFetch(200, {});
+    await getShopFilters('main');
+    expect(calls.map(path)).toEqual(['/shop/products/7', '/shop/filters?position=main']);
+  });
+
   it('getShopFeed: GET /shop/feed с позицией и фильтрами, ответ разбирается терпимо', async () => {
     mockFetch(200, { items: [{ id: 1, title: 'Пальто', price: 2490, pictures: [], store: { id: 3, name: 'А' } }] });
     const page = await getShopFeed({ position: 'kids', categories: ['DRESSES'], price_max: 5000 });
@@ -59,22 +66,6 @@ describe('колода и карточка', () => {
     expect(p.searchParams.has('discount')).toBe(false);
     expect(page.items[0]).toMatchObject({ id: 1, pictures_meta: [], sizes_in_stock: [], photo_count: 0 });
     expect(page.next_cursor).toBeNull();
-  });
-
-  it('getShopProduct / getShopStore / getShopFilters: пути', async () => {
-    mockFetch(200, { id: 7, title: 'x', price: 1, pictures: [], store: { id: 3, name: 'А' }, skus: [] });
-    await getShopProduct(7);
-    mockFetch(200, { id: 3, name: 'А', items: [] });
-    await getShopStore(3, 'c2');
-    await getShopStore(3);
-    mockFetch(200, {});
-    await getShopFilters('main');
-    expect(calls.map(path)).toEqual([
-      '/shop/products/7',
-      '/shop/stores/3?cursor=c2',
-      '/shop/stores/3',
-      '/shop/filters?position=main',
-    ]);
   });
 });
 

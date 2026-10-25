@@ -18,7 +18,6 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ApiClientError } from '../../api/client';
 import { getMyReferralLink } from '../../api/referrals';
 import { deleteAccount, getConsents, revokeConsent, setPrefs } from '../../api/users';
 import { getTryOnModel } from '../../api/wardrobe';
@@ -38,7 +37,7 @@ import { openAccess } from '../../lib/accessOpen';
 import { pluralRu } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
 import { ACCESS_COPY } from '../../lib/payments';
-import { REFERRAL_SHARE_TEXT_2, runReferralShare } from '../../lib/referral';
+import { runReferralShare } from '../../lib/referral';
 import {
   getPushPermission,
   registerForPush,
@@ -254,7 +253,6 @@ export function Profile2Screen() {
       getLink: () => getMyReferralLink().then((r) => r.link),
       share: (message) => Share.share({ message }),
       copy: (text) => Clipboard.setString(text),
-      text: REFERRAL_SHARE_TEXT_2,
     })
       .then((outcome) => {
         if (outcome === 'copied') showToast('Ссылка в буфере обмена. Вставь её в чат.');
@@ -289,11 +287,7 @@ export function Profile2Screen() {
       })
       .catch((e: unknown) => {
         deleteRef.current?.dismiss();
-        showToast(
-          e instanceof ApiClientError && e.status === 409
-            ? 'Сначала заверши активные сделки.'
-            : 'Не получилось удалить аккаунт. Попробуй позже.',
-        );
+        showToast('Не получилось удалить аккаунт. Попробуй позже.');
       })
       .finally(() => setDeleting(false));
   }, [signOut, showToast]);

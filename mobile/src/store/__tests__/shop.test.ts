@@ -1,7 +1,5 @@
 /**
- * Стор SWAP Shop: счётчик на сердце и запись «ушла к магазину». Флаг `SHOP_FEED` выключен, и
- * это тоже проверяется: сетевые действия молчат, а чистая часть (редьюсер, запись возврата)
- * работает как есть.
+ * Стор SWAP Shop: счётчик на сердце и запись «ушла к магазину».
  *
  * `react-native` подменён: `api/client` тянет стор связности с подпиской на AppState.
  */
@@ -17,8 +15,6 @@ jest.mock('../../api/shop', () => ({
   markFavoritesSeen: () => markFavoritesSeen(),
 }));
 
-// eslint-disable-next-line import/first
-import { SHOP_FEED } from '../../lib/shopFeed';
 // eslint-disable-next-line import/first
 import { useShop } from '../shop';
 
@@ -37,25 +33,13 @@ describe('счётчик на сердце (D-0.21)', () => {
     expect(useShop.getState().unseenCount).toBe(0);
   });
 
-  it('с флагом (с 28.09) markSeen гасит локально и шлёт seen, refreshUnseen берёт число с сервера', async () => {
-    if (!SHOP_FEED) return; // путь отката проверяет соседний тест
+  it('markSeen гасит локально и шлёт seen, refreshUnseen берёт число с сервера', async () => {
     useShop.setState({ unseenCount: 3 });
     useShop.getState().markSeen();
     expect(useShop.getState().unseenCount).toBe(0);
     expect(markFavoritesSeen).toHaveBeenCalledTimes(1);
     await useShop.getState().refreshUnseen();
     expect(getFavoritesUnseen).toHaveBeenCalledTimes(1);
-  });
-
-  // Путь отката: вернут `SHOP_FEED_RELEASE = false` — тест снова активен.
-  (SHOP_FEED ? it.skip : it)('без флага markSeen и refreshUnseen в сеть не ходят', async () => {
-    useShop.setState({ unseenCount: 3 });
-    useShop.getState().markSeen();
-    await useShop.getState().refreshUnseen();
-    expect(markFavoritesSeen).not.toHaveBeenCalled();
-    expect(getFavoritesUnseen).not.toHaveBeenCalled();
-    // И счётчик не трогают: без Shop бейджу неоткуда взяться, но и врать «сбросили» незачем.
-    expect(useShop.getState().unseenCount).toBe(3);
   });
 });
 

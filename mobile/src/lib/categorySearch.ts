@@ -167,17 +167,6 @@ function queryStemMatches(q: string, t: string): boolean {
 const tokenMatches = (queryStems: string[], textStems: string[]): boolean =>
   queryStems.some((q) => textStems.some((t) => queryStemMatches(q, t)));
 
-/**
- * Совпадает ли текст с запросом. Конъюнкция по токенам запроса: «детские платья» найдут только
- * то, где есть И «детск», И «плать». Пустой/мусорный запрос («и», «…») — false, а не «всё».
- */
-export function matchesQuery(text: string, query: string): boolean {
-  const q = indexText(query, { query: true });
-  if (q.length === 0) return false;
-  const haystack = indexText(text);
-  return q.every((qs) => haystack.some((ts) => tokenMatches(qs, ts)));
-}
-
 /** Минимум, нужный поиску от категории (структурно совместимо с `types/category.Category`). */
 export interface SearchableCategory {
   name: string;
@@ -221,14 +210,6 @@ const HINTS = {
   // «Конструкторы и настольные игры», кубиков нет вовсе.
   kids: { placeholder: ['комбинезон', 'конструктор'], empty: ['кофта', 'игрушка'] },
 } as const;
-
-/** Все слова-примеры из обеих подсказок — материал для регресс-теста копирайта. */
-export const SEARCH_HINT_WORDS: readonly string[] = [
-  ...HINTS.adult.placeholder,
-  ...HINTS.adult.empty,
-  ...HINTS.kids.placeholder,
-  ...HINTS.kids.empty,
-];
 
 /** Плейсхолдер поля поиска. Собирается из `HINTS`, чтобы слова нельзя было поправить в обход. */
 export function searchPlaceholder(kids: boolean): string {

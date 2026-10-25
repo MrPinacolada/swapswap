@@ -29,9 +29,8 @@ import {
   pendingWaitStep,
   shouldCheckForOtaUpdate,
   shouldForceUpdate,
-  tryOnBlocksReload,
 } from '../otaReload';
-import type { OtaForceGate, TryOnSnapshot } from '../otaReload';
+import type { OtaForceGate } from '../otaReload';
 
 const COLD: OtaForceGate = {
   kind: 'cold',
@@ -231,53 +230,7 @@ describe('pendingWaitStep: ожидание нативного скачиван�
   });
 });
 
-describe('tryOnBlocksReload — примерка держит перезагрузку', () => {
-  const IDLE: TryOnSnapshot = {
-    open: true,
-    stage: 'idle',
-    hasResult: false,
-    noCredits: false,
-    buying: false,
-    awaitingExternalReturn: false,
-  };
-
-  it('шторка закрыта — не мешает ничем', () => {
-    expect(tryOnBlocksReload({ ...IDLE, open: false, hasResult: true })).toBe(false);
-  });
-
-  it('открыта, пуста и ничего не ждёт — единственное свободное состояние', () => {
-    expect(tryOnBlocksReload(IDLE)).toBe(false);
-  });
-
-  it('идёт расчёт — за него уже заплачено', () => {
-    expect(tryOnBlocksReload({ ...IDLE, stage: 'busy' })).toBe(true);
-  });
-
-  it('результат на экране — на бэке его нет, перезагрузка стирает оплаченное', () => {
-    expect(tryOnBlocksReload({ ...IDLE, stage: 'done', hasResult: true })).toBe(true);
-    // И даже если стадия успела вернуться в idle (ошибка после показа), кадр всё ещё на экране.
-    expect(tryOnBlocksReload({ ...IDLE, hasResult: true })).toBe(true);
-  });
-
-  it('касса открыта — перезагрузка увела бы человека с экрана оплаты', () => {
-    expect(tryOnBlocksReload({ ...IDLE, noCredits: true })).toBe(true);
-    expect(tryOnBlocksReload({ ...IDLE, buying: true })).toBe(true);
-  });
-
-  it('ждём возврата из внешней активности — это середина пути, а не «человек отошёл»', () => {
-    // Оплата уходит во внешний браузер ЮKassa, и возврат оттуда выглядит как обычное возвращение
-    // из фона. Перезагрузка на нём ломает путь, который уже чинили в июле.
-    expect(tryOnBlocksReload({ ...IDLE, awaitingExternalReturn: true })).toBe(true);
-  });
-
-  it('шторка примерки действительно спрашивает этот критерий', () => {
-    const sheet = src('src/components/feed/TryOnSheet.tsx');
-    expect(sheet).toContain('tryOnBlocksReload');
-    expect(sheet).toMatch(/holdReload\('tryon'\)/);
-    // Возврат из внешней активности отмечается в обоих местах, откуда из шторки можно уйти.
-    expect(sheet).toMatch(/setExternalPending\(true\)/);
-  });
-
+describe('примерка держит перезагрузку', () => {
   it('шторка примерки ОБРАЗА держит перезагрузку, пока человек в браузере ЮKassa (tester №6)', () => {
     const sheet = src('src/components/wardrobe/LookTryOnSheet.tsx');
     expect(sheet).toMatch(/externalPending \? holdReload\('tryon'\) : undefined/);
@@ -438,10 +391,7 @@ describe('реестр занятости', () => {
   });
 
   it('метки ставят все места, которые перезагрузка обнуляет', () => {
-    expect(src('src/components/feed/TryOnSheet.tsx')).toContain("holdReload('tryon')");
     expect(src('src/components/wardrobe/LookTryOnSheet.tsx')).toContain("holdReload('tryon')");
-    expect(src('src/screens/deal/DealChatScreen.tsx')).toContain("holdReload('chat-draft')");
-    expect(src('src/screens/upload/UploadItemScreen.tsx')).toContain("holdReload('item-form')");
     // Аплоады метку не ставят — их считает сам транспорт, чтобы список call-site'ов не разъезжался.
     expect(src('src/api/client.ts')).toMatch(/beginUpload\(\)[\s\S]{0,300}doneUploading\(\)/);
   });
@@ -453,30 +403,6 @@ describe('реестр занятости', () => {
   });
 });
 
-describe('форма отдачи: «пусто» и «есть что терять» считаются одним снимком', () => {
-  it('оба литерала перечисляют одни и те же поля', () => {
-    // Сравнение идёт по СТРОКЕ: поле, добавленное в один объект и забытое в другом, тихо сделало
-    // бы форму «всегда непустой», то есть навсегда выключило бы автообновление у всех, кто хоть
-    // раз открыл экран отдачи.
-    const lines = src('src/screens/upload/UploadItemScreen.tsx').split('\n');
-    const keysAfter = (marker: string): string[] => {
-      const start = lines.findIndex((l) => l.includes(marker));
-      expect(start).toBeGreaterThan(-1);
-      const out: string[] = [];
-      for (let i = start + 1; i < lines.length; i += 1) {
-        const line = lines[i] ?? '';
-        if (/^\s*\}\);/.test(line)) break;
-        const m = /^\s*([A-Za-z_$][\w$]*)\s*[,:]/.exec(line);
-        if (m?.[1]) out.push(m[1]);
-      }
-      expect(out.length).toBeGreaterThan(0);
-      return out;
-    };
-    expect(keysAfter('const BLANK_SNAPSHOT = JSON.stringify({')).toEqual(
-      keysAfter('const snapshot = JSON.stringify({'),
-    );
-  });
-});
 
 describe('фон оверлея совпадает с нативным сплэшем', () => {
   const HOST = readFileSync(join(__dirname, '../../components/update/OtaReloadHost.tsx'), 'utf8');

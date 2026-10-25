@@ -220,7 +220,7 @@ async def test_webhook_refund_clawbacks_credits(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552001")
     p = await _paid_payment(sm, uid)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert await billing_service.get_balance(sm, get_settings(), uid) == welcome + 50
 
     async def fake_refund(s: Any, refund_id: str) -> dict[str, Any]:
@@ -257,7 +257,7 @@ async def test_refund_capped_by_unspent_units(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552002")
     p = await _paid_payment(sm, uid)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     for i in range(welcome + 8):  # сначала уходят бесплатные, потом 8 платных
         await billing_service.spend(sm, get_settings(), uid, f"req-{i}")
 
@@ -283,7 +283,7 @@ async def test_partial_refund_keeps_payment_succeeded(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552003")
     p = await _paid_payment(sm, uid)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
 
     async def fake_refund(s: Any, refund_id: str) -> dict[str, Any]:
         return _refund_body(refund_id, p.yookassa_id or "", 445)  # половина от 890
@@ -452,7 +452,7 @@ async def test_pending_payment_picked_up_by_reconcile(
     credited = await billing_service.reconcile_pending_payments(sm, get_settings())
     assert credited == [(uid, 10, "tryon_10")]
 
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert await billing_service.get_balance(sm, get_settings(), uid) == welcome + 10
     # Повторный прогон крона (и опоздавший вебхук) баланс не двигают.
     assert await billing_service.reconcile_pending_payments(sm, get_settings()) == []
@@ -500,7 +500,7 @@ async def test_admin_adjust_is_idempotent_by_ticket(
     mod = await _user(sm, "+79995552009", moderator=True)
     monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     uid = await _user(sm, "+79995552010")
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     body = {"user_id": uid, "amount": 1, "ticket": "SUP-42", "wallet": "tryon"}
 
     r1 = await api.post("/admin/billing/adjust", json=body, headers=_auth(mod))
@@ -617,7 +617,7 @@ async def test_refund_with_kopecks_is_processed(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552015")
     p = await _paid_payment(sm, uid, product="tryon_10", rub=249, credits=10)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
 
     async def fake_refund(s: Any, refund_id: str) -> dict[str, Any]:
         return {
@@ -646,7 +646,7 @@ async def test_serial_partial_refunds_do_not_lose_units(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552016")
     p = await _paid_payment(sm, uid)  # tryon_50, 890 ₽
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     parts = {"rf-a": "296.00", "rf-b": "297.00", "rf-c": "297.00"}
 
     async def fake_refund(s: Any, refund_id: str) -> dict[str, Any]:
@@ -721,7 +721,7 @@ async def test_refund_on_uncredited_payment_blocks_reconcile(
         fresh = await s.get(Payment, f"pay-{uid}")
         assert fresh is not None and fresh.status == PaymentStatus.REFUNDED
 
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert await billing_service.reconcile_pending_payments(sm, get_settings()) == []
     assert await billing_service.get_balance(sm, get_settings(), uid) == welcome
 
@@ -746,7 +746,7 @@ async def test_webhook_without_event_field_routes_refund(
     r = await api.post(WEBHOOK, json={"object": {"id": "rf-noevent"}})
     assert r.status_code == 200
     assert await billing_service.get_balance(sm, get_settings(), uid) == (
-        get_settings().tryon_welcome_credits
+        get_settings().tryon_welcome_credits_2_0
     )
 
 
@@ -774,7 +774,7 @@ async def test_canceled_refund_is_final(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552020")
     p = await _paid_payment(sm, uid)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
 
     async def canceled(s: Any, refund_id: str) -> dict[str, Any]:
         body = _refund_body(refund_id, p.yookassa_id or "", 890)
@@ -817,7 +817,7 @@ async def test_lost_refund_is_picked_up_by_reconcile(
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995552021")
     p = await _paid_payment(sm, uid)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
 
     async def fake_list(s: Any, since: Any, limit: int = 100) -> list[dict[str, Any]]:
         return [{"id": "rf-lost", "status": "succeeded"}]
@@ -845,7 +845,7 @@ async def test_admin_adjust_same_ticket_two_users(
     monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     a = await _user(sm, "+79995552023")
     b = await _user(sm, "+79995552024")
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
 
     for uid in (a, b):
         r = await api.post(
@@ -866,7 +866,7 @@ async def test_admin_adjust_two_moderators_one_ticket_credit_once(
     mod1 = await _user(sm, "+79995552025", moderator=True)
     mod2 = await _user(sm, "+79995552026", moderator=True)
     uid = await _user(sm, "+79995552027")
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     body = {"user_id": uid, "amount": 5, "ticket": "SUP-88"}
 
     monkeypatch.setattr(get_settings(), "admin_user_id", mod1)
@@ -912,7 +912,7 @@ async def test_settle_refuses_payment_with_refund(
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
     assert await billing_service.reconcile_pending_payments(sm, get_settings()) == []
     assert await billing_service.get_balance(sm, get_settings(), uid) == (
-        get_settings().tryon_welcome_credits
+        get_settings().tryon_welcome_credits_2_0
     )
 
 
@@ -1007,7 +1007,7 @@ async def test_reconcile_refuses_payment_yookassa_reports_as_refunded(
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch_succeeded_but_refunded)
 
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert await billing_service.reconcile_pending_payments(sm, get_settings()) == []
     assert await billing_service.get_balance(sm, get_settings(), uid) == welcome, (
         "зачислили пакет за возвращённые деньги"
@@ -1054,7 +1054,7 @@ async def test_reconcile_still_credits_a_clean_payment(
         }
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch_clean)
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert await billing_service.reconcile_pending_payments(sm, get_settings()) == [
         (uid, 10, "tryon_10")
     ]
@@ -1302,7 +1302,7 @@ async def test_settle_takes_the_user_lock_before_reading_its_guards(
     out = await asyncio.wait_for(task, timeout=15)
     assert out is None, "пакет зачислен поверх уже возвращённого платежа"
 
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert await billing_service.get_balance(sm, get_settings(), uid) == welcome, (
         "примерки за возвращённые деньги"
     )

@@ -26,12 +26,9 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 
 import {
   TG_SHEET_EVERY,
-  countProfileVisitAndDecide,
-  resetProfileVisits,
   shouldShowTgSheet,
 } from '../tgNudge';
 
-const KEY = 'swap.tg.profileVisits';
 
 describe('на каком по счёту заходе показывать шторку', () => {
   it('первый заход показывает: иначе про бота узнают в лучшем случае через неделю', () => {
@@ -62,37 +59,6 @@ describe('на каком по счёту заходе показывать шт
   });
 });
 
-describe('счётчик заходов', () => {
-  beforeEach(() => store.clear());
-
-  it('за 30 заходов показывает ровно трижды', async () => {
-    const shown: number[] = [];
-    for (let i = 1; i <= 30; i++) {
-      if (await countProfileVisitAndDecide()) shown.push(i);
-    }
-    expect(shown).toEqual([1, 11, 21]);
-    expect(store.get(KEY)).toBe('30');
-  });
-
-  it('переживает перезапуск приложения: счёт продолжается, а не начинается заново', async () => {
-    store.set(KEY, '10');
-    await expect(countProfileVisitAndDecide()).resolves.toBe(true); // 11-й
-    await expect(countProfileVisitAndDecide()).resolves.toBe(false); // 12-й
-  });
-
-  it('сброс возвращает отсчёт к началу: отвязал бота — первая шторка снова к месту', async () => {
-    store.set(KEY, '47');
-    await resetProfileVisits();
-    expect(store.has(KEY)).toBe(false);
-    await expect(countProfileVisitAndDecide()).resolves.toBe(true);
-  });
-
-  it('мусор в хранилище не ломает отсчёт', async () => {
-    store.set(KEY, 'не число');
-    await expect(countProfileVisitAndDecide()).resolves.toBe(true); // считается первым
-    expect(store.get(KEY)).toBe('1');
-  });
-});
 
 describe('где вообще зовём в бота (owner 2026-10-01)', () => {
   const load = (os: 'ios' | 'android'): boolean => {

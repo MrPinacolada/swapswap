@@ -186,7 +186,7 @@ def _skus() -> list[NormalizedSku]:
 
 async def _seed_categories(sm: SM) -> None:
     async with sm() as s, s.begin():
-        s.add(Category(key=CAT, name="Пальто", base_price_points=9))
+        s.add(Category(key=CAT, name="Пальто"))
 
 
 async def _run(
@@ -486,7 +486,7 @@ async def test_resolved_node_activates_products_on_next_sync(
     коннектора; IGNORED → карточки HIDDEN. Решение MANUAL сильнее словаря коннектора."""
     await _seed_categories(sm)
     async with sm() as s, s.begin():
-        s.add(Category(key="TOPS_JACKETS", name="Жакеты", base_price_points=6))
+        s.add(Category(key="TOPS_JACKETS", name="Жакеты"))
     connector.adapter.catalog = [
         _product("j1", category_key=None, node="c-7", path="Жакеты"),
         _product("s1", category_key=None, node="c-8", path="Купальники"),
@@ -1211,7 +1211,7 @@ async def test_title_only_atomic_leaves_node_pending_and_neighbours_unmapped(
     """
     await _seed_categories(sm)
     async with sm() as s, s.begin():
-        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=6))
+        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки"))
     node = "1924"
     connector.adapter.catalog = [
         _product(
@@ -1250,7 +1250,7 @@ async def test_manual_node_decision_spares_products_mapped_by_title(
     у которого атомик из названия, остаётся пальто (иначе куртки станут юбками)."""
     await _seed_categories(sm)
     async with sm() as s, s.begin():
-        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=6))
+        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки"))
     node = "1924"
     connector.adapter.catalog = [
         _product(

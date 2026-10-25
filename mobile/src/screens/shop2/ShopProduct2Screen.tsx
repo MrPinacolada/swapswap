@@ -41,7 +41,6 @@ import { priceLabel } from '../../lib/shopCard';
 import { formatRub, SHOP_COPY } from '../../lib/shopScreen';
 import { shopWardrobeAddError } from '../../lib/shopWardrobe';
 import { track } from '../../lib/telemetry';
-import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useShop } from '../../store/shop';
 import { useToast } from '../../store/toast';
@@ -106,7 +105,6 @@ export function ShopProduct2Screen() {
   // «В образах · N»: образы полки с вещью этого товара (полка до 100 — одним запросом).
   useFocusEffect(
     useCallback(() => {
-      if (!WARDROBE_ENABLED) return;
       getLooksPage()
         .then((all) => setLooks(all.filter((l) => l.items.some((li) => li.item.shop_product_id === id))))
         .catch(() => undefined);
@@ -291,25 +289,23 @@ export function ShopProduct2Screen() {
                   <Text style={styles.goText}>В магазин</Text>
                   <Ionicons name="arrow-up-outline" size={18} color={color.white} style={styles.arrow} />
                 </Pressable>
-                {WARDROBE_ENABLED ? (
-                  <Pressable
-                    onPress={addToWardrobe}
-                    disabled={busy || inWardrobe === true}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: inWardrobe === true }}
-                    style={({ pressed }) => [styles.toWardrobe, inWardrobe && styles.toWardrobeOn, pressed && styles.pressed]}
-                  >
-                    <Ionicons
-                      name={inWardrobe ? 'checkmark' : 'shirt-outline'}
-                      size={18}
-                      color={color.ink}
-                    />
-                    <Text style={styles.toWardrobeText}>{inWardrobe ? 'В Шкафу' : 'В шкаф'}</Text>
-                  </Pressable>
-                ) : null}
+                <Pressable
+                  onPress={addToWardrobe}
+                  disabled={busy || inWardrobe === true}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: inWardrobe === true }}
+                  style={({ pressed }) => [styles.toWardrobe, inWardrobe && styles.toWardrobeOn, pressed && styles.pressed]}
+                >
+                  <Ionicons
+                    name={inWardrobe ? 'checkmark' : 'shirt-outline'}
+                    size={18}
+                    color={color.ink}
+                  />
+                  <Text style={styles.toWardrobeText}>{inWardrobe ? 'В Шкафу' : 'В шкаф'}</Text>
+                </Pressable>
               </View>
             )}
-            {source === 'look' && WARDROBE_ENABLED ? (
+            {source === 'look' ? (
               <Button
                 label="У меня есть похожий"
                 variant="ghost"

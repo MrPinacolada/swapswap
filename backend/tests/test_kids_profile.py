@@ -21,17 +21,12 @@ from sqlalchemy import select
 from app.core.config import Settings
 from app.models.category import Category
 from app.models.enums import (
-    InteractionOutcome,
-    ItemCondition,
-    ItemStatus,
     ShopInteractionOutcome,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
     TasteLane,
 )
-from app.models.item import Item
-from app.models.item_features import ItemFeatures
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_product_features import SOURCE_FEED, SOURCE_SONNET, ShopProductFeatures
 from app.models.user import User
@@ -39,7 +34,6 @@ from app.services import feed_profile, shop_service
 from app.services.feed_profile import F_KID_GENDER, F_KID_SIZE, CandidateFeatures
 from tests.feed_profile_helpers import (
     SM,
-    darom,
     engine_on,
     now,
     profile,
@@ -69,124 +63,6 @@ def _kid(cid: int, gender: str | None = None, size: str | None = None) -> Candid
 
 
 _owners = iter(range(7100, 7999))
-
-
-async def _kids_items(sm: SM, spec: list[tuple[str | None, str | None]]) -> list[int]:
-    """Детские вещи Даром с признаками `item_features` (пол, размер)."""
-    async with sm() as s, s.begin():
-        owner = User(phone=f"+7999000{next(_owners)}", district="Москва", city="Москва")
-        s.add(owner)
-        await s.flush()
-        cat = await s.scalar(select(Category).where(Category.key == "KIDS_CLOTHES"))
-        assert cat is not None
-        ids: list[int] = []
-        for gender, size in spec:
-            it = Item(
-                owner_id=owner.id,
-                category_id=cat.id,
-                status=ItemStatus.ACTIVE,
-                condition=ItemCondition.GOOD,
-                price_points=7,
-                photos=["items/x.jpg"],
-                title="Детское",
-                district="Москва",
-            )
-            s.add(it)
-            await s.flush()
-            s.add(
-                ItemFeatures(
-                    item_id=it.id,
-                    kids_gender=gender,
-                    size_code=size,
-                    source="moderation",
-                    version=1,
-                )
-            )
-            ids.append(it.id)
-        return ids
-
-
-async def _decide(
-    sm: SM, uid: int, ids: list[int], outcome: InteractionOutcome, at: datetime
-) -> None:
-    for k, iid in enumerate(ids):
-        await darom(sm, uid, "KIDS_CLOTHES", outcome, at=at + timedelta(seconds=k), item_id=iid)
-
-
-async def test_boy_mom_skips_girl_things_boy_rises(sm: SM, r: Redis, kids_on: Settings) -> None:
-    await seed_categories(sm)
-    girls = await _kids_items(sm, [("GIRL", None)] * 5)
-    boys = await _kids_items(sm, [("BOY", None)] * 3)
-    uid = await user(sm, "+79990007001")
-    at = now() - H
-    await _decide(sm, uid, girls, InteractionOutcome.SKIP, at)
-    await _decide(sm, uid, boys, InteractionOutcome.FAVORITE, at + timedelta(minutes=5))
-    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
-    assert score(prof, _kid(1, "BOY")) > score(prof, _kid(2)) > score(prof, _kid(3, "GIRL"))
-
-
-async def test_two_children_both_genders_positive(sm: SM, r: Redis, kids_on: Settings) -> None:
-    """Сын и дочь: лайки чередуются, а пролистывает она вещи без пола (игрушки, унисекс-мелочь).
-    Лифт на каждое значение — оба пола в плюсе (argmax выбрал бы одного)."""
-    await seed_categories(sm)
-    boys = await _kids_items(sm, [("BOY", None)] * 3)
-    girls = await _kids_items(sm, [("GIRL", None)] * 3)
-    other = await _kids_items(sm, [(None, None)] * 8)
-    uid = await user(sm, "+79990007002")
-    at = now() - H
-    await _decide(sm, uid, other, InteractionOutcome.SKIP, at)
-    liked = [x for pair in zip(boys, girls, strict=True) for x in pair]
-    await _decide(sm, uid, liked, InteractionOutcome.FAVORITE, at + timedelta(minutes=5))
-    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
-    parts = {g: feed_profile.explain(prof, _kid(1, g))[F_KID_GENDER] for g in ("BOY", "GIRL")}
-    assert parts["BOY"] > 0 and parts["GIRL"] > 0, parts
-
-
-async def test_two_heights_positive_and_size_up_gets_credit(
-    sm: SM, r: Redis, kids_on: Settings
-) -> None:
-    """Двое детей на 98 и 128: оба роста в плюсе, и 98 не получает «вырос». Рост на ступень вверх
-    (104) — доля лайков 98: ребёнок растёт, лента заранее предлагает следующий размер."""
-    await seed_categories(sm)
-    small = await _kids_items(sm, [(None, "KIDS_H_98")] * 3)
-    big = await _kids_items(sm, [(None, "KIDS_H_128")] * 3)
-    misc = await _kids_items(sm, [(None, "KIDS_H_146")] * 6)
-    uid = await user(sm, "+79990007003")
-    at = now() - H
-    await _decide(sm, uid, misc, InteractionOutcome.SKIP, at)
-    await _decide(sm, uid, small + big, InteractionOutcome.FAVORITE, at + timedelta(minutes=5))
-    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
-
-    def part(size: str) -> float:
-        return feed_profile.explain(prof, _kid(1, size=size)).get(F_KID_SIZE, 0.0)
-
-    assert part("KIDS_H_98") > 0 and part("KIDS_H_128") > 0
-    assert 0 < part("KIDS_H_104") < part("KIDS_H_98")
-    assert part("KIDS_H_146") < 0
-
-
-async def test_adult_lane_never_sees_kid_features(sm: SM, r: Redis, kids_on: Settings) -> None:
-    await seed_categories(sm)
-    boys = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 4)
-    uid = await user(sm, "+79990007004")
-    await _decide(sm, uid, boys, InteractionOutcome.FAVORITE, now() - H)
-    adult = await profile(sm, r, uid)
-    assert F_KID_GENDER not in adult.weights and F_KID_SIZE not in adult.weights
-    assert not any(k[0] in (F_KID_GENDER, F_KID_SIZE) for k in adult.long)
-
-
-async def test_flag_off_no_kid_features(
-    sm: SM, r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert engine_on.feed_kids_profile  # по умолчанию вкл (владелец 25.09)
-    monkeypatch.setattr(engine_on, "feed_kids_profile", False)
-    await seed_categories(sm)
-    boys = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 4)
-    uid = await user(sm, "+79990007005")
-    await _decide(sm, uid, boys, InteractionOutcome.FAVORITE, now() - H)
-    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
-    assert F_KID_GENDER not in prof.weights
-    assert feed_profile.explain(prof, _kid(1, "BOY", "KIDS_H_104")).get(F_KID_GENDER) is None
 
 
 async def test_shop_kids_gender_sql_equals_score_many(
@@ -277,36 +153,6 @@ async def test_shop_kids_gender_sql_equals_score_many(
     assert list(genders.values()) == ["BOY", "GIRL", "BOY", "GIRL", None], genders
 
 
-async def test_kid_rows_purged_when_flag_is_off(sm: SM, r: Redis, kids_on: Settings) -> None:
-    """Гейт security D, M-3: флаг Kids выключили — ночь снимает уже записанные производные данные
-    о ребёнке сразу, а не через недельный полный пересчёт."""
-    from app.models.user_feature_taste import UserFeatureTaste
-    from app.workers import feed_signals
-
-    await seed_categories(sm)
-    boys = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 4)
-    uid = await user(sm, "+79990007007")
-    await _decide(sm, uid, boys, InteractionOutcome.FAVORITE, now() - 3 * H)
-    await feed_signals.recompute_feature_taste(sm, r, settings=kids_on, now=now())
-    async with sm() as s:
-        kid = await s.scalars(
-            select(UserFeatureTaste.feature).where(UserFeatureTaste.feature.like("kid\\_%"))
-        )
-        assert set(kid) >= {"kid_gender", "kid_size"}
-    kids_on.feed_kids_profile = False
-    try:
-        await feed_signals.recompute_feature_taste(sm, r, settings=kids_on, now=now() + H)
-    finally:
-        kids_on.feed_kids_profile = True
-    async with sm() as s:
-        left = list(
-            await s.scalars(
-                select(UserFeatureTaste.feature).where(UserFeatureTaste.feature.like("kid\\_%"))
-            )
-        )
-    assert left == []
-
-
 async def test_kid_size_sql_equals_score_many(sm: SM, kids_on: Settings) -> None:
     """Размер ребёнка у товара Shop в SQL — лучший вклад среди детских размеров в наличии, как у
     `score_many` (профиль синтетический: живая детская лента магазинов размеры не учит — у сердца
@@ -362,46 +208,3 @@ async def test_kid_size_sql_equals_score_many(sm: SM, kids_on: Settings) -> None
     assert sql[pids[0]] > 0 > sql[pids[1]] and sql[pids[2]] == 0.0 == sql[pids[3]]
 
 
-async def test_skips_of_outgrown_size_do_not_drag_the_current_one(
-    sm: SM, r: Redis, kids_on: Settings
-) -> None:
-    """Гейт tester D, находка 5: ребёнку 104, мама пролистывает 98, из которых он вырос. Доля на
-    размер вверх — только от лайков: скипы 98 не опускают 104 и не поднимают его."""
-    await seed_categories(sm)
-    cur = await _kids_items(sm, [(None, "KIDS_H_104")] * 3)
-    old = await _kids_items(sm, [(None, "KIDS_H_98")] * 6)
-    uid = await user(sm, "+79990007008")
-    at = now() - H
-    await _decide(sm, uid, cur, InteractionOutcome.FAVORITE, at)
-    before = feed_profile.explain(
-        await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM), _kid(1, size="KIDS_H_104")
-    )[F_KID_SIZE]
-    await _decide(sm, uid, old, InteractionOutcome.SKIP, at + timedelta(minutes=5))
-    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
-    after = feed_profile.explain(prof, _kid(1, size="KIDS_H_104"))[F_KID_SIZE]
-    assert after >= before * 0.95, (before, after)
-    assert feed_profile.explain(prof, _kid(2, size="KIDS_H_98"))[F_KID_SIZE] < 0
-
-
-async def test_ten_decisions_move_the_kids_top_twenty(sm: SM, r: Redis, kids_on: Settings) -> None:
-    """Приёмка Ф6: после 10 решений детская лента отличается от неперсональной в топ-20 не меньше
-    чем на 30 % (пол, размер и атомик работают вместе)."""
-    import random
-
-    await seed_categories(sm)
-    rng = random.Random(11)  # noqa: S311 — сцена теста
-    genders = ["BOY", "GIRL", "UNISEX"]
-    sizes = ["KIDS_H_98", "KIDS_H_104", "KIDS_H_110", "KIDS_H_128"]
-    liked = await _kids_items(sm, [("BOY", "KIDS_H_104")] * 5)
-    skipped = await _kids_items(sm, [("GIRL", "KIDS_H_128")] * 5)
-    uid = await user(sm, "+79990007009")
-    at = now() - H
-    await _decide(sm, uid, skipped, InteractionOutcome.SKIP, at)
-    await _decide(sm, uid, liked, InteractionOutcome.FAVORITE, at + timedelta(minutes=5))
-    prof = await profile(sm, r, uid, lane=TasteLane.KIDS_DAROM)
-    cands = [_kid(100 + k, rng.choice(genders), rng.choice(sizes)) for k in range(80)]
-    neutral = [c.id for c in cands[:20]]  # без профиля порядок задаёт intrinsic (здесь — id)
-    scores = feed_profile.score_many(prof, cands).scores
-    top = [c.id for c in sorted(cands, key=lambda c: (-scores[c.id], c.id))[:20]]
-    changed = len(set(top) - set(neutral)) / 20
-    assert changed >= 0.3, changed

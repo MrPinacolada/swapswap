@@ -42,7 +42,6 @@ def _jpeg() -> bytes:
 @pytest.fixture
 def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "wardrobe_enabled", True)
     monkeypatch.setattr(s, "phone_hash_salt", "s" * 32)
 
@@ -103,11 +102,6 @@ async def _age_looks(sm: SM, uid: int) -> None:
             .where(Look.user_id == uid)
             .values(created_at=datetime.now(UTC) - timedelta(days=3))
         )
-
-
-async def test_closed_outside_2_0(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990110001")
-    assert (await api.post("/today", headers=_auth(uid))).status_code == 404
 
 
 async def test_day_one_is_the_onboarding_look(
@@ -491,7 +485,7 @@ async def _shop_catalog(
     async with sm() as s, s.begin():
         for key, group in {v for v in spec.values()}:
             if await s.scalar(select(Category).where(Category.key == key)) is None:
-                s.add(Category(key=key, name=key, base_price_points=9, group_key=group))
+                s.add(Category(key=key, name=key, group_key=group))
         st = ShopStore(
             connector_key=store_key,
             network=ShopNetwork.ADMITAD,

@@ -48,7 +48,6 @@ def on(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def views_on(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """`POST /shop/views` шлёт только лента 2.0 — до релиза ручка за флагом 2.0 (security 20.10)."""
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
 
 
 async def _served(uid: int, pid: int, *, explore: bool, stream: str = "main") -> None:
@@ -376,28 +375,12 @@ async def test_views_are_not_written_while_signals_are_off(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995571010")
     r = await api.post(
         "/shop/views", headers=_auth(uid), json={"views": [{"product_id": ids["a1"]}]}
     )
     assert r.status_code == 204
-    async with sm() as s:
-        assert (await s.scalars(select(ShopView))).all() == []
-
-
-async def test_views_endpoint_is_closed_until_new_accent(
-    api: httpx.AsyncClient, sm: SM, on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Security 20.10 (M-1): до релиза 2.0 ручки нет — 404, строк нет."""
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", False)
-    ids = await _seed_shop(sm)
-    uid = await _user(sm, "+79995571013")
-    r = await api.post(
-        "/shop/views", headers=_auth(uid), json={"views": [{"product_id": ids["a1"]}]}
-    )
-    assert r.status_code == 404
     async with sm() as s:
         assert (await s.scalars(select(ShopView))).all() == []
 
@@ -565,9 +548,7 @@ async def test_skip_has_its_own_window(api: httpx.AsyncClient, sm: SM, on: None)
 
 
 def test_epoch_norms_are_split_by_ui(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Нормы по (линия, `ui`): до 2.0 в эпохе только колода, с 2.0 — только вертикальная лента;
-    Даром — всегда."""
-    s = get_settings()
+    """Нормы по (линия, `ui`): с 2.0 в эпохе только вертикальная лента; Даром — всегда."""
     base = {
         "uid": 1,
         "src": feed_profile.SRC_SHOP,
@@ -581,11 +562,9 @@ def test_epoch_norms_are_split_by_ui(monkeypatch: pytest.MonkeyPatch) -> None:
     deck = Ev(**base)  # type: ignore[arg-type]
     vertical = Ev(**{**base, "ui": "vertical"})  # type: ignore[arg-type]
     darom = Ev(**{**base, "src": feed_profile.SRC_DAROM})  # type: ignore[arg-type]
-    monkeypatch.setattr(s, "new_accent_enabled", False)
-    assert feed_profile.in_epoch(deck, s) and not feed_profile.in_epoch(vertical, s)
-    monkeypatch.setattr(s, "new_accent_enabled", True)
-    assert feed_profile.in_epoch(vertical, s) and not feed_profile.in_epoch(deck, s)
-    assert feed_profile.in_epoch(darom, s)
+    # С релизом 2.0 лента магазинов только вертикальная: колодные строки в нормы не идут.
+    assert feed_profile.in_epoch(vertical) and not feed_profile.in_epoch(deck)
+    assert feed_profile.in_epoch(darom)
 
 
 def test_coec_reads_deep_buckets_without_the_deck_tail() -> None:

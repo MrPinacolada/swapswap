@@ -4,10 +4,8 @@ import {
   type RouteLocationNormalized,
 } from 'vue-router'
 import HomePage from './pages/HomePage.vue'
-import DaromPage from './pages/DaromPage.vue'
 import { trackPageView } from './lib/analytics'
 import { isLegalSlug, legalLabel } from './lib/legalDocs'
-import { DAROM_PATH, NEW_HOME_PATH, NEW_HOME_RELEASE, SEO } from './lib/homeRelease'
 
 // History mode (clean paths) — Google Play needs direct, shareable URLs for the
 // privacy policy and the account-deletion page. Both nginx.conf (try_files →
@@ -28,19 +26,14 @@ function routeDescription(to: RouteLocationNormalized): string {
     const label = legalLabel(String(to.params.slug))
     return label ? `${label} сервиса SWAPSWAP. Официальная редакция документа.` : DEFAULT_DESCRIPTION
   }
-  // Лендинг, который сейчас НЕ на главной (src/lib/homeRelease.ts); у главной описание в index.html.
-  if (to.path !== '/' && to.path === NEW_HOME_PATH) return SEO.newHome.description
-  if (to.path !== '/' && to.path === DAROM_PATH) return SEO.darom.description
   if (to.path === '/delete-account')
     return 'Как удалить аккаунт SWAPSWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
   if (to.path === '/pricing')
     // Без конкретной цены: мета-описание статично, а прайс живёт в конфиге бэка — числом здесь
     // оно неизбежно протухнет (scripts/check_prices.py ловит такие вторые источники правды).
-    return 'Цены SWAPSWAP: отдавать и забирать вещи бесплатно. Платная функция одна, виртуальная примерка: разовые пакеты без подписки, первые примерки бесплатны.'
+    return 'Цены SWAPSWAP: доступ на 30 дней и пакеты виртуальных примерок, автопродления нет.'
   if (to.path.startsWith('/pay'))
     return 'Пакеты виртуальных примерок SWAPSWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
-  if (to.path === '/zaberem')
-    return 'Бесплатно приедем и заберём ненужную одежду в Казани. Сами сфотографируем и отдадим тем, кому она нужна. Оставь заявку, перезвоним и договоримся о времени.'
   if (to.path === '/mood')
     return 'Анкета «Твой мудборд»: фото, цвета у лица, направления и образы, по которым мы вручную соберём коллаж и список вещей.'
   return DEFAULT_DESCRIPTION
@@ -49,31 +42,13 @@ function routeDescription(to: RouteLocationNormalized): string {
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    // Два лендинга, какой на главной — решает NEW_HOME_RELEASE (src/lib/homeRelease.ts, owner
-    // 2026-09-26): до выхода Shop в мобилке главная — прежний «Отдай, что не носишь», новый
-    // (концепт Claude Design: Shop, Kids, Даром) — на /darom и закрыт от индексации.
-    // Страница на главной грузится с бандлом, вторая — отдельным чанком: ветку с константой Rollup
-    // выкидывает на сборке, и статический импорт второй страницы уходит вместе с ней.
-    //
-    // Новый лендинг: своя шапка и подвал в комикс-слое, поэтому `chrome: 'zine'` — App.vue по
-    // нему ставит их вместо общих.
-    {
-      path: NEW_HOME_PATH,
-      component: NEW_HOME_RELEASE ? HomePage : () => import('./pages/HomePage.vue'),
-      meta: NEW_HOME_RELEASE
-        ? { chrome: 'zine' }
-        : {
-            chrome: 'zine',
-            title: SEO.newHome.routeTitle satisfies MetaTitle,
-            // Превью: рассказывает про ленты, которых у пользователей в приложении ещё нет.
-            robots: 'noindex',
-          },
-    },
-    {
-      path: DAROM_PATH,
-      component: NEW_HOME_RELEASE ? () => import('./pages/DaromPage.vue') : DaromPage,
-      meta: NEW_HOME_RELEASE ? { title: SEO.darom.routeTitle satisfies MetaTitle } : {},
-    },
+    // Главная (концепт Claude Design 2026-09-26): своя шапка и подвал в комикс-слое, поэтому
+    // `chrome: 'zine'` — App.vue по нему ставит их вместо общих.
+    { path: '/', component: HomePage, meta: { chrome: 'zine' } },
+    // Прежний лендинг Даром и посадочная вывоза вещей сняты вместе с линией Даром 25.10. На проде
+    // их отдаёт 301 nginx до загрузки страницы; здесь — запасной путь для дев-сервера.
+    { path: '/darom', redirect: (to) => ({ path: '/', query: to.query }) },
+    { path: '/zaberem', redirect: (to) => ({ path: '/', query: to.query }) },
     {
       path: '/legal/:slug',
       component: () => import('./pages/LegalPage.vue'),
@@ -119,15 +94,8 @@ const router = createRouter({
       component: () => import('./pages/PaySuccessPage.vue'),
       meta: { title: 'Оплата' satisfies MetaTitle },
     },
-    // Посадочная под Яндекс.Директ на выездной сбор вещей (D-78). Отдельный маршрут, а не
-    // якорь на главной: там фикс-док «Скачать приложение» перехватывает оплаченный клик.
-    {
-      path: '/zaberem',
-      component: () => import('./pages/PickupLandingPage.vue'),
-      meta: { title: 'Заберём вещи' satisfies MetaTitle },
-    },
     // Анкета «Твой мудборд» (docs/research/mood-2026-10-10): разовый тест фичи, ссылка
-    // раздаётся руками в чаты, индексировать нечего. Отдельный чанк, как /zaberem.
+    // раздаётся руками в чаты, индексировать нечего. Отдельный чанк.
     // `chrome: 'focus'` — App.vue убирает общий подвал: длинная форма с панелью «Дальше» внизу,
     // соцсети и вордмарк под ней только отвлекают (реквизиты страница ставит сама, тихо).
     {

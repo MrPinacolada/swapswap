@@ -1,6 +1,5 @@
 """Import all models so Base.metadata is fully populated (Alembic autogenerate, tests)."""
 
-from app.models import lifecycle  # noqa: F401 — registers the before_flush anchor listener
 from app.models.acquisition_click import AcquisitionClick, AcquisitionDaily
 from app.models.admin_account import AdminAccount
 from app.models.admin_audit_log import AdminAuditLog
@@ -9,26 +8,17 @@ from app.models.admin_passkey import AdminPasskey
 from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
 from app.models.category import Category
-from app.models.chat_message import ChatMessage
-from app.models.deal import Deal
+from app.models.darom_release import DaromItemTransfer, DaromPurgeKey
 from app.models.device_token import DeviceToken
 from app.models.enums import (
     BgStatus,
-    DealStatus,
     EventStatus,
     FeedbackKind,
     FeedbackPlatform,
     FeedbackStatus,
-    InteractionOutcome,
-    ItemCondition,
-    ItemStatus,
-    ItemType,
     LookSlot,
     OpsNotifyTargetKind,
     PaymentStatus,
-    PickupItemsEstimate,
-    PickupRequestStatus,
-    PointsTxType,
     ReferralClaimStatus,
     ReferralStatus,
     ShopCategoryMapStatus,
@@ -40,18 +30,12 @@ from app.models.enums import (
     TasteSeason,
     TelegramLinkState,
     TryonCreditType,
-    UserReportReason,
-    UserReportResolution,
     WardrobeDisplayMode,
     WardrobeSourceType,
 )
 from app.models.event import Event, EventSeen
-from app.models.favorite import Favorite
 from app.models.feedback import Feedback
 from app.models.feedback_reply import FeedbackReply
-from app.models.item import Item
-from app.models.item_features import ItemFeatures
-from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.new_accent import (
@@ -71,10 +55,6 @@ from app.models.new_accent import (
 )
 from app.models.ops_notify_target import OpsNotifyTarget
 from app.models.payment import Payment
-from app.models.pickup_request import PickupRequest
-from app.models.points_transaction import PointsTransaction
-from app.models.promo_campaign import PromoCampaign, PromoCampaignRedemption
-from app.models.promo_code import PromoCode
 from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
 from app.models.shop import (
     ShopCategoryMap,
@@ -89,16 +69,13 @@ from app.models.shop import (
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.shop_product_features import ShopAttrCache, ShopProductFeatures
-from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
-from app.models.user_block import UserBlock
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
 from app.models.user_feature_taste import UserFeatureTaste
-from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_custom_category import WardrobeCustomCategory  # noqa: F401 — metadata
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref  # noqa: F401 — metadata
@@ -149,26 +126,17 @@ __all__ = [
     "Base",
     "BgStatus",
     "Category",
-    "ChatMessage",
-    "Deal",
-    "DealStatus",
+    "DaromItemTransfer",
+    "DaromPurgeKey",
     "DeviceToken",
     "Event",
     "EventSeen",
     "EventStatus",
-    "Favorite",
     "Feedback",
     "FeedbackKind",
     "FeedbackPlatform",
     "FeedbackReply",
     "FeedbackStatus",
-    "InteractionOutcome",
-    "Item",
-    "ItemCondition",
-    "ItemFeatures",
-    "ItemInteraction",
-    "ItemStatus",
-    "ItemType",
     "Look",
     "LookItem",
     "OpsNotifyTarget",
@@ -176,14 +144,6 @@ __all__ = [
     "LookSlot",
     "Payment",
     "PaymentStatus",
-    "PickupItemsEstimate",
-    "PickupRequest",
-    "PickupRequestStatus",
-    "PointsTransaction",
-    "PointsTxType",
-    "PromoCampaign",
-    "PromoCampaignRedemption",
-    "PromoCode",
     "Referral",
     "ReferralClaimStatus",
     "ReferralLink",
@@ -206,7 +166,6 @@ __all__ = [
     "ShopSku",
     "ShopStore",
     "ShopSwipeLeft",
-    "SwipeLeft",
     "TasteLane",
     "TasteSeason",
     "TelegramLink",
@@ -216,13 +175,9 @@ __all__ = [
     "TryonCredit",
     "TryonCreditType",
     "User",
-    "UserBlock",
     "UserCategoryTaste",
     "UserFeatureTaste",
     "UserConsent",
-    "UserReport",
-    "UserReportReason",
-    "UserReportResolution",
     "UserStoreTaste",
     "WardrobeDisplayMode",
     "WardrobeItem",

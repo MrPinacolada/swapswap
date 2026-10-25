@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { reactivate, requestCode, verify } from '../../api/auth';
-import { NEW_ACCENT } from '../../lib/newAccent';
 import { useConsent } from '../../store/consent';
 import { entryConsentPayload } from '../../store/entryConsent';
 import { ApiClientError } from '../../api/client';
@@ -25,7 +24,7 @@ function mmss(s: number): string {
 export function CodeScreen({ route }: Props) {
   const { phone, devCode, resendIn, channel } = route.params;
   // Номер в текстах — читаемым, а не «+79995553434» (вход 2.0).
-  const shown = NEW_ACCENT ? prettyPhone(phone) : phone;
+  const shown = prettyPhone(phone);
   const setSession = useAuth((s) => s.setSession);
   // D-11: voice = OTPcall (робот диктует код), flashcall = код в последних 6 цифрах номера.
   const voice = channel === 'voice';
@@ -62,9 +61,7 @@ export function CodeScreen({ route }: Props) {
       // B-08: старый путь — verify только phone+code, согласие на гейте после входа. SWAP 2.0,
       // волна 1 (§1.1): галки экрана номера едут сюда, и сервер пишет их при входе. Без обеих
       // галок (или вне 2.0) не шлём ничего — сервер оставит гейт, `consent_required` это скажет.
-      const consent = NEW_ACCENT
-        ? entryConsentPayload(useConsent.getState().version)
-        : undefined;
+      const consent = entryConsentPayload(useConsent.getState().version);
       const token = await verify(consent ? { phone, code, consent } : { phone, code });
       // QS-L3 (D-33 gate): this number belongs to a soft-deleted account — no tokens were issued.
       // Legal requires an EXPLICIT «Восстановить аккаунт?» confirmation (no silent reactivation); on
@@ -73,7 +70,7 @@ export function CodeScreen({ route }: Props) {
         const ticket = token.reactivation_ticket;
         void confirmDialog({
           title: 'Восстановить аккаунт?',
-          body: 'Этот номер был привязан к удалённому аккаунту. Восстановим историю сделок и баллы — нужно будет заново принять условия.',
+          body: 'Этот номер был привязан к удалённому аккаунту. Вернём вход, удалённое не вернётся. Нужно будет заново принять условия.',
           confirmLabel: 'Восстановить',
           danger: false, // восстановление — созидательное действие, не удаление
         }).then((yes) => {
@@ -117,16 +114,16 @@ export function CodeScreen({ route }: Props) {
       {/* G4 (App Review, iPad-компат/Display Zoom): скролл вместо фиксированного centered-лейаута —
           иначе number-pad режет «Войти» без возможности доскроллить. */}
       <ScrollView
-        contentContainerStyle={NEW_ACCENT ? styles.body2 : styles.body}
+        contentContainerStyle={styles.body2}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
         {/* Вход 2.0: та же раскладка, что у экрана номера (холст `Login`). */}
-        <View style={NEW_ACCENT ? styles.logo2 : styles.logo}>
-          <SwapLogo size={NEW_ACCENT ? 54 : undefined} />
+        <View style={styles.logo2}>
+          <SwapLogo size={54} />
         </View>
-        <Text style={[styles.h1, NEW_ACCENT && styles.h1v2]}>
+        <Text style={[styles.h1, styles.h1v2]}>
           {channelDown ? 'Код придёт в Telegram' : voice || flashcall ? 'Сейчас позвоним' : 'Код из SMS'}
         </Text>
         <Text style={styles.sub}>
@@ -166,7 +163,7 @@ export function CodeScreen({ route }: Props) {
           </>
         ) : null}
         <TextInput
-          style={[styles.input, NEW_ACCENT && styles.input2]}
+          style={[styles.input, styles.input2]}
           value={code}
           onChangeText={setCode}
           keyboardType="number-pad"
@@ -237,12 +234,6 @@ const styles = StyleSheet.create({
   logo2: { alignSelf: 'flex-start', marginBottom: 18, flexShrink: 0 },
   h1v2: { fontFamily: font.display, fontSize: 26, lineHeight: 30, letterSpacing: -0.52 },
   input2: { height: 56, paddingVertical: 0, borderRadius: 14, borderWidth: 1.5, borderColor: color.ink },
-  body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
-  // flexShrink: 0 обязателен. `SwapLogo` внутри тянет `adjustsFontSizeToFit`, а `body` —
-  // flex-колонка: в самом длинном состоянии (`sms_failed`: три строки подзаголовка + кнопка +
-  // поле + две ссылки) контент выдавливал вордмарк по высоте, и шрифт послушно схлопывался
-  // до нечитаемых пикселей. На экране номера контент короче, поэтому там баг не проявлялся.
-  logo: { alignItems: 'center', marginBottom: 12, flexShrink: 0 },
   h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
   sub: { fontSize: 15, fontFamily: font.regular, color: color.muted },
   dev: { fontSize: 14, color: color.accentDeep, fontFamily: font.semibold },

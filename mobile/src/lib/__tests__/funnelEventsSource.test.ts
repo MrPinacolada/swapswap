@@ -5,7 +5,7 @@
  *     два события на одно открытие задвоили бы воронку Shop;
  *   - каждый переход на экран товара несёт `source`, и у известных путей он свой; сам экран
  *     шлёт `client:product_open` один раз на маршрут и товар;
- *   - выбор фото, результат примерки образа, чат, чип Kids и свайпы лент шлются там, где должны.
+ *   - выбор фото, результат примерки образа и свайпы ленты магазинов шлются там, где должны.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -60,27 +60,16 @@ describe('client:product_open вместо client:shop_card_tap', () => {
     expect(hits).toEqual([]);
   });
 
-  it('product_open шлёт только экран товара — 1.x или 2.0 (взаимоисключающие по флагу)', () => {
+  it('product_open шлёт только экран товара', () => {
     const hits = ALL.filter((f) => /['"]client:product_open['"]/.test(f.code)).map((f) => f.rel);
-    expect(hits.sort()).toEqual([
-      join('screens', 'shop', 'ShopProductScreen.tsx'),
-      join('screens', 'shop2', 'ShopProduct2Screen.tsx'),
-    ]);
+    expect(hits).toEqual([join('screens', 'shop2', 'ShopProduct2Screen.tsx')]);
   });
 
-  it('экран 2.0 тоже шлёт событие один раз на маршрут и товар', () => {
+  it('экран шлёт событие один раз на маршрут и товар', () => {
     const screen = stripComments(read('screens/shop2/ShopProduct2Screen.tsx'));
     expect(screen).toMatch(/const productOpens = new OnceLatch\(\);/);
     expect(screen).toMatch(
       /if \(productOpens\.take\(openKey\(route\.key, id\)\)\) track\('client:product_open', productOpenProps\(source\)\);/,
-    );
-  });
-
-  it('экран шлёт событие один раз на маршрут и товар, источник — из параметра роута', () => {
-    const screen = stripComments(read('screens/shop/ShopProductScreen.tsx'));
-    expect(screen).toMatch(/const productOpens = new OnceLatch\(\);/);
-    expect(screen).toMatch(
-      /useEffect\(\(\) => \{\s*if \(productOpens\.take\(openKey\(routeKey, id\)\)\) \{\s*track\('client:product_open', productOpenProps\(source\)\);\s*\}\s*\}, \[routeKey, id, source\]\);/,
     );
   });
 });
@@ -103,15 +92,10 @@ describe('каждый переход на экран товара несёт so
       navs
         .filter((n) => n.rel === rel)
         .map((n) => /source(?::\s*'([a-z]+)')?/.exec(n.params)?.[1] ?? '<переменная>');
-    expect(sourceOf(join('screens', 'shop', 'ShopStoreScreen.tsx'))).toEqual(['store']);
     expect(sourceOf(join('screens', 'shop', 'ShopLookScreen.tsx'))).toEqual(['look', 'look']);
-    expect(sourceOf(join('screens', 'favorites', 'FavoritesTray.tsx'))).toEqual(['favorites']);
-    expect(sourceOf(join('components', 'wardrobe', 'WardrobeItemSheet.tsx'))).toEqual(['wardrobe']);
+    expect(sourceOf(join('screens', 'stylist', 'StylistLookScreen.tsx'))).toEqual(['stylist']);
+    expect(sourceOf(join('screens', 'style', 'MoodResultScreen.tsx'))).toEqual(['mood']);
     expect(sourceOf(join('lib', 'pushRuntime.ts'))).toEqual(['push']);
-    // Колода: лента, Kids или поиск — решает `shopDeckOpenSource` (заперт в funnelEvents.test).
-    expect(sourceOf(join('screens', 'shop', 'ShopFeedScreen.tsx'))).toEqual(['<переменная>']);
-    const feed = stripComments(read('screens/shop/ShopFeedScreen.tsx'));
-    expect(feed).toMatch(/const source = shopDeckOpenSource\(\{ kids, searched: filtered \}\);/);
   });
 
   it('параметр source в типе роута обязателен: тайпчек не пропустит переход без него', () => {
@@ -121,17 +105,6 @@ describe('каждый переход на экран товара несёт so
 });
 
 describe('воронка примерки', () => {
-  it('выбор фото в примерке вещи и товара — после отмены, до запуска', () => {
-    const sheet = stripComments(read('components/feed/TryOnSheet.tsx'));
-    expect(sheet).toMatch(
-      /if \(res\.canceled \|\| !res\.assets\[0\]\) \{[\s\S]{0,120}?return;\s*\}\s*track\('client:tryon_photo_picked', tryOnPhotoPickedProps\('gallery', subject\.kind\)\);/,
-    );
-    const fav = stripComments(read('components/favorites/FavoriteDetailSheet.tsx'));
-    expect(fav).toMatch(
-      /if \(res\.canceled \|\| !res\.assets\[0\]\) \{[\s\S]{0,120}?return;\s*\}\s*track\('client:tryon_photo_picked', tryOnPhotoPickedProps\('gallery', 'item'\)\);/,
-    );
-  });
-
   it('примерка образа: новое фото — gallery, повтор с тем же кадром — saved', () => {
     const look = stripComments(read('components/wardrobe/LookTryOnSheet.tsx'));
     expect(look).toMatch(
@@ -158,32 +131,9 @@ describe('воронка примерки', () => {
   });
 });
 
-describe('чат, чип Kids, свайпы лент', () => {
-  it('чат сделки: роль из сделки, один раз на маршрут и сделку', () => {
-    const chat = stripComments(read('screens/deal/DealChatScreen.tsx'));
-    expect(chat).toMatch(/const chatOpens = new OnceLatch\(\);/);
-    expect(chat).toMatch(
-      /const props = chatOpenProps\(role\);\s*if \(props != null && chatOpens\.take\(openKey\(routeKey, deal\.id\)\)\) \{\s*track\('client:chat_open', props\);/,
-    );
-  });
-
-  it('чип Kids в шторке фильтров Даром — tap kids_chip на включении', () => {
-    const sheet = stripComments(read('components/feed/FeedFilterSheet.tsx'));
-    expect(sheet).toMatch(
-      /if \(next === kidsDraft\) return;\s*if \(next\) track\('client:tap', \{ target: 'kids_chip' \}\);/,
-    );
-    // Прежние события смены режима и ленты остаются как были.
-    const feed = stripComments(read('screens/feed/FeedScreen.tsx'));
-    expect(feed).toMatch(/track\('client:kids_mode_toggled'/);
-    expect(feed).toMatch(/track\('client:feed_switch', sw\)/);
-  });
-
-  it('свайпы: Даром — по позиции, Shop и Kids — свой счётчик', () => {
-    const feed = stripComments(read('screens/feed/FeedScreen.tsx'));
-    expect(feed).toMatch(/countSwipe\(dir, freeDeckFeed\(useFeedMode\.getState\(\)\.feedPosition\)\);/);
-    const shop = stripComments(read('screens/shop/ShopFeedScreen.tsx'));
-    expect(shop).toMatch(
-      /swiped\.current\.add\(product\.id\);\s*swipeCount\.current \+= 1;\s*countShopSwipe\(kids \? 'kids' : 'shop'\);/,
-    );
+describe('свайпы ленты магазинов', () => {
+  it('каждый свайп колоды считается в счётчик захода', () => {
+    const shop = stripComments(read('screens/shop2/ShopFeed2Screen.tsx'));
+    expect(shop).toMatch(/countShopSwipe\('shop'\);/);
   });
 });

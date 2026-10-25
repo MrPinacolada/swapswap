@@ -15,7 +15,7 @@ import {
 } from '../../lib/referral';
 import { useAuth } from '../../store/auth';
 import { fullScreenBusy, onFullScreenFree } from '../../store/fullScreen';
-import { useOnboarding } from '../../store/onboarding';
+import { useProfile } from '../../store/profile';
 import { useReferralPrompt } from '../../store/referralPrompt';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space, type as textStyle } from '../../theme';
@@ -52,8 +52,8 @@ export function ReferralConfirmHost() {
   const insets = useSafeAreaInsets();
   const signedIn = useAuth((s) => s.signedIn);
   const consentRequired = useAuth((s) => s.consentRequired);
-  const onboardingSeen = useOnboarding((s) => s.seen);
-  const onboardingHydrated = useOnboarding((s) => s.hydrated);
+  // Вход 2.0 ещё идёт — вопрос ждёт его конца.
+  const onboarding2Required = useProfile((s) => s.onboarding2Required);
   const showToast = useToast((s) => s.show);
 
   const invite = useReferralPrompt((s) => s.invite);
@@ -101,7 +101,7 @@ export function ReferralConfirmHost() {
     const gate = {
       signedIn,
       consentRequired,
-      onboarding: onboardingHydrated && !onboardingSeen,
+      onboarding: onboarding2Required === true,
       asked: asked.current,
     };
     if (!shouldFetchPendingReferral(gate)) return;
@@ -117,7 +117,7 @@ export function ReferralConfirmHost() {
       // Ручки может ещё не быть (OTA доезжает раньше деплоя бэка), заявки может не быть вовсе,
       // сети может не быть. Ни один из этих случаев человеку показывать нечем.
       .catch(() => undefined);
-  }, [signedIn, consentRequired, onboardingHydrated, onboardingSeen, hide, present]);
+  }, [signedIn, consentRequired, onboarding2Required, hide, present]);
 
   /**
    * Единственный выход из шторки. Любой новый путь закрытия обязан идти сюда: решение «звонить ли

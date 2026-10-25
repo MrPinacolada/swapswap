@@ -392,7 +392,7 @@ async def grow_wardrobe(
         return Grown(own, [])
     await onboarding2_service.merge_state(session, user, {"grow_day": day.isoformat()})
     have = {int(r.shop_product_id) for r in rows if r.shop_product_id}
-    wearable = await wardrobe_service.wearable_items(session, user_id=user.id, rows=rows)
+    wearable = list(rows)
 
     picks: list[ShopProduct] = []
     if not outfit_service.generate(wearable, None, count=1):

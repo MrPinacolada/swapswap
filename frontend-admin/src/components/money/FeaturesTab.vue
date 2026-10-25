@@ -18,26 +18,8 @@ import { useBlock } from '../ui/useBlock'
  * «Показать разбивку» (04-ux §2.3). На телефоне MonthGrid сам переворачивает ось: чипы месяцев
  * + карточки по фиче. Три пустоты — три вида: 0 · «нет данных до …» · «—» (04-ux §2.5).
  */
-const SEED_KEY = 'money:features_seed'
-function readSeed(): boolean {
-  try {
-    return localStorage.getItem(SEED_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-const seed = ref(readSeed())
-watch(seed, (v) => {
-  try {
-    localStorage.setItem(SEED_KEY, v ? '1' : '0')
-  } catch {
-    /* приватный режим Safari бросает в watcher — без записи переживём */
-  }
-})
-
-const block = useBlock<FeaturesMonthlyOut>(() => getMoneyFeatures(12, seed.value))
+const block = useBlock<FeaturesMonthlyOut>(() => getMoneyFeatures(12))
 onMounted(() => void block.load())
-watch(seed, () => void block.load())
 
 const breakdown = ref(false)
 /** Один выбранный месяц на все сетки в мобильном виде — чипы переключают все разом.
@@ -176,7 +158,7 @@ const ratesLine = computed(() => {
   const src = map[r.usd_rub_source] ?? r.usd_rub_source
   const when = r.usd_rub_at ? `, ${fmtDate(r.usd_rub_at)}` : ''
   const markup = r.usd_rub_markup_pct ? `, надбавка ${r.usd_rub_markup_pct}%` : ''
-  return `Ставки: код входа ${rub(r.sms_rub)} · вызов fashn ${rub(r.fashn_call_rub)} · пэкшот ${rub(r.packshot_rub)} (${r.packshot_credits} кр.) · проход модерации ≈ ${rub(r.neuro_pass_rub_est)} · доллар ${r.usd_rub.toLocaleString('ru-RU')}${NBSP}₽ (${src}${when}${markup}). Цены за раз из дашборда, курс на момент отчёта.`
+  return `Ставки: код входа ${rub(r.sms_rub)} · вызов fashn ${rub(r.fashn_call_rub)} · пэкшот ${rub(r.packshot_rub)} (${r.packshot_credits} кр.) · доллар ${r.usd_rub.toLocaleString('ru-RU')}${NBSP}₽ (${src}${when}${markup}). Цены за раз из дашборда, курс на момент отчёта.`
 })
 </script>
 
@@ -187,10 +169,6 @@ const ratesLine = computed(() => {
       Месяцы до включения счётчика подписаны «нет данных до …» по каждой фиче отдельно.
     </p>
     <div class="spacer" />
-    <label class="chk">
-      <input v-model="seed" type="checkbox" />
-      с посевными
-    </label>
     <label class="chk">
       <input v-model="breakdown" type="checkbox" />
       Показать разбивку

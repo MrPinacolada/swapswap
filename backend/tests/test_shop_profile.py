@@ -29,13 +29,11 @@ from app.models.category import Category
 from app.models.enums import (
     BgStatus,
     ItemSize,
-    ItemStatus,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
     WardrobeSourceType,
 )
-from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -125,26 +123,10 @@ async def _user(sm: SM, phone: str, *, city: str | None = None) -> int:
 
 async def _category(sm: SM) -> int:
     async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES")
+        c = Category(key="DRESSES", name="Платья", group_key="DRESSES")
         s.add(c)
         await s.flush()
         return c.id
-
-
-async def _publish(sm: SM, uid: int, cat_id: int, sizes: list[ItemSize | None]) -> None:
-    """Публикации любого статуса — снятая с ленты вещь всё равно была её размера."""
-    async with sm() as s, s.begin():
-        for i, size in enumerate(sizes):
-            s.add(
-                Item(
-                    owner_id=uid,
-                    category_id=cat_id,
-                    photos=["items/x.jpg"],
-                    title=f"Вещь {i}",
-                    status=ItemStatus.ACTIVE if i % 2 else ItemStatus.WITHDRAWN,
-                    size=size,
-                )
-            )
 
 
 async def _store_with_products(sm: SM, colors: list[str | None]) -> list[int]:
@@ -211,76 +193,6 @@ async def _load(
 ) -> shop_profile.ShopProfile:
     async with sm() as s:
         return await shop_profile.load(s, redis, get_settings(), user_id=uid, position=position)
-
-
-async def test_profile_from_publications_saved_wardrobe_and_city(sm: SM) -> None:
-    """Пять источников в одном профиле. Размер — модальный по каждой шкале (44 дважды против 46
-    один раз; обувь отдельно); коридор — от медианы трёх сохранений; цвет — две самые частые
-    семьи среди ≥ 5 вещей с цветом; счётчики групп; город."""
-    cat = await _category(sm)
-    uid = await _user(sm, "+79995550301", city="Казань")
-    await _publish(
-        sm,
-        uid,
-        cat,
-        [ItemSize.APPAREL_44, ItemSize.APPAREL_46, ItemSize.APPAREL_44, ItemSize.SHOE_38, None],
-    )
-    pids = await _store_with_products(
-        sm, ["Черный", "200 black", "Белый", "Бежевый", "108 mirrow", None]
-    )
-    await _save(sm, uid, pids[:3], [1000, 3000, 5000])  # медиана 3000 → [1500, 6000]
-    await _wardrobe(
-        sm,
-        uid,
-        [
-            ("BOTTOMS", "BLACK"),
-            ("BOTTOMS", "BLACK"),
-            ("BOTTOMS", "BLACK"),
-            ("TOPS", "BEIGE"),
-            ("TOPS", "BEIGE"),
-            ("DRESSES", "RED"),
-            ("DRESSES", None),
-            (None, "GREEN"),
-        ],
-    )
-
-    p = await _load(sm, None, uid)
-    assert p.sizes == {"APPAREL": {"APPAREL_44"}, "SHOE": {"SHOE_38"}}
-    assert (p.price_lo, p.price_hi) == (1500, 6000)
-    assert p.colors == {"BLACK", "BEIGE"}
-    assert p.color_words == ("200 black", "Бежевый", "Черный")
-    assert p.group_counts == {"BOTTOMS": 3, "TOPS": 2, "DRESSES": 2}
-    assert p.city == "Казань"
-    assert shop_profile.needs_category(p) is True  # 7 вещей по группам ≥ 6
-
-
-async def test_sources_stay_silent_below_their_thresholds(sm: SM) -> None:
-    """Два сохранения — не коридор, четыре вещи с цветом — не палитра, пять вещей — не гардероб
-    для комплементарности (но счётчики отдаются: они и для чтения)."""
-    cat = await _category(sm)
-    uid = await _user(sm, "+79995550302")
-    await _publish(sm, uid, cat, [None])
-    pids = await _store_with_products(sm, ["Черный", "Черный", "Черный"])
-    await _save(sm, uid, pids[:2], [1000, 3000])
-    await _wardrobe(
-        sm,
-        uid,
-        [
-            ("BOTTOMS", "BLACK"),
-            ("BOTTOMS", "BLACK"),
-            ("TOPS", "BLACK"),
-            ("TOPS", "BLACK"),
-            ("TOPS", None),
-        ],
-    )
-    p = await _load(sm, None, uid)
-    assert p.sizes == {}
-    assert (p.price_lo, p.price_hi) == (None, None)
-    assert p.colors == set() and p.color_words == ()
-    assert p.group_counts == {"BOTTOMS": 2, "TOPS": 3}
-    assert shop_profile.needs_category(p) is False
-    assert p.city is None
-    assert shop_profile.terms(get_settings(), p) == []
 
 
 async def test_filter_memory_replaces_sizes_cuts_the_ceiling_and_drops_the_cache(sm: SM) -> None:
@@ -477,139 +389,11 @@ async def _lane_catalogue(sm: SM) -> dict[str, list[int]]:
         return out
 
 
-async def _kids_life(sm: SM, redis: Redis, uid: int, kids_pids: list[int]) -> None:
-    """Всё, что мама делает для ребёнка: 10 детских сердец по 500 ₽ (из детского магазина и из
-    общего), шторка Kids «до 2 000» и рост 110, три отданные детские вещи на 98 (вырос), шесть
-    розовых детских вещей в шкафу (одна — только с атомиком, без группы)."""
-    await _save(sm, uid, kids_pids[:10], [500] * 10)
-    await shop_profile.remember_filters(
-        redis,
-        get_settings(),
-        user_id=uid,
-        position="kids",
-        filters=FeedFilters(sizes=(ItemSize.KIDS_H_110,), price_max=2000),
-    )
-    async with sm() as s, s.begin():
-        kids_cat = Category(
-            key="KIDS_TOPS", name="Детские кофты", base_price_points=6, group_key="KIDS"
-        )
-        s.add(kids_cat)
-        await s.flush()
-        kids_cat_id = kids_cat.id
-    await _publish(sm, uid, kids_cat_id, [ItemSize.KIDS_H_98] * 3)
-    await _wardrobe(sm, uid, [("KIDS", "PINK")] * 5)
-    async with sm() as s, s.begin():
-        s.add(
-            WardrobeItem(
-                user_id=uid,
-                source_type=WardrobeSourceType.OWN,
-                original_photo_key=f"wardrobe/{uid}/kids-atomic.jpg",
-                bg_status=BgStatus.DONE,
-                group_key=None,
-                category_key="KIDS_TOPS",
-                visual_attrs={"color_primary": "PINK"},
-            )
-        )
-
-
-async def _adult_life(sm: SM, redis: Redis, uid: int, women_pids: list[int]) -> None:
-    """Всё, что она делает для себя: 10 взрослых сердец по 5 000 ₽, шторка основной ленты «до
-    10 000» и 46, свои публикации на 44, шесть чёрных вещей в шкафу (одна без группы)."""
-    await _save(sm, uid, women_pids[:10], [5000] * 10)
-    await shop_profile.remember_filters(
-        redis,
-        get_settings(),
-        user_id=uid,
-        position="main",
-        filters=FeedFilters(sizes=(ItemSize.APPAREL_46,), price_max=10000),
-    )
-    cat = await _category(sm)
-    await _publish(sm, uid, cat, [ItemSize.APPAREL_44, ItemSize.APPAREL_44, ItemSize.SHOE_38])
-    await _wardrobe(
-        sm, uid, [("BOTTOMS", "BLACK")] * 3 + [("TOPS", "BLACK")] * 2 + [(None, "BLACK")]
-    )
-
-
 async def _fresh(sm: SM, redis: Redis, uid: int, position: Position) -> shop_profile.ShopProfile:
     """Профиль, собранный заново (кэш этой ленты стёрт): файрвол проверяем по данным, а не по
     снимку, который случайно пережил изменения."""
     await redis.delete(shop_profile.profile_key(uid, position))
     return await _load(sm, redis, uid, position)
-
-
-async def test_kids_life_does_not_move_the_adult_profile(sm: SM) -> None:
-    """Файрвол K-LEAK, детское → взрослое: 10 детских сердец по 500 ₽, детская шторка, отданные
-    детские вещи и детский шкаф не меняют во взрослом профиле ни коридор, ни `price_max`, ни
-    размеры, ни палитру — бит в бит. И кэш взрослого профиля детская шторка не сбрасывает."""
-    pids = await _lane_catalogue(sm)
-    uid = await _user(sm, "+79995550310", city="Казань")
-    redis = _redis()
-    try:
-        await _adult_life(sm, redis, uid, pids["women"])
-        adult_before = await _fresh(sm, redis, uid, "main")
-        assert (adult_before.price_lo, adult_before.price_hi) == (2500, 10000)
-        assert adult_before.sizes == {"APPAREL": {"APPAREL_46"}, "SHOE": {"SHOE_38"}}
-        assert adult_before.colors == {"BLACK"}
-
-        await _kids_life(sm, redis, uid, pids["kids"])
-        assert await redis.exists(shop_profile.profile_key(uid, "main")) == 1, (
-            "детская шторка сбросила взрослый кэш"
-        )
-        assert await redis.get(shop_profile.price_max_key(uid, "main")) == "10000"
-        assert await _fresh(sm, redis, uid, "main") == adult_before
-
-        # А детский профиль при этом живёт своей жизнью.
-        kids = await _fresh(sm, redis, uid, "kids")
-        assert (kids.price_lo, kids.price_hi) == (250, 1000)
-        assert kids.sizes == {"KIDS_HEIGHT": {"KIDS_H_110"}}, "98 из отданного не «мой рост»"
-        assert kids.colors == {"PINK"}
-        assert kids.group_counts == {"KIDS": 5}
-        assert kids.city == adult_before.city == "Казань"
-    finally:
-        await redis.aclose()
-
-
-async def test_adult_life_does_not_move_the_kids_profile(sm: SM) -> None:
-    """Файрвол K-LEAK, взрослое → детское: 10 взрослых сердец по 5 000 ₽, взрослая шторка, свои
-    публикации и чёрный шкаф не меняют детский профиль — бит в бит."""
-    pids = await _lane_catalogue(sm)
-    uid = await _user(sm, "+79995550311")
-    redis = _redis()
-    try:
-        await _kids_life(sm, redis, uid, pids["kids"])
-        kids_before = await _fresh(sm, redis, uid, "kids")
-        assert (kids_before.price_lo, kids_before.price_hi) == (250, 1000)
-
-        await _adult_life(sm, redis, uid, pids["women"])
-        assert await redis.exists(shop_profile.profile_key(uid, "kids")) == 1
-        assert await redis.get(shop_profile.price_max_key(uid, "kids")) == "2000"
-        assert await _fresh(sm, redis, uid, "kids") == kids_before
-    finally:
-        await redis.aclose()
-
-
-async def test_given_away_kids_sizes_are_not_a_size_guess_anywhere(sm: SM) -> None:
-    """Срез M12 без шторки: в файрвол-тесте рост 110 из шторки вытесняет догадку по своей шкале
-    целиком, и «98 не мой рост» там прошло бы, даже если бы отданное детское считалось. Здесь
-    шторки нет: пять отданных вещей на 98 и две на детскую обувь не дают размера ни детской ленте
-    (ребёнок из них вырос), ни взрослой (это не её шкалы); взрослая догадка по публикациям жива."""
-    uid = await _user(sm, "+79995550313")
-    redis = _redis()
-    try:
-        async with sm() as s, s.begin():
-            kids_cat = Category(
-                key="KIDS_TOPS", name="Детские кофты", base_price_points=6, group_key="KIDS"
-            )
-            s.add(kids_cat)
-            await s.flush()
-            kids_cat_id = kids_cat.id
-        await _publish(sm, uid, kids_cat_id, [ItemSize.KIDS_H_98] * 5 + [ItemSize.KIDS_S_25] * 2)
-        await _publish(sm, uid, await _category(sm), [ItemSize.APPAREL_44])
-
-        assert (await _load(sm, redis, uid, "kids")).sizes == {}
-        assert (await _load(sm, redis, uid, "main")).sizes == {"APPAREL": {"APPAREL_44"}}
-    finally:
-        await redis.aclose()
 
 
 async def test_lifting_the_kids_ceiling_keeps_the_adult_one(sm: SM) -> None:

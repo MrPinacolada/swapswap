@@ -63,15 +63,15 @@ describe('проводка вокруг очереди', () => {
     expect(src('store/auth.ts')).toMatch(/signOut: \(\) => \{[\s\S]*?swipeQueue\.clear\(\);[\s\S]*?signedIn: false/);
   });
 
-  it('ручные решения вне колоды снимают ждущий повтор той же карточки', () => {
-    expect(src('screens/shop/ShopProductScreen.tsx')).toMatch(/swipeQueue\.drop\(`shop:\$\{product\.id\}`\);\s*\(next \? favoriteProduct/);
-    const tray = src('screens/favorites/FavoritesTray.tsx');
-    expect(tray).toMatch(/swipeQueue\.drop\(`free:\$\{itemId\}`\);[^\n]*\n\s*removeFavorite\(itemId\)/);
-    expect(tray).toMatch(/swipeQueue\.drop\(`shop:\$\{product\.id\}`\);[^\n]*\n\s*unfavoriteProduct\(product\.id\)/);
-    expect(src('screens/favorites/FavoritesScreenClassic.tsx')).toMatch(/swipeQueue\.drop\(`free:\$\{itemId\}`\);[^\n]*\n\s*removeFavorite\(itemId\)/);
+  it('ручное решение на экране товара снимает ждущий повтор той же карточки', () => {
+    expect(src('screens/shop2/ShopProduct2Screen.tsx')).toMatch(
+      /swipeQueue\.drop\(`shop:\$\{product\.id\}`\);\s*\(next \? favoriteProduct/,
+    );
   });
 
-  it('счётчик сердец Shop обновляется и из повтора очереди', () => {
-    expect(src('screens/shop/ShopFeedScreen.tsx')).toMatch(/swipeQueue\s*\.run\(`shop:\$\{product\.id\}`, \(\) =>\s*favoriteProduct\(product\.id, signals\)\.then\(\(count\) => \{\s*dispatchUnseen\(\{ type: 'server', count \}\);/);
+  it('снятие скрытия в ленте идёт тем же ключом карточки, что и скип', () => {
+    expect(src('screens/shop2/ShopFeed2Screen.tsx')).toMatch(
+      /swipeQueue\.run\(`shop:\$\{p\.id\}`, \(\) => reclaimShopMissed\(p\.id\)\)/,
+    );
   });
 });

@@ -17,25 +17,11 @@ import {
 const SOURCE = readFileSync(join(__dirname, '..', 'pushCopy.ts'), 'utf8');
 const CHANNELS_SOURCE = readFileSync(join(__dirname, '..', 'pushChannels.ts'), 'utf8');
 
-/** Полный список событий релиза 1 — заморожен контрактом стройки §3. Дублируется здесь намеренно:
- *  тест обязан падать при МОЛЧАЛИВОМ выпадении события из реестра, а не переписываться вместе с ним. */
+/** Полный список событий — заморожен вместе с бэком (`push_copy`). Дублируется здесь намеренно:
+ *  тест обязан падать при МОЛЧАЛИВОМ выпадении события из реестра, а не переписываться вместе с ним.
+ *  Событий Даром (`deal:*`, `item:*`) нет: Даром выпилен (25.10). */
 const RELEASE_1: PushEventType[] = [
-  'deal:requested',
-  'deal:accepted',
-  'deal:declined',
-  'deal:giver_confirmed',
-  'deal:completed',
-  'deal:cancelled',
-  'deal:reminder',
-  'deal:request_expiring',
-  'deal:resolved',
-  'deal:post_dispute_resolved',
-  'deal:message',
   'feedback:replied',
-  'item:moderated:active',
-  'item:moderated:rejected',
-  'item:moderated:needs_review',
-  'item:watched',
   'event:updated',
   'event:cancelled',
   // Пуши по сохранённому в Shop (05.10).
@@ -79,14 +65,14 @@ describe('реестр текстов', () => {
   });
 
   it('на неизвестное событие отдаёт fallback и НЕ бросает', () => {
-    const copy = pushCopyFor('deal:teleported');
+    const copy = pushCopyFor('deal:accepted');
     expect(copy.title).toBe('SWAP');
     // Fallback уезжает в канал без тумблера — иначе «бэк впереди клиента» превращается в тишину.
     expect(copy.channel).toBe(PUSH_CHANNEL.deal);
   });
 
   it('fallback не утверждает, что дело именно в вещах', () => {
-    // Сюда падает что угодно, включая ответ поддержки и события сделки.
+    // Сюда падает что угодно, включая уже доставленные пуши Даром.
     expect(pushCopyFor('нечто').body).not.toMatch(/вещ/i);
   });
 });
@@ -108,7 +94,7 @@ describe('запреты владельца и правила копирайта
     }
   });
 
-  it('в «Сделках» и «Сообщениях» нет эмодзи', () => {
+  it('в «Важном» и «Сообщениях» нет эмодзи', () => {
     const emoji = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/u;
     for (const e of RELEASE_1) {
       const copy = pushCopyFor(e);
@@ -130,21 +116,11 @@ describe('запреты владельца и правила копирайта
     }
   });
 
-  it('«Баллы вернулись» больше не обещается при отмене', () => {
-    // Неверно ВСЕГДА для отдающей (холда не было) и для обеих при отмене на стадии REQUESTED —
-    // самой частой ветке: холд ставится только при принятии (D-18).
-    expect(pushCopyFor('deal:cancelled').body).not.toMatch(/балл/i);
-  });
-
-  it('«выбери получателя» ушло вместе со схемой до D-18', () => {
-    expect(pushCopyFor('deal:requested').body).not.toMatch(/выбери получателя/i);
-  });
-
-  it('текст завершения сделки верен обеим сторонам (роли в payload нет)', () => {
-    const { title, body } = pushCopyFor('deal:completed');
-    // Прежний текст благодарил за «не дала вещи пылиться» — получательница читала благодарность
-    // за чужую вещь.
-    expect(`${title} ${body}`).not.toMatch(/пылить|спасибо/i);
+  it('ни слова про Даром, сделки и баллы', () => {
+    for (const e of RELEASE_1) {
+      const { title, body } = pushCopyFor(e);
+      expect(`${title} ${body}`).not.toMatch(/даром|сделк|балл|заявк|своп/i);
+    }
   });
 
   it('примерка не говорит ни о цене, ни о фигуре, ни о покупке', () => {
@@ -171,34 +147,25 @@ describe('каналы', () => {
     expect(SOURCE).not.toMatch(/discovery/);
     expect(CHANNELS_SOURCE).not.toMatch(/id: *['"]discovery/);
   });
-
-  it('сделки и чат — разные каналы (иначе болтливый чат не заглушить без потери «тебя выбрали»)', () => {
-    expect(pushChannelFor('deal:message')).not.toBe(pushChannelFor('deal:accepted'));
-  });
 });
 
-describe('шторка перед системным диалогом: ОДИН текст на обе роли', () => {
+describe('шторка перед системным диалогом: один повод — одно обещание', () => {
   const SHEET = readFileSync(
     join(__dirname, '../../components/push/PushPrePrompt.tsx'),
     'utf8',
   );
 
-  it('несёт утверждённый владельцем текст дословно', () => {
-    expect(SHEET).toContain("const title = 'Позовём, когда будут новости';");
-    expect(SHEET).toContain(
-      'Заявку могут подтвердить не сразу, а твою вещь захотят забрать в любой момент',
-    );
-    expect(SHEET).toContain('Пришлём уведомление, чтобы ты не проверяла вручную.');
+  it('несёт тексты холстов `PushAsk` и `PushAskMood` дословно', () => {
+    expect(SHEET).toContain("'Пришлю, когда образ будет готов'");
+    expect(SHEET).toContain("'Один пуш, когда примерка закончится. Ночью не пишу, тихие часы с 22 до 9.'");
+    expect(SHEET).toContain("'Пришлю, когда коллаж соберётся'");
+    expect(SHEET).toContain("'Один пуш, когда мудборд будет готов. Приложение можно закрыть.'");
   });
 
-  it('не ветвится по роли — иначе половина людей увидит текст не про себя', () => {
-    // На iOS системный диалог показывается ровно ОДИН раз за установку: промах ролью стоит
-    // не «неудачной формулировки», а единственной попытки объясниться (owner 2026-09-02).
-    expect(SHEET).not.toMatch(/role === 'giver'/);
-    expect(SHEET).not.toMatch(/PrimerRole/);
-    // Старые тексты не должны вернуться ни в каком виде.
-    expect(SHEET).not.toContain('Не пропусти заявку');
-    expect(SHEET).not.toContain('Позовём, когда ответят');
-    expect(SHEET).not.toContain('Хозяйка вещи отвечает не сразу');
+  it('тексты Даром не вернутся ни в каком виде', () => {
+    expect(SHEET).not.toMatch(/PrimerRole|role === 'giver'/);
+    expect(SHEET).not.toContain('Позовём, когда будут новости');
+    expect(SHEET).not.toContain('Заявку могут подтвердить');
+    expect(SHEET).not.toContain('Хозяйка вещи');
   });
 });

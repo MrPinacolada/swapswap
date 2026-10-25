@@ -96,7 +96,7 @@ async def _world(sm: SM, phone: str, *, city: str = "Москва") -> tuple[int
         if (await s.scalar(select(Category).where(Category.key == "JEANS_STRAIGHT"))) is None:
             s.add(
                 Category(
-                    key="JEANS_STRAIGHT", name="Джинсы", base_price_points=9, group_key="BOTTOMS"
+                    key="JEANS_STRAIGHT", name="Джинсы", group_key="BOTTOMS"
                 )
             )
         u = User(phone=phone, name="Аня", city=city, trans_border_consent=True)
@@ -273,7 +273,7 @@ async def _look_world(sm: SM, phone: str) -> int:
     async with sm() as s, s.begin():
         if (await s.scalar(select(Category).where(Category.key == "TOPS_JUMPERS"))) is None:
             s.add(
-                Category(key="TOPS_JUMPERS", name="Джемперы", base_price_points=9, group_key="TOPS")
+                Category(key="TOPS_JUMPERS", name="Джемперы", group_key="TOPS")
             )
     pid = await _product(sm, st, "a", 3000)
     await _save(sm, uid, pid, 3000)
@@ -328,7 +328,7 @@ async def test_look_push_when_nothing_got_cheaper(
     async with sm() as s, s.begin():
         if (await s.scalar(select(Category).where(Category.key == "TOPS_JUMPERS"))) is None:
             s.add(
-                Category(key="TOPS_JUMPERS", name="Джемперы", base_price_points=9, group_key="TOPS")
+                Category(key="TOPS_JUMPERS", name="Джемперы", group_key="TOPS")
             )
     pid = await _product(sm, st, "a", 3000)
     await _save(sm, uid, pid, 3000)  # не подешевела

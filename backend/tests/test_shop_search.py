@@ -87,15 +87,14 @@ async def _seed(sm: SM) -> dict[str, int]:
         s.add_all(
             [
                 Category(
-                    key="BOTTOMS_JEANS", name="Джинсы", base_price_points=9, group_key="BOTTOMS"
+                    key="BOTTOMS_JEANS", name="Джинсы", group_key="BOTTOMS"
                 ),
                 Category(
-                    key="DRESSES_DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"
+                    key="DRESSES_DRESSES", name="Платья", group_key="DRESSES"
                 ),
                 Category(
                     key="OUTERWEAR_JACKETS",
                     name="Куртки",
-                    base_price_points=12,
                     group_key="OUTERWEAR",
                 ),
             ]

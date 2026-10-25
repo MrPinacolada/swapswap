@@ -169,7 +169,6 @@ export function stageItems(look: StylistLook): LookItem[] {
         // Вещь Шкафа — свой id, товар — отрицательный: ключи слоёв сцены не сталкиваются.
         id: m.wardrobe_item_id ?? -(m.product_id ?? i + 1),
         source_type: m.role === 'own' ? 'OWN' : 'SHOP_PRODUCT',
-        item_id: null,
         title: m.word,
         group_key: null,
         custom_category_id: null,
@@ -178,7 +177,6 @@ export function stageItems(look: StylistLook): LookItem[] {
         display_mode: 'AUTO',
         has_cutout: true,
         photo: m.image!,
-        given_away: false,
       } as WardrobeItem,
     }));
 }

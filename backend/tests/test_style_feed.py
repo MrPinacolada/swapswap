@@ -46,8 +46,8 @@ async def _setup(sm: SM) -> tuple[int, int]:
     async with sm() as s, s.begin():
         s.add_all(
             [
-                Category(key="DRESSES_X", name="Платья", base_price_points=9, group_key="DRESSES"),
-                Category(key="TOPS_X", name="Топы", base_price_points=6, group_key="TOPS"),
+                Category(key="DRESSES_X", name="Платья", group_key="DRESSES"),
+                Category(key="TOPS_X", name="Топы", group_key="TOPS"),
             ]
         )
         st = ShopStore(
@@ -174,68 +174,6 @@ async def test_empty_lens_is_cached_and_a_save_wins_over_a_stale_fill(sm: SM) ->
         await r.aclose()
 
 
-async def test_return_hidden_unhides_and_keeps_the_journal(sm: SM, api: object) -> None:
-    import httpx
-
-    from app.core.security import create_access_token
-    from app.models.shop import ShopSwipeLeft
-
-    assert isinstance(api, httpx.AsyncClient)
-    s = get_settings()
-    store, uid = await _setup(sm)
-    a = await _product(sm, store, "Топ А")
-    b = await _product(sm, store, "Топ Б")
-    async with sm() as ss, ss.begin():
-        for pid in (a, b):
-            ss.add(
-                ShopSwipeLeft(
-                    user_id=uid, product_id=pid, until=datetime.now(UTC) + timedelta(days=3)
-                )
-            )
-    assert set(await _page(sm, uid)).isdisjoint({a, b})
-    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
-    orig = s.new_accent_enabled
-    try:
-        s.new_accent_enabled = False
-        assert (await api.delete("/shop/hidden", headers=h)).status_code == 404  # вне 2.0
-        s.new_accent_enabled = True
-        assert (await api.delete("/shop/hidden", headers=h)).status_code == 204
-        assert (await api.get("/style/explain", headers=h)).json()["hidden"] == 0
-    finally:
-        s.new_accent_enabled = orig
-    assert {a, b} <= set(await _page(sm, uid))
-    async with sm() as ss:
-        from sqlalchemy import func, select
-
-        n = await ss.scalar(
-            select(func.count()).select_from(ShopSwipeLeft).where(ShopSwipeLeft.user_id == uid)
-        )
-    assert n == 2  # строки целы: отказ остаётся во вкусе, вернулась только видимость
-
-
-async def test_mood_shop_row_two_tiles_without_her_avoid(sm: SM, api: object) -> None:
-    import httpx
-
-    from app.core.security import create_access_token
-
-    assert isinstance(api, httpx.AsyncClient)
-    store, uid = await _setup(sm)
-    mini = await _product(sm, store, "Платье мини", "DRESSES_X", text_length="SHORT")
-    midi = await _product(sm, store, "Платье миди", "DRESSES_X", text_length="MIDI")
-    top = await _product(sm, store, "Топ графит", feed_color="GREY")
-    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
-    s = get_settings()
-    orig = s.new_accent_enabled
-    try:
-        s.new_accent_enabled = True
-        await api.put("/style/answers", headers=h, json={"avoid": ["mini"]})
-        got = [it["id"] for it in (await api.get("/style/shop", headers=h)).json()["items"]]
-        assert got == [midi, top]  # по вещи из группы, мини — фильтром
-        assert mini not in got
-    finally:
-        s.new_accent_enabled = orig
-
-
 # ── Прод-путь: живой профиль, мягкая квота, пул (бенч 21.10) ─────────────────────────────────
 
 
@@ -344,6 +282,65 @@ async def test_sign_feed_puts_her_sign_first_and_hides_what_does_not_suit(sm: SM
     assert pink in await _page(sm, uid, sign_key="capricorn")  # без режима розовый на месте
 
 
+def test_policy_version_marks_the_style_term() -> None:
+    """Гейт tester 21.10 (M-6): страницы со стилем отличимы в журнале выдачи."""
+    from app.services import feed_log
+
+    s = get_settings()
+    rev = s.feed_policy_rev
+    assert feed_log.policy_version("shop", live=True, s=s) == f"shop-v2-{rev}"
+    assert feed_log.policy_version("shop", live=True, s=s, style="sg") == f"shop-v2-{rev}+sg"
+    assert len(feed_log.policy_version("shop", live=True, s=s, style="sf")) <= 24
+
+
+async def test_return_hidden_unhides_and_keeps_the_journal(sm: SM, api: object) -> None:
+    import httpx
+
+    from app.core.security import create_access_token
+    from app.models.shop import ShopSwipeLeft
+
+    assert isinstance(api, httpx.AsyncClient)
+    store, uid = await _setup(sm)
+    a = await _product(sm, store, "Топ А")
+    b = await _product(sm, store, "Топ Б")
+    async with sm() as ss, ss.begin():
+        for pid in (a, b):
+            ss.add(
+                ShopSwipeLeft(
+                    user_id=uid, product_id=pid, until=datetime.now(UTC) + timedelta(days=3)
+                )
+            )
+    assert set(await _page(sm, uid)).isdisjoint({a, b})
+    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
+    assert (await api.delete("/shop/hidden", headers=h)).status_code == 204
+    assert (await api.get("/style/explain", headers=h)).json()["hidden"] == 0
+    assert {a, b} <= set(await _page(sm, uid))
+    async with sm() as ss:
+        from sqlalchemy import func, select
+
+        n = await ss.scalar(
+            select(func.count()).select_from(ShopSwipeLeft).where(ShopSwipeLeft.user_id == uid)
+        )
+    assert n == 2  # строки целы: отказ остаётся во вкусе, вернулась только видимость
+
+
+async def test_mood_shop_row_two_tiles_without_her_avoid(sm: SM, api: object) -> None:
+    import httpx
+
+    from app.core.security import create_access_token
+
+    assert isinstance(api, httpx.AsyncClient)
+    store, uid = await _setup(sm)
+    mini = await _product(sm, store, "Платье мини", "DRESSES_X", text_length="SHORT")
+    midi = await _product(sm, store, "Платье миди", "DRESSES_X", text_length="MIDI")
+    top = await _product(sm, store, "Топ графит", feed_color="GREY")
+    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
+    await api.put("/style/answers", headers=h, json={"avoid": ["mini"]})
+    got = [it["id"] for it in (await api.get("/style/shop", headers=h)).json()["items"]]
+    assert got == [midi, top]  # по вещи из группы, мини — фильтром
+    assert mini not in got
+
+
 async def test_sign_feed_through_the_api(sm: SM, api: object) -> None:
     import httpx
     from sqlalchemy import update
@@ -357,48 +354,6 @@ async def test_sign_feed_through_the_api(sm: SM, api: object) -> None:
     black = await _product(sm, store, "Топ чёрный", feed_color="BLACK")
     pink = await _product(sm, store, "Топ розовый", feed_color="PINK")
     h = {"Authorization": f"Bearer {create_access_token(uid)}"}
-    s = get_settings()
-    orig = s.new_accent_enabled
-    try:
-        s.new_accent_enabled = True
-        r = await api.get("/shop/feed", headers=h, params={"position": "main", "sign": "true"})
-        ids = [it["id"] for it in r.json()["items"]]
-        assert black in ids and pink not in ids
-    finally:
-        s.new_accent_enabled = orig
-
-
-async def test_sign_feed_works_for_the_2_0_allowlist(
-    sm: SM, api: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Гейты 21.10 (tester M-2): на «неделе на своих» глобальный флаг выключен, 2.0 открыта
-    списком — режимы стиля и знака обязаны работать и у них."""
-    import httpx
-    from sqlalchemy import update
-
-    from app.core.security import create_access_token
-
-    assert isinstance(api, httpx.AsyncClient)
-    store, uid = await _setup(sm)
-    async with sm() as s, s.begin():
-        await s.execute(update(User).where(User.id == uid).values(sun_sign="capricorn"))
-    black = await _product(sm, store, "Топ чёрный", feed_color="BLACK")
-    pink = await _product(sm, store, "Топ розовый", feed_color="PINK")
-    st = get_settings()
-    monkeypatch.setattr(st, "new_accent_enabled", False)
-    monkeypatch.setattr(st, "_new_accent_ids", frozenset({uid}))
-    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
     r = await api.get("/shop/feed", headers=h, params={"position": "main", "sign": "true"})
     ids = [it["id"] for it in r.json()["items"]]
     assert black in ids and pink not in ids
-
-
-def test_policy_version_marks_the_style_term() -> None:
-    """Гейт tester 21.10 (M-6): страницы со стилем отличимы в журнале выдачи."""
-    from app.services import feed_log
-
-    s = get_settings()
-    rev = s.feed_policy_rev
-    assert feed_log.policy_version("shop", live=True, s=s) == f"shop-v2-{rev}"
-    assert feed_log.policy_version("shop", live=True, s=s, style="sg") == f"shop-v2-{rev}+sg"
-    assert len(feed_log.policy_version("shop", live=True, s=s, style="sf")) <= 24

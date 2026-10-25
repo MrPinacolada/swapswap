@@ -78,7 +78,6 @@ def _jpeg() -> bytes:
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "shop_feed_enabled", True)
     monkeypatch.setattr(s, "wardrobe_enabled", True)
     monkeypatch.setattr(s, "phone_hash_salt", "test-salt")
@@ -131,7 +130,7 @@ async def _product(sm: SM, storage: MemoryStorageProvider, *, group: str = "DRES
         cat = await s.scalar(select(Category).where(Category.key == f"{group}_{group}"))
         if cat is None:
             s.add(
-                Category(key=f"{group}_{group}", name=group, base_price_points=9, group_key=group)
+                Category(key=f"{group}_{group}", name=group, group_key=group)
             )
         st = await s.scalar(select(ShopStore).where(ShopStore.connector_key == "admitad_a"))
         if st is None:

@@ -12,7 +12,6 @@ jest.mock('../../api/shop', () => ({
   unfavoriteProduct: (...a: unknown[]) => mockUnfavorite(...a),
 }));
 jest.mock('../telemetry', () => ({ track: jest.fn() }));
-jest.mock('../wardrobe', () => ({ WARDROBE_ENABLED: true }));
 jest.mock('../../store/shop', () => ({
   useShop: { getState: () => ({ dispatchUnseen: jest.fn() }) },
 }));

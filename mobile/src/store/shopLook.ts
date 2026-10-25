@@ -4,7 +4,6 @@ import { getShopLookCard } from '../api/shop';
 import { insertIndex } from '../lib/shopInserts';
 import { canLookToday, noteInsertShown } from '../lib/shopInsertQuota';
 import { track } from '../lib/telemetry';
-import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import type { ShopLookCard } from '../types/shopApi';
 
 /** Карточка образа не раньше этой по счёту карточки сессии (холст, правила карточки образа). */
@@ -75,7 +74,6 @@ export const useShopLook = create<ShopLookState>((set, get) => ({
   slot: null,
 
   noteSwipe: (ctx) => {
-    if (!WARDROBE_ENABLED) return; // без гардероба примерять негде — карточки нет
     const t = Date.now();
     const s = get();
     const fresh = s.lastSwipeAt === 0 || t - s.lastSwipeAt > SESSION_GAP_MS;

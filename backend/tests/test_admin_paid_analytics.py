@@ -2,8 +2,7 @@
 
 Данные собраны так, чтобы каждое число отличалось от соседнего: Android / iOS / неизвестная
 платформа, упёрлась и купила / упёрлась и не купила / не упёрлась, возврат части денег, старое
-событие за пределами 30 дней, а посевной аккаунт и учётка CRM — с тратами и оплатой, которых в
-ответе быть не должно.
+событие за пределами 30 дней, а учётка CRM — с оплатой, которой в ответе быть не должно.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from itertools import count
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.analytics_event import AnalyticsEvent
 from app.models.enums import CreditWallet, PaymentStatus, TryonCreditType
@@ -32,7 +32,6 @@ async def _user(
     phone: str,
     *,
     platform: str | None = None,
-    seed: bool = False,
     moderator: bool = False,
     free_looks_used: int = 0,
 ) -> int:
@@ -41,7 +40,6 @@ async def _user(
             phone=phone,
             district="Хамовники",
             last_platform=platform,
-            is_seed=seed,
             is_moderator=moderator,
             wardrobe_tryon_used=free_looks_used,
         )
@@ -152,10 +150,7 @@ async def test_paid_report_people_windows_packs(
     # D (платформа неизвестна): только получила.
     d = await _user(sm, "+79996201004")
     await _credits(sm, d, [(T.WELCOME_GRANT, 3)])
-    # Посев и учётка CRM: всё мимо отчёта.
-    seed = await _user(sm, "+79996201005", seed=True, platform="android")
-    await _credits(sm, seed, [(T.WELCOME_GRANT, 3), (T.SPEND, -1), (T.PURCHASE, 10)])
-    await _payment(sm, seed, "tryon_10", 249, PaymentStatus.SUCCEEDED)
+    # Учётка CRM: мимо отчёта.
     crm = await _user(sm, "admin:owner", platform="android", moderator=True)
     await _payment(sm, crm, "tryon_50", 890, PaymentStatus.SUCCEEDED)
 
@@ -214,12 +209,16 @@ async def test_paid_report_people_windows_packs(
     assert list(wallets) == ["tryon", "look"]
 
     tryon = wallets["tryon"]
-    assert tryon["free_rule"] == "3 на старте + 2 за бота (кроме Android)"
+    s = get_settings()
+    assert tryon["free_rule"] == (
+        f"{s.tryon_welcome_credits_2_0} на старте"
+        f" + {s.tryon_bot_bonus_credits} за бота (кроме Android)"
+    )
     people = {p["platform"]: p for p in tryon["people"]}
     assert list(people) == ["all", "android", "ios", "unknown"]
     assert people["all"] == {
         "platform": "all",
-        "granted_free": 4,  # A, B, C, D (посев не считается)
+        "granted_free": 4,  # A, B, C, D
         "used_free": 3,  # A, B, C
         "exhausted_free": 2,  # A (3 из 3), C (чистых 3 из 3)
         "on_zero_now": 1,  # C: A докупила

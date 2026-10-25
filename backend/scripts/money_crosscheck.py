@@ -8,7 +8,6 @@
 
     python scripts/money_crosscheck.py            # последние 6 месяцев
     MONTHS=3 python scripts/money_crosscheck.py   # другое окно
-    SEED=1 python scripts/money_crosscheck.py     # включить посевные аккаунты в счёт
 
 Если скрипт ещё не доехал деплоем — вставить содержимое файла в терминал как
 `PYTHONPATH=/app python - <<'EOF' … EOF`.
@@ -18,9 +17,8 @@
 выглядит неправдоподобно (2026-09-07: «Примерка образа» за сентябрь — 0), спорить нужно с сырыми
 строками, а не с формулой. Здесь они и печатаются — все источники рядом, по одному окну.
 
-ЧТО ИСКЛЮЧЕНО. Учётки CRM (`admin:*`) — всегда; посевные (`users.is_seed`) — если не задан
-`SEED=1`. Ровно как в сетке. События `analytics_events` анонимны (D-60), их по человеку не
-отфильтровать — они печатаются как есть, с пометкой.
+ЧТО ИСКЛЮЧЕНО. Учётки CRM (`admin:*`). Ровно как в сетке. События `analytics_events` анонимны
+(D-60), их по человеку не отфильтровать — они печатаются как есть, с пометкой.
 
 КАК ЧИТАТЬ. Месяц — календарный по Москве (`created_at = 31.08 21:30 UTC` — это сентябрь).
 «Образы вручную» считаются по дате СОЗДАНИЯ образа, а события прогона — по дате ПРОГОНА; если
@@ -28,7 +26,7 @@
 """
 
 # ruff: noqa: S608 — SQL собирается из ДВУХ фиксированных фрагментов (`excluded`: подзапрос по
-# константам, выбираемый булевым SEED; `MONTH`: имя колонки из литерала). Пользовательского ввода в
+# константам; `MONTH`: имя колонки из литерала). Пользовательского ввода в
 # строках нет, все даты и списки едут bind-параметрами. Тот же довод, что у alembic в pyproject.
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-# Корень проекта — в путь поиска модулей руками (см. `funnel_dump.py`): в образе проект скопирован
+# Корень проекта — в путь поиска модулей руками: в образе проект скопирован
 # папкой, и при запуске ФАЙЛОМ Python кладёт в sys.path[0] папку скрипта, а не /app. При вставке
 # через heredoc `__file__` нет вовсе — тогда корень берём из окружения или `/app`.
 _ROOT = (
@@ -119,57 +117,18 @@ def _bucket(rows: list[Any]) -> dict[str, int]:
 
 async def main() -> None:
     months = int(os.environ.get("MONTHS", "6"))
-    include_seed = os.environ.get("SEED", "") not in ("", "0")
     today = datetime.now(UTC).astimezone(MSK).date()
     window = _months(max(1, min(months, 24)), today)
     start = _start_utc(window[0])
-    # Учётки CRM — всегда мимо; посев — по флагу. Тот же критерий, что у сетки (префикс номера).
-    excluded = "SELECT id FROM users WHERE phone LIKE 'admin:%'" + (
-        "" if include_seed else " OR is_seed IS TRUE"
-    )
+    # Учётки CRM — мимо. Тот же критерий, что у сетки (префикс номера).
+    excluded = "SELECT id FROM users WHERE phone LIKE 'admin:%'"
     p = {"start": start}
     engine = create_async_engine(_resolve_url())
     rep = Report(window)
     print(f"Сверка «Деньги → Фичи» · окно {window[0]}…{window[-1]} · МСК · сегодня {today}")
-    print(f"посевные: {'включены' if include_seed else 'исключены'} · учётки CRM: исключены всегда")
+    print("учётки CRM: исключены")
 
     async with engine.connect() as conn:
-        # ── (a) проходы модерации: по attempts[].at, без text_only; без at — по items.created_at
-        items = (
-            await conn.execute(
-                text(
-                    "SELECT moderation_meta, created_at, coalesce(array_length(photos, 1), 0) "
-                    f"FROM items WHERE owner_id NOT IN ({excluded})"
-                )
-            )
-        ).all()
-        passes: dict[str, int] = {}
-        passes_no_at: dict[str, int] = {}
-        for meta, created_at, _photos in items:
-            for a in (meta or {}).get("attempts") or []:
-                if not isinstance(a, dict) or a.get("pass") == "text_only":
-                    continue
-                at = None
-                raw = a.get("at")
-                if isinstance(raw, str):
-                    try:
-                        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-                    except ValueError:
-                        at = None
-                if at is None:
-                    at = created_at
-                    target = passes_no_at
-                else:
-                    target = passes
-                if at.tzinfo is None:
-                    at = at.replace(tzinfo=UTC)
-                key = at.astimezone(MSK).strftime("%Y-%m")
-                target[key] = target.get(key, 0) + 1
-        rep.header("(a) Вещь в ленту — vision-проходы модерации (items.moderation_meta.attempts)")
-        rep.row("проходов по attempts[].at", passes)
-        rep.row("…из них без даты (по items.created_at)", passes_no_at)
-        rep.row("всего проходов", {m: passes.get(m, 0) + passes_no_at.get(m, 0) for m in window})
-
         # ── (b) примерка из ленты: строки tryon_results
         m_col = MONTH.format(col="created_at")
         rows = (
@@ -331,8 +290,7 @@ async def main() -> None:
             n = await conn.scalar(
                 text(
                     "SELECT count(DISTINCT u.id) FROM users u WHERE u.id IN ("
-                    "  SELECT owner_id FROM items WHERE created_at >= :s AND created_at < :e"
-                    "  UNION SELECT user_id FROM tryon_results "
+                    "  SELECT user_id FROM tryon_results "
                     "    WHERE created_at >= :s AND created_at < :e"
                     "  UNION SELECT user_id FROM looks WHERE created_at >= :s AND created_at < :e"
                     "  UNION SELECT user_id FROM wardrobe_items "
@@ -342,7 +300,7 @@ async def main() -> None:
                 bounds,
             )
             active[m] = int(n or 0)
-        rep.header("(i) Активные за месяц (union: вещи, примерки, образы, гардероб)")
+        rep.header("(i) Активные за месяц (union: примерки, образы, гардероб)")
         rep.row("людей", active)
 
         # ── (j) постоянные и версия схемы

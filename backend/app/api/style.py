@@ -21,7 +21,6 @@ from app.api.deps import (
     SessionDep,
     SessionmakerDep,
     StorageDep,
-    require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -47,9 +46,7 @@ from app.services.stylist import memory as stylist_memory
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter(
-    prefix="/style", tags=["style"], dependencies=[Depends(require_new_accent_enabled)]
-)
+router = APIRouter(prefix="/style", tags=["style"])
 images = APIRouter(prefix="/style", tags=["style"])
 
 

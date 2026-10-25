@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 
 import { getFavoritesUnseen, markFavoritesSeen } from '../api/shop';
-import { SHOP_FEED } from '../lib/shopFeed';
 import { unseenReduce } from '../lib/shopUnseen';
 import type { UnseenAction } from '../lib/shopUnseen';
 
@@ -13,7 +12,6 @@ import type { UnseenAction } from '../lib/shopUnseen';
  *   при следующем возвращении приложения на передний план показывает плашку «<Название> осталось
  *   в сохранённых, если передумаешь» (кадр 9). Один раз на уход: плашка забирает запись.
  *
- * Все действия — no-op при выключенном `SHOP_FEED`: сеть не дёргаем, бейдж не рисуем.
  */
 export interface ShopReturn {
   productId: number;
@@ -67,7 +65,6 @@ export const useShop = create<ShopState>((set, get) => ({
   reloadFeed: () => set({ feedReloadSeq: get().feedReloadSeq + 1 }),
   dispatchUnseen: (action) => set({ unseenCount: unseenReduce(get().unseenCount, action) }),
   refreshUnseen: async () => {
-    if (!SHOP_FEED) return;
     try {
       const count = await getFavoritesUnseen();
       set({ unseenCount: unseenReduce(get().unseenCount, { type: 'server', count }) });
@@ -76,7 +73,6 @@ export const useShop = create<ShopState>((set, get) => ({
     }
   },
   markSeen: () => {
-    if (!SHOP_FEED) return;
     if (get().unseenCount !== 0) set({ unseenCount: 0 });
     // Идемпотентно и fire-and-forget: гашение не должно зависеть от сети, а повтор безвреден.
     void markFavoritesSeen().catch(() => undefined);

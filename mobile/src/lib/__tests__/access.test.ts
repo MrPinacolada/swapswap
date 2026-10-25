@@ -48,10 +48,9 @@ describe('доступ на 30 дней (волна 6)', () => {
     expect(tryonsLeft(base)).toBe(5);
   });
 
-  it('пуши доступа ведут на «Сегодня» в 2.0', () => {
+  it('пуши доступа ведут на «Сегодня»', () => {
     for (const e of ['access:granted', 'access:ending', 'access:ended', 'access:revoked']) {
-      expect(routeForPush(e, 1, { newAccent: true })).toEqual({ kind: 'today' });
-      expect(routeForPush(e, 1, { newAccent: false })).toEqual({ kind: 'feed' });
+      expect(routeForPush(e, 1)).toEqual({ kind: 'today' });
     }
   });
 });

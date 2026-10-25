@@ -27,11 +27,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.enums import ItemStatus
-from app.models.item import Item
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services.storage import MemoryStorageProvider
 
 # Полный валидный блок — тот же «синие широкие джинсы», что в test_visual_attrs.py.
 _FULL: dict[str, Any] = {
@@ -72,34 +69,10 @@ async def _user(sm: async_sessionmaker, phone: str) -> int:
 
 async def _category(sm: async_sessionmaker) -> int:
     async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES")
+        c = Category(key="DRESSES", name="Платья", group_key="DRESSES")
         s.add(c)
         await s.flush()
         return c.id
-
-
-async def _feed_item(
-    sm: async_sessionmaker,
-    storage: MemoryStorageProvider,
-    owner_id: int,
-    category_id: int,
-    moderation_meta: dict[str, Any] | None,
-) -> int:
-    key = "items/attrsrc.jpg"
-    await storage.put(key, _jpeg(), "image/jpeg")
-    async with sm() as s, s.begin():
-        it = Item(
-            owner_id=owner_id,
-            category_id=category_id,
-            photos=[key],
-            title="Платье",
-            status=ItemStatus.ACTIVE,
-            district="Хамовники",
-            moderation_meta=moderation_meta,
-        )
-        s.add(it)
-        await s.flush()
-        return it.id
 
 
 async def _stored_attrs(sm: async_sessionmaker, wardrobe_id: int) -> dict[str, Any] | None:
@@ -229,65 +202,3 @@ async def test_own_without_field_stays_null(
 # ── FEED_ITEM: снапшот из moderation_meta ────────────────────────────────────────────────────
 
 
-async def test_feed_import_snapshots_moderation_attrs(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    mem_storage: MemoryStorageProvider,
-    enable_wardrobe: None,
-) -> None:
-    """Импорт из ленты забирает блок из item.moderation_meta['visual_attrs'] — тем же движением,
-    что фото и заголовок (снимок, независимый от судьбы исходной вещи)."""
-    owner = await _user(sm, "+79996660011")
-    taker = await _user(sm, "+79996660012")
-    cid = await _category(sm)
-    item = await _feed_item(
-        sm, mem_storage, owner, cid, {"gender": "female", "visual_attrs": _FULL}
-    )
-    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
-    assert r.status_code == 201, r.text
-    stored = await _stored_attrs(sm, r.json()["id"])
-    assert stored is not None
-    assert stored["color_primary"] == "BLUE"
-    assert stored["style_tags"] == ["CASUAL", "MINIMAL"]
-
-
-async def test_feed_import_revalidates_legacy_meta(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    mem_storage: MemoryStorageProvider,
-    enable_wardrobe: None,
-) -> None:
-    """meta переживает форматы вердиктов годами — легаси-мусор в блоке не протекает в колонку:
-    снапшот идёт через тот же parse_visual_attrs, мусорная ось умирает своя, валидная едет."""
-    owner = await _user(sm, "+79996660013")
-    taker = await _user(sm, "+79996660014")
-    cid = await _category(sm)
-    item = await _feed_item(
-        sm,
-        mem_storage,
-        owner,
-        cid,
-        {"visual_attrs": {"color_primary": "BLUE", "length": "EXTRA_GALACTIC"}},
-    )
-    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
-    assert r.status_code == 201, r.text
-    stored = await _stored_attrs(sm, r.json()["id"])
-    assert stored is not None
-    assert stored["color_primary"] == "BLUE"
-    assert stored["length"] is None
-
-
-async def test_feed_import_without_attrs_stays_null(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    mem_storage: MemoryStorageProvider,
-    enable_wardrobe: None,
-) -> None:
-    """Вещь до §12.2 (meta без блока / meta нет вовсе) импортируется как раньше, блок NULL."""
-    owner = await _user(sm, "+79996660015")
-    taker = await _user(sm, "+79996660016")
-    cid = await _category(sm)
-    item = await _feed_item(sm, mem_storage, owner, cid, None)
-    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
-    assert r.status_code == 201, r.text
-    assert await _stored_attrs(sm, r.json()["id"]) is None

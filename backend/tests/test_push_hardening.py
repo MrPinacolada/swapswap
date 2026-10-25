@@ -17,10 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.security import create_access_token
-from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.user import User
-from app.services import deal_service, push_copy, push_service
+from app.services import push_copy, push_service
 from app.services.push import PushOutcome, PushPayload, PushResult
 
 
@@ -260,56 +259,6 @@ def test_quiet_seconds_left_points_at_the_morning() -> None:
     )
 
 
-async def test_quiet_hours_do_not_burn_the_reminder_guard(
-    sm: async_sessionmaker[AsyncSession],
-    push_live: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Гард лестницы напоминаний ставится НА СЕМЬ СУТОК и до отправки. Пуш, попавший в
-    22:00–09:00, отбрасывается — и гард сгорал вхолостую, то есть напоминание не приходило уже
-    никогда. Тихие часы значат «не будить ночью», а не «удалить сообщение»."""
-    from app.workers import deal_timeout
-
-    # Тот же клиент Valkey, что подменён автоюз-фикстурой `_push_redis`: глобальный async-
-    # синглтон не переживает смену event loop между тестами.
-    redis = push_service.redis
-    monkeypatch.setattr(deal_timeout, "redis", redis)
-    monkeypatch.setattr(push_service, "is_quiet", lambda *_a, **_kw: True)
-    push_service.set_test_provider(_Recorder(PushResult(PushOutcome.SENT, status=200)))
-    uid = await _user(sm, "+79994440005", tokens=(("quiet-tok", "fcm"),))
-    key = deal_service.reminder_guard_key(4242, 4)
-    await redis.set(key, "1", ex=7 * 86_400)
-    outcome = await push_service.notify(
-        sm, user_ids=[uid], event_type="deal:reminder", entity_id=4242, dedup="4"
-    )
-    assert outcome.sent == 0 and outcome.quiet == 1
-    await deal_timeout._defer_guard(key, outcome)
-    ttl = await redis.ttl(key)
-    # Верхняя граница — сутки: точный срок зависит от часа прогона, а проверяем мы ровно то,
-    # что гард УКОРОЧЕН с недели до ближайшего утра. Само вычисление часа — отдельным тестом.
-    assert 0 < ttl <= 24 * 3600, "гард обязан дожить только до утра, а не до следующей недели"
-
-
-async def test_reminder_guard_survives_a_delivered_push(
-    sm: async_sessionmaker[AsyncSession], push_live: None
-) -> None:
-    """Обратная сторона: доставленный пуш гард НЕ укорачивает, иначе напоминание пришло бы
-    дважды."""
-    from app.workers import deal_timeout
-
-    redis = push_service.redis
-    push_service.set_test_provider(_Recorder(PushResult(PushOutcome.SENT, status=200)))
-    uid = await _user(sm, "+79994440006", tokens=(("loud-tok", "fcm"),))
-    key = deal_service.reminder_guard_key(4343, 4)
-    await redis.set(key, "1", ex=7 * 86_400)
-    outcome = await push_service.notify(
-        sm, user_ids=[uid], event_type="deal:reminder", entity_id=4343, dedup="4"
-    )
-    assert outcome.sent == 1
-    await deal_timeout._defer_guard(key, outcome)
-    assert await redis.ttl(key) > 12 * 3600
-
-
 # ── согласие: отзыв не имеет права падать на длинном `platform` ──────────────────────────────
 
 
@@ -405,62 +354,6 @@ async def test_invalid_token_is_pruned_and_others_survive(
 
 
 # ── воркер: сгоревшая по таймауту сделка уведомляет обе стороны ──────────────────────────────
-
-
-async def test_worker_cancel_still_notifies_both_sides(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_live: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Правка адресата в REST-ветке `/cancel` не имеет права задеть ветку воркера: там
-    инициатора нет, сделку закрыло время, и обе стороны узнают об этом впервые."""
-    from app.models.category import Category
-    from app.models.enums import ItemCondition, ItemStatus, PointsTxType
-    from app.models.item import Item
-    from app.services.points_service import apply_ledger_entry, atomic
-    from app.workers import deal_timeout
-
-    rec = _Recorder(PushResult(PushOutcome.SENT, status=200))
-    push_service.set_test_provider(rec)
-    giver = await _user(sm, "+79994440011", tokens=(("wg", "fcm"),))
-    receiver = await _user(sm, "+79994440012", tokens=(("wr", "fcm"),))
-    async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9)
-        s.add(c)
-        await s.flush()
-        it = Item(
-            owner_id=giver,
-            category_id=c.id,
-            photos=["items/x.jpg"],
-            title="Платье",
-            status=ItemStatus.ACTIVE,
-            condition=ItemCondition.GOOD,
-            price_points=7,
-            district="Хамовники",
-        )
-        s.add(it)
-        await s.flush()
-        item_id = it.id
-    async with atomic(sm) as s:
-        await apply_ledger_entry(
-            s,
-            user_id=receiver,
-            tx_type=PointsTxType.SIGNUP_BONUS,
-            amount=9,
-            idempotency_key=f"seed:{receiver}",
-        )
-    deal = int((await api.post(f"/items/{item_id}/request", headers=_auth(receiver))).json()["id"])
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(Deal)
-            .where(Deal.id == deal)
-            .values(created_at=datetime.now(UTC) - timedelta(hours=99))
-        )
-    rec.calls.clear()
-    monkeypatch.setattr(deal_timeout, "SessionFactory", sm)
-    await deal_timeout.run_deal_timeouts({})
-    assert sorted(tok for tok, _p in rec.calls) == ["wg", "wr"]
 
 
 def test_flattened_p8_is_rebuilt_not_rejected() -> None:

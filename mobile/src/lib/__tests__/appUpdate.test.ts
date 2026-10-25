@@ -13,7 +13,6 @@
  */
 let osName = 'android';
 let runtime: string | null = '0.1.0';
-let lastPath: string | null = null;
 let response: unknown = null;
 let apiThrows = false;
 const opened: string[] = [];
@@ -42,14 +41,12 @@ jest.mock('expo-updates', () => ({
 jest.mock('../../api/client', () => ({
   __esModule: true,
   api: (path: string) => {
-    lastPath = path;
     if (apiThrows) return Promise.reject(new Error('network'));
     return Promise.resolve(response);
   },
 }));
 
 import {
-  checkAppUpdate,
   checkUpdateWall,
   decideUpdate,
   decideWall,
@@ -62,59 +59,12 @@ import {
 beforeEach(() => {
   osName = 'android';
   runtime = '0.1.0';
-  lastPath = null;
   response = { latest: '0.1.1', url: 'https://store.example/app' };
   apiThrows = false;
   opened.length = 0;
   marketFails = false;
 });
 
-describe('checkAppUpdate — показывать или нет', () => {
-  it('показывает на Android, когда версия в магазине новее установленной', async () => {
-    const upd = await checkAppUpdate();
-    expect(upd).toEqual({ latest: '0.1.1', url: 'https://store.example/app' });
-    expect(lastPath).toBe('/app/version?platform=android');
-  });
-
-  it('показывает на iOS — там автообновления ждать можно бесконечно', async () => {
-    // Прежняя версия отсекала iOS первой же строкой: плашка существовала ради APK.
-    osName = 'ios';
-    const upd = await checkAppUpdate();
-    expect(upd).toEqual({ latest: '0.1.1', url: 'https://store.example/app' });
-    expect(lastPath).toBe('/app/version?platform=ios');
-  });
-
-  it('молчит на равной и более новой установленной версии', async () => {
-    response = { latest: '0.1.0', url: 'https://store.example/app' };
-    expect(await checkAppUpdate()).toBeNull();
-    response = { latest: '0.0.9', url: 'https://store.example/app' };
-    expect(await checkAppUpdate()).toBeNull();
-  });
-
-  it('пустая версия с бэка гасит плашку у всех разом (единственный выключатель)', async () => {
-    response = { latest: '', url: '' };
-    expect(await checkAppUpdate()).toBeNull();
-    osName = 'ios';
-    expect(await checkAppUpdate()).toBeNull();
-  });
-
-  it('молчит без runtimeVersion — дев-клиент и Expo Go сравнивать не с чем', async () => {
-    runtime = null;
-    expect(await checkAppUpdate()).toBeNull();
-    expect(lastPath).toBeNull(); // и в сеть за этим не ходит
-  });
-
-  it('молчит, если ручка не ответила (сеть, 404 у старого бэка, 500)', async () => {
-    apiThrows = true;
-    expect(await checkAppUpdate()).toBeNull();
-  });
-
-  it('не показывает плашку там, где обновлять нечего (web/desktop)', async () => {
-    osName = 'web';
-    expect(await checkAppUpdate()).toBeNull();
-    expect(lastPath).toBeNull();
-  });
-});
 
 describe('decideUpdate — ссылка', () => {
   it('пустой url с бэка плашку не гасит: ведём в магазин по умолчанию', () => {

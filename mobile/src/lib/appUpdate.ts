@@ -135,20 +135,6 @@ export function wallStoreUrl(): string | null {
   return platform ? STORE_URL[platform] : null;
 }
 
-/** Спрашивает бэк про последнюю нативную сборку СВОЕЙ платформы. */
-export async function checkAppUpdate(): Promise<AppUpdate | null> {
-  const platform = currentPlatform();
-  if (!platform) return null;
-  const current = Updates.runtimeVersion;
-  if (!current) return null;
-  try {
-    const out = await api<AppUpdate>(`/app/version?platform=${platform}`);
-    return decideUpdate(current, platform, out);
-  } catch {
-    return null; // сеть/404/500 — не наша забота, плашка просто не покажется
-  }
-}
-
 /**
  * Открывает карточку приложения в магазине. На Android сперва пробуем `market://` (открывается
  * само приложение Play, без промежуточного браузера), а веб-ссылка с бэка остаётся фолбэком —

@@ -254,7 +254,7 @@ async def test_cron_zodiac_post_waits_for_pending_daily_look(
     async with sm() as s:
         d = await s.get(AutopostPost, daily)
         assert d is not None and d.status == "draft"  # образ дня так и не ушёл
-    assert scheduling.deal_yields_to_look(scheduling.msk_at(today, 11), look_pending=True)
+    assert scheduling.yields_to_look(scheduling.msk_at(today, 11), look_pending=True)
     assert out != "ok" and seen == [], out  # ожидание: рубрика ждёт образ дня, как сделка
 
 

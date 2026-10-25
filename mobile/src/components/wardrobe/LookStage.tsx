@@ -387,12 +387,9 @@ interface GarmentProps {
   animated: boolean; // full mode only — compact thumbnails are static
   reduce: boolean;
   wrapStyle?: StyleProp<ViewStyle>;
-  showGivenChip: boolean;
   /** D-98 стаггер: задержка входа по слою (0 = мгновенно). Ненулевая только на первом
    * наполнении сцены — при добавлении одной вещи задержка читалась бы лагом. */
   delay?: number;
-  /** Слой едет под платьем → «Отдана» переезжает в видимую нижнюю полосу хвоста. */
-  chipAnchor?: 'top' | 'bottom';
   /** D-98 R4: «+N» на последней нарисованной мелочи — остальные не исчезают молча. */
   badge?: string;
   /** Плавный сдвиг слоя при смене состава (платье приехало → низ съезжает вниз). */
@@ -408,8 +405,7 @@ interface GarmentProps {
   onRaise?: (id: number) => void;
 }
 
-/** One garment on the stage: keyed Animated.View (toss in / drop out) around the posed cutout.
- * given_away → dimmed photo + a tiny «Отдана» chip stamped on its corner (full mode). */
+/** One garment on the stage: keyed Animated.View (toss in / drop out) around the posed cutout. */
 function Garment({
   item,
   size,
@@ -418,9 +414,7 @@ function Garment({
   animated,
   reduce,
   wrapStyle,
-  showGivenChip,
   delay = 0,
-  chipAnchor = 'top',
   badge,
   layout,
   place = null,
@@ -464,15 +458,10 @@ function Garment({
       >
         <Img
           uri={item.photo}
-          style={[{ width: size, height: size }, item.given_away ? styles.givenPhoto : null]}
+          style={{ width: size, height: size }}
           contentFit="contain"
           recyclingKey={`ls-${item.id}`}
         />
-        {item.given_away && showGivenChip ? (
-          <View style={chipAnchor === 'bottom' ? styles.givenChipLow : styles.givenChip}>
-            <Text style={styles.givenChipText}>Отдана</Text>
-          </View>
-        ) : null}
         {badge != null ? (
           <View style={styles.plusBadge}>
             <Text style={styles.plusBadgeText}>{badge}</Text>
@@ -770,7 +759,6 @@ export function LookStage({
               delay={stagger ? LAYER_DELAY.OUTERWEAR : 0}
               layout={colLayout}
               wrapStyle={{ zIndex: zOf(outerwear.id, Z.outer) }}
-              showGivenChip={showChip}
             />
           ) : null}
           {column.map((m, i) => {
@@ -795,8 +783,6 @@ export function LookStage({
                 delay={stagger ? (LAYER_DELAY[m.slot] ?? 0) : 0}
                 layout={colLayout}
                 wrapStyle={{ zIndex: zOf(m.item.id, m.z) }}
-                chipAnchor={m.slot === 'BOTTOM' && dress != null ? 'bottom' : 'top'}
-                showGivenChip={showChip}
               />
             );
           })}
@@ -831,7 +817,6 @@ export function LookStage({
               reduce={reduce}
               delay={stagger ? LAYER_DELAY.FOOTWEAR : 0}
               wrapStyle={{ zIndex: zOf(footwear.id, Z.ground) }}
-              showGivenChip={showChip}
             />
           ) : null}
 
@@ -876,7 +861,6 @@ export function LookStage({
                 // молча съедать вещи образа нельзя (та же болезнь, что «платье соло»).
                 badge={i === small.length - 1 && hiddenSmalls > 0 ? `+${hiddenSmalls}` : undefined}
                 wrapStyle={{ zIndex: zOf(it.id, Z.ground) }}
-                showGivenChip={false}
               />
             );
           })}
@@ -944,29 +928,6 @@ const styles = StyleSheet.create({
     zIndex: Z.seam,
   },
   footWrap: { position: 'absolute', alignItems: 'center' },
-  givenPhoto: { opacity: 0.45 },
-  givenChip: {
-    position: 'absolute',
-    top: 2,
-    right: -6,
-    backgroundColor: 'rgba(39,33,40,0.82)', // ink @ 0.82
-    borderRadius: radius.pill,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    transform: [{ rotate: '-16deg' }],
-  },
-  givenChipText: { fontFamily: font.semibold, fontSize: 10, color: color.white },
-  // Низ под платьем: чип переезжает в видимую полосу хвоста, иначе его не видно вообще.
-  givenChipLow: {
-    position: 'absolute',
-    bottom: 2,
-    right: -6,
-    backgroundColor: 'rgba(39,33,40,0.82)',
-    borderRadius: radius.pill,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    transform: [{ rotate: '-16deg' }],
-  },
   plusBadge: {
     position: 'absolute',
     bottom: -6,

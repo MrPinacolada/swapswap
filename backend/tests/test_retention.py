@@ -13,30 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.chat_message import ChatMessage
-from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import (
-    BgStatus,
-    DealStatus,
-    InteractionOutcome,
-    ItemStatus,
-    TasteSeason,
-    WardrobeSourceType,
-)
-from app.models.favorite import Favorite
-from app.models.item import Item
-from app.models.item_interaction import ItemInteraction
-from app.models.swipe_left import SwipeLeft
+from app.models.enums import BgStatus, ShopInteractionOutcome, TasteSeason, WardrobeSourceType
+from app.models.shop_interaction import ShopInteraction
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
 from app.models.wardrobe_item import WardrobeItem
-from app.services import account_service, swipe_service
+from app.services import account_service
 from app.services.storage import MemoryStorageProvider
-from app.workers import feed_ranking as feed_worker
 from app.workers import retention
-from app.workers.moderation import sweep_stuck_wardrobe_bg
+from app.workers.wardrobe import sweep_stuck_wardrobe_bg
 
 
 def _auth(uid: int) -> dict[str, str]:
@@ -53,7 +40,7 @@ async def _user(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
 
 async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
     async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9)
+        c = Category(key="DRESSES", name="Платья")
         s.add(c)
         await s.flush()
         return c.id
@@ -62,123 +49,10 @@ async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
 # ───────────────────────────── lifecycle anchors (D-32) ─────────────────────────────
 
 
-async def test_lifecycle_stamps_activated_and_terminal(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    uid = await _user(sm, "+79993330001")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=uid, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-    async with sm() as s, s.begin():
-        item = await s.get(Item, item.id)
-        assert item is not None and item.activated_at is None and item.terminal_at is None
-        item.status = ItemStatus.ACTIVE
-    async with sm() as s:
-        item = await s.get(Item, item.id)
-        assert item is not None and item.activated_at is not None  # first activation stamped
-        first_activated = item.activated_at
-    async with sm() as s, s.begin():
-        item = await s.get(Item, item.id)
-        item.status = ItemStatus.REJECTED
-    async with sm() as s:
-        item = await s.get(Item, item.id)
-        assert item is not None and item.terminal_at is not None
-        assert item.activated_at == first_activated  # not reset
-    # Resubmit (REJECTED → PENDING) clears terminal_at so it isn't purged.
-    async with sm() as s, s.begin():
-        item = await s.get(Item, item.id)
-        item.status = ItemStatus.PENDING
-    async with sm() as s:
-        item = await s.get(Item, item.id)
-        assert item is not None and item.terminal_at is None
-
-
-async def test_lifecycle_stamps_deal_cancelled(sm: async_sessionmaker[AsyncSession]) -> None:
-    g = await _user(sm, "+79993330010")
-    r = await _user(sm, "+79993330011")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=g, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-        await s.flush()
-        deal = Deal(item_id=item.id, giver_id=g, receiver_id=r, status=DealStatus.REQUESTED)
-        s.add(deal)
-    async with sm() as s, s.begin():
-        deal = await s.get(Deal, deal.id)
-        assert deal is not None and deal.cancelled_at is None
-        deal.status = DealStatus.CANCELLED
-    async with sm() as s:
-        deal = await s.get(Deal, deal.id)
-        assert deal is not None and deal.cancelled_at is not None
-
-
 # ───────────────────────────── photo purge (D-32) ─────────────────────────────
 
 
-async def test_photo_purge_window_and_idempotent(
-    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
-) -> None:
-    uid = await _user(sm, "+79993330020")
-    cid = await _category(sm)
-    await mem_storage.put("items/old.jpg", b"x", "image/jpeg")
-    await mem_storage.put("items/recent.jpg", b"y", "image/jpeg")
-    now = datetime.now(UTC)
-    async with sm() as s, s.begin():
-        old = Item(
-            owner_id=uid,
-            category_id=cid,
-            photos=["items/old.jpg"],
-            title="old",
-            status=ItemStatus.HANDED_OVER,
-        )
-        recent = Item(
-            owner_id=uid,
-            category_id=cid,
-            photos=["items/recent.jpg"],
-            title="new",
-            status=ItemStatus.REJECTED,
-        )
-        s.add_all([old, recent])
-        await s.flush()
-        old.terminal_at = now - timedelta(days=8)  # past the 7d window
-        recent.terminal_at = now - timedelta(days=2)  # still inside
-    n = await retention.purge_item_photos(sm, mem_storage, days=7, batch=50)
-    assert n == 1
-    async with sm() as s:
-        assert (await s.get(Item, old.id)).photos == []
-        assert (await s.get(Item, recent.id)).photos == ["items/recent.jpg"]
-    assert "items/old.jpg" not in mem_storage.store
-    assert await retention.purge_item_photos(sm, mem_storage, days=7, batch=50) == 0  # idempotent
-
-
 # ───────────────────────────── chat purge (D-32) ─────────────────────────────
-
-
-async def test_chat_purge_window_and_idempotent(sm: async_sessionmaker[AsyncSession]) -> None:
-    g = await _user(sm, "+79993330030")
-    r = await _user(sm, "+79993330031")
-    cid = await _category(sm)
-    now = datetime.now(UTC)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=g, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-        await s.flush()
-        old = Deal(
-            item_id=item.id,
-            giver_id=g,
-            receiver_id=r,
-            status=DealStatus.COMPLETED,
-            receiver_confirmed_at=now - timedelta(days=91),
-        )
-        s.add(old)
-        await s.flush()
-        s.add(ChatMessage(deal_id=old.id, sender_id=g, text="привет"))
-    storage = MemoryStorageProvider()
-    n = await retention.purge_chats(sm, storage, days=90, hard_max_days=365, batch=100)
-    assert n == 1
-    # idempotent (no messages left)
-    assert await retention.purge_chats(sm, storage, days=90, hard_max_days=365, batch=100) == 0
 
 
 # ───────────────────────────── phone pseudonymization (D-32) ─────────────────────────────
@@ -191,38 +65,6 @@ def _settings() -> Settings:
         phone_pseudonymize_days=30,
         phone_hash_ttl_days=365,
     )
-
-
-async def test_phone_pseudonymize_window_and_profile_null(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    now = datetime.now(UTC)
-    async with sm() as s, s.begin():
-        u = User(
-            phone="+79993330040",
-            name="Аня",
-            avatar_url="http://a",
-            city="moscow",
-            deleted_at=now - timedelta(days=31),
-        )
-        s.add(u)
-        await s.flush()
-        s.add(DeviceToken(user_id=u.id, token="tok", platform="fcm"))
-        uid = u.id
-    n = await retention.pseudonymize_phones(sm, settings=_settings())
-    assert n == 1
-    async with sm() as s:
-        u = await s.get(User, uid)
-        assert u is not None and u.phone.startswith("pseudo:") and u.name is None and u.city is None
-        # Device tokens of a deleted account are dropped.
-        assert await s.scalar(text("SELECT count(*) FROM device_tokens")) == 0
-    # Fresh deletion (29d) is NOT pseudonymized.
-    async with sm() as s, s.begin():
-        s.add(User(phone="+79993330041", deleted_at=now - timedelta(days=29)))
-    await retention.pseudonymize_phones(sm, settings=_settings())
-    async with sm() as s:
-        fresh = await s.scalar(text("SELECT phone FROM users WHERE phone = '+79993330041'"))
-        assert fresh == "+79993330041"  # untouched
 
 
 async def test_phone_hash_purged_after_ttl(sm: async_sessionmaker[AsyncSession]) -> None:
@@ -254,88 +96,6 @@ async def test_delete_account_blocks_auth_and_idempotent(
         assert u is not None and u.deleted_at is not None and u.name is None
 
 
-async def test_delete_account_purges_item_geo(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """M2 (security-audit / D-43): deleting an account nulls the private pickup point on the user's
-    pinned items immediately (not only whenever the retention purge_precise_geo eventually fires),
-    so the true home-area coordinate never lingers."""
-    uid = await _user(sm, "+79993330070")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(
-            owner_id=uid,
-            category_id=cid,
-            photos=["a.jpg"],
-            title="x",
-            status=ItemStatus.ACTIVE,
-            geo_pinned=True,
-            lat=55.76,
-            lon=37.62,
-        )
-        s.add(item)
-        await s.flush()
-        iid = item.id
-    assert (await api.delete("/users/me", headers=_auth(uid))).status_code == 204
-    async with sm() as s:
-        it = await s.get(Item, iid)
-        assert it is not None and it.geo_pinned is False and it.lat is None and it.lon is None
-
-
-async def test_delete_account_closes_open_items(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """BA-gap fix: deleting an account retires its still-open items (→ REJECTED) so a deleted
-    account's giveaways leave the feed and can't spawn a deal with an absent giver. An already
-    terminal item (HANDED_OVER) is left untouched.
-
-    B-85: `terminal_at` проверяется отдельно. Закрытие идёт массовым `update()`, а слушатель
-    `models/lifecycle.py` сидит на `before_flush` и видит только ORM-присваивания — то есть на
-    этом пути не срабатывал вовсе, вопреки комментарию в коде. Якорь оставался NULL, а
-    `purge_item_photos` берёт строки строго по `terminal_at IS NOT NULL`: фото вещей удалившегося
-    аккаунта не покрывались ретеншном НИКОГДА."""
-    uid = await _user(sm, "+79993330080")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        active = Item(
-            owner_id=uid, category_id=cid, photos=["a.jpg"], title="x", status=ItemStatus.ACTIVE
-        )
-        done = Item(
-            owner_id=uid,
-            category_id=cid,
-            photos=["b.jpg"],
-            title="y",
-            status=ItemStatus.HANDED_OVER,
-        )
-        s.add_all([active, done])
-        await s.flush()
-        aid, did = active.id, done.id
-    assert (await api.delete("/users/me", headers=_auth(uid))).status_code == 204
-    async with sm() as s:
-        a = await s.get(Item, aid)
-        d = await s.get(Item, did)
-        assert a is not None and a.status == ItemStatus.REJECTED  # open item retired
-        assert a.terminal_at is not None  # B-85: якорь ретеншна проставлен явно
-        assert d is not None and d.status == ItemStatus.HANDED_OVER  # terminal stays as-is
-
-
-async def test_delete_account_blocked_by_live_deal(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    g = await _user(sm, "+79993330060")
-    r = await _user(sm, "+79993330061")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(
-            owner_id=g, category_id=cid, photos=["a.jpg"], title="x", status=ItemStatus.RESERVED
-        )
-        s.add(item)
-        await s.flush()
-        s.add(Deal(item_id=item.id, giver_id=g, receiver_id=r, status=DealStatus.AGREED))
-    resp = await api.delete("/users/me", headers=_auth(g))
-    assert resp.status_code == 409 and resp.json()["error"] == "active_deal_exists"
-
-
 async def test_consent_survives_physical_user_deletion(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -359,30 +119,6 @@ async def test_consent_survives_physical_user_deletion(
         row = await s.scalar(text("SELECT user_id FROM user_consents WHERE consent_version='1.0'"))
         cnt = await s.scalar(text("SELECT count(*) FROM user_consents"))
         assert cnt == 1 and row is None  # survives, user_id nulled
-
-
-async def test_chat_purge_admin_giver_dispute(sm: async_sessionmaker[AsyncSession]) -> None:
-    """QS-H3 (B-65): a dispute resolved for the GIVER (admin_resolve outcome=giver) → COMPLETED with
-    BOTH receiver_confirmed_at AND cancelled_at NULL. purge_chats must still delete its (mod-
-    read, most sensitive) transcript — anchored on disputed_at. Previously it was never purged."""
-    g = await _user(sm, "+79993330090")
-    r = await _user(sm, "+79993330091")
-    cid = await _category(sm)
-    now = datetime.now(UTC)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=g, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-        await s.flush()
-        deal = Deal(item_id=item.id, giver_id=g, receiver_id=r, status=DealStatus.COMPLETED)
-        s.add(deal)
-        await s.flush()
-        deal.disputed_at = now - timedelta(days=91)  # disputed + resolved long ago
-        assert deal.receiver_confirmed_at is None and deal.cancelled_at is None  # the H3 shape
-        s.add(ChatMessage(deal_id=deal.id, sender_id=g, text="спор о передаче"))
-    n = await retention.purge_chats(
-        sm, MemoryStorageProvider(), days=90, hard_max_days=365, batch=100
-    )
-    assert n == 1  # purged via the disputed_at fallback anchor (was 0 before the fix)
 
 
 @pytest.mark.asyncio
@@ -437,20 +173,12 @@ async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> 
 @pytest.mark.parametrize(
     "field",
     [
-        "chat_hard_max_days",
-        "chat_purge_days",
-        "chat_photo_purge_days",
-        "chat_photo_orphan_days",
-        "photo_purge_days",
         "phone_pseudonymize_days",
         "phone_hash_ttl_days",
-        "swipe_left_retention_days",
         "analytics_session_retention_days",
         # D-183: снятие привязки событий к человеку — тот же предикат `created_at < now - N`.
         "analytics_actor_retention_days",
         "feedback_retention_days",
-        "pickup_request_retention_days",
-        "pickup_request_max_age_days",
         "tryon_src_orphan_hours",
         "tryon_orphan_grace_hours",
         # Ревью правок 2026-08-20: окно журнала модератора (D-113) приехало ПОСЛЕ H-3 и в этот
@@ -517,7 +245,7 @@ async def test_run_retention_isolates_a_failing_pass(
     """M-10: `run_retention` была плоской цепочкой `await` без единого try/except.
 
     Сбой ЛЮБОГО прохода (икота S3, таймаут БД) обрывал все следующие — включая
-    `pseudonymize_phones`, `purge_feedback`, `purge_pickup_requests`. Молча: финальный `_log.info`
+    `pseudonymize_phones` и `purge_feedback`. Молча: финальный `_log.info`
     просто не выполнялся, и в тот день ПД жили дольше опубликованной политики без единого сигнала.
 
     Это entrypoint крона — он бежит ночью, без человека. Тестов у него не было вообще.
@@ -529,17 +257,17 @@ async def test_run_retention_isolates_a_failing_pass(
         raise RuntimeError("S3 икнул")
 
     async def later(*a: object, **kw: object) -> int:
-        ran.append("phones")
+        ran.append("feedback")
         return 7
 
-    monkeypatch.setattr(retention, "purge_item_photos", boom)  # ПЕРВЫЙ проход
-    monkeypatch.setattr(retention, "pseudonymize_phones", later)  # сильно ПОЗЖЕ по цепочке
+    monkeypatch.setattr(retention, "pseudonymize_phones", boom)  # ПЕРВЫЙ проход
+    monkeypatch.setattr(retention, "purge_feedback", later)  # сильно ПОЗЖЕ по цепочке
 
     result = await retention.run_retention({"storage": mem_storage})
 
-    assert ran == ["phones"], "падение первого прохода отменило последующие"
-    assert result["photos"] == retention._FAILED  # отличимо от «0 строк подошло»
-    assert result["phones"] == 7
+    assert ran == ["feedback"], "падение первого прохода отменило последующие"
+    assert result["phones"] == retention._FAILED  # отличимо от «0 строк подошло»
+    assert result["feedback"] == 7
 
 
 async def test_run_retention_reports_failure_distinctly_from_zero(
@@ -571,8 +299,8 @@ async def test_the_orphan_sweep_does_not_stand_before_the_pd_passes(
 
     Именно так это здесь и воспроизведено: отмена, а не `RuntimeError`. Свип листает весь префикс
     `tryon/`, где композиты копятся месяцами (он судит по ссылкам, а не по возрасту), то есть он
-    самый вероятный кандидат съесть остаток бюджета. За ним стояли четыре прохода со своими
-    ПД-обязательствами — `feedback`, `admin_audit`, `wardrobes`, `pickup_requests`, — и цена их
+    самый вероятный кандидат съесть остаток бюджета. За ним стояли проходы со своими
+    ПД-обязательствами — `feedback`, `admin_audit`, `wardrobes`, — и цена их
     пропуска это сутки хранения чужих телефонов и свободного текста сверх опубликованной политики.
     """
     import asyncio
@@ -591,7 +319,6 @@ async def test_the_orphan_sweep_does_not_stand_before_the_pd_passes(
         ("purge_feedback", "feedback"),
         ("purge_admin_audit", "admin_audit"),
         ("purge_deleted_user_wardrobes", "wardrobes"),
-        ("purge_pickup_requests", "pickup_requests"),
     ):
         monkeypatch.setattr(retention, name, _recorder(label))
 
@@ -603,7 +330,7 @@ async def test_the_orphan_sweep_does_not_stand_before_the_pd_passes(
     with pytest.raises(asyncio.CancelledError):
         await retention.run_retention({"storage": mem_storage})
 
-    assert ran == ["feedback", "admin_audit", "wardrobes", "pickup_requests"], (
+    assert ran == ["feedback", "admin_audit", "wardrobes"], (
         f"свип сирот съел бюджет раньше ПД-проходов, успели только {ran}"
     )
 
@@ -811,24 +538,18 @@ async def test_run_retention_actually_invokes_every_pass(
         return _fake
 
     passes = {
-        "purge_item_photos": "photos",
-        "purge_precise_geo": "geo",
-        "purge_chat_photos": "chat_photos",
-        "purge_chats": "chats",
-        "purge_orphan_chat_photos": "chat_photo_orphans",
         "pseudonymize_phones": "phones",
-        "cleanup_swipe_lefts": "swipe_lefts",
         "purge_session_analytics": "analytics",
         "purge_orphan_tryon_src": "tryon_src_orphans",
         "purge_orphan_tryon_composites": "tryon_composite_orphans",
         "purge_orphan_tryon_videos": "tryon_video_orphans",
         "purge_feedback": "feedback",
-        "purge_pickup_requests": "pickup_requests",
         "purge_moodboard": "moodboard",  # D-182
         "purge_orphan_moodboard_photos": "moodboard_photo_orphans",
         "purge_admin_audit": "admin_audit",
         "purge_deleted_user_wardrobes": "wardrobes",
         "purge_deleted_user_signals": "deleted_user_signals",
+        "purge_darom_transfers": "darom_transfers",  # m20: журнал переноса вещей Даром
         "purge_shop_out_intents": "shop_out_intents",
         "purge_shop_interactions": "shop_interactions",
         "null_stale_shop_positions": "shop_interaction_positions",
@@ -903,7 +624,7 @@ async def test_orphan_tryon_composites_go_but_referenced_frames_stay(
     uid = await _user(sm, "+79997770101")
     async with sm() as s, s.begin():
         s.add(Look(user_id=uid, tryon_result_key="tryon/look.jpg"))
-        s.add(TryOnResult(user_id=uid, item_id=None, result_key="tryon/single.jpg"))
+        s.add(TryOnResult(user_id=uid, result_key="tryon/single.jpg"))
 
     for key in ("tryon/look.jpg", "tryon/single.jpg", "tryon/lost.jpg", "tryon/just-now.jpg"):
         await mem_storage.put(key, b"frame", "image/jpeg")
@@ -955,8 +676,8 @@ async def test_a_failing_composite_sweep_does_not_take_the_passes_after_it(
     """Свип кадров примерки стоит в СЕРЕДИНЕ цепочки — двенадцатым из шестнадцати.
 
     Он ходит в хранилище, то есть падает от той же икоты S3, что и соседи, а после него идут
-    четыре прохода с собственными ПД-обязательствами: `feedback` (D-72), `admin_audit` (D-113),
-    `wardrobes` (находка HIGH 2026-08-19) и `pickup_requests`. Не будь изоляции, один сбой
+    проходы с собственными ПД-обязательствами: `feedback` (D-72), `admin_audit` (D-113) и
+    `wardrobes` (находка HIGH 2026-08-19). Не будь изоляции, один сбой
     оставлял бы их всех непрогнанными на сутки — и в логе это выглядело бы как один упавший джоб.
 
     Изоляция общая (`_pass`, M-10) и заводить её отдельно не пришлось — но новый проход внесён в
@@ -980,17 +701,15 @@ async def test_a_failing_composite_sweep_does_not_take_the_passes_after_it(
     monkeypatch.setattr(retention, "purge_feedback", _spy("feedback", 1))
     monkeypatch.setattr(retention, "purge_admin_audit", _spy("admin_audit", 2))
     monkeypatch.setattr(retention, "purge_deleted_user_wardrobes", _spy("wardrobes", 3))
-    monkeypatch.setattr(retention, "purge_pickup_requests", _spy("pickup_requests", 4))
 
     result = await retention.run_retention({"storage": mem_storage})
 
     assert result["tryon_composite_orphans"] == retention._FAILED
-    assert ran == ["feedback", "admin_audit", "wardrobes", "pickup_requests"], (
+    assert ran == ["feedback", "admin_audit", "wardrobes"], (
         "падение свипа кадров примерки унесло проходы, идущие за ним"
     )
     assert result["feedback"] == 1
     assert result["wardrobes"] == 3
-    assert result["pickup_requests"] == 4
 
 
 async def test_shortening_the_body_photo_window_does_not_eat_paid_frames(
@@ -1035,269 +754,11 @@ async def test_shortening_the_body_photo_window_does_not_eat_paid_frames(
 # ───────── сырьё/агрегат вкуса и закладки удалённых аккаунтов (гейт-прогон 2026-08-30) ─────────
 
 
-async def _signal_rows(sm: async_sessionmaker[AsyncSession], uid: int) -> tuple[int, int, int]:
-    """(item_interactions, user_category_taste, favorites) этого юзера."""
-    async with sm() as s:
-        counts = []
-        for model in (ItemInteraction, UserCategoryTaste, Favorite):
-            n = await s.scalar(select(func.count()).select_from(model).where(model.user_id == uid))
-            counts.append(n or 0)
-    return counts[0], counts[1], counts[2]
-
-
-async def _seed_signals(
-    sm: async_sessionmaker[AsyncSession], uid: int, item_id: int, *, n: int = 3
-) -> None:
-    async with sm() as s, s.begin():
-        for _ in range(n):
-            s.add(
-                ItemInteraction(
-                    user_id=uid,
-                    item_id=item_id,
-                    category_key="DRESSES",
-                    group_key="DRESSES",
-                    outcome=InteractionOutcome.SKIP,
-                )
-            )
-        s.add(
-            UserCategoryTaste(
-                user_id=uid,
-                category_key="DRESSES",
-                season=TasteSeason.WINTER,
-                season_year=2025,
-                group_key="DRESSES",
-                favorite_rate=0.7,
-                skip_rate=0.3,
-                sample_count=n,
-                zoom_rate=0.0,
-            )
-        )
-        s.add(Favorite(user_id=uid, item_id=item_id))
-
-
-async def test_deleted_user_signals_purged_alive_untouched(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """HIGH (гейт-прогон 2026-08-30): сырьё вкуса, агрегат вкуса и закладки удалившегося жили
-    бессрочно. `ondelete="CASCADE"` на всех трёх FK не срабатывает НИКОГДА — удаление аккаунта
-    мягкое, строка `users` остаётся; в `retention.py` этих таблиц не было вовсе."""
-    gone = await _user(sm, "+79993339001")
-    alive = await _user(sm, "+79993339002")
-    owner = await _user(sm, "+79993339003")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-        await s.flush()
-        item_id = item.id
-    await _seed_signals(sm, gone, item_id)
-    await _seed_signals(sm, alive, item_id)
-    async with sm() as s, s.begin():
-        u = await s.get(User, gone)
-        assert u is not None
-        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
-
-    purged = await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30)
-
-    assert purged == 5  # 3 сырья + 1 срез вкуса + 1 закладка
-    assert await _signal_rows(sm, gone) == (0, 0, 0)
-    assert await _signal_rows(sm, alive) == (3, 1, 1)  # живой не задет
-    # Идемпотентность: повторный прогон не находит ничего и ничего не ломает.
-    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
-    assert await _signal_rows(sm, alive) == (3, 1, 1)
-
-
-async def test_deleted_user_signals_respect_grace_window(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """Grace — то же окно, что у псевдонимизации телефона и гардероба: пока `/auth/reactivate`
-    может вернуть аккаунт, его лента и закладки неприкосновенны (иначе человек восстанавливается
-    в пустоту, и починить это нечем)."""
-    fresh = await _user(sm, "+79993339011")
-    owner = await _user(sm, "+79993339012")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-        await s.flush()
-        item_id = item.id
-    await _seed_signals(sm, fresh, item_id)
-    async with sm() as s, s.begin():
-        u = await s.get(User, fresh)
-        assert u is not None
-        u.deleted_at = datetime.now(UTC) - timedelta(days=5)  # внутри grace
-
-    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
-    assert await _signal_rows(sm, fresh) == (3, 1, 1)
-
-
-async def test_deleted_user_signals_batched_beyond_one_page(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """Батч меньше объёма → цикл обязан пройти несколько раз (item_interactions — будущая
-    крупнейшая таблица, одиночный DELETE тут образцом не годится, §12.1)."""
-    gone = await _user(sm, "+79993339021")
-    owner = await _user(sm, "+79993339022")
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        item = Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x")
-        s.add(item)
-        await s.flush()
-        item_id = item.id
-    await _seed_signals(sm, gone, item_id, n=7)
-    async with sm() as s, s.begin():
-        u = await s.get(User, gone)
-        assert u is not None
-        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
-
-    assert await retention.purge_deleted_user_signals(sm, batch=2, grace_days=30) == 9
-    assert await _signal_rows(sm, gone) == (0, 0, 0)
-
-
 # ───────── кумулятивный числитель «мимо» (аудит прод-логов 2026-09-01) ─────────
 #
 # Ретеншн `swipe_lefts` (7 суток, в строках `user_id`) и ночной пересчёт `left_count` вместе
 # обнуляли числитель штрафа за отказы каждую неделю — при знаменателе `impressions`, который не
 # режется ничем. Вещь, которую все листают мимо, со временем всплывала обратно наверх.
-
-
-async def _item_with_lefts(
-    sm: async_sessionmaker[AsyncSession], *, old: int, fresh: int, phone_seed: int
-) -> tuple[int, list[int]]:
-    """ACTIVE-вещь + `old` протухших «мимо» и `fresh` свежих. `left_count` выставлен так, как его
-    оставил бы быстрый путь (`swipe_service.skip` инкрементит на каждый реальный insert)."""
-    owner = await _user(sm, f"+7999{phone_seed:07d}")
-    cid = await _category(sm)
-    stale_at = datetime.now(UTC) - timedelta(days=8)
-    viewers: list[int] = []
-    async with sm() as s, s.begin():
-        item = Item(
-            owner_id=owner,
-            category_id=cid,
-            photos=["a.jpg"],
-            title="x",
-            status=ItemStatus.ACTIVE,
-            left_count=old + fresh,
-        )
-        s.add(item)
-        await s.flush()
-        for i in range(old + fresh):
-            viewer = User(phone=f"+7998{phone_seed:04d}{i:03d}", name="Аня", city="moscow")
-            s.add(viewer)
-            await s.flush()
-            viewers.append(viewer.id)
-            row = SwipeLeft(user_id=viewer.id, item_id=item.id)
-            if i < old:
-                row.created_at = stale_at  # явный сет подавляет server_default
-            s.add(row)
-        return item.id, viewers
-
-
-async def _counters(sm: async_sessionmaker[AsyncSession], item_id: int) -> tuple[int, int, int]:
-    """(left_count, left_count_archived, живых строк swipe_lefts)."""
-    async with sm() as s:
-        item = await s.get(Item, item_id)
-        assert item is not None
-        live = await s.scalar(
-            select(func.count()).select_from(SwipeLeft).where(SwipeLeft.item_id == item_id)
-        )
-        return item.left_count, item.left_count_archived, live or 0
-
-
-async def test_cleanup_swipe_lefts_keeps_left_count_after_heal(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """Главный регресс: строки удалены, а числитель штрафа НЕ просел.
-
-    До правки `heal_feed_counters` считал `left_count` из уже обрезанной таблицы и возвращал 1
-    вместо 3 — при `impressions`, которые не режутся ничем, штраф таял сам собой.
-    """
-    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100001)
-    assert await _counters(sm, item_id) == (3, 0, 3)
-
-    assert await retention.cleanup_swipe_lefts(sm, days=7) == 2  # унесены только протухшие
-    assert await _counters(sm, item_id) == (3, 2, 1)
-
-    async with sm() as s, s.begin():
-        await feed_worker.heal_feed_counters(s)
-    # 2 архивных + 1 живой. Ключевое — что НЕ 1.
-    assert await _counters(sm, item_id) == (3, 2, 1)
-
-
-async def test_cleanup_swipe_lefts_does_not_double_count(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """Идемпотентность: аккумулятор append-only, второго шанса ошибиться быть не должно.
-
-    Защита не от ключа, а от предиката — учтённые строки удалены тем же стейтментом, поэтому
-    следующий прогон их не видит. Проверяем и повторный прогон, и повторный heal (он тоже
-    выполняется каждую ночь и обязан быть чистым пересчётом).
-    """
-    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100002)
-    assert await retention.cleanup_swipe_lefts(sm, days=7) == 2
-
-    for _ in range(2):
-        assert await retention.cleanup_swipe_lefts(sm, days=7) == 0  # брать больше нечего
-        async with sm() as s, s.begin():
-            await feed_worker.heal_feed_counters(s)
-        assert await _counters(sm, item_id) == (3, 2, 1)
-
-
-async def test_live_left_increment_survives_the_archive(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """Быстрый путь (`swipe_service.skip`, +1 на реальный insert) и аккумулятор складываются, а не
-    спорят: новый «мимо» после архивации даёт 4, а ночной пересчёт это подтверждает.
-
-    Заодно закрыт откат (`reclaim`): он снимает ЖИВУЮ строку (окно возврата 72ч короче ретеншна в
-    7 суток, так что архивной ему не достать) и честно уводит счётчик обратно к 3, не ниже архива.
-    """
-    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100003)
-    assert await retention.cleanup_swipe_lefts(sm, days=7) == 2
-
-    latecomer = await _user(sm, "+79995100399")
-    async with sm() as s, s.begin():
-        await swipe_service.skip(s, user_id=latecomer, item_id=item_id)
-    assert await _counters(sm, item_id) == (4, 2, 2)  # быстрый путь: 3 → 4
-
-    async with sm() as s, s.begin():
-        await feed_worker.heal_feed_counters(s)
-    assert await _counters(sm, item_id) == (4, 2, 2)  # пересчёт согласен с быстрым путём
-
-    async with sm() as s, s.begin():
-        await swipe_service.reclaim(s, user_id=latecomer, item_id=item_id, within_hours=72)
-    assert await _counters(sm, item_id) == (3, 2, 1)  # откат не проваливается сквозь архив
-    async with sm() as s, s.begin():
-        await feed_worker.heal_feed_counters(s)
-    assert await _counters(sm, item_id) == (3, 2, 1)
-
-
-async def test_archive_skips_lefts_before_manual_approve_reset(
-    sm: async_sessionmaker[AsyncSession],
-) -> None:
-    """M5 (аудит ленты 2026-09-25): ручное одобрение обнуляет толпу (`feed_reset_at`). Протухшие
-    «мимо», поставленные ДО одобрения, удаляются, но в аккумулятор не идут — иначе ночь
-    возвращала бы одобренной вещи прежний числитель и автоскрытие срабатывало бы снова."""
-    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100004)
-    async with sm() as s, s.begin():
-        item = await s.get(Item, item_id)
-        assert item is not None
-        item.feed_reset_at = datetime.now(UTC) - timedelta(days=7, hours=12)  # между 8д и 7д
-        item.left_count = 0
-    viewer = await _user(sm, "+79995100499")
-    async with sm() as s, s.begin():
-        # Один протухший «мимо» ПОСЛЕ одобрения (7,2 суток назад) — он в аккумулятор идёт.
-        s.add(
-            SwipeLeft(
-                user_id=viewer,
-                item_id=item_id,
-                created_at=datetime.now(UTC) - timedelta(days=7, hours=5),
-            )
-        )
-    assert await retention.cleanup_swipe_lefts(sm, days=7) == 3
-    async with sm() as s, s.begin():
-        await feed_worker.heal_feed_counters(s)
-    assert await _counters(sm, item_id) == (2, 1, 1)  # архив 1 (после сброса) + 1 живой
 
 
 # ── Security 21.09: H-1 (shop_favorites/shop_swipes_left ушедших) и M-4 (subid 12 мес) ────────
@@ -1511,3 +972,127 @@ async def test_delete_account_wipes_intents_and_both_taste_tables_immediately(
     async with sm() as s:
         u = await s.get(User, uid)
     assert u is not None and u.deleted_at is not None
+
+
+async def test_phone_pseudonymize_window_and_profile_null(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        u = User(
+            phone="+79993330040",
+            name="Аня",
+            city="moscow",
+            deleted_at=now - timedelta(days=31),
+        )
+        s.add(u)
+        await s.flush()
+        s.add(DeviceToken(user_id=u.id, token="tok", platform="fcm"))
+        uid = u.id
+    n = await retention.pseudonymize_phones(sm, settings=_settings())
+    assert n == 1
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.phone.startswith("pseudo:") and u.name is None and u.city is None
+        # Device tokens of a deleted account are dropped.
+        assert await s.scalar(text("SELECT count(*) FROM device_tokens")) == 0
+    # Fresh deletion (29d) is NOT pseudonymized.
+    async with sm() as s, s.begin():
+        s.add(User(phone="+79993330041", deleted_at=now - timedelta(days=29)))
+    await retention.pseudonymize_phones(sm, settings=_settings())
+    async with sm() as s:
+        fresh = await s.scalar(text("SELECT phone FROM users WHERE phone = '+79993330041'"))
+        assert fresh == "+79993330041"  # untouched
+
+
+async def _signal_rows(sm: async_sessionmaker[AsyncSession], uid: int) -> tuple[int, int]:
+    """(shop_interactions, user_category_taste) этого юзера."""
+    async with sm() as s:
+        counts = []
+        for model in (ShopInteraction, UserCategoryTaste):
+            n = await s.scalar(select(func.count()).select_from(model).where(model.user_id == uid))
+            counts.append(n or 0)
+    return counts[0], counts[1]
+
+
+async def _seed_signals(sm: async_sessionmaker[AsyncSession], uid: int, *, n: int = 3) -> None:
+    async with sm() as s, s.begin():
+        for _ in range(n):
+            s.add(
+                ShopInteraction(
+                    user_id=uid,
+                    outcome=ShopInteractionOutcome.SKIP,
+                    lane="ADULT",
+                    category_key="DRESSES",
+                    group_key="DRESSES",
+                )
+            )
+        s.add(
+            UserCategoryTaste(
+                user_id=uid,
+                category_key="DRESSES",
+                season=TasteSeason.WINTER,
+                season_year=2025,
+                group_key="DRESSES",
+                favorite_rate=0.7,
+                skip_rate=0.3,
+                sample_count=n,
+                zoom_rate=0.0,
+            )
+        )
+
+
+async def _gone(sm: async_sessionmaker[AsyncSession], uid: int, days: int) -> None:
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=days)
+
+
+async def test_deleted_user_signals_purged_alive_untouched(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """HIGH (гейт-прогон 2026-08-30): журнал решений и агрегат вкуса удалившегося жили бессрочно.
+    `ondelete="CASCADE"` не срабатывает НИКОГДА — удаление аккаунта мягкое, строка `users`
+    остаётся."""
+    gone = await _user(sm, "+79993339001")
+    alive = await _user(sm, "+79993339002")
+    await _seed_signals(sm, gone)
+    await _seed_signals(sm, alive)
+    await _gone(sm, gone, 31)
+
+    purged = await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30)
+
+    assert purged == 4  # 3 решения + 1 срез вкуса
+    assert await _signal_rows(sm, gone) == (0, 0)
+    assert await _signal_rows(sm, alive) == (3, 1)  # живой не задет
+    # Идемпотентность: повторный прогон не находит ничего и ничего не ломает.
+    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
+    assert await _signal_rows(sm, alive) == (3, 1)
+
+
+async def test_deleted_user_signals_respect_grace_window(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace — то же окно, что у псевдонимизации телефона и гардероба: пока `/auth/reactivate`
+    может вернуть аккаунт, его лента неприкосновенна (иначе человек восстанавливается в пустоту,
+    и починить это нечем)."""
+    fresh = await _user(sm, "+79993339011")
+    await _seed_signals(sm, fresh)
+    await _gone(sm, fresh, 5)  # внутри grace
+
+    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
+    assert await _signal_rows(sm, fresh) == (3, 1)
+
+
+async def test_deleted_user_signals_batched_beyond_one_page(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Батч меньше объёма → цикл обязан пройти несколько раз (журнал решений — крупнейшая
+    таблица, одиночный DELETE тут образцом не годится, §12.1)."""
+    gone = await _user(sm, "+79993339021")
+    await _seed_signals(sm, gone, n=7)
+    await _gone(sm, gone, 31)
+
+    assert await retention.purge_deleted_user_signals(sm, batch=2, grace_days=30) == 8
+    assert await _signal_rows(sm, gone) == (0, 0)

@@ -389,13 +389,6 @@ async def _notify(
     settings = get_settings()
     metrics = _Metrics()
 
-    if not settings.darom_enabled and push_copy.is_darom(event_type):
-        # Волна 7 (2.2): один замок на все пути Даром-пушей — API, вердикты CRM, задачи модерации.
-        # Флаг выключают в день закрытия Даром (волна 8); до него пуши живых сделок нужны.
-        metrics.add("push_send:darom_off", event_type=event_type)
-        await metrics.flush(sm)
-        return NotifyResult()
-
     if settings.push_provider != "live":
         # Троттлим: этот счётчик пишется на КАЖДОЕ пуш-достойное событие, пока фича выключена
         # (сегодняшнее состояние прода), каждый раз своей транзакцией, а ретеншн серверные

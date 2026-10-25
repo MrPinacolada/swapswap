@@ -1,9 +1,8 @@
-"""Liquidity-funnel analytics (D-34). First-party events: no raw user_id, no PD in props
-(enforced here, fail-loud). City-level geo is allowed. The 72h-liquidity cohort is computed by
-SQL over the production tables (see `liquidity_cohort_sql`), not from this stream.
+"""First-party analytics (D-34/D-60). Events: no raw user_id, no PD in props (enforced here,
+fail-loud). City-level geo is allowed.
 
 `emit()` inserts one row into the CALLER's transaction — the event is committed iff the
-business action commits (no phantom events from a rolled-back swipe/deal).
+business action commits (no phantom events from a rolled-back action).
 
 D-183 (аналитика v2, амендмент D-34/D-60/D-125): строка может нести ЧЕЛОВЕКА — псевдоним
 `actor_id` = HMAC(`ANALYTICS_ACTOR_KEY`, user_id). Считает его только сервер (`emit(actor=…)`),
@@ -32,7 +31,7 @@ from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.user import User, is_admin_phone
 from app.schemas.shop import SHOP_OUT_ENTRIES
-from app.services import activity, push_copy
+from app.services import push_copy
 
 # Keys that would make an event ПД — forbidden in props (152-ФЗ «обезличенном виде», Цель-6).
 _FORBIDDEN_PROP_KEYS = frozenset(
@@ -225,7 +224,7 @@ DETACH_VALUES: dict[str, Any] = {
 }
 #: Что вырезается из props строки с человеком (security 12.10): товар и магазин рядом с
 #: человеком и временем — это тот же уход в магазин, что лежит в `shop_out_clicks` с меткой
-#: партнёра. Даромовский `item_id` остаётся: у Даром нет партнёрской цепочки.
+#: партнёра.
 ACTOR_STRIPPED_PROPS = frozenset({"product_id", "store_id"})
 
 
@@ -349,8 +348,6 @@ def emit(
     event_type: str,
     *,
     session_id: str | None = None,
-    item_id: int | None = None,
-    deal_id: int | None = None,
     props: dict[str, Any] | None = None,
     actor: int | None = None,
     launch_id: str | None = None,
@@ -384,8 +381,6 @@ def emit(
             AnalyticsEvent(
                 event_type=event_type,
                 session_id=None,
-                item_id=item_id,
-                deal_id=deal_id,
                 props=_strip_for_actor(props),
                 actor_id=actor_col,
                 actor_kv=ACTOR_KV,
@@ -400,8 +395,6 @@ def emit(
         AnalyticsEvent(
             event_type=event_type,
             session_id=session_id,
-            item_id=item_id,
-            deal_id=deal_id,
             props=props,
         )
     )
@@ -418,11 +411,8 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         "client:session_end",
         "client:screen_view",
         "client:feed_opened",
-        "client:deck_exhausted",
-        "client:kids_mode_toggled",
         "client:tap",
         "client:tryon_viewed",
-        "client:undo",
         # §3.3: показ ленты «Сегодня» с её СОСТОЯНИЕМ (`props.state`, плюс `props.count` для
         # ready). Без него не узнать даже базового распределения состояний — а не зная его, нельзя
         # судить ни о текстах, ни о пороге отсева. Отдельное событие, а не `screen_view`: экран
@@ -465,15 +455,6 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # окупается ли категория до того, как её начнут глушить.
         "client:push_opened",  # props: {event_type}
         "client:push_registered",  # props: {platform}
-        # ── «Корешок» — заявка «Хочу забрать» прямо из ленты после свайпа вправо (2026-09-03) ──
-        # Одно событие с `props.event` вместо десятка типов: воронка корешка читается одним
-        # GROUP BY. `event` ∈ shown | claimed | dismissed | replaced | taken | already_sent |
-        # insufficient | name_required | error | cancelled; `first` (bool) — показ с развёрнутой
-        # подсказкой первого раза (`request_hint_seen` был false); `shown_ms` (int) — сколько
-        # корешок провисел; `reason` ∈ timeout | keep | swipe | close | nav | reset — ТОЛЬКО у
-        # dismissed. Значения — свободные строки, серверного enum'а нет (как у push_primer).
-        # ПД не несёт: ни id вещи, ни текста, ни чисел баланса.
-        "client:claim_stub",  # props: {event, first, shown_ms, reason?}
         # D-172: плашка над лентой въехала (после ~10 с листания, owner 2026-10-01). ЗНАМЕНАТЕЛЬ
         # к тапам `push_banner` / `update_banner`: без него доля тапов не считается. `banner` ∈
         # push | update, `action` ∈ primer | settings (только у push). ПД не несёт.
@@ -515,20 +496,6 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # props: state, items_bucket, own_bucket, shop_bucket, variant;
         # с D-170 (variant `b`) ещё segment и looks_bucket.
         "client:wardrobe_home",
-        # D-142: воронка разбора одним типом события — образец `client:claim_stub`, вся воронка
-        # читается одним GROUP BY по `props.event`. Серверного enum'а под props нет (валидируются
-        # только `screen` и `tap.target`), поэтому словарь значений фиксируется здесь, иначе
-        # опечатка клиента будет невидима и потеряется молча.
-        #
-        #   event = opened  — вход на экран; props: {deck_size, own_total}
-        #   event = give    — решение «отдаю даром»; props: {position} (номер карточки в сессии)
-        #   event = ended   — итог; props: {seen, kept, given, undos, exhausted, reason, pile,
-        #                     duration_sec}, reason ∈ finished | closed | filled
-        #
-        # Три вещи знает ТОЛЬКО клиент, и на сервере их нет физически: сколько карточек показали,
-        # что человек решил «отдаю» (стопка локальная и до публикации на сервер не уходит) и чем
-        # сессия кончилась. Остальное сервер добирает сам — см. `wardrobe_reviewed` ниже.
-        "client:wardrobe_sort",
         # D-130: исход СЪЁМКИ при заведении вещи в шкаф (`AddWardrobeSheet.tsx`). Мобилка шлёт с
         # 11.09, а список не знал — три дропа `unknown_event_type` в логах 03–17.09 (разбор
         # 2026-09-17), то есть метрика «камера не открывается» не писалась вовсе.
@@ -608,13 +575,10 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         #   client:tryon_photo_picked — выбрано фото для примерки; props: {source, subject}
         #   client:look_tryon_result_viewed — человек увидел результат примерки образа;
         #                          props: {partial} (часть вещей не легла)
-        #   client:chat_open     — открыт чат сделки; props: {role} (кем человек в этой сделке)
-        # Плюс таргет `kids_chip` у `client:tap` (чип Kids в ленте Даром — до волны 2 он прятался в
-        # `kids_mode_toggled`) и счётчики свайпов по лентам в `client:session_end`.
+        # Плюс счётчики свайпов по лентам в `client:session_end`.
         "client:product_open",
         "client:tryon_photo_picked",
         "client:look_tryon_result_viewed",
-        "client:chat_open",
     }
 )
 
@@ -715,23 +679,6 @@ SERVER_SHOP_EVENTS = frozenset(
 # пишет CRM, и любые строки учёток `admin:%`.
 SERVER_ACTOR_EVENTS = frozenset(
     {
-        "swipe_right",
-        "swipe_left",
-        "deal_requested",
-        "deal_accepted",
-        "deal_declined",
-        "deal_cancelled",
-        "deal_completed",
-        "giver_confirmed",
-        "deal_condition_ok",
-        "deal_condition_mismatch",
-        "item_uploaded",
-        "item_withdrawn",
-        "tryon_no_credits",
-        "tryon_started",
-        "tryon_succeeded",
-        "tryon_failed",
-        "tryon_spend",
         "tryon_purchase_initiated",
         "tryon_purchase_completed",
         "look_tryon_no_credits",
@@ -743,10 +690,8 @@ SERVER_ACTOR_EVENTS = frozenset(
         "shop_favorite_add",
         "shop_favorite_remove",
         "shop_search",
-        "feed_loaded",
         "shop_feed_loaded",
         "onboarding_completed",
-        "chat_photo_sent",
         # SWAP 2.0, волна 1 (§5.4): образ дня без вещи магазина — знаменатель цели ≥ 95 %.
         "catalog_fill",
         # Волна 4 (9.3): ответ Нити и сбой — p95, доля ошибок, доля образов с магазином;
@@ -792,37 +737,15 @@ CLIENT_PREAUTH_PROP_KEYS = frozenset({"screen", "platform"})
 CLIENT_SCREENS = frozenset(
     {
         "Feed",
-        "Give",
         "Favorites",
-        # D-147: экран «Свопы» (сделки, вынесенные из «Избранного» в лоток). Заведён 16.09,
-        # дропался как unknown_screen четыре раза за первые сутки (разбор логов 2026-09-17), и
-        # тест `test_screen_allowlist_covers_the_whole_navigation` это поймал — ровно для этого
-        # он и читает навигатор, а не копию списка.
-        "Swaps",
         "Profile",
-        "MyItems",
-        "EditItem",  # D-114: правка вещи — отдельный роут поверх «Моих вещей»
-        "PublicProfile",
-        "DealChat",
         "EventDetail",
         "Onboarding",
         # D-66: гардероб, образы и композер.
         "Wardrobe",
         "Looks",
         "LookComposer",
-        # D-137 «Витрина»: черновик публикации из шкафа и полноэкранная сессия разбора. Оба —
-        # ОТДЕЛЬНЫЕ роуты поверх таба (по образцу `EditItem`), а не параметры таба `Give`: иначе
-        # открытый черновик затирал бы недописанную вещь (капкан описан в шапке UploadItemScreen).
-        # Отсюда и строки здесь: без них экраны моста молча дропались бы как `unknown_screen` — то
-        # есть ровно у той поверхности, ради которой всё и делалось.
-        "WardrobeGive",
-        "WardrobeSort",
         "ConsentGate",
-        # Сверка 18.08 по логам прода: дропались `BlockedUsers` и `Feedback`. Но чинить по одному
-        # найденному имени бессмысленно — экран приходит АВТОМАТИЧЕСКИ из имени роута
-        # (`App.tsx`, onStateChange), значит список обязан покрывать ВСЮ навигацию, а не то, что
-        # успели посетить за сутки. Поэтому добрано сразу по `RootNavigator`.
-        "BlockedUsers",
         "Feedback",
         # D-128: форма нового обращения — отдельный маршрут, и без строки здесь воронка
         # «написать ещё» молча дропалась бы как unknown_screen (тот же промах, что уже ловили
@@ -849,7 +772,6 @@ CLIENT_SCREENS = frozenset(
 # payment-CTA и чужих профилей — trust-рамка).
 CLIENT_TAP_TARGETS = frozenset(
     {
-        "upload_start",
         "filter_open",
         # Поиск в ленте магазинов (02.10): лупа в шапке, чип полосы уточнений, разделитель стадии.
         "search_open",
@@ -857,7 +779,6 @@ CLIENT_TAP_TARGETS = frozenset(
         "search_divider_more",
         "search_divider_stay",
         "event_banner",
-        "chat_open",
         "tryon_open",
         "look_tryon_open",  # §4.1: пилюля «Примерить» в композере образа (та же trust-рамка)
         "profile_open",
@@ -972,10 +893,6 @@ CLIENT_TAP_TARGETS = frozenset(
         # нового экрана шлют уже известные таргеты с полем `source` (`daily_compose` / header,
         # `daily_own_open` / looks_grid, `look_build_from_item` / looks_empty).
         "wardrobe_segment",
-        # ── D-183, волна 2: чип Kids в ленте Даром. До волны 2 его нажатие уезжало только в
-        # `kids_mode_toggled` вместе со сменой режима, и чип от переключения ленты было не
-        # отличить. Смена самой ленты — `client:feed_switch`.
-        "kids_chip",
     }
 )
 # Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.
@@ -1034,7 +951,7 @@ def _closed(keys: dict[str, _Rule], more: dict[str, _Rule] | None = None) -> Pro
     return PropSchema(keys, frozenset(keys))
 
 
-_FEEDS = frozenset({"shop", "kids", "free"})
+_FEEDS = frozenset({"shop", "kids"})
 #: Счётчики (свайпы, вещи, карточки): целые от нуля, потолок — тот же, что у формы props.
 _COUNT = _Int(0, 10_000_000)
 _MS = _Int(0, _MS_MAX)
@@ -1093,18 +1010,12 @@ CLIENT_TAP_PROPS: dict[str, dict[str, _Rule]] = {
         "to": frozenset({"looks", "items"}),
         "looks": _COUNT,
     },
-    # Волна 2: чип Kids в ленте Даром; `on` — необязательный (включила или сняла).
-    "kids_chip": {"on": _BOOL},
 }
 
 CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
-    # Единственное событие, кормящее KPI: счётчики захода. `sw_*` — свайпы по лентам (волна 2):
-    # прежние `swipes_take` / `swipes_skip` считают только Даром, и старые бандлы шлют только их.
+    # Единственное событие, кормящее KPI: счётчики захода. `sw_*` — свайпы по лентам (волна 2).
     "client:session_end": PropSchema(
         {
-            "swipes_take": _COUNT,
-            "swipes_skip": _COUNT,
-            "feed_mode": frozenset({"all", "kids"}),
             "screens_visited_count": _COUNT,
             "duration_sec": _MS,
             "media_retry": _COUNT,
@@ -1113,17 +1024,13 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
             # событие (вне диапазона = дроп), а с ним длительность и экраны.
             "sw_shop": _COUNT,
             "sw_kids": _COUNT,
-            "sw_free": _COUNT,
         }
     ),
     "client:screen_view": PropSchema({"screen": CLIENT_SCREENS}, frozenset({"screen"})),
     "client:feed_opened": PropSchema({}),
-    "client:deck_exhausted": PropSchema({}),
-    "client:kids_mode_toggled": PropSchema({"on": _BOOL}),
     # Поля сверх `target` — по таргету, `CLIENT_TAP_PROPS`.
     "client:tap": PropSchema({"target": CLIENT_TAP_TARGETS}, frozenset({"target"})),
     "client:tryon_viewed": PropSchema({}),
-    "client:undo": PropSchema({}),  # старые бандлы: кнопки «Вернуть» нет с 14.08
     "client:daily_seen": PropSchema(
         {
             "state": frozenset(
@@ -1170,28 +1077,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
     # каталоге получил бы запасной текст, так что каталог — полный список.
     "client:push_opened": PropSchema({"event_type": push_copy.known_event_types()}),
     "client:push_registered": PropSchema({"platform": frozenset({"android", "ios"})}),
-    "client:claim_stub": PropSchema(
-        {
-            "event": frozenset(
-                {
-                    "shown",
-                    "claimed",
-                    "dismissed",
-                    "replaced",
-                    "taken",
-                    "already_sent",
-                    "insufficient",
-                    "name_required",
-                    "error",
-                    "cancelled",
-                }
-            ),
-            "first": _BOOL,
-            "shown_ms": _MS,
-            "reason": frozenset({"timeout", "keep", "swipe", "close", "nav", "reset"}),
-            # `mode` нет: вид один, а у старых бандлов поле вырезается как незнакомое.
-        }
-    ),
     "client:banner_shown": PropSchema(
         {"banner": frozenset({"push", "update"}), "action": frozenset({"primer", "settings"})}
     ),
@@ -1216,22 +1101,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
             "looks_bucket": _WARDROBE_BUCKETS,
             "variant": frozenset({"a", "b"}),
             "segment": frozenset({"looks", "items"}),
-        }
-    ),
-    "client:wardrobe_sort": PropSchema(
-        {
-            "event": frozenset({"opened", "give", "ended"}),
-            "deck_size": _COUNT,
-            "own_total": _COUNT,
-            "position": _COUNT,
-            "reason": frozenset({"finished", "closed", "filled"}),
-            "seen": _COUNT,
-            "kept": _COUNT,
-            "given": _COUNT,
-            "undos": _COUNT,
-            "exhausted": _BOOL,
-            "pile": _COUNT,
-            "duration_sec": _MS,
         }
     ),
     "client:wardrobe_add_camera": PropSchema(
@@ -1300,7 +1169,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
         }
     ),
     "client:look_tryon_result_viewed": _closed({"partial": _BOOL}),
-    "client:chat_open": _closed({"role": frozenset({"giver", "receiver"})}),
 }
 # ── SWAP 2.0, волна 0 (§3.9, приложение А спеки): события клиента 2.0 ──────────────────────
 # Заводятся заранее, иначе клиент 2.0 шлёт, а сервер молча дропает незнакомый тип
@@ -1530,7 +1398,6 @@ CLIENT_CLOSED_TYPES = frozenset(
         "client:product_open",
         "client:tryon_photo_picked",
         "client:look_tryon_result_viewed",
-        "client:chat_open",
         *EVENTS_2_0,
     }
 )
@@ -1577,103 +1444,3 @@ def check_client_props(
         if value is not None and not _rule_ok(rules[key], value):
             return kept, stripped, "schema_bad_value"
     return kept, stripped, None
-
-
-# 72h-liquidity cohort by city + activation-day (D-34). Read-only; run against the prod DB.
-#
-# Чьи вещи считаем — `activity.counted_where` (D-183, шаг 3а), то же правило, что у карточки
-# ликвидности на «Обзоре» CRM и у «активных» везде:
-# - D-86: посев не входит в метрику №1. Вещи, собранные владельцем на выездном расхламлении, он же
-#   и раздаёт, поэтому вместе с органикой они мерили бы его самого: в первые дни ликвидность была
-#   бы под сотню процентов, а с приходом живых вещей «упала» бы втрое, хотя ничего не сломалось
-#   (PM-гейт);
-# - D-138, security R-58: учётки CRM — не пользователи;
-# - решение владельца 12.10 (№4): модераторы пользователями не считаются нигде. Это отменяет
-#   прежнее исключение (ревью 14 W-1 / прод-линия 16 M-1), по которому вещи личного аккаунта
-#   владельца с флагом модератора входили в метрику; вместе с ним выпадают номера команды и
-#   демо-аккаунт ревью сторов.
-# Функция, а не константа: демо-номер приходит из настроек.
-def liquidity_cohort_sql() -> str:
-    return f"""
-SELECT
-    u.city,
-    date(i.activated_at AT TIME ZONE 'UTC') AS cohort_day,
-    count(*) AS items_activated,
-    count(*) FILTER (
-        WHERE i.status = 'HANDED_OVER'
-          AND i.terminal_at <= i.activated_at + interval '72 hours'
-    ) AS handed_over_72h,
-    round(
-        count(*) FILTER (
-            WHERE i.status = 'HANDED_OVER'
-              AND i.terminal_at <= i.activated_at + interval '72 hours'
-        )::numeric / nullif(count(*), 0) * 100, 1
-    ) AS liquidity_pct
-FROM items i
-JOIN users u ON u.id = i.owner_id
-WHERE i.activated_at IS NOT NULL
-  AND i.activated_at >= now() - interval '14 days'
-  AND {activity.counted_where(alias="u")}
-GROUP BY u.city, cohort_day
-ORDER BY cohort_day DESC, liquidity_pct DESC NULLS LAST;
-"""  # noqa: S608 — предикат из `activity` (константы и проверенный демо-номер), ввода нет
-
-
-# ── D-125: окупился ли полноэкранный анонс образа дня ────────────────────────────────────────
-#
-# В D-125 записано условием: «если конверсия окажется хуже контекстных 8%, спор решают эти числа,
-# а не мнения». Пока считать было нечем: показ — серверное событие без человека, добавление вещи —
-# клиентское событие без человека, и между ними неделя. По потоку событий такой вопрос не
-# решается в принципе, и не из-за нехватки полей: `user_id` в клиентских событиях запрещён
-# политикой ПД (см. `_FORBIDDEN_PROP_KEYS`), а `session_id` — псевдоним, живущий вместе с
-# access-токеном, то есть около получаса. Недельную дорожку одного человека склеить не из чего.
-#
-# Поэтому когорта считается ПО БОЕВЫМ ТАБЛИЦАМ — там связь по человеку законна и никуда не
-# уезжает. Ровно тот же приём, что у метрики №1 (`liquidity_cohort_sql`).
-#
-# Знаменатель — `users.daily_look_promo_seen_at`: отметка ставится один раз за жизнь аккаунта и
-# только на реальный флип, то есть это в точности «кому показали».
-#
-# Числитель — первая вещь в шкафу в течение недели после показа. «Любая вещь» и «первая вещь»
-# здесь одно и то же, и это не приближение: анонс выпадает только на ПУСТОЙ шкаф (`promo_due`),
-# так что на момент отметки вещей заведомо ноль.
-#
-# ⚠️ Отсечка `<= now() - interval '7 days'` — не украшение. Без неё в свежую неделю попадают люди,
-# у которых окно ещё не закрылось, и конверсия занижается тем сильнее, чем ближе к сегодня: как
-# раз в тот момент, когда на неё смотрят.
-#
-# Чего запрос НЕ доказывает, и об этом надо помнить, когда числа лягут на стол: контрольной группы
-# нет — анонс видят все подходящие, поэтому «завёл бы и без экрана» отсюда не вычитается.
-# Колонка `added_24h` — единственная замена: вещь, заведённая в сутки после показа, ещё сходит за
-# заслугу экрана, заведённая на шестой день — уже вряд ли. И сравнение с «контекстными 8%»
-# остаётся сравнением двух РАЗНЫХ замеров (там — тап по кнопке в ленте, здесь — неделя жизни
-# аккаунта); честнее смотреть на них рядом, чем вычитать одно из другого.
-daily_look_promo_cohort_sql = """
-SELECT
-    date_trunc('week', u.daily_look_promo_seen_at AT TIME ZONE 'UTC')::date AS cohort_week,
-    count(*) AS promo_shown,
-    count(*) FILTER (
-        WHERE w.first_item_at < u.daily_look_promo_seen_at + interval '24 hours'
-    ) AS added_24h,
-    count(*) FILTER (WHERE w.first_item_at IS NOT NULL) AS added_7d,
-    round(
-        count(*) FILTER (WHERE w.first_item_at IS NOT NULL)::numeric
-            / nullif(count(*), 0) * 100, 1
-    ) AS conversion_pct
-FROM users u
-LEFT JOIN LATERAL (
-    SELECT min(wi.created_at) AS first_item_at
-    FROM wardrobe_items wi
-    WHERE wi.user_id = u.id
-      AND wi.created_at >= u.daily_look_promo_seen_at
-      AND wi.created_at < u.daily_look_promo_seen_at + interval '7 days'
-) w ON true
-WHERE u.daily_look_promo_seen_at IS NOT NULL
-  -- Неделя должна была ЗАКОНЧИТЬСЯ, иначе свежая когорта не «плохая», а недосозревшая.
-  AND u.daily_look_promo_seen_at <= now() - interval '7 days'
-  -- Посев не в метрике по той же причине, что и в №1: владелец мерил бы сам себя.
-  AND u.is_seed = false
-  AND u.phone NOT LIKE 'admin:%'
-GROUP BY cohort_week
-ORDER BY cohort_week DESC;
-"""

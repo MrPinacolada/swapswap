@@ -21,10 +21,8 @@ from sqlalchemy.ext.asyncio import (
 from app.api.deps import (
     get_bg_removal_enqueuer,
     get_daily_render_enqueuer,
-    get_feed_bg_removal_enqueuer,
-    get_moderation_enqueuer,
+    get_delayed_bg_removal_enqueuer,
     get_redis,
-    get_remoderation_enqueuer,
     get_session_factory,
     get_storage,
 )
@@ -74,8 +72,8 @@ async def sm() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     вовсе, поэтому копить нечего.
 
     Почему НЕ «тест в транзакции с откатом», как обычно советуют: код сервисов открывает
-    СОБСТВЕННЫЕ сессии и транзакции (advisory-локи в журнале баллов, `session.begin()` внутри
-    `points_service`), и внешняя транзакция их не накрывает — половина проверяемых инвариантов
+    СОБСТВЕННЫЕ сессии и транзакции (advisory-локи, `session.begin()` внутри `core.db.atomic`), и
+    внешняя транзакция их не накрывает — половина проверяемых инвариантов
     просто перестала бы проверяться.
 
     Первый тест в процессе всё равно пересоздаёт схему целиком: это и стартовая чистка, и
@@ -262,12 +260,10 @@ async def _push_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 
 @pytest.fixture(autouse=True)
 def _clear_feed_process_caches() -> None:
-    """Кэши процесса ленты (кандидаты колоды, признаки и подложка живого профиля) ключуются по id
-    вещей и людей, а id стартуют заново в каждом тесте — без сброса тест читал бы чужой intrinsic
-    и чужую категорию."""
-    from app.services import feed_deck, feed_profile
+    """Кэши процесса ленты (признаки и подложка живого профиля) ключуются по id товаров и людей,
+    а id стартуют заново в каждом тесте — без сброса тест читал бы чужие признаки."""
+    from app.services import feed_profile
 
-    feed_deck.reset_caches()
     feed_profile.reset_caches()
 
 
@@ -303,8 +299,6 @@ def _clear_rate_limits() -> None:
         "feedback:*",  # D-72: per-user daily feedback quota (ids collide across per-test schemas)
         "tg:*",  # D-73: TG-фолбэк — тикеты/cooldown/дедуп апдейтов (телефоны совпадают в тестах)
         "ops:*",  # D-74: кэш /health/deep — иначе degraded-тест ест кэш ok-теста
-        "seed:*",  # D-86: jti живого доступа к посевному аккаунту (id повторяются между тестами)
-        "chat:*",  # D-80: дедуп client_message_id при отправке фото в чат
         "outctx:*",  # 05.10: почасовые счётчики контекста ухода в магазин
         "outctx-flushing:*",
         "shop:lookcard:*",  # 05.10: образы, унесённые с карточки в гардероб
@@ -368,16 +362,6 @@ def mem_storage() -> MemoryStorageProvider:
 
 
 @pytest.fixture
-def enqueued() -> list[int]:
-    return []
-
-
-@pytest.fixture
-def remoderated() -> list[int]:
-    return []
-
-
-@pytest.fixture
 def bg_enqueued() -> list[int]:
     return []
 
@@ -398,8 +382,6 @@ def daily_renders() -> list[tuple[int, int, str, int, str]]:
 async def api(
     sm: async_sessionmaker[AsyncSession],
     mem_storage: MemoryStorageProvider,
-    enqueued: list[int],
-    remoderated: list[int],
     bg_enqueued: list[int],
     daily_renders: list[tuple[int, int, str, int, str]],
 ) -> AsyncIterator[httpx.AsyncClient]:
@@ -408,12 +390,6 @@ async def api(
     async def _session() -> AsyncIterator[AsyncSession]:
         async with sm() as session:
             yield session
-
-    async def _enqueue(item_id: int) -> None:
-        enqueued.append(item_id)
-
-    async def _remoderate(item_id: int) -> None:
-        remoderated.append(item_id)
 
     async def _bg_enqueue(item_id: int) -> None:
         bg_enqueued.append(item_id)
@@ -431,13 +407,11 @@ async def api(
     app.dependency_overrides[get_session_factory] = lambda: sm  # atomic services → test engine
     app.dependency_overrides[get_redis] = lambda: test_redis
     app.dependency_overrides[get_storage] = lambda: mem_storage
-    app.dependency_overrides[get_moderation_enqueuer] = lambda: _enqueue
-    app.dependency_overrides[get_remoderation_enqueuer] = lambda: _remoderate
     app.dependency_overrides[get_bg_removal_enqueuer] = lambda: _bg_enqueue
-    # D-142: у импорта из ленты своя зависимость (постановка с задержкой — окно отмены). Дубль
-    # обязан покрывать ОБА входа: иначе from-feed уходит в живой ARQ, тест видит пустой
-    # `bg_enqueued` и падает с чужой ошибкой про event loop, а не с внятным «задачу не поставили».
-    app.dependency_overrides[get_feed_bg_removal_enqueuer] = lambda: _bg_enqueue
+    # D-142: у постановки с задержкой (окно отмены) своя зависимость. Дубль обязан покрывать ОБА
+    # входа: иначе она уходит в живой ARQ, тест видит пустой `bg_enqueued` и падает с чужой
+    # ошибкой про event loop, а не с внятным «задачу не поставили».
+    app.dependency_overrides[get_delayed_bg_removal_enqueuer] = lambda: _bg_enqueue
     app.dependency_overrides[get_daily_render_enqueuer] = lambda: _daily_render
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

@@ -20,7 +20,6 @@ import { useEntryConsent } from './entryConsent';
 import { clearCachedToday } from '../lib/todayCache';
 import { clearStyleTab } from './styleTab';
 import { clearStylist } from './stylist';
-import { useOnboarding } from './onboarding';
 
 const RT_KEY = 'swap.refresh_token';
 // License gate (B-07): THIS_DEVICE_ONLY disables iCloud Keychain sync, so a РФ user's session
@@ -91,10 +90,7 @@ export const useAuth = create<AuthState>((set) => ({
   setSession: (token) => {
     setAccessToken(token.access_token);
     void saveRefresh(token.refresh_token);
-    // Свежезарегистрированный номер обязан увидеть онбординг, что бы устройство ни помнило:
-    // флаг там один на установку, и первый прошедший его человек гасил его для всех следующих.
     if (token.is_new_user) {
-      useOnboarding.getState().reset();
       reportAppMetricaEvent('registration_completed'); // D-165: номер подтверждён, аккаунт новый
     }
     set({

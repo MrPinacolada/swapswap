@@ -24,12 +24,8 @@ class TryOnResult(Base, IdCreatedMixin):
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    # Вещь могла быть удалена или отдана — результат от этого не перестаёт быть результатом.
-    item_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("items.id", ondelete="SET NULL")
-    )
-    # Примерка товара магазина из ленты Shop (05.10): у такой строки `item_id` пуст, и наоборот.
-    # Товар мог уйти из каталога — результат остаётся результатом, как у вещи.
+    # Примерка товара магазина из ленты Shop (05.10). Товар мог уйти из каталога — результат от
+    # этого не перестаёт быть результатом.
     shop_product_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL")
     )
@@ -37,10 +33,9 @@ class TryOnResult(Base, IdCreatedMixin):
 
     __table_args__ = (
         Index("ix_tryon_results_user_created", "user_id", "created_at"),
-        # FK с ON DELETE SET NULL без индекса = скан таблицы на каждом удалении вещи.
-        Index("ix_tryon_results_item", "item_id"),
-        # То же для товара: чистка каталога удаляет карточки пачками. Частичный: строк с товаром
-        # меньшинство, а пустые значения индексу не нужны.
+        # FK с ON DELETE SET NULL без индекса = скан таблицы на каждом удалении: чистка каталога
+        # удаляет карточки пачками. Частичный: строк с товаром меньшинство, а пустые значения
+        # индексу не нужны.
         Index(
             "ix_tryon_results_shop_product",
             "shop_product_id",

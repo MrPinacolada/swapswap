@@ -5,13 +5,11 @@
 логика здесь.
 
 Инварианты:
-- данные поста о сделке — только белый список `placeholders.REGISTRY[DEAL_DONE]`: город из
-  списка 31, атомик, дни. Ни имени, ни названия вещи, ни района (тест);
 - переходы статусов — только под `SELECT … FOR UPDATE` и с оптимистичной версией из CRM;
 - в Telegram не ходим внутри транзакции: статус `publishing` коммитится ДО вызова;
 - потерянный ответ Telegram → `failed` без автоповтора (дубль в канале хуже пропуска);
-- пост о сделке удалённой или забаненной отдающей не уходит в канал ни одним путём: одобрение,
-  повтор и отправка перепроверяют её, генератор — в той же транзакции, что пишет черновик;
+- посты о сделках Даром (D-176) ушли вместе с Даром 25.10: генерации нет, новые черновики этого
+  вида не появляются; опубликованные остаются в CRM, чтобы их можно было снять из канала;
 - отправки сериализованы advisory-локом (`SEND_LOCK_KEY`): проверка интервала и переход в
   `publishing` у двух задач не пересекаются.
 """
@@ -50,21 +48,17 @@ from app.models.autopost import (
     PostLook,
 )
 from app.models.category import Category
-from app.models.deal import Deal
 from app.models.enums import (
     LOOK_KINDS,
     AdminAuditAction,
     AutopostKind,
     AutopostStatus,
-    DealSettledBy,
-    DealStatus,
     LookSlot,
     ShopProductStatus,
     WardrobeSourceType,
     is_look_kind,
 )
 from app.models.feature_usage import FeatureUsage
-from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
@@ -115,20 +109,11 @@ TREND_PER_GROUP = 4
 #: Окно популярности (сохранения за 30 дней) и карантин товара после поста.
 POPULARITY_DAYS = 30
 REPEAT_QUARANTINE_DAYS = 14
-#: Вещь Даром: пост не позже 6 дней после передачи (на 7-й ретеншн удаляет фото).
-DEAL_MAX_AGE_DAYS = 6
-#: У отдающей не больше одного поста о сделке за 7 дней.
-GIVER_COOLDOWN_DAYS = 7
 #: «Последний опубликованный» образ для запасного показа в приложении (§6.2 п.4).
 LATEST_LOOK_DAYS = 3
-#: Пост о сделке, не ушедший за 7 дней с создания (черновик, одобрен, не отправился), сгорает
-#: вместе с файлами: копия чужого фото не живёт дольше оригинала (security M-2).
-DEAL_POST_TTL = timedelta(days=7)
 #: Ключ глобального advisory-лока отправки (`pg_advisory_xact_lock`). Число произвольное, но
 #: постоянное и ни с чем не совпадающее: остальные advisory-локи проекта берут id пользователя.
 SEND_LOCK_KEY = 0x5A9_7057
-#: Приватный префикс копии фото вещи Даром (не в `storage._PUBLIC_PREFIXES`, security L-1).
-DEAL_SRC_PREFIX = "autopost-src/deals/"
 #: Пост в `publishing` дольше этого — воркер прервался посреди отправки.
 STALE_PUBLISHING = timedelta(minutes=15)
 #: Повторы отправки (§5): 5xx и обрыв до отправки — до 3 повторов с паузой.
@@ -225,33 +210,6 @@ def _version_conflict(current: int) -> AppError:
         409,
         {"version": current},
     )
-
-
-def _account_gone() -> AppError:
-    return AppError(
-        "autopost_account_deleted",
-        "Аккаунт отдающей удалён или заблокирован: этот пост публиковать нельзя.",
-        409,
-    )
-
-
-async def _giver_gone(
-    session: AsyncSession, deal_id: int | None, now: datetime, *, lock: bool = False
-) -> bool:
-    """Отдающая сделки удалена или в бане. `lock` — `FOR SHARE` на её строку: удаление аккаунта
-    и бан пишут в ту же строку, поэтому до конца нашей транзакции они ждут нас, а мы, если они
-    успели раньше, читаем уже их итог (READ COMMITTED перечитывает строку после ожидания)."""
-    if deal_id is None:
-        return False
-    q = select(User.deleted_at, User.banned_until).join(Deal, Deal.giver_id == User.id)
-    q = q.where(Deal.id == deal_id)
-    if lock:
-        q = q.with_for_update(read=True, of=User)
-    row = (await session.execute(q)).first()
-    if row is None:
-        return True
-    deleted_at, banned_until = row
-    return deleted_at is not None or (banned_until is not None and banned_until > now)
 
 
 # ── шаблоны текста ─────────────────────────────────────────────────────────────────────────────
@@ -476,15 +434,6 @@ async def posts_out(
             .where(ShopProduct.id.in_(product_ids))
         )
         products = {prod.id: (prod, st) for prod, st in rows.all()}
-    deal_ids = {p.deal_id for p in posts if p.deal_id}
-    deals: dict[int, tuple[Deal, User | None]] = {}
-    if deal_ids:
-        rows2 = await session.execute(
-            select(Deal, User)
-            .outerjoin(User, User.id == Deal.giver_id)
-            .where(Deal.id.in_(deal_ids))
-        )
-        deals = {d.id: (d, u) for d, u in rows2.all()}
 
     names = await user_names(session, {p.decided_by for p in posts})
     now = _now()
@@ -547,21 +496,6 @@ async def posts_out(
                 if isinstance(hero_raw, int) and not isinstance(hero_raw, bool)
                 else None,
             )
-        deal = None
-        flags = schemas.PostFlags()
-        if p.deal_id and p.deal_id in deals:
-            d, giver = deals[p.deal_id]
-            values = (p.data or {}).get("values") or {}
-            deal = schemas.PostDealAdmin(
-                id=d.id,
-                city=values.get("city"),
-                category=values.get("category"),
-                settled_by=d.settled_by,
-                settled_at=d.settled_at,
-            )
-            flags = schemas.PostFlags(
-                account_deleted=bool(giver is not None and giver.deleted_at is not None)
-            )
         # §15.1: пока стоит своя картинка, в канал уйдёт она — гейты пэкшотов и раскладки не
         # действуют, CRM видит оба флага как `true`.
         custom = bool(p.custom_image_key)
@@ -588,7 +522,6 @@ async def posts_out(
                 image_url=storage.url(key) if key else None,
                 data=gpt_image_state.public_data(p),
                 for_date=p.for_date,
-                deal_id=p.deal_id,
                 post_look_public_id=pl.public_id if pl else None,
                 text_template_id=p.text_template_id,
                 creative_template_id=p.creative_template_id,
@@ -601,8 +534,6 @@ async def posts_out(
                 decided_at=p.decided_at,
                 created_at=p.created_at,
                 look=look,
-                deal=deal,
-                flags=flags,
                 out_of_turn=p.out_of_turn,
                 packshot_ready=custom or _packshot_ready(p, pl, now),
                 layout=_layout_out(p),
@@ -955,7 +886,7 @@ async def _schedule(
         )
     if p.kind == AutopostKind.ZODIAC_LOOK.value:
         # D-184 (§18.1): рубрика в общей очереди, после образа дня своего дня (`look_hold` +
-        # пауза, как у сделок), но без правила «не раньше 11:00» и не вне очереди.
+        # пауза).
         return scheduling.slot(
             now=now,
             taken=taken,
@@ -963,15 +894,13 @@ async def _schedule(
             earliest=earliest,
             look_hold=await _look_holds(session, s),
         )
-    # Сделка: не раньше 11:00 своего дня (09:00 за образом) и не раньше слота неушедшего образа
-    # + интервал (§5, tester M-2).
+    # Прочие виды (сделки Даром ушли 25.10) — в общей очереди, после образа дня.
     return scheduling.slot(
         now=now,
         taken=taken,
         w=w,
         earliest=earliest,
         look_hold=await _look_holds(session, s),
-        deal=True,
     )
 
 
@@ -989,8 +918,6 @@ async def approve(
     _check(p, version, (AutopostStatus.DRAFT.value,))
     if not creative_key(p):
         raise AppError("autopost_no_image", "У поста нет креатива: собери его заново.", 409)
-    if p.kind == AutopostKind.DEAL_DONE.value and await _giver_gone(session, p.deal_id, _now()):
-        raise _account_gone()
     # §15.1: при своей картинке гейты пэкшотов и раскладки не действуют — в канал уйдёт она.
     if is_look_kind(p.kind) and not p.custom_image_key:
         pl = await session.get(PostLook, p.post_look_id) if p.post_look_id else None
@@ -1045,19 +972,6 @@ async def unapprove(
     return p
 
 
-def _deal_files(p: AutopostPost) -> list[str]:
-    """Файлы поста о сделке, которые уходят вместе с отказом от публикации (privacy §6.4): копия
-    фото вещи, креатив с ней и своя картинка модератора (§15.2: тот же жизненный цикл — её
-    выбирали под эту вещь). У образа дня в креативе только фото магазинов — его храним."""
-    if p.kind != AutopostKind.DEAL_DONE.value:
-        return []
-    keys = [k for k in (p.source_photo_key, p.image_key, p.custom_image_key) if k]
-    p.source_photo_key = None
-    p.image_key = None
-    p.custom_image_key = None
-    return keys
-
-
 async def _delete_files(storage: StorageProvider, keys: Sequence[str]) -> None:
     for k in keys:
         try:
@@ -1083,11 +997,9 @@ async def reject(
     p.scheduled_for = None
     p.decided_by = actor_id
     p.decided_at = _now()
-    keys = _deal_files(p)
     _touch(p)
     _audit(session, AdminAuditAction.AUTOPOST_POST_REJECT, p, actor_id, actor_ip, reason)
     await session.commit()
-    await _delete_files(storage, keys)
     return p
 
 
@@ -1119,8 +1031,6 @@ async def retry(
         raise AppError(
             "autopost_day_passed", "День этого образа прошёл: повторять его поздно.", 409
         )
-    if p.kind == AutopostKind.DEAL_DONE.value and await _giver_gone(session, p.deal_id, _now()):
-        raise _account_gone()
     p.status = AutopostStatus.APPROVED.value
     p.fail_reason = None
     p.attempts = 0
@@ -1199,7 +1109,6 @@ async def remove(
                 502,
             )
     p.status = AutopostStatus.REMOVED.value
-    keys = _deal_files(p)
     _touch(p)
     _audit(
         session,
@@ -1211,7 +1120,6 @@ async def remove(
         reason="manual:not_deleted_in_tg" if manual else None,
     )
     await session.commit()
-    await _delete_files(storage, keys)
     return p
 
 
@@ -1221,6 +1129,8 @@ async def test_send(
     p = await get_post(session, post_id)
     if not s.tg_bot_token or not s.tg_channel_test_chat_id:
         return schemas.TestSendOut(ok=False, error="Не задан бот или служебный чат.")
+    if not is_look_kind(p.kind):
+        return schemas.TestSendOut(ok=False, error="Этот вид постов закрыт.")
     key = creative_key(p)
     if not key:
         return schemas.TestSendOut(ok=False, error="У поста нет креатива.")
@@ -2934,107 +2844,6 @@ async def regenerate_daily_look_members(
     return photos, all_packshots
 
 
-# ── генерация: сделки Даром (§4.2) ─────────────────────────────────────────────────────────────
-
-
-def deal_values(
-    *, city: str, category_key: str | None, activated_at: datetime | None, settled_at: datetime
-) -> dict[str, str | None]:
-    """Значения плейсхолдеров сделки — ТОЛЬКО ключи реестра `deal_done` (белый список)."""
-    days = None
-    if activated_at is not None:
-        days = (scheduling.msk_date(settled_at) - scheduling.msk_date(activated_at)).days
-    return {
-        "city": city,
-        "city_in": wording.city_in(city),
-        "city_from": wording.city_from(city),
-        "category": wording.category_singular(category_key),
-        "days_text": wording.days_text(days),
-    }
-
-
-def eligible_deals_query(now: datetime, s: Settings) -> Any:
-    """Сделки, о которых можно написать (§4.2), новые первыми. Условия — все сразу:
-
-    - `COMPLETED`, спора по пути не было (`disputed_at` пуст);
-    - «Я забрала» — сразу; автозачёт — только когда закрылось окно пост-спора (D-59) и его не
-      открывали; закрытая админом — мимо;
-    - ни у одной стороны нет бана и удаления;
-    - с передачи не больше 6 дней, фото на месте;
-    (удаление и бан перепроверяются ещё раз в транзакции, которая пишет черновик);
-    - город отдающей из списка 31;
-    - сделку ещё не постили (и не отклоняли), у отдающей не было поста о сделке 7 дней.
-    """
-    giver = User.__table__.alias("giver")
-    receiver = User.__table__.alias("receiver")
-    window_closed = now - timedelta(hours=s.post_dispute_window_hours)
-    giver_recent = (
-        select(Deal.giver_id)
-        .join(AutopostPost, AutopostPost.deal_id == Deal.id)
-        .where(AutopostPost.created_at >= now - timedelta(days=GIVER_COOLDOWN_DAYS))
-    )
-    return (
-        select(Deal, Item, Category.key, giver.c.city)
-        .join(Item, Item.id == Deal.item_id)
-        .join(Category, Category.id == Item.category_id)
-        .join(giver, giver.c.id == Deal.giver_id)
-        .join(receiver, receiver.c.id == Deal.receiver_id)
-        .where(
-            Deal.status == DealStatus.COMPLETED,
-            Deal.disputed_at.is_(None),
-            Deal.post_dispute_opened_at.is_(None),
-            Deal.settled_at.is_not(None),
-            Deal.settled_at >= now - timedelta(days=DEAL_MAX_AGE_DAYS),
-            or_(
-                Deal.settled_by == DealSettledBy.RECEIVER,
-                and_(Deal.settled_by == DealSettledBy.AUTO, Deal.settled_at <= window_closed),
-            ),
-            giver.c.deleted_at.is_(None),
-            receiver.c.deleted_at.is_(None),
-            or_(giver.c.banned_until.is_(None), giver.c.banned_until <= now),
-            or_(receiver.c.banned_until.is_(None), receiver.c.banned_until <= now),
-            giver.c.city.in_(list(wording.CITY_FORMS)),
-            func.cardinality(Item.photos) > 0,
-            ~select(AutopostPost.id).where(AutopostPost.deal_id == Deal.id).exists(),
-            Deal.giver_id.not_in(giver_recent),
-        )
-        .order_by(Deal.settled_at.desc(), Deal.id.desc())
-    )
-
-
-async def generate_deal_posts(
-    sm: async_sessionmaker[AsyncSession],
-    deps: Deps,
-    s: Settings,
-    *,
-    now: datetime | None = None,
-    notify: bool = True,
-) -> list[AutopostPost]:
-    now = now or _now()
-    created: list[AutopostPost] = []
-    async with sm() as session:
-        rows = (await session.execute(eligible_deals_query(now, s).limit(50))).all()
-    seen_givers: set[int] = set()
-    for deal, item, category_key, city in rows:
-        if len(created) >= s.autopost_deal_drafts_per_day:
-            break
-        if deal.giver_id in seen_givers:
-            continue
-        seen_givers.add(deal.giver_id)
-        post = await _make_deal_post(sm, deps, deal, item, category_key, str(city))
-        if post is not None:
-            created.append(post)
-    if notify:
-        for p in created:
-            event = (
-                ops_notify.OpsEvent.AUTOPOST_DRAFT
-                if p.status == AutopostStatus.DRAFT.value
-                else ops_notify.OpsEvent.AUTOPOST_FAILED
-            )
-            await _notify(sm, deps.redis, event, p)
-    return created
-
-
 def _ext(key: str) -> str:
     tail = key.rsplit(".", 1)[-1].lower() if "." in key else "jpg"
     return tail if tail in ("jpg", "jpeg", "png", "webp") else "jpg"
@@ -3046,102 +2855,6 @@ _CONTENT_TYPES = {
     "png": "image/png",
     "webp": "image/webp",
 }
-
-
-async def _make_deal_post(
-    sm: async_sessionmaker[AsyncSession],
-    deps: Deps,
-    deal: Deal,
-    item: Item,
-    category_key: str | None,
-    city: str,
-) -> AutopostPost | None:
-    if deal.settled_at is None:  # отфильтровано запросом; сужение типа
-        return None
-    if not get_settings().darom_enabled:
-        return None  # волна 7 (2.4): посты о сделках Даром — только пока Даром жив
-    values = deal_values(
-        city=city,
-        category_key=category_key,
-        activated_at=item.activated_at,
-        settled_at=deal.settled_at,
-    )
-    reason: str | None = None
-    copy_key: str | None = None
-    ext = _ext(item.photos[0])
-    copy_target = f"{DEAL_SRC_PREFIX}{uuid4().hex}.{ext}"
-    image_key: str | None = None
-    chosen = None
-    creative = None
-    try:
-        # Чтение + запись, а не `copy`: оригинал в публичном бакете, копия — в приватном
-        # (security L-1), а серверная копия между бакетами зависит от провайдера.
-        photo = await deps.storage.get(item.photos[0])
-        await deps.storage.put(copy_target, photo, _CONTENT_TYPES[ext])
-        copy_key = copy_target
-    except Exception:  # noqa: BLE001 — фото уже нет (ретеншн успел) — сделку пропускаем
-        _log.info("autopost: deal #%s photo unavailable, skipped", deal.id)
-        await _delete_files(deps.storage, [copy_target])
-        return None
-    async with sm() as session:
-        prev_text, prev_creative = await _last_template_ids(session, AutopostKind.DEAL_DONE)
-        rnd = _rnd(deal.id)
-        chosen = _pick_text(
-            _shuffled_without(
-                await _active_text_templates(session, AutopostKind.DEAL_DONE), prev_text, rnd
-            ),
-            values,
-        )
-        creatives = [
-            c
-            for c in _shuffled_without(
-                await _active_creatives(session, AutopostKind.DEAL_DONE), prev_creative, rnd
-            )
-            if 1 in c.layouts
-        ]
-        creative = creatives[0] if creatives else None
-        if chosen is None:
-            reason = "нет подходящего шаблона текста"
-        elif creative is None:
-            reason = "нет активного шаблона креатива сделки"
-        else:
-            try:
-                image_key = await _render_and_store(deps.storage, creative, [photo], values)
-            except Exception as e:  # noqa: BLE001
-                reason = f"креатив не собрался ({type(e).__name__})"
-        if reason is not None:
-            # Копия без поста не хранится (privacy §6.4).
-            await _delete_files(deps.storage, [copy_target])
-            copy_key = None
-        # Гонка «выбрали сделку → удаление аккаунта или бан → пишем черновик» (security M-1):
-        # отдающая перепроверяется под `FOR SHARE` в транзакции, которая пишет черновик. Удаление
-        # аккаунта уже обновило её строку — ждём его и видим `deleted_at`; не успело — оно ждёт
-        # наш коммит и снимает черновик своим `on_account_deleted`.
-        if await _giver_gone(session, deal.id, _now(), lock=True):
-            await session.rollback()
-            _log.info("autopost: deal #%s giver gone before draft, skipped", deal.id)
-            await _delete_files(deps.storage, [k for k in (copy_target, image_key) if k])
-            return None
-        post = AutopostPost(
-            kind=AutopostKind.DEAL_DONE.value,
-            status=AutopostStatus.DRAFT.value if reason is None else AutopostStatus.FAILED.value,
-            text_template_id=chosen[0].id if chosen and reason is None else None,
-            creative_template_id=creative.id if creative and reason is None else None,
-            text=chosen[1] if chosen and reason is None else "",
-            data={"values": values},
-            image_key=image_key,
-            source_photo_key=copy_key,
-            deal_id=deal.id,
-            fail_reason=reason,
-        )
-        session.add(post)
-        try:
-            await session.commit()
-        except IntegrityError:
-            await session.rollback()
-            await _delete_files(deps.storage, [k for k in (copy_key, image_key) if k])
-            return None
-    return post
 
 
 # ── перегенерация (CRM «Другой текст / креатив») ──────────────────────────────────────────────
@@ -3234,11 +2947,8 @@ async def regenerate(
                 marks = with_dims(marks, packshot_state.member_ids(pl.members), photos)
             p.packshots = marks
         else:
-            if not p.source_photo_key:
-                raise AppError("autopost_photo_missing", "Копии фото вещи нет.", 409)
-            photos = [await deps.storage.get(p.source_photo_key)]
-            old_image = p.image_key
-            p.image_key = await _render_and_store(deps.storage, creative, photos, values)
+            # Посты о сделках Даром (D-176) ушли вместе с Даром 25.10: собирать креатив нечем.
+            raise AppError("autopost_kind_closed", "Этот вид постов закрыт.", 409)
         p.creative_template_id = creative.id
         if old_image:
             await _delete_files(deps.storage, [old_image])
@@ -3500,8 +3210,8 @@ async def look_photos(
 
 async def photos_zip(session: AsyncSession, deps: Deps, *, post_id: int) -> bytes:
     """§15.6: ZIP с фото поста для модератора («Скачать фото»). Образ — фото каждой вещи как они
-    идут в рендер (`look_photos`) и готовый пэкшот, если есть, в порядке состава; сделка — копия
-    фото вещи. Любой статус поста. Фото, которого не достать, пропускается (warning); нечего
+    идут в рендер (`look_photos`) и готовый пэкшот, если есть, в порядке состава. Любой статус
+    поста. Фото, которого не достать, пропускается (warning); нечего
     класть — 404 `autopost_photos_missing`. В памяти, `ZIP_STORED`: до 4 фото и 4 пэкшотов, и
     все они уже сжаты."""
     p = await get_post(session, post_id)
@@ -3525,13 +3235,6 @@ async def photos_zip(session: AsyncSession, deps: Deps, *, post_id: int) -> byte
                     )
                 else:
                     files.append((f"{n}-{pid}-packshot.png", shot))
-    elif p.source_photo_key:
-        src = await _get_or_none(deps.storage, p.source_photo_key)
-        ext = _image_ext(src) if src is not None else None
-        if src is None or ext is None:
-            _log.warning("autopost: photos.zip #%s skips deal photo", p.id)
-        else:
-            files.append((f"1-deal.{ext}", src))
     if not files:
         raise AppError("autopost_photos_missing", "Фото поста не найдены: скачивать нечего.", 404)
     buf = io.BytesIO()
@@ -3561,26 +3264,12 @@ async def send_post(
     if not s.tg_bot_token or not s.tg_channel_chat_id:
         return "no_channel"
     now = now or _now()
-    gone_keys: list[str] | None = None
     async with sm() as session:
         # Одна отправка за раз (tester L-8): без лока две задачи, проснувшиеся в один слот, обе
         # видели «никто не публикуется, интервал свободен» и обе уходили в канал. Лок
         # транзакционный: отпускается коммитом, который уже записал `publishing`, и вторая задача
         # видит его и переезжает на следующий слот. Сеть в Telegram — после коммита, вне лока.
         await session.execute(select(func.pg_advisory_xact_lock(SEND_LOCK_KEY)))
-        # Порядок локов — строка пользователя, ПОТОМ строка поста: так же, как удаление аккаунта
-        # (`delete_account` берёт пользователя, `on_account_deleted` — его посты). Обратный порядок
-        # давал дедлок «отправка ↔ удаление» (tester + security LOW). `kind` и `deal_id` поста не
-        # меняются, поэтому читаем их без лока, чтобы узнать отдающую до лока поста.
-        head = (
-            await session.execute(
-                select(AutopostPost.kind, AutopostPost.deal_id).where(AutopostPost.id == post_id)
-            )
-        ).first()
-        if head is None:
-            return "skip"
-        is_deal = head.kind == AutopostKind.DEAL_DONE.value
-        giver_gone = is_deal and await _giver_gone(session, head.deal_id, now, lock=True)
         p = await session.scalar(
             select(AutopostPost).where(AutopostPost.id == post_id).with_for_update(skip_locked=True)
         )
@@ -3589,75 +3278,62 @@ async def send_post(
         if p.scheduled_for is None or p.scheduled_for > now + timedelta(seconds=30):
             return "not_yet"
         gap = timedelta(minutes=s.autopost_min_gap_minutes)
-        if giver_gone:
-            # Аккаунт удалили или забанили после одобрения (security M-1): пост с очереди
-            # снимается насовсем, копия фото и креатив удаляются (privacy §6.4).
-            p.status = AutopostStatus.REJECTED.value
-            p.fail_reason = "account_deleted"
-            p.scheduled_for = None
-            gone_keys = _deal_files(p)
+        today = scheduling.msk_date(now)
+        # §12.2 и владелец 16.10: внеочередной образ и ручной пост рубрики уходят сразу — ни
+        # паузы, ни «кто-то публикуется», ни ожидания образа дня; расписание остальных они не
+        # двигают (tester 16.10 H-1: иначе ручной пост в паузе после образа дня крутился в
+        # петле `rescheduled` на `now`).
+        immediate = p.out_of_turn or _zodiac_manual(p)
+        # Образ дня первым: пост крона рубрики (§18.1, tester 16.10 M-1) ждёт неушедший образ
+        # своего дня.
+        yields = p.kind == AutopostKind.ZODIAC_LOOK.value and not immediate
+        if yields and scheduling.yields_to_look(
+            now, look_pending=await _look_pending(session, today)
+        ):
+            # Образ дня первым (tester M-2): пока образ этого дня в черновике или одобрен,
+            # пост рубрики ждёт — но не дольше 15:00 МСК.
+            cutoff = scheduling.look_priority_cutoff(today)
+            p.scheduled_for = await _schedule(
+                session, s, p, now=now, earliest=min(now + gap, cutoff)
+            )
             _touch(p)
             await session.commit()
-        else:
-            today = scheduling.msk_date(now)
-            # §12.2 и владелец 16.10: внеочередной образ и ручной пост рубрики уходят сразу — ни
-            # паузы, ни «кто-то публикуется», ни ожидания образа дня; расписание остальных они не
-            # двигают (tester 16.10 H-1: иначе ручной пост в паузе после образа дня крутился в
-            # петле `rescheduled` на `now`).
-            immediate = p.out_of_turn or _zodiac_manual(p)
-            # Образ дня первым: сделка и пост крона рубрики (§18.1, tester 16.10 M-1) ждут
-            # неушедший образ своего дня.
-            yields = is_deal or (p.kind == AutopostKind.ZODIAC_LOOK.value and not immediate)
-            if yields and scheduling.deal_yields_to_look(
-                now, look_pending=await _look_pending(session, today)
-            ):
-                # Образ дня первым (tester M-2): пока образ этого дня в черновике или одобрен,
-                # сделка ждёт — но не дольше 15:00 МСК.
-                cutoff = scheduling.look_priority_cutoff(today)
-                p.scheduled_for = await _schedule(
-                    session, s, p, now=now, earliest=min(now + gap, cutoff)
-                )
-                _touch(p)
-                await session.commit()
-                if enqueue is not None:
-                    await _safe_enqueue(enqueue, p)
-                return "waiting_look"
-            # Интервал перепроверяется в момент отправки: «Отметить опубликованным» или соседняя
-            # отправка могли занять окно после того, как слот был выдан.
-            recent = await session.scalar(
-                select(func.max(AutopostPost.published_at)).where(
-                    AutopostPost.id != p.id,
-                    *_moves_others(),  # не двигают остальных (§12.2, ручной пост рубрики)
-                    AutopostPost.status.in_(
-                        [AutopostStatus.PUBLISHED.value, AutopostStatus.REMOVED.value]
-                    ),
-                )
+            if enqueue is not None:
+                await _safe_enqueue(enqueue, p)
+            return "waiting_look"
+        # Интервал перепроверяется в момент отправки: «Отметить опубликованным» или соседняя
+        # отправка могли занять окно после того, как слот был выдан.
+        recent = await session.scalar(
+            select(func.max(AutopostPost.published_at)).where(
+                AutopostPost.id != p.id,
+                *_moves_others(),  # не двигают остальных (§12.2, ручной пост рубрики)
+                AutopostPost.status.in_(
+                    [AutopostStatus.PUBLISHED.value, AutopostStatus.REMOVED.value]
+                ),
             )
-            publishing = await session.scalar(
-                select(func.count(AutopostPost.id)).where(
-                    AutopostPost.id != p.id,
-                    *_moves_others(),
-                    AutopostPost.status == AutopostStatus.PUBLISHING.value,
-                )
+        )
+        publishing = await session.scalar(
+            select(func.count(AutopostPost.id)).where(
+                AutopostPost.id != p.id,
+                *_moves_others(),
+                AutopostPost.status == AutopostStatus.PUBLISHING.value,
             )
-            # Две отправки всё равно не пересекаются: advisory-лок выше.
-            if not immediate and (publishing or (recent is not None and now - recent < gap)):
-                p.scheduled_for = await _schedule(session, s, p, now=now)
-                _touch(p)
-                await session.commit()
-                if enqueue is not None:
-                    await _safe_enqueue(enqueue, p)
-                return "rescheduled"
-            p.status = AutopostStatus.PUBLISHING.value
-            p.attempts += 1
+        )
+        # Две отправки всё равно не пересекаются: advisory-лок выше.
+        if not immediate and (publishing or (recent is not None and now - recent < gap)):
+            p.scheduled_for = await _schedule(session, s, p, now=now)
             _touch(p)
-            image_key, text, kind = creative_key(p), p.text, AutopostKind(p.kind)
-            sign = p.sign
-            public_id = await _public_id(session, p)
             await session.commit()
-    if gone_keys is not None:
-        await _delete_files(storage, gone_keys)
-        return "account_deleted"
+            if enqueue is not None:
+                await _safe_enqueue(enqueue, p)
+            return "rescheduled"
+        p.status = AutopostStatus.PUBLISHING.value
+        p.attempts += 1
+        _touch(p)
+        image_key, text, kind = creative_key(p), p.text, AutopostKind(p.kind)
+        sign = p.sign
+        public_id = await _public_id(session, p)
+        await session.commit()
 
     result: telegram.SendResult
     try:
@@ -3708,11 +3384,10 @@ async def tick(
     now: datetime | None = None,
     enqueue: SendEnqueuer | None = None,
 ) -> dict[str, int]:
-    """Крон-страховка: просрочка образа дня в 23:59 МСК, сгоревшие посты о сделках (7 дней с
-    создания), зависшие `publishing`, и одобренные посты, чья отложенная задача не дошла."""
+    """Крон-страховка: просрочка образа дня в 23:59 МСК, зависшие `publishing`, и одобренные
+    посты, чья отложенная задача не дошла."""
     now = now or _now()
-    stats = {"expired": 0, "deals_expired": 0, "stale": 0, "sent": 0, "zodiac_expired": 0}
-    deal_keys: list[str] = []
+    stats = {"expired": 0, "stale": 0, "sent": 0, "zodiac_expired": 0}
     today = scheduling.msk_date(now)
     msk_now = now.astimezone(UTC) + scheduling.MSK
     day_over = (msk_now.hour, msk_now.minute) >= (23, 59)
@@ -3765,30 +3440,6 @@ async def tick(
                 )
             )
             stats["zodiac_expired"] += int(getattr(res, "rowcount", 0) or 0)
-        # Посты о сделках, не ушедшие за 7 дней (security M-2): черновик, одобренный и
-        # несостоявшийся сгорают, копия фото вещи и креатив удаляются. Оригинал фото к этому
-        # времени уже удалил ретеншн — копия не должна его пережить.
-        stale_deals = list(
-            await session.scalars(
-                select(AutopostPost)
-                .where(
-                    AutopostPost.kind == AutopostKind.DEAL_DONE.value,
-                    AutopostPost.status.in_(
-                        [*_EDITABLE, AutopostStatus.FAILED.value],
-                    ),
-                    AutopostPost.created_at < now - DEAL_POST_TTL,
-                )
-                .with_for_update(skip_locked=True)
-            )
-        )
-        for p in stale_deals:
-            p.status = AutopostStatus.EXPIRED.value
-            p.fail_reason = "не ушёл за 7 дней"
-            p.scheduled_for = None
-            deal_keys += _deal_files(p)
-            p.version += 1
-            p.updated_at = now
-        stats["deals_expired"] = len(stale_deals)
         res = await session.execute(
             update(AutopostPost)
             .where(
@@ -3803,7 +3454,6 @@ async def tick(
             )
         )
         stats["stale"] = int(getattr(res, "rowcount", 0) or 0)
-    await _delete_files(storage, deal_keys)
     async with sm() as session:
         due = list(
             await session.scalars(
@@ -3820,36 +3470,6 @@ async def tick(
         if outcome == "ok":
             stats["sent"] += 1
     return stats
-
-
-# ── удаление аккаунта (§4.3) ───────────────────────────────────────────────────────────────────
-
-
-async def on_account_deleted(session: AsyncSession, user_id: int) -> list[str]:
-    """В транзакции удаления аккаунта: посты о сделках, где она отдающая, в `draft`/`approved`/
-    `failed` → `rejected` (`account_deleted`). `failed` тоже: из него «Повторить» вернул бы пост в
-    очередь (security M-1). Возвращает ключи файлов (копия фото и креатив) — удалить
-    ПОСЛЕ коммита. Опубликованным ничего не делаем: в CRM у них отметка «аккаунт удалён»
-    (считается по `deleted_at` отдающей) и кнопка «Снять из канала»."""
-    posts = list(
-        await session.scalars(
-            select(AutopostPost)
-            .join(Deal, Deal.id == AutopostPost.deal_id)
-            .where(
-                Deal.giver_id == user_id,
-                AutopostPost.status.in_([*_EDITABLE, AutopostStatus.FAILED.value]),
-            )
-            .with_for_update(of=AutopostPost)
-        )
-    )
-    keys: list[str] = []
-    for p in posts:
-        p.status = AutopostStatus.REJECTED.value
-        p.fail_reason = "account_deleted"
-        p.scheduled_for = None
-        keys += _deal_files(p)
-        _touch(p)
-    return keys
 
 
 # ── приложение: образ из канала (§6.3) ─────────────────────────────────────────────────────────

@@ -24,16 +24,14 @@ import type { MoneyFeature, MoneyUserRow } from '../types'
  *
  * Страница отвечает на три вопроса и разводит их НАМЕРЕННО, а не для красоты вёрстки:
  * сколько человек стоит обязательно (вход по номеру — случается у каждого), сколько зависит от
- * его поведения (нейромодерация вещей и вызовы fashn), и сколько уже потрачено — на каждого и
- * на всех.
+ * его поведения (вызовы fashn), и сколько уже потрачено — на каждого и на всех.
  *
  * ПОСТОЯННЫЕ РАСХОДЫ НЕ РАЗМАЗАНЫ ПО ЛЮДЯМ. Сервер и VDS платятся и при нуле пользователей,
  * поэтому они стоят отдельной карточкой, а не колонкой в таблице. Колонка создавала бы ложную
  * линейность: пришёл ещё один человек — «расходы выросли», хотя не выросло ничего.
  *
  * СТАВКИ ВСЕГДА НА ЭКРАНЕ. Отчёт о деньгах, в котором нельзя проверить курс и прайс, бесполезен:
- * спорить с ним нечем, а верить ему нельзя. Отсюда же честная подпись про долю оценки: до
- * 2026-09-07 расход токенов не записывался, и та часть суммы посчитана по числу кадров.
+ * спорить с ним нечем, а верить ему нельзя.
  */
 const LIMIT = 50
 /** Свои номера переживают перезагрузку страницы: фильтр, который надо перенабирать каждый раз,
@@ -41,11 +39,9 @@ const LIMIT = 50
 const EXCL_KEY = 'money:exclude_phones'
 
 const page = ref(1)
-const seed = ref(false)
-const days = ref(30)
 const excludePhones = ref(localStorage.getItem(EXCL_KEY) ?? '')
 
-const money = useBlock(() => getMoney(page.value, LIMIT, seed.value, days.value, excludePhones.value))
+const money = useBlock(() => getMoney(page.value, LIMIT, excludePhones.value))
 onMounted(() => void money.load())
 
 function apply(): void {
@@ -76,36 +72,28 @@ const src = computed(() => {
   return `${base}${when}${markup}`
 })
 
-const estShare = computed(() => {
-  const d = money.data
-  if (!d) return 0
-  return Math.round((1 - d.neuro_exact_share) * 100)
-})
-
-/** Доли сегментов сплит-бара: три серии (обязательное / нейро / fashn), фиксированный порядок
- *  и цвета --viz-1..3; между сегментами 2px зазор бумаги (dataviz). */
+/** Доли сегментов сплит-бара: две серии (обязательное / fashn), фиксированный порядок и цвета;
+ *  между сегментами 2px зазор бумаги (dataviz). Нейромодерация вещей Даром снята 25.10, fashn
+ *  остался на своём цвете: цвет идёт за сущностью, а не за местом в ряду. */
 const split = computed(() => {
   const d = money.data
   if (!d) return []
   const parts = [
     { key: 'mand', label: 'Коды входа', rub: d.mandatory_total_rub },
-    { key: 'neuro', label: 'Нейромодерация', rub: d.neuro_total_rub },
     { key: 'fashn', label: 'fashn', rub: d.fashn_total_rub },
   ]
   const total = parts.reduce((s, p) => s + Math.max(p.rub, 0), 0)
-  return parts.map((p) => ({ ...p, share: total ? Math.max(p.rub, 0) / total : 1 / 3 }))
+  return parts.map((p) => ({ ...p, share: total ? Math.max(p.rub, 0) / total : 1 / 2 }))
 })
 
-// Ровно 9 колонок — и ровно 9 ячеек в каждой строке (раньше «fashn» жила только в <th>).
+// Ровно 7 колонок — и ровно 7 ячеек в каждой строке (раньше «fashn» жила только в <th>).
 const PEOPLE: Column[] = [
   { key: 'user', label: 'Человек', width: '200px' },
   { key: 'total_rub', label: 'Итого', align: 'right', format: 'rub' },
   { key: 'mandatory_rub', label: 'Обязат.', align: 'right', format: 'rub' },
-  { key: 'neuro_rub', label: 'Нейро', align: 'right' },
   { key: 'fashn_rub', label: 'fashn', align: 'right', format: 'rub' },
   { key: 'revenue_rub', label: 'Заплатил', align: 'right' },
   { key: 'net_rub', label: 'Чисто', align: 'right' },
-  { key: 'deals_period', label: 'Сделок', align: 'right' },
   { key: 'what', label: 'Из чего' },
 ]
 const FEATURES: Column[] = [
@@ -118,10 +106,6 @@ const FEATURES: Column[] = [
 
 function whatOf(r: MoneyUserRow): string {
   const parts = [plural(r.sms_count, 'код входа', 'кода входа', 'кодов входа')]
-  if (r.items)
-    parts.push(
-      `${plural(r.items, 'вещь', 'вещи', 'вещей')} в ленте, ${plural(r.neuro_passes, 'проверка', 'проверки', 'проверок')} нейросетью`,
-    )
   if (r.tryons) parts.push(plural(r.tryons, 'примерка', 'примерки', 'примерок'))
   if (r.look_calls) parts.push(`${plural(r.look_calls, 'кадр', 'кадра', 'кадров')} в образах`)
   if (r.packshots) parts.push(`${plural(r.packshots, 'пэкшот', 'пэкшота', 'пэкшотов')} в гардеробе`)
@@ -139,23 +123,15 @@ function ceilingKind(f: MoneyFeature): string {
 
   <div class="page-body">
     <p class="lede">
-      Обязательное — вход по номеру, он случается у каждого. Переменное — нейромодерация вещей и
-      вызовы fashn: примерки, шаги образов, пэкшоты в гардеробе. Постоянные расходы стоят
-      отдельно и на человека не делятся: они платятся и при нуле пользователей.
+      Обязательное — вход по номеру, он случается у каждого. Переменное — вызовы fashn:
+      примерки, шаги образов, пэкшоты в гардеробе. Постоянные расходы стоят отдельно и на
+      человека не делятся: они платятся и при нуле пользователей.
     </p>
 
     <FilterBar :busy="money.loading" @submit="apply">
-      <label class="fld narrow">
-        Сделки за, дней
-        <input v-model.number="days" type="number" min="1" max="365" />
-      </label>
       <label class="fld grow">
         Убрать наши номера
         <input v-model="excludePhones" type="text" placeholder="+7999, +7495 — префикса хватает" />
-      </label>
-      <label class="chk">
-        <input v-model="seed" type="checkbox" />
-        с посевными
       </label>
     </FilterBar>
 
@@ -176,11 +152,6 @@ function ceilingKind(f: MoneyFeature): string {
             />
             <StatCard label="Обязательно на человека" :value="rub(money.data.rates.sms_rub)" sub="один код входа" />
             <StatCard
-              :label="`Сделок за ${money.data.days} дн.`"
-              :value="money.data.deals_period"
-              :sub="`всего ${money.data.deals_total}${money.data.cost_per_deal_rub ? ` · ${rub(money.data.cost_per_deal_rub)} за передачу` : ''} · только между людьми из отчёта`"
-            />
-            <StatCard
               class="fixed"
               label="Постоянные · в месяц"
               :value="rub(money.data.infra_monthly_rub)"
@@ -193,7 +164,7 @@ function ceilingKind(f: MoneyFeature): string {
           <p class="hint">
             Активные в карточке «Постоянные»: сделали хотя бы одно действие за 30 московских суток,
             включая сегодня, в любой ленте, гардеробе или примерке. Автоподбор образа дня не
-            считается. Без посевных, учёток CRM, номеров команды, модераторов и демо-аккаунта.<br />
+            считается. Без учёток CRM, номеров команды, модераторов и демо-аккаунта.<br />
             Активные здесь теперь считаются по общему правилу. Раньше считались иначе: без Shop и с
             автоподбором образа дня, поэтому расход на активного сменился скачком.
           </p>
@@ -218,13 +189,8 @@ function ceilingKind(f: MoneyFeature): string {
               Ставки: код входа {{ rub(money.data.rates.sms_rub) }} · вызов fashn
               {{ rub(money.data.rates.fashn_call_rub) }} · пэкшот
               {{ rub(money.data.rates.packshot_rub) }} ({{ money.data.rates.packshot_credits }} кр.)
-              · проход модерации ≈
-              {{ rub(money.data.rates.neuro_pass_rub_est) }} · доллар
+              · доллар
               {{ money.data.rates.usd_rub.toLocaleString('ru-RU') }} ₽ ({{ src }})
-            </p>
-            <p v-if="estShare > 0" class="warn-note">
-              {{ estShare }}% расхода на модерацию посчитано оценкой: до 07.09.2026 фактический
-              расход токенов не записывался. Строки, где сумма точная, помечены галочкой.
             </p>
             <p v-if="money.data.excluded_by_phone" class="muted small">
               Фильтр убрал {{ money.data.excluded_by_phone }} аккаунт(ов) — их траты не входят ни в
@@ -244,19 +210,13 @@ function ceilingKind(f: MoneyFeature): string {
                 <span class="who">{{ row.name || '—' }} #{{ row.user_id }}</span>
                 <span class="sub">
                   {{ row.city || 'город не указан' }} · с {{ fmtDate(row.created_at) }}
-                  <template v-if="row.is_seed"> · посевной</template>
                   <template v-if="row.deleted"> · удалён</template>
                 </span>
-              </template>
-              <template #cell-neuro_rub="{ row }">
-                {{ rub(row.neuro_rub) }}
-                <span v-if="row.neuro_exact" class="exact" title="посчитано по фактическому расходу">✓</span>
               </template>
               <template #cell-revenue_rub="{ row }">{{ row.revenue_rub ? rub(row.revenue_rub) : '—' }}</template>
               <template #cell-net_rub="{ row }">
                 <strong :class="{ good: row.net_rub < 0 }">{{ rub(row.net_rub) }}</strong>
               </template>
-              <template #cell-deals_period="{ row }">{{ row.deals_period || '—' }}</template>
               <template #cell-what="{ row }"><span class="sub what">{{ whatOf(row) }}</span></template>
             </DataTable>
             <Pager class="pager" :page="page" :pages="pages" :has-next="page < pages" :disabled="money.loading" @change="goTo" />
@@ -303,7 +263,7 @@ function ceilingKind(f: MoneyFeature): string {
   display: grid;
   gap: var(--s-4);
 }
-/* Пять плиток одной строкой на 1280 (960 − 4 зазора ≥ 5×170); ниже — как лягут. */
+/* Четыре плитки одной строкой на 1280; ниже — как лягут. */
 .kpi-row {
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
 }
@@ -311,7 +271,7 @@ function ceilingKind(f: MoneyFeature): string {
   border-style: dashed;
   box-shadow: none;
 }
-/* Сплит-бар: часть-от-целого, три серии, 2px зазор бумаги между заливками. */
+/* Сплит-бар: часть-от-целого, две серии, 2px зазор бумаги между заливками. */
 .split {
   display: flex;
   gap: 2px;
@@ -326,10 +286,6 @@ function ceilingKind(f: MoneyFeature): string {
 .seg.mand,
 i.mand {
   background: var(--viz-1);
-}
-.seg.neuro,
-i.neuro {
-  background: var(--viz-2);
 }
 .seg.fashn,
 i.fashn {
@@ -363,15 +319,6 @@ i.fashn {
   font-size: var(--t-sm);
   color: var(--muted);
 }
-.warn-note {
-  margin-top: var(--s-2);
-  padding: var(--s-2) var(--s-3);
-  border-radius: var(--r-sm);
-  background: var(--warn-tint);
-  color: var(--warn);
-  font-size: var(--t-sm);
-  max-width: 72ch;
-}
 .who {
   display: block;
   font-weight: 600;
@@ -386,9 +333,6 @@ i.fashn {
 .what {
   min-width: 220px;
   white-space: normal;
-}
-.exact {
-  color: var(--ok);
 }
 .good {
   color: var(--ok);

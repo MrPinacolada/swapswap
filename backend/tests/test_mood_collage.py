@@ -78,7 +78,6 @@ def _png(size: tuple[int, int] = (64, 96), color: tuple[int, int, int] = (200, 1
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "mood_collage_enabled", True)
     monkeypatch.setattr(s, "mood_image_provider", "stub")
 

@@ -71,12 +71,7 @@ jest.mock('../../store/auth', () => ({
   useAuth: { getState: () => ({ signedIn: true }), subscribe: () => () => undefined },
 }));
 
-jest.mock('../../store/deals', () => ({
-  __esModule: true,
-  useDeals: { getState: () => ({ setFavTab: () => undefined }) },
-}));
 
-jest.mock('../wardrobe', () => ({ __esModule: true, WARDROBE_ENABLED: true }));
 
 import { __resetPushChannelsForTests, ensurePushChannels } from '../pushChannels';
 import { pushNative, pushNativeAvailable } from '../pushNative';

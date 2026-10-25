@@ -45,16 +45,12 @@ import { AppState } from 'react-native';
 
 import { navigationRef } from '../navigation/ref';
 import { useAuth } from '../store/auth';
-import { useDeals } from '../store/deals';
 import { pushCopyFor } from './pushCopy';
 import { pushNative } from './pushNative';
 import { pushEnvelopeFrom, type PushEnvelope } from './pushPayload';
-import { NEW_ACCENT } from './newAccent';
 import { routeForPush, type PushRoute } from './pushRouting';
 import { installPushTokenListener, registerForPush } from './registerForPush';
 import { track } from './telemetry';
-import { SHOP_FEED } from './shopFeed';
-import { WARDROBE_ENABLED } from './wardrobe';
 
 /** Не показывать (форграунд или мы сами сейчас нарисуем замену). */
 const SUPPRESS: NotificationBehavior = {
@@ -73,11 +69,10 @@ const SHOW: NotificationBehavior = {
 };
 
 /**
- * Ключ склейки. Все события ОДНОЙ сделки делят одну карточку — это и есть правило §6.3; остальное
- * склеивается по своей сущности (одна вещь — одна карточка о её модерации).
+ * Ключ склейки: события одной сущности делят одну карточку (правило §6.3) — например, все шаги
+ * одной примерки.
  */
 export function collapseKeyFor({ eventType, entityId }: PushEnvelope): string {
-  if (eventType.startsWith('deal:')) return `deal:${entityId ?? 0}`;
   const domain = eventType.split(':')[0] ?? 'push';
   return `${domain}:${entityId ?? 0}`;
 }
@@ -143,32 +138,11 @@ function whenNavigatorReady(): Promise<boolean> {
 
 function applyRoute(route: PushRoute): void {
   switch (route.kind) {
-    case 'deals':
-      if (NEW_ACCENT) {
-        // 2.0: вкладки «Избранное» нет, сделки живут отдельным экраном до выпила Даром.
-        navigationRef.navigate('Swaps');
-        break;
-      }
-      // Сегмент выставляем ДО навигации: экран читает его из стора на монтировании.
-      useDeals.getState().setFavTab('deals');
-      navigationRef.navigate('Tabs', { screen: 'Favorites' });
-      break;
-    case 'myItems':
-      navigationRef.navigate('MyItems');
-      break;
-    case 'wardrobe':
-      navigationRef.navigate('Tabs', { screen: 'Wardrobe' });
-      break;
     case 'feedback':
       navigationRef.navigate('Feedback');
       break;
     case 'event':
       navigationRef.navigate('EventDetail', { eventId: route.eventId });
-      break;
-    case 'shopLook':
-      // Отдельный экран образа (владелец 07.10): карточка в колоде вставала через несколько
-      // свайпов, и после тапа по пушу образа было не видно.
-      navigationRef.navigate('ShopLook');
       break;
     case 'shopProduct':
       // `source` — для `client:product_open`, его шлёт сам экран товара (аналитика v2, волна 2).
@@ -192,10 +166,6 @@ function applyRoute(route: PushRoute): void {
       break;
     case 'mood':
       navigationRef.navigate('MoodResult');
-      break;
-    case 'feed':
-      // 2.0: ленты Даром нет, домашний экран для незнакомого — «Сегодня».
-      navigationRef.navigate('Tabs', { screen: NEW_ACCENT ? 'Today' : 'Feed' });
       break;
   }
 }
@@ -224,13 +194,9 @@ async function handleTap(data: unknown): Promise<void> {
   if (!useAuth.getState().signedIn) return;
   // 2.0: вход ещё идёт — вкладки под ним, уводить туда нельзя; экраны входа сами ловят готовность
   // примерки по сокету и опросу.
-  if (NEW_ACCENT && navigationRef.getRootState()?.routes.some((r) => r.name === 'Onboarding2')) return;
+  if (navigationRef.getRootState()?.routes.some((r) => r.name === 'Onboarding2')) return;
   try {
-    applyRoute(routeForPush(envelope.eventType, envelope.entityId, {
-      wardrobeEnabled: WARDROBE_ENABLED,
-      shopEnabled: SHOP_FEED,
-      newAccent: NEW_ACCENT,
-    }));
+    applyRoute(routeForPush(envelope.eventType, envelope.entityId));
   } catch {
     // навигация не должна валить приложение из-за уведомления
   }

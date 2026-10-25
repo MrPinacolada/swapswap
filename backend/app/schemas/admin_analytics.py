@@ -17,25 +17,14 @@ class SummaryOut(BaseModel):
     """Главная «Аналитики». D-183, шаг 3а: все окна «7d» — скользящие 7 московских дней (D−6…D),
     люди — только в счёте (`activity.counted_where`), источники — те же, что у «активных»."""
 
-    tz: str  # "Europe/Moscow" — явный маркер расхождения с UTC-бакетом liquidity-когорты
+    tz: str  # "Europe/Moscow"
     dau_today: int
     dau_yesterday: int
     wau_7d: int
     dau_series: list[DayCount]  # 14 дней, для спарклайна
-    swipes_7d_take: int  # Даром: сердечки в колоде (`item_interactions`, вид darom_like)
-    swipes_7d_skip: int  # Даром: смахивания (вид darom_skip)
     # Shop вместе с Kids (Kids входит в Shop; отдельно на «Обзоре» не выделяем).
     shop_swipes_7d_heart: int  # Shop: сердечки (`shop_interactions`, вид shop_heart)
     shop_swipes_7d_skip: int  # Shop: пропуски (вид shop_skip)
-    # Сделки Даром — только между людьми в счёте (обе стороны): заявки по дате заявки, принятые
-    # по дате принятия, переданные (любым путём, включая автозачёт) по дате закрытия.
-    deals_7d_requested: int
-    deals_7d_accepted: int
-    deals_7d_completed: int
-    items_7d_uploaded: int  # вещи, выложенные в Даром (вид item_upload)
-    liquidity_14d_activated: int
-    liquidity_14d_handed_over_72h: int
-    liquidity_14d_pct: float | None
 
 
 class AcquisitionRow(BaseModel):
@@ -138,30 +127,15 @@ class FunnelStage(BaseModel):
 
 class FunnelsOut(BaseModel):
     days: int
-    # Entity-joined воронки (честный per-record dropoff по item_id/deal_id) —
-    # ВИЗУАЛЬНО отличать от агрегатных ratio ниже (BA-gate).
-    items: list[FunnelStage]
-    deals: list[FunnelStage]
-    deals_attrition: list[FunnelStage]  # declined/cancelled/disputed — контекст отвала
     # P3.5: «вход в приложение» по клиентским событиям pre-auth-канала — app_open → экран
     # номера → экран кода, всё по уникальным запускам (session_id = sha256(launch_id)).
     app_entry: list[FunnelStage]
     # Текст, который обязан ехать вместе с числами: `app_entry` и sms_* ниже — два ряда рядом,
     # а не одна воронка (склеить их в когорту нечем, серверные события launch_id не несут).
     app_entry_note: str
-    # Агрегатные ratio (НЕ per-record: sms — pre-auth без коррелятора; feed — страница из N вещей).
+    # Агрегатные числа (НЕ per-record: sms — pre-auth без коррелятора).
     sms_sent: int
     sms_verified: int
-    feed_loaded: int
-    swipe_right: int
-
-
-class LiquidityRow(BaseModel):
-    city: str | None
-    cohort_day: str  # YYYY-MM-DD (UTC — как в liquidity_cohort_sql, метрика №1 не трогается)
-    items_activated: int
-    handed_over_72h: int
-    liquidity_pct: float | None
 
 
 class EventRow(BaseModel):
@@ -173,8 +147,6 @@ class EventRow(BaseModel):
     created_at: datetime
     event_type: str
     session_id: str | None
-    item_id: int | None
-    deal_id: int | None
     props: dict[str, Any] | None
 
 
@@ -319,19 +291,17 @@ class PaybackFactsOut(BaseModel):
     tryon_payments_rub: int
     look_payers: int
     look_payments_rub: int
-    #: Факт переменных затрат за окно: коды входа новых, проходы модерации, примерки, образы.
+    #: Факт переменных затрат за окно: коды входа новых, примерки, образы.
     tryons: int
     #: Отрисованные образы и вызовы fashn на них (шаг на вещь). Время отрисовки у образа не
     #: хранится — окно по `looks.updated_at`, это приближение.
     looks_rendered: int
     look_fashn_calls: int
-    items_uploaded: int
     variable_spend_rub: float
     infra_monthly_rub: float
     ads_spend_rub: int
     fashn_call_rub: float
     sms_rub: float
-    neuro_pass_rub_est: float
     tryon_packs: list[PaybackPack]
     look_packs: list[PaybackPack]
 
@@ -400,7 +370,10 @@ class MoneyRatesOut(BaseModel):
     usd_rub_markup_pct: float
     sms_rub: float
     fashn_call_rub: float
-    neuro_pass_rub_est: float
+    #: Пэкшот — кредитов по режиму (fast 1 · balanced 2 · quality 3); CRM печатает его в строке
+    #: ставок, а до 25.10 поля в ответе не было вовсе.
+    packshot_credits: int
+    packshot_rub: float
     infra_monthly_rub: float
 
 
@@ -409,22 +382,16 @@ class MoneyUserRow(BaseModel):
     name: str | None
     city: str | None
     created_at: datetime
-    is_seed: bool
     deleted: bool
     sms_count: int
-    items: int
-    neuro_passes: int
     tryons: int
     look_calls: int
     packshots: int
-    deals_period: int
     mandatory_rub: float
-    neuro_rub: float
     fashn_rub: float
     total_rub: float
     revenue_rub: float
     net_rub: float
-    neuro_exact: bool
 
 
 class MoneyFeatureRow(BaseModel):
@@ -449,17 +416,9 @@ class MoneyOut(BaseModel):
     limit: int
     spend_total_rub: float
     mandatory_total_rub: float
-    neuro_total_rub: float
     fashn_total_rub: float
     revenue_total_rub: float
     net_total_rub: float
-    #: Какая доля нейро-расхода посчитана по фактическому usage, а не по оценке (0..1).
-    neuro_exact_share: float
-    #: Сделки — DISTINCT: у передачи две стороны, сумма по людям посчитала бы каждую дважды.
-    deals_period: int
-    deals_total: int
-    days: int
-    cost_per_deal_rub: float
     #: Сколько аккаунтов убрал фильтр по номерам (наши собственные).
     excluded_by_phone: int
     features: list[MoneyFeatureRow]

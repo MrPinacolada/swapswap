@@ -87,15 +87,10 @@ const ReelCell = memo(function ReelCell({ index, item, scrollX, reduceMotion, on
           <View style={styles.garmentCell}>
             <Img
               uri={item.photo}
-              style={[styles.photo, item.given_away ? styles.photoGiven : null]}
+              style={styles.photo}
               contentFit={item.has_cutout ? 'contain' : 'cover'}
               recyclingKey={`reel-${item.id}-${item.photo}`}
             />
-            {item.given_away ? (
-              <View style={styles.givenChip} pointerEvents="none">
-                <Text style={styles.givenChipText}>Отдана</Text>
-              </View>
-            ) : null}
           </View>
         )}
       </Pressable>
@@ -301,18 +296,6 @@ const styles = StyleSheet.create({
   emptyCellText: { fontFamily: font.medium, fontSize: 11, color: color.muted },
   garmentCell: { flex: 1 },
   photo: { width: '100%', height: '100%' },
-  photoGiven: { opacity: 0.45 },
-  givenChip: {
-    position: 'absolute',
-    bottom: 4,
-    alignSelf: 'center',
-    backgroundColor: 'rgba(39,33,40,0.82)',
-    borderRadius: radius.sm,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    transform: [{ rotate: '-12deg' }],
-  },
-  givenChipText: { color: color.white, fontFamily: font.semibold, fontSize: 9, letterSpacing: 0.4 },
   emptyChannel: {
     height: CHANNEL_H,
     borderRadius: radius.md,

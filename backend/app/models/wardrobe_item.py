@@ -1,10 +1,8 @@
-"""WardrobeItem — a garment in a user's personal wardrobe (D-66). NOT an Item (a feed publication
-with moderation / price / giveaway-status machine) and NOT a Favorite (a «хочу забрать» wishlist).
-1:1 with User via user_id, no parent «Wardrobe» row (same shape as Favorite).
+"""WardrobeItem — a garment in a user's personal wardrobe (D-66): своя вещь (OWN) или товар
+магазина (SHOP_PRODUCT). 1:1 with User via user_id, no parent «Wardrobe» row.
 
 The photo is a SNAPSHOT copied into a private wardrobe/ key at add-time (original_photo_key), never
-a live ref to Item.photos — so the wardrobe survives the source item leaving the feed / the D-15
-photo purge / a hard-deleted Item (item_id → SET NULL).
+a live ref to the source — so the wardrobe survives the store dropping the product.
 """
 
 from __future__ import annotations
@@ -31,7 +29,6 @@ from app.models.base import Base, IdCreatedMixin
 from app.models.enums import (
     BgStatus,
     WardrobeDisplayMode,
-    WardrobeReviewDecision,
     WardrobeSourceType,
     WardrobeWarmth,
 )
@@ -46,16 +43,10 @@ class WardrobeItem(Base, IdCreatedMixin):
     source_type: Mapped[WardrobeSourceType] = mapped_column(
         Enum(WardrobeSourceType, name="wardrobe_source_type"), nullable=False
     )
-    # Provenance ref (FEED_ITEM only). SET NULL — a hard-deleted Item must not cascade-kill the
-    # wardrobe entry; the snapshot photo/title live on independently.
-    item_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("items.id", ondelete="SET NULL"), index=True
-    )
     # Provenance ref (SHOP_PRODUCT only): товар магазина-партнёра, из которого сняли кадр.
-    # SET NULL по тому же доводу, что у `item_id`, и он здесь даже сильнее: каталог чужой, карточку
-    # уносит снятие фида (или выключённый магазин через CASCADE от `shop_stores`), а вещь в шкафу
-    # человека от этого пропасть не должна. Снимок фото, названия и категории живёт независимо —
-    # гаснет только кнопка «в магазин».
+    # SET NULL: каталог чужой, карточку уносит снятие фида (или выключённый магазин через CASCADE
+    # от `shop_stores`), а вещь в шкафу человека от этого пропасть не должна. Снимок фото,
+    # названия и категории живёт независимо — гаснет только кнопка «в магазин».
     shop_product_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL"), index=True
     )
@@ -102,9 +93,8 @@ class WardrobeItem(Base, IdCreatedMixin):
         default=WardrobeDisplayMode.AUTO,
         nullable=False,
     )
-    # Type-group key (Category.group_key) for look-slotting + the TRYON_FIT_GROUPS gate. FEED_ITEM
-    # inherits it from the source Category; OWN gets it from the 4-bucket mini-tag / auto-detect
-    # (D-67).
+    # Type-group key (Category.group_key) for look-slotting + the TRYON_FIT_GROUPS gate. OWN gets
+    # it from the bucket mini-tag / auto-detect (D-67), SHOP_PRODUCT from the store category.
     group_key: Mapped[str | None] = mapped_column(String(32))
     # B-77: снимок АТОМАРНОЙ категории источника (Category.key, напр. BOTTOMS_SHORTS) — строкой,
     # не FK (атомики ретайрятся, D-71). До этого атомик молча выбрасывался при импорте из ленты,
@@ -128,53 +118,22 @@ class WardrobeItem(Base, IdCreatedMixin):
     )
     # §12.2 (feed-signals.md, миграция b7e1c4d2f905): девять визуальных осей вещи. OWN — эхо
     # детекта с клиента, перевалидированное `parse_visual_attrs` на записи (недоверенный вход);
-    # FEED_ITEM — снапшот item.moderation_meta['visual_attrs'] на импорте. NULL — блока нет
+    # NULL — блока нет
     # (вещь до §12.2 / модель промолчала); пустой dict НЕ пишем — «{} vs не спрашивали» это
     # разные события, различать их обязана запись (прецедент — audit_meta модерации).
     visual_attrs: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    # FEED_ITEM → snapshot of Item.title; OWN → user input or auto-detect (D-67, fill-if-empty).
+    # OWN → user input or auto-detect (D-67, fill-if-empty); SHOP_PRODUCT → snapshot of the title.
     title: Mapped[str | None] = mapped_column(String(120))
     # D-95: ручной порядок внутри шкафа (drag в открытом виде). NULL = не переставлялась —
     # такие идут ПЕРВЫМИ по новизне (свежая вещь всплывает наверх даже в упорядоченном шкафу).
     sort_order: Mapped[int | None] = mapped_column(Integer)
-    # D-137 (разбор, §5/§7 FR-5): когда про вещь в последний раз приняли решение и какое. Пара
-    # колонок, а не одна дата «показать после»: срок считается ПРЕДИКАТОМ от настройки, поэтому
-    # смена `wardrobe_review_keep_days` применяется сразу ко всему шкафу и без бэкфилла.
-    #
-    # Живут на СЕРВЕРЕ, а не в AsyncStorage, по трём причинам (BA FR-5): шкаф переживает
-    # переустановку и смену устройства (тот же довод, что у `EventSeen`), решение — это состояние
-    # ВЕЩИ, а не телефона, и знаменатель разбора из клиентского потока не собирается в принципе
-    # (`user_id` в props аналитики запрещён by design, D-60).
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    review_decision: Mapped[WardrobeReviewDecision | None] = mapped_column(
-        Enum(WardrobeReviewDecision, name="wardrobe_review_decision")
-    )
-    # D-137 (FR-3): ЭТА вещь шкафа опубликована в ленту вот этим `Item`. Отдельная колонка, а не
-    # `item_id`: та занята обратной ссылкой на чужую вещь-ИСТОЧНИК у FEED_ITEM, и одно поле на два
-    # противоположных смысла («откуда пришла» / «куда уехала») развалилось бы на первом же импорте
-    # своей же опубликованной вещи из ленты — такая пара строк штатна (см. §4 BA-гейта).
-    #
-    # SET NULL по той же причине, что у `item_id`: hard-delete публикации не должен уносить вещь
-    # из шкафа — снимок фото и название живут независимо.
-    published_item_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("items.id", ondelete="SET NULL")
-    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
     __table_args__ = (
-        # Idempotent re-add of the same feed item: one row per (user, item) for FEED_ITEM. Partial —
-        # OWN items (item_id NULL) are never constrained (a user may add many of their own things).
-        Index(
-            "uq_wardrobe_user_feed_item",
-            "user_id",
-            "item_id",
-            unique=True,
-            postgresql_where=text("source_type = 'FEED_ITEM'"),
-        ),
-        # Тот же приём для товара магазина: повторный тап «в гардероб» по той же карточке обязан
-        # вернуть ту же строку, а не завести вторую. Партиал по `source_type` — иначе индекс ловил
+        # Повторный тап «в гардероб» по той же карточке товара обязан вернуть ту же строку, а не
+        # завести вторую. Партиал по `source_type` — иначе индекс ловил
         # бы и строки с NULL-ссылкой (SET NULL после ухода товара из каталога), и второй товар
         # того же человека, чья карточка тоже успела погаснуть, в него бы не влез.
         Index(
@@ -183,28 +142,6 @@ class WardrobeItem(Base, IdCreatedMixin):
             "shop_product_id",
             unique=True,
             postgresql_where=text("source_type = 'SHOP_PRODUCT'"),
-        ),
-        # D-137 FR-3: одна публикация — одна вещь шкафа. Партиал (OWN + NOT NULL) не конфликтует с
-        # юником выше: тот покрывает только FEED_ITEM, этот только OWN, и пересечься они не могут.
-        # Повторная публикация после терминала ПЕРЕЗАПИСЫВАЕТ поле той же строки, поэтому
-        # уникальность держится и на втором заходе.
-        Index(
-            "uq_wardrobe_published_item",
-            "published_item_id",
-            unique=True,
-            postgresql_where=text("source_type = 'OWN' AND published_item_id IS NOT NULL"),
-        ),
-        # D-142. Здесь стоял `ix_wardrobe_items_user_reviewed` на (user_id, reviewed_at), и он был
-        # МЁРТВЫМ: предикат колоды считался на питоне, по `reviewed_at` не фильтровал и не
-        # сортировал ни один запрос, а платили за него на каждой отметке разбора. Теперь предикат
-        # уехал в SQL (`review_deck`), но и там (user_id, reviewed_at) не помог бы: диапазона по
-        # `reviewed_at` в нём нет вовсе — порог зависит от `review_decision`, то есть это дизъюнкция
-        # трёх условий, а селективность дают `source_type` и `created_at`.
-        Index(
-            "ix_wardrobe_items_review_deck",
-            "user_id",
-            "created_at",
-            postgresql_where=text("source_type = 'OWN'"),
         ),
         # Keyset-курсор списка (D-142). Три выражения ровно в том порядке, в котором сортирует
         # `_ORDER_KEY`, все по возрастанию. Без индекса Postgres берёт `ix_wardrobe_items_user_id`

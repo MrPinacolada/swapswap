@@ -5,10 +5,10 @@
 здесь — на вопрос «какая именно вещь ей подойдёт»: размер, цена, цвет, чего в гардеробе нет и
 есть ли магазин в её городе. Пять источников, ни одного нового поля у пользователя:
 
-- **размер** — модальный `items.size` собственных публикаций (любой статус: снятая с ленты вещь
-  всё равно была её размера) + размеры, которые она выбирала в шторке фильтров (Valkey
-  `shop:sizes:{uid}:{position}`, 30 дней). По шкалам (D-52): размер одежды ничего не говорит про
-  обувь. Выбор в шторке ВЫТЕСНЯЕТ догадку по своей шкале, а не копится с ней (K-LEAK/M12);
+- **размер** — мерки профиля (`users.size_top` / `size_bottom` / `size_shoe`, коды D-52) +
+  размеры, которые она выбирала в шторке фильтров (Valkey `shop:sizes:{uid}:{position}`, 30 дней).
+  По шкалам (D-52): размер одежды ничего не говорит про обувь. Выбор в шторке ВЫТЕСНЯЕТ мерки по
+  своей шкале, а не копится с ними (K-LEAK/M12);
 - **ценовой коридор** — медиана `shop_favorites.saved_price` товаров СВОЕЙ ветки при ≥ 3
   сохранениях → [0.5·m, 2·m]; выбранный в шторке `price_max` (Valkey
   `shop:price_max:{uid}:{position}`) режет потолок сверху — это прямое слово человека, оно
@@ -58,7 +58,6 @@ from app.models.enums import (
     ShopProductStatus,
     SizeScale,
 )
-from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -85,9 +84,8 @@ _SCALE_OF: dict[str, str] = {
     member.value: scale.value for scale, members in SIZE_SCALE_MEMBERS.items() for member in members
 }
 
-# K-LEAK: размер из собственных публикаций берётся только по взрослым шкалам и только для основной
-# ленты. Отданная детская вещь — это рост, из которого ребёнок УЖЕ вырос (срез M12): +1 ей значило
-# бы поднимать то, что мало. Детский размер лента Kids знает только из своей шторки.
+# K-LEAK: размер из мерок профиля берётся только по взрослым шкалам и только для основной ленты.
+# Детский размер лента Kids знает только из своей шторки.
 _ADULT_SCALES: tuple[SizeScale, ...] = (SizeScale.APPAREL, SizeScale.SHOE)
 
 # Позиция ленты → ветка товара. Зеркало `shop_service._BRANCH` (импорт оттуда — цикл); держит
@@ -184,7 +182,7 @@ async def load_frozen(
     as_of: datetime,
 ) -> ShopProfile:
     """Профиль ленты `position` «на момент якоря» для keyset-фолбэка ленты (H1): мимо кэша, и из
-    базы берётся только то, что было создано до `as_of` — публикации, сохранённое, гардероб.
+    базы берётся только то, что было создано до `as_of` — сохранённое и гардероб (мерки — текущие).
     Сердце посреди сессии двигало бы медиану коридора цены, скор плыл бы между страницами, и
     keyset терял бы карточки; с отсечкой по времени профиль одной сессии один и тот же на каждой
     странице. Удалённое за сессию (снятое сердце, вещь из шкафа) так не вернуть — это редкость, а
@@ -207,10 +205,10 @@ async def _build(
     as_of: datetime | None = None,
 ) -> ShopProfile:
     kids = position == "kids"
-    # K-LEAK: догадка по публикациям — только взрослая и только основной ленте; выбор в шторке
-    # своей ленты вытесняет её по своей шкале целиком (выбрала 46 — 44 из публикаций больше не
-    # «мой»), а не дописывается к ней.
-    sizes = {} if kids else await _sizes_from_items(session, user_id, as_of)
+    # K-LEAK: мерки профиля — взрослые и только основной ленте; выбор в шторке своей ленты
+    # вытесняет их по своей шкале целиком (выбрала 46 — 44 из мерок больше не «мой»), а не
+    # дописывается к ним.
+    sizes = {} if kids else await _sizes_from_fit(session, user_id)
     sizes.update(await _remembered_sizes(redis, user_id, position))
 
     # K-LEAK: коридор — по сохранённому СВОЕЙ ветки. Детское по 500 ₽ не сужает взрослую ленту
@@ -252,30 +250,19 @@ async def _build(
     )
 
 
-async def _sizes_from_items(
-    session: AsyncSession, user_id: int, as_of: datetime | None = None
-) -> dict[str, set[str]]:
-    """Модальный размер по каждой ВЗРОСЛОЙ шкале среди собственных публикаций любого статуса
-    (детские — нет, см. `_ADULT_SCALES`). Ничья — меньший размер шкалы (детерминированно; какой
-    именно — не важно, важно не прыгать между запросами)."""
-    where = [Item.owner_id == user_id, Item.size.isnot(None)]
-    if as_of is not None:
-        where.append(Item.created_at <= as_of)
-    rows = (
-        await session.execute(select(Item.size, func.count()).where(*where).group_by(Item.size))
-    ).all()
-    counts = {str(size.value): int(n) for size, n in rows if size is not None}
+async def _sizes_from_fit(session: AsyncSession, user_id: int) -> dict[str, set[str]]:
+    """Мерки профиля по взрослым шкалам: верх и низ — одежда (APPAREL, их может быть два), обувь —
+    SHOE. Код вне шкалы (старое значение) молча пропускается."""
+    row = (
+        await session.execute(
+            select(User.size_top, User.size_bottom, User.size_shoe).where(User.id == user_id)
+        )
+    ).one_or_none()
     out: dict[str, set[str]] = {}
-    for scale in _ADULT_SCALES:
-        members = SIZE_SCALE_MEMBERS[scale]
-        best: str | None = None
-        best_n = 0
-        for member in members:  # порядок шкалы по возрастанию — он и решает ничью
-            n = counts.get(member.value, 0)
-            if n > best_n:
-                best, best_n = member.value, n
-        if best is not None:
-            out[scale.value] = {best}
+    for code in row or ():
+        scale = _SCALE_OF.get(code) if code else None
+        if scale is not None and SizeScale(scale) in _ADULT_SCALES:
+            out.setdefault(scale, set()).add(code)
     return out
 
 

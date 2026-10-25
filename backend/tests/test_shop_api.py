@@ -31,15 +31,12 @@ from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import (
     BgStatus,
-    ItemSize,
-    ItemStatus,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
     TasteSeason,
     WardrobeSourceType,
 )
-from app.models.item import Item
 from app.models.shop import (
     ShopFavorite,
     ShopOutClick,
@@ -105,11 +102,10 @@ async def _seed_shop(sm: SM) -> dict[str, int]:
     async with sm() as s, s.begin():
         s.add_all(
             [
-                Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"),
+                Category(key="DRESSES", name="Платья", group_key="DRESSES"),
                 Category(
                     key="OUTERWEAR_COATS",
                     name="Пальто",
-                    base_price_points=12,
                     group_key="OUTERWEAR",
                 ),
             ]
@@ -211,7 +207,6 @@ async def test_shop_routes_404_when_disabled(api: httpx.AsyncClient, sm: SM) -> 
         ("POST", "/shop/products/1/favorite"),
         ("POST", "/shop/products/1/skip"),
         ("POST", "/shop/products/1/out"),
-        ("GET", "/shop/stores/1"),
     ]:
         r = await api.request(method, path, headers=_auth(uid))
         assert r.status_code == 404, (method, path, r.text)
@@ -221,10 +216,6 @@ async def test_shop_routes_404_when_disabled(api: httpx.AsyncClient, sm: SM) -> 
     assert r.status_code == 200 and r.json() == []
     r = await api.get("/favorites/unseen", headers=_auth(uid))
     assert r.json() == {"count": 0}
-    r = await api.get("/users/me", headers=_auth(uid))
-    assert r.json()["onboarding_required"] is False
-    r = await api.put("/users/me/feed-position", headers=_auth(uid), json={"position": "main"})
-    assert r.status_code == 422 and r.json()["error"] == "shop_disabled"
 
 
 # ── Лента ────────────────────────────────────────────────────────────────────────────────────
@@ -327,7 +318,7 @@ async def test_forged_cursor_out_of_int64_is_422_not_500(
     import base64
     import json
 
-    ids = await _seed_shop(sm)
+    await _seed_shop(sm)
     uid = await _user(sm, "+79995550014")
 
     def _cursor(payload: dict[str, Any]) -> str:
@@ -348,20 +339,12 @@ async def test_forged_cursor_out_of_int64_is_422_not_500(
         assert r.status_code == 422, (payload, r.status_code, r.text)
         assert r.json()["error"] == "bad_cursor"
 
-    for payload in ({"i": 2**70}, {"i": -5}, {"i": "x"}):
-        r = await api.get(
-            f"/shop/stores/{ids['store_a']}",
-            headers=_auth(uid),
-            params={"cursor": _cursor(payload)},
-        )
-        assert r.status_code == 422 and r.json()["error"] == "bad_cursor", payload
 
-
-async def test_env_disabled_connector_disappears_from_feed_product_and_store(
+async def test_env_disabled_connector_disappears_from_feed_and_product(
     api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Security 21.09 (L-4): `SHOP_DISABLED_CONNECTORS` — аварийный рубильник, и гасить каталог
-    он должен сразу, а не ночным кроном: лента, карточка и экран магазина перестают его видеть."""
+    он должен сразу, а не ночным кроном: лента и карточка перестают его видеть."""
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995550015")
     assert ids["a1"] in (await _feed_ids(api, uid))[0]
@@ -371,12 +354,10 @@ async def test_env_disabled_connector_disappears_from_feed_product_and_store(
     assert page == [ids["b1"]]
     r = await api.get(f"/shop/products/{ids['a1']}", headers=_auth(uid))
     assert r.status_code == 404 and r.json()["error"] == "not_found"
-    r = await api.get(f"/shop/stores/{ids['store_a']}", headers=_auth(uid))
-    assert r.status_code == 404
     r = await api.post(f"/shop/products/{ids['a1']}/out", headers=_auth(uid))
     assert r.status_code == 404
     # Магазин Б не тронут.
-    r = await api.get(f"/shop/stores/{ids['store_b']}", headers=_auth(uid))
+    r = await api.get(f"/shop/products/{ids['b1']}", headers=_auth(uid))
     assert r.status_code == 200
 
 
@@ -554,8 +535,6 @@ async def test_store_not_released_is_invisible_everywhere(
     assert fresh_product_id not in page
     assert ids["a1"] in page, "выпущенные магазины не тронуты"
     r = await api.get(f"/shop/products/{fresh_product_id}", headers=_auth(uid))
-    assert r.status_code == 404
-    r = await api.get(f"/shop/stores/{fresh_store_id}", headers=_auth(uid))
     assert r.status_code == 404
     r = await api.post(f"/shop/products/{fresh_product_id}/out", headers=_auth(uid))
     assert r.status_code == 404
@@ -869,22 +848,6 @@ async def test_product_detail_store_and_filters(
     ).status_code == 404
     assert (await api.get("/shop/products/999999", headers=_auth(uid))).status_code == 404
 
-    # Магазин: шапка + сетка ACTIVE (распроданный не считается), курсор по id.
-    r = await api.get(f"/shop/stores/{ids['store_a']}", headers=_auth(uid), params={"limit": 3})
-    assert r.status_code == 200, r.text
-    st = r.json()
-    assert st["name"] == "Магазин А" and st["cities"] == ["Казань"]
-    assert st["products_count"] == 4 and len(st["items"]) == 3 and st["next_cursor"]
-    r2 = await api.get(
-        f"/shop/stores/{ids['store_a']}",
-        headers=_auth(uid),
-        params={"limit": 3, "cursor": st["next_cursor"]},
-    )
-    assert len(r2.json()["items"]) == 1 and r2.json()["next_cursor"] is None
-    got = {it["id"] for it in st["items"]} | {it["id"] for it in r2.json()["items"]}
-    assert got == {ids["a1"], ids["a2"], ids["a3"], ids["a4"]}
-    assert (await api.get("/shop/stores/999999", headers=_auth(uid))).status_code == 404
-
     # Фильтры: атомики с товарами, размеры в наличии, магазины, пресеты, флаги тумблеров.
     r = await api.get("/shop/filters", headers=_auth(uid), params={"position": "main"})
     assert r.status_code == 200, r.text
@@ -912,98 +875,6 @@ async def test_product_detail_store_and_filters(
 
 
 # ── Онбординг v2, подсказки, позиция ленты ───────────────────────────────────────────────────
-
-
-async def test_users_me_onboarding_v2(api: httpx.AsyncClient, sm: SM, shop_on: None) -> None:
-    fresh = await _user(sm, "+79995550009")
-    old = await _user(sm, "+79995550010", age=timedelta(days=3), city="Казань")
-
-    me = (await api.get("/users/me", headers=_auth(fresh))).json()
-    assert me["onboarding_required"] is True
-    assert me["onboarding_existing"] is False
-    assert me["onboarding_needs_city"] is True
-    assert me["onboarding_facts"] == {"items": 0, "points": 0, "deals": 0}
-    assert me["hint_shop_switcher_seen"] is False and me["hint_free_disc_seen"] is False
-    assert me["feed_position"] == "free"
-
-    me = (await api.get("/users/me", headers=_auth(old))).json()
-    assert me["onboarding_required"] is True and me["onboarding_existing"] is True
-    assert me["onboarding_needs_city"] is False
-
-    # complete — идемпотентен: версия 2, одно событие, повтор ничего не меняет.
-    r = await api.post("/users/me/onboarding/complete", headers=_auth(old))
-    assert r.status_code == 200 and r.json()["onboarding_required"] is False
-    r = await api.post("/users/me/onboarding/complete", headers=_auth(old))
-    assert r.status_code == 200 and r.json()["onboarding_required"] is False
-    async with sm() as s:
-        u = await s.get(User, old)
-        assert u is not None and u.onboarding_version == 2
-        n = await s.scalar(
-            select(func.count())
-            .select_from(AnalyticsEvent)
-            .where(AnalyticsEvent.event_type == "onboarding_completed")
-        )
-        assert n == 1
-
-    # Подсказки: идемпотентно, неизвестное имя — 422.
-    assert (
-        await api.post("/users/me/hints/shop_switcher/seen", headers=_auth(old))
-    ).status_code == 204
-    assert (
-        await api.post("/users/me/hints/shop_switcher/seen", headers=_auth(old))
-    ).status_code == 204
-    assert (await api.post("/users/me/hints/free_disc/seen", headers=_auth(old))).status_code == 204
-    assert (await api.post("/users/me/hints/nope/seen", headers=_auth(old))).status_code == 422
-    me = (await api.get("/users/me", headers=_auth(old))).json()
-    assert me["hint_shop_switcher_seen"] is True and me["hint_free_disc_seen"] is True
-
-    # Позиция ленты.
-    r = await api.put("/users/me/feed-position", headers=_auth(old), json={"position": "main"})
-    assert r.status_code == 200 and r.json() == {"position": "main"}
-    assert (await api.get("/users/me/feed-position", headers=_auth(old))).json() == {
-        "position": "main"
-    }
-    assert (await api.get("/users/me", headers=_auth(old))).json()["feed_position"] == "main"
-    r = await api.put("/users/me/feed-position", headers=_auth(old), json={"position": "shop"})
-    assert r.status_code == 422
-
-
-async def test_onboarding_facts_count_items_points_deals(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
-) -> None:
-    from app.models.enums import ItemCondition, ItemStatus, PointsTxType
-    from app.models.item import Item
-    from app.services.points_service import apply_ledger_entry, atomic
-
-    uid = await _user(sm, "+79995550011", age=timedelta(days=30))
-    async with sm() as s, s.begin():
-        cat = Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES")
-        s.add(cat)
-        await s.flush()
-        s.add_all(
-            [
-                Item(
-                    owner_id=uid,
-                    category_id=cat.id,
-                    photos=["items/x.jpg"],
-                    title="Платье",
-                    status=st,
-                    condition=ItemCondition.GOOD,
-                    price_points=7,
-                )
-                for st in (ItemStatus.ACTIVE, ItemStatus.HANDED_OVER, ItemStatus.REJECTED)
-            ]
-        )
-    async with atomic(sm) as s:
-        await apply_ledger_entry(
-            s,
-            user_id=uid,
-            tx_type=PointsTxType.SIGNUP_BONUS,
-            amount=20,
-            idempotency_key=f"seed:{uid}",
-        )
-    me = (await api.get("/users/me", headers=_auth(uid))).json()
-    assert me["onboarding_facts"] == {"items": 2, "points": 20, "deals": 0}
 
 
 # ── Стык с воркером: `pictures` после `shop_media` это словари, до — строки ──────────────────
@@ -1112,11 +983,10 @@ async def _catalogue(
     async with sm() as s, s.begin():
         s.add_all(
             [
-                Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"),
+                Category(key="DRESSES", name="Платья", group_key="DRESSES"),
                 Category(
                     key="OUTERWEAR_COATS",
                     name="Пальто",
-                    base_price_points=12,
                     group_key="OUTERWEAR",
                 ),
             ]
@@ -1264,32 +1134,6 @@ async def test_first_page_logs_bubble_metrics(
     assert not any("пузырь" in m for m in lines)
 
 
-async def test_shop_decisions_no_longer_write_the_session_hash(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Ф2b (план ленты 25.09): сессионный буст Shop удалён. Даже при включённом
-    `feed_sess_enabled` сердце и скип товара не пишут hash `feed:sess:{uid}` — сессию теперь
-    считает живой профиль по журналу решений, а hash остаётся только у колоды Даром."""
-    from redis.asyncio import Redis
-
-    from app.services import feed_deck
-
-    monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
-    _d_ids, c_ids = await _catalogue(sm, dresses=3, coats=2)
-    uid = await _user(sm, "+79995550055")
-    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    try:
-        await redis.delete(feed_deck.sess_key(uid))
-        r = await api.post(f"/shop/products/{c_ids[0]}/favorite", headers=_auth(uid))
-        assert r.status_code == 200, r.text
-        r = await api.post(f"/shop/products/{c_ids[1]}/skip", headers=_auth(uid))
-        assert r.status_code == 204, r.text
-        assert await redis.exists(feed_deck.sess_key(uid)) == 0
-    finally:
-        await redis.delete(feed_deck.sess_key(uid))
-        await redis.aclose()
-
-
 # ── Вкус по магазину (D-0.49 фаза B, 21-feed-personalisation §3а.1, построено 23.09) ─────────
 
 
@@ -1299,7 +1143,7 @@ async def _two_stores(sm: SM, *, a: int, b: int) -> tuple[int, int, list[int], l
     (store_a, store_b, товары А, товары Б)."""
     seen = datetime.now(UTC) - timedelta(days=1)
     async with sm() as s, s.begin():
-        s.add(Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"))
+        s.add(Category(key="DRESSES", name="Платья", group_key="DRESSES"))
         st_a = ShopStore(
             connector_key="admitad_sa",
             network=ShopNetwork.ADMITAD,
@@ -1389,7 +1233,7 @@ async def _flat_catalogue(
     async with sm() as s, s.begin():
         s.add_all(
             [
-                Category(key=k, name=n, base_price_points=9, group_key=g)
+                Category(key=k, name=n, group_key=g)
                 for k, n, g in _FLAT_CATEGORIES
             ]
         )
@@ -1460,38 +1304,6 @@ async def test_size_lifts_and_lowers_only_inside_its_scale(
     assert len(page) == 4, page
     assert page[0] == ids["mine"] and page[-1] == ids["other"], page
     assert set(page[1:3]) == {ids["shoe"], ids["none"]}
-
-
-async def test_size_comes_from_own_publications_too(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Без шторки размер выводится из публикаций: модальный по шкале среди вещей любого статуса."""
-    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
-    ids = await _flat_catalogue(
-        sm,
-        {"s46": {"sizes_in_stock": ["APPAREL_46"]}, "s44": {"sizes_in_stock": ["APPAREL_44"]}},
-    )
-    uid = await _user(sm, "+79995550087")
-    async with sm() as s, s.begin():
-        cat_id = await s.scalar(select(Category.id).where(Category.key == "DRESSES"))
-        assert cat_id is not None
-        for size, status in (
-            (ItemSize.APPAREL_46, ItemStatus.WITHDRAWN),
-            (ItemSize.APPAREL_46, ItemStatus.ACTIVE),
-            (ItemSize.APPAREL_44, ItemStatus.ACTIVE),
-        ):
-            s.add(
-                Item(
-                    owner_id=uid,
-                    category_id=cat_id,
-                    photos=["items/x.jpg"],
-                    title="Платье",
-                    status=status,
-                    size=size,
-                )
-            )
-    page, _ = await _feed_ids(api, uid)
-    assert page == [ids["s46"], ids["s44"]], page
 
 
 async def test_price_corridor_from_saved_products(

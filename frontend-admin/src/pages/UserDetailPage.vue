@@ -6,9 +6,8 @@ import { getUserConsents } from '../api/access'
 import { banUser, getUser, unbanUser } from '../api/users'
 import AccessBlock from '../components/AccessBlock.vue'
 import { fmtDate } from '../lib/format'
-import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
-import type { AdminConsentRow, AdminUserDetail, ItemStatus } from '../types'
+import type { AdminConsentRow, AdminUserDetail } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -45,21 +44,6 @@ const loading = ref(true)
 const busy = ref(false)
 const days = ref(30)
 
-// Зеркало карты из SeedItemsTab: статус вещи — это ответ на «почему её нет в ленте».
-const STATUS: Record<ItemStatus, { label: string; cls: string }> = {
-  PENDING: { label: 'Проверяем', cls: 'grey' },
-  NEEDS_REVIEW: { label: 'Ручная очередь', cls: 'rose' },
-  ACTIVE: { label: 'В ленте', cls: 'green' },
-  PENDING_ACCEPTANCE: { label: 'Хотят забрать', cls: 'rose' },
-  RESERVED: { label: 'Забронирована', cls: 'rose' },
-  HANDED_OVER: { label: 'Передана', cls: 'grey' },
-  REJECTED: { label: 'Отклонена', cls: 'danger' },
-  CHARITY_PENDING: { label: 'В благотворительность', cls: 'grey' },
-  WITHDRAWN: { label: 'Снята', cls: 'grey' },
-}
-function statusOf(s: ItemStatus): { label: string; cls: string } {
-  return STATUS[s] ?? { label: s, cls: 'grey' }
-}
 
 // Канал бота и уведомления — РАЗНЫЕ вещи, и путать их дорого: «согласие на уведомления» может
 // стоять у человека, который бота вообще не подключал, а заблокировавший бота остаётся с
@@ -144,8 +128,6 @@ async function unban(): Promise<void> {
   <div v-else-if="!user" class="empty">Пользователь не найден.</div>
   <template v-else>
     <div class="card head">
-      <img v-if="user.avatar_url" :src="user.avatar_url" class="ava-big" alt="" />
-      <div v-else class="ava-big" />
       <div class="who">
         <div class="name-row">
           <strong>{{ user.name ?? 'Без имени' }}</strong>
@@ -153,7 +135,6 @@ async function unban(): Promise<void> {
           <span v-if="user.deleted_at" class="badge grey">Удалён</span>
           <span v-else-if="isBanned" class="badge danger">Забанен</span>
           <span v-if="user.is_moderator" class="badge rose">Модератор</span>
-          <span v-if="user.is_seed" class="badge grey">Посевной</span>
           <span v-if="user.tg" class="badge" :class="TG[user.tg].cls">{{ TG[user.tg].label }}</span>
         </div>
         <div class="mono">{{ user.phone }}</div>
@@ -161,7 +142,6 @@ async function unban(): Promise<void> {
           {{ user.city ?? 'город не указан' }}{{ user.district ? `, ${user.district}` : '' }} ·
           с {{ fmtDate(user.created_at) }}
         </div>
-        <p v-if="user.bio" class="bio">{{ user.bio }}</p>
       </div>
 
       <div class="ban-box">
@@ -187,24 +167,6 @@ async function unban(): Promise<void> {
     </div>
 
     <div class="grid">
-      <!-- Волна 7 (4.2): баллы, сделки и рейтинг — Даром; при выключенном Даром их нет. -->
-      <div v-if="!auth.daromOff" class="card stat">
-        <div class="stat-label">Баллы</div>
-        <div class="stat-value">{{ user.points }}</div>
-        <div class="muted">заморожено {{ user.points_held }} · занято заявками {{ user.points_committed }}</div>
-      </div>
-      <div v-if="!auth.daromOff" class="card stat">
-        <div class="stat-label">Сделки</div>
-        <div class="stat-value">{{ user.deals_done }}</div>
-        <div class="muted">
-          сейчас {{ user.deals_live }}<span v-if="user.deals_disputed"> · споров {{ user.deals_disputed }}</span>
-        </div>
-      </div>
-      <div v-if="!auth.daromOff" class="card stat">
-        <div class="stat-label">Рейтинг</div>
-        <div class="stat-value">{{ user.rating.toFixed(1) }}</div>
-        <div class="muted">штраф {{ user.rating_penalty.toFixed(1) }}</div>
-      </div>
       <div class="card stat">
         <div class="stat-label">Согласия</div>
         <div class="consents">
@@ -254,25 +216,6 @@ async function unban(): Promise<void> {
       </table>
     </div>
 
-    <template v-if="!auth.daromOff">
-    <h2 class="section">Вещи <span class="muted">{{ user.items.length }}</span></h2>
-    <!-- ВСЕХ статусов, включая отклонённые: в карточку заходят, когда с человеком что-то не так,
-         и «десять вещей подряд отклонены модерацией» — как раз тот ответ, за которым пришли. -->
-    <div v-if="!user.items.length" class="empty">Вещей нет.</div>
-    <div v-else class="items">
-      <div v-for="it in user.items" :key="it.id" class="item">
-        <img v-if="it.photos.length" :src="it.photos[0]" class="shot" alt="" />
-        <div v-else class="shot" />
-        <div class="item-body">
-          <div class="item-title">{{ it.title ?? `#${it.id}` }}</div>
-          <span class="badge" :class="statusOf(it.status).cls">{{ statusOf(it.status).label }}</span>
-          <div class="muted">
-            {{ it.price_points ?? '—' }} б · {{ fmtDate(it.created_at) }}
-          </div>
-        </div>
-      </div>
-    </div>
-    </template>
   </template>
 </template>
 
@@ -309,14 +252,6 @@ async function unban(): Promise<void> {
   align-items: flex-start;
   flex-wrap: wrap;
 }
-.ava-big {
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--surface-sunk);
-  flex: 0 0 auto;
-}
 .who {
   flex: 1 1 260px;
   display: flex;
@@ -332,10 +267,6 @@ async function unban(): Promise<void> {
 }
 .mono {
   font-variant-numeric: tabular-nums;
-}
-.bio {
-  margin: 6px 0 0;
-  white-space: pre-wrap;
 }
 .ban-box {
   display: flex;
@@ -373,11 +304,6 @@ async function unban(): Promise<void> {
   font-weight: 600;
   color: var(--muted);
 }
-.stat-value {
-  font-size: 28px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
 .consents {
   display: flex;
   gap: 6px;
@@ -386,35 +312,5 @@ async function unban(): Promise<void> {
 .section {
   margin: 24px 0 12px;
   font-size: 18px;
-}
-.items {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 12px;
-}
-.item {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--surface);
-}
-.shot {
-  width: 100%;
-  aspect-ratio: 3 / 4;
-  object-fit: cover;
-  display: block;
-  background: var(--surface-sunk);
-}
-.item-body {
-  padding: 8px 10px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.item-title {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 </style>

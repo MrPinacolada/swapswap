@@ -1,9 +1,7 @@
-import type { PhotoFile } from './items';
+import type { PhotoFile } from '../types/photo';
 import type { VisualAttrs } from './vision';
 import { api, apiForm } from './client';
-import { addProductToWardrobe } from './shop';
 import type {
-  DailySlate,
   Look,
   LookLayout,
   LookSlot,
@@ -54,33 +52,6 @@ export function getWardrobePage(opts?: {
  *  поиск находил бы вещь через раз. */
 export function getWardrobeItem(id: number): Promise<WardrobeItem> {
   return api<WardrobeItem>(`/wardrobe/items/${id}`);
-}
-
-/**
- * «В шкаф» из избранного (`lib/wardrobe.FavoriteImportRow`): вещь Даром — `from-feed`, товар
- * магазина — `POST /shop/products/{id}/wardrobe` с `entry: 'favorites'`. Ручка товара отвечает
- * только id вещи гардероба, поэтому вещь дочитывается отдельно: экрану нужна она сама, чтобы
- * положить в сетку, не перечитывая шкаф. `null` — сервер вещь не назвал (старый бэк).
- */
-export async function addFavoriteToWardrobe(row: {
-  kind: 'item' | 'product';
-  id: number;
-}): Promise<WardrobeItem | null> {
-  if (row.kind === 'item') return addFeedItemToWardrobe(row.id);
-  const res = await addProductToWardrobe(row.id, 'favorites');
-  return res.wardrobe_item_id == null ? null : getWardrobeItem(res.wardrobe_item_id);
-}
-
-/**
- * D-142: колода разбора с сервера. Раньше клиент тянул весь шкаф и отбирал её сам; с первой
- * страницей он собирал бы колоду из начала шкафа, а не из того, что реально ждёт разбора.
- *
- * Предикат живёт на сервере целиком: сроки решений — настройки, и вторая их копия в бандле
- * разъехалась бы с первой молча.
- */
-export function getReviewDeck(limit?: number): Promise<WardrobeItem[]> {
-  const q = limit != null ? `?limit=${limit}` : '';
-  return api<WardrobeItem[]>(`/wardrobe/review-deck${q}`);
 }
 
 function toPage(res: WardrobePage | WardrobeItem[]): WardrobePage {
@@ -155,14 +126,6 @@ export function addOwnWardrobeItem(
   return apiForm<WardrobeItem>('/wardrobe/items', form);
 }
 
-/** Snapshot a feed item into the wardrobe. Idempotent — re-adding returns the existing row (201). */
-export function addFeedItemToWardrobe(itemId: number): Promise<WardrobeItem> {
-  return api<WardrobeItem>('/wardrobe/items/from-feed', {
-    method: 'POST',
-    body: JSON.stringify({ item_id: itemId }),
-  });
-}
-
 export function setWardrobeDisplayMode(
   id: number,
   mode: WardrobeDisplayMode,
@@ -180,14 +143,6 @@ export function setWardrobeGroup(id: number, groupKey: string): Promise<Wardrobe
   });
 }
 
-/** Ручная правка названия (авто-детект не всегда попадает). null = стереть. */
-export function setWardrobeTitle(id: number, title: string | null): Promise<WardrobeItem> {
-  return api<WardrobeItem>(`/wardrobe/items/${id}/title`, {
-    method: 'PATCH',
-    body: JSON.stringify({ title }),
-  });
-}
-
 // ---- D-94: пользовательские «полки» ----
 
 export function getWardrobeCategories(): Promise<WardrobeCustomCategory[]> {
@@ -202,11 +157,6 @@ export function createWardrobeCategory(name: string): Promise<WardrobeCustomCate
   });
 }
 
-/** D-95 edit mode: удалить полку — её вещи падают обратно в базовые ящики (SET NULL на бэке). */
-export function deleteWardrobeCategory(id: number): Promise<void> {
-  return api<void>(`/wardrobe/categories/${id}`, { method: 'DELETE' });
-}
-
 /** D-95: сохранённый юзером порядок ящиков комода (ключи бакетов и `c<id>` полок). */
 export function getDrawerOrder(): Promise<{ order: string[] }> {
   return api<{ order: string[] }>('/wardrobe/drawer-order');
@@ -216,30 +166,6 @@ export function setDrawerOrder(order: string[]): Promise<{ order: string[] }> {
   return api<{ order: string[] }>('/wardrobe/drawer-order', {
     method: 'PUT',
     body: JSON.stringify({ order }),
-  });
-}
-
-/** D-99 «Цвет шкафа»: расцветки ящиков комода — {ключ ящика: ключ расцветки}. Словарь целиком,
- * как и порядок; неизвестный ключ расцветки клиент рисует дефолтом (палитра живёт в мобилке,
- * поэтому новый цвет добавляется одним OTA). */
-export function getDrawerColors(): Promise<{ colors: Record<string, string> }> {
-  return api<{ colors: Record<string, string> }>('/wardrobe/drawer-colors');
-}
-
-export function setDrawerColors(
-  colors: Record<string, string>,
-): Promise<{ colors: Record<string, string> }> {
-  return api<{ colors: Record<string, string> }>('/wardrobe/drawer-colors', {
-    method: 'PUT',
-    body: JSON.stringify({ colors }),
-  });
-}
-
-/** D-95: ручной порядок вещей открытого шкафа — id в новом порядке. */
-export function setWardrobeItemsOrder(ids: number[]): Promise<void> {
-  return api<void>('/wardrobe/items-order', {
-    method: 'PUT',
-    body: JSON.stringify({ ids }),
   });
 }
 
@@ -258,59 +184,12 @@ export function deleteWardrobeItem(id: number): Promise<void> {
   return api<void>(`/wardrobe/items/${id}`, { method: 'DELETE' });
 }
 
-/**
- * FR-5 (вариант A «Витрина»): отметка разбора. Возвращает свежую строку — колода и сетка меняют
- * свою копию целиком, как и на всех прочих мутациях гардероба.
- *
- * `reset` существует РАДИ UNDO и только ради него: тост «Отменить» обязан вернуть вещь ровно в то
- * состояние, в котором она была до свайпа, а не «отметить ещё раз наоборот».
- *
- * Решения «отдаю» здесь нет намеренно. Оно не отметка о разборе, а стопка на публикацию: вещь
- * ложится в локальный список сессии и уезжает в черновик `POST /items`. Отметить её как KEEP
- * значило бы соврать — человек как раз решил её НЕ оставлять.
- */
-export function reviewWardrobeItem(
-  id: number,
-  decision: 'keep' | 'later' | 'reset',
-): Promise<WardrobeItem> {
-  return api<WardrobeItem>(`/wardrobe/items/${id}/review`, {
-    method: 'POST',
-    body: JSON.stringify({ decision }),
-  });
-}
-
-/** Re-queue background removal — only valid when bg_status is FAILED (409 otherwise). */
-export function retryWardrobeBgRemoval(id: number): Promise<WardrobeItem> {
-  return api<WardrobeItem>(`/wardrobe/items/${id}/retry-bg-removal`, { method: 'POST' });
-}
-
 /** Looks (D-66): compose garments into slotted outfits. Every mutation returns the full Look — the
  * client replaces its in-memory copy wholesale (no partial patching). Try-on is a separate slice. */
-
-/** §3.3: слейт на сегодня. Сервер считает его один раз за день, поэтому повторный вызов
- * возвращает те же образы — экран можно перерисовывать без страха, что комплект «перекрутится». */
-export function getDailySlate(): Promise<DailySlate> {
-  return api<DailySlate>('/wardrobe/daily');
-}
-
-/** D-120: полноэкранный показ образа дня состоялся. Зовём ПОСЛЕ того, как экран появился: на
- *  выдаче слейта отметку ставить нельзя, иначе единственный за сутки показ сгорал бы от простого
- *  захода в гардероб. */
-export function markDailyLookRevealed(): Promise<void> {
-  return api<void>('/wardrobe/daily/revealed', { method: 'POST' });
-}
 
 /** §3.3: каталог готовых фигур + что выбрано сейчас. */
 export function getTryOnModel(): Promise<TryOnModel> {
   return api<TryOnModel>('/wardrobe/model');
-}
-
-/** Выбрать готовую фигуру. Прежнее СВОЁ фото сервер при этом удаляет. */
-export function setTryOnModelPreset(presetId: string): Promise<TryOnModel> {
-  return api<TryOnModel>('/wardrobe/model', {
-    method: 'PUT',
-    body: JSON.stringify({ preset_id: presetId }),
-  });
 }
 
 /** Загрузить СВОЁ фото как постоянную модель. */
@@ -324,10 +203,6 @@ export function setTryOnModelPhoto(photo: PhotoFile): Promise<TryOnModel> {
   // потолок 120s вместо 15s. Это единственный обязательный маршрут для FormData — остальные
   // восемь мест приложения уже ходят так.
   return apiForm<TryOnModel>('/wardrobe/model/photo', form);
-}
-
-export function getLooks(): Promise<Look[]> {
-  return api<Look[]>('/wardrobe/looks');
 }
 
 /** Шкаф 2.0 (волна 2): полка страницей, новые сверху. `cursor` — id последнего образа прошлой
@@ -407,11 +282,6 @@ export function saveDailyLook(lookId: number): Promise<Look> {
  * отрисовка платная, и «скрыл → нарисуй другой» было бы кнопкой без счётчика. */
 export function hideDailyLook(lookId: number): Promise<void> {
   return api<void>(`/wardrobe/looks/${lookId}/hide`, { method: 'POST' });
-}
-
-/** Отмена скрытия — «Отменить» в тосте. */
-export function unhideDailyLook(lookId: number): Promise<void> {
-  return api<void>(`/wardrobe/looks/${lookId}/unhide`, { method: 'POST' });
 }
 
 /** D-119: показывать ли силуэт формы под вещами этого образа. */

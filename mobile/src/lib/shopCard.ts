@@ -9,7 +9,6 @@
  */
 
 import { rubLabel } from './format';
-import { photoRecyclingKey } from './photoPager';
 import type { ShopPicture, ShopProductCard } from '../types/shop';
 
 
@@ -37,12 +36,6 @@ export function productPicture(product: Frames, index: number): ShopPicture | nu
  *  где воркер ещё не обработал фото или меты нет. */
 export function productBlurhashes(product: Frames): (string | null)[] {
   return product.pictures.map((_, i) => product.pictures_meta[i]?.blurhash ?? null);
-}
-
-/** Ключ ресайкла expo-image для товара: тот же, что у карточки (`photoRecyclingKey(id, 'shop')`),
- *  в своём пространстве имён, чтобы не пересечься с вещью того же номера. Без номера кадра (B-82). */
-export function productRecyclingKey(productId: number): string {
-  return photoRecyclingKey(productId, 'shop');
 }
 
 /** Буква на месте логотипа магазина: первая буква имени заглавной; без имени «?». */

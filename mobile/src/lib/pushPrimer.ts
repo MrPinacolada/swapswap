@@ -14,7 +14,7 @@
  */
 import { getPushPermission } from './registerForPush';
 import { pushNativeAvailable } from './pushNative';
-import { decidePrimer, usePushPrimer, type PrimerRole, type PrimerTrigger } from '../store/push';
+import { usePushPrimer, type PrimerTrigger } from '../store/push';
 import { useShopPushAsk } from '../store/shopPushAsk';
 import type { ShopProductCard } from '../types/shop';
 
@@ -33,59 +33,11 @@ async function readPushState(): Promise<{
   return { permission: await getPushPermission() };
 }
 
-export async function askPushPrimer(
-  trigger: PrimerTrigger,
-  role: PrimerRole,
-  opts: { hasLiveDeal?: boolean } = {},
-): Promise<boolean> {
+export async function askPushPrimer(trigger: PrimerTrigger): Promise<boolean> {
   try {
     const state = await readPushState();
     if (!state) return false;
-    return usePushPrimer.getState().consider(trigger, role, {
-      ...state,
-      now: Date.now(),
-      hasLiveDeal: opts.hasLiveDeal,
-    });
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Шторка ПО ПРОСЬБЕ ЧЕЛОВЕКА — тап по плашке над лентой. Мимо политики показов: лимит, пауза и
- * терминальный исход отвечают на вопрос «уместно ли лезть самим», а здесь попросили нас.
- *
- * Возвращает `false`, если показывать нечего (всё уже включено) или если шторка тут бессильна
- * (`denied`: ОС диалог больше не покажет). Плашка в этом случае ведёт в системные настройки — она
- * решает это сама, по `decidePushBanner`, и до сюда не доходит.
- */
-export async function demandPushPrimer(role: PrimerRole): Promise<boolean> {
-  try {
-    const state = await readPushState();
-    if (!state) return false;
-    return usePushPrimer.getState().demand(role, state);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Стоит ли вообще предлагать второй шанс — БЕЗ показа. Нужен там, где нудж не должен всплывать
- * сам, а обязан дождаться тапа человека (мягкая подсказка вместо шторки поверх экрана).
- */
-export async function canOfferSecondChance(hasLiveDeal: boolean): Promise<boolean> {
-  try {
-    if (!hasLiveDeal) return false;
-    const state = await readPushState();
-    if (!state) return false; // см. askPushPrimer: спрашивать нечем — нативной части нет
-    if (state.permission !== 'undetermined') return false; // грант уже есть либо ОС не спросит
-    const { record } = usePushPrimer.getState();
-    if (!record) return false;
-    return decidePrimer(record, 'second_chance', {
-      ...state,
-      now: Date.now(),
-      hasLiveDeal: true,
-    });
+    return usePushPrimer.getState().consider(trigger, state);
   } catch {
     return false;
   }

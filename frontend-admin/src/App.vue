@@ -10,9 +10,6 @@ import { toastState } from './stores/toast'
 
 const route = useRoute()
 const router = useRouter()
-// D-86: у сессии посевного аккаунта своя обвязка и НЕТ бокового меню — уйти из неё случайным
-// кликом по «Модерации» нельзя by design: там был бы посевной токен вместо админского.
-const isSeedSession = computed(() => route.name === ROUTE.seedSession)
 // D-139: страница инвайта и обязательная регистрация ключа живут без оболочки: у первой нет
 // сессии, у второй сессия годится только для одного действия (R-48, R-51). По `name`, не по
 // `path` (15 M1): `/invite/` со слешем — тот же маршрут.
@@ -20,7 +17,7 @@ const isBare = computed(
   () => route.name === ROUTE.login || route.name === ROUTE.invite || route.name === ROUTE.enroll,
 )
 const showShell = computed(
-  () => auth.isAuthed && !auth.mustEnrollPasskey && !isBare.value && !isSeedSession.value,
+  () => auth.isAuthed && !auth.mustEnrollPasskey && !isBare.value,
 )
 
 // QS-M17 (B-65): a mid-session 401 (12h token expiry) calls auth.logout() from the api client, which
@@ -30,7 +27,7 @@ const showShell = computed(
 watch(
   () => auth.isAuthed,
   (authed) => {
-    if (!authed && !isBare.value && !isSeedSession.value) void router.push('/login')
+    if (!authed && !isBare.value) void router.push('/login')
   },
 )
 
@@ -40,7 +37,7 @@ watch(
 watch(
   () => auth.mustEnrollPasskey,
   (must) => {
-    if (must && auth.isAuthed && route.name !== ROUTE.enroll && !isSeedSession.value) {
+    if (must && auth.isAuthed && route.name !== ROUTE.enroll) {
       void router.replace('/enroll-passkey')
     }
   },
@@ -79,13 +76,7 @@ function logout(): void {
           {{ moneyBadge.pendingHours }}
         </span>
       </RouterLink>
-      <!-- Волна 7 (4.2): разделы Даром прячутся при выключенном Даром (гард уводит и прямой адрес). -->
-      <template v-if="!auth.daromOff">
-        <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
-        <RouterLink class="nav-link" to="/neuro-audit">Вердикты нейронки</RouterLink>
-        <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
-      </template>
-      <!-- D-175/D-176: посты в Telegram-канал. Подсвечен на всех подстраницах раздела. -->
+      <!-- D-175: посты в Telegram-канал. Подсвечен на всех подстраницах раздела. -->
       <RouterLink
         class="nav-link"
         :class="{ 'router-link-active': route.path.startsWith('/autopost') }"
@@ -98,7 +89,6 @@ function logout(): void {
       <RouterLink class="nav-link" to="/users">Люди</RouterLink>
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>
-      <RouterLink v-if="!auth.daromOff" class="nav-link" to="/pickup-requests">Заявки на вывоз</RouterLink>
       <!-- «Твой мудборд»: анкеты с лендинга /mood. Подсвечен и на карточке анкеты. -->
       <RouterLink
         class="nav-link"
@@ -107,19 +97,8 @@ function logout(): void {
       >
         Мудборд
       </RouterLink>
-      <!-- D-151 / D-166: промокоды на баллы, одноразовые и для листовок (только владелец). Пункт
-           подсвечен на обеих вкладках раздела. -->
-      <RouterLink
-        v-if="auth.isSuperadmin && !auth.daromOff"
-        class="nav-link"
-        :class="{ 'router-link-active': route.path.startsWith('/promo-') }"
-        to="/promo-codes"
-      >
-        Промокоды
-      </RouterLink>
       <!-- D-0.36: магазины-партнёры (SWAP Shop) и очередь узлов категорий. -->
       <RouterLink class="nav-link" to="/shop/stores">Магазины</RouterLink>
-      <RouterLink v-if="!auth.daromOff" class="nav-link" to="/seed-accounts">Посевные аккаунты</RouterLink>
       <RouterLink class="nav-link" to="/analytics">Аналитика</RouterLink>
       <RouterLink class="nav-link" to="/notify-targets">Уведомления</RouterLink>
       <RouterLink class="nav-link" to="/passkeys">Ключи входа</RouterLink>

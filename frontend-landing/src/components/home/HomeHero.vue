@@ -72,8 +72,7 @@ function replay() {
         <SwapMark ref="markCmp" lines label="SWAP" class="hh__mark" @mouseenter="replay" />
         <h1 class="hh__title">Шкаф полный, а надеть нечего? <span>Свайпни это.</span></h1>
         <p class="hh__lead">
-          Шопинг в приложении, которое знает твой вкус. Свайпай, собирай образы до покупки, а то, что
-          не носишь, отдавай другим.
+          Шопинг в приложении, которое знает твой вкус. Свайпай и собирай образы до покупки.
         </p>
         <div class="hh__actions">
           <a
@@ -82,13 +81,13 @@ function replay() {
             class="hh__btn"
             @click="download.onClick"
           >Скачать</a>
-          <span class="hh__note">Бесплатно · Android и iPhone</span>
+          <span class="hh__note">Бесплатно, есть платные функции · Android и iPhone</span>
         </div>
       </div>
       <div class="hh__art">
         <ArtImage
           name="hero-swap"
-          alt="Героиня SWAP меняет местами платье и свитер"
+          alt="Героиня SWAP примеряет платье и свитер"
           priority
           position="100% 50%"
           class="hh__img"

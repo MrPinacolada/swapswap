@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Response
 
 from app.api.deps import (
     ActiveUser,
@@ -15,16 +15,13 @@ from app.api.deps import (
     SessionmakerDep,
     StorageDep,
     TryonSavedEnqueueDep,
-    require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.ratelimit import Window, enforce
 from app.schemas.tryon_saved import TryonSavedIn, TryonSavedRead
 from app.services import tryon_saved
 
-router = APIRouter(
-    prefix="/tryon/saved", tags=["tryon"], dependencies=[Depends(require_new_accent_enabled)]
-)
+router = APIRouter(prefix="/tryon/saved", tags=["tryon"])
 
 
 @router.post("", response_model=TryonSavedRead, status_code=202)

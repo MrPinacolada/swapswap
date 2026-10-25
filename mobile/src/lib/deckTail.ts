@@ -31,33 +31,6 @@ export function deckNeedsMore(total: number, cursor: number): boolean {
   return total - cursor <= DECK_PREFETCH_AT;
 }
 
-export type DeckTailEvent =
-  /** Новая колода (смена ленты, фильтра, перезагрузка). */
-  | { type: 'reset' }
-  /** Ушёл запрос следующей страницы. `quiet` — фоновый переопрос конца (L26): экран конца ленты
-   *  не должен мигать скелетоном раз в полторы минуты. */
-  | { type: 'fetch_start'; quiet: boolean }
-  /** Страница пришла. `fresh` — сколько новых карточек легло в колоду; `exhausted` — сервер
-   *  сказал, что дальше пусто (или повторы кончились). */
-  | { type: 'page'; fresh: number; exhausted: boolean }
-  /** Запрос упал. */
-  | { type: 'error'; quiet: boolean };
-
-export function deckTailReduce(state: DeckTail, e: DeckTailEvent): DeckTail {
-  switch (e.type) {
-    case 'reset':
-      return 'more';
-    case 'fetch_start':
-      return e.quiet ? state : 'more';
-    case 'page':
-      if (e.exhausted) return 'end';
-      // Страница целиком из показанного: дека не сдвинулась, решает следующий шаг (повтор).
-      return e.fresh > 0 ? 'more' : state;
-    case 'error':
-      return e.quiet ? state : 'failed';
-  }
-}
-
 /** Что рисует ПУСТАЯ дека. Без пропа (старый вызывающий) — прежнее поведение, конец ленты. */
 export function deckTailView(tail: DeckTail | undefined): 'loading' | 'failed' | 'end' {
   if (tail === 'more') return 'loading';

@@ -7,7 +7,6 @@ import type {
   AnalyticsSummary,
   AnalyticsTimeseriesRow,
   DailyLookRow,
-  LiquidityRow,
   MoneyOut,
   PaidAnalytics,
   PaybackFacts,
@@ -39,10 +38,6 @@ export function getBotFunnel(): Promise<BotFunnel> {
   return api<BotFunnel>('/admin/analytics/bot')
 }
 
-export function getLiquidity(): Promise<LiquidityRow[]> {
-  return api<LiquidityRow[]>('/admin/analytics/liquidity')
-}
-
 export function listEvents(
   page: number,
   eventType: string | null,
@@ -56,24 +51,13 @@ export function listDailyLooks(
   days: number,
   page: number,
   limit = 30,
-  seed = false,
 ): Promise<DailyLookRow[]> {
-  const q = seed ? '&seed=true' : ''
-  return api<DailyLookRow[]>(
-    `/admin/analytics/daily-looks?days=${days}&page=${page}&limit=${limit}${q}`,
-  )
+  return api<DailyLookRow[]>(`/admin/analytics/daily-looks?days=${days}&page=${page}&limit=${limit}`)
 }
 
-export function getMoney(
-  page: number,
-  limit = 50,
-  seed = false,
-  days = 30,
-  excludePhones = '',
-): Promise<MoneyOut> {
-  const q = seed ? '&seed=true' : ''
+export function getMoney(page: number, limit = 50, excludePhones = ''): Promise<MoneyOut> {
   const ex = excludePhones.trim() ? `&exclude_phones=${encodeURIComponent(excludePhones.trim())}` : ''
-  return api<MoneyOut>(`/admin/analytics/money?page=${page}&limit=${limit}&days=${days}${q}${ex}`)
+  return api<MoneyOut>(`/admin/analytics/money?page=${page}&limit=${limit}${ex}`)
 }
 
 /** Окупаемость (owner 2026-10-02): факт за окно — стартовые значения калькулятора. */

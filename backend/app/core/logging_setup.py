@@ -269,18 +269,13 @@ def _log_flags() -> None:
     s = get_settings()
     log = logging.getLogger("swap.startup")
     log.info(
-        "flags: shop_feed=%s feed_signals=%s feed_deck=%s new_accent=%s allowlist=%d "
-        "demo=%s darom=%s min_supported=%s",
+        "flags: shop_feed=%s feed_signals=%s feed_deck=%s min_supported=%s",
         _onoff(s.shop_feed_enabled),
         _onoff(s.feed_signals_enabled),
         _onoff(s.feed_deck_enabled),
-        _onoff(s.new_accent_enabled),
-        len(s.new_accent_user_id_set),
-        _onoff(s.new_accent_demo_enabled),
-        _onoff(s.darom_enabled),
         s.app_update_min_supported or "-",
     )
-    for problem in s.new_accent_problems:
+    for problem in s.update_wall_problems:
         log.error("flags: %s", problem)
     # Волна 4 (1.7): Нить — у backend И worker одной строкой; ключ — только отпечатком.
     log.info(

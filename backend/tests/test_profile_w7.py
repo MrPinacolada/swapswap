@@ -19,11 +19,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.models  # noqa: F401 — все модели в метаданных для теста полноты
-from app.api import deps
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import create_access_token
-from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
 from app.models.device_token import DeviceToken
 from app.models.enums import TelegramLinkState
@@ -34,7 +32,7 @@ from app.models.telegram_link import TelegramLink
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_consent import UserConsent
-from app.services import account_service, auth_service, body_photo, push_copy, push_service
+from app.services import account_service, auth_service, body_photo
 from app.services.storage import MemoryStorageProvider
 from app.workers import look_video
 
@@ -192,7 +190,7 @@ async def test_forget_photo_drops_videos_and_single_tryons(sm: SM) -> None:
                     video_key="v/p.mp4",
                     rendered_on_preset=True,
                 ),
-                TryOnResult(user_id=uid, item_id=None, result_key="t/single.jpg"),
+                TryOnResult(user_id=uid, result_key="t/single.jpg"),
             ]
         )
     async with sm() as s, s.begin():
@@ -315,31 +313,20 @@ KEPT_BY_LAW = {
     ("tryon_credits", "user_id"),
     ("feature_usage", "user_id"),
     ("user_consents", "user_id"),
-    ("points_transactions", "user_id"),
     ("subscription_payments", "user_id"),
     ("mood_reports", "user_id"),
     ("stylist_reports", "user_id"),
-    ("user_reports", "reporter_id"),
-    ("user_reports", "reported_user_id"),
     ("feedback", "user_id"),
-    ("promo_campaign_redemptions", "user_id"),
-    ("promo_codes", "redeemed_by_id"),
     ("referral_phone_claims", "consumed_user_id"),
     ("referrals", "invitee_user_id"),
     ("referrals", "referrer_user_id"),
 }
-RETENTION_OR_DAROM = {
+RETENTION = {
     # Ссылка гаснет сменой токена, строка держит учёт рефералки (security L3 волны 7).
     ("referral_links", "owner_user_id"),
-    ("items", "owner_id"),
-    ("deals", "giver_id"),
-    ("deals", "receiver_id"),
-    ("chat_messages", "sender_id"),
-    ("favorites", "user_id"),
-    ("swipe_lefts", "user_id"),
-    ("item_interactions", "user_id"),
-    ("user_blocks", "blocker_id"),
-    ("user_blocks", "blocked_id"),
+    # m20 (выпил Даром): журнал переноса вещей в Шкаф. Строки уходят каскадом вместе со строками
+    # Шкафа (ретеншн гардероба удалённых) и сами — через 30 дней после переноса фото.
+    ("darom_item_transfers", "user_id"),
 }
 OPERATOR_REFS = {
     ("acquisition_spend", "created_by"),
@@ -351,8 +338,6 @@ OPERATOR_REFS = {
     ("autopost_posts", "decided_by"),
     ("autopost_text_templates", "created_by"),
     ("autopost_text_templates", "updated_by"),
-    ("chat_messages", "image_removed_by"),
-    ("deals", "cancelled_by"),
     ("events", "created_by"),
     ("fashion_guides", "updated_by"),
     ("fashion_phrases", "updated_by"),
@@ -361,13 +346,8 @@ OPERATOR_REFS = {
     ("founder_hours_log", "created_by"),
     ("ops_notify_targets", "created_by"),
     ("ops_notify_targets", "user_id"),
-    ("promo_campaigns", "created_by_id"),
-    ("promo_campaigns", "revoked_by_id"),
-    ("promo_codes", "created_by_id"),
-    ("promo_codes", "revoked_by_id"),
     ("shop_category_map", "decided_by"),
     ("shop_stores", "ready_for_feed_by"),
-    ("user_reports", "resolved_by"),
 }
 
 
@@ -378,7 +358,7 @@ def test_every_reference_to_users_has_a_deletion_rule() -> None:
         for fk in t.foreign_keys
         if fk.column.table.name == "users"
     }
-    lists = (PURGED_ON_DELETE, KEPT_BY_LAW, RETENTION_OR_DAROM, OPERATOR_REFS)
+    lists = (PURGED_ON_DELETE, KEPT_BY_LAW, RETENTION, OPERATOR_REFS)
     ruled = set().union(*lists)
     assert refs - ruled == set(), f"нет правила удаления: {sorted(refs - ruled)}"
     assert ruled - refs == set(), f"правило без таблицы: {sorted(ruled - refs)}"
@@ -386,41 +366,6 @@ def test_every_reference_to_users_has_a_deletion_rule() -> None:
 
 
 # ── Даром: пуши, CRM, публичный профиль ──────────────────────────────────────────────────────
-
-
-async def test_darom_pushes_stop_with_the_flag(sm: SM, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert push_copy.is_darom("deal:disputed") and not push_copy.is_darom("event:updated")
-    assert len(push_copy.DAROM_PUSH_KEYS) == 15
-    uid = await _user(sm, "+79997770010")
-    monkeypatch.setattr(get_settings(), "darom_enabled", False)
-    await push_service.notify(sm, user_ids=[uid], event_type="deal:accepted", entity_id=1)
-    await push_service.notify(sm, user_ids=[uid], event_type="event:updated", entity_id=1)
-    async with sm() as s:
-        off = await s.scalar(
-            select(func.count())
-            .select_from(AnalyticsEvent)
-            .where(AnalyticsEvent.event_type == "push_send:darom_off")
-        )
-    assert off == 1
-
-
-async def test_darom_admin_writes_and_public_profile_close_with_the_flag(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mod = await _user(sm, "+79997770011", is_moderator=True)
-    other = await _user(sm, "+79997770012")
-    assert (await api.get("/admin/me", headers=_auth(mod))).json()["darom_enabled"] is True
-    monkeypatch.setattr(get_settings(), "darom_enabled", False)
-    assert (await api.get("/admin/me", headers=_auth(mod))).json()["darom_enabled"] is False
-    for path in (
-        "/admin/deals/1/resolve",
-        "/admin/moderation/items/1/approve",
-        "/admin/pickup-requests/1/status",
-    ):
-        r = await api.post(path, json={}, headers=_auth(mod))
-        assert r.status_code == 404, path
-    r = await api.get(f"/users/{other}/public", headers=_auth(mod))
-    assert r.status_code == 404
 
 
 # ── CRM: «Бюджеты» и журнал согласий ─────────────────────────────────────────────────────────
@@ -468,15 +413,6 @@ async def test_consent_journal_in_the_card(api: httpx.AsyncClient, sm: SM) -> No
 
 
 # ── посевной токен ───────────────────────────────────────────────────────────────────────────
-
-
-def test_seed_token_cannot_touch_consents_or_prefs() -> None:
-    for method, path in (
-        ("GET", "/users/me/consents"),
-        ("DELETE", "/users/me/consents/trans_border"),
-        ("PATCH", "/users/me/prefs"),
-    ):
-        assert not deps._seed_path_allowed(method, path), path
 
 
 # ── правки по гейтам 25.10 ───────────────────────────────────────────────────────────────────
@@ -603,22 +539,6 @@ async def test_push_register_without_consent_is_refused_and_frees_the_token(
     assert r.status_code == 409 and r.json()["error"] == "push_consent_required"
     async with sm() as s:
         assert await s.scalar(select(func.count()).select_from(DeviceToken)) == 0
-
-
-async def test_darom_off_closes_promo_and_seed_issuing(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Security L5: выпуск кодов на баллы и посев — только при живом Даром."""
-    mod = await _user(sm, "+79997770044", is_moderator=True)
-    monkeypatch.setattr(get_settings(), "darom_enabled", False)
-    for path in (
-        "/admin/promo-codes",
-        "/admin/promo-campaigns",
-        "/admin/seed-accounts",
-        "/admin/seed-accounts/1/token",
-    ):
-        r = await api.post(path, json={}, headers=_auth(mod))
-        assert r.status_code == 404, path
 
 
 async def test_close_user_closes_only_her_sockets_and_sends_nothing() -> None:

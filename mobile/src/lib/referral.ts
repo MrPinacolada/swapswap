@@ -9,12 +9,10 @@
  */
 import type { ReferralPending } from '../types/referral';
 
-/**
- * Текст, который уходит в мессенджер. Утверждён владельцем 2026-09-02
- * (`docs/architecture/referral-spec.md` §7), менять нельзя.
- */
+/** Текст, который уходит в мессенджер (волна 7, решение владельца 25.10): про образы на её фото,
+ *  без награды. */
 export const REFERRAL_SHARE_TEXT =
-  'Смотри, тут отдают одежду даром. Листаешь как в тиндере, что понравилось, забираешь себе.';
+  'Смотри, SWAP собирает образы из вещей магазинов и примеряет их на твоём фото.';
 
 /**
  * Текст И ссылка одной строкой в `message`.
@@ -26,10 +24,6 @@ export const REFERRAL_SHARE_TEXT =
 export function referralShareMessage(link: string, text: string = REFERRAL_SHARE_TEXT): string {
   return `${text}\n${link}`;
 }
-
-/** SWAP 2.0 (волна 7): Даром в сборке 2.0 нет, приглашение — про образы на ней, без награды. */
-export const REFERRAL_SHARE_TEXT_2 =
-  'Смотри, SWAP собирает образы из вещей магазинов и примеряет их на твоём фото.';
 
 /**
  * Исход тапа по «Скинуть подруге».
@@ -47,7 +41,7 @@ export interface ReferralShareDeps {
   share: (message: string) => Promise<unknown>;
   /** Тихий запасной путь. Зовётся, только если шторка не открылась вовсе. */
   copy: (text: string) => void;
-  /** Текст перед ссылкой; без него — приглашение 1.x. */
+  /** Текст перед ссылкой; без него — `REFERRAL_SHARE_TEXT`. */
   text?: string;
 }
 
@@ -114,8 +108,7 @@ export function pendingReferrerName(pending: ReferralPending | null | undefined)
 
 /**
  * Копия шторки. Живёт здесь, а не в разметке, потому что у неё два вида (с именем и без) и оба
- * должны быть под тестом — в частности на то, что про баллы в них не сказано ни слова: шторку
- * видит приглашённый, а баллы идут пригласившей (см. `ReferralConfirmHost`).
+ * должны быть под тестом.
  */
 export function referralPromptTitle(name: string | null): string {
   // «зовёт», а не «пригласила»: глагол настоящего времени в третьем лице не согласуется по роду,
@@ -186,28 +179,3 @@ export function shouldFetchPendingReferral(gate: ReferralAskGate): boolean {
   return gate.signedIn && !gate.consentRequired && !gate.onboarding && !gate.asked;
 }
 
-/**
- * «По твоей ссылке уже N человек» — сводка под кнопкой (owner 2026-09-02: «нужен счетчик сколько
- * пришло по ссылке, а то не очень понятно»).
- *
- * `null` при нуле — сознательно: «пришло 0 человек» это не информация, а укор, и для человека,
- * который ещё никого не позвал, он делает карточку хуже, а не понятнее.
- *
- * Форма «уже N человек» выбрана потому, что в ней нет глагола: «пришёл/пришли/пришло» пришлось бы
- * согласовывать отдельно от существительного, и на числах 1 / 3 / 7 это три разные строки.
- */
-export function referralCountLine(n: number): string | null {
-  if (!Number.isFinite(n) || n <= 0) return null;
-  const whole = Math.floor(n);
-  return `По твоей ссылке уже ${whole} ${pluralPeople(whole)}`;
-}
-
-/** «1 человек / 2 человека / 5 человек» — RU plural, тот же приём, что у `pluralItems` профиля. */
-function pluralPeople(n: number): string {
-  const mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 14) return 'человек';
-  const mod10 = n % 10;
-  if (mod10 === 1) return 'человек';
-  if (mod10 >= 2 && mod10 <= 4) return 'человека';
-  return 'человек';
-}

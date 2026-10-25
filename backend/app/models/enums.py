@@ -6,30 +6,6 @@ import enum
 from datetime import UTC, datetime
 
 
-class PointsTxType(enum.StrEnum):
-    """Append-only ledger entry types. Sign convention (D-07):
-
-    SIGNUP_BONUS / RELEASE / CREDIT / REFERRAL_REWARD / PROMO  > 0
-    HOLD                             < 0
-    DEBIT  — reserved for admin/penalty, NOT in the MVP success-path.
-    """
-
-    SIGNUP_BONUS = "SIGNUP_BONUS"
-    HOLD = "HOLD"
-    RELEASE = "RELEASE"
-    CREDIT = "CREDIT"
-    DEBIT = "DEBIT"
-    # D-132: награда пригласившей за подтверждённого друга (> 0). Пишется ровно один раз на
-    # `Referral`, ключ идемпотентности `referral:{id}`.
-    REFERRAL_REWARD = "REFERRAL_REWARD"
-    # D-132: разворот подтверждённого фрода админом (< 0). ЗАРЕЗЕРВИРОВАН и НЕ в success-path —
-    # зеркало того, как зарезервирован DEBIT (D-07). Success-path его не пишет никогда.
-    REFERRAL_CLAWBACK = "REFERRAL_CLAWBACK"
-    # D-151: погашение одноразового промокода (> 0). Ровно одна строка на код, ключ
-    # идемпотентности `promo:{promo_code_id}`. Пишет только `promo_service.redeem`.
-    PROMO = "PROMO"
-
-
 class TryonCreditType(enum.StrEnum):
     """D-55: append-only журнал примерок — единственный источник баланса примерок
     (зеркало PointsTransaction; деньги ↔ баллы изолированы полностью).
@@ -98,155 +74,8 @@ class TelegramLinkState(enum.StrEnum):
     BLOCKED = "BLOCKED"
 
 
-class ItemType(enum.StrEnum):
-    """GIVEAWAY active in MVP; BARTER/SALE reserved (§10 ТЗ, Этап 3)."""
-
-    GIVEAWAY = "GIVEAWAY"
-    BARTER = "BARTER"
-    SALE = "SALE"
-
-
-class ItemStatus(enum.StrEnum):
-    """PENDING → ACTIVE → PENDING_ACCEPTANCE → RESERVED → HANDED_OVER / REJECTED (D-18).
-
-    PENDING_ACCEPTANCE — a receiver requested («Хочу забрать»); the item leaves the
-    feed while the giver accept-gates. → RESERVED on accept, → ACTIVE on decline/timeout.
-
-    NEEDS_REVIEW — moderation was low-confidence (esp. condition, which sets the price,
-    D-02) or the provider flagged it; the item waits in the manual queue (D-27). Not in the
-    feed. → ACTIVE / REJECTED on a moderator decision, → PENDING on owner resubmit.
-
-    CHARITY_PENDING (D-51, feed-algorithm.md §6 off-ramp) — the owner tapped «Передать в
-    благотворительность» on an unclaimed item. Out of the feed (not ACTIVE). Kept structurally
-    ISOLATED from HANDED_OVER (which feeds the 72h-liquidity metric — no peer match happened here)
-    and from REJECTED (the resubmit path). NOT a photo-purge terminal (the future partner epic still
-    needs the photos/pickup point to execute a real handoff). No real transfer yet — intent only.
-
-    WITHDRAWN — хозяйка сняла вещь («убрать»). Терминальный, из ленты и из всех пользовательских
-    витрин уходит. Заведён вместо ФИЗИЧЕСКОГО удаления строки, которым это раньше делалось: при
-    `session.delete(item)` вещь пропадала и из ЗНАМЕНАТЕЛЯ 72ч-метрики ликвидности (она считается
-    как `count(*) FROM items WHERE activated_at IS NOT NULL`), то есть каждый развалившийся кейс,
-    закрытый через «убрать вещь», метрику не ухудшал, а улучшал. Строка обязана пережить снятие,
-    чтобы провал остался виден. Логика та же, что у CHARITY_PENDING: изолирован от HANDED_OVER
-    (передачи не было) и от REJECTED (это не отказ модерации и пересдача сюда не ведёт).
-    """
-
-    PENDING = "PENDING"
-    ACTIVE = "ACTIVE"
-    NEEDS_REVIEW = "NEEDS_REVIEW"
-    PENDING_ACCEPTANCE = "PENDING_ACCEPTANCE"
-    RESERVED = "RESERVED"
-    HANDED_OVER = "HANDED_OVER"
-    REJECTED = "REJECTED"
-    CHARITY_PENDING = "CHARITY_PENDING"
-    WITHDRAWN = "WITHDRAWN"
-
-
-class ItemCondition(enum.StrEnum):
-    """Freshness axis; moves the price (D-02). User-declares at upload, the neuro-sanitizer
-    verifies (B-05). Order best→worst: NEW > LIKE_NEW > GOOD > FAIR (see CONDITION_RANK)."""
-
-    NEW = "NEW"
-    LIKE_NEW = "LIKE_NEW"  # B-05: надевали пару раз, износа нет
-    GOOD = "GOOD"
-    FAIR = "FAIR"
-
-
-# B-05: freshness rank (higher = better) for the user-declared vs neuro-assessed gap check.
-# Overstatement = declared rank − neuro rank; ≥2 → material conflict → downgrade (D-02 amendment).
-CONDITION_RANK: dict[ItemCondition, int] = {
-    ItemCondition.NEW: 3,
-    ItemCondition.LIKE_NEW: 2,
-    ItemCondition.GOOD: 1,
-    ItemCondition.FAIR: 0,
-}
-
-
-class DealStatus(enum.StrEnum):
-    """Deal lifecycle (D-19/D-20/D-21). Receiver requests → giver accept-gate →
-    two-phase confirm; dispute/timeout branches per deal-flow.md.
-
-    REQUESTED       — receiver tapped «Хочу забрать»; NO hold yet; awaiting giver.
-    AGREED          — giver accepted: HOLD placed, item RESERVED, chat open.
-    GIVER_CONFIRMED — giver tapped «Я отдала»; awaiting receiver «Я забрала».
-    DISPUTED        — «проблема»; timers frozen, manual moderation.
-    COMPLETED       — both confirmed / 72h auto-settle. Terminal (CREDIT to giver).
-    CANCELLED       — decline / cancel / timeout / dispute-for-receiver. Terminal.
-    """
-
-    REQUESTED = "REQUESTED"
-    AGREED = "AGREED"
-    GIVER_CONFIRMED = "GIVER_CONFIRMED"
-    DISPUTED = "DISPUTED"
-    COMPLETED = "COMPLETED"
-    CANCELLED = "CANCELLED"
-
-
-class DealSettledBy(enum.StrEnum):
-    """D-59: КЕМ сделка доведена до COMPLETED. Пост-спор доступен строго для AUTO:
-    RECEIVER — явное «Я забрала» (осознанное подтверждение, финально);
-    AUTO — 72ч-таймаут T6 (получатель НЕ подтверждал — единственный спорный путь);
-    ADMIN — вердикт модератора по обычному спору (пересуживать нельзя — double jeopardy)."""
-
-    RECEIVER = "RECEIVER"
-    AUTO = "AUTO"
-    ADMIN = "ADMIN"
-
-
-class DealCancelReason(enum.StrEnum):
-    """ПОЧЕМУ сделка закрылась в CANCELLED. Заведено потому, что раньше все пути отмены оставляли
-    В БАЗЕ НЕОТЛИЧИМЫЕ строки (`accepted_at NOT NULL` + `status=CANCELLED` + `disputed_at NULL`),
-    и предикат рейтинга физически не мог отделить честную отмену от 72ч-молчания. Пишется во всех
-    ветках, где ставится `status = CANCELLED`; на строках, закрытых до появления поля, NULL.
-
-    GIVER_DECLINE — хозяйка отклонила заявку до принятия (accepted_at NULL, в рейтинг не входит).
-    INSUFFICIENT_BALANCE — на принятии у получательницы не хватило баллов (баланс просел, пока
-        заявка ждала). Тоже до accepted_at, но это не чей-то поступок — отделяем ради телеметрии.
-    REQUEST_TIMEOUT — заявка протухла за окно принятия, T1c (accepted_at NULL, тоже мимо рейтинга).
-    USER_CANCEL_PRE_MEET — кто-то нажал «Отменить» из AGREED, до «Я отдала» (T4a).
-    USER_CANCEL_POST_CONFIRM — получательница отменила ПОСЛЕ «Я отдала» (T4b); физическое
-        действие с той стороны уже было, поэтому такая сделка считается всегда.
-    AGREED_TIMEOUT — 72ч обоюдного молчания, бывший T5. С D-141 (2026-09-08) не пишется:
-        авто-отмены AGREED нет; значение живёт ради старых строк и enum'а в БД.
-    DISPUTE_RECEIVER — спор решён в пользу получательницы (T8).
-    OWNER_WITHDREW — хозяйка сняла вещь с живой сделкой (D-23). Инициатор известен, поэтому
-        обрабатывается как её собственная отмена, а не как «само рассосалось».
-    RECEIVER_WITHDRAW — получательница отозвала СВОЮ заявку до принятия, T1d (D-97). accepted_at
-        NULL → вне рейтинга обеих сторон; холда не было → журнал пуст; квота отмен не тратится.
-    MODERATOR_TAKEDOWN — модератор снял вещь из ленты (D-103). Единственная причина, где
-        инициатор НЕ участник сделки, поэтому она не сводится ни к «отменил контрагент», ни к
-        молчанию: rating_service амнистирует её обеим сторонам БЕЗУСЛОВНО, в том числе после
-        «Я отдала». `cancelled_by` при этом остаётся NULL — квоту честных отмен takedown не
-        расходует никому."""
-
-    GIVER_DECLINE = "GIVER_DECLINE"
-    INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE"
-    REQUEST_TIMEOUT = "REQUEST_TIMEOUT"
-    USER_CANCEL_PRE_MEET = "USER_CANCEL_PRE_MEET"
-    USER_CANCEL_POST_CONFIRM = "USER_CANCEL_POST_CONFIRM"
-    AGREED_TIMEOUT = "AGREED_TIMEOUT"
-    DISPUTE_RECEIVER = "DISPUTE_RECEIVER"
-    OWNER_WITHDREW = "OWNER_WITHDREW"
-    RECEIVER_WITHDRAW = "RECEIVER_WITHDRAW"
-    MODERATOR_TAKEDOWN = "MODERATOR_TAKEDOWN"
-    #: SWAP 2.0 (волна 0, m12): день релиза — линия Даром закрыта, живые сделки отменяются через
-    #: `deal_service` с возвратом холдов и без штрафа рейтингу. Значение заводится заранее:
-    #: `ALTER TYPE … ADD VALUE` нельзя использовать в той же транзакции, где его добавили.
-    PLATFORM_SHUTDOWN = "PLATFORM_SHUTDOWN"
-
-
-class PostDisputeOutcome(enum.StrEnum):
-    """D-59: вердикт модератора по пост-спору (сделка остаётся COMPLETED в обоих случаях).
-    REJECTED — обман не подтверждён, ноль движения по баллам/рейтингу.
-    FRAUD_CONFIRMED — «Я отдала» была ложью: DEBIT отдающему (пол на нуле), RELEASE получателю,
-    D-22 штраф+бан, сделка исключается из completed-числителя рейтинга обманщика."""
-
-    REJECTED = "REJECTED"
-    FRAUD_CONFIRMED = "FRAUD_CONFIRMED"
-
-
 class SizeScale(enum.StrEnum):
-    """D-52: the size axis an atomic Category uses (hung off Category, like base_price_points). None
+    """D-52: the size axis an atomic Category uses (hung off Category). None
     = no size (bags/accessories/socks/one-size). User-declared, NEVER neuro-inferred."""
 
     APPAREL = "APPAREL"  # RU numeric + letter (40..56)
@@ -350,69 +179,6 @@ SIZE_SCALE_MEMBERS: dict[SizeScale, tuple[ItemSize, ...]] = {
 }
 
 
-# A deal that occupies the single-slot and locks the item against owner-deletion (D-26 m-2).
-# Single source for deal_service._LIVE, items._LIVE_DEAL, and the Sprint-6 cascade guard.
-LIVE_DEAL_STATUSES = (
-    DealStatus.REQUESTED,
-    DealStatus.AGREED,
-    DealStatus.GIVER_CONFIRMED,
-    DealStatus.DISPUTED,
-)
-
-# Вещь ВЫВЕДЕНА ИЗ ОБОРОТА: её сделки уже закрыты тем, кто её выводил, и ни один фоновый
-# обработчик не имеет права дописывать по ней ни баллы, ни статусы, ни напоминания.
-#
-# Единый источник заведён вместе с D-103 (takedown модератором). До него защита стояла ЧЕТЫРЬМЯ
-# отдельными сравнениями с WITHDRAWN (двойной RELEASE в тогдашнем T5, авто-CREDIT в T6 и два запроса
-# напоминаний), и takedown, у которого терминал REJECTED, обошёл бы все четыре разом: свип T6
-# дописал бы CREDIT и поставил снятой вещи HANDED_OVER, то есть загнал бы её в ЧИСЛИТЕЛЬ
-# 72ч-ликвидности. Список расширяем ТОЛЬКО терминалами, из которых вещь не возвращается в ленту.
-ITEM_OUT_OF_CIRCULATION = (ItemStatus.WITHDRAWN, ItemStatus.REJECTED)
-
-# Вещь ВИДНА пользователям прямо сейчас: она либо в ленте, либо по ней идёт договорённость,
-# которую эта же вещь и держит. Ровно этот набор модератор вправе снять (D-103) и ровно его
-# показывает список «в ленте» в CRM.
-#
-# Список РАЗРЕШЁННЫХ, а не запрещённых, сознательно: перечисление запретов пропускало бы
-# PENDING (вещь ещё на автомодерации, её вердикт пишет `_apply_verdict`), NEEDS_REVIEW (у него
-# своя очередь) и CHARITY_PENDING (обещана партнёру, из ленты вышла). Новый статус, забытый в
-# списке запретов, открывает дыру молча; забытый в списке разрешений — просто не работает.
-LIVE_ITEM_STATUSES = (
-    ItemStatus.ACTIVE,
-    ItemStatus.PENDING_ACCEPTANCE,
-    ItemStatus.RESERVED,
-)
-
-
-class UserReportReason(enum.StrEnum):
-    """D-63 (Play UGC): why a user is being reported. Fixed enum (not free text) so the CRM
-    queue is triageable and the mobile picker mirrors it 1:1. OTHER requires a note (422
-    note_required otherwise) — an unexplained «другое» is unactionable for a moderator."""
-
-    HARASSMENT = "HARASSMENT"
-    SCAM_NO_SHOW = "SCAM_NO_SHOW"
-    INAPPROPRIATE_PROFILE = "INAPPROPRIATE_PROFILE"
-    SPAM = "SPAM"
-    FAKE_ACCOUNT = "FAKE_ACCOUNT"
-    # D-80: жалоба на КОНКРЕТНОЕ сообщение чата (несёт `source_message_id`). Предлагается
-    # только из чата — в списке причин на публичном профиле её нет: там жалуются на человека,
-    # а не на кадр. Смысл отдельного значения — триаж: жалоба с живой картинкой должна прыгать
-    # в начало очереди, в отличие от SCAM_NO_SHOW. Авто-эскалации по числу жалоб по-прежнему
-    # нет (D-63: защита от бригейдинга), значение влияет только на сортировку.
-    INAPPROPRIATE_CONTENT = "INAPPROPRIATE_CONTENT"
-    OTHER = "OTHER"
-
-
-class UserReportResolution(enum.StrEnum):
-    """D-63: the moderator's verdict on a user report. BANNED reuses the D-22 temp-ban
-    mechanic (User.banned_until = now + fraud_ban_days) — no new flag. One-shot: a
-    resolved report can't be re-resolved (409 already_resolved)."""
-
-    DISMISSED = "DISMISSED"
-    WARNED = "WARNED"
-    BANNED = "BANNED"
-
-
 class EventStatus(enum.StrEnum):
     """Admin-published offline-swap announcement lifecycle (D-49). No user-generated events.
 
@@ -435,18 +201,17 @@ class WardrobeSourceType(enum.StrEnum):
     """D-66: where a WardrobeItem's photo came from.
 
     OWN       — the user photographed their own garment (title = user input / auto-detect D-67).
-    FEED_ITEM — added from someone's feed card; photo + title are a SNAPSHOT of the source Item
-                (never a live ref — survives the item leaving the feed / the D-15 photo purge).
     SHOP_PRODUCT — товар магазина-партнёра, занесённый в шкаф ДО покупки (владелец 22.09: «в этом
-                и смысл, что ты смотришь, как вещь вписывается до покупки»). Снимок ровно той же
-                природы, что FEED_ITEM: кадр копируется в приватный ключ, название и категория
-                застывают, ссылка `shop_product_id` гаснет, когда товар уезжает из каталога.
-                Отличается от обеих одним: вещи у человека НЕТ физически, поэтому отдать её
-                даром нельзя (`publishable_own_item`), а примерять и класть в образы — можно.
+                и смысл, что ты смотришь, как вещь вписывается до покупки»). Снимок: кадр
+                копируется в приватный ключ, название и категория застывают, ссылка
+                `shop_product_id` гаснет, когда товар уезжает из каталога. Вещи у человека НЕТ
+                физически, а примерять и класть в образы — можно.
+
+    `FEED_ITEM` (вещь из ленты Даром) снят вместе с линией: m20 перевёл такие строки в OWN или
+    удалил. Значение осталось только в типе Postgres.
     """
 
     OWN = "OWN"
-    FEED_ITEM = "FEED_ITEM"
     SHOP_PRODUCT = "SHOP_PRODUCT"
 
 
@@ -497,28 +262,6 @@ class WardrobeWarmth(enum.StrEnum):
     WARM = "WARM"
 
 
-class WardrobeReviewDecision(enum.StrEnum):
-    """D-137: что человек решил про свою вещь в сессии разбора (wardrobe-home-variants.md §5).
-
-    KEEP  — «Оставляю себе». Вещь не приходит в колоду `wardrobe_review_keep_days` дней.
-    LATER — «Потом». Короткая отсрочка на `wardrobe_review_later_hours` часов.
-
-    **NULL — полноправное значение**, а не дырка: «эту вещь ещё не разбирали». Именно поэтому
-    миграция идёт без бэкфилла — весь существующий шкаф честно неразобран.
-
-    Срок хранится ПРЕДИКАТОМ (`reviewed_at` + настройка), а не датой окончания: правка N применяется
-    ко всем строкам сразу, без второй data-миграции. Тот же приём, что у `Item.activated_at` в
-    72ч-метрике — считаем от отметки, а не пишем дедлайн.
-
-    Значения только эти два. «Отдаю даром» третьим значением НЕ становится: оно не отсрочка, а
-    переход в другую сущность (черновик публикации, `published_item_id`), и хранить его тут значило
-    бы завести второй, расходящийся источник правды о судьбе вещи.
-    """
-
-    KEEP = "KEEP"
-    LATER = "LATER"
-
-
 class LookSlot(enum.StrEnum):
     """D-66: the slot a WardrobeItem fills in a Look. One item per slot EXCEPT ACCESSORY (multiple,
     capped in the service). Only TOP/BOTTOM/DRESS/OUTERWEAR are try-on-able on the body (fashn
@@ -560,35 +303,6 @@ class FeedbackStatus(enum.StrEnum):
     NEW = "NEW"
     SEEN = "SEEN"
     DONE = "DONE"
-
-
-class PickupRequestStatus(enum.StrEnum):
-    """D-78 «Заберём и выложим сами» — состояние заявки на выездной сбор вещей.
-
-    NEW → CONTACTED → SCHEDULED → COMPLETED — forward-only (ранги в pickup_service, паттерн
-    FeedbackStatus/EventStatus). DECLINED — терминальный, достижим из ЛЮБОГО нетерминального
-    (модератор отказывает и до созвона, и после назначенного визита).
-
-    Обратных переходов нет: заявка живёт часы-дни и разбирается руками, «откатить» её дешевле
-    новой заявкой, чем воскрешением — иначе resolved_at (якорь ретеншна) теряет смысл.
-    COMPLETED/DECLINED штампуют resolved_at → purge через pickup_request_retention_days.
-    """
-
-    NEW = "NEW"
-    CONTACTED = "CONTACTED"
-    SCHEDULED = "SCHEDULED"
-    COMPLETED = "COMPLETED"
-    DECLINED = "DECLINED"
-
-
-class PickupItemsEstimate(enum.StrEnum):
-    """D-78: сколько примерно вещей у заявителя. Бакеты НЕ пересекаются (BA-gate: «До 5 / 5-15»
-    из первого драфта давало двусмысленную пятёрку). Нужны только чтобы понять, ехать ли на
-    машине — точность за пределами трёх корзин не нужна."""
-
-    UP_TO_5 = "UP_TO_5"
-    FROM_6_TO_15 = "FROM_6_TO_15"
-    MORE_THAN_15 = "MORE_THAN_15"
 
 
 class AdminAuditAction(enum.StrEnum):
@@ -712,11 +426,11 @@ class AdminAuditAction(enum.StrEnum):
 
 
 class AutopostKind(enum.StrEnum):
-    """D-175/D-176: вид поста в Telegram-канал. Значения строчные — так они записаны в спеке и в
-    частичных индексах миграции (`kind='daily_look'`)."""
+    """D-175: вид поста в Telegram-канал. Значения строчные — так они записаны в спеке и в
+    частичных индексах миграции (`kind='daily_look'`). Посты о сделках Даром (`deal_done`, D-176)
+    сняты m20."""
 
     DAILY_LOOK = "daily_look"
-    DEAL_DONE = "deal_done"
     #: D-184: рубрика «образ для знака зодиака». Проходит весь путь образа дня (стилист, пэкшоты,
     #: GPT-картинка, диплинк), поэтому проверки «это пост-образ» идут через `is_look_kind`, а не
     #: через сравнение с `DAILY_LOOK`. Отдельные правила образа дня (один на день, «образ первым»,
@@ -751,20 +465,6 @@ class AutopostStatus(enum.StrEnum):
     REJECTED = "rejected"
     EXPIRED = "expired"
     REMOVED = "removed"
-
-
-class InteractionOutcome(enum.StrEnum):
-    """Исход показа карточки в пер-юзерном логе `item_interactions` (feed-signals.md §3.1).
-
-    FAVORITE / SKIP — снимок решения деки («показ = решение», §12.1: с удаления undo активная
-    карточка покидает деку только свайпом, поэтому отдельного лога показов нет — этот и есть он).
-    UNFAVORITE — след сожаления (owner 2026-08-28, §9 п.1): снятие лайка через
-    DELETE /favorites/{id}; кнопки «Вернуть» нет и не будет, «передумала» наблюдаема только так.
-    """
-
-    FAVORITE = "FAVORITE"
-    SKIP = "SKIP"
-    UNFAVORITE = "UNFAVORITE"
 
 
 class ShopInteractionOutcome(enum.StrEnum):
@@ -848,19 +548,14 @@ class TasteSeason(enum.StrEnum):
 class TasteLane(enum.StrEnum):
     """Линия профиля вкуса (план ленты 25.09, K-LEAK/H5): выбирается ПО ВЕЩИ, а не по экрану.
 
-    ADULT — взрослое в Даром и в Shop (один профиль на обе ленты, владелец 22.09); KIDS_DAROM —
-    детское от людей (чип «Детское»); KIDS_SHOP — детское из магазинов (лента Kids). По умолчанию
-    линии раздельные в обе стороны: сердца на детском Ostin не двигают взрослую ленту мамы.
+    ADULT — взрослое; KIDS_SHOP — детское из магазинов (лента Kids). Линии раздельные в обе
+    стороны: сердца на детском Ostin не двигают взрослую ленту мамы. `KIDS_DAROM` (детское от
+    людей) снят вместе с линией Даром: m20 удалил его строки, значение осталось только в типе
+    Postgres.
     """
 
     ADULT = "ADULT"
-    KIDS_DAROM = "KIDS_DAROM"
     KIDS_SHOP = "KIDS_SHOP"
-
-    @classmethod
-    def for_darom(cls, group_key: str | None) -> TasteLane:
-        """Вещь Даром: детская группа (`Category.group_key = KIDS`) → KIDS_DAROM."""
-        return cls.KIDS_DAROM if group_key == "KIDS" else cls.ADULT
 
     @classmethod
     def for_shop(cls, branch: str | None, group_key: str | None = None) -> TasteLane:
@@ -898,10 +593,10 @@ class ReferralStatus(enum.StrEnum):
     """D-132: исход приглашения, ровно один на приглашённого. Запись создаётся СРАЗУ терминальной
     и только ПОСЛЕ того, как человек сам ответил на шторку, — промежуточных состояний нет.
 
-    CREDITED — связь подтверждена (награда пишется, если `referral_reward_points` > 0).
+    CREDITED — связь подтверждена. Награды нет: баллы сняты вместе с Даром (волна 7, 2.6).
     VOID_SELF — владелец ссылки и приглашённый один человек.
     VOID_REFERRER_GONE — пригласившая удалена или под активным баном.
-    VOID_CAP_EXCEEDED — суточный лимит начислений на пригласившую.
+    VOID_CAP_EXCEEDED — суточный лимит начислений на пригласившую (не пишется: начислений нет).
     VOID_FRAUD — админский разворот CREDITED из CRM (единственный переход после создания).
 
     ⚠️ VOID_DECLINED из §3 спеки НЕ пишется: инвариант 1 (§1) сильнее и требует, чтобы при отказе

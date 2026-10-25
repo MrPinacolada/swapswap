@@ -77,22 +77,13 @@ describe('проводка в шторках', () => {
   const SRC = join(__dirname, '..', '..');
   const read = (p: string) => readFileSync(join(SRC, p), 'utf8');
 
-  it.each([
-    ['components/feed/TryOnSheet.tsx', 'tryon'],
-    ['components/wardrobe/LookTryOnSheet.tsx', 'look'],
-  ])('%s: сессия, сброс на открытии, показ, пакет, оплата, закрытие', (file, wallet) => {
-    const src = read(file);
-    expect(src).toContain(`paywallSession('${wallet}')`);
+  it('шторка примерки образа: сессия, сброс на открытии, показ, пакет, оплата, закрытие', () => {
+    const src = read('components/wardrobe/LookTryOnSheet.tsx');
+    expect(src).toContain("paywallSession('look')");
     expect(src).toMatch(/paywall\.reset\(\);/);
     expect(src).toMatch(/paywall\.shown\('api_402'/);
     expect(src).toMatch(/paywall\.packSelected\(p\.key\)/);
     expect(src).toMatch(/paywall\.payTapped\(\);/);
     expect(src).toMatch(/paywall\.closed\(\)/);
-  });
-
-  it('шторка вещи: стена и на входе, и после последней примерки', () => {
-    const src = read('components/feed/TryOnSheet.tsx');
-    expect(src).toMatch(/applyBalance\(known, 'open_zero'\)/);
-    expect(src).toMatch(/applyBalance\(out\.remaining_today, 'after_last'\)/);
   });
 });

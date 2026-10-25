@@ -24,7 +24,6 @@ class ReferralMeOut(BaseModel):
     token: str
     link: str
     credited_count: int
-    points_earned: int
 
 
 class ReferralResolveOut(BaseModel):

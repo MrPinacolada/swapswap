@@ -15,12 +15,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { PHOSPHOR_FONT } from './src/lib/phosphor';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
-import { ItemSentHost } from './src/components/moment/ItemSentHost';
 import { PushPrimerHost } from './src/components/push/PushPrimerHost';
 import { ReferralConfirmHost } from './src/components/referral/ReferralConfirmHost';
-import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
-import { DailyLookPromoHost } from './src/components/wardrobe/DailyLookPromoHost';
-import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { OtaReloadHost } from './src/components/update/OtaReloadHost';
 import { UpdateWallHost } from './src/components/update/UpdateWallHost';
 import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
@@ -31,8 +27,6 @@ import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installPushTokenSync } from './src/lib/pushTokenSync';
 import { installPushRuntime } from './src/lib/pushRuntime';
-import { installFeedPositionSync } from './src/store/feedModeSync';
-import { installOnboardingSync } from './src/store/onboardingSync';
 import { installTelemetry, trackAppOpen, trackScreen } from './src/lib/telemetry';
 import {
   AutumnLeavesOverlay,
@@ -40,7 +34,6 @@ import {
   leafGestureStart,
 } from './src/components/delight/AutumnLeaves';
 import { navigationRef } from './src/navigation/ref';
-import { NEW_ACCENT } from './src/lib/newAccent';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 import { initYandexMaps } from './src/lib/maps';
@@ -99,12 +92,6 @@ installPushRuntime();
 // 31.08) на нём держатся ещё модерация фото и примерка, и молчаливый отзыв отнял бы у человека
 // публикацию вещей за выключенный тумблер уведомлений.
 installPushTokenSync();
-// D-0.36 (SWAP Shop): серверная позиция ленты ⇄ стор `feedMode`. Под флагом `SHOP_FEED`; без
-// него функция выходит сразу и стор живёт диском, как раньше.
-installFeedPositionSync();
-// D-0.29 (онбординг v2): `POST /users/me/onboarding/complete` и его повтор после сетевой ошибки.
-// Под флагом `SHOP_FEED`; без него порт не ставится, завершение живёт на диске, как раньше.
-installOnboardingSync();
 // D-175: ссылки из Telegram-канала (`swap://look/<id>`, `swap://darom`), отложенная ссылка до
 // входа и запасной показ образа новой (tg-autopost §6.2). На модульном уровне по той же причине,
 // что и пуши: ссылка поднимает приложение с нуля раньше любого экрана.
@@ -164,26 +151,11 @@ export default function App() {
               onStateChange={onNavStateChange}
             >
               <RootNavigator />
-              {/* #37/#13 signature ceremony — sibling of the navigator so its native <Modal> floats
-                  above the tab bar and any bottom sheet; navigates via navigationRef. */}
-              <SignatureMomentHost />
-              {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
-                  (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
+              {/* D-49: объявление события при первом показе — сосед навигатора, чтобы его <Modal>
+                  лёг поверх вкладок. */}
               <EventAnnouncementHost />
-              {/* Благодарность за отданную вещь — сосед церемонии, а не её третий вид: та
-                  заведена под два пика воронки и по мандату ux-гейта видами не обрастает. */}
-              <ItemSentHost />
-
-              {/* D-120: «собрали образ на сегодня». Сосед церемонии, не её вид: бумага вместо
-                  заливки, картинка вместо Lottie, `arrive` вместо `moment`. */}
-              {/* 2.0: образ дня живёт на «Сегодня» (§5.1) — старые анонсы не всплывают. */}
-              {NEW_ACCENT ? null : <DailyLookHost />}
-              {/* D-125: анонс образа дня тем, у кого гардероба нет. Пустая версия сцены D-120 —
-                  тот же графит и та же плита, но вместо чужого образа лекало с выносками «верх ·
-                  низ · обувь». Один раз за жизнь аккаунта, момент решает store/dailyLookPromo. */}
-              {NEW_ACCENT ? null : <DailyLookPromoHost />}
-              {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы
-                  форма отдачи под ним оставалась живой (иначе фото и текст пропадают). */}
+              {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы экран
+                  под ним оставался живым. */}
               <TransBorderConsentHost />
               {/* D-129: праймер уведомлений. Сосед навигатора, потому что триггеров два и они на
                   разных экранах: публикация первой вещи уводит в «Мои вещи», первая заявка живёт в

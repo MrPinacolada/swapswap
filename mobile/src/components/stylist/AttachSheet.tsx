@@ -40,7 +40,7 @@ export const AttachSheet = forwardRef<BottomSheetModal, Props>(function AttachSh
     if (items) return;
     setFailed(false);
     getWardrobePage({ limit: 60 })
-      .then((p) => setItems(p.items.filter((i) => i.source_type === 'OWN' && !i.given_away)))
+      .then((p) => setItems(p.items.filter((i) => i.source_type === 'OWN')))
       .catch(() => setFailed(true));
   };
 

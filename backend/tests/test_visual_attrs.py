@@ -17,23 +17,9 @@ import pytest
 from app.models.enums import WardrobeWarmth
 from app.services import vision_detect
 from app.services.moderation import (
-    _ANTHROPIC_TOOL,
-    _ATTR_FIELDS,
-    _ATTR_PROMPT,
-    _GEMINI_PROMPT,
-    _GEMINI_SCHEMA,
-    _KIDS_PROMPT,
-    _KIDS_SCHEMA,
-    _KIDS_TOOL,
-    RejectionReason,
-    _parse_gemini_payload,
-    attr_props_anthropic,
     parse_visual_attrs,
 )
-from app.services.moderation_service import _audit_meta
 from app.services.vision_detect import (
-    _DETECT_PROMPT,
-    _DETECT_TOOL,
     AnthropicVisionDetectProvider,
     VisionDetection,
 )
@@ -64,68 +50,6 @@ _FULL: dict[str, Any] = {
 
 
 # ── список осей: один источник на два вызова ─────────────────────────────────────────────────
-
-
-def test_axis_set_matches_the_spec() -> None:
-    """§12.2 фиксирует ДЕВЯТЬ осей и мощность словарей. Числа здесь — не украшение: 16 значений
-    первичного цвета это русская базовая палитра, где синий и голубой РАЗНЫЕ, и склеив их мы
-    потеряем ровно ту разницу, ради которой ось заводилась."""
-    assert tuple(_ATTR_FIELDS) == _AXES
-    props = _GEMINI_SCHEMA["properties"]
-    assert len(props["color_primary"]["enum"]) == 16
-    assert "MULTI" in props["color_primary"]["enum"]
-    assert {"BLUE", "LIGHT_BLUE"} <= set(props["color_primary"]["enum"])
-    # MULTI бывает только у первичной оси: «три и больше цветов без главного» — это про вещь
-    # целиком, у ВТОРОГО по заметности цвета такого значения быть не может.
-    assert len(props["color_secondary"]["enum"]) == 15
-    assert "MULTI" not in props["color_secondary"]["enum"]
-    assert len(props["print"]["enum"]) == 8
-    assert len(props["fit"]["enum"]) == 4
-    assert props["length"]["enum"] == ["CROPPED", "SHORT", "MIDI", "LONG", "MAXI"]
-    assert len(props["silhouette"]["enum"]) == 8
-    assert len(props["material_look"]["enum"]) == 9
-    # Зеркало вопроса 4 анкеты трендов: юзер и вещь обязаны быть в одной системе координат.
-    assert props["style_tags"]["items"]["enum"] == [
-        "CASUAL", "CLASSIC", "SPORTY", "ROMANTIC", "MINIMAL", "BOLD",
-    ]
-
-
-def test_both_calls_share_one_axis_source() -> None:
-    """Оси в модерационном туле и в туле детекта — БАЙТ-В-БАЙТ одни и те же объекты по значению.
-    Две ручные копии разъехались бы на первой правке, и «синий» из ленты перестал бы совпадать с
-    «синим» из гардероба — это тихая потеря всего смысла сбора, а не косметика."""
-    mod_props = _ANTHROPIC_TOOL["input_schema"]["properties"]
-    det_props = _DETECT_TOOL["input_schema"]["properties"]
-    for axis in _AXES:
-        assert det_props[axis] == mod_props[axis] == attr_props_anthropic()[axis], axis
-    # Общий и промпт-довесок: своими словами переписанное определение «MIDI» — те же две копии.
-    assert _ATTR_PROMPT in _GEMINI_PROMPT
-    assert _ATTR_PROMPT in _DETECT_PROMPT
-
-
-def test_axes_are_required_but_nullable_in_both_tools() -> None:
-    """Необязательное поле форс-тул молча пропускает — блок заполнялся бы через раз. Требуем
-    ОТВЕТ по каждой оси, а ответом «не видно» остаётся null: `None` обязан быть И в типе, И в
-    самом enum'е, иначе поле разрешает null типом и тут же запрещает перечислением, а модель,
-    читающая тул буквально, выбирает ближайшее значение вместо честного молчания."""
-    for axis in _AXES:
-        assert axis in _GEMINI_SCHEMA["required"], axis
-        assert axis in _DETECT_TOOL["input_schema"]["required"], axis
-    for axis in ("color_primary", "print", "fit", "length", "silhouette", "material_look"):
-        spec = _ANTHROPIC_TOOL["input_schema"]["properties"][axis]
-        assert spec["type"] == ["string", "null"], axis
-        assert None in spec["enum"], axis
-
-
-def test_kids_branch_excludes_every_axis() -> None:
-    """§12.2 прямым текстом: детская ветка — в exclusion-набор (прецедент `_TRYON_FIELDS`).
-    У плюшевого мишки нет ни посадки, ни длины, ни стиль-архетипа; мёртвая ось это токены на
-    КАЖДОМ детском вызове и приглашение модели что-нибудь про них придумать."""
-    for axis in _AXES:
-        assert axis not in _KIDS_SCHEMA["properties"], axis
-        assert axis not in _KIDS_SCHEMA["required"], axis
-        assert axis not in _KIDS_TOOL["input_schema"]["properties"], axis
-    assert _ATTR_PROMPT not in _KIDS_PROMPT
 
 
 # ── парсинг ──────────────────────────────────────────────────────────────────────────────────
@@ -188,63 +112,6 @@ def test_confidence_is_clamped_and_survives_below_the_aggregate_threshold() -> N
 # ── вызов 1: модерация ───────────────────────────────────────────────────────────────────────
 
 _APPROVED = {"is_clothing": True, "condition": "GOOD", "category_confidence": 0.9}
-
-
-def test_moderation_verdict_carries_the_block() -> None:
-    r = _parse_gemini_payload("m", {**_APPROVED, **_FULL})
-    assert r.approved is True
-    assert r.visual_attrs["color_primary"] == "BLUE"
-    assert r.visual_attrs["silhouette"] == "WIDE"
-
-
-def test_moderation_axes_ride_rejected_verdicts_too() -> None:
-    """Та же логика, что у пола и повреждения (D-104/D-105): отбитая вещь тоже была вещью. Без её
-    цвета и стиля нельзя проверить, не косит ли модель систематически именно там, где не пустили."""
-    r = _parse_gemini_payload("m", {"prohibited": True, **_FULL})
-    assert r.approved is False and r.reason is RejectionReason.PROHIBITED
-    assert r.visual_attrs["color_primary"] == "BLUE"
-
-    r = _parse_gemini_payload("m", {"is_clothing": False, **_FULL})
-    assert r.approved is False and r.reason is RejectionReason.WRONG_CATEGORY
-    assert r.visual_attrs["material_look"] == "DENIM"
-
-    # UNUSABLE → unpriceable-ветка (вердикт «approved, но цены нет») — блок и здесь на месте.
-    r = _parse_gemini_payload("m", {"is_clothing": True, "condition": "UNUSABLE", **_FULL})
-    assert r.unpriceable is True and r.visual_attrs["print"] == "CHECK"
-
-
-def test_old_verdict_shape_still_parses_and_leaves_attrs_empty() -> None:
-    """Ответ без блока атрибутов (провайдер до §12.2, детская ветка, обрезанный вывод) обязан
-    парситься ровно как раньше: вердикт целиком, `visual_attrs == {}`, ничего не падает."""
-    r = _parse_gemini_payload("m", {**_APPROVED, "presentation_quality": 0.7})
-    assert r.approved is True and r.condition is not None
-    assert r.presentation_quality == 0.7
-    assert r.visual_attrs == {}
-
-
-def test_attrs_never_change_the_verdict() -> None:
-    """Атрибуты описательные. Один и тот же вердикт с блоком и без — идентичен по КАЖДОМУ
-    решающему полю; если это перестанет быть так, цвет вещи начнёт двигать цену."""
-    decisive = (
-        "approved", "condition", "reason", "confidence_category", "confidence_condition",
-        "needs_manual_review", "unpriceable", "presentation_quality", "flags", "photo_issues",
-        "target_gender", "tear_kind", "detected_group", "declared_match",
-    )
-    base = {**_APPROVED, "needs_review": False, "defect_flags": ["pilling"]}
-    without = _parse_gemini_payload("m", base)
-    with_attrs = _parse_gemini_payload("m", {**base, **_FULL})
-    for name in decisive:
-        assert getattr(without, name) == getattr(with_attrs, name), name
-
-
-def test_audit_meta_writes_the_block_into_moderation_meta() -> None:
-    """Хранение — та же дорога, что у пола и повреждения: `moderation_meta`, который
-    `_apply_verdict` мёржит поверх прошлого прохода. Пустой блок НЕ пишем: `{}` и «оси не
-    заполнились» — разные события, и различать их обязана уже запись, а не читатель."""
-    filled = _audit_meta(_parse_gemini_payload("m", {**_APPROVED, **_FULL}))
-    assert filled["visual_attrs"]["color_primary"] == "BLUE"
-    empty = _audit_meta(_parse_gemini_payload("m", _APPROVED))
-    assert "visual_attrs" not in empty
 
 
 # ── вызов 2: wardrobe-детект ─────────────────────────────────────────────────────────────────

@@ -39,7 +39,8 @@ def enable_wardrobe(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _user(sm: async_sessionmaker, phone: str) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, district="Хамовники", city="Москва")
+        # Своё фото тела уходит на проверку за рубеж (2.0, §2.3): без согласия ручка отвечает 403.
+        u = User(phone=phone, district="Хамовники", city="Москва", trans_border_consent=True)
         s.add(u)
         await s.flush()
         return u.id

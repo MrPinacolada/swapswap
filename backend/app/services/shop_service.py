@@ -2082,7 +2082,7 @@ async def feed(
             await in_wardrobe_ids(session, user_id=user_id, product_ids=page_ids),
         )
     ]
-    if s.new_accent_enabled and s.wardrobe_enabled and items:
+    if s.wardrobe_enabled and items:
         gaps = await wardrobe_service.shelf_look_gaps(session, user_id=user_id)
         for it in items:
             gap = gaps.get(it.group_key or "")

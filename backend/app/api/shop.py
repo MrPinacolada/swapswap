@@ -27,19 +27,17 @@ from app.api.deps import (
     BearerToken,
     BgRemovalEnqueueDep,
     CurrentUser,
-    FeedBgRemovalEnqueueDep,
+    DelayedBgRemovalEnqueueDep,
     RedisDep,
     SessionDep,
     ShopPhotosEnqueueDep,
     StorageDep,
     get_weather_provider,
-    require_new_accent_enabled,
 )
 from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.flags import new_accent_open
 from app.models.category import Category
 from app.models.enums import ItemSize, LookSlot, ShopInteractionOutcome
 from app.models.shop import ShopProduct
@@ -54,13 +52,11 @@ from app.schemas.shop import (
     ShopLookApplyOut,
     ShopLookCardRead,
     ShopLookMemberRead,
-    ShopMissedRead,
     ShopOutIn,
     ShopOutResponse,
     ShopProductDetail,
     ShopSearchParsed,
     ShopSkipIn,
-    ShopStoreRead,
     ShopViewsIn,
     ShopWardrobeIn,
     ShopWardrobeResponse,
@@ -235,12 +231,7 @@ async def feed(
     s = get_settings()
     lens: dict[str, Any] | None = None
     sign_key: str | None = None
-    # Allowlist 2.0 тоже (гейты 21.10): на «неделе на своих» глобальный флаг выключен.
-    if (
-        s.style_feed_enabled
-        and new_accent_open(s, user_id=user.id, phone=user.phone)
-        and position == "main"
-    ):
+    if s.style_feed_enabled and position == "main":
         lens = await style_service.lens_for(session, redis, user.id)
         sign_key = user.sun_sign
     page = await shop_service.feed(
@@ -254,7 +245,7 @@ async def feed(
         storage=storage,
         session_id=analytics.session_hash(token),
         redis=redis,
-        service_account=bool(user.is_seed or user.is_moderator),
+        service_account=user.is_moderator,
         style_lens=lens,
         sign_key=sign_key,
         style_focus=style and lens is not None and not sign,
@@ -520,7 +511,7 @@ async def wardrobe_add(
     # пэкшотный (владелец 22.09, см. `workers/wardrobe.py`), и в этом случае действует тот же
     # довод. Когда кадр уже пэкшотный, платить не за что и тормозить вырезку не за что.
     enqueue_bg: BgRemovalEnqueueDep,
-    enqueue_bg_delayed: FeedBgRemovalEnqueueDep,
+    enqueue_bg_delayed: DelayedBgRemovalEnqueueDep,
     body: ShopWardrobeIn | None = None,
 ) -> ShopWardrobeResponse:
     """Товар магазина в гардероб ДО покупки (владелец 22.09: «смотришь, как вещь вписывается»).
@@ -611,7 +602,6 @@ async def photos(
     status_code=204,
     response_class=Response,
     # Security 20.10 (M-1): шлёт только лента 2.0 — до релиза ручки для остальных нет.
-    dependencies=[Depends(require_new_accent_enabled)],
 )
 async def views(
     body: ShopViewsIn, user: CurrentUser, session: SessionDep, redis: RedisDep
@@ -757,7 +747,7 @@ async def look_card_apply(
     storage: StorageDep,
     redis: RedisDep,
     enqueue_bg: BgRemovalEnqueueDep,
-    enqueue_bg_delayed: FeedBgRemovalEnqueueDep,
+    enqueue_bg_delayed: DelayedBgRemovalEnqueueDep,
 ) -> ShopLookApplyOut:
     """«Примерить в гардеробе» на карточке образа (владелец 05.10): товары образа ложатся в
     гардероб (идемпотентно, как с экрана товара), образ сохраняется, ответ — его id; примерку
@@ -837,20 +827,10 @@ async def look_card_apply(
     return ShopLookApplyOut(look_id=look.id, added=len(created_items))
 
 
-@router.get("/missed", response_model=list[ShopMissedRead])
-async def missed(user: CurrentUser) -> list[ShopMissedRead]:
-    """Полка «Мимо» снята (решение владельца 15.10, `04-feed-vertical-signals.md` решение 7):
-    вернуть пролистнутое или убранное крестиком — листнуть назад. Пустой 200 — старым клиентам
-    (`06-build-plan.md` §4), их полка просто пустеет."""
-    _ = user
-    return []
-
-
 @router.delete(
     "/hidden",
     status_code=204,
     response_class=Response,
-    dependencies=[Depends(require_new_accent_enabled)],
 )
 async def unhide_all(user: CurrentUser, session: SessionDep, redis: RedisDep) -> Response:
     """«Вернуть скрытое» на «Что учитываю в образах» (волна 3, 4.4): все скрытые товары снова
@@ -939,16 +919,3 @@ async def out(
     await shop_signal_service.bump_out(session, redis, user_id=user.id, product_id=product_id)
     return ShopOutResponse(url=url)
 
-
-@router.get("/stores/{store_id}", response_model=ShopStoreRead)
-async def store(
-    store_id: int,
-    user: CurrentUser,
-    session: SessionDep,
-    storage: StorageDep,
-    cursor: Annotated[str | None, Query()] = None,
-    limit: Annotated[int, Query(ge=1, le=60)] = 30,
-) -> ShopStoreRead:
-    return await shop_service.store(
-        session, store_id=store_id, user_id=user.id, cursor=cursor, limit=limit, storage=storage
-    )

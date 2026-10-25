@@ -11,7 +11,6 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import create_access_token
 from app.models.user import User
@@ -26,11 +25,6 @@ BOUNDARY = (30, 5, 1990)
 
 def _auth(uid: int) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(uid)}"}
-
-
-@pytest.fixture
-def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
 
 
 async def _user(sm: SM, phone: str) -> int:
@@ -101,7 +95,7 @@ def test_february_29() -> None:
     assert (u.sun_sign, u.birth_year) == ("pisces", 1992)
 
 
-async def test_boundary_choice_over_api(api: httpx.AsyncClient, sm: SM, accent_on: None) -> None:
+async def test_boundary_choice_over_api(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990093001")
     h = _auth(uid)
     day, month, year = BOUNDARY
@@ -122,7 +116,7 @@ async def test_boundary_choice_over_api(api: httpx.AsyncClient, sm: SM, accent_o
 
 
 async def test_no_boundary_nothing_to_choose(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     uid = await _user(sm, "+79990093002")
     h = _auth(uid)
@@ -134,7 +128,7 @@ async def test_no_boundary_nothing_to_choose(
 
 
 async def test_too_young_is_neutral_and_keeps_the_old_date(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     uid = await _user(sm, "+79990093003")
     h = _auth(uid)
@@ -146,14 +140,8 @@ async def test_too_young_is_neutral_and_keeps_the_old_date(
     assert (me["birth"]["year"], me["birth"]["sun_sign"]) == (1990, "gemini")
 
 
-async def test_stars_closed_outside_2_0(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990093004")
-    r = await api.put("/stars/venus", headers=_auth(uid), json={"sign": "leo"})
-    assert r.status_code == 404
-
-
 async def test_preview_computes_without_saving(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     uid = await _user(sm, "+79990093901")
     r = await api.get(

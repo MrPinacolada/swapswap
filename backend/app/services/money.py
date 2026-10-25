@@ -13,31 +13,24 @@
    выросли», хотя не выросло ничего.
 2. **Обязательные на человека** — вход по номеру. Единственная трата, которая случается у
    КАЖДОГО и ровно потому, что он появился.
-3. **Переменные** — нейромодерация его вещей и вызовы fashn (примерки, шаги образов, пэкшоты).
-   Здесь и живёт разброс: человек без вещей стоит 1.89 ₽, человек с гардеробом и образами — на
-   два порядка больше.
+3. **Переменные** — вызовы fashn (примерки, шаги образов, пэкшоты). Здесь и живёт разброс:
+   человек без гардероба стоит 1.89 ₽, человек с гардеробом и образами — на два порядка больше.
 
-ТОЧНО И ОЦЕНОЧНО. Вызовы fashn считаются по строкам в базе — это точные числа. Нейромодерация до
-2026-09-07 фактического расхода токенов не писала, поэтому за прошлое идёт оценка по числу
-проходов и кадров; с этой даты в `moderation_meta.usage` копится факт, и он всегда в приоритете.
-Отчёт возвращает `neuro_exact_share` — какую долю нейро-расхода мы знаем точно. Смешивать оценку
-с фактом молча нельзя: решения принимаются по цифре, а доверие к ней разное.
+Вызовы fashn считаются по строкам в базе — это точные числа. Расход нейронок по фичам 2.0 (Нить,
+распознавание, мудборд) — в помесячной сетке «Фичи» (`money_monthly`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import case, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import FASHN_VIDEO_CREDITS, Settings
-from app.models.deal import Deal
-from app.models.enums import DealStatus, PaymentStatus
+from app.models.enums import PaymentStatus
 from app.models.feature_usage import FeatureUsage
-from app.models.item import Item
 from app.models.look import Look
 from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
@@ -51,7 +44,7 @@ from app.services.mood import consts as mood_consts
 #: полей. Порядок величины проверяем фактическим usage, как только он накопится.
 _OUT_TOKENS_EST = 300
 
-#: Потолок разбора. Таблицы вещей и гардероба на альфе — сотни строк, и полный проход честнее
+#: Потолок разбора. Таблицы людей на альфе — сотни строк, и полный проход честнее
 #: любой хитрой агрегации в SQL. Если когда-нибудь упрёмся, здесь и будет видно, что пора
 #: считать инкрементально, а не что отчёт молча начал врать.
 _MAX_ROWS = 200_000
@@ -113,9 +106,6 @@ class Rates:
     #: строки людей, прайс-лист и помесячная сетка брали одно и то же число.
     packshot_credits: int
     packshot_rub: float
-    #: Справочно: сколько стоит ОДИН оценочный проход модерации (3 кадра) — чтобы порядок
-    #: величины читался без калькулятора.
-    neuro_pass_rub_est: float
     infra_monthly_rub: float
 
 
@@ -147,28 +137,20 @@ class UserSpend:
     name: str | None
     city: str | None
     created_at: Any
-    is_seed: bool
     deleted: bool
     # Единицы
     sms_count: int
-    items: int
-    neuro_passes: int
     tryons: int
     look_calls: int
     packshots: int
-    #: Завершённых сделок за выбранный период — как отдающая ИЛИ как получающая сторона.
-    deals_period: int
     # Деньги, ₽
     mandatory_rub: float
-    neuro_rub: float
     fashn_rub: float
     total_rub: float
     #: Сколько человек нам заплатил (успешные платежи минус возвраты).
     revenue_rub: float
     #: Расход минус доход. Плюс — мы в минусе на эту сумму, минус — человек окупил себя.
     net_rub: float
-    #: Расход на нейро посчитан по фактическому usage, а не по оценке.
-    neuro_exact: bool
 
 
 @dataclass(frozen=True)
@@ -178,20 +160,9 @@ class MoneyReport:
     users_counted: int
     spend_total_rub: float
     mandatory_total_rub: float
-    neuro_total_rub: float
     fashn_total_rub: float
     revenue_total_rub: float
     net_total_rub: float
-    neuro_exact_share: float
-    #: Сделки: за период и за всё время. Обе — DISTINCT: у сделки две стороны, и сумма по людям
-    #: посчитала бы каждую дважды.
-    deals_period: int
-    deals_total: int
-    days: int
-    #: Себестоимость одной состоявшейся передачи (`DealStatus.COMPLETED`). Считается на ВСЁ
-    #: время с обеих сторон дроби: делить накопленный расход на сделки одного месяца значило бы
-    #: получить красивую чепуху.
-    cost_per_deal_rub: float
     #: Сколько строк убрал фильтр по номерам (наши аккаунты).
     excluded_by_phone: int
     features: list[FeatureCost]
@@ -212,12 +183,6 @@ def rates(s: Settings, fx: FxRate, *, infra_monthly_rub: float | None = None) ->
     """`infra_monthly_rub` — Σ таблицы `fixed_costs` (D-138 (draft)); `None` = таблица пуста →
     фолбэк на `cost_infra_monthly_rub` из env, чтобы прежний отчёт не терял цифру."""
     fashn = s.cost_fashn_credit_usd * fx.rate
-    est_in = 3 * s.cost_photo_tokens_est + s.cost_prompt_tokens_est
-    pass_rub = (
-        (est_in * s.cost_neuro_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_out_usd_mtok)
-        / 1_000_000
-        * fx.rate
-    )
     return Rates(
         usd_rub=round(fx.rate, 4),
         usd_rub_source=fx.source,
@@ -229,7 +194,6 @@ def rates(s: Settings, fx: FxRate, *, infra_monthly_rub: float | None = None) ->
         tryon_call_rub=round(fashn * fashn_credits.credits_for(None, s), 4),
         packshot_credits=s.packshot_credits,
         packshot_rub=round(fashn * s.packshot_credits, 4),
-        neuro_pass_rub_est=round(pass_rub, 4),
         infra_monthly_rub=(
             s.cost_infra_monthly_rub if infra_monthly_rub is None else infra_monthly_rub
         ),
@@ -347,8 +311,6 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
     # поэтому и образ дня здесь по режиму своего фото, а не дешёвой готовой фигуры.
     call = credit * fashn_credits.credits_for(None, s)
     packshot = credit * s.packshot_credits
-    # Модерация: по ПОТОЛКУ кадров, а не по типичному — это таблица максимумов.
-    mod = _neuro_pass_rub(s.max_photos, s, fx)
     det = _detect_call_rub(s, fx)
     chain = s.wardrobe_tryon_chain_max_garments
     # SWAP 2.0, волна 1 (§2.4): образ входа — две вещи на ней в `quality`, проверка фото — один
@@ -359,17 +321,6 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
 
     return [
         FeatureCost(
-            key="item_upload",
-            title="Вещь в ленту",
-            what="проход нейромодерации",
-            unit_rub=round(mod, 2),
-            free="всегда бесплатно",
-            cap=f"{s.items_max_uploads_per_day} загрузок в сутки",
-            ceiling_rub=round(s.items_max_uploads_per_day * mod, 2),
-            ceiling_kind="day",
-            note=f"цена при потолке в {s.max_photos} кадров; переотправка — ещё один проход",
-        ),
-        FeatureCost(
             key="wardrobe_add",
             title="Вещь в гардероб",
             what=(
@@ -378,13 +329,12 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             ),
             unit_rub=round(packshot, 2),
             free="всегда бесплатно",
-            # 22.09 товары магазинов стали платить пэкшот на кадре с моделью. С 24.09 (security
-            # M-2) такой импорт списывает ОБЩИЙ с лентой бакет, поэтому отдельного слагаемого у
-            # них нет: потолок остаётся согласованным «своих + из ленты», товарный бакет
+            # 22.09 товары магазинов стали платить пэкшот на кадре с моделью; их бакет —
+            # `wardrobe_feed_adds_max_per_day` (security 24.09 M-2), товарный бакет
             # `wardrobe_shop_adds_max_per_day` считает только бесплатный путь (готовый пэкшот).
             cap=(
                 f"{s.wardrobe_own_uploads_max_per_day} своих + "
-                f"{s.wardrobe_feed_adds_max_per_day} из ленты и товаров магазинов в сутки"
+                f"{s.wardrobe_feed_adds_max_per_day} товаров магазинов в сутки"
             ),
             ceiling_rub=round(
                 (s.wardrobe_own_uploads_max_per_day + s.wardrobe_feed_adds_max_per_day) * packshot,
@@ -408,14 +358,14 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
         ),
         FeatureCost(
             key="tryon_feed",
-            title="Примерка вещи из ленты",
+            title="Примерка вещи",
             what=(
                 f"вызов fashn ({s.tryon_generation_mode}: {fashn_credits.credits_for(None, s)} кр.)"
             ),
             unit_rub=round(call, 2),
-            free=f"{s.tryon_welcome_credits} на человека, пожизненно",
-            cap="дальше — платный пакет",
-            ceiling_rub=round(s.tryon_welcome_credits * call, 2),
+            free=f"{s.tryon_welcome_credits_2_0} на человека, пожизненно",
+            cap="дальше — тариф или платный пакет",
+            ceiling_rub=round(s.tryon_welcome_credits_2_0 * call, 2),
             ceiling_kind="lifetime",
             paid_by_user=True,
             note="сверх квоты платит человек (D-55) — его платежи вычитаются в колонке «чисто»",
@@ -513,50 +463,11 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
     ]
 
 
-def _neuro_cost(
-    metas: list[tuple[dict[str, Any] | None, int]], s: Settings, fx: FxRate
-) -> tuple[float, int, bool]:
-    """(₽, число проходов, всё ли посчитано по факту) для вещей одного человека.
-
-    `metas` — пары (moderation_meta, число кадров). Факт берём из `usage`, накопленного воркером;
-    там, где его нет (всё до 2026-09-07), считаем по числу проходов и кадров.
-    """
-    in_tok = out_tok = 0
-    passes = 0
-    exact = True
-    for meta, photos in metas:
-        meta = meta or {}
-        usage = meta.get("usage")
-        attempts = meta.get("attempts") or []
-        # Быстрый текстовый проход картинок не видит и стоит копейки — в vision-проходы не идёт.
-        vision_passes = sum(
-            1 for a in attempts if isinstance(a, dict) and a.get("pass") != "text_only"
-        )
-        passes += vision_passes
-        if isinstance(usage, dict) and usage.get("calls"):
-            in_tok += int(usage.get("in") or 0)
-            out_tok += int(usage.get("out") or 0)
-            continue
-        exact = False
-        if not vision_passes:
-            continue
-        in_tok += vision_passes * (photos * s.cost_photo_tokens_est + s.cost_prompt_tokens_est)
-        out_tok += vision_passes * _OUT_TOKENS_EST
-    rub = (
-        (in_tok * s.cost_neuro_in_usd_mtok + out_tok * s.cost_neuro_out_usd_mtok)
-        / 1_000_000
-        * fx.rate
-    )
-    return rub, passes, exact
-
-
 async def report(
     session: AsyncSession,
     s: Settings,
     fx: FxRate,
     *,
-    include_seed: bool = False,
-    days: int = 30,
     exclude_phones: list[str] | None = None,
     infra_monthly_rub: float | None = None,
 ) -> MoneyReport:
@@ -567,9 +478,9 @@ async def report(
     любых сумм: смысл фильтра именно в том, чтобы итог был «без нашего учёта», а не в том, чтобы
     спрятать строки из таблицы, оставив их в общей цифре.
 
-    Учётки CRM (`admin:{login}`) исключены ВСЕГДА, независимо от `include_seed` (D-138,
-    security R-58): приглашённый админ живёт в `users` как `admin:{login}`, кода входа не
-    получал и пользователем не является — а «минимум один код» подставил бы ему 1.89 ₽ расхода.
+    Учётки CRM (`admin:{login}`) исключены ВСЕГДА (D-138, security R-58): приглашённый админ живёт
+    в `users` как `admin:{login}`, кода входа не получал и пользователем не является — а «минимум
+    один код» подставил бы ему 1.89 ₽ расхода.
     Критерий — ПРЕФИКС телефона, не `is_moderator`: флаг стоит и на личном аккаунте владельца,
     у которого реальные коды, загрузки и примерки — их расход в отчёте обязан быть.
 
@@ -577,7 +488,6 @@ async def report(
     """
     r = rates(s, fx, infra_monthly_rub=infra_monthly_rub)
     feats = features(s, fx)
-    since = datetime.now(UTC) - timedelta(days=days)
 
     users_q = select(
         User.id,
@@ -585,12 +495,9 @@ async def report(
         User.name,
         User.city,
         User.created_at,
-        User.is_seed,
         User.deleted_at,
         User.sms_sent,
     ).where(User.phone.not_like(f"{ADMIN_PHONE_PREFIX}%"))
-    if not include_seed:
-        users_q = users_q.where(User.is_seed.is_(False))
     all_rows = (await session.execute(users_q.limit(_MAX_ROWS))).all()
     prefixes = exclude_phones or []
     if prefixes:
@@ -598,21 +505,6 @@ async def report(
     else:
         users = list(all_rows)
     excluded_by_phone = len(all_rows) - len(users)
-    known = {u.id for u in users}
-
-    # Модерация: полные меты только тех вещей, чей владелец попал в выборку.
-    metas: dict[int, list[tuple[dict[str, Any] | None, int]]] = {}
-    item_rows = (
-        await session.execute(
-            select(Item.owner_id, Item.moderation_meta, Item.photos).limit(_MAX_ROWS)
-        )
-    ).all()
-    items_by_user: dict[int, int] = {}
-    for owner_id, meta, photos in item_rows:
-        if owner_id not in known:
-            continue
-        metas.setdefault(owner_id, []).append((meta, len(photos or [])))
-        items_by_user[owner_id] = items_by_user.get(owner_id, 0) + 1
 
     # Фоновая примерка вещи (волна 3) пишет и строку `TryOnResult` (признак «примеряла»), и
     # расход `tryon_look` с кредитами — она уже в шагах образа ниже, здесь её не считаем дважды
@@ -676,44 +568,6 @@ async def report(
         ).all()
     }
 
-    # Сделки. Считаем ТОЛЬКО те, где ОБЕ стороны попали в отчёт, и вот почему.
-    #
-    # Первая версия засчитывала сделку, если в отчёте хоть одна сторона. Владелец сразу поймал:
-    # убираешь фильтром два своих аккаунта с восемью и четырьмя передачами — а общее число падает
-    # с 15 до 14. Потому что передача «наш аккаунт → живой человек» продолжала считаться по живой
-    # стороне. Но фильтр называется «убрать наши номера и считать БЕЗ нашего учёта»: сделка, одной
-    # стороной которой были мы сами, — это наша активность, а не рынок. То же и с посевными:
-    # они исключены из отчёта, значит и передачи с ними в знаменатель себестоимости не идут.
-    #
-    # Одним запросом и подсчётом на месте, а не тремя агрегатами: таблица сделок маленькая, зато
-    # колонка человека и общий итог считаются ОДНИМ правилом. Пока они считались разными
-    # запросами, они и разъехались.
-    done_at = func.coalesce(
-        Deal.settled_at,
-        Deal.receiver_confirmed_at,
-        Deal.giver_confirmed_at,
-        Deal.accepted_at,
-        Deal.created_at,
-    )
-    deal_rows = (
-        await session.execute(
-            select(Deal.giver_id, Deal.receiver_id, done_at.label("done_at"))
-            .where(Deal.status == DealStatus.COMPLETED)
-            .limit(_MAX_ROWS)
-        )
-    ).all()
-    deals_by_user: dict[int, int] = {}
-    deals_period = 0
-    deals_total = 0
-    for giver_id, receiver_id, when in deal_rows:
-        if giver_id not in known or receiver_id not in known:
-            continue
-        deals_total += 1
-        if when is not None and when >= since:
-            deals_period += 1
-            for uid in (int(giver_id), int(receiver_id)):
-                deals_by_user[uid] = deals_by_user.get(uid, 0) + 1
-
     # Доход. Без него отчёт врёт в одну сторону: примерки сверх бесплатной квоты человек
     # оплачивает сам (D-55), и их вызовы fashn — не наш чистый расход. Показываем обе половины,
     # а не вычитаем молча: «где минуса» видно только когда видно и то, и другое.
@@ -734,9 +588,7 @@ async def report(
     }
 
     rows: list[UserSpend] = []
-    exact_rub = 0.0
     for u in users:
-        neuro_rub, passes, exact = _neuro_cost(metas.get(u.id, []), s, fx)
         # Всё в кредитах (волна 0): примерка из ленты — по режиму примерки, шаги образов — по
         # журналу, пэкшот — по своему режиму. Раньше вызов считался за кредит, и на balanced
         # отчёт занижал fashn вдвое.
@@ -749,50 +601,41 @@ async def report(
         # заведён 2026-09-07, у всех, кто зарегистрировался раньше, он нулевой — берём минимум.
         sms_count = max(int(u.sms_sent or 0), 1)
         mandatory = sms_count * r.sms_rub
-        total = mandatory + neuro_rub + fashn_rub
+        total = mandatory + fashn_rub
         earned = revenue.get(u.id, 0.0)
-        if exact:
-            exact_rub += neuro_rub
         rows.append(
             UserSpend(
                 user_id=u.id,
                 name=u.name,
                 city=u.city,
                 created_at=u.created_at,
-                is_seed=bool(u.is_seed),
                 deleted=u.deleted_at is not None,
                 sms_count=sms_count,
-                items=items_by_user.get(u.id, 0),
-                neuro_passes=passes,
                 tryons=int(tryons.get(u.id, 0)),
                 look_calls=look_calls_by_user.get(u.id, 0),
                 packshots=int(packshots.get(u.id, 0)),
-                deals_period=deals_by_user.get(u.id, 0),
                 mandatory_rub=round(mandatory, 2),
-                neuro_rub=round(neuro_rub, 2),
                 fashn_rub=round(fashn_rub, 2),
                 total_rub=round(total, 2),
                 revenue_rub=round(earned, 2),
                 net_rub=round(total - earned, 2),
-                neuro_exact=exact,
             )
         )
 
     # Сортируем по ЧИСТОМУ расходу: вопрос владельца — «где минуса», а не «кто много потребил».
     # Человек, оплативший свои примерки, стоит нас меньше того, кто съел столько же бесплатно.
     rows.sort(key=lambda x: (-x.net_rub, x.user_id))
-    neuro_total = sum(x.neuro_rub for x in rows)
     fashn_total = sum(x.fashn_rub for x in rows)
     mandatory_total = sum(x.mandatory_rub for x in rows)
     revenue_total = sum(x.revenue_rub for x in rows)
-    spend_total = mandatory_total + neuro_total + fashn_total
+    spend_total = mandatory_total + fashn_total
 
     # «Доля постоянных расходов на активного» — делить постоянные на всех когда-либо
     # зарегистрированных бессмысленно. D-183, шаг 3а: активные — по общему правилу
     # (`services/activity.py`, 30 скользящих московских дней). Прежний свой счёт (`_active_30d`:
     # без Shop, с автоподбором образов дня, 30×24 часа, с командой) удалён без пересчёта старым
     # способом: две формулы рядом снова разъехались бы.
-    active = await activity.active_users(session, days=activity.MAU_DAYS, with_seed=include_seed)
+    active = await activity.active_users(session, days=activity.MAU_DAYS)
     totals = sorted(x.net_rub for x in rows)
     median = totals[len(totals) // 2] if totals else 0.0
 
@@ -802,17 +645,9 @@ async def report(
         users_counted=len(rows),
         spend_total_rub=round(spend_total, 2),
         mandatory_total_rub=round(mandatory_total, 2),
-        neuro_total_rub=round(neuro_total, 2),
         fashn_total_rub=round(fashn_total, 2),
         revenue_total_rub=round(revenue_total, 2),
         net_total_rub=round(spend_total - revenue_total, 2),
-        neuro_exact_share=round(exact_rub / neuro_total, 3) if neuro_total > 0 else 1.0,
-        deals_period=deals_period,
-        deals_total=deals_total,
-        days=days,
-        cost_per_deal_rub=round((spend_total - revenue_total) / deals_total, 2)
-        if deals_total
-        else 0.0,
         excluded_by_phone=excluded_by_phone,
         features=feats,
         max_per_user_lifetime_rub=round(

@@ -27,7 +27,6 @@ import sqlalchemy as sa
 from alembic import op
 
 from app.models.autopost import (
-    KIND_CHECK,
     OCCASION_CHECK,
     SIGN_CHECK,
     TEMPLATE_OCCASION_CHECK,
@@ -41,6 +40,9 @@ branch_labels = None
 depends_on = None
 
 _OLD_KIND_CHECK = "kind IN ('daily_look', 'deal_done')"
+#: Значение на момент этой миграции. Литералом, а не импортом из модели: m20 (выпил Даром) убрала
+#: `deal_done` из модели, а прошлые миграции на чистой базе обязаны давать прежнюю схему.
+KIND_CHECK = "kind IN ('daily_look', 'deal_done', 'zodiac_look')"
 _KIND_TABLES = ("autopost_text_templates", "autopost_creative_templates", "autopost_posts")
 
 #: Стартовые шаблоны рубрики (владелец 16.10, контент-гейт): (name, occasion, body).

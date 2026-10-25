@@ -1,9 +1,7 @@
 /**
- * Стекло карточки (D-0.20, спек `docs/research/shop-transition-2026-09-18/08-ui-final.md` §2.2,
- * обход `14-walkthrough.html` §7): одна карточка на три ленты. Нижняя полоса карточки — само фото
- * под тёмным стеклом: блюр 3 pt, скрим `rgba(39,33,40,0.10)`, высота 144 pt, верхняя кромка мягкая
- * 40 pt (альфа 0 → 1). Растровая виньетка (`assets/card-vignette.png`) под флагом `SHOP_FEED`
- * уходит; без флага карточка не меняется ни на пиксель.
+ * Стекло карточки товара (D-0.20, спек `docs/research/shop-transition-2026-09-18/08-ui-final.md`
+ * §2.2): нижняя полоса карточки — само фото под тёмным стеклом: блюр 3 pt, скрим
+ * `rgba(39,33,40,0.10)`, высота 144 pt, верхняя кромка мягкая 40 pt (альфа 0 → 1).
  *
  * ПОЧЕМУ БЕЗ БЛЮРА НА КЛИЕНТЕ. На линиях 0.1.0/0.1.1 нет `expo-blur`, а в колоде живой блюр
  * дорог даже там, где он есть. Поэтому полосу считает бэк: воркер `shop_media.make_band_png`
@@ -17,7 +15,7 @@
  *     `glassBandGeometry`). Растянуть её на 144 нельзя: при 3 pt блюра стекло почти прозрачно, и
  *     любой зум (даже 5 %) двоит силуэт на шве. Цена выравнивания — высота полосы на экране
  *     равна `24 % × высота фото`: опора бэка 600 pt = живая карточка колоды, так что ~144.
- *   - `wash` — у вещей Даром (на старте у всех) полосы с бэка нет: заливка цветом низа фото из
+ *   - `wash` — полосы с бэка нет: заливка цветом низа фото из
  *     blurhash'а с тем же скримом 10 %, ровно 144 pt с кромкой 40 pt. Кромка — альфа-маска
  *     `assets/glass-edge.png` (2×144, `scripts/glass-edge.py`), покрашенная через `tintColor`:
  *     одно `expo-image`, без градиентного модуля.
@@ -28,13 +26,14 @@
  */
 
 import { blurhashBandColor } from './bandLuma';
-import { SHOP_FEED } from './shopFeed';
 
 // ── Геометрия владельца (2026-09-21), в pt карточки ────────────────────────────────────────────
 
 /** Высота полосы фолбэка на экране. */
 export const GLASS_BAND_H = 144;
-/** Высота мягкой кромки (альфа 0 → 1) от верха полосы. */
+
+/** Высота мягкой кромки (альфа 0 → 1) от верха полосы. Зеркала: `assets/glass-edge.png` и его
+ *  генератор `scripts/glass-edge.py`, серверная полоса `shop_media.BAND_EDGE_PT`. */
 export const GLASS_EDGE_H = 40;
 /** Блюр полосы. Серверную считает бэк тем же числом (`shop_media.BAND_BLUR_PT`); клиентская
  *  ступень (`blur`) передаёт его в `blurRadius` у `expo-image`. */
@@ -114,18 +113,10 @@ export function cardPhotoFit(
   return frame.w / frame.h >= SQUARE_PHOTO_MIN_ASPECT ? 'contain' : 'cover';
 }
 
-export type CardBand = 'vignette' | 'glass';
-
-/** Что лежит под инфо-полосой карточки: без флага растровая виньетка, как сегодня. */
-export function cardBand(shopFeed: boolean = SHOP_FEED): CardBand {
-  return shopFeed ? 'glass' : 'vignette';
-}
-
-/** Кроп фото на карточке: под флагом сверху (`contentPosition: 'top'`, спек §2.2: студийные
- *  пэкшоты держат голову у верхнего края, для вещей Даром это тоже безопасно); без флага
- *  `undefined` — дефолт `expo-image` (центр), ровно как сегодня. */
-export function cardPhotoPosition(shopFeed: boolean = SHOP_FEED): 'top' | undefined {
-  return shopFeed ? 'top' : undefined;
+/** Кроп фото на карточке — сверху (`contentPosition: 'top'`, спек Shop §2.2): студийные пэкшоты
+ *  держат голову у верхнего края. */
+export function cardPhotoPosition(): 'top' {
+  return 'top';
 }
 
 // ── Режим полосы ───────────────────────────────────────────────────────────────────────────────
@@ -211,13 +202,6 @@ export function glassWashRgb(rgb: [number, number, number]): [number, number, nu
     Math.round(rgb[1] * (1 - a) + GLASS_SCRIM_RGB[1] * a),
     Math.round(rgb[2] * (1 - a) + GLASS_SCRIM_RGB[2] * a),
   ];
-}
-
-/** Цвет заливки по blurhash'у кадра (нижние 20 %, вся ширина). Битый/пустой хэш → скрим. */
-export function glassWashColor(blurhash: string | null | undefined): string {
-  const rgb = blurhashBandColor(blurhash, GLASS_LUMA_Y_FROM);
-  if (!rgb) return GLASS_WASH_FALLBACK;
-  return `rgb(${glassWashRgb(rgb).join(',')})`;
 }
 
 /** Цвет и плотность заливки одним вызовом: по хэшу — цвет низа фото на 92 %, без хэша — скрим

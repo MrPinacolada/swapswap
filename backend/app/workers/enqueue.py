@@ -22,17 +22,6 @@ async def _get_pool() -> Any:
     return _pool
 
 
-async def enqueue_moderation(item_id: int) -> None:
-    pool = await _get_pool()
-    await pool.enqueue_job("moderate_item", item_id)
-
-
-async def enqueue_remoderation(item_id: int) -> None:
-    """§6: report-triggered re-check of an ACTIVE item (separate worker; never re-prices)."""
-    pool = await _get_pool()
-    await pool.enqueue_job("remoderate_item", item_id)
-
-
 async def enqueue_bg_removal(wardrobe_item_id: int, *, delay_sec: int = 0) -> None:
     """D-66: self-host background removal for a newly added / retried wardrobe item.
 

@@ -92,7 +92,7 @@ async def test_pending_token_is_useless_on_admin_routes(
     то есть КАЖДАЯ обычная ручка, без единой отдельной проверки."""
     mod = await _setup(sm, monkeypatch, "+79994440003")
     pending = create_admin_pending_token(mod)
-    r = await api.get("/admin/deals", headers={"Authorization": f"Bearer {pending}"})
+    r = await api.get("/admin/users", headers={"Authorization": f"Bearer {pending}"})
     assert r.status_code == 401
 
 
@@ -107,7 +107,7 @@ async def test_required_flag_does_not_lock_out_when_no_keys(
     которые ключ заводится."""
     mod = await _setup(sm, monkeypatch, "+79994440004")
     monkeypatch.setattr(get_settings(), "webauthn_required", True)
-    r = await api.get("/admin/deals", headers=_admin(mod, with_passkey=False))
+    r = await api.get("/admin/users", headers=_admin(mod, with_passkey=False))
     assert r.status_code == 200, r.text
     # И ручка регистрации ключа тоже доступна — иначе выбраться из этого состояния нечем.
     begin = await api.post(
@@ -122,9 +122,9 @@ async def test_required_flag_blocks_password_only_session_when_keys_exist(
     mod = await _setup(sm, monkeypatch, "+79994440005")
     await _key(sm, mod, b"b")
     monkeypatch.setattr(get_settings(), "webauthn_required", True)
-    r = await api.get("/admin/deals", headers=_admin(mod, with_passkey=False))
+    r = await api.get("/admin/users", headers=_admin(mod, with_passkey=False))
     assert r.status_code == 401 and r.json()["error"] == "passkey_required"
-    ok = await api.get("/admin/deals", headers=_admin(mod, with_passkey=True))
+    ok = await api.get("/admin/users", headers=_admin(mod, with_passkey=True))
     assert ok.status_code == 200, ok.text
 
 
@@ -135,7 +135,7 @@ async def test_flag_off_keeps_password_only_session_working(
     mod = await _setup(sm, monkeypatch, "+79994440006")
     await _key(sm, mod, b"c")
     monkeypatch.setattr(get_settings(), "webauthn_required", False)
-    r = await api.get("/admin/deals", headers=_admin(mod, with_passkey=False))
+    r = await api.get("/admin/users", headers=_admin(mod, with_passkey=False))
     assert r.status_code == 200, r.text
 
 
@@ -235,7 +235,7 @@ def _prod(**over: object) -> dict[str, object]:
         "jwt_secret": "x" * 40,
         "sms_dev_mode": False,
         "phone_hash_salt": "prod-salt",
-        "item_geo_secret": "y" * 40,
+        "acquisition_ip_hmac_secret": "y" * 40,
         "storage_backend": "s3",
         "s3_access_key": "real-key",
         "s3_secret_key": "real-secret",

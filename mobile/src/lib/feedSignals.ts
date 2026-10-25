@@ -11,7 +11,6 @@
  * мусор клэмпит сам, но слать заведомо невалидное (отрицательный dwell от скачка часов) — значит
  * кормить анти-фрод-эвристики §4.5 собственными артефактами. */
 
-import type { SwipeSignals } from '../api/swipes';
 
 /** Границы контракта — зеркало серверных Field-ограничений (§4.1 + §12.1). */
 export const DWELL_MS_MAX = 120_000;
@@ -158,37 +157,6 @@ export class CardAttention {
   }
 }
 
-/**
- * Пауза dwell-часов верхней карточки деки Даром (I1, план ленты 25.09).
- *
- * Корешок «Хочу забрать» в паузы НЕ входит. Он въезжает после правого свайпа и ложится на
- * инфо-полосу СЛЕДУЮЩЕЙ карточки, но её фото остаётся на экране, и человек по нему решает: кто
- * смахнул влево, пока висел корешок, видел карточку, а часы при паузе писали ему «0 мс». Итог —
- * ложный быстрый скип коррелированно с правым свайпом перед ним. tg-нудж другое дело: он
- * закрывает карточку целиком, её не видно.
- */
-export function deckDwellPaused(opts: {
-  /** Фон приложения, лента не в фокусе, полноэкранный хост или шторка поверх колоды. */
-  external: boolean;
-  /** Карточка «подключи бота» лежит поверх колоды. */
-  tgNudge: boolean;
-}): boolean {
-  return opts.external || opts.tgNudge;
-}
-
-/**
- * §12.1 (обязательное условие приёмки): позиция карточки = индекс ВНУТРИ СВОЕЙ страницы
- * GET /feed, зафиксированный картой itemId → index В МОМЕНТ фетча. Модульная арифметика по
- * курсору запрещена спекой прямо: страницы неоднородны (ε-подмес, короткий хвост).
- * Карта живёт в FeedScreen и сбрасывается вместе с лентой (смена фильтра/города/bump).
- */
-export function recordPagePositions(map: Map<number, number>, page: { id: number }[]): void {
-  page.forEach((item, index) => {
-    // Дубль id между страницами (рефетч-гонка) — оставляем ПЕРВУЮ позицию: она была на экране.
-    if (!map.has(item.id)) map.set(item.id, index);
-  });
-}
-
 // ── session_seq: сквозной номер карточки в сессии (§12.1, бакеты усталости) ──────────────────
 // Граница сессии — эпизод D-60 (per-foreground): счётчик сбрасывает telemetry.installTelemetry
 // в том же AppState-обработчике, где сбрасываются счётчики свайпов эпизода. Своих границ не
@@ -208,26 +176,3 @@ export function resetFeedSessionSeq(): void {
   sessionSeq = 0;
 }
 
-/**
- * Довесок свайпа Даром (§4.1 + §12.1 + волна C). Шлётся всегда: при выключенном серверном сборе
- * сервер его молча игнорирует. `collected: null` — запись карточки потерялась (гонка ремоунта):
- * тогда все поля внимания честное «не знаем», а не правдоподобный ноль.
- */
-export function freeSwipeSignals(input: {
-  interactionId: string;
-  collected: CardAttentionSnapshot | null;
-  /** Индекс внутри своей страницы `/feed` на момент фетча (§12.1), если известен. */
-  position: number | undefined;
-  sessionSeq: number;
-}): SwipeSignals {
-  const { collected } = input;
-  return {
-    interaction_id: input.interactionId,
-    dwell_ms: collected ? clampSignal(collected.dwellMs, DWELL_MS_MAX) : null,
-    photo_views: collected ? clampSignal(collected.photoViews, PHOTO_VIEWS_MAX) : null,
-    zoomed: collected ? collected.zoomed : null,
-    info_opened: collected ? collected.infoOpened : null,
-    position: clampSignal(input.position ?? NaN, POSITION_MAX),
-    session_seq: clampSignal(input.sessionSeq, SESSION_SEQ_MAX),
-  };
-}

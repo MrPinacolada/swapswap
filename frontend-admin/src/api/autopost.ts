@@ -6,7 +6,7 @@ import { api, apiBlob, apiForm } from './client'
 // types.ts: раздел самодостаточный, и ручки больше нигде не нужны.
 
 /** §18 (D-184): `zodiac_look` — образ по знаку зодиака, тот же путь, что у образа дня. */
-export type AutopostKind = 'daily_look' | 'deal_done' | 'zodiac_look'
+export type AutopostKind = 'daily_look' | 'zodiac_look'
 
 /** §18.4: повод поста рубрики. `season` — день смены знака, `weekly` — «знак дня» по расписанию,
  *  `manual` — кнопка в карточке знака. У других видов null. */
@@ -152,15 +152,6 @@ export interface AutopostGptImage {
   applied: boolean
 }
 
-export interface AutopostDealInfo {
-  id: number
-  /** null — у несобравшегося поста значений нет. */
-  city: string | null
-  category: string | null
-  settled_by: string | null
-  settled_at: string | null
-}
-
 export interface AutopostPost {
   id: number
   kind: AutopostKind
@@ -169,7 +160,6 @@ export interface AutopostPost {
   image_url: string | null
   data: Record<string, unknown> | null
   for_date: string | null
-  deal_id: number | null
   post_look_public_id: string | null
   text_template_id: number | null
   creative_template_id: number | null
@@ -188,11 +178,9 @@ export interface AutopostPost {
     stylist?: AutopostLookStylist | null
     hero_product_id: number | null
   } | null
-  deal: AutopostDealInfo | null
   /** §18.8: знак и повод поста рубрики; у других видов null. */
   sign: AutopostSign | null
   occasion: AutopostOccasion | null
-  flags: { account_deleted: boolean }
   /** §12.2: внеочередной образ — одобренный уходит сразу, не сгорает в конце дня. */
   out_of_turn: boolean
   /** §12.1: пэкшоты всех вещей готовы и креатив из них — образ можно публиковать. */

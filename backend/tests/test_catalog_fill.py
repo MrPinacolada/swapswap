@@ -31,9 +31,9 @@ async def _setup(sm: async_sessionmaker) -> tuple[int, int]:
         s.add_all(
             [
                 Category(
-                    key="OUTERWEAR_COATS", name="Пальто", base_price_points=9, group_key="OUTERWEAR"
+                    key="OUTERWEAR_COATS", name="Пальто", group_key="OUTERWEAR"
                 ),
-                Category(key="BAGS_BAGS", name="Сумки", base_price_points=9, group_key="BAGS"),
+                Category(key="BAGS_BAGS", name="Сумки", group_key="BAGS"),
             ]
         )
         st = ShopStore(
@@ -151,7 +151,7 @@ async def _features(sm: async_sessionmaker, pid: int, store_id: int, **kw: objec
 
 async def _skirts(sm: async_sessionmaker) -> tuple[int, int]:
     async with sm() as s, s.begin():
-        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=9, group_key="BOTTOMS"))
+        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", group_key="BOTTOMS"))
     return await _setup(sm)
 
 

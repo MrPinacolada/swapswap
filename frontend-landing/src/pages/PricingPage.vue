@@ -28,6 +28,16 @@ const lookPacks = computed<BillingProduct[]>(() =>
 // Волна 6: доступ на 30 дней — те же строки «что входит», что в приложении и боте (3.1).
 const periods = computed<PeriodProduct[]>(() => catalog.value?.periods ?? [])
 const planName = (plan: string) => (plan === 'pro' ? 'Pro' : 'Basic')
+// Бесплатное у нового пользователя. Нулевое не печатаем: в 2.0 стартовых примерок вещи нет
+// (`tryon_welcome_credits_2_0`), и строка «0 примерок вещи» читалась бы как издёвка.
+const freeParts = computed(() => {
+  const c = catalog.value
+  if (!c) return []
+  return [
+    { count: c.free_tryon_credits, what: 'вещи' },
+    { count: c.free_look_credits, what: 'образа' },
+  ].filter((p) => p.count > 0)
+})
 
 onMounted(async () => {
   try {
@@ -51,25 +61,21 @@ onMounted(async () => {
           заново, когда захочешь.
         </p>
         <p v-else class="pr__lead">
-          В SWAPSWAP вещи отдают даром — за это платить не нужно и никогда не будет нужно.
-          Платная здесь одна функция: <strong>виртуальная примерка</strong>. Приложение
+          Платная в SWAPSWAP одна функция: <strong>виртуальная примерка</strong>. Приложение
           показывает выбранную вещь на твоей фотографии, чтобы не гадать, сядет ли она.
         </p>
       </header>
 
       <!-- Сначала отвечаем на главный вопрос: а надо ли вообще платить. -->
-      <p v-if="catalog" class="pr__free">
+      <p v-if="freeParts.length" class="pr__free">
         Бесплатно у каждого нового пользователя:
-        <strong
-          >{{ catalog.free_tryon_credits }}
-          {{ plural(catalog.free_tryon_credits, 'примерка', 'примерки', 'примерок') }}</strong
-        >
-        вещи и
-        <strong
-          >{{ catalog.free_look_credits }}
-          {{ plural(catalog.free_look_credits, 'примерка', 'примерки', 'примерок') }}</strong
-        >
-        образа. Пакеты нужны только когда бесплатные закончились.
+        <template v-for="(part, i) in freeParts" :key="part.what"
+          ><template v-if="i"> и </template
+          ><strong
+            >{{ part.count }} {{ plural(part.count, 'примерка', 'примерки', 'примерок') }}</strong
+          >
+          {{ part.what }}</template
+        >. Пакеты нужны только когда бесплатные закончились.
       </p>
 
       <div v-if="failed" class="pr__failed" role="status">

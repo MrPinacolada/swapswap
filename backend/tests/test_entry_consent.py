@@ -31,11 +31,6 @@ def _skip_sms(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth_api.SmsService, "verify_code", _ok)
 
 
-@pytest.fixture
-def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
-
-
 def _consent(**over: object) -> dict[str, object]:
     body: dict[str, object] = {
         "version": get_settings().consent_version,
@@ -61,7 +56,7 @@ async def _rows(sm: SM, phone: str) -> list[UserConsent]:
 
 
 async def test_both_boxes_on_2_0_are_stored_at_login(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     r = await _verify(api, "+79990070001", _consent())
     assert r.status_code == 200 and r.json()["consent_required"] is False
@@ -81,7 +76,7 @@ async def test_both_boxes_on_2_0_are_stored_at_login(
 
 
 async def test_second_login_does_not_add_a_row(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     """Согласие пишется, только когда оно нужно: иначе каждый вход 2.0 рос бы журнал."""
     await _verify(api, "+79990070002", _consent())
@@ -99,7 +94,7 @@ async def test_second_login_does_not_add_a_row(
     ],
 )
 async def test_missing_box_or_stale_version_leaves_the_gate(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, consent: dict[str, object]
+    api: httpx.AsyncClient, sm: SM, consent: dict[str, object]
 ) -> None:
     """Вход проходит всегда (422 на verify не бывает), но без обеих галок и актуальной версии
     согласия нет — клиент покажет гейт после входа."""
@@ -108,16 +103,8 @@ async def test_missing_box_or_stale_version_leaves_the_gate(
     assert await _rows(sm, "+79990070003") == []
 
 
-async def test_outside_2_0_the_boxes_are_ignored(api: httpx.AsyncClient, sm: SM) -> None:
-    """Сборку 2.0 могут поставить и люди вне allowlist: им одна галка не превращается в три
-    цели, они идут прежним гейтом на четыре галки."""
-    r = await _verify(api, "+79990070004", _consent())
-    assert r.json()["consent_required"] is True
-    assert await _rows(sm, "+79990070004") == []
-
-
 async def test_old_client_without_boxes_keeps_the_old_path(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     r = await _verify(api, "+79990070005")
     assert r.status_code == 200 and r.json()["consent_required"] is True
@@ -125,7 +112,7 @@ async def test_old_client_without_boxes_keeps_the_old_path(
 
 
 async def test_client_cannot_send_document_hashes(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     """Хэши документов считает сервер: присланный клиентом хэш позволил бы подделать журнал."""
     r = await _verify(api, "+79990070006", _consent(doc_hash_pp="x" * 64))
@@ -135,7 +122,7 @@ async def test_client_cannot_send_document_hashes(
 
 
 async def test_consent_version_endpoint_matches_what_the_server_accepts(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     """Замок §1.3: версия из `GET /legal/consent-version` — ровно та, что примут и галки входа,
     и `POST /users/me/consent`. Иначе бамп версии в день релиза запер бы вход."""

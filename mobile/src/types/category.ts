@@ -6,7 +6,6 @@ export interface Category {
   key: string;
   name: string;
   group_key: string;
-  base_price_points: number;
   sort_order: number;
   size_scale: SizeScale | null; // D-52: which size chips this atomic uses (null = no size step)
 }

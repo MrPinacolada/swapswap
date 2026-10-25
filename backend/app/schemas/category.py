@@ -14,7 +14,6 @@ class CategoryRead(BaseModel):
     key: str
     name: str
     group_key: str  # D-44: which type-group this atomic category belongs to
-    base_price_points: int
     sort_order: int
     # D-52: the size axis this atomic uses (→ size_scales[scale] chips), or null = no size step.
     size_scale: SizeScale | None = None

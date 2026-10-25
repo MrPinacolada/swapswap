@@ -39,7 +39,7 @@ from app.services.autopost import (
     telegram,
     wording,
 )
-from app.services.autopost.service import _pick_text, deal_values, look_values
+from app.services.autopost.service import _pick_text, look_values
 from app.services.geo import CITY_CENTERS
 from app.services.wardrobe_service import GROUP_TO_SLOT
 from app.services.weather_score import Conditions
@@ -81,6 +81,8 @@ def test_seed_templates_pass_every_check() -> None:
     after = _seeds()
     assert len(base) == len(after) == 10
     for kind, _name, body in (*base, *after):
+        if kind == "deal_done":
+            continue  # шаблоны постов о сделках Даром m20 удаляет
         assert placeholders.check_template(AutopostKind(kind), body) == [], body
 
 
@@ -114,26 +116,25 @@ def test_stylist_migration_matches_seed() -> None:
             "unknown",
         ),
         (AutopostKind.DAILY_LOOK, "{{temps}} без вещей", "autopost_placeholder_missing", "missing"),
-        (AutopostKind.DEAL_DONE, "Вещь нашла хозяйку", "autopost_placeholder_missing", "missing"),
-        (AutopostKind.DEAL_DONE, "{{city}}: " + "а" * 1100, "autopost_too_long", "length"),
-        (AutopostKind.DEAL_DONE, "{{city}}: отдала соседке", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}}: рядом с домом", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}} в твоём районе", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}}: идеальный матч", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}}: обмен вещами", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}} — вещь", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "<a href='x'>{{city}}</a>", "autopost_bad_markup", "tags"),
-        (AutopostKind.DEAL_DONE, "<b class='x'>{{city}}</b>", "autopost_bad_markup", "tags"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: " + "а" * 1100, "autopost_too_long", "length"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: отдала соседке", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: рядом с домом", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}} в твоём районе", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: идеальный матч", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: обмен вещами", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}} — вещь", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "<a href='x'>{{items}}</a>", "autopost_bad_markup", "tags"),
+        (AutopostKind.DAILY_LOOK, "<b class='x'>{{items}}</b>", "autopost_bad_markup", "tags"),
         # Сырые `&` и `<` Telegram не разбирает (tester L-3, security L-4).
-        (AutopostKind.DEAL_DONE, "{{city}}: куртка & шарф", "autopost_bad_markup", "chars"),
-        (AutopostKind.DEAL_DONE, "{{city}}: &nbsp;шарф", "autopost_bad_markup", "chars"),
-        (AutopostKind.DEAL_DONE, "{{city}}: 1 < 2", "autopost_bad_markup", "chars"),
-        (AutopostKind.DEAL_DONE, "{{city}} <3", "autopost_bad_markup", "chars"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: куртка & шарф", "autopost_bad_markup", "chars"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: &nbsp;шарф", "autopost_bad_markup", "chars"),
+        (AutopostKind.DAILY_LOOK, "{{items}}: 1 < 2", "autopost_bad_markup", "chars"),
+        (AutopostKind.DAILY_LOOK, "{{items}} <3", "autopost_bad_markup", "chars"),
         # Пробелы между словами нормализуются — неразрывный и несколько подряд не спасают.
-        (AutopostKind.DEAL_DONE, "{{city}} в твоём\u00a0районе", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}} в  твоём\n районе", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}} в твоём&#160;районе", "autopost_banned_word", "words"),
-        (AutopostKind.DEAL_DONE, "{{city}} со<b>сед</b>ка", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}} в твоём\u00a0районе", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}} в  твоём\n районе", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}} в твоём&#160;районе", "autopost_banned_word", "words"),
+        (AutopostKind.DAILY_LOOK, "{{items}} со<b>сед</b>ка", "autopost_banned_word", "words"),
     ],
 )
 def test_template_checks(kind: AutopostKind, body: str, code: str, detail_key: str) -> None:
@@ -146,9 +147,9 @@ def test_template_checks(kind: AutopostKind, body: str, code: str, detail_key: s
 
 
 def test_entities_are_allowed_markup() -> None:
-    body = "<b>{{city}}</b>: куртка &amp; шарф &lt;3 &quot;да&quot; &#8470;1 &gt;"
-    assert placeholders.check_template(AutopostKind.DEAL_DONE, body) == []
-    out = placeholders.substitute(body, {"city": "Казань"})
+    body = "<b>{{items}}</b>: куртка &amp; шарф &lt;3 &quot;да&quot; &#8470;1 &gt;"
+    assert placeholders.check_template(AutopostKind.DAILY_LOOK, body) == []
+    out = placeholders.substitute(body, {"items": "Казань"})
     # Сущности шаблона не экранируются второй раз: шаблон пишется той же разметкой, что и пост.
     assert out == "<b>Казань</b>: куртка &amp; шарф &lt;3 &quot;да&quot; &#8470;1 &gt;"
     assert placeholders.check_post_text(out) == []
@@ -186,8 +187,8 @@ def test_unbalanced_tags_are_bad_markup(text: str) -> None:
 
 def test_nested_tags_balanced_ok() -> None:
     assert placeholders.check_post_text("<b><i>Казань</i></b>: <u>вещь</u> <s>ушла</s>") == []
-    body = "<b><i>{{city}}</i></b>: вещь нашла хозяйку"
-    assert placeholders.check_template(AutopostKind.DEAL_DONE, body) == []
+    body = "<b><i>{{items}}</i></b>: образ на сегодня"
+    assert placeholders.check_template(AutopostKind.DAILY_LOOK, body) == []
 
 
 @pytest.mark.parametrize("text", ["Казань &#8212; вещь", "Казань &#x2014; вещь"])
@@ -196,7 +197,7 @@ def test_em_dash_entity_is_banned(text: str) -> None:
     assert hit and hit[0].details == {"words": [placeholders.EM_DASH]}
     tpl = [
         p
-        for p in placeholders.check_template(AutopostKind.DEAL_DONE, "{{city}} " + text)
+        for p in placeholders.check_template(AutopostKind.DAILY_LOOK, "{{items}} " + text)
         if p.code == "autopost_banned_word"
     ]
     assert tpl
@@ -233,7 +234,7 @@ def test_banned_word_survives_invisible_characters(text: str) -> None:
     assert hit, text
     tpl = [
         p
-        for p in placeholders.check_template(AutopostKind.DEAL_DONE, "{{city}} " + text)
+        for p in placeholders.check_template(AutopostKind.DAILY_LOOK, "{{items}} " + text)
         if p.code == "autopost_banned_word"
     ]
     assert tpl, text
@@ -242,9 +243,9 @@ def test_banned_word_survives_invisible_characters(text: str) -> None:
 
 
 def test_allowed_markup_and_spaces_in_braces() -> None:
-    body = "<b>{{ city }}</b>: <i>вещь</i> нашла новую хозяйку"
-    assert placeholders.check_template(AutopostKind.DEAL_DONE, body) == []
-    assert placeholders.used(body) == ["city"]
+    body = "<b>{{ items }}</b>: <i>образ</i> на сегодня"
+    assert placeholders.check_template(AutopostKind.DAILY_LOOK, body) == []
+    assert placeholders.used(body) == ["items"]
 
 
 def test_post_text_check_rejects_leftover_placeholder() -> None:
@@ -329,32 +330,6 @@ def test_temps_and_weather_words() -> None:
     )
     assert wording.product_word("Джемпер флисовый", "TOPS_SWEATERS") == "джемпер"
     assert wording.product_word("ZARINA basic", "BOTTOMS_SKIRTS") == "юбка"  # бренд не попадает
-
-
-def test_deal_values_are_whitelisted() -> None:
-    """Данные поста о сделке — только ключи реестра `deal_done`. Ни имени, ни названия вещи, ни
-    района: функция физически не принимает их на вход, а тест держит выход."""
-    vals = deal_values(
-        city="Казань",
-        category_key="OUTERWEAR_JACKETS",
-        activated_at=datetime(2026, 10, 3, 9, tzinfo=UTC),
-        settled_at=datetime(2026, 10, 6, 15, tzinfo=UTC),
-    )
-    assert set(vals) <= placeholders.names(AutopostKind.DEAL_DONE)
-    # Дня недели у сделки нет (security L-3): юр-тексты его не перечисляют.
-    assert set(placeholders.names(AutopostKind.DEAL_DONE)) == {
-        "city",
-        "city_in",
-        "city_from",
-        "category",
-        "days_text",
-    }
-    assert set(vals) == placeholders.names(AutopostKind.DEAL_DONE)
-    assert vals["city"] == "Казань" and vals["category"] == "куртка"
-    assert vals["days_text"] == "за 3 дня"
-    assert "weekday" not in geometry.TEXT_KEYS[AutopostKind.DEAL_DONE]
-    problems = placeholders.check_template(AutopostKind.DEAL_DONE, "{{city}} {{weekday}}")
-    assert [p.code for p in problems] == ["autopost_placeholder_unknown"]
 
 
 def test_look_values_cover_registry() -> None:
@@ -930,11 +905,8 @@ def legacy_geometry(n: int = 3) -> dict[str, Any]:
 
 def test_shipped_creatives_are_valid() -> None:
     """Шаблоны из `scripts/autopost_make_templates.py`: холст у образа (число вещей к шаблону не
-    привязано, §14), одна раскладка у сделки."""
-    for key, kind, counts in (
-        ("look-scene", AutopostKind.DAILY_LOOK, []),
-        ("deal-1", AutopostKind.DEAL_DONE, [1]),
-    ):
+    привязано, §14)."""
+    for key, kind, counts in (("look-scene", AutopostKind.DAILY_LOOK, []),):
         geo = json.loads((ASSETS / f"{key}.json").read_text())
         assert geometry.validate(geo) == kind
         assert geometry.layout_counts(geo) == counts
@@ -970,7 +942,6 @@ def test_geometry_validation(mutate: Any, fragment: str) -> None:
         (lambda g: g["scene"].update(radius=-1), "radius"),
         (lambda g: g["scene"].update(bg="white"), "bg"),
         (lambda g: g.update(layouts={"3": []}), "вместе"),
-        (lambda g: g.update(kind="deal_done", texts=[]), "образа дня"),
         (lambda g: g.update(scene=[1, 2]), "объект"),
     ],
 )
@@ -1336,11 +1307,6 @@ def test_button_links_carry_utm(monkeypatch: pytest.MonkeyPatch) -> None:
         "https://swapswap.ru/open?look=Ab3dE5gH9k&utm_source=telegram&utm_medium=channel"
         "&utm_campaign=daily_look"
     )
-    assert links.deal_url(s) == (
-        "https://swapswap.ru/open?to=darom&utm_source=telegram&utm_medium=channel"
-        "&utm_campaign=deal_done"
-    )
-    assert links.button(s, AutopostKind.DEAL_DONE, None)[0] == "Отдать или забрать вещь"
     monkeypatch.setattr(s, "tg_channel_username", "")
     assert links.message_url(s, "-1001234567", 42) == "https://t.me/c/1234567/42"
     assert links.message_id_from_url("https://t.me/swap_daily/77?single") == 77
@@ -1391,29 +1357,6 @@ def test_deal_waits_for_daily_look() -> None:
     """Образ дня первым: пока он не ушёл, сделка дня не раньше его слота + 2 ч."""
     hold = {D: _msk(9)}
     assert scheduling.slot(now=_msk(8), taken=[], w=W, look_hold=hold) == _msk(11)
-
-
-def test_deal_not_before_eleven_even_without_look() -> None:
-    """09:00 дня D держится за образом, есть он или нет (tester M-2)."""
-    assert scheduling.slot(now=_msk(8), taken=[], w=W, deal=True) == _msk(11)
-    assert scheduling.slot(now=_msk(9, 30), taken=[], w=W, deal=True) == _msk(11)
-    assert scheduling.slot(now=_msk(12), taken=[], w=W, deal=True) == _msk(12)
-    # После окна — на 11:00 следующего дня, не на 09:00.
-    assert scheduling.slot(now=_msk(22), taken=[], w=W, deal=True) == _msk(
-        11, d=D + timedelta(days=1)
-    )
-    # Образ одобрен на 10:00 — сделка не раньше 12:00.
-    assert scheduling.slot(
-        now=_msk(8), taken=[_msk(10)], w=W, look_hold={D: _msk(10)}, deal=True
-    ) == _msk(12)
-
-
-def test_deal_yields_to_look_until_three() -> None:
-    assert scheduling.deal_yields_to_look(_msk(11), look_pending=True)
-    assert scheduling.deal_yields_to_look(_msk(14, 59), look_pending=True)
-    assert not scheduling.deal_yields_to_look(_msk(15), look_pending=True)
-    assert not scheduling.deal_yields_to_look(_msk(11), look_pending=False)
-    assert scheduling.look_priority_cutoff(D) == _msk(15)
 
 
 def test_daily_look_not_before_nine_of_its_day() -> None:

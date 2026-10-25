@@ -12,7 +12,6 @@ from __future__ import annotations
 from typing import Literal
 
 from app.core.config import get_settings
-from app.core.flags import new_accent_open
 from app.models.user import User
 from app.services import model_presets
 
@@ -57,8 +56,4 @@ def is_demo_2_0(user: User) -> bool:
 
 def _is_demo_2_0(user: User) -> bool:
     s = get_settings()
-    return (
-        bool(s.demo_login_phone)
-        and user.phone == s.demo_login_phone
-        and new_accent_open(s, user_id=user.id, phone=user.phone)
-    )
+    return bool(s.demo_login_phone) and user.phone == s.demo_login_phone

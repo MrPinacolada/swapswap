@@ -111,7 +111,7 @@ export const EditFieldSheet = forwardRef<EditFieldHandle>(function EditFieldShee
         <View style={styles.metaRow}>
           <Text style={[styles.hint, warn ? styles.warn : null]} numberOfLines={2}>
             {warn
-              ? 'Лучше без телефона и ссылок — для этого есть чат сделки.'
+              ? 'Лучше без телефона и ссылок.'
               : (cfg?.hint ?? ' ')}
           </Text>
           {cfg != null && remaining <= 40 ? (

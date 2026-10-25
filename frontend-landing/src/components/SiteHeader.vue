@@ -3,36 +3,21 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandMark from './BrandMark.vue'
 import SocialLinks from './SocialLinks.vue'
-import { DAROM_PATH, NEW_HOME_RELEASE } from '../lib/homeRelease'
 
 const route = useRoute()
 
-// Посадочная под платный трафик (/zaberem) держит ровно одно целевое действие — заявку на
-// выезд. Шапочные «Скачать» и якоря на секции главной здесь конкурируют с ним за клик,
-// который мы оплатили, и уводят человека с оплаченного действия на другое. Логотип остаётся:
-// куда он попал и кто мы — вопрос доверия, а не навигации.
-// /mood (анкета «Твой мудборд») туда же: длинная форма, и «Скачать» в шапке уводил бы из неё.
-const focused = computed(() => route.path === '/zaberem' || route.path === '/mood')
+// Анкета «Твой мудборд» (/mood) держит одно действие: длинная форма, и «Скачать» с якорями в
+// шапке уводили бы из неё. Логотип остаётся: куда человек попал и кто мы — вопрос доверия, а не
+// навигации.
+const focused = computed(() => route.path === '/mood')
 
-// Два лендинга (src/lib/homeRelease.ts). Эта шапка стоит на прежнем «Отдай, что не носишь» и на
-// подстраницах; у нового своя. На прежнем якоря ведут на него самого. С подстраниц — на главную:
-// до выхода Shop это тот же прежний лендинг, после — новый со своими разделами.
-const daromLinks = computed(() => !NEW_HOME_RELEASE || route.path === DAROM_PATH)
-const base = computed(() => (daromLinks.value ? DAROM_PATH : '/'))
-const links = computed(() =>
-  daromLinks.value
-    ? [
-        { hash: '#how', label: 'Как это работает' },
-        { hash: '#points', label: 'Баллы' },
-        { hash: '#faq', label: 'Вопросы' },
-      ]
-    : [
-        { hash: '#feeds', label: 'Ленты' },
-        { hash: '#how', label: 'Как' },
-        { hash: '#why', label: 'Зачем' },
-        { hash: '#faq', label: 'Вопросы' },
-      ],
-)
+// Шапка подстраниц; у главной своя. Якоря ведут в разделы главной.
+const links = [
+  { hash: '#feeds', label: 'Ленты' },
+  { hash: '#how', label: 'Как' },
+  { hash: '#why', label: 'Зачем' },
+  { hash: '#faq', label: 'Вопросы' },
+]
 
 // Section anchors live on the home page only; router-links with a hash work from
 // any route (scrollBehavior handles the offset + smooth scroll on arrival).
@@ -52,14 +37,14 @@ function onBrandClick(e: MouseEvent) {
         <BrandMark />
       </RouterLink>
       <nav v-if="!focused" class="hdr__nav" aria-label="Основная навигация">
-        <RouterLink v-for="l in links" :key="l.hash" :to="{ path: base, hash: l.hash }">{{ l.label }}</RouterLink>
+        <RouterLink v-for="l in links" :key="l.hash" :to="{ path: '/', hash: l.hash }">{{ l.label }}</RouterLink>
       </nav>
       <!-- Дубль соцсетей вверху (owner 2026-08-27): в футере их не находили. На мобиле шапка
            и так пустая (нав и CTA скрыты) — чипы дают соцсетям видимость с первого экрана. -->
       <SocialLinks v-if="!focused" variant="icons" class="hdr__soc" />
       <RouterLink
         v-if="!focused"
-        :to="{ path: base, hash: '#download' }"
+        :to="{ path: '/', hash: '#download' }"
         class="btn btn--primary hdr__cta"
       >
         Скачать

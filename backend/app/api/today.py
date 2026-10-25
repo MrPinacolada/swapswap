@@ -23,7 +23,6 @@ from app.api.deps import (
     SessionDep,
     StorageDep,
     get_weather_provider,
-    require_new_accent_enabled,
 )
 from app.core.config import get_settings
 from app.core.ratelimit import Window, enforce
@@ -55,9 +54,7 @@ from app.services import (
 from app.services.tryon_video import MEDIA_TTL_SEC
 from app.services.weather import WeatherProvider
 
-router = APIRouter(
-    prefix="/today", tags=["today"], dependencies=[Depends(require_new_accent_enabled)]
-)
+router = APIRouter(prefix="/today", tags=["today"])
 
 
 @router.post("", response_model=TodayOut)
@@ -104,7 +101,6 @@ async def open_today(
 
     look_out: TodayLook | None = None
     if st.look is not None:
-        given = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
         shop_slot: TodayShopSlot | None = None
         if st.shop_product is not None and st.shop_role is not None:
             hydrated = await shop_service._hydrate(session, [st.shop_product.id])
@@ -116,9 +112,7 @@ async def open_today(
         kind = st.look.kind if st.look.kind in ("onboarding", "daily", "week") else "daily"
         look_out = TodayLook(
             kind=kind,
-            look=wardrobe_api.look_to_read(
-                st.look, today_service.dressed(st.members), storage, given
-            ),
+            look=wardrobe_api.look_to_read(st.look, today_service.dressed(st.members), storage),
             composition=today_service.composition(st.members, st.shop_role, st.shop_group),
             why=today_service.why_line(st.members, snap, has_city=bool(user.city)),
             items_line=today_service.items_line(st.members),
@@ -168,11 +162,7 @@ async def alternatives(
     settings = get_settings()
     await enforce(redis, [Window(f"rl:today_alt:{user.id}", 30, 60)])
     day = today_service.today_of(user, settings, datetime.now(UTC))
-    items = await wardrobe_service.wearable_items(
-        session,
-        user_id=user.id,
-        rows=await wardrobe_service.list_items(session, user_id=user.id),
-    )
+    items = await wardrobe_service.list_items(session, user_id=user.id)
     today_look = await session.scalar(
         Look.__table__.select()
         .with_only_columns(Look.id)
@@ -183,7 +173,6 @@ async def alternatives(
     if today_look is not None:
         members = await look_service.members_for(session, [int(today_look)])
         taken = frozenset(wi.id for _li, wi in members.get(int(today_look), []))
-    given = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
     out: list[TodayAlternative] = []
     seed = user.id * 7919 + day.toordinal()
     lens = await style_service.lens_for(session, redis, user.id)
@@ -200,9 +189,7 @@ async def alternatives(
                 for slot, wi in outfit.members
             ]
         )
-        out.append(
-            TodayAlternative(look=wardrobe_api.look_to_read(transient, pairs, storage, given))
-        )
+        out.append(TodayAlternative(look=wardrobe_api.look_to_read(transient, pairs, storage)))
         if len(out) >= 3:
             break
     return out

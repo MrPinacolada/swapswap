@@ -1,4 +1,4 @@
-import { bandLabel, conditionLabel, weatherLine } from '../weather';
+import { bandLabel, conditionLabel } from '../weather';
 
 describe('состояние погоды по-русски', () => {
   it('переводит коды провайдера', () => {
@@ -16,17 +16,6 @@ describe('состояние погоды по-русски', () => {
   });
 });
 
-describe('строка погоды', () => {
-  it('печатает ОЩУЩАЕМУЮ температуру со знаком', () => {
-    expect(weatherLine(18.4, 'clear')).toBe('+18° · ясно');
-    expect(weatherLine(-7.6, 'snow')).toBe('-8° · снег');
-    expect(weatherLine(0.2, 'clouds')).toBe('0° · облачно');
-  });
-
-  it('без известного состояния остаётся одна температура', () => {
-    expect(weatherLine(12, 'нечто')).toBe('+12°');
-  });
-});
 
 describe('полоса уместности образа', () => {
   it('записывает закрытую полосу диапазоном', () => {

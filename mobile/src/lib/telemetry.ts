@@ -42,7 +42,6 @@ import { resetFeedSessionSeq } from './feedSignals';
 import { emptyFeedSwipes, feedSwipeProps } from './funnelEvents';
 import { mediaCounters, resetMediaCounters } from './mediaErrors';
 import { useAuth } from '../store/auth';
-import { useFeedMode } from '../store/feedMode';
 
 type Props = Record<string, string | number | boolean>;
 interface ClientEvent {
@@ -108,8 +107,6 @@ let episodeBegun = false;
  * человеке, сверяет его после каждого `await` и не шлёт его события под токеном следующего. */
 let authGen = 0;
 let episodeStartedAt = Date.now();
-let swipesTake = 0;
-let swipesSkip = 0;
 /** Свайпы захода по лентам (аналитика v2, волна 2): `sw_shop`, `sw_kids`, `sw_free`. */
 let feedSwipes = emptyFeedSwipes();
 const screensVisited = new Set<string>();
@@ -338,8 +335,6 @@ function beginEpisode({ announce, reset }: { announce: boolean; reset: boolean }
   if (reset) {
     // Счётчики per-foreground (owner: «сколько свайпнул до закрытия»).
     episodeStartedAt = Date.now();
-    swipesTake = 0;
-    swipesSkip = 0;
     feedSwipes = emptyFeedSwipes();
     screensVisited.clear();
     resetMediaCounters();
@@ -366,20 +361,8 @@ export function trackAppOpen(): void {
   track('client:app_open');
 }
 
-/** Счётчики свайпов текущего эпизода — уезжают одним client:session_end при уходе в фон
- * (дешевле по трафику/rate-limit, чем событие на каждый свайп; PM-gate).
- *
- * Свайп колоды Даром (`FeedScreen`): прежние `swipes_take` / `swipes_skip` и счётчик его ленты.
- * `feed` — `funnelEvents.freeDeckFeed` от позиции. */
-export function countSwipe(dir: 'take' | 'skip', feed: FeedName): void {
-  if (dir === 'take') swipesTake += 1;
-  else swipesSkip += 1;
-  feedSwipes[feed] += 1;
-}
-
-/** Свайп колоды Shop / Kids (`ShopFeedScreen`, аналитика v2, волна 2): только счётчик ленты.
- * В `swipes_take` / `swipes_skip` не идёт: эти ряды отчётов всегда были рядами Даром, и выкат
- * не должен рывком менять их смысл. Свайпы всех лент — сумма `sw_*`. */
+/** Свайп ленты магазинов (аналитика v2, волна 2): счётчик ленты захода — уезжает одним
+ * `client:session_end` при уходе в фон (дешевле по трафику и лимитам, чем событие на свайп). */
 export function countShopSwipe(feed: FeedName): void {
   feedSwipes[feed] += 1;
 }
@@ -399,11 +382,8 @@ async function sendSessionEnd(): Promise<void> {
     at: new Date().toISOString(),
     episode_id: episodeId,
     props: {
-      swipes_take: swipesTake,
-      swipes_skip: swipesSkip,
       // Аналитика v2, волна 2: свайпы захода по каждой ленте, целыми.
       ...feedSwipeProps(feedSwipes),
-      feed_mode: useFeedMode.getState().kids ? 'kids' : 'all',
       screens_visited_count: screensVisited.size,
       duration_sec: Math.round((Date.now() - episodeStartedAt) / 1000),
       // Кадры, которые не доехали до экрана. Поток анонимный → это единственный способ узнать

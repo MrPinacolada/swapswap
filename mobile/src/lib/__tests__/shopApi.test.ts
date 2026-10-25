@@ -11,7 +11,6 @@ import {
   parseFilters,
   parseProductCard,
   parseProductDetail,
-  parseStoreRead,
   parseUnseenCount,
   parseWardrobeToggle,
   SEARCH_HEADER,
@@ -260,13 +259,6 @@ describe('parseFeedPage / parseProductDetail / parseStoreRead / parseFilters', (
     expect(d.store.legal_name).toBe('ООО «А»');
     expect(d.store.site_url).toBeNull();
     expect(d.destination_host).toBe('a-shop.ru');
-  });
-
-  it('магазин: счётчик товаров без поля = длина сетки', () => {
-    const s = parseStoreRead({ id: 3, name: 'Магазин А', items: [rawCard, { ...rawCard, id: 8 }] });
-    expect(s.products_count).toBe(2);
-    expect(s.cities).toEqual([]);
-    expect(s.next_cursor).toBeNull();
   });
 
   it('фильтры: пресеты цены по умолчанию, когда сервер их не прислал', () => {

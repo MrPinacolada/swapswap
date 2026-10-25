@@ -2,7 +2,7 @@
 
 Батч: структурная невалидность = 422 на запрос; бизнес-невалидность одного события = тихий дроп
 + 204; dedup по client_event_id; session_id считает сервер; PD-ключ в props → дроп, не 500.
-Admin: moderator-only, lower()-нормализация регистровой коллизии, воронки/summary/liquidity.
+Admin: moderator-only, lower()-нормализация регистровой коллизии, воронки/summary.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ async def test_batch_dedups_and_drops_business_invalid(
     body = {
         "launch_id": "launch-0002-bbbb",
         "events": [
-            {"type": "client:deck_exhausted", "client_event_id": "evt-dedup-0001"},
+            {"type": "client:feed_opened", "client_event_id": "evt-dedup-0001"},
             # не в allowlist → тихий дроп, батч всё равно 204
             {"type": "client:totally_unknown", "client_event_id": "evt-unknown-01"},
             # screen вне enum → дроп
@@ -105,14 +105,14 @@ async def test_batch_dedups_and_drops_business_invalid(
             {
                 "type": "client:tap",
                 "client_event_id": "evt-pd-000001",
-                "props": {"target": "upload_start", "photo_url": "s3://oops"},
+                "props": {"target": "filter_open", "photo_url": "s3://oops"},
             },
         ],
     }
     assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
     # Ретрай того же батча (сеть моргнула) → dedup по client_event_id, второй строки нет.
     assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
-    assert len(await _rows(sm, "client:deck_exhausted")) == 1
+    assert len(await _rows(sm, "client:feed_opened")) == 1
     for t in ("client:totally_unknown", "client:screen_view", "client:undo", "client:tap"):
         assert await _rows(sm, t) == []
 
@@ -230,7 +230,6 @@ async def test_the_promo_button_tap_is_not_dropped(
 # Обратная сторона списка (`event_banner`, `chat_open` в allowlist'е, но клиент их не шлёт) здесь
 # НЕ проверяется: лишнее разрешённое значение ничего не теряет, а старые APK ещё живы.
 _LIVE_CLIENT_TAP_TARGETS = (
-    "upload_start",
     "filter_open",
     "profile_open",
     "kids_layer_open",
@@ -329,9 +328,9 @@ async def test_admin_analytics_moderator_only_and_normalizes_case(
     # Сырой поток `/events` — только супер-админу (D-183, шаг 3а); остальное — любой учётке CRM.
     monkeypatch.setattr(get_settings(), "admin_user_id", mod)
     async with sm() as s, s.begin():
-        analytics.emit(s, "item_moderated:NEEDS_REVIEW", item_id=11)  # легаси-регистр в БД
-        analytics.emit(s, "item_moderated:needs_review", item_id=12)
-        analytics.emit(s, "item_uploaded", item_id=11)
+        analytics.emit(s, "SMS_SENT")  # легаси-регистр в БД
+        analytics.emit(s, "sms_sent")
+        analytics.emit(s, "sms_verified", props={"n": 11})
 
     headers, _t = _auth(uid)
     assert (await api.get("/admin/analytics/summary", headers=headers)).status_code == 403
@@ -341,19 +340,16 @@ async def test_admin_analytics_moderator_only_and_normalizes_case(
     assert summary["tz"] == "Europe/Moscow" and "dau_today" in summary
 
     funnels = (await api.get("/admin/analytics/funnels", headers=mh)).json()
-    needs = next(s for s in funnels["items"] if s["key"] == "needs_review")
-    assert needs["count"] == 2  # оба регистра слились после lower()
+    assert funnels["sms_sent"] == 2  # оба регистра слились после lower()
 
     ts = (await api.get("/admin/analytics/timeseries?days=7", headers=mh)).json()
-    assert {r["event_type"] for r in ts} >= {"item_moderated:needs_review", "item_uploaded"}
+    assert {r["event_type"] for r in ts} >= {"sms_sent", "sms_verified"}
 
-    events = (await api.get("/admin/analytics/events?event_type=ITEM_UPLOADED", headers=mh)).json()
-    assert len(events) == 1 and events[0]["item_id"] == 11
-
-    assert (await api.get("/admin/analytics/liquidity", headers=mh)).status_code == 200
+    events = (await api.get("/admin/analytics/events?event_type=SMS_VERIFIED", headers=mh)).json()
+    assert len(events) == 1 and events[0]["props"] == {"n": 11}
 
 
-async def test_sms_sent_and_feed_loaded_emitted(
+async def test_sms_sent_emitted(
     api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Тест про аналитику, не про доставку кода: провайдер и Valkey-квоты тут только мешают.
@@ -367,22 +363,11 @@ async def test_sms_sent_and_feed_loaded_emitted(
     assert (await api.post("/auth/request-code", json={"phone": "+79996001006"})).status_code == 200
     assert len(await _rows(sm, "sms_sent")) == 1
 
-    uid = await _user(sm, "+79996001007")
-    headers, token = _auth(uid)
-    assert (await api.get("/items/feed", headers=headers)).status_code == 200
-    rows = await _rows(sm, "feed_loaded")
-    assert len(rows) == 1
-    assert rows[0].session_id == hashlib.sha256(token.encode()).hexdigest()[:16]
-    assert rows[0].props is not None and rows[0].props["feed_mode"] == "all"
-    # Пагинация (cursor) НЕ считается новым открытием ленты.
-    assert (await api.get("/items/feed?cursor=999999", headers=headers)).status_code == 200
-    assert len(await _rows(sm, "feed_loaded")) == 1
-
 
 async def test_retention_purges_only_session_rows(sm: async_sessionmaker[AsyncSession]) -> None:
     async with sm() as s, s.begin():
         analytics.emit(s, "client:session_end", session_id="abcd1234abcd1234", props={"x": 1})
-        analytics.emit(s, "item_uploaded", item_id=1)
+        analytics.emit(s, "sms_sent")
     async with sm() as s, s.begin():
         await s.execute(
             text("UPDATE analytics_events SET created_at = now() - interval '400 days'")
@@ -391,7 +376,7 @@ async def test_retention_purges_only_session_rows(sm: async_sessionmaker[AsyncSe
     assert purged == 1
     async with sm() as s:
         left = list((await s.scalars(select(AnalyticsEvent.event_type))).all())
-    assert left == ["item_uploaded"]  # агрегатная строка живёт (D-34), псевдонимная — упокоена
+    assert left == ["sms_sent"]  # агрегатная строка живёт (D-34), псевдонимная — упокоена
 
 
 # ── /admin/analytics/audience: люди + адопция гардероба/примерки ─────────────────────────────
@@ -400,7 +385,7 @@ async def test_retention_purges_only_session_rows(sm: async_sessionmaker[AsyncSe
 async def test_audience_counts_real_users_and_adoption(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
-    """«Всего пользователей» не считает посевных/модераторов/удалённых; примерки и гардероб
+    """«Всего пользователей» не считает модераторов и удалённых; примерки и гардероб
     считаются по операционным таблицам и только по живым обычным аккаунтам."""
     from datetime import UTC, datetime
 
@@ -419,7 +404,6 @@ async def test_audience_counts_real_users_and_adoption(
     alive = await _user(sm, "+79990000202")
     other = await _user(sm, "+79990000203")
     async with sm() as s, s.begin():
-        s.add(User(phone="+79990000204", district="Хамовники", is_seed=True))
         s.add(User(phone="+79990000205", district="Хамовники", deleted_at=datetime.now(UTC)))
         # alive: примерка вещи (2 списания, одно ревертнуто) + купленный пакет
         s.add_all(
@@ -473,7 +457,7 @@ async def test_audience_counts_real_users_and_adoption(
     assert r.status_code == 200
     a = r.json()
 
-    # 2 живых обычных (alive, other): посевной, удалённый и модератор не в счёте
+    # 2 живых обычных (alive, other): удалённый и модератор не в счёте
     assert a["users_total"] == 2
     assert a["users_new_7d"] == 2
     assert sum(row["count"] for row in a["users_series"]) == 2
@@ -585,7 +569,6 @@ def test_screen_allowlist_covers_the_whole_navigation() -> None:
             routes |= set(re.findall(r'name="([A-Za-z0-9]+)"', path.read_text()))
     # Контейнеры: getCurrentRoute отдаёт лист, а не их. «Add» — слот диска «+», на него не уходят.
     routes -= {"Tabs", "Onboarding2", "Add"}
-    routes |= {"Feed", "Favorites", "Give", "Wardrobe", "Profile"}  # вкладки
     missing = routes - CLIENT_SCREENS
     assert not missing, f"экраны шлются, но дропаются как unknown_screen: {sorted(missing)}"
 
@@ -595,29 +578,28 @@ async def test_summary_counts_swipes_by_events_and_dau_sees_wardrobe(
 ) -> None:
     """Владелец-баг 2026-08-27 «числа врут», два инварианта разом.
 
-    1. «Свайпы·7д (беру)» считаются по append-only журналу, НЕ по строкам favorites (те
-       физически удаляются при анфаворите/конверсии в заявку и усыхали задним числом). С D-183
-       (шаг 3а) журнал — решения колоды Даром (`item_interactions`), как у «активных».
-       Мутационная защита: строк favorites здесь нет вовсе — откат счёта на favorites даёт 0.
+    1. «Свайпы·7д» считаются по append-only журналу решений (`shop_interactions`), НЕ по
+       сохранённому: снятое сердечко число задним числом не уменьшает. Мутационная защита:
+       сохранённых строк здесь нет вовсе — откат счёта на них даёт 0.
     2. DAU видит юзера, который в этот день только завёл вещь в гардероб — раньше union
        активности гардероб не покрывал, и такой юзер в DAU не существовал.
     """
-    from app.models.enums import InteractionOutcome, WardrobeSourceType
-    from app.models.item_interaction import ItemInteraction
+    from app.models.enums import ShopInteractionOutcome, WardrobeSourceType
+    from app.models.shop_interaction import ShopInteraction
     from app.models.wardrobe_item import WardrobeItem
 
     keeper = await _user(sm, "+79996001041")
     mod = await _user(sm, "+79996001042", moderator=True)
 
     async with sm() as s, s.begin():
-        # Сердечко в колоде осталось строкой журнала; сама строка favorites уже
-        # сконвертировалась в заявку и удалена.
+        # Сердечко осталось строкой журнала; само сохранённое уже снято.
         s.add(
-            ItemInteraction(
+            ShopInteraction(
                 user_id=keeper,
+                lane="ADULT",
                 category_key="TOPS",
                 group_key="TOPS",
-                outcome=InteractionOutcome.FAVORITE,
+                outcome=ShopInteractionOutcome.HEART,
             )
         )
         s.add(
@@ -630,7 +612,7 @@ async def test_summary_counts_swipes_by_events_and_dau_sees_wardrobe(
 
     mh, _t = _auth(mod)
     summary = (await api.get("/admin/analytics/summary", headers=mh)).json()
-    assert summary["swipes_7d_take"] == 1  # журнал жив, хотя favorites-строки нет
+    assert summary["shop_swipes_7d_heart"] == 1  # журнал жив, хотя сохранённого нет
     assert summary["dau_today"] >= 1  # гардеробная активность видна в DAU
 
 

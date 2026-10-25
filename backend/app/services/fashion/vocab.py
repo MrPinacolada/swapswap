@@ -59,7 +59,7 @@ VALUES: Final[dict[str, tuple[str, ...]]] = {
 #: Атомик → название раздела («Юбки»): категории тренда в payload стилиста словами, как он
 #: видит категории вещей.
 CATEGORY_NAMES: Final[dict[str, str]] = {
-    key: name for atoms in _ATOMICS.values() for key, name, _p, _s in atoms
+    key: name for atoms in _ATOMICS.values() for key, name, _s in atoms
 }
 
 #: Регионы Wordstat (§17.3): Россия, Москва, Питер, Казань. Ключ — поле сигнала на странице.

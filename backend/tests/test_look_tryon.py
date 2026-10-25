@@ -731,7 +731,7 @@ async def test_tryon_paid_from_look_wallet_and_refund_on_failure(
     # LOOK-кредит списан; TRYON-кошелёк не тронут
     assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 0
     assert await billing_service.get_balance(sm, s, uid, CreditWallet.TRYON) == (
-        s.tryon_welcome_credits
+        s.tryon_welcome_credits_2_0
     )
 
     # полный провал цепочки (нет garment в сторадже) → воркер возвращает LOOK-кредит

@@ -97,8 +97,8 @@ async def _catalogue(
     async with sm() as s, s.begin():
         s.add_all(
             [
-                Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"),
-                Category(key="TOPS", name="Топы", base_price_points=6, group_key="TOPS"),
+                Category(key="DRESSES", name="Платья", group_key="DRESSES"),
+                Category(key="TOPS", name="Топы", group_key="TOPS"),
             ]
         )
         shops = [

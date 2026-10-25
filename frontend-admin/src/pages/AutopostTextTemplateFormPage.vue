@@ -314,7 +314,6 @@ const backTo = computed(() => ({
 
 /** Подсказка в пустом поле: пример тела под вид, с плейсхолдерами этого вида. */
 const bodyPlaceholder = computed(() => {
-  if (kind.value === 'deal_done') return '{{city}}: ещё одна вещь нашла новую хозяйку {{days_text}}.'
   if (kind.value === 'zodiac_look') return '{{mood}}\nОбраз для {{sign_gen}}: {{items}}.\n{{temps}}, {{weather}}.'
   return 'Что надеть {{weekday}}? {{items}}.\nПогода: {{temps}}.'
 })

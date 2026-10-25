@@ -7,14 +7,12 @@
  */
 
 import { rubLabel } from '../format';
-import { photoRecyclingKey } from '../photoPager';
 import {
   priceLabel,
   productBlurhashes,
   productPhotoCount,
   productPhotoUris,
   productPicture,
-  productRecyclingKey,
   storeInitial,
 } from '../shopCard';
 import type { ShopPicture, ShopProductCard } from '../../types/shop';
@@ -129,11 +127,6 @@ describe('кадры товара', () => {
     expect(productPhotoCount({ pictures: PRODUCT.pictures, photo_count: 0 })).toBe(3);
     expect(productPhotoCount({ pictures: [PRODUCT.pictures[0]!], photo_count: 1 })).toBe(1);
     expect(productPhotoCount({ pictures: [], photo_count: 0 })).toBe(0);
-  });
-
-  it('ключ ресайкла — тот же, что у карточки, в своём пространстве имён (не пересекается с вещью)', () => {
-    expect(productRecyclingKey(42)).toBe(photoRecyclingKey(42, 'shop'));
-    expect(productRecyclingKey(42)).not.toBe(photoRecyclingKey(42));
   });
 });
 

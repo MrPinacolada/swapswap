@@ -68,12 +68,11 @@ async def my_link(user: ActiveUser, session: SessionDep) -> ReferralMeOut:
     """
     link = await referral_service.get_or_create_link(session, user.id)
     await session.commit()
-    credited_count, points_earned = await referral_service.stats(session, user.id)
+    credited_count = await referral_service.stats(session, user.id)
     return ReferralMeOut(
         token=link.token,
         link=referral_service.build_link(_settings, link.token),
         credited_count=credited_count,
-        points_earned=points_earned,
     )
 
 

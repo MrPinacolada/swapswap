@@ -4,18 +4,17 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { requestCode } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
-import { ConsentCheckbox, ConsentLine } from '../../components/consent/ConsentCheckbox';
-import { LegalInline, LegalLink } from '../../components/consent/LegalLink';
+import { ConsentLine } from '../../components/consent/ConsentCheckbox';
+import { LegalInline } from '../../components/consent/LegalLink';
 import { grantAppMetricaConsent } from '../../lib/appMetrica';
 import { haptics } from '../../lib/haptics';
-import { NEW_ACCENT } from '../../lib/newAccent';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { SwapLogo } from '../../components/ui/SwapLogo';
 import type { RootStackParamList } from '../../navigation/types';
 import { useConsent } from '../../store/consent';
 import { useEntryConsent } from '../../store/entryConsent';
-import { color, font, radius, space } from '../../theme';
+import { color, font, space } from '../../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Phone'>;
 
@@ -54,11 +53,11 @@ export function PhoneScreen({ navigation }: Props) {
   const pd = useEntryConsent((st) => st.pd);
   const terms = useEntryConsent((st) => st.terms);
   const setBox = useEntryConsent((st) => st.set);
-  const boxesOk = !NEW_ACCENT || (pd && terms);
+  const boxesOk = pd && terms;
   const [nudge, setNudge] = useState(false);
   // Версия согласий нужна уже на экране кода (галки уходят в verify) — тянем заранее.
   useEffect(() => {
-    if (NEW_ACCENT) void useConsent.getState().loadVersion();
+    void useConsent.getState().loadVersion();
   }, []);
 
   const submit = async () => {
@@ -112,120 +111,57 @@ export function PhoneScreen({ navigation }: Props) {
     }
   };
 
-  if (NEW_ACCENT) {
-    // Вход 2.0 по холсту `Login` (владелец 19.10: «проверять все против холста»): вордмарк 54 слева,
-    // заголовок Unbounded, подпись над полем, две строки согласия со ссылками внутри фразы,
-    // «Получить код» прижата книзу.
-    return (
-      <Screen>
-        <ScrollView
-          contentContainerStyle={styles.body2}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.logo2}>
-            <SwapLogo size={54} />
-          </View>
-          <Text style={styles.h1v2} accessibilityRole="header">
-            Вход по телефону
-          </Text>
-          <Text style={styles.sub2}>Позвоним или пришлём код. Паролей нет.</Text>
-          <Text style={styles.label2}>Номер телефона</Text>
-          <TextInput
-            style={[styles.input2, focused && styles.input2Focus]}
-            value={formatPhone(digits)}
-            onChangeText={(t) => setDigits(localDigits(t))}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            keyboardType="phone-pad"
-            textContentType="telephoneNumber"
-            maxLength={18}
-            accessibilityLabel="Номер телефона"
-          />
-          <View style={styles.lines}>
-            <ConsentLine
-              checked={pd}
-              onToggle={(v) => setBox('pd', v)}
-              invalid={nudge}
-              label="Согласна на обработку персональных данных"
-            >
-              Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />
-            </ConsentLine>
-            <ConsentLine
-              checked={terms}
-              onToggle={(v) => setBox('terms', v)}
-              invalid={nudge}
-              label="Принимаю условия и политику, мне есть 18"
-            >
-              Принимаю <LegalInline slug="tos" label="условия" /> и{' '}
-              <LegalInline slug="privacy" label="политику" />, мне есть 18
-            </ConsentLine>
-          </View>
-          <View style={styles.spacer} />
-          {error ? <Text style={[styles.error, styles.error2]}>{error}</Text> : null}
-          <Button
-            label="Получить код"
-            onPress={submit}
-            loading={busy}
-            disabled={!valid}
-            looksDisabled={!boxesOk}
-          />
-        </ScrollView>
-      </Screen>
-    );
-  }
-
+  // Вход 2.0 по холсту `Login` (владелец 19.10: «проверять все против холста»): вордмарк 54 слева,
+  // заголовок Unbounded, подпись над полем, две строки согласия со ссылками внутри фразы,
+  // «Получить код» прижата книзу.
   return (
     <Screen>
-      {/* G4 (App Review, iPad-компат/короткое окно): контент обязан скроллиться, когда клавиатура
-          ужимает вьюпорт — фиксированный centered-лейаут резал кнопку без возможности доскроллить.
-          automaticallyAdjustKeyboardInsets поднимает контент над клавиатурой (iOS; Android — adjustResize). */}
       <ScrollView
-        contentContainerStyle={styles.body}
+        contentContainerStyle={styles.body2}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.logo}>
-          <SwapLogo />
+        <View style={styles.logo2}>
+          <SwapLogo size={54} />
         </View>
-        <Text style={styles.h1}>Вход по телефону</Text>
-        <Text style={styles.sub}>
-          {NEW_ACCENT ? 'Позвоним или пришлём код. Паролей нет.' : 'Пришлём короткий код. Паролей нет.'}
+        <Text style={styles.h1v2} accessibilityRole="header">
+          Вход по телефону
         </Text>
+        <Text style={styles.sub2}>Позвоним или пришлём код. Паролей нет.</Text>
+        <Text style={styles.label2}>Номер телефона</Text>
         <TextInput
-          style={styles.input}
+          style={[styles.input2, focused && styles.input2Focus]}
           value={formatPhone(digits)}
           onChangeText={(t) => setDigits(localDigits(t))}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           keyboardType="phone-pad"
           textContentType="telephoneNumber"
           maxLength={18}
+          accessibilityLabel="Номер телефона"
         />
-        {NEW_ACCENT ? (
-          <View style={styles.boxes}>
-            <ConsentCheckbox
-              checked={pd}
-              onToggle={(v) => setBox('pd', v)}
-              label="Согласна на обработку персональных данных"
-              invalid={nudge}
-              links={<LegalLink slug="pd-consent" label="Согласие на обработку" />}
-            />
-            <ConsentCheckbox
-              checked={terms}
-              onToggle={(v) => setBox('terms', v)}
-              label="Принимаю условия и политику, мне есть 18"
-              invalid={nudge}
-              links={
-                <>
-                  <LegalLink slug="tos" label="Условия" />
-                  <LegalLink slug="privacy" label="Политика" />
-                </>
-              }
-            />
-          </View>
-        ) : null}
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        <View style={styles.lines}>
+          <ConsentLine
+            checked={pd}
+            onToggle={(v) => setBox('pd', v)}
+            invalid={nudge}
+            label="Согласна на обработку персональных данных"
+          >
+            Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />
+          </ConsentLine>
+          <ConsentLine
+            checked={terms}
+            onToggle={(v) => setBox('terms', v)}
+            invalid={nudge}
+            label="Принимаю условия и политику, мне есть 18"
+          >
+            Принимаю <LegalInline slug="tos" label="условия" /> и{' '}
+            <LegalInline slug="privacy" label="политику" />, мне есть 18
+          </ConsentLine>
+        </View>
+        <View style={styles.spacer} />
+        {error ? <Text style={[styles.error, styles.error2]}>{error}</Text> : null}
         <Button
           label="Получить код"
           onPress={submit}
@@ -233,21 +169,6 @@ export function PhoneScreen({ navigation }: Props) {
           disabled={!valid}
           looksDisabled={!boxesOk}
         />
-        {/* Guideline 1.2: условия принимаются до входа; LegalDoc публичен (без авторизации).
-            В 2.0 их принимает вторая галка выше, строка не нужна. */}
-        {NEW_ACCENT ? null : (
-        <View style={styles.terms}>
-          <Text style={styles.termsText}>Продолжая, ты принимаешь</Text>
-          <LegalLink slug="tos" label="Пользовательское соглашение" />
-          {/* Без запятой: ссылки — отдельные элементы строки с columnGap, знак препинания
-              отдельным <Text> встал бы через пробел. */}
-          <Text style={styles.termsText}>и</Text>
-          <LegalLink slug="community-rules" label="Правила сообщества" />
-          <Text style={styles.termsText}>и</Text>
-          {/* D-165: с этого нажатия работает AppMetrica, а она описана в политике (п. 3.14). */}
-          <LegalLink slug="privacy" label="Политику конфиденциальности" />
-        </View>
-        )}
       </ScrollView>
     </Screen>
   );
@@ -285,32 +206,5 @@ const styles = StyleSheet.create({
   lines: { marginTop: 16, gap: 4 },
   spacer: { flex: 1, minHeight: 24 },
   error2: { marginBottom: 12 },
-  body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
-  logo: { alignItems: 'center', marginBottom: 12 },
-  boxes: { gap: 4, marginTop: 4 },
-  terms: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    alignItems: 'baseline',
-    columnGap: 4,
-    rowGap: 2,
-    marginTop: 4,
-  },
-  termsText: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
-  h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
-  sub: { fontSize: 15, fontFamily: font.regular, color: color.muted, marginBottom: 8 },
-  input: {
-    backgroundColor: color.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: color.line,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 17,
-    fontFamily: font.regular,
-    letterSpacing: 0, // RN iOS placeholder-tracking fix (custom font needs explicit letterSpacing)
-    color: color.ink,
-  },
   error: { color: color.accentDeep, fontFamily: font.medium, fontSize: 14 },
 });

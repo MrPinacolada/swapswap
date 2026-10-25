@@ -14,8 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.models.category import Category
-from app.models.enums import InteractionOutcome, ShopInteractionOutcome, TasteLane
-from app.models.item_interaction import ItemInteraction
+from app.models.enums import ShopInteractionOutcome, TasteLane
 from app.models.shop_interaction import ShopInteraction
 from app.models.user import User
 from app.services import feed_profile
@@ -67,7 +66,7 @@ async def r() -> AsyncIterator[Redis]:
 async def seed_categories(sm: SM) -> None:
     async with sm() as s, s.begin():
         for key, grp in CATS:
-            s.add(Category(key=key, name=key.title(), base_price_points=9, group_key=grp))
+            s.add(Category(key=key, name=key.title(), group_key=grp))
 
 
 async def user(sm: SM, phone: str, **kw: Any) -> int:
@@ -76,33 +75,6 @@ async def user(sm: SM, phone: str, **kw: Any) -> int:
         s.add(u)
         await s.flush()
         return u.id
-
-
-async def darom(
-    sm: SM,
-    uid: int,
-    cat: str,
-    outcome: InteractionOutcome,
-    *,
-    at: datetime,
-    n: int = 1,
-    item_id: int | None = None,
-    **tele: Any,
-) -> None:
-    """n строк журнала Даром (каждая — своя пара: item_id NULL → пара по id строки)."""
-    grp = dict(CATS)[cat]
-    async with sm() as s, s.begin():
-        for k in range(n):
-            row = ItemInteraction(
-                user_id=uid,
-                item_id=item_id,
-                category_key=cat,
-                group_key=grp,
-                outcome=outcome,
-                **tele,
-            )
-            row.created_at = at + timedelta(seconds=k)
-            s.add(row)
 
 
 async def shop(

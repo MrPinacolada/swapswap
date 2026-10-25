@@ -7,7 +7,7 @@ import HomeHeader from './components/home/HomeHeader.vue'
 import HomeFooter from './components/home/HomeFooter.vue'
 
 // Главная (концепт 2026-09-26) носит свои шапку и подвал: рваный край и тёмный комикс-подвал.
-// Остальные страницы, включая прежнюю главную на /darom, — с общими, как были.
+// Остальные страницы — с общими.
 const route = useRoute()
 const zine = computed(() => route.meta.chrome === 'zine')
 // Сфокусированные потоки (анкета /mood): шапка общая, подвала нет, реквизиты внутри страницы.

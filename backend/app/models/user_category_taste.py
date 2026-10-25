@@ -86,15 +86,8 @@ class UserCategoryTaste(Base):
     # Решения (FAVORITE + SKIP) в срезе — знаменатель долей; потребители фазы 4 гейтятся по нему.
     sample_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
-    # Лесенка §12.3: счётчики пар (user, item) по их ГЛУБОЧАЙШЕЙ стадии в срезе.
-    ladder_favorited: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    ladder_requested: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    ladder_completed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    ladder_wardrobe: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    # Негативные терминалы (сторно позитива своей цепочки): отказ ПОСЛЕ AGREED только при
-    # cancelled_by = receiver (отмена дарителем вкус получательницы не характеризует) и спор.
-    ladder_cancelled: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    ladder_disputed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # Лесенка §12.3 (`ladder_*`, стадии сделки Даром) снята m20 вместе с линией: сигналы магазинов
+    # в неё не писались никогда.
     # Σ weight × 2^(−age_days/30) по парам лесенки — сводный вкусовой скор среза.
     taste_score: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
 

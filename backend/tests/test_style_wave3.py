@@ -22,11 +22,6 @@ def _auth(uid: int) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(uid)}"}
 
 
-@pytest.fixture
-def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
-
-
 async def _user(sm: SM, phone: str) -> int:
     async with sm() as s, s.begin():
         u = User(phone=phone, city="Казань")
@@ -139,12 +134,7 @@ async def _lens(uid: int) -> dict[str, object] | None:
     return json.loads(raw) if raw else None
 
 
-async def test_style_closed_outside_2_0(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990094001")
-    assert (await api.get("/style", headers=_auth(uid))).status_code == 404
-
-
-async def test_questionnaire_flow(api: httpx.AsyncClient, sm: SM, accent_on: None) -> None:
+async def test_questionnaire_flow(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990094002")
     h = _auth(uid)
     st = (await api.get("/style", headers=h)).json()
@@ -173,7 +163,7 @@ async def test_questionnaire_flow(api: httpx.AsyncClient, sm: SM, accent_on: Non
     assert await _lens(uid) is None
 
 
-async def test_bad_answers_are_rejected(api: httpx.AsyncClient, sm: SM, accent_on: None) -> None:
+async def test_bad_answers_are_rejected(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990094003")
     h = _auth(uid)
     for body in (
@@ -192,7 +182,7 @@ async def test_bad_answers_are_rejected(api: httpx.AsyncClient, sm: SM, accent_o
     assert (await api.post("/style/complete", headers=h)).status_code == 409
 
 
-async def test_none_of_these_clears_avoid(api: httpx.AsyncClient, sm: SM, accent_on: None) -> None:
+async def test_none_of_these_clears_avoid(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990094004")
     h = _auth(uid)
     r = await api.put("/style/answers", headers=h, json={"avoid": ["mini", "none"]})
@@ -211,7 +201,7 @@ async def test_images_are_public_and_immutable(api: httpx.AsyncClient) -> None:
 
 
 async def test_explain_has_no_date_and_hides_empty_rows(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     uid = await _user(sm, "+79990094005")
     h = _auth(uid)
@@ -272,7 +262,7 @@ def test_wave3_client_events_are_closed() -> None:
 
 
 async def test_built_profile_offers_word_alternatives(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     uid = await _user(sm, "+79990094006")
     h = _auth(uid)
@@ -290,7 +280,7 @@ async def test_built_profile_offers_word_alternatives(
 
 
 async def test_board_keys_only_from_the_dictionary(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     """Гейты 21.10 (security M-3, L-1): ключи досок и статусов — только номера досок словаря;
     иначе тысячи ключей копились в JSONB, а «²» или 5000 цифр давали 500."""
@@ -308,7 +298,7 @@ async def test_board_keys_only_from_the_dictionary(
 
 
 async def test_plant_and_place_do_not_overwrite_each_other(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     """Гейт tester 21.10 (M-5): «Растение» и «Место» уходят отдельными запросами."""
     h = _auth(await _user(sm, "+79990094091"))
@@ -320,7 +310,7 @@ async def test_plant_and_place_do_not_overwrite_each_other(
 
 
 async def test_two_first_answers_at_once_both_land(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
+    api: httpx.AsyncClient, sm: SM
 ) -> None:
     """Гейт tester 21.10 (L-1): первые ответы приходят разом — строка профиля создаётся без
     гонки на первичном ключе (было 500)."""

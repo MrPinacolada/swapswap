@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 
-import { getAudience, getBotFunnel, getFunnels, getLiquidity, getSummary } from '../api/analytics'
+import { getAudience, getBotFunnel, getFunnels, getSummary } from '../api/analytics'
 import FunnelBars from '../components/charts/FunnelBars.vue'
 import LineChart from '../components/charts/LineChart.vue'
 import {
@@ -15,70 +15,24 @@ import {
   loadAll,
   useBlock,
 } from '../components/ui'
-import type { Column, Tone } from '../components/ui'
+import type { Column } from '../components/ui'
 import { fmtDate, int } from '../lib/format'
-import type { AnalyticsAcquisitionRow, AppVersionRow, LiquidityRow } from '../types'
+import type { AnalyticsAcquisitionRow, AppVersionRow } from '../types'
 
-// D-60: дашборд. Порядок блоков — PM-гейт: ликвидность (метрика №1) первой, потом воронки,
-// SMS/лента — агрегатные ratio (не entity-joined воронки — визуально отдельным блоком), DAU.
+// D-60: дашборд. Ликвидность Даром (метрика №1 до 25.10), воронки вещи и сделки сняты вместе с
+// линией Даром. SMS — агрегатный ratio (не воронка, визуально отдельным блоком), DAU.
 // Owner 2026-08-12: + блок «Люди» (регистрации), + «Гардероб и примерка» (адопция), + пояснялка
 // под каждой цифрой — страница обязана читаться без словаря.
-// 2026-09-07: пять эндпоинтов грузятся НЕЗАВИСИМО (useBlock) — падение одного больше не
+// 2026-09-07: эндпоинты грузятся НЕЗАВИСИМО (useBlock) — падение одного больше не
 // гасит страницу целиком; у каждого блока свой скелет, своя ошибка и своё «Повторить».
 const summary = useBlock(getSummary)
 const funnels = useBlock(() => getFunnels())
-const liquidity = useBlock(getLiquidity)
 const audience = useBlock(getAudience)
 const bot = useBlock(getBotFunnel)
 
 onMounted(() => {
-  void loadAll(summary, funnels, liquidity, audience, bot)
+  void loadAll(summary, funnels, audience, bot)
 })
-
-// Пороги PM: ≥60 зелёная · 40–60 жёлтая · <40 красная.
-const liqTone = computed<Tone>(() => {
-  const p = summary.data?.liquidity_14d_pct
-  if (p == null) return 'na'
-  return p >= 60 ? 'ok' : p >= 40 ? 'warn' : 'bad'
-})
-
-// Тренд ликвидности по дням: агрегируем когорты по cohort_day поверх городов.
-const liqTrend = computed(() => {
-  const byDay = new Map<string, { act: number; done: number }>()
-  for (const r of liquidity.data ?? []) {
-    const d = byDay.get(r.cohort_day) ?? { act: 0, done: 0 }
-    d.act += r.items_activated
-    d.done += r.handed_over_72h
-    byDay.set(r.cohort_day, d)
-  }
-  return [...byDay.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([day, d]) => ({ day, value: d.act ? Math.round((d.done / d.act) * 100) : 0 }))
-})
-
-// Когортная таблица: город × день (новые дни сверху → слева, как в SQL).
-const cohortDays = computed(() =>
-  [...new Set((liquidity.data ?? []).map((r) => r.cohort_day))].sort().reverse(),
-)
-const cohortColumns = computed<Column[]>(() => [
-  { key: 'city', label: 'Город', nowrap: true },
-  ...cohortDays.value.map((d) => ({ key: d, label: d.slice(5), align: 'center' as const })),
-])
-type CohortRow = { city: string } & Record<string, LiquidityRow | string | null>
-const cohortRows = computed<CohortRow[]>(() => {
-  const rows = liquidity.data ?? []
-  const cities = [...new Set(rows.map((r) => r.city ?? '—'))]
-  return cities.map((city) => {
-    const row: CohortRow = { city }
-    for (const d of cohortDays.value)
-      row[d] = rows.find((r) => (r.city ?? '—') === city && r.cohort_day === d) ?? null
-    return row
-  })
-})
-function cohortTone(cell: LiquidityRow): Tone | undefined {
-  if (cell.liquidity_pct == null) return undefined
-  return cell.liquidity_pct >= 60 ? 'ok' : cell.liquidity_pct < 40 ? 'bad' : undefined
-}
 
 // «Откуда пришли»: обычные строки + строка «не удалось опознать» тем же контрактом.
 type AcqRow = AnalyticsAcquisitionRow & { unattributed?: boolean }
@@ -170,46 +124,31 @@ function ratioPct(num: number, den: number): string {
 </script>
 
 <template>
-  <PageHeader title="Аналитика" subtitle="Ликвидность, люди, воронки. Посевные аккаунты везде исключены.">
+  <PageHeader title="Аналитика" subtitle="Люди, версии, вход в приложение.">
     <template #actions><SubNav :items="ANALYTICS_SUBNAV" /></template>
   </PageHeader>
 
   <div class="page-body">
-    <!-- KPI-ряд: метрика №1 крупно + активность -->
+    <!-- KPI-ряд: активность -->
     <AsyncBlock :block="summary" skeleton="kpi">
       <div v-if="summary.data" class="kpi-row">
-        <StatCard
-          hero
-          label="Ликвидность 72ч · 14 дней"
-          :value="summary.data.liquidity_14d_pct != null ? `${summary.data.liquidity_14d_pct}%` : '—'"
-          :tone="liqTone"
-          :sub="`${summary.data.liquidity_14d_handed_over_72h} из ${summary.data.liquidity_14d_activated} вещей нашли дом за 72ч`"
-          explain="Метрика №1. Из вещей, прошедших модерацию за последние 14 дней — какая доля нашла нового хозяина в первые 72 часа. Зелёная от 60%, красная ниже 40%."
-        />
         <StatCard
           label="DAU сегодня"
           :value="int(summary.data.dau_today)"
           :sub="`вчера ${summary.data.dau_yesterday} · за 7 дней ${summary.data.wau_7d}`"
-          explain="Сколько разных людей сегодня по Москве сделали хотя бы одно действие. Shop: свайпы и сердечки, поиск, уход в магазин, товар в шкаф. Даром: свайпы и сердечки, выложить вещь, заявка, шаги сделки, чат. Гардероб: добавить вещь, собрать образ. И примерка. Не действие: открыть приложение, показы экранов, пуши, автоподбор образа дня. Не считаем посевные аккаунты, учётки CRM, номера команды, модераторов и демо-аккаунт. «За 7 дней»: 7 московских суток, включая сегодня."
+          explain="Сколько разных людей сегодня по Москве сделали хотя бы одно действие. Shop: свайпы и сердечки, поиск, уход в магазин, товар в шкаф. Гардероб: добавить вещь, собрать образ. И примерка. Не действие: открыть приложение, показы экранов, пуши, автоподбор образа дня. Не считаем учётки CRM, номера команды, модераторов и демо-аккаунт. «За 7 дней»: 7 московских суток, включая сегодня."
         />
-        <!-- Шаг 3а: Shop и Даром раздельно, окна московскими сутками. Kids внутри Shop: в журнале
-             решений Shop разбивки по лентам нет. -->
+        <!-- Шаг 3а: окна московскими сутками. Kids внутри Shop: в журнале решений Shop разбивки
+             по лентам нет. -->
         <StatCard
           label="Свайпы · 7 дней"
-          :value="int(summary.data.shop_swipes_7d_heart + summary.data.shop_swipes_7d_skip + summary.data.swipes_7d_take + summary.data.swipes_7d_skip)"
-          explain="Решения по карточке за 7 московских суток, включая сегодня. Вправо в Shop: сердечко, товар в сохранённом. Вправо в Даром: закладка, баллы не замораживаются. Влево: пропуск. Kids входит в Shop и отдельно не выделяется."
+          :value="int(summary.data.shop_swipes_7d_heart + summary.data.shop_swipes_7d_skip)"
+          explain="Решения по карточке за 7 московских суток, включая сегодня. Вправо: сердечко, товар в сохранённом. Влево: пропуск. Kids входит в Shop и отдельно не выделяется."
         >
           <template #sub>
-            Shop: вправо {{ int(summary.data.shop_swipes_7d_heart) }} · влево {{ int(summary.data.shop_swipes_7d_skip) }}<br />
-            Даром: вправо {{ int(summary.data.swipes_7d_take) }} · влево {{ int(summary.data.swipes_7d_skip) }}
+            вправо {{ int(summary.data.shop_swipes_7d_heart) }} · влево {{ int(summary.data.shop_swipes_7d_skip) }}
           </template>
         </StatCard>
-        <StatCard
-          label="Сделки · 7 дней"
-          :value="int(summary.data.deals_7d_completed)"
-          :sub="`заявок ${summary.data.deals_7d_requested} · принято ${summary.data.deals_7d_accepted} · загрузок ${summary.data.items_7d_uploaded}`"
-          explain="Крупная цифра — вещи, реально переданные из рук в руки за 7 дней. Рядом — сколько было заявок «Хочу забрать» и сколько из них хозяйки приняли."
-        />
       </div>
     </AsyncBlock>
 
@@ -221,7 +160,7 @@ function ratioPct(num: number, den: number): string {
             label="Всего пользователей"
             :value="int(audience.data.users_total)"
             :sub="`новых за 7 дней ${audience.data.users_new_7d} · сегодня ${audience.data.users_new_today}`"
-            explain="Живые обычные аккаунты за всё время. Не считаются: наши посевные, учётки CRM, номера команды, модераторы, удалённые и демо-аккаунт для ревью Apple. Регистрация = первый вход по SMS."
+            explain="Живые обычные аккаунты за всё время. Не считаются: учётки CRM, номера команды, модераторы, удалённые и демо-аккаунт для ревью Apple. Регистрация = первый вход по SMS."
           />
           <StatCard wide label="Регистрации по дням · 14 дней" :value="''" explain="Сколько новых людей пришло каждый день, время московское.">
             <LineChart :points="regPoints" />
@@ -260,7 +199,7 @@ function ratioPct(num: number, den: number): string {
         <Section
           title="Гардероб и примерка"
           meta="за всё время"
-          explain="«Чел» — сколько разных людей попробовали фичу хотя бы раз за всё время (посевные и демо не считаются). Примерка вещи — кнопка «Примерить» на карточке вещи, включая бесплатные welcome-примерки. Примерка образа — из гардероба, первая бесплатная. Неудавшиеся примерки с возвратом единицы в счёт не идут."
+          explain="«Чел» — сколько разных людей попробовали фичу хотя бы раз за всё время (демо-аккаунт не считается). Примерка вещи — кнопка «Примерить» на карточке вещи, включая бесплатные welcome-примерки. Примерка образа — из гардероба, первая бесплатная. Неудавшиеся примерки с возвратом единицы в счёт не идут."
         >
           <div class="stat-row">
             <StatCard flat label="Примерка вещи" :value="`${int(audience.data.tryon_item_users)} чел`" :sub="`${int(audience.data.tryon_item_total)} примерок`" />
@@ -338,73 +277,21 @@ function ratioPct(num: number, den: number): string {
       </Section>
     </AsyncBlock>
 
-    <!-- Тренд ликвидности + DAU -->
-    <div class="two-col">
-      <AsyncBlock :block="liquidity" skeleton="chart">
-        <Section
-          title="Ликвидность по дням активации"
-          meta="UTC-когорты"
-          explain="Каждая точка — вещи, прошедшие модерацию в этот день: какой % из них ушёл за 72 часа. Дни здесь по UTC (это исторический формат метрики №1), поэтому на стыке суток может чуть расходиться с карточкой сверху."
-        >
-          <LineChart :points="liqTrend" suffix="%" stroke="var(--give-deep)" />
-        </Section>
-      </AsyncBlock>
-      <AsyncBlock :block="summary" skeleton="chart">
-        <Section
-          v-if="summary.data"
-          title="DAU"
-          :meta="summary.data.tz"
-          explain="Активные люди по дням за 14 дней, сутки московские. Что считается действием и кого не считаем, см. карточку «DAU сегодня»."
-        >
-          <LineChart :points="dauPoints" />
-        </Section>
-      </AsyncBlock>
-    </div>
-
-    <!-- Когорты город × день -->
-    <AsyncBlock :block="liquidity" skeleton="table">
+    <!-- DAU -->
+    <AsyncBlock :block="summary" skeleton="chart">
       <Section
-        title="Когорты 72ч: город × день активации"
-        explain="Строка — город, столбец — день, когда вещь прошла модерацию. В клетке: процент вещей этого дня, ушедших за 72 часа, и «сколько из скольких». Точка = день без активаций."
+        v-if="summary.data"
+        title="DAU"
+        :meta="summary.data.tz"
+        explain="Активные люди по дням за 14 дней, сутки московские. Что считается действием и кого не считаем, см. карточку «DAU сегодня»."
       >
-        <DataTable :columns="cohortColumns" :rows="cohortRows" dense empty="Активаций за 14 дней пока нет.">
-          <template #cell="{ column, value }">
-            <strong v-if="column.key === 'city'">{{ value }}</strong>
-            <template v-else-if="value && typeof value === 'object'">
-              <span class="pct" :class="cohortTone(value as LiquidityRow)">
-                {{ (value as LiquidityRow).liquidity_pct != null ? `${(value as LiquidityRow).liquidity_pct}%` : '·' }}
-              </span>
-              <span class="muted frac">{{ (value as LiquidityRow).handed_over_72h }}/{{ (value as LiquidityRow).items_activated }}</span>
-            </template>
-            <span v-else class="muted">·</span>
-          </template>
-        </DataTable>
+        <LineChart :points="dauPoints" />
       </Section>
     </AsyncBlock>
 
-    <!-- Воронки (entity-joined — честный dropoff) -->
+    <!-- Вход в приложение и SMS -->
     <AsyncBlock :block="funnels" skeleton="chart">
       <template v-if="funnels.data">
-        <div class="two-col">
-          <Section
-            title="Вещь: загрузка → вердикт"
-            :meta="`${funnels.data.days} дн · по item_id`"
-            explain="Судьба загруженных вещей: сколько прошло нейромодерацию в ленту, сколько отклонено, сколько ушло на ручную проверку. Считается по конкретным вещам, поэтому проценты честные."
-          >
-            <FunnelBars :stages="funnels.data.items" bar-color="var(--accent-deep)" />
-          </Section>
-          <Section
-            title="Сделка: заявка → передача"
-            :meta="`${funnels.data.days} дн · по deal_id`"
-            explain="Путь заявки: «Хочу забрать» → хозяйка согласилась → вещь передана. Плашки ниже — почему сделки отвалились (отказ хозяйки, отмена или таймаут, спор)."
-          >
-            <FunnelBars :stages="funnels.data.deals" bar-color="var(--give-deep)" />
-            <div class="attrition">
-              <span v-for="s in funnels.data.deals_attrition" :key="s.key" class="badge">{{ s.label }}: {{ s.count }}</span>
-            </div>
-          </Section>
-        </div>
-
         <div class="two-col">
           <!-- Вход в приложение (P3.5): ряд стоит ВПЛОТНУЮ к SMS-ряду справа, и между ними
                печатается серверная пометка. Иначе первое, что сделает читатель, это поделит
@@ -422,7 +309,7 @@ function ratioPct(num: number, den: number): string {
           <Section
             title="Конверсии-ratio"
             :meta="`агрегаты за ${funnels.data.days} дн, без per-record связи`"
-            explain="Это НЕ воронки: числитель и знаменатель между собой не связаны (SMS-отправка не привязана к конкретному входу, «открытие ленты» — страница из многих вещей). Грубый ориентир «в какую сторону движется», а не точный процент."
+            explain="Это НЕ воронки: числитель и знаменатель между собой не связаны (SMS-отправка не привязана к конкретному входу). Грубый ориентир «в какую сторону движется», а не точный процент."
           >
             <div class="stat-row">
               <StatCard
@@ -430,12 +317,6 @@ function ratioPct(num: number, den: number): string {
                 label="SMS → вход"
                 :value="ratioPct(funnels.data.sms_verified, funnels.data.sms_sent)"
                 :sub="`${funnels.data.sms_verified} из ${funnels.data.sms_sent} отправок`"
-              />
-              <StatCard
-                flat
-                label="Лента → свайп «беру»"
-                :value="ratioPct(funnels.data.swipe_right, funnels.data.feed_loaded)"
-                :sub="`${funnels.data.swipe_right} свайпов на ${funnels.data.feed_loaded} открытий ленты`"
               />
             </div>
           </Section>
@@ -486,25 +367,5 @@ function ratioPct(num: number, den: number): string {
 }
 :deep(tr.muted-row td) {
   color: var(--muted);
-}
-.pct {
-  font-weight: 700;
-  display: block;
-}
-.pct.ok {
-  color: var(--ok);
-}
-.pct.bad {
-  color: var(--bad);
-}
-.frac {
-  display: block;
-  font-size: 11px;
-}
-.attrition {
-  display: flex;
-  gap: var(--s-2);
-  flex-wrap: wrap;
-  margin-top: var(--s-3);
 }
 </style>

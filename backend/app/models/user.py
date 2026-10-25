@@ -12,11 +12,9 @@ from sqlalchemy import (
     Date,
     DateTime,
     Float,
-    Index,
     Integer,
     SmallInteger,
     String,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -43,20 +41,12 @@ def is_admin_phone(phone: str) -> bool:
 class User(Base, IdCreatedMixin):
     __tablename__ = "users"
     __table_args__ = (
-        # D-86: посевной аккаунт не может быть модератором. Инвариант на уровне БД, а не в
-        # сервисе: посевному выдаётся токен доступа из CRM, и если он окажется модератором,
-        # этот токен откроет весь /admin/* — то есть один недосмотр в галочке превращается в
-        # полную выдачу админских прав. Такое стерегут ограничением, а не дисциплиной.
-        CheckConstraint("NOT (is_seed AND is_moderator)", name="ck_users_seed_not_moderator"),
         # D-139 (draft), R-22: админ-строка без роли модератора не должна появиться «из миграции
         # данных» или ручной правки — иначе её логин и пароль ведут в пустоту, а журнал
         # приписывает действия несуществующему оператору.
         CheckConstraint(
             "phone NOT LIKE 'admin:%' OR is_moderator", name="ck_users_admin_phone_is_moderator"
         ),
-        # Волна 0 SWAP 2.0: индекс живёт в базе с давней миграции, а модель о нём не знала —
-        # `alembic check` показывал дрейф. Описан здесь, в базе ничего не меняется.
-        Index("ix_users_seed", "id", postgresql_where=text("is_seed")),
         # SWAP 2.0 (m6): диапазоны мерок и даты; в миграции — NOT VALID + VALIDATE.
         CheckConstraint(
             "birth_day IS NULL OR birth_day BETWEEN 1 AND 31", name="ck_users_birth_day"
@@ -75,48 +65,12 @@ class User(Base, IdCreatedMixin):
     # 80 chars to hold the pseudonymized form `pseudo:{hmac_sha256_hex}` after deletion (D-32).
     phone: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(120))
-    # Pre-computed падежи of the FIRST name (pytrovich, D-48): {dative, genitive, instrumental},
-    # for warm grammatical copy («Написать Ане», «у Лены»). NULL when absent or not confidently
-    # declinable (ambiguous/foreign → nominative fallback). Derived PD → cleared on deletion.
-    name_cases: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    avatar_url: Mapped[str | None] = mapped_column(String(500))
-    # B-04: free-text «о себе», public to deal participants. Capped 120 (UX + 152-ФЗ minimization,
-    # ст.5 ч.1 п.5); column headroom 160. Cleared immediately on account deletion (legal req).
-    bio: Mapped[str | None] = mapped_column(String(160))
-    # Reliability shown to a giver at the accept-gate (D-13). MVP composition:
-    #   rating = clamp(base_ratio − rating_penalty, 1.0, 5.0)
-    # base_ratio = completed/denominator×5 (denominator = deals reaching AGREED), floor 4.0
-    # for <3 such deals. rating_penalty is the running sum of D-22 discrete penalties
-    # (fraud −1.0, cancel −0.1/−0.05) so a recompute on completion never erases a penalty.
-    rating: Mapped[float] = mapped_column(Float, default=5.0, server_default="5.0", nullable=False)
-    rating_penalty: Mapped[float] = mapped_column(
-        Float, default=0.0, server_default="0.0", nullable=False
-    )
-    # Temp-ban from request/accept after a confirmed-fraud dispute (D-22). NULL = not banned.
+    # Временный бан: `ActiveUser` отказывает в платных и записывающих ручках. NULL — не забанен.
     banned_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Moderator flag for /admin/* (D-24). Set out-of-band (seed/CLI); never self-served.
     is_moderator: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
-    # D-86: посевной («сервисный») аккаунт — от его имени владелец публикует вещи, собранные на
-    # услуге выездного расхламления. Заводится ТОЛЬКО из CRM, входа по SMS у него нет: телефон
-    # хранится в формате `seed:{slug}`, который не проходит `normalize_phone` (все буквы
-    # вырезаются, остаток не матчит E.164) — то есть /auth/* для него структурно недостижим.
-    #
-    # Почему не «просто фейковый номер»: e164-похожий плейсхолдер однажды достанется реальному
-    # абоненту, он войдёт по SMS и получит чужой аккаунт с живыми сделками (находка BA-гейта).
-    #
-    # ⚠️ Флаг ВИДЕН пользователю: приложение рисует по нему пометку «сервисный профиль».
-    # Скрытая подмена личности завёрнута legal-гейтом (ст. 152.1 ГК за чужие лица на аватарах +
-    # impersonation в правилах App Store) и PM-гейтом (одна вскрывшаяся подмена на альфе в
-    # полсотни человек стоит доверия ко всему продукту).
-    is_seed: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false", nullable=False
-    )
-    # Пауза посевного аккаунта: новые токены не выдаются и публиковать нельзя, но уже ACTIVE-вещи и
-    # живые сделки донашиваются штатно. Именно поэтому это НЕ `deleted_at`: удаление форсит
-    # открытые вещи в REJECTED и оборвало бы договорённости с реальными людьми.
-    seed_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # §3.3: модель, на которой рендерятся карточки образа дня. S3-ключ — и для своего фото, и
     # для готовой фигуры: они лежат в одном хранилище, поэтому путь до картинки один.
     #
@@ -235,56 +189,14 @@ class User(Base, IdCreatedMixin):
     # анонимного потока (D-60). Пишется не чаще раза в сутки.
     last_app_seen_on: Mapped[date | None] = mapped_column(Date)
 
-    # Баннер «сердечко ≠ заявка» (gates 2026-08-12): показан ли обучающий баннер после первого
-    # успешного свайпа вправо. Server-side, а не AsyncStorage — «once ever» должен пережить
-    # переустановку/второе устройство и не сгорать на общем девайсе (прецедент бага в
-    # mobile store/onboarding.ts). NULL = ещё не видел → мобилка покажет на ближайшем свайпе
-    # вправо (в т.ч. старым юзерам). Backfill миграции: у кого уже была заявка получателем
-    # (deals.receiver_id) — считаем «видел», флоу они очевидно поняли.
-    favorite_hint_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-    # «Корешок» (2026-09-03): подавал ли человек хоть одну заявку «Хочу забрать». Зеркало
-    # `favorite_hint_seen_at` — тот же довод про переустановку и второй телефон, — но ставится
-    # НЕ клиентом по факту показа, а СЕРВЕРОМ в `deal_service.request()` на первой успешной
-    # заявке: клиент по нему решает, показывать ли развёрнутую подсказку на корешке (первый
-    # раз) или короткую (дальше). Отдельного эндпоинта нет — источник события и так на сервере.
-    # NULL = заявок ещё не было. Backfill миграции: у кого есть сделка получателем (любого
-    # статуса) — «видел».
-    request_hint_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-    # D-125: показывали ли ОДИН РАЗ ЗА ЖИЗНЬ полноэкранный анонс «в гардеробе собирается образ
-    # дня». Не путать с `daily_look_revealed_on` ниже: там показ САМОГО образа, раз в сутки, у
-    # человека с полным шкафом; здесь — рассказ о фиче тому, у кого шкаф пустой и образа нет и
-    # быть не может. Отметка серверная, потому что «один раз за жизнь» обязано пережить
-    # переустановку и второй телефон (тот же довод, что у `favorite_hint_seen_at`).
-    daily_look_promo_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-    # ── Онбординг v2 и Shop (08-ui-final §1.6, D-0.29 / D-0.30) ────────────────────────────
-    # Какую версию онбординга человек ПРОШЁЛ: 0 = старый (или никакой), 2 = единый обязательный
-    # проход с магазинами. `GET /users/me` считает `onboarding_required = version < 2 AND
-    # shop_feed_enabled`; `POST /users/me/onboarding/complete` пишет 2 идемпотентно. Серверная
-    # колонка, а не AsyncStorage — обязательный проход обязан пережить переустановку и второй
-    # телефон (тот же довод, что у `favorite_hint_seen_at`).
+    # ── Онбординг ─────────────────────────────────────────────────────────────────────────
+    # Какую версию онбординга человек ПРОШЁЛ: 0 — никакой (или онбординг 1.x), 3 — онбординг 2.0
+    # (`onboarding2_service`, `POST /onboarding/complete` пишет идемпотентно). Серверная колонка,
+    # а не AsyncStorage: обязательный проход обязан пережить переустановку и второй телефон.
     onboarding_version: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
-    # Разовые подсказки (08-ui-final §2.1): тултип на переключатель лент при первом открытии
-    # Shop и тултип диска «Отдать» при первом входе в Даром. NULL = ещё не показывали.
-    shop_switcher_hint_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    free_disc_tip_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26): дефолт `free` у всех
-    # существующих строк — до переворота единственная лента и была Даром; после включения v2
-    # клиент сам ставит `main` (`PUT /users/me/feed-position`). Пока Shop выключен, сервер
-    # не даёт записать ничего, кроме `free`.
-    feed_position: Mapped[str] = mapped_column(
-        String(8), default="free", server_default="free", nullable=False
-    )
 
-    # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
-    # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
-    public_hidden: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false", nullable=False
-    )
     # Account deletion (ст.21, D-33): soft-delete marker. Set by DELETE /users/me; the
     # phone-pseudonymization worker anchors its 30d clock here. Auth is blocked while set.
     # D-120: когда полноэкранный показ образа дня был в последний раз. Дата, а не флаг: экран

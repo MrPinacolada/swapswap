@@ -34,7 +34,6 @@ def _on(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
     monkeypatch.setattr(s, "billing_enabled", True)
     monkeypatch.setattr(s, "access_periods_enabled", True)
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
     monkeypatch.setattr(s, "yookassa_secret_key", "sk-test")
     monkeypatch.setattr(s, "tg_bot_token", "test:token")

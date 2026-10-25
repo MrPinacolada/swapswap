@@ -5,8 +5,8 @@
  * сверяет:
  *   - все поля Pydantic-классов Shop есть в TS-интерфейсах с тем же именем;
  *   - значения PG-enum `ShopProductStatus` совпадают с TS-союзом (верхний регистр);
- *   - `FeedPosition` / `Hint` литералы бэка = TS-литералы;
- *   - новые поля `UserRead` есть в `types/user.ts`;
+ *   - `Position` ленты бэка = TS-литерал;
+ *   - каждое поле `User` мобилки есть в `UserRead`;
  *   - `/favorites/unseen` → `{count}` и favorite → `{unseen_count}` оба читаются парсером;
  *   - терпимый парсер держит РЕАЛЬНУЮ форму ответа бэка (полный объект по схеме).
  *
@@ -21,7 +21,6 @@ import { parseFavoriteEntries } from '../../lib/favoriteEntries';
 import {
   parseProductCard,
   parseProductDetail,
-  parseStoreRead,
   parseUnseenCount,
   SEARCH_HEADER,
 } from '../../lib/shopApi';
@@ -117,23 +116,9 @@ describeIfBackend('schemas/shop.py ↔ types/shop.ts + types/shopApi.ts', () => 
     }
   });
 
-  it('позиция ленты бэка (Literal main|kids) = ShopPosition; feed-position = ServerFeedPosition', () => {
-    const shopApi = readPy('api/shop.py');
-    expect(shopApi).toMatch(/^Position = Literal\["main", "kids"\]$/m);
+  it('позиция ленты бэка (Literal main|kids) = ShopPosition', () => {
+    expect(readPy('api/shop.py')).toMatch(/^Position = Literal\["main", "kids"\]$/m);
     expect(readTs('types/shopApi.ts')).toMatch(/export type ShopPosition = 'main' \| 'kids';/);
-    const user = readPy('schemas/user.py');
-    expect(user).toMatch(/^FeedPosition = Literal\["main", "kids", "free"\]$/m);
-    expect(pyFields(user, 'FeedPositionIn')).toEqual(['position']);
-    expect(readTs('types/shopApi.ts')).toMatch(/export type ServerFeedPosition = 'main' \| 'kids' \| 'free';/);
-    expect(readTs('api/users.ts')).toMatch(/body: JSON\.stringify\(\{ position \}\)/);
-  });
-
-  it('разовые подсказки: Hint бэка = UserHint', () => {
-    const svc = readPy('services/onboarding_service.py');
-    expect(svc).toMatch(/^Hint = Literal\["shop_switcher", "free_disc"\]$/m);
-    expect(readTs('types/shopApi.ts')).toMatch(/export type UserHint = 'shop_switcher' \| 'free_disc';/);
-    expect(readTs('api/users.ts')).toMatch(/`\/users\/me\/hints\/\$\{hint\}\/seen`/);
-    expect(readPy('api/users.py')).toMatch(/"\/users\/me\/hints\/\{hint\}\/seen"/);
   });
 
   it('query-параметры /shop/feed: мобилка шлёт только те имена, что принимает роут', () => {
@@ -170,38 +155,26 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
     expect(readTs('api/shop.ts')).toMatch(/'\/favorites\/seen', \{ method: 'POST' \}/);
   });
 
-  it('новые поля UserRead есть в types/user.ts', () => {
+  it('каждое поле User мобилки есть в UserRead бэка', () => {
     const back = pyFields(readPy('schemas/user.py'), 'UserRead');
     const front = tsFields(readTs('types/user.ts'), 'User');
-    for (const f of [
-      'onboarding_required',
-      'onboarding_existing',
-      'onboarding_needs_city',
-      'onboarding_facts',
-      'hint_shop_switcher_seen',
-      'hint_free_disc_seen',
-      'feed_position',
-    ]) {
-      expect(back).toContain(f);
-      expect(front).toContain(f);
-    }
-    expect(pyFields(readPy('schemas/user.py'), 'OnboardingFacts')).toEqual(['items', 'points', 'deals']);
-    expect(tsFields(readTs('types/user.ts'), 'OnboardingFacts')).toEqual(['items', 'points', 'deals']);
+    expect(front.length).toBeGreaterThan(0);
+    for (const f of front) expect(back).toContain(f);
   });
 
   // Зеркало появилось вместе с экраном 17 (дефект QA-4): `FavoriteEntryRead` /
   // `FavoriteProductRead` → `types/favorite.ts`.
-  it('FavoriteEntryRead → FavoriteEntry: kind / saved_at / item / product', () => {
+  it('FavoriteEntryRead → FavoriteEntry: kind / saved_at / product (Даром выпилен 25.10)', () => {
     const PY = readPy('schemas/favorite.py');
     const TS = readTs('types/favorite.ts') + '\n' + readTs('types/shop.ts');
     const back = pyAllFields(PY, 'FavoriteEntryRead');
     const front = tsFields(TS, 'FavoriteEntry');
-    expect(back).toEqual(['kind', 'saved_at', 'item', 'product']);
+    expect(back).toEqual(['kind', 'saved_at', 'product']);
     for (const f of back) expect(front).toContain(f);
     for (const f of front) expect(back).toContain(f);
-    // `kind` — тот же литеральный союз, что `Literal["item", "product"]` бэка.
-    expect(PY).toMatch(/kind: Literal\["item", "product"\]/);
-    expect(readTs('types/favorite.ts')).toMatch(/kind: 'item' \| 'product';/);
+    // `kind` — тот же литерал, что `Literal["product"]` бэка.
+    expect(PY).toMatch(/kind: Literal\["product"\]/);
+    expect(readTs('types/favorite.ts')).toMatch(/kind: 'product';/);
   });
 
   it('FavoriteProductRead → FavoriteProduct: та же карточка плюс цена на момент сохранения', () => {
@@ -247,7 +220,6 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
       {
         kind: 'product',
         saved_at: '2026-09-21T10:00:00Z',
-        item: null,
         product: {
           ...card,
           saved_price: 8999,
@@ -314,23 +286,5 @@ describe('терпимый парсер держит полный ответ п�
       saved: true,
     };
     expect(parseProductDetail(detail)).toEqual(detail);
-  });
-
-  it('ShopStoreRead: сетка + next_cursor', () => {
-    const store = {
-      id: 3,
-      name: 'магазин',
-      legal_name: null,
-      inn: null,
-      site_url: null,
-      logo_wide_url: 'https://s3/shop/stores/3/logo-wide-abc.png',
-      conditions_text: null,
-      ad_mark_text: null,
-      cities: ['Казань'],
-      products_count: 1,
-      items: [card],
-      next_cursor: 'abc',
-    };
-    expect(parseStoreRead(store)).toEqual(store);
   });
 });

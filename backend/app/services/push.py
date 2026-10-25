@@ -54,8 +54,8 @@ class PushPayload(BaseModel):
     # даже случайно — модель отвергает неизвестное поле при конструировании.
     model_config = ConfigDict(extra="forbid")
 
-    event_type: str  # «deal:requested», «item:moderated:active», «look:tryon_done», …
-    entity_id: int  # deal_id / item_id / look_id — непрозрачен для перевозчика, 0 = сущности нет
+    event_type: str  # «look:tryon_done», «shop:price_drop», «stylist:answered», …
+    entity_id: int  # look_id / product_id / … — непрозрачен для перевозчика, 0 = сущности нет
     # Константа из push_copy.py, и только она. None = data-only конверт (вариант «буква
     # инварианта»: клиент рисует сам).
     title: str | None = None
@@ -123,20 +123,17 @@ class NoTransportProvider:
 # дефолтный канал и вся таксономия («заглушить болтливый чат, не потеряв „тебя выбрали“»)
 # перестанет существовать. Имена зеркалят mobile/src/lib/pushChannels.ts.
 _CHANNEL_BY_PREFIX: tuple[tuple[str, str], ...] = (
-    ("deal:message", "chat"),
     ("feedback:", "chat"),
-    ("deal:", "deal"),
-    ("item:", "items"),
     ("event:", "items"),
-    # Пуши по сохранённому в Shop (05.10): про вещи, как `item:` — тот же канал, новый канал
-    # после первой сборки не завести.
+    # Пуши по сохранённому в Shop (05.10): канал `items` (в приложении «Магазины и события») —
+    # новый канал после первой сборки не завести.
     ("shop:", "items"),
     ("look:", "billing"),
     # Волна 5: готовый коллаж мудборда — результат генерации, как готовая примерка.
     ("mood:", "billing"),
     ("billing:", "billing"),
 )
-_DEFAULT_CHANNEL = "deal"
+_DEFAULT_CHANNEL = "deal"  # «Важное»: id канала вшит в сборку и не меняется
 
 
 def channel_for(event_type: str) -> str:

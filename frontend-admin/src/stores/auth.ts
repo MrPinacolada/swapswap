@@ -94,10 +94,6 @@ export const auth = {
   get isSuperadmin(): boolean {
     return state.me?.is_superadmin === true
   },
-  /** Волна 7 (4.2): Даром выключен на сервере. Только явный `false`: старый бэк поля не шлёт. */
-  get daromOff(): boolean {
-    return state.me?.darom_enabled === false
-  },
   /** Сессия годится только для /enroll-passkey (R-26, R-51). */
   get mustEnrollPasskey(): boolean {
     return state.mustEnroll

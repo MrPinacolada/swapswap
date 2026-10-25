@@ -21,7 +21,6 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
-from app.core.flags import new_accent_open
 from app.models.user import User
 from app.services import (
     entitlements,
@@ -81,7 +80,7 @@ async def _push_one(
     settings = get_settings()
     async with SessionFactory() as session, session.begin():
         user = await session.get(User, user_id)
-        if user is None or not new_accent_open(settings, user_id=user.id, phone=user.phone):
+        if user is None:
             return False
         local = geo.local_now(user.city or today_service.DEFAULT_CITY, now)
         if local.hour != PUSH_HOUR or local.minute >= WINDOW_MIN:

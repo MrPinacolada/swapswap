@@ -11,11 +11,10 @@ import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import type { PhotoFile } from '../../api/items';
+import type { PhotoFile } from '../../types/photo';
 import { detectVision } from '../../api/vision';
 import type { VisualAttrs } from '../../api/vision';
 import { getFavoriteEntries } from '../../api/favorites';
-import { NEW_ACCENT } from '../../lib/newAccent';
 import { track } from '../../lib/telemetry';
 import { addOwnWardrobeItem, getWardrobeCategories } from '../../api/wardrobe';
 import { nativeCameraAvailable } from '../../lib/nativeCamera';
@@ -456,7 +455,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         getWardrobeCategories()
           .then(setCustoms)
           .catch(() => undefined);
-        if (NEW_ACCENT && onImportPress != null) {
+        if (onImportPress != null) {
           getFavoriteEntries()
             .then((e) => setSavedCount(favoriteImportCandidates(favoriteImportRows(e)).length))
             .catch(() => setSavedCount(null));
@@ -670,19 +669,19 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       keyboardBlurBehavior="restore"
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
-      backgroundStyle={NEW_ACCENT ? styles.bg2 : styles.bg}
+      backgroundStyle={styles.bg2}
     >
       {/* 2.0 (холст `AddSheet`): заголовок Golos, как у остальных шторок; снизу ровно безопасная зона. */}
       <BottomSheetView
         style={[
           styles.content,
-          { paddingBottom: NEW_ACCENT ? Math.max(insets.bottom, 16) : insets.bottom + space.lg },
+          { paddingBottom: Math.max(insets.bottom, 16) },
         ]}
       >
-        <Text style={NEW_ACCENT ? styles.title2 : styles.title}>
+        <Text style={styles.title2}>
           {batch.length > 1 ? 'Добавить вещи' : 'Добавить вещь'}
         </Text>
-        {NEW_ACCENT && photo == null && batch.length <= 1 ? (
+        {photo == null && batch.length <= 1 ? (
           <Text style={styles.sub2}>Уберу фон и подпишу вещь, поправить можно потом.</Text>
         ) : null}
 
@@ -742,63 +741,22 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
                 </>
               ) : (
                 <>
-                  {/* Один явный путь плюс две тихие двери — а НЕ три равновесных варианта.
-                      Три захода в это упирались: стопка широких кнопок, сетка плиток, список
-                      строк-карточек. Форма менялась, ошибка оставалась одна: три элемента
-                      одинакового веса читаются как нерешённый вопрос, а человек уже ответил на
-                      него тапом по «Добавить вещь». Шторке нечего переспрашивать — ей надо
-                      назвать один очевидный ответ.
-
-                      Главная — галерея: она берёт до десяти кадров одним заходом, а наполнение
-                      шкафа и есть узкое место продукта (медиана 2 вещи на человека). Камера
-                      добавляет по одной и служит другому сценарию — «вещи передо мной, фото
-                      ещё нет», поэтому стоит рядом, а не вместо.
-
-                      Первой редакцией альтернативы были текстовыми ссылками, и владелец
-                      справедливо сказал: «веса совсем нет». Камера у нас не сноска. Контурные
-                      кнопки в половину ширины дают ей настоящий тач-таргет и настоящий вес, но
-                      иерархию не ломают: заливка против контура читается мгновенно и
-                      однозначно. */}
-                  {NEW_ACCENT ? (
-                    <View>
-                      <SourceRow icon="camera-outline" label="Снять" strong onPress={() => void shoot()} />
-                      <SourceRow icon="image-outline" label="Из галереи" onPress={() => void pick()} />
-                      {onImportPress != null ? (
-                        <SourceRow
-                          icon="heart-outline"
-                          label="Из сохранённого"
-                          count={savedCount}
-                          onPress={() => {
-                            dismiss();
-                            onImportPress();
-                          }}
-                        />
-                      ) : null}
-                    </View>
-                  ) : (
-                  <>
-                  <Button label="Выбрать из галереи" onPress={() => void pick()} />
-                  <View style={styles.altRow}>
-                    <Button
-                      label="Снять фото"
-                      variant="ghost"
-                      onPress={() => void shoot()}
-                      style={styles.altBtn}
-                    />
+                  {/* Холст `AddSheet`: три строки-источника, «Снять» — главная. */}
+                  <View>
+                    <SourceRow icon="camera-outline" label="Снять" strong onPress={() => void shoot()} />
+                    <SourceRow icon="image-outline" label="Из галереи" onPress={() => void pick()} />
                     {onImportPress != null ? (
-                      <Button
-                        label="Из ленты"
-                        variant="ghost"
+                      <SourceRow
+                        icon="heart-outline"
+                        label="Из сохранённого"
+                        count={savedCount}
                         onPress={() => {
                           dismiss();
                           onImportPress();
                         }}
-                        style={styles.altBtn}
                       />
                     ) : null}
                   </View>
-                  </>
-                  )}
                 </>
               )}
             </View>
@@ -908,7 +866,6 @@ function SourceRow({
 }
 
 const styles = StyleSheet.create({
-  bg: { backgroundColor: color.bg },
   bg2: { backgroundColor: color.surface },
   sub2: { marginTop: -6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   srcRow: {
@@ -934,7 +891,6 @@ const styles = StyleSheet.create({
   srcCount: { fontFamily: font.semibold, fontSize: 14, lineHeight: 20, color: color.muted },
   indicator: { backgroundColor: color.line, width: 40 },
   content: { paddingHorizontal: space.gutter, paddingTop: 6, gap: 12 },
-  title: { fontFamily: font.display, fontSize: 20, letterSpacing: -0.5, color: color.ink },
   title2: { fontFamily: font.bold, fontSize: 22, lineHeight: 28, color: color.ink },
   photoRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   photoCol: { gap: 10 },
@@ -958,8 +914,6 @@ const styles = StyleSheet.create({
   // «выбери источник» → «кадр выбран» не двигает ничего ниже.
   // Альтернативы — контурные кнопки в половину ширины под залитой главной. Вес есть, иерархия
   // цела: заливка против контура читается однозначно, и ряд из двух не спорит с одной широкой.
-  altRow: { flexDirection: 'row', gap: 10 },
-  altBtn: { flex: 1 },
   // §3.1 батч-превью: плитки в поток, пять в ряд при десяти кадрах — этого достаточно, превью
   // здесь подтверждение «выбралось то», а не редактор.
   batchGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

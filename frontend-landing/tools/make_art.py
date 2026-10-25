@@ -69,11 +69,6 @@ SPEC: dict[str, dict] = {
         "jpg": 640,
         "sizes": "(max-width: 760px) calc(100vw - 46px), (max-width: 1100px) calc(50vw - 40px), 390px",
     },
-    "panel-hands": {
-        "widths": [400, 640, 900],
-        "jpg": 640,
-        "sizes": "(max-width: 760px) calc(100vw - 46px), (max-width: 1100px) calc(50vw - 40px), 390px",
-    },
     "kids": {
         "widths": [360, 640, 900],
         "jpg": 640,

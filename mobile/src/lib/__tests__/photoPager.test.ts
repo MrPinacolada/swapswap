@@ -48,12 +48,7 @@ describe('ключ ресайкла кадра', () => {
 describe('листалки кадров', () => {
   // Все четыре поверхности, где человек листает фото ОДНОЙ вещи тапом. Список закрытый: пятая
   // появится — её сюда добавит тот, кто её напишет, и заодно прочтёт, почему ключ такой.
-  const PAGERS = [
-    'src/components/feed/SwipeCard.tsx',
-    'src/components/favorites/FavoriteDetailSheet.tsx',
-    'src/components/items/ItemPreviewSheet.tsx',
-    'src/components/deals/DealItemSheet.tsx',
-  ];
+  const PAGERS = ['src/components/feed/SwipeCard.tsx'];
 
   /**
    * Все выражения `recyclingKey={…}` файла. Скобки считаем вручную, а не регуляркой: внутри живут

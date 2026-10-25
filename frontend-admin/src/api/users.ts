@@ -6,7 +6,8 @@ import type { AdminTelegramStats, AdminUserDetail, AdminUserListItem } from '../
 export function listUsers(opts: {
   q?: string
   banned?: boolean
-  seed?: boolean
+  /** Служебные учётки (CRM, модераторы, номера команды) — по умолчанию спрятаны. */
+  staff?: boolean
   /** Только те, до кого бот реально дописывается (ACTIVE + живой chat_id). */
   tg?: boolean
   page?: number
@@ -14,7 +15,7 @@ export function listUsers(opts: {
   const p = new URLSearchParams({ limit: '50', page: String(opts.page ?? 1) })
   if (opts.q) p.set('q', opts.q)
   if (opts.banned) p.set('banned', 'true')
-  if (opts.seed) p.set('seed', 'true')
+  if (opts.staff) p.set('staff', 'true')
   if (opts.tg) p.set('tg', 'true')
   return api<AdminUserListItem[]>(`/admin/users?${p.toString()}`)
 }

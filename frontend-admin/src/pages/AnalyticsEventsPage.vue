@@ -42,8 +42,6 @@ function toggleProps(id: number): void {
 const COLUMNS: Column[] = [
   { key: 'created_at', label: 'Когда', nowrap: true },
   { key: 'event_type', label: 'Событие' },
-  { key: 'item_id', label: 'item', align: 'right' },
-  { key: 'deal_id', label: 'deal', align: 'right' },
   { key: 'session_id', label: 'Сессия' },
   { key: 'props', label: 'props' },
 ]
@@ -51,21 +49,6 @@ const COLUMNS: Column[] = [
 const KNOWN_EVENTS = [
   'sms_sent',
   'sms_verified',
-  'feed_loaded',
-  'swipe_right',
-  'item_uploaded',
-  'item_resubmitted',
-  'item_moderated:active',
-  'item_moderated:rejected',
-  'item_moderated:needs_review',
-  'deal_requested',
-  'deal_accepted',
-  'deal_completed',
-  'deal_declined',
-  'deal_cancelled',
-  'deal_disputed',
-  'post_dispute_opened',
-  'post_dispute_resolved',
   'tryon_started',
   'tryon_succeeded',
   'tryon_failed',
@@ -73,11 +56,9 @@ const KNOWN_EVENTS = [
   'client:session_end',
   'client:screen_view',
   'client:feed_opened',
-  'client:deck_exhausted',
   'client:kids_mode_toggled',
   'client:tap',
   'client:tryon_viewed',
-  'client:undo',
   // Аналитика v2, волны 1–2 (D-183): имена сверены с CLIENT_PROP_SCHEMAS в services/analytics.py.
   'client:episode_start',
   'client:feed_switch',
@@ -85,7 +66,6 @@ const KNOWN_EVENTS = [
   'client:product_open',
   'client:tryon_photo_picked',
   'client:look_tryon_result_viewed',
-  'client:chat_open',
   'client:ota_update',
 ]
 </script>
@@ -102,7 +82,7 @@ const KNOWN_EVENTS = [
         <input
           v-model="typeFilter"
           type="text"
-          placeholder="например deal_completed или client:session_end"
+          placeholder="например sms_verified или client:session_end"
           list="known-events"
         />
       </label>
@@ -122,8 +102,6 @@ const KNOWN_EVENTS = [
           <DataTable :columns="COLUMNS" :rows="events.data" row-key="id">
             <template #cell-created_at="{ row }"><span class="muted">{{ fmtDate(row.created_at) }}</span></template>
             <template #cell-event_type="{ row }"><code class="etype">{{ row.event_type }}</code></template>
-            <template #cell-item_id="{ row }"><span class="muted">{{ row.item_id ?? '—' }}</span></template>
-            <template #cell-deal_id="{ row }"><span class="muted">{{ row.deal_id ?? '—' }}</span></template>
             <template #cell-session_id="{ row }">
               <span class="muted mono">{{ row.session_id ? row.session_id.slice(0, 8) : '—' }}</span>
             </template>

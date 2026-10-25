@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -278,3 +279,29 @@ async def remove_background(ctx: dict[str, Any], wardrobe_item_id: int) -> None:
         packshot=ctx.get("packshot_provider"),
         packshot_timeout_sec=s.bg_removal_packshot_timeout_sec,
     )
+
+
+# D-66 (tester LOW-1): вырезка в PENDING без живой джобы (воркер упал, постановка потерялась) —
+# вечный скелетон «убираем фон…» без выхода (повтор разрешён только из FAILED). Ключ — по
+# updated_at: ручной повтор снова ставит PENDING и двигает updated_at, свежий не свипнется.
+_STUCK_BG_MINUTES = 30
+
+
+async def run_wardrobe_bg_sweep(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) -> int:
+    """Крон: зависшие вырезки фона Шкафа → FAILED, чтобы появился «Повторить». Идемпотентен."""
+    return await sweep_stuck_wardrobe_bg(SessionFactory, minutes=_STUCK_BG_MINUTES)
+
+
+async def sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession], *, minutes: int) -> int:
+    cutoff = datetime.now(UTC) - timedelta(minutes=minutes)
+    swept = 0
+    async with sm() as session, session.begin():
+        rows = await session.scalars(
+            select(WardrobeItem)
+            .where(WardrobeItem.bg_status == BgStatus.PENDING, WardrobeItem.updated_at < cutoff)
+            .with_for_update(skip_locked=True)  # не клоббер живой джобы, дорабатывающей рядом
+        )
+        for wi in rows:
+            wi.bg_status = BgStatus.FAILED
+            swept += 1
+    return swept

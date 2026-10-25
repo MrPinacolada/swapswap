@@ -17,7 +17,6 @@ import { formatTemps, POST_LOOK_COPY, postLookView, slotLabel } from '../../lib/
 import { formatRub, SHOP_COPY } from '../../lib/shopScreen';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
-import { useFeedMode } from '../../store/feedMode';
 import { useToast } from '../../store/toast';
 import { color, font, radius, shadow, space } from '../../theme';
 import type {
@@ -167,11 +166,7 @@ function PushLookScreen() {
           title={LOOK_SCREEN_COPY.emptyTitle}
           body={LOOK_SCREEN_COPY.emptyBody}
           cta={LOOK_SCREEN_COPY.emptyCta}
-          onCta={() => {
-            // Текст выше про ленту Shop: человек мог уйти из неё в Kids или Даром (tester, L-2).
-            useFeedMode.getState().setFeedPosition('main');
-            nav.navigate('Tabs', { screen: 'Feed' });
-          }}
+          onCta={() => nav.navigate('Tabs', { screen: 'Shops' })}
         />
       </Screen>
     );
@@ -326,10 +321,7 @@ function PostLookScreen({ publicId, source }: { publicId: string; source: PostLo
   );
 
   const back = () => nav.goBack();
-  const toFeed = () => {
-    useFeedMode.getState().setFeedPosition('main');
-    nav.navigate('Tabs', { screen: 'Feed' });
-  };
+  const toFeed = () => nav.navigate('Tabs', { screen: 'Shops' });
 
   if (state.kind === 'notFound' || (view && view.available.length === 0)) {
     const gone = state.kind !== 'notFound';

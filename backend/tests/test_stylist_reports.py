@@ -11,7 +11,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import stylist as stylist_api
-from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.admin_audit_log import AdminAuditLog
 from app.models.enums import AdminAuditAction
@@ -26,11 +25,6 @@ SM = async_sessionmaker[AsyncSession]
 
 def _auth(uid: int) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(uid)}"}
-
-
-@pytest.fixture
-def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
 
 
 @pytest.fixture
@@ -103,7 +97,7 @@ async def _report(
 
 
 async def test_report_is_a_snapshot_and_idempotent(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, ops_sent: list[dict[str, Any]]
+    api: httpx.AsyncClient, sm: SM, ops_sent: list[dict[str, Any]]
 ) -> None:
     uid = await _user(sm, "+79990410001")
     aid = await _pair(sm, uid)
@@ -128,7 +122,7 @@ async def test_report_is_a_snapshot_and_idempotent(
 
 
 async def test_body_health_pings_ops_once(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, ops_sent: list[dict[str, Any]]
+    api: httpx.AsyncClient, sm: SM, ops_sent: list[dict[str, Any]]
 ) -> None:
     uid = await _user(sm, "+79990410002")
     aid = await _pair(sm, uid)
@@ -141,7 +135,7 @@ async def test_body_health_pings_ops_once(
 
 
 async def test_only_own_done_answers(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, ops_sent: list[dict[str, Any]]
+    api: httpx.AsyncClient, sm: SM, ops_sent: list[dict[str, Any]]
 ) -> None:
     uid = await _user(sm, "+79990410003")
     other = await _user(sm, "+79990410004")
@@ -154,7 +148,7 @@ async def test_only_own_done_answers(
 
 
 async def test_ten_reports_a_day(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, ops_sent: list[dict[str, Any]]
+    api: httpx.AsyncClient, sm: SM, ops_sent: list[dict[str, Any]]
 ) -> None:
     uid = await _user(sm, "+79990410005")
     answers = [await _pair(sm, uid) for _ in range(reports.PER_DAY + 1)]
@@ -168,7 +162,6 @@ async def test_ten_reports_a_day(
 async def test_snapshot_survives_clear_and_account_deletion(
     api: httpx.AsyncClient,
     sm: SM,
-    accent_on: None,
     ops_sent: list[dict[str, Any]],
     mem_storage: MemoryStorageProvider,
 ) -> None:
@@ -188,7 +181,7 @@ async def test_snapshot_survives_clear_and_account_deletion(
 
 
 async def test_crm_queue_and_resolve_are_audited(
-    api: httpx.AsyncClient, sm: SM, accent_on: None, ops_sent: list[dict[str, Any]]
+    api: httpx.AsyncClient, sm: SM, ops_sent: list[dict[str, Any]]
 ) -> None:
     uid = await _user(sm, "+79990410007")
     mod = await _user(sm, "+79990410008", moderator=True)

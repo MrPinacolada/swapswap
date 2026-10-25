@@ -1,8 +1,9 @@
 """WS-рукопожатие `/ws`: те же правила жизни токена, что у REST (`deps.get_current_user`).
 
 Сверка спеки 2026-09-30 нашла расхождение: рукопожатие проверяло только тип токена, удаление и
-бан. Токен, отозванный бампом `token_version` (выход со всех устройств, отключение учётки), и
-вытесненный посевной токен REST отбивал сразу, а сокет открывал до конца TTL.
+бан. Токен, отозванный бампом `token_version` (выход со всех устройств, отключение учётки), REST
+отбивал сразу, а сокет открывал до конца TTL. Токен посевного аккаунта (D-86) после выпила Даром
+не годится ни для чего — ни в REST, ни в сокете.
 
 `ws_endpoint` зовётся напрямую с поддельным сокетом: ASGI-транспорт тестов WebSocket не держит,
 а проверять здесь нужно ровно решение «пустить или закрыть с 4001».
@@ -16,13 +17,8 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import ws as ws_api
-from app.api.deps import seed_token_key
 from app.core.config import get_settings
-from app.core.security import (
-    create_access_token,
-    create_seed_access_token,
-    decode_access_payload,
-)
+from app.core.security import create_access_token
 from app.models.user import User
 
 
@@ -49,11 +45,21 @@ async def redis() -> Redis:
     await r.aclose()
 
 
-async def _user(
-    sm: async_sessionmaker[AsyncSession], phone: str, *, token_version: int = 0, seed: bool = False
-) -> int:
+async def _handshake(
+    monkeypatch: pytest.MonkeyPatch,
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    token: str,
+) -> _FakeWS:
+    monkeypatch.setattr(ws_api, "SessionFactory", sm)
+    fake = _FakeWS(token)
+    await ws_api.ws_endpoint(fake, token=None, redis=redis)  # type: ignore[arg-type]
+    return fake
+
+
+async def _user(sm: async_sessionmaker[AsyncSession], phone: str, *, token_version: int = 0) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, token_version=token_version, is_seed=seed)
+        u = User(phone=phone, token_version=token_version)
         s.add(u)
         await s.flush()
         return u.id
@@ -88,17 +94,22 @@ async def test_revoked_token_version_is_refused(
     assert fake.closed == 4001 and not fake.accepted
 
 
-async def test_superseded_seed_token_is_refused(
+async def test_seed_claim_is_refused(
     monkeypatch: pytest.MonkeyPatch, sm: async_sessionmaker[AsyncSession], redis: Redis
 ) -> None:
-    """Посевной токен живёт по правилам D-86: действует только последняя выдача."""
-    uid = await _user(sm, "+79995553003", seed=True)
-    old = create_seed_access_token(uid, token_version=0, moderator_id=1)
-    new = create_seed_access_token(uid, token_version=0, moderator_id=1)
-    await redis.set(seed_token_key(uid), decode_access_payload(new)["jti"], ex=600)
+    """Посевной доступ из CRM (D-86) снят вместе с Даром: токен с клеймом `seed`, выданный до
+    выкатки и ещё живой по сроку, сокет не открывает."""
+    import time
 
-    refused = await _handshake(monkeypatch, sm, redis, old)
-    assert refused.closed == 4001 and not refused.accepted
+    import jwt
 
-    accepted = await _handshake(monkeypatch, sm, redis, new)
-    assert accepted.accepted and accepted.closed is None
+    s = get_settings()
+    uid = await _user(sm, "+79995553003")
+    now = int(time.time())
+    token = jwt.encode(
+        {"sub": str(uid), "type": "access", "iat": now, "exp": now + 600, "tv": 0, "seed": 1},
+        s.jwt_secret,
+        algorithm=s.jwt_algorithm,
+    )
+    fake = await _handshake(monkeypatch, sm, redis, token)
+    assert fake.closed == 4001 and not fake.accepted

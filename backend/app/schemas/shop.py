@@ -11,13 +11,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from app.models.enums import ItemSize, LookSlot, ShopProductStatus
-from app.schemas.swipe import SignalFieldsIn, clamped_bool, clamped_int
+from app.schemas.signals import SignalFieldsIn, clamped_bool, clamped_int
 
 #: Имена признаков профиля, которые запрос может зафиксировать (`ShopDecisionIn.fixed`).
 FIXED_FEATURES: frozenset[str] = frozenset(
@@ -427,16 +426,6 @@ class ShopLookApplyIn(BaseModel):
 class ShopLookApplyOut(BaseModel):
     look_id: int
     added: int
-
-
-class ShopMissedRead(BaseModel):
-    """Товар на полке «Мимо» в избранном (05.10): свежий свайп влево в ленте Shop, который можно
-    отменить тапом. Зеркало `MissedItemRead` у вещей Даром, только товар приезжает карточкой."""
-
-    product: ShopProductCard
-    # Когда смахнули (последний раз: повторный скип сдвигает время). Окно возврата считается от
-    # него, как у вещей (`swipe_missed_window_hours`).
-    swiped_left_at: datetime
 
 
 class ShopOutResponse(BaseModel):

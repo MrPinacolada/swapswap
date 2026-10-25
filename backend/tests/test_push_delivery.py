@@ -100,13 +100,12 @@ def test_payload_text_is_optional() -> None:
 
 
 def test_channel_taxonomy_matches_categories() -> None:
-    # Чат отделён от сделок НЕ ради красоты: importance Android-канала после создания
-    # неизменяем, и склейка навсегда лишила бы человека возможности заглушить болтливый чат,
-    # не потеряв «тебя выбрали».
-    assert channel_for("deal:message") == "chat"
+    # Каналы Android вшиты в сборку: importance после создания неизменяем, нового канала не
+    # завести. Сделки и вещи Даром ушли 25.10, а их каналы остались: `deal` — «Важное» по
+    # умолчанию, `items` — магазины и события.
     assert channel_for("feedback:replied") == "chat"
-    assert channel_for("deal:accepted") == "deal"
-    assert channel_for("item:moderated:active") == "items"
+    assert channel_for("stylist:answered") == "deal"
+    assert channel_for("shop:price_drop") == "items"
     assert channel_for("event:cancelled") == "items"
     assert channel_for("look:tryon_done") == "billing"
     assert channel_for("billing:credited") == "billing"
@@ -179,7 +178,7 @@ def _prod(**over: Any) -> Settings:
     base: dict[str, Any] = {
         "environment": "production",
         "jwt_secret": "x" * 64,
-        "item_geo_secret": "y" * 64,
+        "acquisition_ip_hmac_secret": "y" * 64,
         "phone_hash_salt": "z" * 32,
         "sms_dev_mode": False,
         "sms_provider": "dev",

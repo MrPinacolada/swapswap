@@ -23,7 +23,6 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.acquisition_click import AcquisitionClick, AcquisitionDaily
 from app.models.analytics_event import AnalyticsEvent
-from app.models.pickup_request import PickupRequest
 from app.models.user import User
 from app.services import acquisition_service, analytics
 
@@ -176,87 +175,6 @@ async def test_second_login_does_not_restamp(
 
 
 # ── P2.4: метки в заявке с /zaberem ──────────────────────────────────────────────────────────
-
-
-async def test_pickup_request_stores_utm(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
-    r = await api.post(
-        "/pickup-requests",
-        json={
-            "contact_name": "Аня",
-            "phone": "+79990000501",
-            "city": "Казань",
-            "items_estimate": "UP_TO_5",
-            "utm_source": "yandex",
-            "utm_medium": "cpc",
-            "utm_campaign": "zaberem",
-            "utm_term": "вывоз вещей",
-            "click_id": "YCL-1",
-            "click_id_kind": "yclid",
-        },
-    )
-    assert r.status_code == 201, r.text
-    async with sm() as s:
-        row = (await s.scalars(select(PickupRequest))).one()
-        assert row.utm_source == "yandex" and row.utm_campaign == "zaberem"
-        assert row.utm_term == "вывоз вещей"
-        assert row.click_id == "YCL-1" and row.click_id_kind == "yclid"
-
-
-async def test_pickup_request_without_utm_is_not_blocked(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
-    """Отсутствие меток лид НЕ блокирует, а незнакомый вид клик-идентификатора дропает пару —
-    заявка важнее строки в отчёте."""
-    r = await api.post(
-        "/pickup-requests",
-        json={
-            "contact_name": "Оля",
-            "phone": "+79990000502",
-            "city": "Казань",
-            "items_estimate": "UP_TO_5",
-            "click_id": "XYZ",
-            "click_id_kind": "unknown_param",
-        },
-    )
-    assert r.status_code == 201, r.text
-    async with sm() as s:
-        row = (await s.scalars(select(PickupRequest))).one()
-        assert row.utm_source is None
-        assert row.click_id is None and row.click_id_kind is None
-
-
-@pytest.mark.parametrize(
-    "pair",
-    [
-        {"click_id_kind": "yclid"},  # вид без значения
-        {"click_id": "YCL-1"},  # значение без вида
-    ],
-)
-async def test_half_a_click_id_is_never_stored(
-    api: httpx.AsyncClient, sm: async_sessionmaker, pair: dict[str, str]
-) -> None:
-    """Код-ревью 2026-09-07 (L-2): пара «значение + вид» неделима в ОБЕ стороны и в обоих
-    контурах. Раньше клик писал вид без значения (в отчёте появлялась площадка, которой в этом
-    визите не было), а заявка самовывоза - наоборот, значение без вида.
-    """
-    assert (await api.post("/analytics/acquisition", json=pair)).status_code == 204
-    (click,) = await _clicks(sm)
-    assert click.click_id is None and click.click_id_kind is None
-
-    r = await api.post(
-        "/pickup-requests",
-        json={
-            "contact_name": "Ира",
-            "phone": "+79990000503",
-            "city": "Казань",
-            "items_estimate": "UP_TO_5",
-            **pair,
-        },
-    )
-    assert r.status_code == 201, r.text
-    async with sm() as s:
-        row = (await s.scalars(select(PickupRequest))).one()
-        assert row.click_id is None and row.click_id_kind is None
 
 
 # ── P3: публичный pre-auth канал ─────────────────────────────────────────────────────────────

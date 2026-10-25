@@ -14,7 +14,7 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import type { PhotoFile } from '../../api/items';
+import type { PhotoFile } from '../../types/photo';
 import {
   acceptOnboardingPhoto,
   postOnboardingPhoto,

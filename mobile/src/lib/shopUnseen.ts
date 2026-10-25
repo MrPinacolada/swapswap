@@ -28,8 +28,3 @@ export function unseenReduce(count: number, action: UnseenAction): number {
   }
 }
 
-/** Что рисовать на сердце: пусто до 1, число до 99, дальше «99+». */
-export function unseenBadgeLabel(count: number): string | null {
-  if (count <= 0) return null;
-  return count > 99 ? '99+' : String(count);
-}

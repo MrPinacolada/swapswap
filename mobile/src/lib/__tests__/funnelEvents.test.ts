@@ -5,16 +5,13 @@
  * `CLIENT_CLOSED_SCHEMAS`), чат без стороны сделки.
  */
 import {
-  chatOpenProps,
   emptyFeedSwipes,
   feedSwipeProps,
-  freeDeckFeed,
   lookTryOnResultProps,
   OnceLatch,
   openKey,
   PRODUCT_OPEN_SOURCES,
   productOpenProps,
-  shopDeckOpenSource,
   tryOnPhotoPickedProps,
 } from '../funnelEvents';
 
@@ -56,13 +53,6 @@ describe('client:product_open — источник', () => {
 
   it('в props только источник: ни id товара, ни магазина', () => {
     expect(Object.keys(productOpenProps('feed'))).toEqual(['source']);
-  });
-
-  it('колода магазинной ленты: поиск сильнее ленты, без поиска — Shop или Kids', () => {
-    expect(shopDeckOpenSource({ kids: false, searched: false })).toBe('feed');
-    expect(shopDeckOpenSource({ kids: true, searched: false })).toBe('kids');
-    expect(shopDeckOpenSource({ kids: false, searched: true })).toBe('search');
-    expect(shopDeckOpenSource({ kids: true, searched: true })).toBe('search');
   });
 });
 
@@ -135,40 +125,20 @@ describe('client:look_tryon_result_viewed', () => {
   });
 });
 
-describe('client:chat_open — сторона сделки', () => {
-  it('роль уходит как есть', () => {
-    expect(chatOpenProps('giver')).toEqual({ role: 'giver' });
-    expect(chatOpenProps('receiver')).toEqual({ role: 'receiver' });
-  });
-
-  it('роль не известна — события нет (экран ждёт профиль)', () => {
-    expect(chatOpenProps(null)).toBeNull();
-  });
-});
 
 describe('client:session_end — свайпы по лентам', () => {
-  it('пустой заход — нули по всем трём лентам', () => {
-    expect(feedSwipeProps(emptyFeedSwipes())).toEqual({ sw_shop: 0, sw_kids: 0, sw_free: 0 });
+  it('пустой заход — нули по обеим лентам', () => {
+    expect(feedSwipeProps(emptyFeedSwipes())).toEqual({ sw_shop: 0, sw_kids: 0 });
   });
 
   it('ключи — имена лент с префиксом sw_', () => {
-    expect(feedSwipeProps({ shop: 5, kids: 2, free: 9 })).toEqual({
-      sw_shop: 5,
-      sw_kids: 2,
-      sw_free: 9,
-    });
+    expect(feedSwipeProps({ shop: 5, kids: 2 })).toEqual({ sw_shop: 5, sw_kids: 2 });
   });
+
 
   it('новый пустой счётчик — свежий объект, а не общий', () => {
     const a = emptyFeedSwipes();
     a.shop += 1;
     expect(emptyFeedSwipes().shop).toBe(0);
-  });
-
-  it('колода Даром: Kids только в режиме без живого Shop, остальное — free', () => {
-    expect(freeDeckFeed('free')).toBe('free');
-    expect(freeDeckFeed('kids')).toBe('kids');
-    // Shop выключен на сервере: на позиции `main` экран показывает Даром.
-    expect(freeDeckFeed('main')).toBe('free');
   });
 });

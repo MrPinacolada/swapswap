@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from redis.asyncio import Redis
@@ -21,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.config import Settings
-from app.core.flags import new_accent_open
 from app.models.category import Category
 from app.models.enums import LookSlot, WardrobeSourceType
 from app.models.look import Look
@@ -71,12 +70,9 @@ _GROUP_SLOT: dict[str, LookSlot] = {
 
 
 def required(user: User, settings: Settings) -> bool:
-    """Нужен ли человеку онбординг 2.0. Отдельно от `onboarding_required` старого клиента: тот
-    вызывает `complete` с версией 2 и иначе зацикливался бы на онбординге v2 (BA 6, architect)."""
-    return (
-        new_accent_open(settings, user_id=user.id, phone=user.phone)
-        and user.onboarding_version < ONBOARDING_VERSION_2_0
-    )
+    """Нужен ли человеку онбординг 2.0."""
+    _ = settings
+    return user.onboarding_version < ONBOARDING_VERSION_2_0
 
 
 def state_of(user: User) -> dict[str, Any]:
@@ -446,7 +442,7 @@ async def take_daily_slot(redis: Redis, settings: Settings, *, now: datetime) ->
 async def complete(session: AsyncSession, *, user: User) -> None:
     """`POST /onboarding/complete`: версия = 3, шаг `done`. Идемпотентно: повтор не пишет и не
     плодит событие; понижения версии нет."""
-    from app.services import analytics, onboarding_service
+    from app.services import analytics
 
     flipped = await session.scalar(
         update(User)
@@ -463,7 +459,8 @@ async def complete(session: AsyncSession, *, user: User) -> None:
             "onboarding_completed",
             props={
                 "version": ONBOARDING_VERSION_2_0,
-                "existing": onboarding_service.existing(user),
+                # Аккаунт старше суток — «пользовался до переворота» (критерий старого прохода).
+                "existing": user.created_at <= datetime.now(UTC) - timedelta(hours=24),
             },
             actor=user.id,
         )

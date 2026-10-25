@@ -16,9 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.admin_audit_log import AdminAuditLog
-from app.models.category import Category
-from app.models.enums import AdminAuditAction, ItemStatus, TelegramLinkState
-from app.models.item import Item
+from app.models.enums import AdminAuditAction, TelegramLinkState
 from app.models.telegram_link import TelegramLink
 from app.models.user import User
 
@@ -33,48 +31,6 @@ async def _moderator(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
         s.add(u)
         await s.flush()
         return u.id
-
-
-async def _user(
-    sm: async_sessionmaker[AsyncSession],
-    phone: str,
-    *,
-    name: str | None = None,
-    is_seed: bool = False,
-    deleted: bool = False,
-    banned_until: datetime | None = None,
-) -> int:
-    async with sm() as s, s.begin():
-        u = User(
-            phone=phone,
-            name=name,
-            is_seed=is_seed,
-            deleted_at=datetime.now(UTC) if deleted else None,
-            banned_until=banned_until,
-        )
-        s.add(u)
-        await s.flush()
-        return u.id
-
-
-async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
-    async with sm() as s, s.begin():
-        c = Category(key="OUTERWEAR", name="Верхняя одежда", base_price_points=12)
-        s.add(c)
-        await s.flush()
-        return c.id
-
-
-async def _item(
-    sm: async_sessionmaker[AsyncSession], owner: int, cid: int, status: ItemStatus, title: str
-) -> int:
-    async with sm() as s, s.begin():
-        i = Item(
-            owner_id=owner, category_id=cid, photos=["items/a.jpg"], title=title, status=status
-        )
-        s.add(i)
-        await s.flush()
-        return i.id
 
 
 async def _audit(
@@ -106,21 +62,72 @@ async def _banned_until(sm: async_sessionmaker[AsyncSession], uid: int) -> datet
 # ---- Список ----------------------------------------------------------------------------------
 
 
-async def test_list_hides_seed_accounts_until_asked(
+# ---- Карточка --------------------------------------------------------------------------------
+
+
+async def test_detail_unknown_user_404(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Посевных десятки и они наши: в списке живых людей это шум, а не данные."""
-    mod = await _moderator(sm, "+79990000001")
-    live = await _user(sm, "+79990000002", name="Марина")
-    seed = await _user(sm, "+79990000003", name="Посев", is_seed=True)
+    mod = await _moderator(sm, "+79990000050")
+    r = await api.get("/admin/users/999999", headers=_auth(mod))
+    assert r.status_code == 404
 
-    r = await api.get("/admin/users", headers=_auth(mod))
-    assert r.status_code == 200
-    ids = [u["id"] for u in r.json()]
-    assert live in ids and seed not in ids
 
-    r = await api.get("/admin/users?seed=true", headers=_auth(mod))
-    assert seed in [u["id"] for u in r.json()]
+# ---- Бан -------------------------------------------------------------------------------------
+
+
+async def test_moderator_cannot_be_banned(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Бан не выкинул бы модератора из CRM (туда вход по паролю и ключу), зато отнял бы у него
+    приложение. Это всегда промах пальцем, а не намерение."""
+    mod = await _moderator(sm, "+79990000090")
+    other = await _moderator(sm, "+79990000091")
+    r = await api.post(f"/admin/users/{other}/ban", json={"days": 5}, headers=_auth(mod))
+    assert r.status_code == 409 and r.json()["error"] == "cannot_ban_moderator"
+    assert await _audit(sm, other) == []
+
+
+# ---- Telegram-бот: кто подключён и сколько их --------------------------------------------------
+
+
+async def _link(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: int,
+    state: TelegramLinkState,
+    chat_id: int | None,
+) -> None:
+    async with sm() as s, s.begin():
+        s.add(TelegramLink(user_id=user_id, chat_id=chat_id, state=state))
+
+
+async def test_stats_path_does_not_collide_with_user_id(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """`/users/stats/telegram` обязан оставаться отдельным маршрутом: одноуровневый `/users/stats`
+    улетел бы в `{user_id}` и вернул 422 вместо цифр."""
+    mod = await _moderator(sm, "+79990000250")
+    assert (await api.get("/admin/users/stats/telegram", headers=_auth(mod))).status_code == 200
+
+
+async def _user(
+    sm: async_sessionmaker[AsyncSession],
+    phone: str,
+    *,
+    name: str | None = None,
+    deleted: bool = False,
+    banned_until: datetime | None = None,
+) -> int:
+    async with sm() as s, s.begin():
+        u = User(
+            phone=phone,
+            name=name,
+            deleted_at=datetime.now(UTC) if deleted else None,
+            banned_until=banned_until,
+        )
+        s.add(u)
+        await s.flush()
+        return u.id
 
 
 async def test_search_matches_phone_name_and_id(
@@ -156,44 +163,6 @@ async def test_banned_filter_ignores_expired_bans(
     assert active in ids and expired not in ids
 
 
-async def test_list_counts_live_items_not_lifetime(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    mod = await _moderator(sm, "+79990000030")
-    uid = await _user(sm, "+79990000031")
-    cid = await _category(sm)
-    await _item(sm, uid, cid, ItemStatus.ACTIVE, "живая")
-    await _item(sm, uid, cid, ItemStatus.RESERVED, "тоже живая")
-    await _item(sm, uid, cid, ItemStatus.REJECTED, "отклонена")
-
-    r = await api.get(f"/admin/users?q={uid}", headers=_auth(mod))
-    row = r.json()[0]
-    assert row["items_live"] == 2
-    assert row["items_total"] == 3
-
-
-# ---- Карточка --------------------------------------------------------------------------------
-
-
-async def test_detail_shows_items_of_every_status(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """В карточку заходят, когда с человеком что-то не так, и «всё отклонено модерацией» — это
-    как раз ответ, ради которого пришли. Фильтровать до живых значило бы его спрятать."""
-    mod = await _moderator(sm, "+79990000040")
-    uid = await _user(sm, "+79990000041", name="Ольга")
-    cid = await _category(sm)
-    await _item(sm, uid, cid, ItemStatus.ACTIVE, "пальто")
-    await _item(sm, uid, cid, ItemStatus.REJECTED, "запрещёнка")
-
-    r = await api.get(f"/admin/users/{uid}", headers=_auth(mod))
-    assert r.status_code == 200
-    body = r.json()
-    assert body["name"] == "Ольга"
-    assert {i["title"] for i in body["items"]} == {"пальто", "запрещёнка"}
-    assert body["points"] == 0
-
-
 async def test_detail_never_exposes_coordinates(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -209,17 +178,6 @@ async def test_detail_never_exposes_coordinates(
     body = (await api.get(f"/admin/users/{uid}", headers=_auth(mod))).json()
     assert body["city"] == "Казань" and body["district"] == "Вахитовский"
     assert "lat" not in body and "lon" not in body
-
-
-async def test_detail_unknown_user_404(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    mod = await _moderator(sm, "+79990000050")
-    r = await api.get("/admin/users/999999", headers=_auth(mod))
-    assert r.status_code == 404
-
-
-# ---- Бан -------------------------------------------------------------------------------------
 
 
 async def test_ban_sets_deadline_and_writes_audit(
@@ -267,18 +225,6 @@ async def test_ban_term_is_bounded(
         assert r.status_code == 422, days
     assert await _banned_until(sm, uid) is None
     assert await _audit(sm, uid) == []  # отвергнутый бан не оставляет следа в журнале
-
-
-async def test_moderator_cannot_be_banned(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Бан не выкинул бы модератора из CRM (туда вход по паролю и ключу), зато отнял бы у него
-    приложение. Это всегда промах пальцем, а не намерение."""
-    mod = await _moderator(sm, "+79990000090")
-    other = await _moderator(sm, "+79990000091")
-    r = await api.post(f"/admin/users/{other}/ban", json={"days": 5}, headers=_auth(mod))
-    assert r.status_code == 409 and r.json()["error"] == "cannot_ban_moderator"
-    assert await _audit(sm, other) == []
 
 
 async def test_deleted_account_cannot_be_banned(
@@ -333,19 +279,6 @@ async def test_users_section_requires_a_moderator(
     r = await api.post(f"/admin/users/{victim}/ban", json={"days": 3}, headers=_auth(plain))
     assert r.status_code == 403
     assert await _banned_until(sm, victim) is None
-
-
-# ---- Telegram-бот: кто подключён и сколько их --------------------------------------------------
-
-
-async def _link(
-    sm: async_sessionmaker[AsyncSession],
-    user_id: int,
-    state: TelegramLinkState,
-    chat_id: int | None,
-) -> None:
-    async with sm() as s, s.begin():
-        s.add(TelegramLink(user_id=user_id, chat_id=chat_id, state=state))
 
 
 async def test_list_reports_bot_state_per_user(
@@ -414,31 +347,21 @@ async def test_telegram_stats_counts_reach_not_links(
     assert st["active"] == 1
     assert st["blocked"] == 1
     assert st["disabled"] == 1
-    assert st["users_total"] == 5  # четверо + модератор, все живые и не посевные
+    assert st["users_total"] == 5  # четверо + модератор, все живые
 
 
-async def test_telegram_stats_excludes_seed_and_deleted_from_the_denominator(
+async def test_telegram_stats_excludes_deleted_from_the_denominator(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Иначе доля подключений тихо занижается на наших же ботов и на тех, кого уже нет."""
+    """Иначе доля подключений тихо занижается на тех, кого уже нет."""
     mod = await _moderator(sm, "+79990000240")
     real = await _user(sm, "+79990000241")
-    await _user(sm, "+79990000242", is_seed=True)
     await _user(sm, "+79990000243", deleted=True)
     await _link(sm, real, TelegramLinkState.ACTIVE, 4001)
 
     st = (await api.get("/admin/users/stats/telegram", headers=_auth(mod))).json()
     assert st["users_total"] == 2  # живой человек + модератор
     assert st["active"] == 1
-
-
-async def test_stats_path_does_not_collide_with_user_id(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """`/users/stats/telegram` обязан оставаться отдельным маршрутом: одноуровневый `/users/stats`
-    улетел бы в `{user_id}` и вернул 422 вместо цифр."""
-    mod = await _moderator(sm, "+79990000250")
-    assert (await api.get("/admin/users/stats/telegram", headers=_auth(mod))).status_code == 200
 
 
 async def test_telegram_stats_requires_a_moderator(

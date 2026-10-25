@@ -13,7 +13,6 @@ import importlib.util
 import io
 import json
 import time
-import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -45,24 +44,16 @@ from app.models.autopost import (
     AutopostTextTemplate,
     PostLook,
 )
-from app.models.category import Category
-from app.models.deal import Deal
 from app.models.enums import (
     AdminAuditAction,
     AutopostKind,
-    DealSettledBy,
-    DealStatus,
-    ItemCondition,
-    ItemStatus,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
 )
 from app.models.feature_usage import FeatureUsage
-from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
-from app.services import account_service
 from app.services.autopost import (
     geometry,
     gpt_image,
@@ -111,7 +102,8 @@ def _seed_bodies() -> list[tuple[str, str, str]]:
     `e2b7d4c91a53` (та же подмена, что делает её `upgrade`)."""
     base = _load_migration("*_autopost_tg_d175_d176.py", "autopost_migration_db")
     styl = _load_migration("*_autopost_stylist.py", "autopost_stylist_migration_db")
-    return list(styl.with_mood(base.SEED_TEMPLATES))
+    # Шаблоны постов о сделках Даром m20 удаляет, в базе после `upgrade head` их нет.
+    return [t for t in styl.with_mood(base.SEED_TEMPLATES) if t[0] != "deal_done"]
 
 
 @pytest_asyncio.fixture
@@ -167,7 +159,7 @@ def _ok(mid: int = 77) -> Callable[[httpx.Request], httpx.Response]:
 
 
 async def _templates(sm: SM, storage: MemoryStorageProvider, *, legacy: bool = False) -> None:
-    """Сид шаблонов текста §8 + креативы: образ на холсте (`look-scene`, §14) и сделка.
+    """Сид шаблонов текста §8 + креатив образа на холсте (`look-scene`, §14).
     `legacy` — ещё и снятый шаблон со слотами на 3 вещи (`look-3`), выключенный: прежний путь
     рендера и «Другой креатив» на него; в генератор он не попадает (`is_active=False`)."""
     from tests.test_autopost_unit import legacy_geometry
@@ -175,7 +167,7 @@ async def _templates(sm: SM, storage: MemoryStorageProvider, *, legacy: bool = F
     async with sm() as s, s.begin():
         for kind, name, body in _seed_bodies():
             s.add(AutopostTextTemplate(kind=kind, name=name, body=body))
-        for key, kind in (("look-scene", "daily_look"), ("deal-1", "deal_done")):
+        for key, kind in (("look-scene", "daily_look"),):
             geo = json.loads((ASSETS / f"{key}.json").read_text())
             png_key = f"tgpost/templates/{key}.png"
             await storage.put(png_key, (ASSETS / f"{key}.png").read_bytes(), "image/png")
@@ -314,220 +306,6 @@ async def test_recent_notes_for_stylist(sm: SM) -> None:
         ]
 
 
-async def test_deal_never_posted_twice_even_after_reject(sm: SM) -> None:
-    deal_id = await _deal(sm, tag="u1")
-    async with sm() as s, s.begin():
-        s.add(AutopostPost(kind="deal_done", status="rejected", deal_id=deal_id))
-    with pytest.raises(IntegrityError):
-        async with sm() as s, s.begin():
-            s.add(AutopostPost(kind="deal_done", status="draft", deal_id=deal_id))
-
-
-# ── допуск сделок (§4.2) ──────────────────────────────────────────────────────────────────────
-
-
-async def _deal(
-    sm: SM,
-    *,
-    tag: str,
-    city: str = "Казань",
-    settled_by: DealSettledBy = DealSettledBy.RECEIVER,
-    settled_ago: timedelta = timedelta(days=1),
-    photos: list[str] | None = None,
-) -> int:
-    giver = await _user(
-        sm, f"+7999{tag}01", name="Аня Секретная", city=city, district="Ново-Савиновский"
-    )
-    receiver = await _user(sm, f"+7999{tag}02", name="Получательница", city=city)
-    async with sm() as s, s.begin():
-        c = await s.scalar(select(Category).where(Category.key == "OUTERWEAR_JACKETS"))
-        if c is None:
-            c = Category(
-                key="OUTERWEAR_JACKETS", name="Куртки", base_price_points=12, group_key="OUTERWEAR"
-            )
-            s.add(c)
-            await s.flush()
-        it = Item(
-            owner_id=giver,
-            category_id=c.id,
-            photos=["items/p.jpg"] if photos is None else photos,
-            title="Куртка от бабушки Зинаиды с ул. Баумана",
-            status=ItemStatus.HANDED_OVER,
-            condition=ItemCondition.GOOD,
-            price_points=12,
-            district=city,
-            activated_at=NOW - settled_ago - timedelta(days=2),
-        )
-        s.add(it)
-        await s.flush()
-        d = Deal(
-            item_id=it.id,
-            giver_id=giver,
-            receiver_id=receiver,
-            status=DealStatus.COMPLETED,
-            settled_by=settled_by,
-            settled_at=NOW - settled_ago,
-        )
-        s.add(d)
-        await s.flush()
-        return d.id
-
-
-async def _eligible(sm: SM) -> set[int]:
-    async with sm() as s:
-        rows = (await s.execute(service.eligible_deals_query(NOW, get_settings()))).all()
-    return {r[0].id for r in rows}
-
-
-async def _mut_none(sm: SM, deal_id: int) -> None:
-    return None
-
-
-async def _mut_disputed(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.disputed_at = NOW - timedelta(days=2)
-
-
-async def _mut_admin(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.settled_by = DealSettledBy.ADMIN
-
-
-async def _mut_auto_window_open(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.settled_by = DealSettledBy.AUTO
-        d.settled_at = NOW - timedelta(hours=10)
-
-
-async def _mut_auto_window_closed(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.settled_by = DealSettledBy.AUTO
-        d.settled_at = NOW - timedelta(hours=80)
-
-
-async def _mut_post_dispute(sm: SM, deal_id: int) -> None:
-    await _mut_auto_window_closed(sm, deal_id)
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.post_dispute_opened_at = NOW - timedelta(hours=5)
-
-
-async def _set_user(sm: SM, deal_id: int, role: str, **kw: Any) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        u = await s.get(User, d.giver_id if role == "giver" else d.receiver_id)
-        assert u is not None
-        for k, v in kw.items():
-            setattr(u, k, v)
-
-
-async def _mut_giver_deleted(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "giver", deleted_at=NOW)
-
-
-async def _mut_receiver_deleted(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "receiver", deleted_at=NOW)
-
-
-async def _mut_giver_banned(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "giver", banned_until=NOW + timedelta(days=3))
-
-
-async def _mut_receiver_banned(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "receiver", banned_until=NOW + timedelta(days=3))
-
-
-async def _mut_old_ban(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "giver", banned_until=NOW - timedelta(days=3))
-
-
-async def _mut_too_old(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.settled_at = NOW - timedelta(days=6, hours=2)
-
-
-async def _mut_no_photo(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        it = await s.get(Item, d.item_id)
-        assert it is not None
-        it.photos = []
-
-
-async def _mut_city(sm: SM, deal_id: int) -> None:
-    # Город вне списка (`geo.CITY_CENTERS`): Тверь вошла в топ-50 20.10.
-    await _set_user(sm, deal_id, "giver", city="Урюпинск")
-
-
-async def _mut_already_posted(sm: SM, deal_id: int) -> None:
-    async with sm() as s, s.begin():
-        s.add(AutopostPost(kind="deal_done", status="rejected", deal_id=deal_id))
-
-
-async def _mut_giver_cooldown(sm: SM, deal_id: int) -> None:
-    other = await _deal(sm, tag="zz")
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        o = await s.get(Deal, other)
-        assert d is not None and o is not None
-        o.giver_id = d.giver_id
-        s.add(AutopostPost(kind="deal_done", status="published", deal_id=other))
-
-
-async def _mut_seed_giver(sm: SM, deal_id: int) -> None:
-    await _set_user(sm, deal_id, "giver", is_seed=True)
-
-
-@pytest.mark.parametrize(
-    ("mutate", "eligible"),
-    [
-        (_mut_none, True),
-        (_mut_disputed, False),
-        (_mut_admin, False),
-        (_mut_auto_window_open, False),
-        (_mut_auto_window_closed, True),
-        (_mut_post_dispute, False),
-        (_mut_giver_deleted, False),
-        (_mut_receiver_deleted, False),
-        (_mut_giver_banned, False),
-        (_mut_receiver_banned, False),
-        (_mut_old_ban, True),
-        (_mut_too_old, False),
-        (_mut_no_photo, False),
-        (_mut_city, False),
-        (_mut_already_posted, False),
-        (_mut_giver_cooldown, False),
-        (_mut_seed_giver, True),  # посевные не исключаются (владелец 07.10)
-    ],
-)
-async def test_deal_eligibility(sm: SM, mutate: Any, eligible: bool) -> None:
-    deal_id = await _deal(sm, tag="e1")
-    await mutate(sm, deal_id)
-    assert (deal_id in await _eligible(sm)) is eligible
-
-
-async def test_deal_not_completed_is_skipped(sm: SM) -> None:
-    deal_id = await _deal(sm, tag="e2")
-    async with sm() as s, s.begin():
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        d.status = DealStatus.GIVER_CONFIRMED
-    assert deal_id not in await _eligible(sm)
-
-
 # ── генерация ─────────────────────────────────────────────────────────────────────────────────
 
 
@@ -575,58 +353,6 @@ async def test_generate_daily_look_without_weather_fails_visibly(
     assert post.fail_reason and "погоды" in post.fail_reason
 
 
-async def test_generate_deal_post_whitelist(
-    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
-) -> None:
-    await _templates(sm, mem_storage)
-    await mem_storage.put("items/p.jpg", _jpeg(), "image/jpeg")
-    deal_id = await _deal(sm, tag="g1")
-    created = await service.generate_deal_posts(
-        sm, _deps(redis_client, mem_storage), get_settings(), now=NOW, notify=False
-    )
-    assert [p.deal_id for p in created] == [deal_id]
-    post = created[0]
-    assert post.status == "draft", post.fail_reason
-    # Копия фото вещи — в приватном префиксе (security L-1), креатив — в публичном.
-    assert post.source_photo_key and post.source_photo_key.startswith("autopost-src/deals/")
-    assert not is_public_key(post.source_photo_key)
-    assert post.image_key and is_public_key(post.image_key)
-    assert post.source_photo_key in mem_storage.store
-    # Белый список: в данных только ключи реестра, в тексте ни имени, ни названия, ни района.
-    assert set(post.data["values"]) <= placeholders.names(AutopostKind.DEAL_DONE)
-    blob = json.dumps(post.data, ensure_ascii=False) + post.text
-    for leak in (
-        "Аня",
-        "Секретная",
-        "Получательница",
-        "Зинаиды",
-        "Баумана",
-        "Ново-Савиновский",
-        "+7999",
-    ):
-        assert leak not in blob
-
-
-async def test_deal_drafts_capped_per_day(
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(get_settings(), "autopost_deal_drafts_per_day", 2)
-    await _templates(sm, mem_storage)
-    await mem_storage.put("items/p.jpg", _jpeg(), "image/jpeg")
-    newest = []
-    for i, ago in enumerate((3, 1, 2)):
-        newest.append((ago, await _deal(sm, tag=f"c{i}", settled_ago=timedelta(days=ago))))
-    created = await service.generate_deal_posts(
-        sm, _deps(redis_client, mem_storage), get_settings(), now=NOW, notify=False
-    )
-    want = [d for _ago, d in sorted(newest)][:2]  # новые первыми
-    assert [p.deal_id for p in created] == want
-
-
 # ── CRM: контракт §11 ─────────────────────────────────────────────────────────────────────────
 
 
@@ -645,18 +371,26 @@ async def crm(
     yield api, mod, enq
 
 
-async def _draft(
-    sm: SM, storage: MemoryStorageProvider, *, kind: str = "deal_done", deal_id: int | None = None
-) -> int:
+async def _draft(sm: SM, storage: MemoryStorageProvider, *, kind: str = "daily_look") -> int:
     await storage.put("tgpost/posts/x.jpg", _jpeg(), "image/jpeg")
     async with sm() as s, s.begin():
+        # Кнопка поста-образа ведёт на снимок образа (`public_id`), без него пост не уходит.
+        pl = PostLook(
+            public_id=service.new_public_id(),
+            for_date=date(2026, 10, 9),
+            temps={},
+            members=[],
+            title="Образ дня",
+        )
+        s.add(pl)
+        await s.flush()
         p = AutopostPost(
             kind=kind,
             status="draft",
-            text="Казань: ещё одна вещь нашла новую хозяйку.",
-            data={"values": {"city": "Казань", "category": "куртка"}},
+            text="Образ на сегодня: джемпер, юбка и ботильоны.",
+            data={"values": {"items": "джемпер, юбка и ботильоны"}},
             image_key="tgpost/posts/x.jpg",
-            deal_id=deal_id,
+            post_look_id=pl.id,
             for_date=date(2026, 10, 9) if kind == "daily_look" else None,
         )
         s.add(p)
@@ -691,13 +425,13 @@ async def test_placeholders_and_template_crud(
 ) -> None:
     api, mod, _ = crm
     h = _auth(mod)
-    r = await api.get("/admin/autopost/placeholders?kind=deal_done", headers=h)
+    r = await api.get("/admin/autopost/placeholders?kind=daily_look", headers=h)
     assert r.status_code == 200
-    assert {p["name"] for p in r.json()} == placeholders.names(AutopostKind.DEAL_DONE)
+    assert {p["name"] for p in r.json()} == placeholders.names(AutopostKind.DAILY_LOOK)
 
     r = await api.post(
         "/admin/autopost/text-templates",
-        json={"kind": "deal_done", "name": "x", "body": "{{city}} рядом", "is_active": True},
+        json={"kind": "daily_look", "name": "x", "body": "{{items}} рядом", "is_active": True},
         headers=h,
     )
     assert r.status_code == 422
@@ -706,12 +440,12 @@ async def test_placeholders_and_template_crud(
 
     r = await api.post(
         "/admin/autopost/text-templates",
-        json={"kind": "deal_done", "name": "Тест", "body": "<b>{{city}}</b>: вещь нашла хозяйку"},
+        json={"kind": "daily_look", "name": "Тест", "body": "<b>Образ дня</b>: {{items}}"},
         headers=h,
     )
     assert r.status_code == 201, r.text
     t = r.json()
-    assert t["placeholders"] == ["city"] and t["updated_by"] == "Модератор Оля"
+    assert t["placeholders"] == ["items"] and t["updated_by"] == "Модератор Оля"
 
     r = await api.patch(
         f"/admin/autopost/text-templates/{t['id']}", json={"archived": True}, headers=h
@@ -744,134 +478,12 @@ async def test_template_edit_needs_superadmin(
     other = await _user(sm, "+79990008002", is_moderator=True)
     r = await api.post(
         "/admin/autopost/text-templates",
-        json={"kind": "deal_done", "name": "x", "body": "{{city}}"},
+        json={"kind": "daily_look", "name": "x", "body": "{{items}}"},
         headers=_auth(other),
     )
     assert r.status_code == 403
     user = await _user(sm, "+79990008003")
     assert (await api.get("/admin/autopost/posts", headers=_auth(user))).status_code == 403
-
-
-async def test_image_subtitle_edit(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """Владелец 12.10: правка текста поста в картинку не попадала. Подпись под вещами — своё
-    поле: по умолчанию фраза стилиста с заглавной, правка модератора, пустая — без строки,
-    сброс — снова фраза стилиста. Одна строка, без разметки, тот же линт, что у текста поста."""
-    api, mod, _ = crm
-    h = _auth(mod)
-    pid = await _draft(sm, mem_storage, kind="daily_look")
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.data = {"values": {"mood": "выглядишь дорого и без усилий"}}
-    post = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
-    assert post["image_subtitle"] == "Выглядишь дорого и без усилий"
-    assert post["image_subtitle_edited"] is False
-
-    url = f"/admin/autopost/posts/{pid}/image-subtitle"
-    r = await api.put(url, json={"subtitle": "  Тебе к лицу   бордовый ", "version": 1}, headers=h)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["image_subtitle"] == "Тебе к лицу бордовый" and body["image_subtitle_edited"]
-    assert body["version"] == 2
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None and gpt_image_state.image_subtitle(row) == "Тебе к лицу бордовый"
-
-    r = await api.put(url, json={"subtitle": "", "version": 2}, headers=h)
-    assert r.status_code == 200 and r.json()["image_subtitle"] is None
-    r = await api.put(url, json={"reset": True, "version": 3}, headers=h)
-    assert r.json()["image_subtitle"] == "Выглядишь дорого и без усилий"
-    assert r.json()["image_subtitle_edited"] is False
-
-    for bad, code in (
-        ("две\nстроки", "autopost_subtitle_bad"),
-        ("<b>жирно</b>", "autopost_subtitle_bad"),
-        ("а" * 91, "autopost_subtitle_long"),
-        ("вещь — ушла", "autopost_banned_word"),
-    ):
-        r = await api.put(url, json={"subtitle": bad, "version": 4}, headers=h)
-        assert r.status_code == 422 and r.json()["error"] == code, (bad, r.text)
-    r = await api.put(url, json={"subtitle": "ок", "version": 1}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
-
-    deal = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="sub1"))
-    deal_post = (await api.get(f"/admin/autopost/posts/{deal}", headers=h)).json()
-    assert deal_post["image_subtitle"] is None
-    r = await api.put(
-        f"/admin/autopost/posts/{deal}/image-subtitle",
-        json={"subtitle": "x", "version": 1},
-        headers=h,
-    )
-    assert r.status_code == 409 and r.json()["error"] == "autopost_not_look"
-
-
-async def test_post_flow_approve_version_reject(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    api, mod, enq = crm
-    h = _auth(mod)
-    deal_id = await _deal(sm, tag="f1")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-
-    r = await api.get(f"/admin/autopost/posts/{pid}", headers=h)
-    assert r.status_code == 200
-    post = r.json()
-    assert post["deal"]["city"] == "Казань" and post["flags"] == {"account_deleted": False}
-    assert post["image_url"] == "memory://tgpost/posts/x.jpg"
-
-    r = await api.patch(
-        f"/admin/autopost/posts/{pid}", json={"text": "Вещь — ушла", "version": 1}, headers=h
-    )
-    assert r.status_code == 422 and r.json()["error"] == "autopost_banned_word"
-    r = await api.patch(
-        f"/admin/autopost/posts/{pid}", json={"text": "<b>Казань</b>", "version": 1}, headers=h
-    )
-    assert r.status_code == 200 and r.json()["version"] == 2
-
-    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
-    assert r.json()["details"] == {"version": 2}
-
-    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 2}, headers=h)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["status"] == "approved" and body["decided_by"] == "Модератор Оля"
-    sched = datetime.fromisoformat(body["scheduled_for"])
-    msk = sched.astimezone(UTC) + scheduling.MSK
-    assert 9 <= msk.hour < 21 or (msk.hour, msk.minute) == (21, 0)
-    assert enq and enq[-1][0] == pid and enq[-1][1] == body["version"]
-
-    r = await api.get("/admin/autopost/posts?status=approved,publishing", headers=h)
-    assert r.status_code == 200 and r.json()["total"] == 1
-    r = await api.get("/admin/autopost/posts?status=approved,bogus", headers=h)
-    assert r.status_code == 422
-
-    r = await api.post(
-        f"/admin/autopost/posts/{pid}/unapprove", json={"version": body["version"]}, headers=h
-    )
-    assert r.status_code == 200 and r.json()["status"] == "draft"
-    v = r.json()["version"]
-    await mem_storage.put("autopost-src/deals/c.jpg", _jpeg(), "image/jpeg")
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.source_photo_key = "autopost-src/deals/c.jpg"
-    r = await api.post(
-        f"/admin/autopost/posts/{pid}/reject",
-        json={"reason": "фото с лицом", "version": v},
-        headers=h,
-    )
-    assert r.status_code == 200
-    assert r.json()["status"] == "rejected" and r.json()["fail_reason"] == "фото с лицом"
-    # Копия фото и креатив отказной публикации удаляются (privacy §6.4).
-    assert "autopost-src/deals/c.jpg" not in mem_storage.store
-    assert "tgpost/posts/x.jpg" not in mem_storage.store
 
 
 async def test_approved_daily_look_waits_for_nine(
@@ -1039,7 +651,6 @@ async def test_generate_endpoint_conflict_and_flag_gates_only_crons(
     assert r.status_code == 409 and r.json()["error"] == "autopost_day_taken"
     # Кроны с выключенным флагом ничего не делают (до `_deps` не доходят — ctx пустой).
     assert await autopost_worker.autopost_generate_daily({}) == "disabled"
-    assert await autopost_worker.autopost_generate_deals({}) == 0
 
 
 async def test_regenerate_creative_layout_mismatch(
@@ -1077,42 +688,11 @@ async def test_regenerate_creative_layout_mismatch(
     assert r.status_code == 422 and r.json()["error"] == "autopost_creative_layout_mismatch"
 
 
-async def test_regenerate_without_ids_picks_other_text(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    api, mod, _ = crm
-    await _templates(sm, mem_storage)
-    pid = await _draft(sm, mem_storage)
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        first = await s.scalar(
-            select(AutopostTextTemplate.id).where(AutopostTextTemplate.kind == "deal_done")
-        )
-        assert row is not None
-        row.text_template_id = first
-        row.data = {
-            "values": service.deal_values(
-                city="Казань",
-                category_key="OUTERWEAR_JACKETS",
-                activated_at=NOW - timedelta(days=3),
-                settled_at=NOW,
-            )
-        }
-    r = await api.post(
-        f"/admin/autopost/posts/{pid}/regenerate", json={"version": 1}, headers=_auth(mod)
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["text_template_id"] != first and r.json()["status"] == "draft"
-    assert "{{" not in r.json()["text"]
-
-
 # ── отправка (§5) ─────────────────────────────────────────────────────────────────────────────
 
 
 async def _approved(
-    sm: SM, storage: MemoryStorageProvider, *, at: datetime, kind: str = "deal_done"
+    sm: SM, storage: MemoryStorageProvider, *, at: datetime, kind: str = "daily_look"
 ) -> int:
     pid = await _draft(sm, storage, kind=kind)
     async with sm() as s, s.begin():
@@ -1133,7 +713,7 @@ async def test_send_ok(
     seen = _fake_tg(monkeypatch, _ok(101))
     out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
     assert out == "ok" and len(seen) == 1
-    assert b"utm_campaign=deal_done" in seen[0].content
+    assert b"utm_campaign=daily_look" in seen[0].content
     async with sm() as s:
         row = await s.get(AutopostPost, pid)
         assert row is not None
@@ -1195,7 +775,7 @@ async def test_send_respects_two_hour_gap(
     async with sm() as s, s.begin():
         s.add(
             AutopostPost(
-                kind="deal_done", status="published", published_at=NOW - timedelta(minutes=30)
+                kind="zodiac_look", status="published", published_at=NOW - timedelta(minutes=30)
             )
         )
     pid = await _approved(sm, mem_storage, at=NOW - timedelta(minutes=1))
@@ -1298,48 +878,6 @@ async def test_tick_expires_daily_look_at_end_of_day(
 # ── удаление аккаунта (§4.3) ──────────────────────────────────────────────────────────────────
 
 
-async def test_account_deletion_rejects_pending_deal_posts(
-    sm: SM, mem_storage: MemoryStorageProvider
-) -> None:
-    deal_id = await _deal(sm, tag="a1")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    await mem_storage.put("autopost-src/deals/c.jpg", _jpeg(), "image/jpeg")
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.source_photo_key = "autopost-src/deals/c.jpg"
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        giver = d.giver_id
-    await account_service.delete_account(sm, user_id=giver, storage=mem_storage)
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        assert row.status == "rejected" and row.fail_reason == "account_deleted"
-        assert row.source_photo_key is None and row.image_key is None
-    assert "autopost-src/deals/c.jpg" not in mem_storage.store
-
-
-async def test_published_deal_post_flags_deleted_account(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    api, mod, _ = crm
-    deal_id = await _deal(sm, tag="a2")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.status = "published"
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        giver = d.giver_id
-    await account_service.delete_account(sm, user_id=giver, storage=mem_storage)
-    r = await api.get(f"/admin/autopost/posts/{pid}", headers=_auth(mod))
-    assert r.json()["status"] == "published" and r.json()["flags"] == {"account_deleted": True}
-
-
 # ── приложение: /post-looks (§6.3) ────────────────────────────────────────────────────────────
 
 
@@ -1418,13 +956,6 @@ def test_analytics_allowlist_has_post_look_events() -> None:
 # ── ревью 07.10: удалённая/забаненная отдающая, сгорание, порядок дня, лок, проверки ─────────
 
 
-async def _giver_of(sm: SM, deal_id: int) -> int:
-    async with sm() as s:
-        d = await s.get(Deal, deal_id)
-        assert d is not None
-        return d.giver_id
-
-
 async def _with_src(sm: SM, storage: MemoryStorageProvider, pid: int, status: str) -> None:
     await storage.put("autopost-src/deals/c.jpg", _jpeg(), "image/jpeg")
     async with sm() as s, s.begin():
@@ -1432,194 +963,6 @@ async def _with_src(sm: SM, storage: MemoryStorageProvider, pid: int, status: st
         assert row is not None
         row.status = status
         row.source_photo_key = "autopost-src/deals/c.jpg"
-
-
-async def test_account_deletion_rejects_failed_deal_post(
-    sm: SM, mem_storage: MemoryStorageProvider
-) -> None:
-    """Security M-1: `failed` тоже снимается — иначе «Повторить» вернул бы его в очередь."""
-    deal_id = await _deal(sm, tag="a3")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    await _with_src(sm, mem_storage, pid, "failed")
-    await account_service.delete_account(
-        sm, user_id=await _giver_of(sm, deal_id), storage=mem_storage
-    )
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        assert row.status == "rejected" and row.fail_reason == "account_deleted"
-        assert row.source_photo_key is None and row.image_key is None
-    assert "autopost-src/deals/c.jpg" not in mem_storage.store
-    assert "tgpost/posts/x.jpg" not in mem_storage.store
-
-
-async def test_retry_and_approve_refuse_gone_giver(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """Security M-1 / tester M-1: удалённая (минуя `on_account_deleted` — гонка) или забаненная
-    отдающая → 409 `autopost_account_deleted` и на «Повторить», и на «Опубликовать»."""
-    api, mod, enq = crm
-    h = _auth(mod)
-    deal_id = await _deal(sm, tag="a4")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    await _mut_giver_banned(sm, deal_id)
-    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_account_deleted"
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.status = "failed"
-    await _set_user(sm, deal_id, "giver", banned_until=None, deleted_at=NOW)
-    r = await api.post(f"/admin/autopost/posts/{pid}/retry", headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_account_deleted"
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None and row.status == "failed" and row.scheduled_for is None
-    assert enq == []
-
-
-async def test_send_rejects_post_of_gone_giver(
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen = _fake_tg(monkeypatch, _ok())
-    deal_id = await _deal(sm, tag="a5")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    await _with_src(sm, mem_storage, pid, "approved")
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.scheduled_for = NOW - timedelta(minutes=1)
-    await _mut_giver_deleted(sm, deal_id)
-    out = await service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
-    assert out == "account_deleted" and seen == []
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        assert row.status == "rejected" and row.fail_reason == "account_deleted"
-        assert row.source_photo_key is None and row.image_key is None
-    assert "autopost-src/deals/c.jpg" not in mem_storage.store
-    assert "tgpost/posts/x.jpg" not in mem_storage.store
-
-
-async def test_generator_rechecks_giver_before_commit(
-    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
-) -> None:
-    """Гонка: сделку выбрали, потом аккаунт удалили — черновик не пишется, файлов не остаётся."""
-    await _templates(sm, mem_storage)
-    await mem_storage.put("items/p.jpg", _jpeg(), "image/jpeg")
-    deal_id = await _deal(sm, tag="a6")
-    async with sm() as s:
-        rows = (await s.execute(service.eligible_deals_query(NOW, get_settings()))).all()
-    assert [r[0].id for r in rows] == [deal_id]
-    await _mut_giver_deleted(sm, deal_id)
-    deal, item, category_key, city = rows[0]
-    post = await service._make_deal_post(
-        sm, _deps(redis_client, mem_storage), deal, item, category_key, str(city)
-    )
-    assert post is None
-    async with sm() as s:
-        assert await s.scalar(select(AutopostPost.id)) is None
-    assert not [k for k in mem_storage.store if k.startswith(("autopost-src/", "tgpost/posts/"))]
-
-
-async def test_tick_expires_stale_deal_posts_with_files(
-    sm: SM, mem_storage: MemoryStorageProvider, redis_client: Redis, autopost_on: None
-) -> None:
-    """Security M-2: пост о сделке, не ушедший за 7 дней, сгорает вместе с копией фото."""
-    old_ids = []
-    for status in ("draft", "failed", "approved"):
-        pid = await _draft(sm, mem_storage)
-        key = f"autopost-src/deals/{status}.jpg"
-        img = f"tgpost/posts/{status}.jpg"
-        await mem_storage.put(key, _jpeg(), "image/jpeg")
-        await mem_storage.put(img, _jpeg(), "image/jpeg")
-        async with sm() as s, s.begin():
-            row = await s.get(AutopostPost, pid)
-            assert row is not None
-            row.status, row.source_photo_key, row.image_key = status, key, img
-            row.created_at = NOW - timedelta(days=7, hours=1)
-            row.scheduled_for = NOW + timedelta(days=1) if status == "approved" else None
-        old_ids.append(pid)
-    fresh = await _draft(sm, mem_storage)
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, fresh)
-        assert row is not None
-        row.created_at = NOW - timedelta(days=6)
-    stats = await service.tick(sm, redis_client, mem_storage, get_settings(), now=NOW)
-    assert stats["deals_expired"] == 3
-    async with sm() as s:
-        for pid in old_ids:
-            row = await s.get(AutopostPost, pid)
-            assert row is not None and row.status == "expired"
-            assert row.source_photo_key is None and row.image_key is None
-            assert row.scheduled_for is None
-        row = await s.get(AutopostPost, fresh)
-        assert row is not None and row.status == "draft"
-    assert not [k for k in mem_storage.store if k.startswith("autopost-src/")]
-
-
-async def test_deal_waits_for_daily_look_until_three(
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Tester M-2: образ дня D в черновике — сделка дня D не уходит до 15:00, переезжает на +2 ч;
-    после 15:00 уходит без образа."""
-    seen = _fake_tg(monkeypatch, _ok())
-    d = scheduling.msk_date(NOW) + timedelta(days=1)
-    async with sm() as s, s.begin():
-        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d))
-    at11 = scheduling.msk_at(d, 11)
-    pid = await _approved(sm, mem_storage, at=at11)
-    out = await service.send_post(
-        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at11
-    )
-    assert out == "waiting_look" and seen == []
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None and row.status == "approved"
-        assert row.scheduled_for == scheduling.msk_at(d, 13)
-    at14 = scheduling.msk_at(d, 14)
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.scheduled_for = at14
-    out = await service.send_post(
-        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at14
-    )
-    assert out == "waiting_look"
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None and row.scheduled_for == scheduling.msk_at(d, 15)  # не позже 15:00
-    at15 = scheduling.msk_at(d, 15)
-    out = await service.send_post(
-        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at15
-    )
-    assert out == "ok" and len(seen) == 1
-
-
-async def test_approved_deal_never_before_eleven(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    api, mod, _ = crm
-    deal_id = await _deal(sm, tag="a7")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    r = await api.post(
-        f"/admin/autopost/posts/{pid}/approve", json={"version": 1}, headers=_auth(mod)
-    )
-    assert r.status_code == 200, r.text
-    msk = datetime.fromisoformat(r.json()["scheduled_for"]).astimezone(UTC) + scheduling.MSK
-    assert (msk.hour, msk.minute) >= (11, 0)
 
 
 async def test_concurrent_sends_publish_one_per_slot(
@@ -1636,7 +979,7 @@ async def test_concurrent_sends_publish_one_per_slot(
     # Настоящее «сейчас»: интервал меряется от `published_at`, который пишется по часам.
     at = datetime.now(UTC)
     first = await _approved(sm, mem_storage, at=at)
-    second = await _approved(sm, mem_storage, at=at)
+    second = await _approved(sm, mem_storage, at=at, kind="zodiac_look")
     async with sm() as holder:
         await holder.execute(select(func.pg_advisory_xact_lock(service.SEND_LOCK_KEY)))
         task = asyncio.create_task(
@@ -1654,48 +997,6 @@ async def test_concurrent_sends_publish_one_per_slot(
         row = await s.get(AutopostPost, second)
         assert row is not None and row.status == "approved"
         assert row.scheduled_for is not None and row.scheduled_for > at
-
-
-async def test_send_locks_giver_before_post(
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Дедлок «отправка ↔ удаление аккаунта» (tester + security LOW): удаление держит строку
-    отдающей и потом берёт её посты. Отправка обязана ждать на строке отдающей, НЕ держа лок
-    поста: иначе `NOWAIT` ниже упадёт (а без него Postgres поймал бы дедлок)."""
-    seen = _fake_tg(monkeypatch, _ok())
-    deal_id = await _deal(sm, tag="a8")
-    giver_id = await _giver_of(sm, deal_id)
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    await _with_src(sm, mem_storage, pid, "approved")
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.scheduled_for = NOW - timedelta(minutes=1)
-    async with sm() as holder:
-        user = await holder.get(User, giver_id, with_for_update=True)  # как delete_account
-        assert user is not None
-        task = asyncio.create_task(
-            service.send_post(sm, redis_client, mem_storage, get_settings(), post_id=pid)
-        )
-        await asyncio.sleep(0.3)
-        assert not task.done()  # ждёт строку отдающей
-        locked = await holder.scalar(
-            select(AutopostPost.id).where(AutopostPost.id == pid).with_for_update(nowait=True)
-        )
-        assert locked == pid  # строка поста свободна: отправка её ещё не брала
-        keys = await service.on_account_deleted(holder, giver_id)
-        user.deleted_at = NOW
-        await holder.commit()
-    assert keys
-    assert await task == "skip" and seen == []
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        assert row.status == "rejected" and row.fail_reason == "account_deleted"
 
 
 async def test_retry_daily_look_after_its_day_is_refused(
@@ -1724,8 +1025,8 @@ async def test_regenerate_runs_post_text_check(
     pid = await _draft(sm, mem_storage)
     async with sm() as s, s.begin():
         # Шаблон в обход CRM-проверки: так бывает со старой строкой или длинным значением.
-        t = AutopostTextTemplate(kind="deal_done", name="длинный", body="{{city}}: " + "а" * 1100)
-        bad = AutopostTextTemplate(kind="deal_done", name="сосед", body="{{city}}: отдала соседке")
+        t = AutopostTextTemplate(kind="daily_look", name="длинный", body="{{items}}: " + "а" * 1100)
+        bad = AutopostTextTemplate(kind="daily_look", name="сосед", body="{{items}}: у соседки")
         s.add_all([t, bad])
         await s.flush()
         ids = (t.id, bad.id)
@@ -1739,7 +1040,7 @@ async def test_regenerate_runs_post_text_check(
     async with sm() as s:
         row = await s.get(AutopostPost, pid)
         assert row is not None and row.version == 1
-        assert row.text == "Казань: ещё одна вещь нашла новую хозяйку."
+        assert row.text == "Образ на сегодня: джемпер, юбка и ботильоны."
 
 
 async def test_post_looks_rate_limited(
@@ -2028,26 +1329,6 @@ async def test_packshot_failure_redo_and_conflicts(
         f"/admin/autopost/posts/{post.id}/packshot", json={"version": body["version"]}, headers=h
     )
     assert r.status_code == 200 and jobs == []
-
-
-async def test_packshot_disabled_and_deal_post(
-    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    api, mod, jobs = ps_crm
-    h = _auth(mod)
-    post = await _look_draft(sm, mem_storage, redis_client)
-    monkeypatch.setattr(get_settings(), "bg_removal_packshot_enabled", False)
-    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_packshot_disabled"
-    assert jobs == []
-    deal_post = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="pk1"))
-    r = await api.get(f"/admin/autopost/posts/{deal_post}", headers=h)
-    assert r.json()["packshot_ready"] is True  # у сделки пэкшотов нет — одобрять можно
 
 
 class _BarrierSM:
@@ -2573,76 +1854,6 @@ async def test_cutout_fallback_keeps_white_packshot(
     assert all((m["packshot_w"], m["packshot_h"]) == (200, 260) for m in body["look"]["members"])
 
 
-async def test_legacy_slot_template_has_no_layout(
-    ps_crm: tuple[httpx.AsyncClient, int, list[tuple[int, int, str]]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    packshot_on: None,
-) -> None:
-    """«Другой креатив» на шаблон со слотами: сцены нет, раскладка не нужна, `layout_ready`
-    совпадает с `packshot_ready`; редактор отвечает 409. У сделки — тоже 409."""
-    api, mod, jobs = ps_crm
-    h = _auth(mod)
-    await _templates(sm, mem_storage, legacy=True)
-    await _shop(sm, mem_storage)
-    post = await service.generate_daily_look(
-        sm,
-        _deps(redis_client, mem_storage),
-        get_settings(),
-        now=scheduling.msk_at(scheduling.msk_date(NOW), 7, 9),
-        notify=False,
-    )
-    assert post is not None and post.status == "draft", post and post.fail_reason
-    r = await api.post(f"/admin/autopost/posts/{post.id}/packshot", json={"version": 1}, headers=h)
-    assert await _run_jobs_bg(sm, mem_storage, jobs, _FakePackshot(), _FakeBg()) == ["done"] * 3
-    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
-    assert body["layout_ready"] is True and body["scene"] is not None
-    async with sm() as s, s.begin():
-        legacy = await s.scalar(
-            select(AutopostCreativeTemplate).where(AutopostCreativeTemplate.key == "look-3")
-        )
-        assert legacy is not None
-        legacy.is_active = True
-        legacy_id = legacy.id
-        row = await s.get(AutopostPost, post.id)
-        assert row is not None
-        old_scene = row.scene_key
-    assert old_scene and old_scene in mem_storage.store
-    r = await api.post(
-        f"/admin/autopost/posts/{post.id}/regenerate",
-        json={"creative_template_id": legacy_id, "version": body["version"]},
-        headers=h,
-    )
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["scene"] is None and body["packshot_ready"] is True and body["layout_ready"] is True
-    assert all(m["auto"] is None for m in body["look"]["members"])
-    async with sm() as s:
-        row = await s.get(AutopostPost, post.id)
-        assert row is not None and row.scene_key is None
-    assert old_scene not in mem_storage.store
-    r = await api.patch(
-        f"/admin/autopost/posts/{post.id}/layout",
-        json={"version": body["version"], "items": []},
-        headers=h,
-    )
-    assert r.status_code == 409 and r.json()["error"] == "autopost_layout_unsupported"
-    r = await api.post(
-        f"/admin/autopost/posts/{post.id}/approve", json={"version": body["version"]}, headers=h
-    )
-    assert r.status_code == 200, r.text
-    deal_post = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="ly1"))
-    r = await api.post(
-        f"/admin/autopost/posts/{deal_post}/layout/reset", json={"version": 1}, headers=h
-    )
-    assert r.status_code == 409 and r.json()["error"] == "autopost_layout_unsupported"
-    assert (await api.get(f"/admin/autopost/posts/{deal_post}", headers=h)).json()[
-        "layout_ready"
-    ] is True
-
-
 async def test_out_of_turn_daily_cap(
     crm: tuple[httpx.AsyncClient, int, list[Any]],
     sm: SM,
@@ -2769,11 +1980,11 @@ async def test_out_of_turn_sends_now_and_never_expires(
     api, mod, enq = crm
     # Соседний пост одобрен на завтра 09:00, а другой только что ушёл в канал (пауза 2 ч).
     tomorrow9 = scheduling.msk_at(scheduling.msk_date(NOW) + timedelta(days=1), 9)
-    neighbour = await _approved(sm, mem_storage, at=tomorrow9)
+    neighbour = await _approved(sm, mem_storage, at=tomorrow9, kind="zodiac_look")
     async with sm() as s, s.begin():
         s.add(
             AutopostPost(
-                kind="deal_done",
+                kind="zodiac_look",
                 status="published",
                 published_at=datetime.now(UTC) - timedelta(minutes=5),
                 tg_message_id=1,
@@ -2812,25 +2023,6 @@ async def test_out_of_turn_sends_now_and_never_expires(
     async with sm() as s:
         row = await s.get(AutopostPost, stale)
         assert row is not None and row.status == "draft"
-
-
-async def test_deal_does_not_wait_for_out_of_turn_look(
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen = _fake_tg(monkeypatch, _ok())
-    d = scheduling.msk_date(NOW) + timedelta(days=1)
-    async with sm() as s, s.begin():
-        s.add(AutopostPost(kind="daily_look", status="draft", for_date=d, out_of_turn=True))
-    at11 = scheduling.msk_at(d, 11)
-    pid = await _approved(sm, mem_storage, at=at11)
-    out = await service.send_post(
-        sm, redis_client, mem_storage, get_settings(), post_id=pid, now=at11
-    )
-    assert out == "ok" and len(seen) == 1
 
 
 # ── стилист (§13): Opus собирает образ и пишет настроение ─────────────────────────────────────
@@ -3441,81 +2633,6 @@ async def _upload(
     )
 
 
-async def test_custom_image_upload_replace_clear_and_conflicts(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    api, mod, _ = crm
-    h = _auth(mod)
-    deal_id = await _deal(sm, tag="i1")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-
-    r = await _upload(api, h, pid, 1, _custom_png())
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["image_custom"] is True and body["version"] == 2
-    key1 = body["image_url"].removeprefix("memory://")
-    assert key1.startswith("tgpost/posts/") and key1 != "tgpost/posts/x.jpg"
-    assert is_public_key(key1) and mem_storage.store[key1][:2] == b"\xff\xd8"  # стал JPEG
-    assert "tgpost/posts/x.jpg" in mem_storage.store  # собранный лежит под своей
-    r = await api.get(f"/admin/autopost/posts/{pid}", headers=h)
-    assert r.json()["image_url"] == f"memory://{key1}" and r.json()["image_custom"] is True
-
-    # Повтор заменяет прежнюю свою картинку, её файл удаляется.
-    r = await _upload(api, h, pid, 2, _jpeg((5, 5, 200)), name="b.jpg", mime="image/jpeg")
-    assert r.status_code == 200, r.text
-    key2 = r.json()["image_url"].removeprefix("memory://")
-    assert key2 != key1 and key2 in mem_storage.store and key1 not in mem_storage.store
-
-    # Чужая версия — 409, файлы не тронуты.
-    r = await _upload(api, h, pid, 2, _custom_png())
-    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
-    assert key2 in mem_storage.store
-    # Не картинка — 422 с причиной, пост не тронут.
-    r = await _upload(api, h, pid, 3, b"definitely not a picture")
-    assert r.status_code == 422 and r.json()["error"] == "autopost_image_invalid"
-    assert "картинка" in r.json()["message"]
-    # Больше потолка — 422 `photo_too_large` (потолок опущен, чтобы не гонять 8 МБ).
-    cap = get_settings().max_photo_bytes
-    monkeypatch.setattr(get_settings(), "max_photo_bytes", 100)
-    r = await _upload(api, h, pid, 3, _custom_png())
-    assert r.status_code == 422 and r.json()["error"] == "photo_too_large"
-    monkeypatch.setattr(get_settings(), "max_photo_bytes", cap)
-    assert (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()["version"] == 3
-
-    # «Вернуть собранный»: файл своей удалён, собранный на месте, без перерисовки.
-    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
-    assert r.status_code == 200, r.text
-    assert r.json()["image_custom"] is False and r.json()["version"] == 4
-    assert r.json()["image_url"] == "memory://tgpost/posts/x.jpg"
-    assert key2 not in mem_storage.store and "tgpost/posts/x.jpg" in mem_storage.store
-    # Повторный «Вернуть» без своей картинки ничего не меняет.
-    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 4}, headers=h)
-    assert r.status_code == 200 and r.json()["version"] == 4
-
-    # Опубликованный пост своей картинки не принимает и не снимает.
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, pid)
-        assert row is not None
-        row.status = "published"
-    r = await _upload(api, h, pid, 4, _custom_png())
-    assert r.status_code == 409 and r.json()["error"] == "autopost_bad_status"
-    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 4}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_bad_status"
-
-    async with sm() as s:
-        reasons = list(
-            await s.scalars(
-                select(AdminAuditLog.reason)
-                .where(AdminAuditLog.action == AdminAuditAction.AUTOPOST_POST_IMAGE)
-                .order_by(AdminAuditLog.id)
-            )
-        )
-    assert reasons == ["custom", "custom", "restore"]
-
-
 async def test_custom_image_skips_look_gates(
     crm: tuple[httpx.AsyncClient, int, list[Any]],
     sm: SM,
@@ -3570,29 +2687,6 @@ async def test_custom_image_skips_look_gates(
     assert r.json()["image_custom"] is False and r.json()["packshot_ready"] is False
 
 
-async def test_reject_deletes_custom_image_of_deal(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """§15.2: у сделки своя картинка живёт как креатив — уходит вместе с отказом."""
-    api, mod, _ = crm
-    h = _auth(mod)
-    deal_id = await _deal(sm, tag="i2")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    r = await _upload(api, h, pid, 1, _custom_png())
-    assert r.status_code == 200, r.text
-    key = r.json()["image_url"].removeprefix("memory://")
-    r = await api.post(
-        f"/admin/autopost/posts/{pid}/reject", json={"reason": "не то", "version": 2}, headers=h
-    )
-    assert r.status_code == 200 and r.json()["image_url"] is None
-    assert key not in mem_storage.store and "tgpost/posts/x.jpg" not in mem_storage.store
-    async with sm() as s:
-        row = await s.get(AutopostPost, pid)
-        assert row is not None and row.custom_image_key is None and row.image_key is None
-
-
 async def test_custom_image_goes_to_telegram(
     crm: tuple[httpx.AsyncClient, int, list[Any]],
     sm: SM,
@@ -3625,57 +2719,6 @@ async def test_custom_image_goes_to_telegram(
     assert custom in seen[1].content and built not in seen[1].content
 
 
-async def test_photos_zip_look_and_deal(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-) -> None:
-    """§15.6: ZIP с фото вещей в порядке состава и пэкшотами; фото, которого нет, пропускается;
-    у сделки — копия фото вещи в любом статусе; пустой состав — 404."""
-    api, mod, _ = crm
-    h = _auth(mod)
-    post = await _look_draft(sm, mem_storage, redis_client)
-    async with sm() as s:
-        pl = await s.get(PostLook, post.post_look_id)
-        assert pl is not None
-        ids = [int(m["product_id"]) for m in pl.members]
-    assert len(ids) == 3
-    # У второй вещи готов пэкшот; у третьей фото не достать (картинок у товара не осталось).
-    shot_key = f"tgpost/packshots/{post.id}/{ids[1]}.png"
-    await mem_storage.put(shot_key, _png(), "image/png")
-    async with sm() as s, s.begin():
-        row = await s.get(AutopostPost, post.id)
-        assert row is not None
-        row.packshots = {str(ids[1]): {"status": "done", "key": shot_key, "attempts": 1}}
-        p3 = await s.get(ShopProduct, ids[2])
-        assert p3 is not None
-        p3.pictures = []
-    r = await api.get(f"/admin/autopost/posts/{post.id}/photos.zip", headers=h)
-    assert r.status_code == 200, r.text
-    assert r.headers["content-type"] == "application/zip"
-    assert r.headers["content-disposition"] == f'attachment; filename="post-{post.id}.zip"'
-    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
-        assert zf.namelist() == [
-            f"1-{ids[0]}.jpg",
-            f"2-{ids[1]}.jpg",
-            f"2-{ids[1]}-packshot.png",
-        ]
-        assert zf.read(f"1-{ids[0]}.jpg")[:2] == b"\xff\xd8"
-        assert zf.read(f"2-{ids[1]}-packshot.png") == _png()
-
-    deal_id = await _deal(sm, tag="z1")
-    pid = await _draft(sm, mem_storage, deal_id=deal_id)
-    r = await api.get(f"/admin/autopost/posts/{pid}/photos.zip", headers=h)
-    assert r.status_code == 404 and r.json()["error"] == "autopost_photos_missing"
-    await _with_src(sm, mem_storage, pid, "rejected")  # любой статус, не только живой
-    r = await api.get(f"/admin/autopost/posts/{pid}/photos.zip", headers=h)
-    assert r.status_code == 200, r.text
-    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
-        assert zf.namelist() == ["1-deal.jpg"] and zf.read("1-deal.jpg") == _jpeg()
-
-
 # ── §15: перепроверка tester 08.10 (перенесено из scratch-прогона гейта) ────────────────────
 
 
@@ -3685,44 +2728,6 @@ async def _set(sm: SM, pid: int, **fields: Any) -> None:
         assert row is not None
         for k, v in fields.items():
             setattr(row, k, v)
-
-
-async def test_clear_in_approved_deal_without_built_creative_409(
-    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM, mem_storage: MemoryStorageProvider
-) -> None:
-    """Coordinator check 1a: deal, approved, custom on, image_key gone -> 409 autopost_no_image,
-    post untouched (still approved, custom still there, file still in storage)."""
-    api, mod, _ = crm
-    h = _auth(mod)
-    pid = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="qa1"))
-    r = await _upload(api, h, pid, 1, _custom_png())
-    assert r.status_code == 200, r.text
-    key = r.json()["image_url"].removeprefix("memory://")
-    r = await api.post(f"/admin/autopost/posts/{pid}/approve", json={"version": 2}, headers=h)
-    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
-    await _set(sm, pid, image_key=None)
-    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_no_image", r.text
-    body = (await api.get(f"/admin/autopost/posts/{pid}", headers=h)).json()
-    assert body["status"] == "approved" and body["image_custom"] is True and body["version"] == 3
-    assert key in mem_storage.store
-
-
-async def test_clear_in_draft_without_built_creative_200(
-    crm: tuple[httpx.AsyncClient, int, list[Any]], sm: SM, mem_storage: MemoryStorageProvider
-) -> None:
-    """Coordinator: in draft clear has no conditions even without image_key."""
-    api, mod, _ = crm
-    h = _auth(mod)
-    pid = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="qa2"))
-    r = await _upload(api, h, pid, 1, _custom_png())
-    assert r.status_code == 200, r.text
-    key = r.json()["image_url"].removeprefix("memory://")
-    await _set(sm, pid, image_key=None)
-    r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 2}, headers=h)
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == "draft" and r.json()["image_custom"] is False
-    assert r.json()["image_url"] is None and key not in mem_storage.store
 
 
 async def test_clear_in_approved_look_with_ready_packshots_stays_approved(
@@ -3780,49 +2785,6 @@ async def test_clear_in_approved_look_rendered_but_layout_stale_409(
     )
     r = await api.post(f"/admin/autopost/posts/{pid}/image/clear", json={"version": 3}, headers=h)
     assert r.status_code == 409 and r.json()["error"] == "autopost_layout_required", r.text
-
-
-async def test_photos_zip_skips_non_image_bytes(
-    crm: tuple[httpx.AsyncClient, int, list[Any]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    autopost_on: None,
-) -> None:
-    """Coordinator check 5: junk bytes behind a preview key / deal copy never land in the ZIP."""
-    api, mod, _ = crm
-    h = _auth(mod)
-    post = await _look_draft(sm, mem_storage, redis_client)
-    async with sm() as s:
-        pl = await s.get(PostLook, post.post_look_id)
-        assert pl is not None
-        ids = [int(m["product_id"]) for m in pl.members]
-        prods = {
-            p.id: p
-            for p in await s.scalars(
-                __import__("sqlalchemy").select(ShopProduct).where(ShopProduct.id.in_(ids))
-            )
-        }
-    # Product 1: preview bytes are an HTML error page; product 2: packshot only, preview junk too.
-    for pid in ids[:2]:
-        entry = service._preview_entry(prods[pid])
-        assert entry is not None
-        await mem_storage.put(str(entry["preview_key"]), b"<html>503 from CDN</html>", "text/html")
-    shot_key = f"tgpost/packshots/{post.id}/{ids[1]}.png"
-    await mem_storage.put(shot_key, _png(), "image/png")
-    await _set(
-        sm, post.id, packshots={str(ids[1]): {"status": "done", "key": shot_key, "attempts": 1}}
-    )
-    r = await api.get(f"/admin/autopost/posts/{post.id}/photos.zip", headers=h)
-    assert r.status_code == 200, r.text
-    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
-        assert zf.namelist() == [f"2-{ids[1]}-packshot.png", f"3-{ids[2]}.jpg"]
-    # Deal: junk at the copy -> nothing to pack -> 404.
-    pid = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="qa3"))
-    await _with_src(sm, mem_storage, pid, "draft")
-    await mem_storage.put("autopost-src/deals/c.jpg", b"GIF89a-not-allowed", "image/gif")
-    r = await api.get(f"/admin/autopost/posts/{pid}/photos.zip", headers=h)
-    assert r.status_code == 404 and r.json()["error"] == "autopost_photos_missing", r.text
 
 
 def test_image_ext_by_magic() -> None:
@@ -3940,81 +2902,6 @@ async def _gpt_row(sm: SM, post_id: int) -> AutopostPost:
         row = await s.get(AutopostPost, post_id)
         assert row is not None
         return row
-
-
-async def test_gpt_image_button_gates(
-    gpt_crm: tuple[httpx.AsyncClient, int, list[tuple[int, str]]],
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    redis_client: Redis,
-    gpt_on: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """§16.6: 409 `unavailable` с причиной (выключено, чужое качество), только образ дня, 409
-    `busy` при `pending`, 429 `autopost_quota` сверх потолка дня; 4xx провайдера — `failed` без
-    строки расхода и без возврата квоты (запрос был)."""
-    api, mod, jobs = gpt_crm
-    h = _auth(mod)
-    s = get_settings()
-    post = await _look_draft(sm, mem_storage, redis_client)
-    url = f"/admin/autopost/posts/{post.id}/gpt-image"
-
-    monkeypatch.setattr(s, "autopost_gpt_image_enabled", False)
-    r = await api.post(url, json={"version": 1}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_unavailable"
-    assert "AUTOPOST_GPT_IMAGE_ENABLED" in r.json()["message"]
-    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
-    assert body["gpt_image"] is None and body["gpt_image_reason"] and body["version"] == 1
-    monkeypatch.setattr(s, "autopost_gpt_image_enabled", True)
-    monkeypatch.setattr(s, "autopost_gpt_image_quality", "ultra")
-    r = await api.post(url, json={"version": 1}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_unavailable"
-    assert "качество" in r.json()["message"]
-    monkeypatch.setattr(s, "autopost_gpt_image_quality", "high")
-    # Сделка — не образ дня; в карточке кнопка закрыта причиной.
-    deal_post = await _draft(sm, mem_storage, deal_id=await _deal(sm, tag="g1"))
-    r = await api.post(
-        f"/admin/autopost/posts/{deal_post}/gpt-image", json={"version": 1}, headers=h
-    )
-    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_unsupported"
-    body = (await api.get(f"/admin/autopost/posts/{deal_post}", headers=h)).json()
-    assert body["gpt_image"] is None and body["gpt_image_reason"]
-    # Чужая версия — 409 раньше всего остального.
-    r = await api.post(url, json={"version": 9}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_version_conflict"
-    assert jobs == [] and await redis_client.get(ratelimit.autopost_gpt_image_key()) is None
-
-    # Запуск: `pending` с меткой, задача в медиа-очереди, аудит `gpt`, квота списана.
-    monkeypatch.setattr(s, "autopost_gpt_images_per_day", 1)
-    r = await api.post(url, json={"version": 1}, headers=h)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["gpt_image"]["status"] == "pending" and body["gpt_image"]["error"] is None
-    assert body["gpt_image"]["started_at"] and body["gpt_image_reason"] is None
-    assert body["image_custom"] is False and body["version"] == 2
-    assert len(jobs) == 1 and jobs[0][0] == post.id and len(jobs[0][1]) == 32
-    assert await redis_client.get(ratelimit.autopost_gpt_image_key()) == "1"
-    r = await api.post(url, json={"version": 2}, headers=h)
-    assert r.status_code == 409 and r.json()["error"] == "autopost_gpt_image_busy"
-
-    monkeypatch.setattr(gpt_image, "generate", _FakeGpt(exc=gpt_image.GptImageError("http_400")))
-    assert await _run_gpt(sm, mem_storage, redis_client, jobs) == ["failed"]
-    body = (await api.get(f"/admin/autopost/posts/{post.id}", headers=h)).json()
-    assert body["gpt_image"]["status"] == "failed" and body["gpt_image"]["error"] == "http_400"
-    assert body["image_custom"] is False and await _gpt_usage(sm) == []
-    assert body["image_url"] == f"memory://{post.image_key}"  # креатив шаблона на месте
-    r = await api.post(url, json={"version": body["version"]}, headers=h)
-    assert r.status_code == 429 and r.json()["error"] == "autopost_quota"
-    assert "картинок GPT" in r.json()["message"]
-    async with sm() as s_:
-        reasons = list(
-            await s_.scalars(
-                select(AdminAuditLog.reason).where(
-                    AdminAuditLog.action == AdminAuditAction.AUTOPOST_POST_IMAGE
-                )
-            )
-        )
-    assert reasons == ["gpt"]
 
 
 async def test_gpt_image_enqueue_failure_refunds_quota(

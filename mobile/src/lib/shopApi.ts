@@ -20,14 +20,12 @@ import type {
   ShopFeedQuery,
   ShopFilters,
   ShopFilterWithout,
-  ShopMissed,
   ShopProductAttrs,
   ShopProductDetail,
   ShopRelaxChip,
   ShopSearchParsed,
   ShopSku,
   ShopStoreDetailBrief,
-  ShopStoreRead,
   ShopWardrobeResponse,
 } from '../types/shopApi';
 
@@ -363,25 +361,6 @@ export function parseProductDetail(raw: unknown): ShopProductDetail {
   };
 }
 
-export function parseStoreRead(raw: unknown): ShopStoreRead {
-  const r = obj(raw);
-  const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
-  return {
-    id: int(r.id),
-    name: str(r.name) ?? '',
-    legal_name: str(r.legal_name),
-    inn: str(r.inn),
-    site_url: str(r.site_url),
-    logo_wide_url: str(r.logo_wide_url),
-    conditions_text: str(r.conditions_text),
-    ad_mark_text: str(r.ad_mark_text),
-    cities: strList(r.cities),
-    products_count: Math.max(int(r.products_count, items.length), 0),
-    items,
-    next_cursor: str(r.next_cursor),
-  };
-}
-
 /** Пресеты цены по умолчанию (спек §2.3): сервер их тоже шлёт, но старый ответ без поля не должен
  * оставить секцию «Цена» пустой. */
 export const DEFAULT_PRICE_PRESETS: readonly number[] = [2000, 5000, 10000];
@@ -532,15 +511,6 @@ export function parsePostLook(raw: unknown): PostLook | null {
         ? { w: sceneW, h: sceneH }
         : null,
   };
-}
-
-export function parseShopMissed(raw: unknown): ShopMissed[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((x) => obj(x))
-    .filter((r) => r.product != null && typeof r.swiped_left_at === 'string')
-    .map((r) => ({ product: parseProductCard(r.product), swiped_left_at: r.swiped_left_at as string }))
-    .filter((m) => m.product.id > 0);
 }
 
 export function parseUnseenCount(raw: unknown): number {

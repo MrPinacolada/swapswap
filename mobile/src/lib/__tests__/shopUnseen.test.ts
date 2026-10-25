@@ -2,7 +2,7 @@
  * Счётчик непросмотренных сохранённых товаров (D-0.21): растёт от сохранения, гаснет входом на
  * вкладку, сервер всегда побеждает локальную догадку.
  */
-import { unseenBadgeLabel, unseenReduce } from '../shopUnseen';
+import { unseenReduce } from '../shopUnseen';
 
 describe('unseenReduce', () => {
   it('растёт на favorite: оптимистично +1, потом точное число с сервера', () => {
@@ -30,12 +30,3 @@ describe('unseenReduce', () => {
   });
 });
 
-describe('unseenBadgeLabel', () => {
-  it('пусто до единицы, число до 99, дальше «99+»', () => {
-    expect(unseenBadgeLabel(0)).toBeNull();
-    expect(unseenBadgeLabel(-1)).toBeNull();
-    expect(unseenBadgeLabel(2)).toBe('2');
-    expect(unseenBadgeLabel(99)).toBe('99');
-    expect(unseenBadgeLabel(120)).toBe('99+');
-  });
-});

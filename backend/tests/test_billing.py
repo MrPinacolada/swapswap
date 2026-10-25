@@ -28,7 +28,7 @@ from app.services import billing_service, tg_bot_service
 def _welcome_1x(monkeypatch: pytest.MonkeyPatch) -> None:
     """Волна 3: приветственный грант D-55 с релизом 2.0 — 0 (владелец 20.10). Здесь проверяется
     механика кошелька 1.x, ей нужен ненулевой грант — прежние 3."""
-    monkeypatch.setattr(get_settings(), "tryon_welcome_credits", 3)
+    monkeypatch.setattr(get_settings(), "tryon_welcome_credits_2_0", 3)
 
 
 def _auth(user_id: int) -> dict[str, str]:
@@ -70,7 +70,7 @@ async def test_welcome_grant_lazy_and_idempotent(
     uid = await _user(sm, "+79995551001")
     r1 = await api.get("/billing/balance", headers=_auth(uid))
     r2 = await api.get("/billing/balance", headers=_auth(uid))
-    welcome = get_settings().tryon_welcome_credits
+    welcome = get_settings().tryon_welcome_credits_2_0
     assert r1.json()["balance"] == welcome and r2.json()["balance"] == welcome
     async with sm() as s:
         grants = (
@@ -95,7 +95,7 @@ async def test_billing_config_shape_and_disabled_default(
     keys = {p["key"] for p in body["products"]}
     assert keys == set(get_settings().billing_products)
     assert all(p["credits"] > 0 and p["price_rub"] > 0 for p in body["products"])
-    assert body["balance"] == get_settings().tryon_welcome_credits
+    assert body["balance"] == get_settings().tryon_welcome_credits_2_0
 
 
 async def test_create_payment_disabled_503(
@@ -216,7 +216,7 @@ async def test_webhook_credits_exactly_once(
     r2 = await api.post("/billing/webhook/whsec-test-0123456789", json=hook)  # ретрай ЮKassa
     assert r1.status_code == 200 and r2.status_code == 200
     # welcome (10) + пакет (10) — покупка зачислена ровно один раз
-    assert await _ledger_sum(sm, uid) == get_settings().tryon_welcome_credits + 10
+    assert await _ledger_sum(sm, uid) == get_settings().tryon_welcome_credits_2_0 + 10
     async with sm() as s:
         fresh = await s.get(Payment, p.id)
         assert fresh is not None and fresh.status == PaymentStatus.SUCCEEDED
@@ -304,17 +304,17 @@ async def test_spend_and_revert_idempotent(
     s = get_settings()
     uid = await _user(sm, "+79995551010")
     balance = await billing_service.spend(sm, s, uid, "req-1")
-    assert balance == s.tryon_welcome_credits - 1
+    assert balance == s.tryon_welcome_credits_2_0 - 1
     # реверт retry-safe: две попытки — одна строка
     await billing_service.revert_spend(sm, uid, "req-1")
     await billing_service.revert_spend(sm, uid, "req-1")
-    assert await _ledger_sum(sm, uid) == s.tryon_welcome_credits
+    assert await _ledger_sum(sm, uid) == s.tryon_welcome_credits_2_0
 
 
 async def test_spend_overdraft_raises(
     sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(get_settings(), "tryon_welcome_credits", 1)
+    monkeypatch.setattr(get_settings(), "tryon_welcome_credits_2_0", 1)
     uid = await _user(sm, "+79995551011")
     await billing_service.spend(sm, get_settings(), uid, "req-a")
     with pytest.raises(billing_service.NoCredits):
@@ -352,7 +352,7 @@ async def test_webhook_look_purchase_credits_look_wallet_only(
     assert r.status_code == 200
     tryon_b, look_b = await billing_service.get_balances(sm, get_settings(), uid)
     assert look_b == 5
-    assert tryon_b == get_settings().tryon_welcome_credits  # только ленивый welcome, без пакета
+    assert tryon_b == get_settings().tryon_welcome_credits_2_0  # только ленивый welcome, без пакета
     # и наоборот: SPEND из TRYON не видит LOOK-баланс
     await billing_service.spend(sm, get_settings(), uid, "iso-1", CreditWallet.TRYON)
     _, look_after = await billing_service.get_balances(sm, get_settings(), uid)
@@ -365,7 +365,7 @@ async def test_balance_endpoint_returns_both_wallets(
     uid = await _user(sm, "+79995551013")
     r = await api.get("/billing/balance", headers=_auth(uid))
     body = r.json()
-    assert body["balance"] == get_settings().tryon_welcome_credits
+    assert body["balance"] == get_settings().tryon_welcome_credits_2_0
     assert body["look_balance"] == 0
 
 
@@ -380,7 +380,7 @@ async def test_public_catalog_no_auth_shows_prices(api: httpx.AsyncClient) -> No
     assert {p["key"] for p in body["products"]} == set(s.billing_products)
     wallets = {p["wallet"] for p in body["products"]}
     assert wallets == {"tryon", "look"}  # оба кошелька на витрине
-    assert body["free_tryon_credits"] == s.tryon_welcome_credits
+    assert body["free_tryon_credits"] == s.tryon_welcome_credits_2_0
     assert body["free_look_credits"] == s.wardrobe_tryon_free_looks
     assert "balance" not in body  # публичная ручка не отдаёт ничего пользовательского
 

@@ -120,7 +120,7 @@ async def _catalogue(
     async with sm() as s, s.begin():
         if categories:
             s.add_all(
-                [Category(key=k, name=k.title(), base_price_points=9, group_key=g) for k, g in CATS]
+                [Category(key=k, name=k.title(), group_key=g) for k, g in CATS]
             )
         rows = [
             ShopStore(
@@ -654,7 +654,7 @@ async def test_explore_picks_stores_uniformly_not_products(sm: SM, shop_live: Se
     бы 60/70 ≈ 86 % слотов; равномерно по магазинам — около 1/6. Пропенсити = 1/S · 1/N_s."""
     async with sm() as s, s.begin():
         s.add_all(
-            [Category(key=k, name=k.title(), base_price_points=9, group_key=g) for k, g in CATS]
+            [Category(key=k, name=k.title(), group_key=g) for k, g in CATS]
         )
         stores = [
             ShopStore(
@@ -734,7 +734,7 @@ async def _bench_catalog(sm: SM) -> None:
     seen = datetime.now(UTC) - timedelta(days=1)
     async with sm() as s, s.begin():
         s.add_all(
-            [Category(key=k, name=k.title(), base_price_points=9, group_key=g) for k, g in CATS]
+            [Category(key=k, name=k.title(), group_key=g) for k, g in CATS]
         )
         stores = [
             ShopStore(
@@ -857,7 +857,6 @@ async def test_load_style_term_p95_increment(
     Запуск: `FEED_BENCH=1 uv run pytest tests/test_shop_live_profile.py -k style_term -s`."""
     from app.services import style_profile, style_service
 
-    monkeypatch.setattr(shop_live, "new_accent_enabled", True)
     await _bench_catalog(sm)
     lens = style_profile.lens(
         style_profile.compute(

@@ -244,11 +244,7 @@ async def build(
     picks = await _picks(session, user_id, saved_ids, datetime.now(UTC), lens)
     own = [
         wi
-        for wi in await wardrobe_service.wearable_items(
-            session,
-            user_id=user_id,
-            rows=await wardrobe_service.list_items(session, user_id=user_id),
-        )
+        for wi in await wardrobe_service.list_items(session, user_id=user_id)
         if wi.group_key not in OWN_SKIP_GROUPS
     ]
     # Товары магазина — по сезонному правилу каталога (`season_ok`); своих вещей оно не касается.

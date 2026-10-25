@@ -107,7 +107,7 @@ onBeforeUnmount(() => {
         </div>
 
         <p class="cta__micro">
-          Бесплатно · Android и iPhone · 18+. Устанавливая, ты соглашаешься с
+          Бесплатно, есть платные функции · Android и iPhone · 18+. Устанавливая, ты соглашаешься с
           <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>
           и
           <button type="button" class="cta__legal" @click="open('tos')">Пользовательским соглашением</button>.

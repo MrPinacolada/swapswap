@@ -43,7 +43,6 @@ def _auth(uid: int) -> dict[str, str]:
 @pytest.fixture
 def on(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
-    monkeypatch.setattr(s, "new_accent_enabled", True)
     monkeypatch.setattr(s, "wardrobe_enabled", True)
     monkeypatch.setattr(s, "shop_feed_enabled", True)
 
@@ -65,7 +64,7 @@ async def _categories(sm: SM) -> None:
             ("OUTERWEAR_COATS", "OUTERWEAR"),
         ):
             if await s.scalar(select(Category.id).where(Category.key == key)) is None:
-                s.add(Category(key=key, name=key, base_price_points=9, group_key=group))
+                s.add(Category(key=key, name=key, group_key=group))
 
 
 async def _item(
@@ -102,35 +101,6 @@ async def _look(sm: SM, uid: int, members: list[tuple[int, LookSlot]], **kw: Any
 
 
 # ── Свои = только OWN ─────────────────────────────────────────────────────────────────────────
-
-
-async def test_own_half_and_counter_skip_feed_snapshots_and_shop_items(
-    api: httpx.AsyncClient, sm: SM, on: None
-) -> None:
-    await _categories(sm)
-    uid = await _user(sm, "+79995581001")
-    own = await _item(sm, uid)
-    await _item(sm, uid, source=WardrobeSourceType.FEED_ITEM)
-    await _item(sm, uid, source=WardrobeSourceType.SHOP_PRODUCT)
-
-    r = await api.get("/wardrobe/items?source=own", headers=_auth(uid))
-    assert r.status_code == 200, r.text
-    assert [x["id"] for x in r.json()] == [own]
-    paged = await api.get("/wardrobe/items?source=own&limit=10&envelope=1", headers=_auth(uid))
-    assert [x["id"] for x in paged.json()["items"]] == [own]
-    # Без параметра — весь шкаф, как раньше (старые клиенты).
-    assert len((await api.get("/wardrobe/items", headers=_auth(uid))).json()) == 3
-
-    home = (await api.get("/wardrobe/home", headers=_auth(uid))).json()
-    assert (home["stage"], home["own_count"]) == ("few", 1)
-
-
-async def test_home_is_2_0_only(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(get_settings(), "wardrobe_enabled", True)
-    uid = await _user(sm, "+79995581002")
-    assert (await api.get("/wardrobe/home", headers=_auth(uid))).status_code == 404
 
 
 # ── Ступени ──────────────────────────────────────────────────────────────────────────────────

@@ -1,8 +1,7 @@
 """Вкладка CRM «Окупаемость» (owner 2026-10-02): факт за 30 дней под калькулятор сценария.
 
-Числа подобраны так, чтобы каждое отличалось от соседнего: активная и давно не заходившая,
-посевной аккаунт с заходом (в людей не входит), два клика одной сессией и один другой, оплата с
-частичным возвратом и отменённая оплата.
+Числа подобраны так, чтобы каждое отличалось от соседнего: активная и давно не заходившая, два
+клика одной сессией и один другой, оплата с частичным возвратом и отменённая оплата.
 """
 
 from __future__ import annotations
@@ -26,14 +25,12 @@ async def _user(
     phone: str,
     *,
     seen_days_ago: int | None,
-    seed: bool = False,
     moderator: bool = False,
     created_days_ago: int = 0,
 ) -> int:
     async with sm() as s, s.begin():
         u = User(
             phone=phone,
-            is_seed=seed,
             is_moderator=moderator,
             last_app_seen_on=(
                 msk_today() - timedelta(days=seen_days_ago) if seen_days_ago is not None else None
@@ -49,7 +46,6 @@ async def test_payback_facts(api: httpx.AsyncClient, sm: async_sessionmaker[Asyn
     mod = await _user(sm, "+79996301001", seen_days_ago=None, moderator=True, created_days_ago=90)
     active = await _user(sm, "+79996301002", seen_days_ago=3)
     await _user(sm, "+79996301003", seen_days_ago=60, created_days_ago=90)
-    await _user(sm, "+79996301004", seen_days_ago=1, seed=True)
 
     async with sm() as s, s.begin():
         s.add_all(
@@ -83,9 +79,9 @@ async def test_payback_facts(api: httpx.AsyncClient, sm: async_sessionmaker[Asyn
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["days"] == 30
-    # Активная за 30 дней одна: давно не заходившая и посевной не считаются, модератор не заходил.
+    # Активная за 30 дней одна: давно не заходившая не считается, модератор не заходил.
     assert body["mau"] == 1
-    # Новые за 30 дней: активная и посевной создан сегодня, но посевной вне людей.
+    # Новые за 30 дней: только активная.
     assert body["new_users"] == 1
     assert body["shop_out_clicks"] == 3
     assert body["shop_click_sessions"] == 2

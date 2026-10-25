@@ -17,7 +17,6 @@ const navigated: { route: string; params?: unknown }[] = [];
 const scheduled: { identifier?: string; title?: string | null; channelId?: string }[] = [];
 const dismissed: string[] = [];
 const tracked: { type: string; props?: Record<string, unknown> }[] = [];
-const favTabs: string[] = [];
 let autoRegistrationDisabled = false;
 let lastResponse: unknown = null;
 
@@ -69,6 +68,7 @@ jest.mock('../../navigation/ref', () => ({
   __esModule: true,
   navigationRef: {
     isReady: () => navReady,
+    getRootState: () => ({ routes: [{ name: 'Tabs' }] }),
     navigate: (route: string, params?: unknown) => {
       navigated.push({ route, params });
     },
@@ -83,18 +83,6 @@ jest.mock('../../store/auth', () => ({
   },
 }));
 
-jest.mock('../../store/deals', () => ({
-  __esModule: true,
-  useDeals: {
-    getState: () => ({
-      setFavTab: (tab: string) => {
-        favTabs.push(tab);
-      },
-    }),
-  },
-}));
-
-jest.mock('../wardrobe', () => ({ __esModule: true, WARDROBE_ENABLED: true }));
 
 jest.mock('../registerForPush', () => ({
   __esModule: true,
@@ -126,13 +114,12 @@ beforeEach(() => {
   scheduled.length = 0;
   dismissed.length = 0;
   tracked.length = 0;
-  favTabs.length = 0;
 });
 
 describe('decidePresentation', () => {
   it('в форграунде молчим ВСЕГДА, включая сообщения', () => {
-    // У каждого события релиза 1 уже есть in-app сигнал: тост, счётчик, церемония. Пуш поверх них
-    // — второй сигнал об одном и том же в одну секунду.
+    // У событий уже есть in-app сигнал: тост, сокет, экран. Пуш поверх них — второй сигнал об
+    // одном и том же в одну секунду.
     expect(decidePresentation({ appState: 'active', hasCopy: true, known: true })).toBe('suppress');
     expect(decidePresentation({ appState: 'active', hasCopy: false, known: true })).toBe('suppress');
   });
@@ -150,22 +137,19 @@ describe('decidePresentation', () => {
   });
 });
 
-describe('collapseKeyFor — одна сделка = одна карточка', () => {
-  it('все события одной сделки делят ключ', () => {
-    expect(collapseKeyFor({ eventType: 'deal:requested', entityId: 42 })).toBe('deal:42');
-    expect(collapseKeyFor({ eventType: 'deal:message', entityId: 42 })).toBe('deal:42');
-    expect(collapseKeyFor({ eventType: 'deal:completed', entityId: 42 })).toBe('deal:42');
+describe('collapseKeyFor — одна сущность = одна карточка', () => {
+  it('все шаги одной примерки делят ключ', () => {
+    expect(collapseKeyFor({ eventType: 'look:tryon_partial', entityId: 3 })).toBe('look:3');
+    expect(collapseKeyFor({ eventType: 'look:tryon_done', entityId: 3 })).toBe('look:3');
   });
 
-  it('разные сделки не склеиваются', () => {
-    expect(collapseKeyFor({ eventType: 'deal:message', entityId: 1 })).not.toBe(
-      collapseKeyFor({ eventType: 'deal:message', entityId: 2 }),
+  it('разные сущности не склеиваются', () => {
+    expect(collapseKeyFor({ eventType: 'look:tryon_done', entityId: 1 })).not.toBe(
+      collapseKeyFor({ eventType: 'look:tryon_done', entityId: 2 }),
     );
   });
 
-  it('остальное склеивается по своей сущности', () => {
-    expect(collapseKeyFor({ eventType: 'item:moderated:active', entityId: 7 })).toBe('item:7');
-    expect(collapseKeyFor({ eventType: 'look:tryon_done', entityId: 3 })).toBe('look:3');
+  it('без сущности — ключ домена', () => {
     expect(collapseKeyFor({ eventType: 'billing:credited', entityId: null })).toBe('billing:0');
   });
 });
@@ -174,7 +158,7 @@ describe('обработчик показа', () => {
   it('форграунд — ни баннера, ни звука, ни строки в шторке', async () => {
     appState = 'active';
     const b = await handler!.handleNotification(
-      notification({ event_type: 'deal:message', entity_id: 1 }),
+      notification({ event_type: 'stylist:answered', entity_id: 1 }),
     );
     expect(b).toEqual({
       shouldShowBanner: false,
@@ -187,19 +171,19 @@ describe('обработчик показа', () => {
 
   it('data-only в фоне: рисуем локально в свой канал и гасим пустой оригинал', async () => {
     const b = await handler!.handleNotification(
-      notification({ event_type: 'deal:accepted', entity_id: 42 }),
+      notification({ event_type: 'look:tryon_done', entity_id: 42 }),
     );
     expect(b.shouldShowBanner).toBe(false);
     // Текст клиент берёт из СВОЕГО реестра — сверяемся с ним, а не с копипастой строки: тест
     // про «нарисовали локально и в свой канал», а не про формулировку.
     expect(scheduled).toEqual([
-      { identifier: 'deal:42', title: pushCopyFor('deal:accepted').title, channelId: 'deal' },
+      { identifier: 'look:42', title: pushCopyFor('look:tryon_done').title, channelId: pushCopyFor('look:tryon_done').channel },
     ]);
   });
 
   it('пуш с готовым текстом показывается как есть, второй раз не рисуется', async () => {
     const b = await handler!.handleNotification(
-      notification({ event_type: 'deal:accepted', entity_id: 42 }, 'Тебя выбрали', 'Открой чат.'),
+      notification({ event_type: 'look:tryon_done', entity_id: 42 }, 'Образ готов', 'Открой.'),
     );
     expect(b.shouldShowBanner).toBe(true);
     expect(scheduled).toHaveLength(0);
@@ -207,20 +191,19 @@ describe('обработчик показа', () => {
 });
 
 describe('тап', () => {
-  it('событие сделки уводит в сегмент «Сделки» и снимает карточку', async () => {
-    onResponse!({ notification: notification({ event_type: 'deal:message', entity_id: 42 }) });
+  it('готовая примерка уводит на «Сегодня» и снимает карточку', async () => {
+    onResponse!({ notification: notification({ event_type: 'look:tryon_done', entity_id: 42 }) });
     await Promise.resolve();
     await Promise.resolve();
-    expect(favTabs).toEqual(['deals']);
-    expect(navigated).toEqual([{ route: 'Tabs', params: { screen: 'Favorites' } }]);
-    expect(dismissed).toEqual(['deal:42']);
+    expect(navigated).toEqual([{ route: 'Tabs', params: { screen: 'Today' } }]);
+    expect(dismissed).toEqual(['look:42']);
   });
 
   it('меряет, какие категории реально открывают', async () => {
-    onResponse!({ notification: notification({ event_type: 'item:moderated:rejected', entity_id: 8 }) });
+    onResponse!({ notification: notification({ event_type: 'mood:ready', entity_id: 8 }) });
     await Promise.resolve();
     expect(tracked).toEqual([
-      { type: 'client:push_opened', props: { event_type: 'item:moderated:rejected' } },
+      { type: 'client:push_opened', props: { event_type: 'mood:ready' } },
     ]);
   });
 
@@ -236,12 +219,12 @@ describe('тап', () => {
     });
     await Promise.resolve();
     await Promise.resolve();
-    expect(navigated).toEqual([{ route: 'ShopLook', params: undefined }]);
+    expect(navigated).toEqual([{ route: 'Tabs', params: { screen: 'Shops' } }]);
   });
 
   it('до логина не трогает навигацию', async () => {
     signedIn = false;
-    onResponse!({ notification: notification({ event_type: 'deal:accepted', entity_id: 1 }) });
+    onResponse!({ notification: notification({ event_type: 'today:ready', entity_id: 1 }) });
     await Promise.resolve();
     await Promise.resolve();
     expect(navigated).toHaveLength(0);

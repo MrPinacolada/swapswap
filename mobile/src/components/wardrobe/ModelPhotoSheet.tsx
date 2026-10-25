@@ -12,7 +12,7 @@ import { deleteModelPhoto } from '../../api/style';
 import { setTryOnModelPhoto } from '../../api/wardrobe';
 import { track } from '../../lib/telemetry';
 import { pickItemPhotos, shootItemPhoto } from '../../lib/pickItemPhotos';
-import type { PhotoFile } from '../../api/items';
+import type { PhotoFile } from '../../types/photo';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space, type } from '../../theme';
 import type { TryOnModel } from '../../types/wardrobe';

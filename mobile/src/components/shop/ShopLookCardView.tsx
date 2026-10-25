@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
-import { NEW_ACCENT } from '../../lib/newAccent';
 import { color, font, radius } from '../../theme';
 import type { ShopLookCard, ShopLookMember } from '../../types/shopApi';
 import { Button } from '../ui/Button';
@@ -11,8 +10,8 @@ export const LOOK_COPY = {
   cta: 'Примерить в гардеробе',
   own: 'твой',
   saved: 'из сохранённых',
-  // В 2.0 слова Shop в интерфейсе нет: вкладка «Магазины», в карточке образа «Из магазина».
-  shop: NEW_ACCENT ? 'из магазина' : 'из Shop',
+  // Слова Shop в интерфейсе нет: вкладка «Магазины», в карточке образа «Из магазина».
+  shop: 'из магазина',
 } as const;
 
 interface Props {

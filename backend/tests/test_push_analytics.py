@@ -167,35 +167,3 @@ async def test_analytics_emit_persists(sm: async_sessionmaker[AsyncSession]) -> 
         )
         assert cnt == 1
 
-
-async def test_swipe_right_emits_analytics(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    from app.models.category import Category
-    from app.models.enums import ItemStatus
-    from app.models.item import Item
-
-    uid = await _user(sm, "+79995550010")
-    async with sm() as s, s.begin():
-        owner = User(phone="+79995550011")
-        c = Category(key="FOOTWEAR", name="Обувь", base_price_points=9)
-        s.add_all([owner, c])
-        await s.flush()
-        item = Item(
-            owner_id=owner.id,
-            category_id=c.id,
-            photos=["a.jpg"],
-            title="Туфли",
-            status=ItemStatus.ACTIVE,
-            price_points=10,
-        )
-        s.add(item)
-        await s.flush()
-        item_id = item.id
-    r = await api.post("/swipes/right", json={"item_id": item_id}, headers=_auth(uid))
-    assert r.status_code == 204
-    async with sm() as s:
-        cnt = await s.scalar(
-            text("SELECT count(*) FROM analytics_events WHERE event_type='swipe_right'")
-        )
-        assert cnt == 1

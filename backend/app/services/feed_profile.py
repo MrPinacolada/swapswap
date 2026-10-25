@@ -6,11 +6,10 @@
 
 Модель двухшкальная, «наблюдалось / ожидалось».
 
-Решение. Каждая пара (человек, вещь/товар) даёт ОДНО решение — максимальную стадию (лесенка
-`workers/feed_signals`): лайк Даром 1, заявка 3, передача 6, шкаф Даром 8 (только поверх передачи),
-отказ получательницы после AGREED — исход 0 с весом 2 (отзыв заявки на REQUESTED — не метка);
-сердце Shop 1, шкаф Shop 2; скип — показ с исходом 0. Снятое сердце / лайк снимает решение пары
-целиком. Уход в магазин (вес 4) — только эфемерный счётчик Valkey без product_id (M-1/D-60).
+Решение. Каждая пара (человек, товар) даёт ОДНО решение — максимальную стадию (лесенка
+`workers/feed_signals`): сердце 1, шкаф 2; скип — показ с исходом 0. Снятое сердце снимает
+решение пары целиком. Уход в магазин (вес 4) — только эфемерный счётчик Valkey без product_id
+(M-1/D-60).
 Действия Shop во взрослой линии ×0,5 (`shop_action_scale`), скип под фильтром ×0,5 (M14).
 
 Внимание (владелец 25.09, флаги FEED_ATTENTION / SHOP_ATTENTION): a ∈ [0, 1] =
@@ -35,15 +34,16 @@ dwell; база r_u считается при чтении из живых су�
 персональная часть 40·tanh(x/40). Thompson — один сэмпл на атомик из Beta, потолок 0,25·w_атомика;
 по сиду (`score_many(seed=…)`) пропенсити восстанавливается офлайн.
 
-Линии ADULT / KIDS_DAROM / KIDS_SHOP — по вещи (`TasteLane`), раздельные в обе стороны.
+Линии ADULT / KIDS_SHOP — по товару (`TasteLane`), раздельные в обе стороны. Решения Даром
+(журнал, сделки, вещи в шкафу) ушли вместе с его таблицами 25.10; раскладка ячеек подложки
+([p, e_darom, e_shop, n]) сохранена — её формат лежит в `user_feature_taste`, слот Даром пустует.
 Мастер-флаг `feed_signals_enabled` выключен или флаг ленты `off` → пустой профиль (D-127).
 Скор наружу не отдаётся (ux hard-rule), ничего не скрывается (§12.6): профиль только
 переставляет.
 
-Публичный API (для пересортировки колоды Даром и SQL-страницы Shop):
+Публичный API (для SQL-страницы Shop):
 - `live_profile(session, redis, s, user_id=, lane=, surface=)` → `LiveProfile`;
-- `darom_features(session, ids)` / `shop_features(session, ids)` → признаки кандидатов (кэш
-  процесса);
+- `shop_features(session, ids)` → признаки кандидатов (кэш процесса);
 - `score_many(profile, candidates, seed=)` → `ScoreResult` (персональная часть по id);
 - `cold_start_label(profile)` — метка для лога выдачи.
 """
@@ -63,11 +63,8 @@ from typing import Any, Final
 from redis.asyncio import Redis
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     DateTime,
-    Integer,
     Select,
-    SmallInteger,
     String,
     bindparam,
     cast,
@@ -76,31 +73,21 @@ from sqlalchemy import (
     null,
     or_,
     select,
-    union_all,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.core.config import Settings
 from app.models.category import Category
-from app.models.deal import Deal
 from app.models.enums import (
-    DealStatus,
-    InteractionOutcome,
     ItemSize,
     TasteLane,
     TasteSeason,
-    WardrobeSourceType,
 )
-from app.models.item import Item
-from app.models.item_features import ItemFeatures
-from app.models.item_interaction import ItemInteraction
 from app.models.shop import ShopProduct
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user_feature_taste import UserFeatureTaste
-from app.models.wardrobe_item import WardrobeItem
 from app.services import shop_color_map
 from app.services import shop_features as shop_features_mod
 from app.services.shop_signal_service import out_counter_key, price_band
@@ -142,12 +129,7 @@ F_BASE: Final = "_base"
 F_LANE: Final = "_lane"
 F_DWELL: Final = "_dwell"
 
-# Лесенка (вес w, исход y). Те же числа, что у ночной лесенки `workers/feed_signals`.
-W_FAVORITE: Final = 1.0
-W_REQUESTED: Final = 3.0
-W_COMPLETED: Final = 6.0
-W_WARDROBE_DAROM: Final = 8.0
-W_CANCEL_RCV: Final = 2.0
+# Лесенка Shop (вес w, исход y). Те же числа, что у ночной лесенки `workers/feed_signals`.
 W_HEART: Final = 1.0
 #: Запрос поиска как решение (02.10): вес сердца, исход 1, показа нет (`p = e = w`).
 W_SEARCH: Final = 1.0
@@ -424,26 +406,18 @@ def dwell_ref(
     return DwellRef(ln_med=ln_med, sigma=sigma)
 
 
-def shop_vertical_epoch(s: Settings) -> bool:
-    """Эпоха вертикальной ленты: с релизом 2.0 (флаг `new_accent_enabled`) лента магазинов —
-    вертикальная, колода остаётся только во входе. До релиза — колода."""
-    return s.new_accent_enabled
-
-
-def in_epoch(ev: Ev, s: Settings) -> bool:
+def in_epoch(ev: Ev) -> bool:
     """Строка из текущей эпохи интерфейса (5.1 п. 10, гейт data-scientist 20.10). Колода и
     вертикальная лента живут с разной длиной взгляда: смесь в норме dwell сдвинула бы внимание
-    всех. Даром эпох не знает."""
-    if ev.src != SRC_SHOP:
-        return True
-    return (ev.ui == "vertical") == shop_vertical_epoch(s)
+    всех. С релизом 2.0 лента магазинов вертикальная; колодные строки в нормы не идут."""
+    return ev.src != SRC_SHOP or ev.ui == "vertical"
 
 
 def own_dwell(events: Iterable[Ev], s: Settings) -> tuple[float, float, float] | None:
     """(ln медианы, ln p75, n) по последним `attention_window` замерам решений (клип сверху),
     только текущей эпохи интерфейса (`in_epoch`)."""
     vals = sorted(
-        (e for e in events if e.dwell is not None and e.kind in _DECISION_KINDS and in_epoch(e, s)),
+        (e for e in events if e.dwell is not None and e.kind in _DECISION_KINDS and in_epoch(e)),
         key=lambda e: e.ts,
     )[-s.attention_window :]
     if not vals:
@@ -460,8 +434,7 @@ def _quantile(xs: Sequence[float], q: float) -> float:
     return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
 
 
-_DECISION_KINDS: Final = frozenset({"FAVORITE", "SKIP", "HEART", "WARDROBE"})
-_JOURNAL_KINDS: Final = frozenset(o.value for o in InteractionOutcome)
+_DECISION_KINDS: Final = frozenset({"SKIP", "HEART", "WARDROBE"})
 
 
 def _zoom_counts(ev: Ev, s: Settings) -> bool:
@@ -569,10 +542,7 @@ def pair_features(
     snap = next((e for e in reversed(evs) if e.cat is not None or e.store is not None), None)
     if snap is None:
         return None
-    if snap.src == SRC_SHOP:
-        lane = TasteLane.KIDS_SHOP if snap.lane == TasteLane.KIDS_SHOP.value else TasteLane.ADULT
-    else:
-        lane = TasteLane.for_darom(snap.grp)
+    lane = TasteLane.KIDS_SHOP if snap.lane == TasteLane.KIDS_SHOP.value else TasteLane.ADULT
     feats: list[tuple[str, str]] = []
     if snap.grp:
         feats.append((F_GROUP, snap.grp))
@@ -651,47 +621,6 @@ def pair_decision(evs: Sequence[Ev], ctx: RewardCtx) -> Decision | None:
     def dec(ts: datetime, w: float, y: float, seq: int | None) -> Decision:
         return Decision(src=src, lane=lane, ts=ts, w=w * scale, y=y, seq=seq, feats=feats)
 
-    if src == SRC_DAROM:
-        stage: str | None = None
-        stage_ts: datetime | None = None
-        last_journal: Ev | None = None
-        last_fav: Ev | None = None
-        for e in evs:
-            if e.kind == "REQ":
-                stage, stage_ts = "requested", e.ts
-            elif e.kind == "DONE":
-                stage, stage_ts = "completed", e.ts
-            elif e.kind == "CANCEL_RCV":
-                stage, stage_ts = "cancelled", e.ts
-            elif e.kind == "DISPUTE":
-                stage, stage_ts = None, None  # спор — про экземпляр, не про вкус
-            elif e.kind == "WARDROBE_D":
-                if stage == "completed":
-                    stage, stage_ts = "wardrobe", e.ts
-            elif e.kind in ("FAVORITE", "SKIP", "UNFAVORITE"):
-                last_journal = e
-                if e.kind == "FAVORITE":
-                    last_fav = e
-        if stage is not None and stage_ts is not None:
-            w, y = {
-                "requested": (W_REQUESTED, 1.0),
-                "completed": (W_COMPLETED, 1.0),
-                "wardrobe": (W_WARDROBE_DAROM, 1.0),
-                "cancelled": (W_CANCEL_RCV, 0.0),
-            }[stage]
-            return dec(stage_ts, w, y, None)
-        if last_journal is None or last_journal.kind == "UNFAVORITE":
-            return None
-        if last_journal.kind == "FAVORITE":
-            return dec(
-                last_journal.ts,
-                W_FAVORITE * _like_mult(last_fav, lane, ctx),
-                1.0,
-                last_journal.seq,
-            )
-        w, y = _skip_reward(last_journal, lane, ctx)
-        return dec(last_journal.ts, w, y, last_journal.seq)
-
     if evs[-1].kind == "SEARCH":
         # Запрос — пара сам по себе (`pair = -id`): одно событие, положительное, без показа.
         return dec(evs[-1].ts, W_SEARCH, 1.0, None)
@@ -753,12 +682,10 @@ def events_stmt(
     hi: datetime | None = None,
     touched_since: datetime | None = None,
 ) -> Select[Any]:
-    """Один UNION ALL по всем источникам решений человека: журнал Даром, вещи Даром в шкафу,
-    шаги сделок (получательница), журнал Shop. `touched_since` (живая свёртка): события после
-    отметки ПЛЮС вся история окна по тем же парам — чтобы решение пары до и после водяного знака
-    считалось одинаково с ночью. Шаги сделок и шкаф берутся целиком за окно (их единицы на
-    человека). Пара без событий после отметки может прийти неполной — её решения «до» и «после»
-    совпадают, и дельта по ней нулевая."""
+    """Решения человека из журнала Shop. `touched_since` (живая свёртка): события после отметки
+    ПЛЮС вся история окна по тем же парам — чтобы решение пары до и после водяного знака
+    считалось одинаково с ночью. Пара без событий после отметки может прийти неполной — её
+    решения «до» и «после» совпадают, и дельта по ней нулевая."""
 
     def uid_where(col: Any) -> list[Any]:
         return [col.in_(list(uids))] if uids is not None else []
@@ -769,8 +696,8 @@ def events_stmt(
 
 
 # Живая свёртка на каждой странице: запрос один на форму (линия, есть ли верхняя граница и
-# водяной знак), значения — параметрами. Сборка UNION ALL из девяти SELECT стоила ~4 мс CPU на
-# каждую страницу (замер волны D, 25.09) — столько же, сколько сам запрос в базе.
+# водяной знак), значения — параметрами. Сборка запроса на каждой странице стоила ~4 мс CPU (замер
+# волны D, 25.09, тогда UNION ALL из девяти SELECT) — столько же, сколько сам запрос в базе.
 _TS = DateTime(timezone=True)
 _live_templates: dict[tuple[str, bool, bool], Select[Any]] = {}
 
@@ -812,141 +739,10 @@ def _build_events(
     touched_since: Any,
 ) -> Select[Any]:
     parts: list[Select[Any]] = []
-    darom_lanes = lanes & {TasteLane.ADULT, TasteLane.KIDS_DAROM}
-
-    def _grp_where(grp: Any) -> list[Any]:
-        if darom_lanes == {TasteLane.ADULT}:
-            return [func.coalesce(grp, "") != "KIDS"]
-        if darom_lanes == {TasteLane.KIDS_DAROM}:
-            return [grp == "KIDS"]
-        return []
 
     def _between(ts: Any) -> list[Any]:
         return [ts > lo, *([ts <= hi] if hi is not None else [])]
 
-    ii = ItemInteraction
-    if darom_lanes:
-        parts.append(
-            select(
-                ii.user_id.label("uid"),
-                literal(SRC_DAROM).label("src"),
-                cast(ii.outcome, String).label("kind"),
-                func.coalesce(ii.item_id, -ii.id).label("pair"),
-                ii.created_at.label("ts"),
-                ii.category_key.label("cat"),
-                ii.group_key.label("grp"),
-                _nul(BigInteger).label("store"),
-                _nul(SmallInteger).label("band"),
-                ii.color_family.label("color"),
-                _nul(String).label("lane"),
-                ii.dwell_ms.label("dwell"),
-                ii.photo_views.label("photos"),
-                ii.zoomed.label("zoomed"),
-                ii.info_opened.label("info"),
-                ii.session_seq.label("seq"),
-                _nul(Boolean).label("filtered"),
-                _nul(JSONB).label("sattrs"),
-                _nul(ARRAY(String)).label("fixed"),
-                _nul(String).label("gesture"),
-                _nul(Integer).label("exit_v"),
-                _nul(String).label("ui"),
-            ).where(
-                *uid_where(ii.user_id),
-                *_between(ii.created_at),
-                *_grp_where(ii.group_key),
-                *_darom_touched(ii, touched_since, uid_where),
-            )
-        )
-        wi = WardrobeItem
-        parts.append(
-            select(
-                wi.user_id.label("uid"),
-                literal(SRC_DAROM).label("src"),
-                literal("WARDROBE_D").label("kind"),
-                cast(wi.item_id, BigInteger).label("pair"),
-                wi.created_at.label("ts"),
-                _nul(String).label("cat"),
-                _nul(String).label("grp"),
-                _nul(BigInteger).label("store"),
-                _nul(SmallInteger).label("band"),
-                _nul(String).label("color"),
-                _nul(String).label("lane"),
-                _nul(Integer).label("dwell"),
-                _nul(SmallInteger).label("photos"),
-                _nul(Boolean).label("zoomed"),
-                _nul(Boolean).label("info"),
-                _nul(SmallInteger).label("seq"),
-                _nul(Boolean).label("filtered"),
-                _nul(JSONB).label("sattrs"),
-                _nul(ARRAY(String)).label("fixed"),
-                _nul(String).label("gesture"),
-                _nul(Integer).label("exit_v"),
-                _nul(String).label("ui"),
-            ).where(
-                wi.source_type == WardrobeSourceType.FEED_ITEM,
-                wi.item_id.is_not(None),
-                *uid_where(wi.user_id),
-                *_between(wi.created_at),
-            )
-        )
-        deal_steps: list[tuple[str, Any, list[Any]]] = [
-            ("REQ", Deal.created_at, []),
-            (
-                "DONE",
-                func.coalesce(Deal.settled_at, Deal.created_at),
-                [Deal.status == DealStatus.COMPLETED],
-            ),
-            (
-                # Сторно — только отказ ПОСЛЕ AGREED руками получательницы (как ночная лесенка
-                # H5, `_collect_decisions`). Отзыв заявки на REQUESTED — не метка: так же
-                # устроена «Отменить» на корешке (withdraw + повторный favorite, D-133), и
-                # отмена опечатки не должна становиться сильным минусом (вес 2, исход 0).
-                "CANCEL_RCV",
-                func.coalesce(Deal.cancelled_at, Deal.created_at),
-                [
-                    Deal.status == DealStatus.CANCELLED,
-                    Deal.cancelled_by == Deal.receiver_id,
-                    Deal.accepted_at.is_not(None),
-                ],
-            ),
-            ("DISPUTE", Deal.disputed_at, [Deal.disputed_at.is_not(None)]),
-        ]
-        for kind, ts, extra in deal_steps:
-            parts.append(
-                select(
-                    Deal.receiver_id.label("uid"),
-                    literal(SRC_DAROM).label("src"),
-                    literal(kind).label("kind"),
-                    cast(Deal.item_id, BigInteger).label("pair"),
-                    ts.label("ts"),
-                    Category.key.label("cat"),
-                    Category.group_key.label("grp"),
-                    _nul(BigInteger).label("store"),
-                    _nul(SmallInteger).label("band"),
-                    _nul(String).label("color"),
-                    _nul(String).label("lane"),
-                    _nul(Integer).label("dwell"),
-                    _nul(SmallInteger).label("photos"),
-                    _nul(Boolean).label("zoomed"),
-                    _nul(Boolean).label("info"),
-                    _nul(SmallInteger).label("seq"),
-                    _nul(Boolean).label("filtered"),
-                    _nul(JSONB).label("sattrs"),
-                    _nul(ARRAY(String)).label("fixed"),
-                    _nul(String).label("gesture"),
-                    _nul(Integer).label("exit_v"),
-                    _nul(String).label("ui"),
-                )
-                .select_from(Deal)
-                .join(Item, Item.id == Deal.item_id)
-                .join(Category, Category.id == Item.category_id)
-                .where(
-                    *uid_where(Deal.receiver_id),
-                    *extra,
-                    *_between(ts),
-                    *_grp_where(Category.group_key),
-                )
-            )
     shop_lanes = lanes & {TasteLane.ADULT, TasteLane.KIDS_SHOP}
     if shop_lanes:
         si = ShopInteraction
@@ -997,39 +793,9 @@ def _build_events(
                 ),
             )
         )
-    return select(union_all(*parts).subquery("ev"))
-
-
-def _darom_touched(
-    ii: type[ItemInteraction], since: Any, uid_where: Callable[[Any], list[Any]]
-) -> list[Any]:
-    """Журнал Даром в живой свёртке: свежие строки + история тронутых вещей (свежий свайп,
-    свежий шаг сделки, свежий шкаф)."""
-    if since is None:
-        return []
-    ii2 = aliased(ItemInteraction)
-    touched: Any = union_all(
-        select(ii2.item_id.label("iid")).where(
-            *uid_where(ii2.user_id), ii2.created_at > since, ii2.item_id.is_not(None)
-        ),
-        select(Deal.item_id.label("iid")).where(
-            *uid_where(Deal.receiver_id),
-            func.greatest(
-                Deal.created_at,
-                func.coalesce(Deal.settled_at, Deal.created_at),
-                func.coalesce(Deal.cancelled_at, Deal.created_at),
-                func.coalesce(Deal.disputed_at, Deal.created_at),
-            )
-            > since,
-        ),
-        select(WardrobeItem.item_id.label("iid")).where(
-            *uid_where(WardrobeItem.user_id),
-            WardrobeItem.source_type == WardrobeSourceType.FEED_ITEM,
-            WardrobeItem.created_at > since,
-            WardrobeItem.item_id.is_not(None),
-        ),
-    )
-    return [or_(ii.created_at > since, ii.item_id.in_(touched))]
+    if not parts:
+        raise ValueError(f"у линий {sorted(ln.value for ln in lanes)} нет источника решений")
+    return select(parts[0].subquery("ev"))
 
 
 def _row_to_ev(r: Any) -> Ev:
@@ -1284,14 +1050,6 @@ class LiveProfile:
     lift_sess: dict[tuple[str, str], float] = field(default_factory=dict)
     atom_rho: dict[str, float] = field(default_factory=dict)
     group_rho: dict[str, float] = field(default_factory=dict)
-    # Время строк журнала Даром этой линии из загруженных событий — для лога пересортировки
-    # («сколько решений с прошлого ранжирования»), без отдельного COUNT в базу.
-    darom_ts: tuple[datetime, ...] = ()
-    # Волна E. Последнее решение по каждой вещи Даром этой линии (время, вид: свайп в любую
-    # сторону, снятие лайка, заявка) — курсор решения отделяет ими просмотренное от буфера. И
-    # положительные решения (лайк, заявка) со временем — якоря «Похожих».
-    darom_decisions: dict[int, tuple[datetime, str]] = field(default_factory=dict)
-    darom_likes: tuple[tuple[datetime, int], ...] = ()
     m: float = 5.0
     cap: float = 40.0
     thompson_cap: float = 0.25
@@ -1300,27 +1058,13 @@ class LiveProfile:
     def empty(cls, user_id: int, lane: TasteLane) -> LiveProfile:
         return cls(user_id=user_id, lane=lane)
 
-    def decisions_since(self, since: datetime) -> int:
-        return sum(1 for ts in self.darom_ts if ts > since)
-
-    def decided_since(self, since: datetime) -> set[int]:
-        """Вещи, решённые после `since` (сборки колоды) и не снятые с лайка. Раньше сборки не
-        считается: журнал только дописывается, и вещь, возвращённая из «Мимо» или снятая с
-        лайка, несёт старое решение, хотя по скоупу снова в ленте (гейт tester волны E)."""
-        return {
-            i
-            for i, (ts, kind) in self.darom_decisions.items()
-            if ts > since and kind != "UNFAVORITE"
-        }
-
     def e_hat(self, cell: Sequence[float]) -> float:
         """Ожидание ячейки: сырое по источникам × их базы r_u."""
         return self.r_u.get(SRC_DAROM, 0.0) * cell[1] + self.r_u.get(SRC_SHOP, 0.0) * cell[2]
 
 
-def weights_for(lane: TasteLane, s: Settings, surface: str = "darom") -> dict[str, float]:
-    """Веса признаков линии. Атрибуты вещи (Ф4) — по флагу своей ленты: FEED_ATTR_FEATURES для
-    Даром, SHOP_ATTR_FEATURES для Shop."""
+def weights_for(lane: TasteLane, s: Settings, surface: str = SRC_SHOP) -> dict[str, float]:
+    """Веса признаков линии. Атрибуты вещи (Ф4) — по флагу ленты (SHOP_ATTR_FEATURES)."""
     if lane is TasteLane.ADULT:
         w = {
             F_GROUP: s.profile_w_group,
@@ -1404,7 +1148,7 @@ async def _out_counters(
     redis: Redis | None, user_id: int, lane: TasteLane, at: datetime
 ) -> list[Ev]:
     """Эфемерные уходы в магазин (без product_id): поле `линия|атомик|магазин|цвет` → число."""
-    if redis is None or lane is TasteLane.KIDS_DAROM:
+    if redis is None:
         return []
     try:
         raw: dict[str, str] = await redis.hgetall(out_counter_key(user_id))  # type: ignore[misc]
@@ -1439,11 +1183,8 @@ async def _out_counters(
 
 
 def _srcs(lane: TasteLane) -> tuple[str, ...]:
-    if lane is TasteLane.KIDS_DAROM:
-        return (SRC_DAROM,)
-    if lane is TasteLane.KIDS_SHOP:
-        return (SRC_SHOP,)
-    return (SRC_DAROM, SRC_SHOP)
+    _ = lane
+    return (SRC_SHOP,)
 
 
 async def live_profile(
@@ -1515,14 +1256,6 @@ async def live_profile(
         *live_events_query(user_id=user_id, lane=lane, lo=lo, hi=until, touched_since=since),
     )
     events = await attach_attrs(session, events, s)
-    prof.darom_ts = tuple(e.ts for e in events if e.src == SRC_DAROM and e.kind in _JOURNAL_KINDS)
-    darom_evs = sorted(
-        (ev for ev in events if ev.src == SRC_DAROM and ev.pair > 0), key=lambda ev: ev.ts
-    )
-    for ev in darom_evs:
-        if ev.kind in _JOURNAL_KINDS or ev.kind == "REQ":
-            prof.darom_decisions[ev.pair] = (ev.ts, ev.kind)
-    prof.darom_likes = tuple((ev.ts, ev.pair) for ev in darom_evs if ev.kind in ("FAVORITE", "REQ"))
     pairs = list(group_pairs(events).values())
     if as_of is None:
         # Подложки ещё нет (первый день после выката, новичок): личная норма dwell — по всей
@@ -1853,56 +1586,6 @@ def _chunks(ids: Sequence[int]) -> Iterable[Sequence[int]]:
         yield ids[k : k + _IN_CHUNK]
 
 
-async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
-    """Атрибуты вещей Даром из `item_features` (Ф3). Кэш процесса, отрицательный тоже: у вещи без
-    строки признаков атрибутов нет, спрашивать базу на каждой странице незачем."""
-    out: dict[int, Attrs] = {}
-    miss: list[int] = []
-    for i in ids:
-        hit = _feat_cache.get(("da", i))
-        if hit is None:
-            miss.append(i)
-        else:
-            out[i] = hit
-    if miss:
-        f = ItemFeatures
-        got: dict[int, Attrs] = {}
-        for miss_chunk in _chunks(miss):
-            rows = (
-                await session.execute(
-                    select(
-                        f.item_id,
-                        f.color_primary,
-                        f.color_confidence,
-                        f.color_secondary,
-                        f.print,
-                        f.style_tags,
-                        f.silhouette,
-                        f.attrs_confidence,
-                        f.kids_gender,
-                        f.size_code,
-                    ).where(f.item_id.in_(miss_chunk))
-                )
-            ).all()
-            got.update(
-                {
-                    int(r[0]): _attrs_of(*r[1:8]) + _kid_attrs(r[8], [r[9]] if r[9] else [])
-                    for r in rows
-                }
-            )
-        for i in miss:
-            a = got.get(i, ())
-            _feat_cache.put(("da", i), a)
-            out[i] = a
-    return out
-
-
-async def darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
-    """Атрибуты вещей Даром для кандидатов колоды (волна E) — тот же кэш процесса, что у
-    событий: страница колоды читает их у всего хвоста, база спрашивается только о новых id."""
-    return await _darom_attrs(session, ids)
-
-
 async def _shop_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
     """Атрибуты товаров Shop по ответу Sonnet (`shop_product_features`, source=sonnet). Цвет из
     слова фида сюда не идёт: он живёт в снимке строки журнала и в `score_color` кандидата."""
@@ -1950,46 +1633,16 @@ async def _shop_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, At
 
 
 async def attach_attrs(session: AsyncSession, events: list[Ev], s: Settings) -> list[Ev]:
-    """Прикрепить к событиям атрибуты их вещи/товара (Ф4). Пары без id (удалённая вещь) — без
-    атрибутов. Выключено в обеих лентах → события как есть, запросов нет."""
+    """Прикрепить к событиям атрибуты их товара (Ф4). Пары без id — без атрибутов. Выключено →
+    события как есть, запросов нет."""
     if not events or not attrs_learning(s):
         return events
-    d_ids = {e.pair for e in events if e.src == SRC_DAROM and e.pair > 0}
     s_ids = {e.pair for e in events if e.src == SRC_SHOP and e.pair > 0}
-    d_map = await _darom_attrs(session, d_ids) if d_ids else {}
     s_map = await _shop_attrs(session, s_ids) if s_ids else {}
     out: list[Ev] = []
     for e in events:
-        a = (d_map if e.src == SRC_DAROM else s_map).get(e.pair, ()) if e.pair > 0 else ()
+        a = s_map.get(e.pair, ()) if e.src == SRC_SHOP and e.pair > 0 else ()
         out.append(replace(e, attrs=a) if a else e)
-    return out
-
-
-async def darom_features(session: AsyncSession, ids: Sequence[int]) -> dict[int, CandidateFeatures]:
-    """Признаки вещей Даром (кэш процесса 10 мин; категорию ACTIVE-вещи можно поменять, D-107 —
-    TTL это переживает). Атрибуты (Ф4) — из `item_features`; в скор идут, только если их вес
-    включён флагом ленты (`weights_for`)."""
-    out: dict[int, CandidateFeatures] = {}
-    miss: list[int] = []
-    for i in ids:
-        hit = _feat_cache.get(("d", i))
-        if hit is None:
-            miss.append(i)
-        else:
-            out[i] = hit
-    if miss:
-        rows = (
-            await session.execute(
-                select(Item.id, Category.key, Category.group_key)
-                .join(Category, Category.id == Item.category_id)
-                .where(Item.id.in_(miss))
-            )
-        ).all()
-        attrs = await _darom_attrs(session, [int(r[0]) for r in rows])
-        for iid, key, grp in rows:
-            cf = CandidateFeatures(id=int(iid), group=grp, atom=key, attrs=attrs.get(int(iid), ()))
-            _feat_cache.put(("d", int(iid)), cf)
-            out[int(iid)] = cf
     return out
 
 
@@ -2188,8 +1841,6 @@ __all__ = [
     "build_baseline",
     "category_groups",
     "cold_start_label",
-    "darom_attrs",
-    "darom_features",
     "decay",
     "dwell_ref",
     "events_stmt",

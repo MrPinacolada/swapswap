@@ -76,7 +76,6 @@ WRITE_OK = {
 
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
 
 
@@ -99,7 +98,7 @@ async def _catalog(sm: SM) -> None:
     async with sm() as s, s.begin():
         for key, group in groups:
             if await s.scalar(select(Category.id).where(Category.key == key)) is None:
-                s.add(Category(key=key, name=key, base_price_points=9, group_key=group))
+                s.add(Category(key=key, name=key, group_key=group))
         st = ShopStore(
             connector_key=f"admitad_{uuid.uuid4().hex[:6]}",
             network=ShopNetwork.ADMITAD,

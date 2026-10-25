@@ -53,7 +53,7 @@ async def _world(sm: SM, storage: MemoryStorageProvider, phone: str) -> tuple[in
     async with sm() as s, s.begin():
         for key, group in (("JEANS_STRAIGHT", "BOTTOMS"), ("TOPS_JUMPERS", "TOPS")):
             if (await s.scalar(select(Category).where(Category.key == key))) is None:
-                s.add(Category(key=key, name=key, base_price_points=9, group_key=group))
+                s.add(Category(key=key, name=key, group_key=group))
         u = User(phone=phone, name="Аня", city="Москва")
         st = ShopStore(
             connector_key=f"admitad_q{phone[-4:]}",
@@ -226,7 +226,6 @@ async def test_quiet_drop_is_not_remembered_and_retries_next_hour(
                     Category(
                         key="JEANS_STRAIGHT",
                         name="Джинсы",
-                        base_price_points=9,
                         group_key="BOTTOMS",
                     )
                 )

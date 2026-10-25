@@ -1,18 +1,14 @@
-"""Раздел «Люди» в CRM (owner 2026-08-23): карточка пользователя, его вещи и бан.
+"""Раздел «Люди» в CRM (owner 2026-08-23): карточка пользователя и бан.
 
-Ничего нового про бан здесь НЕ изобретается. Механика та же, что у вердикта по жалобе (D-22/D-63):
-`User.banned_until = now + N дней`, отдельного флага нет. Новое — только точка входа: раньше
-забанить можно было исключительно через жалобу, то есть на человека без жалобы управы не было
-вовсе, а разбирательство пришлось бы начинать с «пусть кто-нибудь на него пожалуется».
+Бан — `User.banned_until = now + N дней`, отдельного флага нет (D-22).
 
 ⚠️ ЧТО БАН ДЕЛАЕТ И ЧЕГО НЕ ДЕЛАЕТ — читать до того, как на него полагаться.
-Забаненный НЕ МОЖЕТ: просить вещь и принимать заявку, выкладывать и пере-подавать вещи, гонять
-примерку и распознавание, пополнять баланс, класть вещи в гардероб (всё это за `ActiveUser`).
-Его вещи уходят из выдачи ленты (`services/feed_ranking.py`), и его отключает от WebSocket.
-Забаненный ВСЁ ЕЩЁ МОЖЕТ: войти в приложение, листать ленту, читать и писать в чатах уже
-существующих сделок, править профиль. Это не упущение, а граница D-22: бан отнимает ДЕЙСТВИЯ, а
-не вход. Понадобится «выкинуть насовсем» — это другая ручка (бамп `token_version` + проверка в
-`get_current_user`), и заводить её надо осознанно, а не тихо расширив эту.
+Забаненный НЕ МОЖЕТ: гонять примерку и распознавание, пополнять баланс, класть вещи в гардероб
+(всё это за `ActiveUser`); его отключает от WebSocket.
+Забаненный ВСЁ ЕЩЁ МОЖЕТ: войти в приложение, листать ленту, править профиль. Это не упущение, а
+граница D-22: бан отнимает ДЕЙСТВИЯ, а не вход. Понадобится «выкинуть насовсем» — это другая
+ручка (бамп `token_version` + проверка в `get_current_user`), и заводить её надо осознанно, а не
+тихо расширив эту.
 """
 
 from __future__ import annotations
@@ -23,28 +19,12 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
-from sqlalchemy.sql.selectable import ScalarSelect
 
-from app.core.config import get_settings
 from app.core.errors import AppError
-from app.models.deal import Deal
-from app.models.enums import (
-    LIVE_DEAL_STATUSES,
-    AdminAuditAction,
-    DealStatus,
-    ItemStatus,
-    TelegramLinkState,
-)
-from app.models.item import Item
+from app.models.enums import AdminAuditAction, TelegramLinkState
 from app.models.telegram_link import TelegramLink
 from app.models.user import User
-from app.services import audit_service, points_service
-
-_settings = get_settings()
-
-# Вещи, которые человек ПРЯМО СЕЙЧАС предлагает другим. Не «всё, что он загрузил»: в списке людей
-# важно, сколько от него сейчас в обороте, а не сколько было за всю жизнь.
-_LIVE_ITEM_STATUSES = (ItemStatus.ACTIVE, ItemStatus.PENDING_ACCEPTANCE, ItemStatus.RESERVED)
+from app.services import audit_service
 
 # Потолок бана. 365 дней — не «почти навсегда», а граница здравого смысла: всё, что дольше,
 # по смыслу уже удаление аккаунта, и делать это опечаткой в поле ввода нельзя.
@@ -59,18 +39,12 @@ class UserRow:
     id: int
     phone: str
     name: str | None
-    avatar_key: str | None
     city: str | None
     district: str | None
-    rating: float
     created_at: datetime
     banned_until: datetime | None
-    is_seed: bool
     is_moderator: bool
     deleted_at: datetime | None
-    items_live: int
-    items_total: int
-    deals_done: int
     # Состояние Telegram-бота: 'ACTIVE' — бот пишет, 'BLOCKED' — человек заблокировал бота,
     # 'DISABLED' — отвязал сам (или чат ушёл к другому аккаунту), None — не подключал никогда.
     # Это НЕ то же, что `telegram_consent`: там про уведомления, здесь про сам канал.
@@ -80,54 +54,12 @@ class UserRow:
 @dataclass(frozen=True)
 class UserFull:
     row: UserRow
-    bio: str | None
-    points: int
-    points_held: int
-    points_committed: int
-    deals_live: int
-    deals_disputed: int
     consent_given_at: datetime | None
     geo_consent: bool
     trans_border_consent: bool
     telegram_consent: bool
     acq_source: str | None
     acq_campaign: str | None
-    rating_penalty: float
-
-
-@dataclass(frozen=True)
-class UserItemRow:
-    id: int
-    title: str | None
-    status: ItemStatus
-    price_points: int | None
-    photos: list[str]
-    created_at: datetime
-    activated_at: datetime | None
-
-
-def _counts() -> tuple[ScalarSelect[int], ScalarSelect[int], ScalarSelect[int]]:
-    """Счётчики подзапросами, а не отдельными раундтрипами: список открывается пачкой, и N+1 на
-    каждую строку превратил бы страницу в секунды ожидания (приём из `list_live_items`)."""
-    items_live = (
-        select(func.count())
-        .select_from(Item)
-        .where(Item.owner_id == User.id, Item.status.in_(_LIVE_ITEM_STATUSES))
-        .scalar_subquery()
-    )
-    items_total = (
-        select(func.count()).select_from(Item).where(Item.owner_id == User.id).scalar_subquery()
-    )
-    deals_done = (
-        select(func.count())
-        .select_from(Deal)
-        .where(
-            or_(Deal.giver_id == User.id, Deal.receiver_id == User.id),
-            Deal.status == DealStatus.COMPLETED,
-        )
-        .scalar_subquery()
-    )
-    return items_live, items_total, deals_done
 
 
 def _tg_state(state: TelegramLinkState | None, chat_id: int | None) -> str | None:
@@ -141,30 +73,17 @@ def _tg_state(state: TelegramLinkState | None, chat_id: int | None) -> str | Non
     return state.value
 
 
-def _row(
-    u: User,
-    live: int,
-    total: int,
-    done: int,
-    tg_state: TelegramLinkState | None = None,
-    tg_chat: int | None = None,
-) -> UserRow:
+def _row(u: User, tg_state: TelegramLinkState | None = None, tg_chat: int | None = None) -> UserRow:
     return UserRow(
         id=u.id,
         phone=u.phone,
         name=u.name,
-        avatar_key=u.avatar_url,
         city=u.city,
         district=u.district,
-        rating=u.rating,
         created_at=u.created_at,
         banned_until=u.banned_until,
-        is_seed=u.is_seed,
         is_moderator=u.is_moderator,
         deleted_at=u.deleted_at,
-        items_live=live,
-        items_total=total,
-        deals_done=done,
         tg=_tg_state(tg_state, tg_chat),
     )
 
@@ -176,7 +95,7 @@ async def list_users(
     offset: int,
     q: str | None = None,
     banned_only: bool = False,
-    include_seed: bool = False,
+    include_staff: bool = False,
     tg_only: bool = False,
 ) -> list[UserRow]:
     """Список людей, новыми вперёд.
@@ -185,15 +104,14 @@ async def list_users(
     переписки в поддержке (номер), либо из жалобы (id), либо помнит имя. Разводить это на три
     отдельных фильтра значило бы заставлять его каждый раз выбирать, что он знает.
 
-    Посевные аккаунты по умолчанию СПРЯТАНЫ: их десятки, они наши, и в списке живых людей они
-    только шум. Отдельный тумблер их возвращает — иногда нужно посмотреть именно на них.
+    Строки операторов CRM (`admin:{login}`, D-139) по умолчанию СПРЯТАНЫ: они наши, а не люди, и
+    в списке только шум. Тумблер `include_staff` их возвращает.
     """
-    items_live, items_total, deals_done = _counts()
     # LEFT JOIN, а не подзапрос: связь 1:1 (user_id — первичный ключ привязки), и джойн отдаёт
     # сразу и состояние, и chat_id — без него «ACTIVE» нельзя отличить от огрызка после релинка.
-    stmt = select(
-        User, items_live, items_total, deals_done, TelegramLink.state, TelegramLink.chat_id
-    ).outerjoin(TelegramLink, TelegramLink.user_id == User.id)
+    stmt = select(User, TelegramLink.state, TelegramLink.chat_id).outerjoin(
+        TelegramLink, TelegramLink.user_id == User.id
+    )
     if q:
         term = q.strip()
         pattern = f"%{term}%"
@@ -206,11 +124,8 @@ async def list_users(
         stmt = stmt.where(or_(*conds))
     if banned_only:
         stmt = stmt.where(User.banned_until.is_not(None), User.banned_until > datetime.now(UTC))
-    if not include_seed:
-        # D-139 (draft), R-59: строки операторов CRM (`admin:{login}`) — тот же класс «наши, не
-        # люди», что и посевные; тумблер `include_seed` возвращает и их (`is_moderator` в строке
-        # отличает оператора от посевного).
-        stmt = stmt.where(User.is_seed.is_(False), User.phone.not_like("admin:%"))
+    if not include_staff:
+        stmt = stmt.where(User.phone.not_like("admin:%"))
     if tg_only:
         stmt = stmt.where(
             TelegramLink.state == TelegramLinkState.ACTIVE, TelegramLink.chat_id.is_not(None)
@@ -218,95 +133,29 @@ async def list_users(
     stmt = stmt.order_by(User.created_at.desc()).limit(limit).offset(offset)
     async with sm() as session:
         rows = (await session.execute(stmt)).all()
-    return [
-        _row(u, live, total, done, tg_state, tg_chat)
-        for u, live, total, done, tg_state, tg_chat in rows
-    ]
+    return [_row(u, tg_state, tg_chat) for u, tg_state, tg_chat in rows]
 
 
 async def get_user(sm: async_sessionmaker[AsyncSession], user_id: int) -> UserFull:
-    items_live, items_total, deals_done = _counts()
-    live_deals = (
-        select(func.count())
-        .select_from(Deal)
-        .where(
-            or_(Deal.giver_id == User.id, Deal.receiver_id == User.id),
-            Deal.status.in_(LIVE_DEAL_STATUSES),
-        )
-        .scalar_subquery()
-    )
-    disputed = (
-        select(func.count())
-        .select_from(Deal)
-        .where(
-            or_(Deal.giver_id == User.id, Deal.receiver_id == User.id),
-            Deal.status == DealStatus.DISPUTED,
-        )
-        .scalar_subquery()
-    )
     stmt = (
-        select(
-            User,
-            items_live,
-            items_total,
-            deals_done,
-            live_deals,
-            disputed,
-            TelegramLink.state,
-            TelegramLink.chat_id,
-        )
+        select(User, TelegramLink.state, TelegramLink.chat_id)
         .outerjoin(TelegramLink, TelegramLink.user_id == User.id)
         .where(User.id == user_id)
     )
     async with sm() as session:
         row = (await session.execute(stmt)).first()
-        if row is None:
-            raise AppError("not_found", "Пользователь не найден.", 404)
-        u, live, total, done, dl, dd, tg_state, tg_chat = row
-        balance, held, committed = await points_service.get_balance_detail(session, user_id)
+    if row is None:
+        raise AppError("not_found", "Пользователь не найден.", 404)
+    u, tg_state, tg_chat = row
     return UserFull(
-        row=_row(u, live, total, done, tg_state, tg_chat),
-        bio=u.bio,
-        points=balance,
-        points_held=held,
-        points_committed=committed,
-        deals_live=dl,
-        deals_disputed=dd,
+        row=_row(u, tg_state, tg_chat),
         consent_given_at=u.consent_given_at,
         geo_consent=u.geo_consent,
         trans_border_consent=u.trans_border_consent,
         telegram_consent=u.telegram_consent,
         acq_source=u.acq_source,
         acq_campaign=u.acq_campaign,
-        rating_penalty=u.rating_penalty,
     )
-
-
-async def list_user_items(
-    sm: async_sessionmaker[AsyncSession], user_id: int, *, limit: int = 60
-) -> list[UserItemRow]:
-    """Вещи человека, новыми вперёд, ВСЕХ статусов — включая снятые и отклонённые.
-
-    Отфильтровать до живых было бы удобнее глазу и хуже по делу: в карточку заходят, когда с
-    человеком что-то не так, и «десять вещей подряд отклонены модерацией» — это как раз ответ,
-    ради которого пришли."""
-    stmt = (
-        select(Item).where(Item.owner_id == user_id).order_by(Item.created_at.desc()).limit(limit)
-    )
-    async with sm() as session:
-        items = list((await session.scalars(stmt)).all())
-    return [
-        UserItemRow(
-            id=i.id,
-            title=i.title,
-            status=i.status,
-            price_points=i.price_points,
-            photos=list(i.photos or []),
-            created_at=i.created_at,
-            activated_at=i.activated_at,
-        )
-        for i in items
-    ]
 
 
 async def set_ban(
@@ -370,9 +219,9 @@ class TelegramStats:
 
 
 async def telegram_stats(sm: async_sessionmaker[AsyncSession]) -> TelegramStats:
-    """Считаем по ЖИВЫМ людям: посевные аккаунты и удалённые из знаменателя исключены, иначе доля
-    подключений тихо занижается на наших же ботов и на тех, кого уже нет."""
-    real = (User.is_seed.is_(False), User.deleted_at.is_(None))
+    """Считаем по ЖИВЫМ людям: операторы CRM и удалённые из знаменателя исключены, иначе доля
+    подключений тихо занижается на наших же строки и на тех, кого уже нет."""
+    real = (User.phone.not_like("admin:%"), User.deleted_at.is_(None))
     linked_active = (
         TelegramLink.state == TelegramLinkState.ACTIVE,
         TelegramLink.chat_id.is_not(None),

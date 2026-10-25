@@ -7,15 +7,12 @@
  *      `assets/glass-edge.png` (IHDR = 2×144), её генератор и серверная полоса `shop_media.py`
  *      (бэк режет полосу по тем же 144/600 и 40/600). Разъедутся — на шве появится ступенька.
  *   2. РЕЖИМ: три ступени. `image` только при `band_url` И размерах превью; без полосы, но с
- *      кадром — `blur` (клиент размывает сам кадр, D-0.20 фолбэк 21.09); вещь Даром (без
- *      `pictures[]`) всегда `wash`.
+ *      кадром — `blur` (клиент размывает сам кадр, D-0.20 фолбэк 21.09); без кадров — `wash`.
  *   3. ВЫРАВНИВАНИЕ: серверная полоса ложится на фото тем же масштабом, что `cover`+`top`, а не
  *      растягивается на 144 (при 3 pt блюра любой зум двоит силуэт на шве). Фото уже карточки
  *      (низ обрезан) → null → заливка.
  *   4. ЦВЕТ И ТЕМА: белый низ фото под скримом даёт светлую заливку и чернильный текст, чёрный —
  *      тёмную и белый; без хэша — скрим и белый текст (как под виньеткой).
- *   5. ФЛАГ: без `SHOP_FEED` карточка не меняется — под инфо-полосой виньетка, кроп фото по
- *      центру.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -23,12 +20,11 @@ import { join } from 'node:path';
 
 import {
   blurCacheKey,
-  cardBand,
   cardPhotoPosition,
   GLASS_BAND_H,
+  GLASS_EDGE_H,
   GLASS_BLUR_PT,
   GLASS_BLUR_SCRIM_ALPHA_NO_HASH,
-  GLASS_EDGE_H,
   GLASS_LUMA_Y_FROM,
   GLASS_SCRIM_ALPHA,
   GLASS_SCRIM_RGB,
@@ -41,10 +37,7 @@ import {
   glassBandMode,
   glassBlurScrimAlpha,
   glassWash,
-  glassWashColor,
-  glassWashRgb,
 } from '../glassBand';
-import { SHOP_FEED } from '../shopFeed';
 
 const MOBILE = join(__dirname, '..', '..', '..');
 const REPO = join(MOBILE, '..');
@@ -62,7 +55,12 @@ const enc = (value: number, len: number): string => {
 /** Сплошной цвет: 1×1 компонента (флаг '0'), DC = сам цвет. */
 const solid = (rgb: number): string => `00${enc(rgb, 4)}`;
 const WHITE = solid(0xffffff);
-const BLACK = solid(0x000000);
+
+describe('кроп фото на карточке', () => {
+  it('сверху: студийные пэкшоты держат голову у верхнего края (спек Shop §2.2)', () => {
+    expect(cardPhotoPosition()).toBe('top');
+  });
+});
 
 describe('числа владельца (2026-09-21) и их зеркала', () => {
   it('полоса 144, кромка 40, скрим ink на 10 %, серверная доля 144/600', () => {
@@ -100,23 +98,6 @@ describe('числа владельца (2026-09-21) и их зеркала', ()
     expect(src).toMatch(/BAND_SCRIM_RGB = \(39, 33, 40\)/);
     expect(src).toMatch(/BAND_SCRIM_ALPHA = 0\.10\b/);
     expect(src).toMatch(/Image\.blend\(band, scrim, BAND_SCRIM_ALPHA\)/);
-  });
-});
-
-describe('флаг SHOP_FEED', () => {
-  it('без флага — виньетка и кроп по центру, ровно как сегодня', () => {
-    expect(cardBand(false)).toBe('vignette');
-    expect(cardPhotoPosition(false)).toBeUndefined();
-  });
-
-  it('с флагом — стекло и кроп сверху', () => {
-    expect(cardBand(true)).toBe('glass');
-    expect(cardPhotoPosition(true)).toBe('top');
-  });
-
-  it('вызов без аргумента читает боевой флаг', () => {
-    expect(cardBand()).toBe(SHOP_FEED ? 'glass' : 'vignette');
-    expect(cardPhotoPosition()).toBe(SHOP_FEED ? 'top' : undefined);
   });
 });
 
@@ -202,30 +183,6 @@ describe('выравнивание серверной полосы с фото (
 });
 
 describe('цвет заливки', () => {
-  it('белый низ под скримом 10 % — светлая заливка', () => {
-    expect(glassWashRgb([255, 255, 255])).toEqual([233, 233, 234]);
-    expect(glassWashColor(WHITE)).toBe('rgb(233,233,234)');
-  });
-
-  it('чёрный низ — тёмная заливка', () => {
-    expect(glassWashColor(BLACK)).toBe('rgb(4,3,4)');
-  });
-
-  it('декодер blurhash считает в ЛИНЕЙНОМ пространстве: серый даёт 0,216, а не 0,5', () => {
-    // Замок переехал из `bandLuma.test.ts` (снят вместе с функцией яркости 21.09): сам декодер
-    // жив, его считает заливка. Уберут sRGB→linear — серый уедет к середине, и заливка
-    // половины ленты поменяет тон.
-    const grey = glassWashRgb([128, 128, 128]);
-    expect(glassWashColor(solid(0x808080))).toBe(`rgb(${grey.join(',')})`);
-    expect(grey[0]).toBeGreaterThan(110);
-    expect(grey[0]).toBeLessThan(130);
-  });
-
-  it('без хэша (легаси, избранное) — заливка скримом, как под виньеткой', () => {
-    expect(glassWashColor(null)).toBe(GLASS_WASH_FALLBACK);
-    expect(glassWashColor('битый')).toBe(GLASS_WASH_FALLBACK);
-    expect(GLASS_WASH_FALLBACK).toBe('rgb(39,33,40)');
-  });
 
   it('плотность заливки: по хэшу стекло 92 %, без хэша плато виньетки 66 %', () => {
     // Скрим на 92 % был бы чёрной плитой на полкарточки 4:3 (симулятор 2026-09-21, избранное).

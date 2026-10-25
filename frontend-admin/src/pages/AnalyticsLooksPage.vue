@@ -31,10 +31,9 @@ import type { DailyLookRow } from '../types'
 const LIMIT = 30
 const days = ref(14)
 const page = ref(1)
-const seed = ref(false)
 const expanded = ref<number | null>(null)
 
-const looks = useBlock(() => listDailyLooks(days.value, page.value, LIMIT, seed.value))
+const looks = useBlock(() => listDailyLooks(days.value, page.value, LIMIT))
 onMounted(() => void looks.load())
 
 function apply(): void {
@@ -80,10 +79,6 @@ function flags(r: DailyLookRow): string[] {
         Дней
         <input v-model.number="days" type="number" min="1" max="180" />
       </label>
-      <label class="chk">
-        <input v-model="seed" type="checkbox" />
-        с посевными
-      </label>
     </FilterBar>
 
     <AsyncBlock :block="looks" skeleton="table">
@@ -91,7 +86,7 @@ function flags(r: DailyLookRow): string[] {
         <EmptyState
           v-if="!looks.data.length"
           :text="page > 1 ? 'Дальше пусто.' : 'Образов за этот период нет.'"
-          :hint="page > 1 ? 'Вернись на страницу назад.' : 'Увеличь окно в днях или включи посевные аккаунты.'"
+          :hint="page > 1 ? 'Вернись на страницу назад.' : 'Увеличь окно в днях.'"
         />
         <div v-else class="grid">
           <article v-for="r in looks.data" :key="r.id" class="look">

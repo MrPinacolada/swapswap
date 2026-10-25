@@ -193,7 +193,7 @@ export function MoodBuildScreen() {
     const timer = setTimeout(() => {
       setLong(true);
       track('client:mood_build_long', {});
-      void askPushPrimer('mood_build', 'taker');
+      void askPushPrimer('mood_build');
     }, LONG_MS);
     return () => clearTimeout(timer);
   }, [phase.kind]);
@@ -219,7 +219,7 @@ export function MoodBuildScreen() {
   );
 
   const later = () => {
-    if (phase.kind === 'building') void askPushPrimer('mood_build', 'taker');
+    if (phase.kind === 'building') void askPushPrimer('mood_build');
     nav.goBack();
   };
 

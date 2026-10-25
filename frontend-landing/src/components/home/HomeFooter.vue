@@ -2,8 +2,6 @@
 import { FOOTER_DOC_LIST } from '../../lib/legalDocs'
 import SocialLinks from '../SocialLinks.vue'
 import { SOCIAL_FOOTNOTES } from '../../data/socials'
-// Прежний лендинг: главная до выхода Shop, потом /darom (src/lib/homeRelease.ts).
-import { DAROM_PATH } from '../../lib/homeRelease'
 
 // Подвал главной (концепт 2026-09-26): тёмный, под ночную сцену финального экрана. Набор ссылок
 // шире макета, и это не украшение: правила рекомендаций обязаны быть публично доступны
@@ -19,7 +17,6 @@ import { DAROM_PATH } from '../../lib/homeRelease'
         <span class="zf__mark-b">SWAP</span>
       </div>
       <nav class="zf__nav" aria-label="Документы и разделы">
-        <RouterLink :to="DAROM_PATH" class="zf__lead">Как работает SWAP Даром</RouterLink>
         <RouterLink v-for="d in FOOTER_DOC_LIST" :key="d.slug" :to="`/legal/${d.slug}`">{{ d.label }}</RouterLink>
         <RouterLink to="/pricing">Цены</RouterLink>
         <RouterLink to="/delete-account">Удалить аккаунт</RouterLink>
@@ -69,7 +66,6 @@ import { DAROM_PATH } from '../../lib/homeRelease'
 .zf__nav { display: flex; flex-wrap: wrap; gap: 12px 28px; font-size: 15px; }
 .zf__nav a { color: var(--on-deep-muted); text-underline-offset: 3px; }
 .zf__nav a:hover { color: var(--on-deep); }
-.zf__nav .zf__lead { color: var(--on-deep); font-weight: 600; }
 /* SocialLinks красится токенами — на тёмном подвале переопределяем их для поддерева. */
 .zf__soc {
   --ink: var(--on-deep);

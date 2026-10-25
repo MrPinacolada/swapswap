@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import analytics as analytics_api
@@ -48,28 +48,15 @@ from app.core.security import create_access_token
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import (
-    CreditWallet,
-    InteractionOutcome,
-    ItemCondition,
-    ItemStatus,
     ShopInteractionOutcome,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
-    TryonCreditType,
-    WardrobeSourceType,
 )
-from app.models.item import Item
-from app.models.item_interaction import ItemInteraction
-from app.models.look import Look
 from app.models.shop import ShopOutClick, ShopProduct, ShopStore
 from app.models.shop_interaction import ShopInteraction
-from app.models.shop_out_intent import ShopOutIntent
-from app.models.tryon_credit import TryonCredit
 from app.models.user import User
-from app.models.wardrobe_item import WardrobeItem
 from app.services import account_service, activity, analytics
-from app.services.quota_hits import msk_today
 from app.services.storage import MemoryStorageProvider
 from app.workers.retention import purge_session_analytics
 
@@ -182,7 +169,7 @@ async def _seed_shop(sm: SM) -> tuple[int, int, int]:
     """Человек, выпущенный магазин и товар — (user_id, product_id, store_id)."""
     async with sm() as s, s.begin():
         u = User(phone="+79995583001", name="Аня")
-        s.add(Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"))
+        s.add(Category(key="DRESSES", name="Платья", group_key="DRESSES"))
         store = ShopStore(
             connector_key="admitad_v2",
             network=ShopNetwork.ADMITAD,
@@ -208,26 +195,6 @@ async def _seed_shop(sm: SM) -> tuple[int, int, int]:
         return u.id, p.id, store.id
 
 
-async def _item(sm: SM, owner_id: int) -> int:
-    async with sm() as s, s.begin():
-        c = Category(key="TOPS_V2", name="Топы", base_price_points=9, group_key="TOPS")
-        s.add(c)
-        await s.flush()
-        it = Item(
-            owner_id=owner_id,
-            category_id=c.id,
-            photos=["items/x.jpg"],
-            title="Топ",
-            status=ItemStatus.ACTIVE,
-            condition=ItemCondition.GOOD,
-            price_points=7,
-            district="Хамовники",
-        )
-        s.add(it)
-        await s.flush()
-        return it.id
-
-
 # ── Актор: только сервер, строка без сессии и без товара ────────────────────────────────────
 
 
@@ -243,8 +210,8 @@ async def test_actor_comes_only_from_the_server(
         "launch-v2-act-01",
         [
             _ev(1, actor_id="f" * 24, episode_id="episode-act-01"),
-            _ev(2, "client:undo", props={"actor_id": "f" * 24}),
-            _ev(3, "client:undo", props={"episode_id": "episode-forged"}),
+            _ev(2, "client:tryon_viewed", props={"actor_id": "f" * 24}),
+            _ev(3, "client:tryon_viewed", props={"episode_id": "episode-forged"}),
         ],
         actor_id="f" * 24,
         schema_version=2,
@@ -288,39 +255,6 @@ async def test_actor_row_drops_session_product_and_store(sm: SM, keys_on: None) 
     assert by_type["shop_favorite_remove"].props is None
     ctx = by_type["shop_out_context"]
     assert ctx.actor_id is None and ctx.session_id == "b" * 16 and ctx.props == {"product_id": 1}
-
-
-async def test_server_swipes_carry_the_actor(api: httpx.AsyncClient, sm: SM, keys_on: None) -> None:
-    """Сердечко и смахивание Даром — серверные события с человеком; смахивание — новое (история
-    «мимо» больше не зависит от 3-дневной таблицы `swipe_lefts`). Повтор — не второе событие."""
-    owner = await _user(sm, "+79995583020")
-    taker = await _user(sm, "+79995583021")
-    left_item = await _item(sm, owner)
-    async with sm() as s, s.begin():
-        it = Item(
-            owner_id=owner,
-            category_id=(await s.get(Item, left_item)).category_id,  # type: ignore[union-attr]
-            photos=["items/y.jpg"],
-            title="Юбка",
-            status=ItemStatus.ACTIVE,
-            condition=ItemCondition.GOOD,
-            price_points=7,
-            district="Хамовники",
-        )
-        s.add(it)
-        await s.flush()
-        right_item = it.id
-    for _ in range(2):
-        r = await api.post("/swipes/left", json={"item_id": left_item}, headers=_auth(taker))
-        assert r.status_code == 204, r.text
-    r = await api.post("/swipes/right", json={"item_id": right_item}, headers=_auth(taker))
-    assert r.status_code == 204, r.text
-    left = await _rows(sm, AnalyticsEvent.event_type == "swipe_left")
-    right = await _rows(sm, AnalyticsEvent.event_type == "swipe_right")
-    assert len(left) == 1 and len(right) == 1
-    for row in (*left, *right):
-        assert row.actor_id == analytics.actor_id_for(taker) and row.session_id is None
-    assert left[0].item_id == left_item
 
 
 # ── Партнёрская метка и уходы в магазин ─────────────────────────────────────────────────────
@@ -398,8 +332,8 @@ async def test_without_keys_subid_and_rows_are_as_before(
     assert row.actor_id is None and row.actor_kv is None
     assert row.launch_id is None and row.episode_id is None and row.client_at is None
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=1, actor=uid)
-    swipe = (await _rows(sm, AnalyticsEvent.event_type == "swipe_right"))[0]
+        analytics.emit(s, "wardrobe_item_added", actor=uid)
+    swipe = (await _rows(sm, AnalyticsEvent.event_type == "wardrobe_item_added"))[0]
     assert swipe.actor_id is None
 
 
@@ -431,13 +365,13 @@ async def test_actor_props_must_be_flat_short_scalars(
         {f"k_{letters[i]}": i for i in range(12)},
         {"x" * 40: 1, "_": 2, "items_bucket": "3-5"},
     ]
-    events = [_ev(100 + i, "client:undo", props=p) for i, p in enumerate(bad)]
+    events = [_ev(100 + i, "client:tryon_viewed", props=p) for i, p in enumerate(bad)]
     events += [_ev(200 + i, "client:feed_opened", props=p) for i, p in enumerate(good)]
     with caplog.at_level(logging.WARNING, logger="swap.client"):
         await _batch(api, uid, "launch-v2-shape-1", events)
-    assert await _rows(sm, AnalyticsEvent.event_type == "client:undo") == []
+    assert await _rows(sm, AnalyticsEvent.event_type == "client:tryon_viewed") == []
     assert len(await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")) == len(good)
-    drops = [r.getMessage() for r in caplog.records if "drop client:undo" in r.getMessage()]
+    drops = [r.getMessage() for r in caplog.records if "drop client:tryon_viewed" in r.getMessage()]
     assert len(drops) == len(bad), drops
     assert sum("props_bad_key" in d for d in drops) == 7, drops
     actor = analytics.actor_id_for(uid)
@@ -449,14 +383,14 @@ async def test_new_events_have_closed_schemas(
     api: httpx.AsyncClient, sm: SM, mode: str, request: pytest.FixtureRequest
 ) -> None:
     """Типы, заведённые с D-183 (`feed_switch` с `via = cta`, `deck_end`, `episode_start`,
-    `ota_update` и волна 2: `product_open`, `tryon_photo_picked`, `look_tryon_result_viewed`,
-    `chat_open`): пропущенный ключ или значение вне перечисления — дроп, лишний ключ вырезается
+    `ota_update` и волна 2: `product_open`, `tryon_photo_picked`, `look_tryon_result_viewed`):
+    пропущенный ключ или значение вне перечисления — дроп, лишний ключ вырезается
     (волна 2: событие с новым полем не теряется); при любом режиме привязки."""
     request.getfixturevalue(mode)
     uid = await _user(sm, "+79995583050")
     ok: list[tuple[str, dict[str, Any]]] = [
-        ("client:feed_switch", {"from": "shop", "to": "free", "via": "header"}),
-        ("client:feed_switch", {"from": "shop", "to": "free", "via": "cta"}),
+        ("client:feed_switch", {"from": "shop", "to": "kids", "via": "header"}),
+        ("client:feed_switch", {"from": "kids", "to": "shop", "via": "cta"}),
         ("client:feed_switch", {"from": "kids", "to": "shop", "via": "chip"}),
         ("client:deck_end", {"feed": "kids"}),
         ("client:episode_start", {"cold": True}),
@@ -466,15 +400,13 @@ async def test_new_events_have_closed_schemas(
         ("client:tryon_photo_picked", {"source": "camera", "subject": "item"}),
         ("client:tryon_photo_picked", {"source": "saved", "subject": "look"}),
         ("client:look_tryon_result_viewed", {"partial": True}),
-        ("client:chat_open", {"role": "giver"}),
-        ("client:chat_open", {"role": "receiver"}),
     ]
     # Лишний ключ вырезается, событие остаётся.
     extra: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         (
             "client:feed_switch",
-            {"from": "shop", "to": "free", "via": "chip", "x": 1},
-            {"from": "shop", "to": "free", "via": "chip"},
+            {"from": "shop", "to": "kids", "via": "chip", "x": 1},
+            {"from": "shop", "to": "kids", "via": "chip"},
         ),
         ("client:product_open", {"source": "push", "rank": 3}, {"source": "push"}),
     ]
@@ -495,8 +427,6 @@ async def test_new_events_have_closed_schemas(
         ("client:tryon_photo_picked", {"source": "camera"}),
         ("client:tryon_photo_picked", {"source": "files", "subject": "item"}),
         ("client:look_tryon_result_viewed", {"partial": "no"}),
-        ("client:chat_open", {"role": "admin"}),
-        ("client:chat_open", {"role": None}),
     ]
     events = [
         _ev(300 + i, t, props=p, episode_id="episode-sch-001")
@@ -543,7 +473,7 @@ async def test_old_batch_without_episode_or_schema_is_accepted(
                     "media_fail": 0,
                 },
             ),
-            _ev(401, "client:tap", props={"target": "upload_start"}),
+            _ev(401, "client:tap", props={"target": "filter_open"}),
             _ev(402, "client:screen_view", props={"screen": "Feed"}),
         ],
     )
@@ -589,11 +519,16 @@ async def test_client_at_is_kept_only_inside_the_window(
         "evt-at-000006": now.replace(tzinfo=None).isoformat(),
     }
     events = [
-        {"type": "client:undo", "client_event_id": cid, "at": at, "episode_id": "episode-at-01"}
+        {
+            "type": "client:tryon_viewed",
+            "client_event_id": cid,
+            "at": at,
+            "episode_id": "episode-at-01",
+        }
         for cid, at in cases.items()
     ]
     await _batch(api, uid, "launch-v2-at-0001", events, schema_version=2)
-    rows = await _rows(sm, AnalyticsEvent.event_type == "client:undo")
+    rows = await _rows(sm, AnalyticsEvent.event_type == "client:tryon_viewed")
     assert len(rows) == len(cases)
     kept = sorted(r.client_at for r in rows if r.client_at is not None)
     assert len(kept) == 2
@@ -721,7 +656,7 @@ async def test_keys_switched_on_mid_launch_share_nothing(
     old_subid = analytics.subid(token)
     assert old_subid == analytics.session_hash(token)
     await _public(api, launch, ["Splash", "Phone", *(["Code"] if code_screen else [])], 4000)
-    await _batch(api, uid, launch, [_ev(980), _ev(981, "client:undo")], token=token)
+    await _batch(api, uid, launch, [_ev(980), _ev(981, "client:tryon_viewed")], token=token)
     before = await _rows(sm)
     assert {(r.props or {}).get("launch_id") for r in before} == {launch}
     assert old_subid in {r.session_id for r in before}
@@ -732,12 +667,12 @@ async def test_keys_switched_on_mid_launch_share_nothing(
         api,
         uid,
         launch,
-        [_ev(982, episode_id="episode-switch-1"), _ev(983, "client:undo")],
+        [_ev(982, episode_id="episode-switch-1"), _ev(983, "client:tryon_viewed")],
         token=token,
         schema_version=2,
     )
     async with sm() as ss, ss.begin():
-        analytics.emit(ss, "swipe_right", item_id=5, actor=uid, launch_id=launch)
+        analytics.emit(ss, "wardrobe_item_added", actor=uid, launch_id=launch)
 
     rows = await _rows(sm)
     mine = [r for r in rows if r.actor_id is not None or r.actor_kv is not None]
@@ -828,18 +763,18 @@ async def test_crm_account_never_becomes_a_person(
     `User` без запроса в базу."""
     crm = await _user(sm, "admin:anya-v2", is_moderator=True)
     human = await _user(sm, "+79995583190")
-    r = await api.post("/swipes/right", json={"item_id": 1}, headers=_auth(crm))
+    r = await api.get("/users/me", headers=_auth(crm))
     assert r.status_code == 403
     async with sm() as s, s.begin():
         # Ссылки держим, как держит их `CurrentUser` на время запроса: карта сессии слабая.
         loaded = (await s.get(User, crm), await s.get(User, human))
         assert all(u is not None for u in loaded)
-        analytics.emit(s, "item_withdrawn", item_id=1, actor=crm)
-        analytics.emit(s, "item_withdrawn", item_id=2, actor=human)
+        analytics.emit(s, "wardrobe_item_added", actor=crm, props={"n": 1})
+        analytics.emit(s, "wardrobe_item_added", actor=human, props={"n": 2})
     async with sm() as s, s.begin():
         # Не загружен в сессию — проверять нечем (структурный замок выше), запроса нет.
-        analytics.emit(s, "item_withdrawn", item_id=3, actor=human)
-    rows = {r.item_id: r for r in await _rows(sm)}
+        analytics.emit(s, "wardrobe_item_added", actor=human, props={"n": 3})
+    rows = {_n(r): r for r in await _rows(sm)}
     assert rows[1].actor_id is None and rows[1].actor_kv is None
     assert rows[2].actor_id == analytics.actor_id_for(human)
     assert rows[3].actor_id == analytics.actor_id_for(human)
@@ -918,6 +853,12 @@ def _person_row_kw(n: int) -> dict[str, Any]:
     }
 
 
+def _n(row: AnalyticsEvent) -> int | None:
+    """Метка строки в тестах ниже (`props.n`): раньше её роль играл `item_id` вещи Даром."""
+    n = (row.props or {}).get("n")
+    return int(n) if n is not None else None
+
+
 def _assert_detached(row: AnalyticsEvent) -> None:
     assert (row.actor_id, row.actor_kv) == (None, analytics.ACTOR_KV_DETACHED)
     assert (row.episode_id, row.launch_id, row.client_at) == (None, None, None)
@@ -925,31 +866,25 @@ def _assert_detached(row: AnalyticsEvent) -> None:
 
 async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: None) -> None:
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=1, actor=1, **_person_row_kw(1))
-        analytics.emit(s, "swipe_right", item_id=2, actor=1, **_person_row_kw(2))
-        analytics.emit(s, "swipe_right", item_id=3, actor=1, **_person_row_kw(3))
-        analytics.emit(s, "client:undo", session_id="c" * 16)
-        analytics.emit(s, "item_uploaded", item_id=4)
-    ages = {1: 400, 2: 200, 3: 10, None: 400}
+        for n in (1, 2, 3):
+            analytics.emit(s, "wardrobe_item_added", actor=1, props={"n": n}, **_person_row_kw(n))
+        analytics.emit(s, "client:tryon_viewed", session_id="c" * 16)
+        analytics.emit(s, "sms_sent", props={"n": 4})
+    ages = {1: 400, 2: 200, 3: 10, 4: 400}
     async with sm() as s, s.begin():
-        for item_id, days in ages.items():
-            cond = (
-                AnalyticsEvent.item_id == item_id
-                if item_id
-                else AnalyticsEvent.event_type == "client:undo"
-            )
+        for n, days in ages.items():
             await s.execute(
                 update(AnalyticsEvent)
-                .where(cond)
+                .where(AnalyticsEvent.props["n"].as_integer() == n)
                 .values(created_at=datetime.now(UTC) - timedelta(days=days))
             )
         await s.execute(
             update(AnalyticsEvent)
-            .where(AnalyticsEvent.item_id == 4)
+            .where(AnalyticsEvent.event_type == "client:tryon_viewed")
             .values(created_at=datetime.now(UTC) - timedelta(days=400))
         )
     await purge_session_analytics(sm, days=365, actor_days=180)
-    left = {r.item_id: r for r in await _rows(sm)}
+    left = {_n(r): r for r in await _rows(sm)}
     assert set(left) == {2, 3, 4}  # 400-дневные с человеком и с сессией удалены, агрегат жив
     _assert_detached(left[2])
     assert left[3].actor_id is not None and left[3].episode_id == "episode-ret-3"
@@ -959,11 +894,11 @@ async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: Non
     async with sm() as s, s.begin():
         await s.execute(
             update(AnalyticsEvent)
-            .where(AnalyticsEvent.item_id == 2)
+            .where(AnalyticsEvent.props["n"].as_integer() == 2)
             .values(created_at=datetime.now(UTC) - timedelta(days=366))
         )
     await purge_session_analytics(sm, days=365, actor_days=180)
-    assert {r.item_id for r in await _rows(sm)} == {3, 4}
+    assert {_n(r) for r in await _rows(sm)} == {3, 4}
 
 
 async def test_key_rotation_detaches_rows_of_the_old_version(
@@ -972,20 +907,20 @@ async def test_key_rotation_detaches_rows_of_the_old_version(
     """Security 12.10, M-2: подняли `ACTOR_KV` и сменили ключ — первая же ночь отвязывает
     строки прежней версии любого возраста; строки текущей версии и уже отвязанные не трогает."""
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=1, actor=1, **_person_row_kw(1))
-        analytics.emit(s, "swipe_right", item_id=2, actor=1, **_person_row_kw(2))
+        analytics.emit(s, "wardrobe_item_added", actor=1, props={"n": 1}, **_person_row_kw(1))
+        analytics.emit(s, "wardrobe_item_added", actor=1, props={"n": 2}, **_person_row_kw(2))
     async with sm() as s, s.begin():
         await s.execute(
             update(AnalyticsEvent)
-            .where(AnalyticsEvent.item_id == 2)
+            .where(AnalyticsEvent.props["n"].as_integer() == 2)
             .values(**analytics.DETACH_VALUES)
         )
     monkeypatch.setattr(analytics, "ACTOR_KV", analytics.ACTOR_KV + 1)
     monkeypatch.setattr(get_settings(), "analytics_actor_key", "rotated-actor-key-" + "c" * 32)
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=3, actor=1, **_person_row_kw(3))
+        analytics.emit(s, "wardrobe_item_added", actor=1, props={"n": 3}, **_person_row_kw(3))
     await purge_session_analytics(sm, days=365, actor_days=180)
-    rows = {r.item_id: r for r in await _rows(sm)}
+    rows = {_n(r): r for r in await _rows(sm)}
     _assert_detached(rows[1])  # свежая, но под старым ключом
     _assert_detached(rows[2])  # уже была отвязана — так и осталась
     assert rows[3].actor_kv == analytics.ACTOR_KV and rows[3].actor_id is not None
@@ -1006,8 +941,8 @@ async def test_account_deletion_unbinds_the_person(
         schema_version=2,
     )
     async with sm() as s, s.begin():
-        analytics.emit(s, "swipe_right", item_id=1, actor=uid, **_person_row_kw(1))
-        analytics.emit(s, "swipe_right", item_id=2, actor=other, **_person_row_kw(2))
+        analytics.emit(s, "wardrobe_item_added", actor=uid, props={"n": 1}, **_person_row_kw(1))
+        analytics.emit(s, "wardrobe_item_added", actor=other, props={"n": 2}, **_person_row_kw(2))
     mine = await _rows(sm, AnalyticsEvent.actor_id == analytics.actor_id_for(uid))
     assert len(mine) == 2 and all(r.launch_id and r.client_at for r in mine)
     await account_service.delete_account(sm, user_id=uid, storage=MemoryStorageProvider())
@@ -1018,7 +953,7 @@ async def test_account_deletion_unbinds_the_person(
     assert len(unbound) == 2
     for r in unbound:
         _assert_detached(r)
-    kept = [r for r in rows if r.item_id == 2]
+    kept = [r for r in rows if _n(r) == 2]
     assert [r.actor_id for r in kept] == [analytics.actor_id_for(other)]
     assert kept[0].launch_id is not None and kept[0].client_at is not None
 
@@ -1033,7 +968,7 @@ def _prod(**over: object) -> dict[str, object]:
         "jwt_secret": "x" * 40,
         "sms_dev_mode": False,
         "phone_hash_salt": "prod-salt",
-        "item_geo_secret": "y" * 40,
+        "acquisition_ip_hmac_secret": "y" * 40,
         "storage_backend": "s3",
         "s3_access_key": "real-key",
         "s3_secret_key": "real-secret",
@@ -1126,8 +1061,6 @@ async def test_crm_events_never_show_the_person(
         "created_at",
         "event_type",
         "session_id",
-        "item_id",
-        "deal_id",
         "props",
     }
     actor = analytics.actor_id_for(uid)
@@ -1150,39 +1083,6 @@ async def test_crm_raw_events_are_for_the_super_admin_only(
         assert got.status_code == 200, (path, got.text)
 
 
-async def test_crm_activity_counts_shop_and_ignores_daily_looks(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
-    """DAU видит человека, который жил только в ленте Shop, и не видит того, у кого был лишь
-    автоподбор образа дня; «образов собрано» — только свои; свайпы за 7 дней — по журналам
-    решений, Даром и Shop отдельно (шаг 3а): анонимные события `swipe_*` больше не источник."""
-    shopper = await _user(sm, "+79995583150")
-    daily = await _user(sm, "+79995583151")
-    mod = await _user(sm, "+79995583152", is_moderator=True)
-    async with sm() as s, s.begin():
-        s.add(ShopInteraction(user_id=shopper, outcome=ShopInteractionOutcome.HEART, lane="ADULT"))
-        s.add(Look(user_id=daily, title="Образ дня", daily_on=date.today(), kind="daily"))
-        s.add(Look(user_id=shopper, title="Свой"))
-        for _ in range(2):
-            s.add(
-                ItemInteraction(
-                    user_id=shopper,
-                    category_key="TOPS",
-                    group_key="TOPS",
-                    outcome=InteractionOutcome.SKIP,
-                )
-            )
-        # Анонимные события свайпов в счёт не идут (тот же день, другой источник).
-        analytics.emit(s, "swipe_left", item_id=777)
-        analytics.emit(s, "swipe_right", item_id=778)
-    summary = (await api.get("/admin/analytics/summary", headers=_auth(mod))).json()
-    assert summary["dau_today"] == 1
-    assert (summary["swipes_7d_take"], summary["swipes_7d_skip"]) == (0, 2)
-    assert (summary["shop_swipes_7d_heart"], summary["shop_swipes_7d_skip"]) == (1, 0)
-    audience = (await api.get("/admin/analytics/audience", headers=_auth(mod))).json()
-    assert (audience["looks_total"], audience["look_users"]) == (1, 1)
-
-
 def _msk(day: date, hh: int, mm: int) -> datetime:
     return datetime.combine(day, time(hh, mm), tzinfo=ZoneInfo(activity.TZ))
 
@@ -1195,240 +1095,9 @@ def _load_script(name: str) -> Any:
     return importlib.import_module(name)
 
 
-async def test_active_people_one_definition_everywhere(
-    api: httpx.AsyncClient,
-    sm: SM,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Tester 12.10, HIGH №1: активные за день / 7 / 30 дней — одно число в CRM (главная и
-    «Окупаемость»), в `services/activity.py` и в SQL `liveness_dump.py`. Окна — скользящие
-    московские дни (не 7×24 часа от «сейчас»); Даром — из журнала решений; без посевных, учёток
-    CRM, номеров команды и автоподбора образа дня."""
-    today = msk_today()
-    a = await _user(sm, "+79995583201")  # Shop сегодня → день, 7, 30
-    b = await _user(sm, "+79995583202")  # смахнула Даром в D−6, 00:01 МСК → 7, 30
-    c = await _user(sm, "+79995583203")  # свой образ в D−7, 23:59 МСК → только 30
-    e = await _user(sm, "+79995583204")  # вещь в шкаф в D−29, 00:01 МСК → только 30
-    f = await _user(sm, "+79995583205")  # примерка в D−30, 23:59 МСК → никуда
-    daily = await _user(sm, "+79995583206")  # только образ дня сегодня → никуда
-    seed = await _user(sm, "seed:v2-activity", is_seed=True)  # посев сегодня → только с SEED
-    crm = await _user(sm, "admin:v2-activity", is_moderator=True)  # учётка CRM → никуда
-    team = await _user(sm, activity.TEAM_PHONES[0])  # номер команды → никуда
-    mod = await _user(sm, "+79995583209", is_moderator=True)
-    now_msk = _msk(today, 0, 1)
-    async with sm() as s, s.begin():
-        s.add(ShopInteraction(user_id=a, outcome=ShopInteractionOutcome.HEART, lane="ADULT"))
-        s.add(
-            ItemInteraction(
-                user_id=b,
-                category_key="TOPS",
-                group_key="TOPS",
-                outcome=InteractionOutcome.SKIP,
-                created_at=_msk(today - timedelta(days=6), 0, 1),
-            )
-        )
-        s.add(Look(user_id=c, title="Свой", created_at=_msk(today - timedelta(days=7), 23, 59)))
-        s.add(
-            WardrobeItem(
-                user_id=e,
-                source_type=WardrobeSourceType.OWN,
-                original_photo_key="w/e.jpg",
-                created_at=_msk(today - timedelta(days=29), 0, 1),
-            )
-        )
-        s.add(
-            TryonCredit(
-                user_id=f,
-                wallet=CreditWallet.TRYON,
-                type=TryonCreditType.SPEND,
-                amount=-1,
-                idempotency_key="v2-activity-spend",
-                created_at=_msk(today - timedelta(days=30), 23, 59),
-            )
-        )
-        s.add(
-            Look(user_id=daily, title="Образ дня", daily_on=today, kind="daily", created_at=now_msk)
-        )
-        s.add(ShopInteraction(user_id=seed, outcome=ShopInteractionOutcome.SKIP, lane="ADULT"))
-        s.add(ShopOutIntent(user_id=crm))
-        s.add(
-            ItemInteraction(
-                user_id=team,
-                category_key="TOPS",
-                group_key="TOPS",
-                outcome=InteractionOutcome.FAVORITE,
-            )
-        )
-    want = (1, 2, 4)  # день, 7 дней, 30 дней
-
-    # 1. Модуль.
-    async with sm() as s:
-        last = (await activity.active_by_day(s, days=1))[-1]
-        assert (last.day, last.dau, last.wau, last.mau) == (today, *want)
-        assert await activity.active_users(s, days=7) == want[1]
-        assert await activity.active_users(s, days=30) == want[2]
-        with_seed = (await activity.active_by_day(s, days=1, with_seed=True))[-1]
-        assert (with_seed.dau, with_seed.wau, with_seed.mau) == (2, 3, 5)
-
-    # 2. CRM: главная (день, 7 дней) и «Окупаемость» (7 и 30 дней действиями).
-    h = _auth(mod)
-    summary = (await api.get("/admin/analytics/summary", headers=h)).json()
-    assert (summary["dau_today"], summary["wau_7d"]) == want[:2]
-    assert summary["dau_series"][-1] == {"day": str(today), "count": want[0]}
-    assert len(summary["dau_series"]) == 14
-    seeded = (await api.get("/admin/analytics/summary?include_seed=true", headers=h)).json()
-    assert (seeded["dau_today"], seeded["wau_7d"]) == (2, 3)
-    for days, n in ((7, want[1]), (30, want[2])):
-        pay = (await api.get(f"/admin/analytics/payback?days={days}", headers=h)).json()
-        assert pay["active_users"] == n, days
-        # «Открывали приложение» — отдельное число под честным именем; `mau` — его старое имя.
-        assert pay["mau"] == pay["app_openers"]
-
-    # 3. Скрипт: тот же SQL исполняется в терминале контейнера.
-    url = sm.kw["bind"].url.render_as_string(hide_password=False)
-    monkeypatch.setenv("DATABASE_URL", url)
-    monkeypatch.delenv("SEED", raising=False)
-    monkeypatch.setenv("DAYS", "14")
-    liveness = _load_script("liveness_dump")
-    capsys.readouterr()
-    assert await liveness.main() == 0
-    out = json.loads(capsys.readouterr().out)
-    day = out["active_by_day"][-1]
-    assert (day["day"], day["dau"], day["wau"], day["mau"]) == (str(today), *want)
-    assert out["actions_7d"]["active_users"] == want[1]
-    assert out["actions_30d"]["active_users"] == want[2]
-    kinds = {k["key"]: k["events"] for k in out["actions_30d"]["by_kind"]}
-    assert (kinds["shop_heart"], kinds["darom_skip"], kinds["look_create"]) == (1, 1, 1)
-
-    # core_users_dump берёт те же действия: смоук, что его SQL жив после переезда.
-    monkeypatch.setenv("MIN_DAYS", "1")
-    core = _load_script("core_users_dump")
-    assert await core.main() == 0
-    people = json.loads(capsys.readouterr().out)
-    assert people["meta"]["count_total"] >= 2
-
-
 # ── Шаг 3а: одно правило «кого считаем» во всех ручках, `money` и скриптах ─────────────────────
 
 _DEMO_PHONE = "+79995583299"
-
-
-async def test_one_rule_who_counts_everywhere(
-    api: httpx.AsyncClient,
-    sm: SM,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Шаг 3а, п. 7: один набор людей → одни и те же активные за 1 / 7 / 30 дней в `/summary`,
-    `/payback`, `/money`, `activity` и `liveness_dump.py` (и за текущий месяц в «Деньгах»,
-    `/admin/money/features`); `/audience` и `/paid` не считают
-    исключённых. Вне счёта: посевной, учётка CRM, модератор с обычным номером, демо-аккаунт
-    ревью сторов, номер команды; автоподбор образа дня — не действие. Удалённый: его прошлые
-    действия в активности есть, во «всего людей сейчас» — нет."""
-    monkeypatch.setattr(get_settings(), "demo_login_phone", _DEMO_PHONE)
-    today = msk_today()
-    now = datetime.now(UTC)
-    normal = await _user(sm, "+79995583290")  # примерка сегодня → день, 7, 30
-    shopper = await _user(sm, "+79995583291")  # сердечко Shop 5 дней назад → 7, 30
-    gone = await _user(sm, "+79995583292", deleted_at=now)  # сердечко Shop 10 дней назад → 30
-    daily = await _user(sm, "+79995583293")  # только образ дня сегодня → никуда
-    excluded = {
-        "посевной": await _user(sm, "seed:v2-one-rule", is_seed=True),
-        "учётка CRM": await _user(sm, "admin:v2-one-rule", is_moderator=True),
-        "модератор": await _user(sm, "+79995583298", is_moderator=True),
-        "демо-аккаунт": await _user(sm, _DEMO_PHONE),
-        "команда": await _user(sm, activity.TEAM_PHONES[1]),
-    }
-    mod = await _user(sm, "+79995583297", is_moderator=True)  # смотрит CRM, сам ничего не делает
-
-    def heart(uid: int, at: datetime) -> ShopInteraction:
-        return ShopInteraction(
-            user_id=uid, outcome=ShopInteractionOutcome.HEART, lane="ADULT", created_at=at
-        )
-
-    def credit(uid: int, type_: TryonCreditType, amount: int) -> TryonCredit:
-        return TryonCredit(
-            user_id=uid,
-            wallet=CreditWallet.TRYON,
-            type=type_,
-            amount=amount,
-            idempotency_key=f"one-rule-{type_.value}-{uid}",
-        )
-
-    async with sm() as s, s.begin():
-        for uid in (normal, *excluded.values()):
-            s.add(credit(uid, TryonCreditType.WELCOME_GRANT, 3))
-            s.add(credit(uid, TryonCreditType.SPEND, -1))
-        for uid in excluded.values():
-            s.add(heart(uid, now))
-        s.add(heart(shopper, now - timedelta(days=5)))
-        s.add(heart(gone, now - timedelta(days=10)))
-        s.add(Look(user_id=daily, title="Образ дня", daily_on=today, kind="daily", created_at=now))
-    want = (1, 2, 3)  # день, 7 дней, 30 дней: normal; + shopper; + gone
-
-    # 1. Модуль.
-    async with sm() as s:
-        last = (await activity.active_by_day(s, days=1))[-1]
-        assert (last.dau, last.wau, last.mau) == want
-        got = [await activity.active_users(s, days=d) for d in (1, 7, 30)]
-        assert tuple(got) == want
-        seeded = (await activity.active_by_day(s, days=1, with_seed=True))[-1]
-        assert (seeded.dau, seeded.wau, seeded.mau) == (2, 3, 4)  # посевной — только с SEED
-
-    h = _auth(mod)
-    # 2. «Обзор»: активные и свайпы — те же люди.
-    summary = (await api.get("/admin/analytics/summary", headers=h)).json()
-    assert (summary["dau_today"], summary["wau_7d"]) == want[:2]
-    assert (summary["shop_swipes_7d_heart"], summary["shop_swipes_7d_skip"]) == (1, 0)
-
-    # 3. «Окупаемость» и «Себестоимость».
-    for days, n in ((7, want[1]), (30, want[2])):
-        pay = (await api.get(f"/admin/analytics/payback?days={days}", headers=h)).json()
-        assert pay["active_users"] == n, days
-        # Пришедшие за окно — люди в счёте с живым аккаунтом: normal, shopper, daily.
-        assert pay["new_users"] == 3, days
-    money_out = (await api.get("/admin/analytics/money", headers=h)).json()
-    assert money_out["active_users_30d"] == want[2]
-    # «Деньги» по месяцам: те же люди, окно — текущий календарный месяц по Москве. Кто в него
-    # попал, зависит от сегодняшней даты (5 и 10 дней назад могут быть прошлым месяцем).
-    month_key = today.strftime("%Y-%m")
-    in_month = [
-        at
-        for at in (now, now - timedelta(days=5), now - timedelta(days=10))
-        if at.astimezone(ZoneInfo(activity.TZ)).strftime("%Y-%m") == month_key
-    ]
-    features = (await api.get("/admin/money/features?months=1", headers=h)).json()
-    assert features["months"] == [month_key] == [features["current_month"]]
-    assert features["active_users"] == [len(in_month)]
-
-    # 4. «Люди»: всего сейчас — без исключённых и без удалённого; примерка — только normal.
-    audience = (await api.get("/admin/analytics/audience", headers=h)).json()
-    assert audience["users_total"] == 3
-    assert (audience["tryon_item_users"], audience["tryon_item_total"]) == (1, 1)
-    versions = audience["version_breakdown"]
-    assert sum(r["users_total"] for r in versions) == 3
-    assert sum(r["active_7d"] for r in versions) == 2  # normal и shopper
-
-    # 5. «Платные»: бесплатное, траты и плательщики — только normal.
-    paid = (await api.get("/admin/analytics/paid", headers=h)).json()
-    tryon = next(w for w in paid["wallets"] if w["key"] == "tryon")
-    everyone = next(p for p in tryon["people"] if p["platform"] == "all")
-    assert (everyone["granted_free"], everyone["used_free"]) == (1, 1)
-    assert [(w["spends"], w["spenders"]) for w in tryon["windows"]] == [(1, 1)] * 3
-
-    # 6. Скрипт: тот же SQL в терминале контейнера, тот же демо-номер из настроек.
-    url = sm.kw["bind"].url.render_as_string(hide_password=False)
-    monkeypatch.setenv("DATABASE_URL", url)
-    monkeypatch.delenv("SEED", raising=False)
-    monkeypatch.setenv("DAYS", "14")
-    liveness = _load_script("liveness_dump")
-    capsys.readouterr()
-    assert await liveness.main() == 0
-    out = json.loads(capsys.readouterr().out)
-    day = out["active_by_day"][-1]
-    assert (day["dau"], day["wau"], day["mau"]) == want
-    assert (out["actions_7d"]["active_users"], out["actions_30d"]["active_users"]) == want[1:]
 
 
 def _own_people_filters(path: Path, *, only: str | None = None) -> list[str]:
@@ -1474,13 +1143,10 @@ def _own_people_filters(path: Path, *, only: str | None = None) -> list[str]:
 
 def test_crm_has_no_own_who_counts_filters() -> None:
     """Шаг 3а, п. 7 (замок): в ручках аналитики CRM и в «Платных» нет своих фильтров людей —
-    только `activity` (`counted_user_ids`, `seed_user_ids`). Свои копии и разъехались до 12.10."""
+    только `activity` (`counted_user_ids`). Свои копии и разъехались до 12.10."""
     app_dir = Path(__file__).resolve().parents[1] / "app"
     for rel in ("api/admin_analytics.py", "services/paid_analytics.py"):
         assert _own_people_filters(app_dir / rel) == [], rel
-    # Страница «Ликвидность» (метрика №1): SQL живёт в `services/analytics.py` (tester M-1).
-    liquidity = _own_people_filters(app_dir / "services/analytics.py", only="liquidity_cohort_sql")
-    assert liquidity == []
 
 
 def test_demo_phone_goes_into_sql_only_if_it_is_a_phone(
@@ -1494,7 +1160,7 @@ def test_demo_phone_goes_into_sql_only_if_it_is_a_phone(
     assert activity.counted_where().count("'+") == len(activity.TEAM_PHONES)
     monkeypatch.setattr(s, "demo_login_phone", _DEMO_PHONE)
     assert f"'{_DEMO_PHONE}'" in activity.counted_where()
-    assert "is_moderator = false" in activity.counted_where(with_seed=True)
+    assert "is_moderator = false" in activity.counted_where()
     bad = "+7999' OR '1'='1"
     for raw in (bad, "+7999１２３４５６７", "79995583299\n", "+7 999 558 32 99", "+1234"):
         caplog.clear()
@@ -1515,250 +1181,10 @@ def test_every_action_is_labelled_and_grouped() -> None:
     assert len(keys) == len(set(keys))
     assert set(keys) == set(activity.ACTION_GROUP) == set(activity.ACTION_WHAT)
     assert set(activity.SWIPE_KEYS) <= set(keys)
-    assert {"deal_giver_confirm", "deal_receiver_confirm"} <= set(keys)
-    assert activity.ACTION_GROUP["deal_receiver_confirm"] == "Даром"
+    assert {"shop_heart", "shop_skip", "wardrobe_add", "tryon"} <= set(keys)
+    assert activity.ACTION_GROUP["shop_heart"] == "Shop"
     with pytest.raises(ValueError, match="нет таких действий"):
         activity.raw_union_sql(kinds=["swipe_right"])
-
-
-async def test_deal_steps_are_actions_but_auto_settle_is_not(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
-    """Шаг 3а, п. 5: «Я отдала» и «Я забрала» — действия своих людей. Автозачёт через 72 ч тоже
-    штампует `receiver_confirmed_at` (T6), но кнопку никто не жал: человеком это не считается,
-    как и решение модератора по спору. На «Обзоре» сделки — только между людьми в счёте."""
-    from app.models.deal import Deal
-    from app.models.enums import DealSettledBy, DealStatus
-
-    now = datetime.now(UTC)
-    old = now - timedelta(days=40)
-    giver = await _user(sm, "+79995583280")
-    by_hand = await _user(sm, "+79995583281")  # нажала «Я забрала» вчера
-    silent = await _user(sm, "+79995583282")  # молчала: автозачёт сегодня
-    disputed = await _user(sm, "+79995583283")  # спор решил модератор сегодня
-    seed = await _user(sm, "seed:v2-deals", is_seed=True)
-    mod = await _user(sm, "+79995583284", is_moderator=True)
-    async with sm() as s, s.begin():
-        cat = Category(key="TOPS_DEALS", name="Топы", base_price_points=9, group_key="TOPS")
-        s.add(cat)
-        await s.flush()
-        items = []
-        for owner in (giver, giver, giver, seed):
-            it = Item(
-                owner_id=owner,
-                category_id=cat.id,
-                photos=["items/x.jpg"],
-                title="Топ",
-                status=ItemStatus.HANDED_OVER,
-                condition=ItemCondition.GOOD,
-                price_points=7,
-                district="Хамовники",
-                created_at=old,
-            )
-            s.add(it)
-            items.append(it)
-        await s.flush()
-        day = timedelta(days=1)
-        common = {"giver_id": giver, "status": DealStatus.COMPLETED}
-        s.add_all(
-            [
-                Deal(
-                    item_id=items[0].id,
-                    receiver_id=by_hand,
-                    created_at=now - 3 * day,
-                    accepted_at=now - 3 * day,
-                    giver_confirmed_at=now - 2 * day,
-                    receiver_confirmed_at=now - day,
-                    settled_by=DealSettledBy.RECEIVER,
-                    settled_at=now - day,
-                    **common,
-                ),
-                Deal(
-                    item_id=items[1].id,
-                    receiver_id=silent,
-                    created_at=old,
-                    accepted_at=old,
-                    giver_confirmed_at=old,
-                    receiver_confirmed_at=now,
-                    settled_by=DealSettledBy.AUTO,
-                    settled_at=now,
-                    **common,
-                ),
-                Deal(
-                    item_id=items[2].id,
-                    receiver_id=disputed,
-                    created_at=old,
-                    accepted_at=old,
-                    giver_confirmed_at=old,
-                    disputed_at=old,
-                    settled_by=DealSettledBy.ADMIN,
-                    settled_at=now,
-                    **common,
-                ),
-                # Посевная вещь, которую попросил живой человек: не рынок, на «Обзоре» её нет.
-                Deal(
-                    item_id=items[3].id,
-                    giver_id=seed,
-                    receiver_id=by_hand,
-                    status=DealStatus.REQUESTED,
-                ),
-            ]
-        )
-
-    async with sm() as s:
-        rows = (
-            await s.execute(
-                text(
-                    activity.actions_sql(
-                        since=activity.day_start_sql(60),
-                        kinds=("deal_giver_confirm", "deal_receiver_confirm"),
-                    )
-                )
-            )
-        ).all()
-        today_active = await activity.active_users(s, days=1)
-    assert sorted((r.kind, r.uid) for r in rows) == sorted(
-        [
-            ("deal_giver_confirm", giver),
-            ("deal_giver_confirm", giver),
-            ("deal_giver_confirm", giver),
-            ("deal_receiver_confirm", by_hand),
-        ]
-    )
-    # Сегодня: только живая заявка by_hand на посевную вещь. Автозачёт silent и вердикт
-    # модератора по disputed действиями не стали.
-    assert today_active == 1
-
-    summary = (await api.get("/admin/analytics/summary", headers=_auth(mod))).json()
-    got = (
-        summary["deals_7d_requested"],
-        summary["deals_7d_accepted"],
-        summary["deals_7d_completed"],
-    )
-    assert got == (1, 1, 3)  # заявка и принятие by_hand; переданы все три (любым путём)
-    seeded = (
-        await api.get("/admin/analytics/summary?include_seed=true", headers=_auth(mod))
-    ).json()
-    assert seeded["deals_7d_requested"] == 2
-
-
-async def test_liquidity_page_and_card_count_the_same_items(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Tester M-1 (шаг 3а): страница «Ликвидность» (метрика №1) и карточка на «Обзоре» за одни 14
-    дней считают одни и те же вещи — только людей в счёте. Вещь владельца-модератора с живым
-    номером, номера команды, демо-аккаунта, учётки CRM и посевная — ни там, ни там."""
-    monkeypatch.setattr(get_settings(), "demo_login_phone", _DEMO_PHONE)
-    now = datetime.now(UTC)
-    owners = [
-        await _user(sm, "+79995583270", city="Казань"),  # единственный в счёте
-        await _user(sm, "+79995583271", is_moderator=True, city="Казань"),
-        await _user(sm, activity.TEAM_PHONES[0], city="Казань"),
-        await _user(sm, _DEMO_PHONE, city="Казань"),
-        await _user(sm, "admin:v2-liquidity", is_moderator=True, city="Казань"),
-        await _user(sm, "seed:v2-liquidity", is_seed=True, city="Казань"),
-    ]
-    viewer = await _user(sm, "+79995583272", is_moderator=True)
-    async with sm() as s, s.begin():
-        cat = Category(key="TOPS_LIQ", name="Топы", base_price_points=9, group_key="TOPS")
-        s.add(cat)
-        await s.flush()
-        for owner in owners:
-            s.add(
-                Item(
-                    owner_id=owner,
-                    category_id=cat.id,
-                    photos=["items/x.jpg"],
-                    title="Топ",
-                    status=ItemStatus.HANDED_OVER,
-                    condition=ItemCondition.GOOD,
-                    price_points=7,
-                    district="Хамовники",
-                    # Созревшая когорта: карточка берёт только активированные раньше 72 ч назад.
-                    activated_at=now - timedelta(days=5),
-                )
-            )
-    # Передана через сутки после активации. Мимо ORM: `lifecycle` штампует `terminal_at = now`.
-    async with sm() as s, s.begin():
-        await s.execute(update(Item).values(terminal_at=now - timedelta(days=4)))
-    h = _auth(viewer)
-    summary = (await api.get("/admin/analytics/summary", headers=h)).json()
-    page = (await api.get("/admin/analytics/liquidity", headers=h)).json()
-    card = (summary["liquidity_14d_activated"], summary["liquidity_14d_handed_over_72h"])
-    rows = (sum(r["items_activated"] for r in page), sum(r["handed_over_72h"] for r in page))
-    assert card == rows == (1, 1)
-
-
-async def test_payback_and_paid_see_the_same_payers(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Tester M-2 и L-2 (шаг 3а): покупки, примерки и вещи номера команды и модератора не входят
-    ни в «Платные», ни в «Окупаемость», и плательщики с выручкой в обеих ручках одни и те же.
-    «Открывали приложение» в «Окупаемости» — то же окно, что у активных (D−29…D при 30 днях)."""
-    import uuid
-
-    from app.models.enums import PaymentStatus
-    from app.models.payment import Payment
-    from app.models.tryon_result import TryOnResult
-
-    today = msk_today()
-    buyer = await _user(sm, "+79995583260", last_app_seen_on=today - timedelta(days=29))
-    team = await _user(sm, activity.TEAM_PHONES[0], last_app_seen_on=today)
-    owner = await _user(sm, "+79995583261", is_moderator=True, last_app_seen_on=today)
-    old_opener = await _user(sm, "+79995583262", last_app_seen_on=today - timedelta(days=30))
-    viewer = await _user(sm, "+79995583263", is_moderator=True)
-    assert old_opener
-
-    def payment(uid: int, key: str, rub: int) -> Payment:
-        return Payment(
-            id=str(uuid.uuid4()),
-            user_id=uid,
-            product_key=key,
-            amount_rub=rub,
-            credits=10,
-            status=PaymentStatus.SUCCEEDED,
-            channel="app",
-        )
-
-    async with sm() as s, s.begin():
-        cat = Category(key="TOPS_PAY", name="Топы", base_price_points=9, group_key="TOPS")
-        s.add(cat)
-        await s.flush()
-        s.add_all(
-            [
-                payment(buyer, "tryon_10", 249),
-                payment(buyer, "look_5", 399),
-                payment(team, "tryon_10", 249),  # тестовая покупка с номера команды
-                payment(owner, "look_5", 399),  # и с личного аккаунта модератора
-            ]
-        )
-        for uid in (buyer, team, owner):
-            s.add(TryOnResult(user_id=uid, item_id=None, result_key=f"t/pay-{uid}"))
-            s.add(
-                Item(
-                    owner_id=uid,
-                    category_id=cat.id,
-                    photos=["items/x.jpg"],
-                    title="Топ",
-                    status=ItemStatus.ACTIVE,
-                    condition=ItemCondition.GOOD,
-                    price_points=7,
-                    district="Хамовники",
-                )
-            )
-    h = _auth(viewer)
-    pay = (await api.get("/admin/analytics/payback?days=30", headers=h)).json()
-    paid = (await api.get("/admin/analytics/paid", headers=h)).json()
-    month = {w["key"]: w["windows"][1] for w in paid["wallets"]}  # окна 7, 30, всё
-    assert month["tryon"]["days"] == 30
-    assert (pay["tryon_payers"], pay["tryon_payments_rub"]) == (1, 249)
-    assert (month["tryon"]["payers"], month["tryon"]["revenue_rub"]) == (1, 249)
-    assert (pay["look_payers"], pay["look_payments_rub"]) == (1, 399)
-    assert (month["look"]["payers"], month["look"]["revenue_rub"]) == (1, 399)
-    assert (pay["tryons"], pay["items_uploaded"]) == (1, 1)  # только buyer
-    # Открывавшие за 30 московских дней: buyer (D−29); old_opener (D−30) уже вне окна, команда и
-    # модератор вне счёта.
-    assert pay["app_openers"] == pay["mau"] == 1
 
 
 async def test_crm_entry_funnel_keeps_linked_launches(
@@ -1836,27 +1262,19 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     (
         "client:session_end",
         {
-            "swipes_take": 3,
-            "swipes_skip": 7,
-            "feed_mode": "all",
             "screens_visited_count": 4,
             "duration_sec": 61,
             "media_retry": 0,
             "media_fail": 1,
             "sw_shop": 12,
             "sw_kids": 0,
-            "sw_free": 10,
         },
     ),
     # Марафонский заход: свайпов больше 10 000 — событие живёт (tester 12.10, LOW-2).
     ("client:session_end", {"duration_sec": 9000, "sw_shop": 12_000}),
-    ("client:session_end", {"swipes_take": 0, "swipes_skip": 0, "feed_mode": "kids"}),
     ("client:screen_view", {"screen": "ShopProduct"}),
     ("client:feed_opened", None),
-    ("client:deck_exhausted", None),
-    ("client:kids_mode_toggled", {"on": True}),
     ("client:tryon_viewed", None),
-    ("client:undo", None),
     ("client:app_open", None),
     ("client:daily_seen", {"state": "rotation_exhausted", "count": 0, "own": 2}),
     ("client:daily_seen", {"state": "absent", "count": 0, "own": 0}),
@@ -1873,16 +1291,8 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
         "client:push_settings_open",
         {"trigger": "shop_heart", "step": 1, "cycle": 0, "via": "button"},
     ),
-    ("client:push_opened", {"event_type": "deal:requested"}),
     ("client:push_opened", {"event_type": "shop:price_drop"}),
-    # Трёхчастный тип: прежний шаблон его ронял.
-    ("client:push_opened", {"event_type": "item:moderated:rejected"}),
     ("client:push_registered", {"platform": "ios"}),
-    ("client:claim_stub", {"event": "shown", "first": True, "shown_ms": 0}),
-    (
-        "client:claim_stub",
-        {"event": "dismissed", "first": False, "shown_ms": 8000, "reason": "nav"},
-    ),
     ("client:banner_shown", {"banner": "push", "action": "settings"}),
     ("client:banner_shown", {"banner": "update"}),
     ("client:ota_reload_failed", {"reason": "watchdog"}),
@@ -1897,22 +1307,6 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
             "variant": "b",
             "segment": "items",
             "looks_bucket": "12+",
-        },
-    ),
-    ("client:wardrobe_sort", {"event": "opened", "deck_size": 14}),
-    ("client:wardrobe_sort", {"event": "give", "position": 3}),
-    (
-        "client:wardrobe_sort",
-        {
-            "event": "ended",
-            "reason": "filled",
-            "seen": 9,
-            "kept": 6,
-            "given": 3,
-            "undos": 1,
-            "exhausted": False,
-            "pile": 3,
-            "duration_sec": 140,
         },
     ),
     ("client:wardrobe_add_camera", {"own": True, "outcome": "denied_camera"}),
@@ -1944,12 +1338,11 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ("client:paywall", {"wallet": "look", "event": "pack_selected", "pack": "look_5"}),
     ("client:paywall", {"wallet": "tryon", "event": "closed"}),
     ("client:episode_start", {"cold": False}),
-    ("client:feed_switch", {"from": "free", "to": "kids", "via": "sheet"}),
+    ("client:feed_switch", {"from": "shop", "to": "kids", "via": "sheet"}),
     ("client:deck_end", {"feed": "shop"}),
     ("client:product_open", {"source": "favorites"}),
     ("client:tryon_photo_picked", {"source": "gallery", "subject": "product"}),
     ("client:look_tryon_result_viewed", {"partial": False}),
-    ("client:chat_open", {"role": "receiver"}),
     # Таргеты нажатий: со своими полями и без.
     ("client:tap", {"target": "wardrobe_add_photo", "source": "gallery_single"}),
     ("client:tap", {"target": "wardrobe_item_open", "source": "deck"}),
@@ -1957,12 +1350,9 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ("client:tap", {"target": "daily_own_open", "source": "looks_grid"}),
     ("client:tap", {"target": "look_build_from_item", "source": "looks_empty"}),
     ("client:tap", {"target": "wardrobe_segment", "from": "looks", "to": "items", "looks": 2}),
-    ("client:tap", {"target": "kids_chip"}),
-    ("client:tap", {"target": "kids_chip", "on": True}),
     *(
         ("client:tap", {"target": t})
         for t in (
-            "upload_start",
             "filter_open",
             "search_open",
             "refine_open",
@@ -1982,7 +1372,6 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
             "update_banner",
             "wardrobe_sort_open",
             "wardrobe_sort_give",
-            "chat_open",
         )
     ),
 ]
@@ -2169,7 +1558,6 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
         _ev(2106, "client:daily_seen", props={"state": "ready", "count": 2, "phone_hint": 1}),
         _ev(2107, "client:shop_card_tap", props={"source": "feed"}),
         _ev(2108, "client:push_opened", props={"event_type": "shop:unknown_kind"}),
-        _ev(2109, "client:claim_stub", props={"event": "shown", "first": True, "mode": "full"}),
     ]
     with caplog.at_level(logging.WARNING, logger="swap.client"):
         await _batch(api, uid, f"launch-v2-strip-{mode}", events)
@@ -2187,7 +1575,6 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
             "client:paywall",
             "client:shop_card_tap",
             "client:push_opened",
-            "client:claim_stub",
         }
         assert not any("strip" in m for m in msgs)
         return
@@ -2195,10 +1582,7 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
         "client:tap",
         "client:shop_view",
         "client:shop_card_tap",
-        "client:claim_stub",
     }
-    stub = rows["client:claim_stub"].props
-    assert stub == {"event": "shown", "first": True, "platform": "android"}
     assert rows["client:tap"].props == {"target": "tryon_open", "platform": "android"}
     assert rows["client:shop_view"].props == {
         "position": "main",
@@ -2208,7 +1592,7 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
     assert sum("schema_bad_value" in m for m in msgs) == 5, msgs
     assert any("strip client:tap: unknown_prop_keys x1" in m for m in msgs), msgs
     assert any("strip client:shop_view: unknown_prop_keys x2" in m for m in msgs), msgs
-    assert any("strip client:claim_stub: unknown_prop_keys x1" in m for m in msgs), msgs
+
     # В лог — только счёт, не имена вырезанных ключей.
     assert "item_title" not in caplog.text
 
@@ -2354,12 +1738,10 @@ async def test_core_users_dump_fills_person_fields_with_keys(
         (ep1, "client:tryon_photo_picked", {"source": "camera", "subject": "product"}),
         (ep1, "client:tryon_viewed", None),
         (ep1, "client:session_end", {"duration_sec": 60}),
-        # Заход 2: с Даром, чип Kids, конец колоды (новый бандл шлёт оба события).
-        (ep2, "client:feed_opened", None),
-        (ep2, "client:tap", {"target": "kids_chip", "on": True}),
-        (ep2, "client:deck_exhausted", None),
-        (ep2, "client:deck_end", {"feed": "free"}),
-        (ep2, "client:feed_switch", {"from": "kids", "to": "free", "via": "chip"}),
+        # Заход 2: начался с Kids, конец колоды, обратно в Shop.
+        (ep2, "client:shop_view", {"position": "kids", "source": "open"}),
+        (ep2, "client:deck_end", {"feed": "kids"}),
+        (ep2, "client:feed_switch", {"from": "kids", "to": "shop", "via": "chip"}),
         (ep2, "client:session_end", {"duration_sec": 180}),
         # Заход 3: только гардероб — лента не показана.
         (ep3, "client:wardrobe_home", {"state": "seed"}),
@@ -2380,8 +1762,6 @@ async def test_core_users_dump_fills_person_fields_with_keys(
         for i, (ep, t, p) in enumerate(plan)
     ]
     await _batch(api, uid, "launch-v2-core-001", events, schema_version=2)
-    # Старый бандл: конец колоды Даром без захода — считается в Даром.
-    await _batch(api, uid, "launch-v2-core-002", [_ev(2300, "client:deck_exhausted")])
 
     url = sm.kw["bind"].url.render_as_string(hide_password=False)
     monkeypatch.setenv("DATABASE_URL", url)
@@ -2395,20 +1775,20 @@ async def test_core_users_dump_fills_person_fields_with_keys(
     actor = analytics.actor_id_for(uid)
     assert actor and actor not in raw  # псевдоним наружу не уходит
     person = next(p for p in out["people"] if p.get("user_id") == uid)
-    act, shop, darom = person["activity_30d"], person["shop"], person["darom"]
+    act, shop = person["activity_30d"], person["shop"]
     assert act["sessions"] == 3
     assert (act["session_median_sec"], act["session_max_sec"]) == (120.0, 180.0)
     assert act["start_feed_share"] == {
         "shop": 0.5,
-        "kids": 0.0,
-        "free": 0.5,
+        "kids": 0.5,
+        "free": 0.0,
         "known_episodes": 2,
         "unknown_episodes": 1,
     }
     assert shop["product_opens"] == {"feed": 1, "favorites": 1, "store": 1}
     assert shop["shop_filters"] == 1
-    assert shop["kids_toggled"] == {"to_kids": 1, "from_kids": 1, "kids_chip": 1}
-    assert darom["deck_end_count"] == {"shop": 0, "kids": 1, "free": 2}
+    assert shop["kids_toggled"] == {"to_kids": 1, "from_kids": 1, "kids_chip": 0}
+    assert shop["deck_end_count"] == {"shop": 0, "kids": 2, "free": 0}
     wd, tr = person["wardrobe"], person["tryon"]
     assert (wd["wardrobe_opens"], wd["daily_look_opened"], wd["daily_look_added"]) == (1, 1, 1)
     assert tr["tryon_opens"] == 1 and tr["tryon_viewed"] == 1 and tr["look_tryon_viewed"] == 1

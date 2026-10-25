@@ -176,7 +176,7 @@ async def test_link_grants_bonus_once_per_user_and_chat(
     async with sm() as db:
         link = await db.get(TelegramLink, uid)
         assert link is not None and link.state == TelegramLinkState.ACTIVE and link.chat_id == 555
-    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+    assert await _balance(sm, uid) == s.tryon_welcome_credits_2_0 + s.tryon_bot_bonus_credits
     # Проверяем смысл, а не оформление: сообщение называет размер бонуса.
     assert f"{s.tryon_bot_bonus_credits} примерки" in tg_sent[-1][1]["text"]
 
@@ -190,7 +190,7 @@ async def test_link_grants_bonus_once_per_user_and_chat(
     rc.close()
     token2 = await _link_token(api, uid)
     await _hook(api, _start_link(token2, upd=101))
-    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+    assert await _balance(sm, uid) == s.tryon_welcome_credits_2_0 + s.tryon_bot_bonus_credits
 
     # релинк чата к ДРУГОМУ юзеру — только после «Переключить» (H-3): старая привязка гаснет,
     # бонус чату больше не положен
@@ -204,7 +204,7 @@ async def test_link_grants_bonus_once_per_user_and_chat(
         assert old is not None and old.chat_id is None and old.state == TelegramLinkState.DISABLED
         assert new is not None and new.chat_id == 555 and new.state == TelegramLinkState.ACTIVE
     # чат уже «использован» → новому юзеру бонуса нет (только ленивый welcome); BOT_BONUS один
-    assert await billing_service.get_balance(sm, s, uid2) == s.tryon_welcome_credits
+    assert await billing_service.get_balance(sm, s, uid2) == s.tryon_welcome_credits_2_0
     async with sm() as db:
         bonus_count = await db.scalar(
             select(safunc.count()).where(TryonCredit.type == TryonCreditType.BOT_BONUS)
@@ -242,7 +242,7 @@ async def test_link_from_android_grants_no_bonus_and_keeps_chat_fresh(
     rc.close()
     token2 = await _link_token(api, uid)
     await _hook(api, _start_link(token2, chat_id=777, upd=141))
-    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+    assert await _balance(sm, uid) == s.tryon_welcome_credits_2_0 + s.tryon_bot_bonus_credits
 
 
 async def test_stale_link_token_message(
@@ -302,7 +302,7 @@ async def test_balance_command_replies(
         },
     )
     welcome_plus_bonus = (
-        get_settings().tryon_welcome_credits + get_settings().tryon_bot_bonus_credits
+        get_settings().tryon_welcome_credits_2_0 + get_settings().tryon_bot_bonus_credits
     )
     assert str(welcome_plus_bonus) in tg_sent[-1][1]["text"]
 
@@ -468,15 +468,15 @@ async def test_consent_after_auto_link_grants_bonus_once(
     assert await tg_bot_service.link_after_login(sm, r, s, uid, "+79995552033") is True
     await r.aclose()
     # get_balance материализует ленивый welcome-грант; сырая сумма журнала тут ещё 0.
-    assert await billing_service.get_balance(sm, s, uid) == s.tryon_welcome_credits
+    assert await billing_service.get_balance(sm, s, uid) == s.tryon_welcome_credits_2_0
 
     r = await api.post("/users/me/telegram-consent", json={"platform": "ios"}, headers=_auth(uid))
     assert r.status_code == 200, r.text
-    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+    assert await _balance(sm, uid) == s.tryon_welcome_credits_2_0 + s.tryon_bot_bonus_credits
 
     r = await api.post("/users/me/telegram-consent", json={"platform": "ios"}, headers=_auth(uid))
     assert r.status_code == 200
-    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+    assert await _balance(sm, uid) == s.tryon_welcome_credits_2_0 + s.tryon_bot_bonus_credits
 
 
 @pytest.mark.asyncio

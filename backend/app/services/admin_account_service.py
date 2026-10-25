@@ -346,7 +346,7 @@ async def _create_account(
     invite_id: int,
     now: datetime,
 ) -> tuple[User, AdminAccount]:
-    """R-20: строка `users` под оператора. `public_hidden=True`, все согласия False, гео — NULL.
+    """R-20: строка `users` под оператора. Все согласия False, гео — NULL.
     Unique по `users.phone` даёт уникальность логина; проверка заранее — ради внятного 409, а
     `IntegrityError` остаётся страховкой от гонки."""
     phone = admin_phone(login)
@@ -359,8 +359,6 @@ async def _create_account(
         phone=phone,
         name=display_name,
         is_moderator=True,
-        is_seed=False,
-        public_hidden=True,
         trans_border_consent=False,
         geo_consent=False,
         tryon_consent=False,

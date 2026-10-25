@@ -8,7 +8,6 @@ payload имя заявителя, и узнаем мы об этом от РК�
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import cast
 
 import httpx
@@ -58,53 +57,6 @@ async def _target(sm: async_sessionmaker[AsyncSession], user_id: int) -> int:
 # Всё, что НИКОГДА не должно попасть в сообщение бота. Список намеренно грубый: если строка
 # такого вида окажется в тексте, значит вызывающий начал передавать пользовательские данные.
 _FORBIDDEN = ("+7", "@", "ул.", "д.", "кв.")
-
-
-@pytest.mark.parametrize(
-    "event,payload",
-    [
-        (
-            OpsEvent.SEED_DEAL_REQUESTED,
-            {
-                "item_title": "Шерстяное пальто",
-                "item_id": 1,
-                "seed_name": "Марина",
-                "deadline_msk": "14:30",
-            },
-        ),
-        (OpsEvent.SEED_DEAL_MESSAGE, {"deal_id": 7, "seed_name": "Марина"}),
-        (OpsEvent.SEED_DEAL_DISPUTED, {"deal_id": 7, "seed_name": "Марина"}),
-        (
-            OpsEvent.PICKUP_REQUESTED,
-            {"public_ref": "PK-2026-0001", "city": "Казань", "items_estimate": "до 5 вещей"},
-        ),
-        (
-            OpsEvent.SHOP_CATALOG_DROP,
-            {"connector_key": "admitad_finn_flare", "previous_active": 1200, "active": 400},
-        ),
-        (OpsEvent.TEST, {}),
-    ],
-)
-def test_message_carries_no_pd(event: OpsEvent, payload: dict[str, object]) -> None:
-    text = ops_notify.build_text(event, payload)
-    assert text
-    for needle in _FORBIDDEN:
-        assert needle not in text, f"в сообщении {event.value} оказалось похожее на ПД: {needle}"
-
-
-def test_request_message_names_the_deadline() -> None:
-    """Без дедлайна уведомление не меняет поведение: непонятно, открывать ноутбук сейчас или
-    можно утром. А окно на ответ — 12 часов (D-174), после чего сделка сгорает сама."""
-    text = ops_notify.build_text(
-        OpsEvent.SEED_DEAL_REQUESTED,
-        {"item_title": "Пальто", "item_id": 1, "seed_name": "Марина", "deadline_msk": "14:30"},
-    )
-    assert "14:30" in text and "МСК" in text
-
-
-def test_deadline_is_moscow_time() -> None:
-    created = datetime(2026, 8, 10, 9, 0, tzinfo=UTC)
-    assert ops_notify.deadline_msk(created, 6) == "18:00"  # 09:00 UTC + 6ч + 3ч МСК
 
 
 # ---- Резолв адресатов ----------------------------------------------------------------------

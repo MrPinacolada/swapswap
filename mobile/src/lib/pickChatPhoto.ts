@@ -1,6 +1,6 @@
 import * as ImagePicker from 'expo-image-picker';
 
-import type { PhotoFile } from '../api/items';
+import type { PhotoFile } from '../types/photo';
 import { assetToJpegFile, MAX_PHOTO_BYTES } from './pickItemPhotos';
 
 /** Сколько кадров можно выбрать за раз (D-80, UX-гейт). Не пять, как у карточки вещи: чат — не

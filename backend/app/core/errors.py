@@ -47,7 +47,7 @@ class AppError(Exception):
 class QuotaHit(AppError):
     """Отказ по квоте ПЛАТНОЙ фичи (D-138 (draft)) — протокол «упёрлись в лимит».
 
-    Наследники (`UploadQuotaExceeded`, `NoCredits`, …) задают `feature` — ключ строки листа
+    Наследники (`LookTryOnQuotaExceeded`, `NoCredits`, …) задают `feature` — ключ строки листа
     «Фичи»; `user_id` проставляет тот, кто поднимает (`_enforce_day_bucket`, `NoCredits(...)`).
     Обработчик `_app_error` ниже, увидев такой отказ с известным человеком, пишет строку в
     `feature_quota_hits` фоновой задачей ПОСЛЕ ответа и своей сессией — эндпоинты о журнале не

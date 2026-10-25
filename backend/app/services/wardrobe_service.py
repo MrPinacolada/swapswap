@@ -1,8 +1,9 @@
-"""Wardrobe CRUD (D-66): add own / from-feed garments, toggle background, mini-tag, delete, retry.
+"""Wardrobe CRUD (D-66): add own garments and store products, toggle background, mini-tag, delete,
+retry.
 
-Photos are private wardrobe/ SNAPSHOTS — a FEED_ITEM copies the source Item's photo + title at
-add-time, so the wardrobe survives the item leaving the feed / the D-15 purge / a deleted Item.
-Thin service: the router commits and enqueues bg-removal after a fresh add / retry.
+Photos are private wardrobe/ SNAPSHOTS — a SHOP_PRODUCT copies the product's frame + title at
+add-time, so the wardrobe survives the store dropping the product. Thin service: the router
+commits and enqueues bg-removal after a fresh add / retry.
 """
 
 from __future__ import annotations
@@ -11,27 +12,21 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, exists, func, literal, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, func, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.deal import Deal
 from app.models.enums import (
     BgStatus,
-    DealStatus,
-    ItemStatus,
     LookSlot,
     WardrobeDisplayMode,
-    WardrobeReviewDecision,
     WardrobeSourceType,
     WardrobeWarmth,
 )
-from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.shop import ShopProduct
@@ -44,12 +39,6 @@ from app.services.images import FEED_EXTRA_FORMATS, process_image_async, process
 from app.services.moderation import parse_visual_attrs
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather_score import default_warmth
-
-# Модерационные статусы, где даже ВЛАДЕЛЕЦ не может добавить свою же вещь в гардероб — снимок
-# рано снимать: категория/состояние ещё не подтверждены (PENDING/NEEDS_REVIEW) или вещь отклонена
-# (REJECTED). Отдельно от предиката видимости в add_feed_item — тот решает «видно ли вообще»,
-# этот — «можно ли снапшотить, раз уже видно».
-_NOT_ADDABLE = (ItemStatus.PENDING, ItemStatus.NEEDS_REVIEW, ItemStatus.REJECTED)
 
 # D-94: имя кастомной категории уходит в Haiku-промпт детекта → NFKC + whitelist символов (буквы/
 # цифры/пробел/дефис), никакой пунктуации, zero-width и управляющих — это и анти-инъекция, и
@@ -171,97 +160,11 @@ async def create_custom_category(
     return cat
 
 
-async def rename_custom_category(
-    session: AsyncSession, *, user_id: int, custom_category_id: int, name: str
-) -> WardrobeCustomCategory:
-    """Rename — минимум, спасающий от «билета в один конец» (cap 8 без правки, гейты 2026-08-15):
-    опечатка в имени не должна навсегда съедать слот."""
-    cat = await _owned_custom_category(session, user_id, custom_category_id)
-    clean = normalize_custom_name(name)
-    if not clean:
-        raise AppError("bad_category_name", "Название — буквы и цифры, до 24 символов.", 422)
-    # Тот же лок, что в create: гонка двух rename в одно имя пробивала dup-чек в IntegrityError.
-    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
-    dup = await session.scalar(
-        select(WardrobeCustomCategory).where(
-            WardrobeCustomCategory.user_id == user_id,
-            func.lower(WardrobeCustomCategory.name) == clean.lower(),
-            WardrobeCustomCategory.id != cat.id,
-        )
-    )
-    if dup is not None:
-        raise AppError("duplicate_category", "Такая категория уже есть.", 409)
-    cat.name = clean
-    return cat
-
-
-async def delete_custom_category(
-    session: AsyncSession, storage: StorageProvider, *, user_id: int, custom_category_id: int
-) -> None:
-    """D-95 edit mode: удаление полки удаляет и ВСЕ её вещи (owner 2026-08-15 — пере-решение
-    поверх SET NULL-фолбэка) вместе с фото в хранилище; LookItem FKs CASCADE. Клиент предупреждает
-    об этом в подтверждении."""
-    cat = await _owned_custom_category(session, user_id, custom_category_id)
-    rows = await session.scalars(
-        select(WardrobeItem).where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.custom_category_id == custom_category_id,
-        )
-    )
-    keys: set[str] = set()
-    for wi in rows:
-        keys.add(wi.original_photo_key)
-        if wi.cutout_photo_key and wi.cutout_photo_key != wi.original_photo_key:
-            keys.add(wi.cutout_photo_key)
-        await session.delete(wi)
-    await session.delete(cat)
-    for key in keys:
-        await storage.delete(key)
-
-
 # D-95: допустимые ключи ящиков в пользовательском порядке комода.
 _DRAWER_KEY_RE = re.compile(r"^(TOPS|BOTTOMS|DRESSES|FOOTWEAR|OTHER|c\d+)$")
-# D-99: ключ расцветки. Формат-валидация вместо белого списка значений СОЗНАТЕЛЬНО: палитра живёт
-# в клиенте (дизайн-токены), неизвестный ключ там падает на дефолтную расцветку — значит добавить
-# цвет можно одним OTA, без деплоя бэка. Ключ никуда не подставляется, кроме поиска по словарю
-# стилей, поэтому формат — единственное, что нужно стеречь.
-_DRAWER_COLOR_RE = re.compile(r"^[a-z][a-z0-9-]{1,15}$")
-
-
 async def get_drawer_order(session: AsyncSession, *, user_id: int) -> list[str]:
     row = await session.get(WardrobeDrawerPref, user_id)
     return list(row.drawer_order) if row is not None else []
-
-
-async def get_drawer_colors(session: AsyncSession, *, user_id: int) -> dict[str, str]:
-    row = await session.get(WardrobeDrawerPref, user_id)
-    return dict(row.drawer_colors or {}) if row is not None else {}
-
-
-async def set_drawer_colors(
-    session: AsyncSession, *, user_id: int, colors: dict[str, str]
-) -> dict[str, str]:
-    """D-99: расцветки ящиков — тот же контракт, что у порядка (whole-map PUT, формат-валидация,
-    кап ПОСЛЕ фильтра, advisory-lock от гонки первого сохранения). Ключи неизвестных/удалённых
-    ящиков не страшны: клиент читает словарь по своему набору ящиков и лишнее игнорирует."""
-    clean = {
-        k: v
-        for k, v in colors.items()
-        if isinstance(k, str)
-        and isinstance(v, str)
-        and _DRAWER_KEY_RE.match(k)
-        and _DRAWER_COLOR_RE.match(v)
-    }
-    clean = dict(list(clean.items())[:32])  # тот же кап, что у порядка ящиков
-    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
-    row = await session.get(WardrobeDrawerPref, user_id)
-    if row is None:
-        # Порядок ещё не сохраняли (юзер сразу перекрасил ящик) — строка заводится с пустым
-        # порядком: клиент трактует его как «дефолтная раскладка», это штатное состояние.
-        session.add(WardrobeDrawerPref(user_id=user_id, drawer_order=[], drawer_colors=clean))
-    else:
-        row.drawer_colors = clean
-    return clean
 
 
 async def set_drawer_order(session: AsyncSession, *, user_id: int, order: list[str]) -> list[str]:
@@ -303,44 +206,6 @@ async def set_custom_category(
     # group_key НЕ трогаем: тонкая группа продолжает кормить примерку/слоты (D-94).
     wi.custom_category_id = cat.id
     return wi
-
-
-async def has_any_item(session: AsyncSession, *, user_id: int) -> bool:
-    """Есть ли в шкафу хоть одна вещь. Не `count(*) > 0`: считать все строки, чтобы узнать
-    про одну, незачем — `LIMIT 1` по индексу `wardrobe_items.user_id` останавливается на первой
-    же. Спрашивается на каждом `GET /users/me` (D-125), поэтому цена вопроса важна."""
-    found = await session.scalar(
-        select(WardrobeItem.id).where(WardrobeItem.user_id == user_id).limit(1)
-    )
-    return found is not None
-
-
-async def feed_items_in_wardrobe(
-    session: AsyncSession, *, user_id: int, item_ids: Sequence[int]
-) -> set[int]:
-    """Какие из этих вещей ленты УЖЕ лежат в гардеробе человека (B-80).
-
-    Один запрос на всю страницу (`item_id IN (…)`), а не подзапрос на элемент: список избранного
-    рисуется целиком, и пер-элементный EXISTS дал бы N обращений там, где хватает одного попадания
-    в индекс `ix_wardrobe_items_item_id`.
-
-    Только `FEED_ITEM`: у своих вещей (`OWN`) `item_id` NULL по определению, так что фильтр не
-    столько сужает выборку, сколько повторяет предикат партиал-юника `uq_wardrobe_user_feed_item`
-    — того самого, который и делает повторное добавление идемпотентным. Читать «уже добавлено»
-    надо ровно по нему, иначе ответ разойдётся с поведением записи.
-
-    Пустой вход — пустой ответ БЕЗ запроса: `IN ()` не бесплатен, а список избранного часто пуст.
-    """
-    if not item_ids:
-        return set()
-    rows = await session.scalars(
-        select(WardrobeItem.item_id).where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.item_id.in_(item_ids),
-            WardrobeItem.source_type == WardrobeSourceType.FEED_ITEM,
-        )
-    )
-    return {i for i in rows if i is not None}
 
 
 async def shop_product_looks_count(
@@ -480,12 +345,8 @@ class WardrobeAggregates:
     by_category: dict[int, int]
     total: int
     own_total: int
-    #: Свои вещи БЕЗ уже отданных (D-142, владелец: «отданные вещи надо вычитать»). Строка вещи
-    #: после отдачи остаётся в шкафу историей, и пока она считалась своей, пороги экрана врали:
-    #: человек, отдавший половину шкафа, видел вход в разбор, где разбирать уже нечего.
-    #:
-    #: Рядом с `own_total`, а не вместо него: то — метрика активации `own_bucket`, ряд по ней
-    #: снят по старому определению, и менять смысл посреди ряда значит сравнить несравнимое.
+    #: Свои вещи «на руках». До выпила Даром из них вычитались отданные (D-142); отдавать больше
+    #: некуда, и число равно `own_total`. Поле оставлено в контракте ручки.
     own_live_total: int
     #: Товары магазина (22.09). Отдельным числом по тому же доводу, по которому когда-то
     #: понадобился `own_total`: `total` теперь складывается из ТРЁХ разных вещей, и «шкаф
@@ -543,21 +404,7 @@ async def aggregates(session: AsyncSession, *, user_id: int) -> WardrobeAggregat
         else:
             key = group_key or ""
             by_group[key] = by_group.get(key, 0) + n
-    # Отданные — отдельным счётом: «своя вещь» и «своя вещь, которая ещё у меня» отвечают на разные
-    # вопросы, и первый нужен ряду телеметрии, второй — порогам экрана.
-    given = await session.scalar(
-        select(func.count())
-        .select_from(WardrobeItem)
-        .join(Item, Item.id == WardrobeItem.published_item_id)
-        .where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.source_type == WardrobeSourceType.OWN,
-            Item.status == ItemStatus.HANDED_OVER,
-        )
-    )
-    return WardrobeAggregates(
-        by_group, by_category, total, own_total, own_total - (given or 0), shop_total
-    )
+    return WardrobeAggregates(by_group, by_category, total, own_total, own_total, shop_total)
 
 
 async def add_own_item(
@@ -650,120 +497,6 @@ async def add_own_item(
         actor=user_id,  # D-183
     )
     return wi
-
-
-async def add_feed_item(
-    session: AsyncSession,
-    storage: StorageProvider,
-    *,
-    user_id: int,
-    item_id: int,
-    max_dim: int,
-    charge_quota: Callable[[], Awaitable[None]] | None = None,
-) -> tuple[WardrobeItem, bool]:
-    """Idempotent (partial unique on user+item for FEED_ITEM): returns (item, created) so the caller
-    enqueues bg-removal only on a fresh add. Photo + title are snapshots — independent of the
-    source Item.
-
-    `charge_quota` (D-142) — заряд дневной квоты импорта; зовётся ровно один раз и только на
-    СОЗДАНИИ строки. `None` по умолчанию: прямые вызовы сервиса и тесты обходятся без Valkey."""
-    # Лок ВЫШЕ идемпотентной проверки (D-142). Раньше он стоял ниже и брался ради потолка шкафа;
-    # с потолком ушёл бы и он, а вместе с ним — единственная защита от гонки двойного тапа: два
-    # запроса читали «строки нет» одновременно и второй падал в IntegrityError-500 на партиал-юнике
-    # `uq_wardrobe_user_feed_item` вместо идемпотентного ответа. Приём тот же, что в
-    # `create_custom_category`. READ COMMITTED: SELECT после ожидания лока видит закоммиченное
-    # конкурентом.
-    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
-    existing = await session.scalar(
-        select(WardrobeItem).where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.item_id == item_id,
-            WardrobeItem.source_type == WardrobeSourceType.FEED_ITEM,
-        )
-    )
-    if existing is not None:
-        return existing, False
-
-    item = await session.get(Item, item_id)
-    # Тот же предикат видимости, что и в GET /items/{id} (items.py) — снапшотить в гардероб можно
-    # только то, что вообще можно УВИДЕТЬ: ACTIVE — любому, не-ACTIVE — только владельцу, WITHDRAWN
-    # — никому, включая владельца. Security review 2026-08-19 (H-1): старая проверка сверялась
-    # только с тремя модерационными статусами и пропускала RESERVED/HANDED_OVER/CHARITY_PENDING/
-    # WITHDRAWN чужих вещей — перебором item_id можно было утащить фото+заголовок снятой вещи,
-    # которую владелице самой отдаёт 404.
-    if (
-        item is None
-        or not item.photos
-        or item.status == ItemStatus.WITHDRAWN
-        or (item.status != ItemStatus.ACTIVE and item.owner_id != user_id)
-    ):
-        raise AppError("item_not_found", "Вещь не найдена.", 404)
-    # Отдельно от видимости: СВОЮ ещё не одобренную вещь владелец видит (иначе бы попал в ветку
-    # выше), но добавлять в гардероб её рано — модерация может вернуть REJECTED, а состояние/
-    # категория ещё не подтверждены. Это исходное ограничение `_NOT_ADDABLE`, сохранено как есть.
-    if item.status in _NOT_ADDABLE:
-        raise AppError("item_not_addable", "Эту вещь пока нельзя добавить в гардероб.", 422)
-
-    # D-142: бюджет тратится ЗДЕСЬ — после всех отказов (404, 422, потолок) и до платной работы.
-    # Выше — и мы штрафовали бы за неудачный запрос; ниже — и платили бы за снапшот, который квота
-    # всё равно не пропустит.
-    if charge_quota is not None:
-        await charge_quota()
-
-    # Snapshot the source's first photo into a private wardrobe/ key. Prod stores S3 KEYS in
-    # item.photos → read from storage; dev-seed / legacy rows may hold an external URL → fetch it
-    # (prod never hits that branch — photos are keys, not user-supplied URLs). Normalise through
-    # process_image (validate + EXIF-strip + resize) so the wardrobe copy is format-independent.
-    # Any unreadable source (bad/purged key, unreachable URL, non-image) → graceful 422, not a 500.
-    src = item.photos[0]
-    try:
-        if src.startswith(("http://", "https://")):
-            # Тот же SSRF-гард на каждом редиректе и тот же потолок объёма, что у кадров
-            # магазина (security 24.09): «до прода не доходит» — не довод держать дыру открытой.
-            async with shop_media.guarded_client(10.0) as client:
-                fetched = await shop_media.download_image(
-                    client, src, max_bytes=get_settings().max_photo_bytes
-                )
-            if fetched is None:
-                raise ValueError("source photo is not downloadable")
-            raw = fetched
-        else:
-            raw = await storage.get(src)
-        data, content_type, ext = await process_image_async(raw, max_dim)
-    except Exception as exc:  # noqa: BLE001 — bad/purged key (botocore ClientError), unreachable
-        # URL, or non-image → graceful 422 (the source photo is out of our control), never a 500.
-        raise AppError(
-            "item_not_addable", "Не получилось перенести фото этой вещи в гардероб.", 422
-        ) from exc
-    key = storage_key(ext, "wardrobe")
-    await storage.put(key, data, content_type)
-
-    category = await session.get(Category, item.category_id)
-    # §12.2: визуальные оси вещи из ленты уже добыл модерационный вызов — снапшотим их из
-    # moderation_meta тем же движением, что фото и заголовок. Через parse_visual_attrs, хотя
-    # источник свой: meta переживает форматы вердиктов годами, и легаси-мусор не должен
-    # протекать в новую колонку. Пустой блок → NULL (см. add_own_item).
-    meta = item.moderation_meta or {}
-    raw_attrs = meta.get("visual_attrs")
-    snap_attrs = parse_visual_attrs(raw_attrs) if isinstance(raw_attrs, dict) else {}
-    wi = WardrobeItem(
-        user_id=user_id,
-        source_type=WardrobeSourceType.FEED_ITEM,
-        item_id=item_id,
-        original_photo_key=key,
-        group_key=category.group_key if category else None,
-        # B-77: атомик едет снимком — на нём стоит штраф открытости (шорты ≠ джинсы при +8).
-        category_key=category.key if category else None,
-        # FR-1.3: у ленты vision-warmth недостижим структурно (детект зовётся только на свои
-        # фото) — дефолт по атомику здесь единственный сигнал тепла, какой вообще бывает.
-        warmth=default_warmth(category.key if category else None),
-        title=item.title,
-        visual_attrs=snap_attrs or None,
-        bg_status=BgStatus.PENDING,
-    )
-    session.add(wi)
-    await session.flush()
-    return wi, True
 
 
 # Потолок на скачивание кадра товара с CDN магазина в ЗАПРОСЕ. Отдельный от `max_photo_bytes`
@@ -979,17 +712,9 @@ _ORDER_KEY = (
 
 
 def own_live_where() -> list[ColumnElement[bool]]:
-    """«Мои» Шкафа 2.0 (`11-wave2-spec.md` 1.1): только снятые ею (`OWN`), без отданных — ровно
-    то, что считает `own_live_total`. Чужие снимки Даром (`FEED_ITEM`) и товары магазинов (они в
-    «Из магазинов») сюда не входят."""
-    return [
-        WardrobeItem.source_type == WardrobeSourceType.OWN,
-        ~exists(
-            select(Item.id).where(
-                Item.id == WardrobeItem.published_item_id, Item.status == ItemStatus.HANDED_OVER
-            )
-        ),
-    ]
+    """«Мои» Шкафа 2.0 (`11-wave2-spec.md` 1.1): только снятые ею (`OWN`). Товары магазинов (они
+    в «Из магазинов») сюда не входят."""
+    return [WardrobeItem.source_type == WardrobeSourceType.OWN]
 
 
 async def list_items(
@@ -1046,34 +771,6 @@ async def list_items_page(
     return rows, None
 
 
-async def set_items_order(session: AsyncSession, *, user_id: int, ids: list[int]) -> None:
-    """D-95: ручной порядок вещей открытого шкафа — sort_order = индекс. Чужие/несуществующие id
-    тихо игнорируются (WHERE по user_id); порядок глобален по значению, но сравнивается только
-    внутри шкафа, так что пересечения между шкафами безвредны."""
-    for idx, item_id in enumerate(ids[:300]):
-        await session.execute(
-            update(WardrobeItem)
-            .where(WardrobeItem.id == item_id, WardrobeItem.user_id == user_id)
-            .values(sort_order=idx)
-        )
-
-
-async def given_away_item_ids(session: AsyncSession, *, user_id: int) -> set[int]:
-    """item_ids of FEED-source items THIS user gave away (was giver + deal COMPLETED + item
-    HANDED_OVER) → drives the grey/«Отдана» wardrobe plaque (wardrobe.md §7.4). Receiver-side rows
-    never enter the set (keys on Deal.giver_id), so a thing you RECEIVED is never marked."""
-    rows = await session.scalars(
-        select(Deal.item_id)
-        .join(Item, Item.id == Deal.item_id)
-        .where(
-            Deal.giver_id == user_id,
-            Deal.status == DealStatus.COMPLETED,
-            Item.status == ItemStatus.HANDED_OVER,
-        )
-    )
-    return set(rows)
-
-
 async def _owned(session: AsyncSession, user_id: int, wardrobe_item_id: int) -> WardrobeItem:
     wi = await session.get(WardrobeItem, wardrobe_item_id, with_for_update=True)
     if wi is None or wi.user_id != user_id:
@@ -1112,14 +809,6 @@ async def set_group(
     return wi
 
 
-async def set_title(
-    session: AsyncSession, *, user_id: int, wardrobe_item_id: int, title: str | None
-) -> WardrobeItem:
-    wi = await _owned(session, user_id, wardrobe_item_id)
-    wi.title = (title or "").strip() or None
-    return wi
-
-
 async def _delete_row(session: AsyncSession, storage: StorageProvider, wi: WardrobeItem) -> None:
     """Снести строку шкафа вместе с её приватными копиями в S3. Общий хвост двух входов: удаления
     по id вещи (`delete_item`) и снятия товара магазина по id товара (`remove_shop_product`)."""
@@ -1138,384 +827,6 @@ async def delete_item(
 ) -> None:
     wi = await _owned(session, user_id, wardrobe_item_id)
     await _delete_row(session, storage, wi)
-
-
-async def retry_bg_removal(
-    session: AsyncSession, *, user_id: int, wardrobe_item_id: int, max_retries: int
-) -> WardrobeItem:
-    wi = await _owned(session, user_id, wardrobe_item_id)
-    if wi.bg_status != BgStatus.FAILED:
-        raise AppError("bg_not_failed", "Фон не требует повторной обработки.", 409)
-    if wi.bg_retry_count >= max_retries:
-        raise AppError("bg_retry_limit", "Попытки убрать фон закончились.", 422)
-    wi.bg_retry_count += 1
-    wi.bg_status = BgStatus.PENDING
-    wi.cutout_photo_key = None
-    return wi
-
-
-# ── D-137: разбор гардероба + мост «шкаф → лента» ────────────────────────────────────────────
-
-# Статусы, в которых публикация СЧИТАЕТСЯ ЗАКОНЧЕННОЙ и вещь шкафа снова свободна. Список
-# РАЗРЕШЁННЫХ повторную публикацию, а не запрещённых, — тот же довод, что у `LIVE_ITEM_STATUSES`
-# (models/enums.py): новый статус, забытый в перечне запретов, молча открывает вторую живую
-# публикацию на одну вещь; забытый здесь — просто не пускает публиковать заново, и это видно сразу.
-PUBLISH_TERMINAL_STATUSES = frozenset(
-    {
-        ItemStatus.REJECTED,
-        ItemStatus.WITHDRAWN,
-        ItemStatus.HANDED_OVER,
-        # Ветки благотворительности в продукте нет с 2026-08-03 (владелец подтвердил 2026-09-09):
-        # значение живёт в enum ради старых строк, ни одна ручка его не ставит.
-        ItemStatus.CHARITY_PENDING,
-    }
-)
-
-# D-142: «терминалы», которые умеют ВЕРНУТЬСЯ в ленту. Такой ровно один — REJECTED: `resubmit_item`
-# пускает обратно в PENDING именно ACTIVE/REJECTED/NEEDS_REVIEW, и карточка отказа в «Моих вещах»
-# держит живую кнопку «Исправить и отправить снова».
-#
-# Отсюда дыра, которую закрывает `close_superseded_publication`: публикацию отклонили → шкаф считает
-# вещь свободной → «Отдать даром» создаёт вторую → человек чинит ПЕРВУЮ, и она уезжает в ленту.
-# Две живые карточки на один предмет, шкаф знает только про вторую. Цена не косметическая:
-# по первой придёт заявка, на принятие заморозятся чужие баллы, а отдавать будет нечего — no-show,
-# штраф рейтингу обеим сторонам и замороженные баллы у получательницы до таймаута.
-PUBLISH_REVIVABLE_STATUSES = frozenset({ItemStatus.REJECTED})
-
-
-def linked_item_id(wi: WardrobeItem) -> int | None:
-    """Публикация/источник, к которым привязана вещь шкафа. У OWN это КУДА она уехала
-    (`published_item_id`, D-137), у FEED_ITEM — ОТКУДА пришла (`item_id`).
-
-    Одно место на оба смысла, потому что оба читателя (`given_away` и `item_status`) обязаны
-    смотреть на одну и ту же вещь: разъехавшись, они дали бы плитку «Отдана» без статуса и наоборот.
-
-    У товара магазина (SHOP_PRODUCT) связанной вещи ленты нет вовсе — `item_id` у него NULL, и
-    None здесь правильный ответ: ни бэнда «Отдана», ни статуса публикации у него быть не может.
-    """
-    if wi.source_type == WardrobeSourceType.OWN:
-        return wi.published_item_id
-    return wi.item_id
-
-
-@dataclass(frozen=True)
-class PublicationState:
-    """Состояние связанной вещи ленты: статус плюс израсходованные попытки пересдачи."""
-
-    status: ItemStatus
-    resubmit_count: int
-
-
-# Состояния связанной вещи, при которых носить её нельзя (D-142). Два разных смысла в одном
-# множестве, и оба верны: HANDED_OVER — вещи у человека уже НЕТ, RESERVED/PENDING_ACCEPTANCE — она
-# обещана другому и вот-вот уедет. Одевать человека в такую вещь значит показывать ему то, чего у
-# него нет, и мы за эту отрисовку ещё и платим.
-#
-# WITHDRAWN и REJECTED сюда НЕ входят намеренно: у чужого снимка это значит «хозяйка сняла вещь с
-# ленты», а не «вещь исчезла из моего шкафа»; у своей — «в ленте её нет», но носить-то можно.
-UNWEARABLE_ITEM_STATUSES = frozenset(
-    {
-        ItemStatus.HANDED_OVER,
-        ItemStatus.RESERVED,
-        ItemStatus.PENDING_ACCEPTANCE,
-        ItemStatus.CHARITY_PENDING,
-    }
-)
-
-
-async def wearable_items(
-    session: AsyncSession, *, user_id: int, rows: Sequence[WardrobeItem]
-) -> list[WardrobeItem]:
-    """Вещи, в которые человека можно одеть прямо сейчас (D-142).
-
-    До этого образ дня собирался из ВСЕГО шкафа без единого фильтра по состоянию публикации:
-    комплект мог включать вещь, которую человек уже отдал, или ту, что зарезервирована под чужую
-    сделку. За отрисовку такого комплекта мы платим внешнему сервису.
-
-    Один запрос на весь список — тот же приём, что у `publication_states_for`.
-    """
-    states = await publication_states_for(session, rows)
-    # HANDED_OVER значит ПРОТИВОПОЛОЖНОЕ для двух сторон одной сделки: отдающая вещь потеряла,
-    # получательница приобрела. Различаем по ТИПУ строки шкафа, а не по строке сделки:
-    #
-    # · OWN + HANDED_OVER — это МОЯ публикация дошла до передачи. Отдала я, других вариантов нет.
-    # · FEED_ITEM + HANDED_OVER — чужую вещь кому-то отдали. Мне, если у меня есть завершённая
-    #   сделка получателем; иначе постороннему, и носить её я не могу.
-    #
-    # Почему не по сделке в обоих случаях: строки сделок уносит ретеншн через 90 дней, и вещь,
-    # отданная полгода назад, снова стала бы «носибельной» — образ дня начал бы одевать человека в
-    # то, чего у него давно нет.
-    received = set(
-        await session.scalars(
-            select(Deal.item_id).where(
-                Deal.receiver_id == user_id, Deal.status == DealStatus.COMPLETED
-            )
-        )
-    )
-    out: list[WardrobeItem] = []
-    for wi in rows:
-        linked = linked_item_id(wi)
-        st = states.get(linked) if linked is not None else None
-        if st is None:
-            out.append(wi)
-            continue
-        if st.status == ItemStatus.HANDED_OVER:
-            # Своя отданная — вещи нет. Чужая отданная МНЕ — теперь моя.
-            if wi.source_type == WardrobeSourceType.OWN or linked not in received:
-                continue
-        elif st.status in UNWEARABLE_ITEM_STATUSES:
-            continue  # обещана другому и вот-вот уедет
-        out.append(wi)
-    return out
-
-
-async def publication_states_for(
-    session: AsyncSession, rows: Sequence[WardrobeItem]
-) -> dict[int, PublicationState]:
-    """Состояния связанных вещей — ОДНИМ запросом на весь список (`id IN (…)`).
-
-    Пер-элементный `session.get` дал бы N обращений на шкаф, причём на самой горячей ручке
-    гардероба. Пустой вход — пустой ответ без запроса (`IN ()` не бесплатен, а у нового человека
-    шкаф пуст).
-
-    D-142: рядом со статусом едет `resubmit_count` — по нему считается, остались ли у отклонённой
-    публикации попытки. Без него шторка не может выбрать между «увести чинить старую карточку» и
-    «отдать заново, прошлая закроется», и предлагала бы второе всегда.
-    """
-    ids = {i for i in (linked_item_id(wi) for wi in rows) if i is not None}
-    if not ids:
-        return {}
-    result = await session.execute(
-        select(Item.id, Item.status, Item.resubmit_count).where(Item.id.in_(ids))
-    )
-    return {row_id: PublicationState(status, count) for row_id, status, count in result}
-
-
-def review_pending(
-    wi: WardrobeItem,
-    *,
-    keep_days: int,
-    later_hours: int,
-    min_age_days: int,
-    now: datetime | None = None,
-    has_live_publication: bool = False,
-) -> bool:
-    """Ждёт ли вещь разбора ПРЯМО СЕЙЧАС (D-137, BA FR-5).
-
-    Три условия, все обязательные:
-
-    1. вещь СВОЯ. Чужую (FEED_ITEM) отдавать нельзя — спрашивать про неё не о чем, и в колоду она
-       не попадает никогда;
-    2. вещь СОЗРЕЛА: прошло `min_age_days` с добавления. Спрашивать «носишь ли ты это?» про кадр,
-       сделанный десять минут назад, значит получить случайный ответ — человек только что сам
-       решил, что вещь нужна;
-    3. решения нет ИЛИ его срок истёк: KEEP держит `keep_days` дней, LATER — `later_hours` часов.
-
-    Срок считается ОТ отметки, а не хранится датой окончания: правка настройки применяется ко
-    всему шкафу сразу, без второй data-миграции.
-
-    `now` параметром — чтобы весь список считался по ОДНОМУ моменту времени: `datetime.now()` в
-    цикле по 200 строкам даёт 200 разных «сейчас», и вещь на самой границе срока попадала бы то в
-    колоду, то мимо неё в пределах одного ответа.
-    """
-    if wi.source_type != WardrobeSourceType.OWN:
-        return False
-    # D-142: вещь, уже лежащая в ленте, разбирать не о чем — отдать её второй раз нельзя. Флаг
-    # приходит снаружи: предикат считается по ОДНОЙ строке, а состояние публикации живёт в другой
-    # таблице, и лезть за ним отсюда значило бы делать запрос на каждую вещь списка.
-    if has_live_publication:
-        return False
-    now = now or datetime.now(UTC)
-    if wi.created_at > now - timedelta(days=min_age_days):
-        return False
-    # `reviewed_at is None` при выставленном решении невозможно (пишутся вместе), но проверяется:
-    # такая строка означала бы отсрочку без точки отсчёта, то есть вечно скрытую вещь.
-    if wi.review_decision is None or wi.reviewed_at is None:
-        return True
-    ttl = (
-        timedelta(days=keep_days)
-        if wi.review_decision == WardrobeReviewDecision.KEEP
-        else timedelta(hours=later_hours)
-    )
-    return wi.reviewed_at <= now - ttl
-
-
-async def review_deck(
-    session: AsyncSession,
-    *,
-    user_id: int,
-    limit: int,
-    keep_days: int,
-    later_hours: int,
-    min_age_days: int,
-    now: datetime | None = None,
-) -> list[WardrobeItem]:
-    """Колода разбора — тот же предикат, что `review_pending`, но В SQL (D-142).
-
-    До этого клиент тянул ВЕСЬ шкаф и отбирал колоду у себя. С пагинацией это перестало работать:
-    первая страница — не весь шкаф, и колода молча собиралась бы из начала списка.
-
-    Порядок — по `id` возрастанию: первым спрашиваем про самое давнее, а не про свежекупленное
-    (persona-fit, §7 спеки). `created_at` в контракте шкафа нет вовсе, а `sort_order` кладёт
-    переставленные вещи под непереставленные — оба непригодны как «по дате».
-    """
-    now = now or datetime.now(UTC)
-    # D-142: вещь с ЖИВОЙ публикацией в колоду не идёт. Без этого разбор предлагал отдать то, что
-    # уже лежит в ленте, и отказ прилетал только ПОСЛЕ заполненной карточки — вместе с потерей
-    # всей оставшейся стопки. Эту дыру независимо нашли шесть линий гейта, и она была самой
-    # согласованной находкой прогона.
-    #
-    # Живая — значит не терминальная: отклонённую, снятую и отданную вещь отдавать снова можно
-    # (тот же набор, что у `publishable_own_item`), и спрашивать про неё в разборе честно.
-    # «Занята» — это ДВА разных случая, и оба выводят вещь из колоды.
-    #
-    # Живая публикация: вещь уже в ленте, отдать её второй раз нельзя, и отказ прилетал бы только
-    # после заполненной карточки.
-    #
-    # HANDED_OVER: вещи у человека больше НЕТ. Она формально терминальна и потому проходила мимо
-    # проверки выше — разбор предлагал отдать то, что человек уже отдал. Отклонённую и снятую
-    # публикацию сюда НЕ включаем: там вещь по-прежнему в шкафу, и спрашивать про неё честно.
-    unavailable = (
-        select(Item.id)
-        .where(
-            Item.id == WardrobeItem.published_item_id,
-            or_(
-                Item.status.not_in(PUBLISH_TERMINAL_STATUSES),
-                Item.status == ItemStatus.HANDED_OVER,
-            ),
-        )
-        .exists()
-    )
-    rows = await session.scalars(
-        select(WardrobeItem)
-        .where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.source_type == WardrobeSourceType.OWN,
-            ~unavailable,
-            # Вещь СОЗРЕЛА: спрашивать «носишь ли ты это?» про кадр десятиминутной давности значит
-            # получить случайный ответ — человек только что сам решил, что вещь нужна.
-            WardrobeItem.created_at <= now - timedelta(days=min_age_days),
-            # Решения нет ИЛИ его срок истёк. Срок считается ОТ отметки, а не хранится датой
-            # окончания: правка настройки применяется ко всему шкафу сразу, без второй миграции.
-            (WardrobeItem.review_decision.is_(None))
-            | (
-                (WardrobeItem.review_decision == WardrobeReviewDecision.KEEP)
-                & (WardrobeItem.reviewed_at <= now - timedelta(days=keep_days))
-            )
-            | (
-                (WardrobeItem.review_decision == WardrobeReviewDecision.LATER)
-                & (WardrobeItem.reviewed_at <= now - timedelta(hours=later_hours))
-            ),
-        )
-        .order_by(WardrobeItem.id.asc())
-        .limit(limit)
-    )
-    return list(rows)
-
-
-async def set_review(
-    session: AsyncSession, *, user_id: int, wardrobe_item_id: int, decision: str
-) -> WardrobeItem:
-    """Отметить решение разбора. `reset` обнуляет ОБЕ колонки — это Undo, а не третье решение.
-
-    Last-write-wins сознательно: сессия разбора — это десятки быстрых жестов с отменами, и
-    «правильный» порядок применения здесь не определён в принципе. Идемпотентность естественная:
-    повтор того же решения даёт то же состояние.
-    """
-    wi = await _owned(session, user_id, wardrobe_item_id)
-    if wi.source_type != WardrobeSourceType.OWN:
-        raise AppError("wardrobe_item_not_own", "Разбирать можно только свои вещи.", 422)
-    if decision == "reset":
-        wi.reviewed_at = None
-        wi.review_decision = None
-    else:
-        wi.review_decision = (
-            WardrobeReviewDecision.KEEP if decision == "keep" else WardrobeReviewDecision.LATER
-        )
-        wi.reviewed_at = datetime.now(UTC)
-    # D-142: серверная половина воронки разбора. «Оставила себе» и отмена приходят сюда по HTTP
-    # уже сегодня, поэтому событие переживает потерю клиентской телеметрии — а она теряется:
-    # батч уходит пачкой и на убитом приложении не долетает вовсе. `decision` уже провалидирован
-    # схемой ручки, произвольной строки здесь быть не может.
-    analytics.emit(session, "wardrobe_reviewed", props={"decision": decision})
-    return wi
-
-
-async def publishable_own_item(
-    session: AsyncSession, *, user_id: int, wardrobe_item_id: int
-) -> tuple[WardrobeItem, Item | None]:
-    """Вещь шкафа, из которой МОЖНО собрать публикацию (D-137 FR-2/FR-3). Три гарда по порядку
-    строгости; строка возвращается ЗАЛОЧЕННОЙ (`_owned` берёт FOR UPDATE), поэтому провенанс
-    проставляется дальше без гонки с параллельным дабл-тапом.
-
-    404 на чужую и несуществующую — по образцу `_owned`: разница «нет прав» и «нет вещи» и есть
-    утечка, которую закрывал Sprint-2-фикс.
-
-    409 на ЖИВУЮ публикацию — и это же защита от дабл-тапа кнопки. Терминальная публикация
-    (отклонена модерацией, снята, отдана) освобождает вещь: человек вправе отдать её ещё раз, и
-    `published_item_id` перезапишется на новую.
-
-    Публикация, физически удалённая из БД, приезжает сюда как `None` (FK стоит на SET NULL, но
-    гонка возможна) — считаем её законченной: держать вещь заложницей несуществующей строки нечем.
-
-    D-142: вторым элементом возвращается ПРОШЛАЯ публикация, если она способна вернуться в ленту
-    (REJECTED). Вызывающий обязан закрыть её через `close_superseded_publication`, иначе на один
-    предмет окажутся две живые карточки. Строка публикации лочится здесь же — без этого починка
-    старой карточки в соседней вкладке проскакивала бы между проверкой и закрытием.
-    """
-    wi = await _owned(session, user_id, wardrobe_item_id)
-    if wi.source_type == WardrobeSourceType.SHOP_PRODUCT:
-        # Товар магазина живёт в шкафу ради примерки и образов — его у человека физически НЕТ, и
-        # отдать его даром нельзя. Отдельный код и отдельный текст, а не общий «вещь чужая»: у
-        # вещи из ленты владелец другой человек, у товара владельца нет вовсе, и подсказка
-        # «отдавать можно только свои» читалась бы как «сначала купи, потом отдавай».
-        raise AppError(
-            "wardrobe_item_from_shop",
-            "Это товар магазина — его нет у тебя на руках. Отдавать можно только свои вещи.",
-            422,
-        )
-    if wi.source_type != WardrobeSourceType.OWN:
-        raise AppError(
-            "wardrobe_item_not_own",
-            "Эта вещь чужая, из твоего избранного. Отдавать можно только свои вещи.",
-            422,
-        )
-    published: Item | None = None
-    if wi.published_item_id is not None:
-        published = await session.get(Item, wi.published_item_id, with_for_update=True)
-        if published is not None and published.status not in PUBLISH_TERMINAL_STATUSES:
-            raise AppError(
-                "wardrobe_item_already_published",
-                "Эта вещь уже в ленте.",
-                409,
-            )
-    revivable = published is not None and published.status in PUBLISH_REVIVABLE_STATUSES
-    return wi, (published if revivable else None)
-
-
-async def close_superseded_publication(session: AsyncSession, item: Item) -> None:
-    """Закрыть отклонённую публикацию, которую вытеснила новая (D-142).
-
-    WITHDRAWN, а не удаление: карточка остаётся в «Моих вещах» историей, но кнопка «Исправить и
-    отправить снова» гаснет — `resubmit_item` пускает обратно только ACTIVE/REJECTED/NEEDS_REVIEW.
-
-    `terminal_at` сохраняется прежним: он отмечает, когда вещь ВЫШЛА из оборота, и это случилось в
-    момент отказа модерации, а не сейчас. Перезаписать его значило бы сдвинуть вещь в 72-часовой
-    метрике ликвидности задним числом.
-    """
-    if item.status is not ItemStatus.REJECTED:
-        return  # перестраховка: вызвали не тем статусом — молча ничего не делаем
-    keep = item.terminal_at
-    item.status = ItemStatus.WITHDRAWN
-    await session.flush()
-    item.terminal_at = keep
-    analytics.emit(
-        session,
-        "item_withdrawn",
-        item_id=item.id,
-        props={"by": "superseded_by_republish"},
-        actor=item.owner_id,  # D-183: вытесняет сама хозяйка новой публикацией
-    )
 
 
 def display_key(wi: WardrobeItem) -> str:

@@ -1,5 +1,5 @@
 import { apiForm } from './client';
-import type { PhotoFile } from './items';
+import type { PhotoFile } from '../types/photo';
 import type { WardrobeWarmth } from '../types/wardrobe';
 
 /** §12.2 (feed-signals.md): блок девяти визуальных осей вещи (цвет/принт/крой/…). Для клиента —

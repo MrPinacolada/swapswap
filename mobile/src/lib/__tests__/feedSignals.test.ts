@@ -2,14 +2,12 @@
  * Чистый TS (jest проекта не рендерит RN) — часы получают инжектированное `now`. */
 import {
   clampSignal,
-  deckDwellPaused,
   DWELL_MS_MAX,
   DwellClock,
   newInteractionId,
   nextFeedSessionSeq,
   PHOTO_VIEWS_MAX,
   POSITION_MAX,
-  recordPagePositions,
   resetFeedSessionSeq,
   SESSION_SEQ_MAX,
 } from '../feedSignals';
@@ -97,24 +95,6 @@ describe('clampSignal — границы контракта §4.1/§12.1', () =>
   });
 });
 
-describe('recordPagePositions — §12.1 (карта в момент фетча, НЕ арифметика по курсору)', () => {
-  it('индексы считаются внутри СВОЕЙ страницы, вторая страница снова с нуля', () => {
-    const map = new Map<number, number>();
-    recordPagePositions(map, [{ id: 101 }, { id: 102 }, { id: 103 }]);
-    recordPagePositions(map, [{ id: 201 }, { id: 202 }]);
-    expect(map.get(101)).toBe(0);
-    expect(map.get(103)).toBe(2);
-    expect(map.get(201)).toBe(0); // не 3: позиция — про страницу, не про деку
-    expect(map.get(202)).toBe(1);
-  });
-
-  it('дубль id между страницами сохраняет ПЕРВУЮ позицию (она была на экране)', () => {
-    const map = new Map<number, number>();
-    recordPagePositions(map, [{ id: 7 }]);
-    recordPagePositions(map, [{ id: 9 }, { id: 7 }]);
-    expect(map.get(7)).toBe(0);
-  });
-});
 
 describe('session_seq — сквозной счётчик карточек эпизода D-60', () => {
   beforeEach(() => resetFeedSessionSeq());
@@ -143,32 +123,3 @@ describe('interaction_id', () => {
   });
 });
 
-describe('I1: корешок «Хочу забрать» не останавливает часы следующей карточки', () => {
-  it('в паузы деки входят только внешние паузы и tg-нудж', () => {
-    expect(deckDwellPaused({ external: false, tgNudge: false })).toBe(false);
-    expect(deckDwellPaused({ external: true, tgNudge: false })).toBe(true);
-    expect(deckDwellPaused({ external: false, tgNudge: true })).toBe(true);
-  });
-
-  it('правый свайп → корешок висит → скип следующей через 1,5 с даёт 1,5 с, а не ноль', () => {
-    // Сценарий деки: после правого свайпа наверх выходит карточка B, её часы рождаются в том
-    // состоянии паузы, которое считает `deckDwellPaused`. Корешок в этот момент на экране,
-    // но фото B человек видит и смахивает её влево через 1,5 с.
-    const clock = fakeNow();
-    const paused = deckDwellPaused({ external: false, tgNudge: false }); // корешок не аргумент
-    const cardB = new DwellClock(paused, clock.now);
-    clock.advance(1_500);
-    expect(cardB.elapsedMs()).toBe(1_500);
-  });
-
-  it('tg-нудж по-прежнему останавливает: карточку под ним не видно', () => {
-    const clock = fakeNow();
-    const dwell = new DwellClock(false, clock.now);
-    clock.advance(800);
-    dwell.setPaused(deckDwellPaused({ external: false, tgNudge: true }));
-    clock.advance(30_000);
-    dwell.setPaused(deckDwellPaused({ external: false, tgNudge: false }));
-    clock.advance(200);
-    expect(dwell.elapsedMs()).toBe(1_000);
-  });
-});

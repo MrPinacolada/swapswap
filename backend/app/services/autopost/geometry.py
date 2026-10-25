@@ -42,8 +42,6 @@ TEXT_KEYS: dict[AutopostKind, frozenset[str]] = {
             "meta",  # «в пятницу · Москва +9° · … · облачно», только для креатива
         }
     ),
-    # Дня недели у сделки нет (security L-3): юр-тексты перечисляют город, категорию и срок.
-    AutopostKind.DEAL_DONE: frozenset({"city", "category", "days_text"}),
 }
 #: D-184: у рубрики те же ключи, что у образа дня, плюс заголовок «Образ для Скорпиона»
 #: (`rubric`: на `zodiac-scene` он стоит на месте впечатанного «Образ дня») и слова знака.
@@ -107,8 +105,6 @@ def validate(geometry: dict[str, Any], *, kind: AutopostKind | None = None) -> A
         if not str(n_raw).isdigit() or int(n_raw) < 1:
             raise GeometryError(f"layouts: ключ {n_raw!r} должен быть числом вещей")
         n = int(n_raw)
-        if gkind == AutopostKind.DEAL_DONE and n != 1:
-            raise GeometryError("layouts: у сделки одна раскладка «1»")
         if is_look_kind(gkind) and not 2 <= n <= 4:
             raise GeometryError("layouts: образ собирается из 2–4 вещей")
         if not isinstance(slots, list) or len(slots) != n:

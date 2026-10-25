@@ -105,19 +105,6 @@ export function windowFit(width: number): WindowFit {
 }
 
 /**
- * Видны ли подписи вкладок. Ниже порога остаются одни иконки — они и так несут смысл, а
- * «Изб…» / «Проф…» не несёт ничего. Доступность при этом не страдает: у каждой вкладки есть
- * `title`, который экранный диктор читает независимо от того, нарисована подпись или нет.
- *
- * @param width     ширина окна
- * @param slotCount число вкладок (их 5 с гардеробом и 4 без — см. WARDROBE_ENABLED)
- */
-export function tabLabelsVisible(width: number, slotCount: number): boolean {
-  if (slotCount <= 0) return true;
-  return width / slotCount >= TAB_SLOT_MIN_W;
-}
-
-/**
  * Зазор между «мимо» и «беру» под колодой.
  *
  * В норме 96 dp — просвет, в котором сидит диск «Отдать», выглядывающий из таб-бара
@@ -146,22 +133,3 @@ export function tryOnHitWidth(cardWidth: number): number {
   return Math.max(56, Math.min(148, Math.round(cardWidth * 0.5)));
 }
 
-/**
- * Ширина плитки в сетке из `columns` колонок.
- *
- * Живёт здесь, потому что попадалась ровно в той же ловушке, что и всё остальное в M-04: её
- * считали ОДИН РАЗ на импорте модуля, через `Dimensions.get('window')`. Снимок делается в
- * портрете при старте приложения и после этого не меняется никогда — в леттербокс-окне лукбук
- * продолжал раскладывать плитки по 187 dp в окне шириной 194, и вторая колонка уезжала за край.
- * Функция чистая, вызывается из компонента с живой шириной окна.
- */
-export function gridTileWidth(
-  windowWidth: number,
-  gutter: number,
-  columnGap: number,
-  columns: number,
-): number {
-  if (columns <= 0) return 0;
-  const inner = windowWidth - gutter * 2 - columnGap * (columns - 1);
-  return Math.max(1, Math.round(inner / columns));
-}

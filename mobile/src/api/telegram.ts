@@ -29,7 +29,3 @@ export function getTelegramLinkStatus(): Promise<TelegramLinkStatus> {
   return api<TelegramLinkStatus>('/users/me/telegram-link');
 }
 
-/** Идемпотентная отвязка (204). Бот перестаёт писать сразу. */
-export function unlinkTelegram(): Promise<void> {
-  return api<void>('/users/me/telegram-link', { method: 'DELETE' });
-}

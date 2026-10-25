@@ -51,6 +51,5 @@ class Features(BaseModel):
     access_on: bool = False
     #: Срок кончился за последние сутки, нового нет — строка «Доступ Basic закончился» на «Сегодня».
     ended_plan: Literal["basic", "pro"] | None = None
-    #: SWAP 2.0, волна 1 (§2.1): пройти онбординг 2.0. Отдельно от `UserRead.onboarding_required`
-    #: старого клиента: тот пишет версию 2 и иначе зацикливался бы на онбординге v2.
+    #: SWAP 2.0, волна 1 (§2.1): пройти онбординг 2.0 (`users.onboarding_version` < 3).
     onboarding2_required: bool = False

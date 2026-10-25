@@ -104,65 +104,6 @@ async def test_repeated_adjust_by_ticket_writes_no_second_row(
     assert len(await _rows(sm)) == 1
 
 
-async def test_ban_is_recorded_in_the_same_transaction(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Бан — 30 дней ограничений для живого человека. Пишется в ТУ ЖЕ транзакцию, что и сам бан:
-    иначе журнал разъедется с реальностью ровно в спорном случае."""
-    from app.models.enums import UserReportReason
-    from app.models.user_report import UserReport
-
-    mod = await _user(sm, "+79995559005", mod=True)
-    reporter = await _user(sm, "+79995559006")
-    target = await _user(sm, "+79995559007")
-    async with sm() as s, s.begin():
-        rep = UserReport(
-            reporter_id=reporter, reported_user_id=target, reason=UserReportReason.SCAM_NO_SHOW
-        )
-        s.add(rep)
-        await s.flush()
-        rid = rep.id
-
-    r = await api.post(
-        f"/admin/user-reports/{rid}/resolve", headers=_auth(mod), json={"resolution": "BANNED"}
-    )
-    assert r.status_code == 204, r.text
-
-    rows = await _rows(sm)
-    assert [x.action for x in rows] == [AdminAuditAction.USER_BANNED]
-    assert rows[0].target_id == target and rows[0].moderator_id == mod
-
-    async with sm() as s:
-        u = await s.get(User, target)
-        assert u is not None and u.banned_until is not None  # бан и запись — вместе
-
-
-async def test_dismissed_report_writes_nothing(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Список действий закрытый и узкий: в журнал идёт НЕОБРАТИМОЕ и ДЕНЕЖНОЕ. Отклонённая
-    жалоба ничего с человеком не делает — шум обесценил бы журнал, искать в нём стало бы некому."""
-    from app.models.enums import UserReportReason
-    from app.models.user_report import UserReport
-
-    mod = await _user(sm, "+79995559008", mod=True)
-    reporter = await _user(sm, "+79995559009")
-    target = await _user(sm, "+79995559010")
-    async with sm() as s, s.begin():
-        rep = UserReport(
-            reporter_id=reporter, reported_user_id=target, reason=UserReportReason.SCAM_NO_SHOW
-        )
-        s.add(rep)
-        await s.flush()
-        rid = rep.id
-
-    r = await api.post(
-        f"/admin/user-reports/{rid}/resolve", headers=_auth(mod), json={"resolution": "DISMISSED"}
-    )
-    assert r.status_code == 204
-    assert await _rows(sm) == []
-
-
 async def test_audit_survives_deletion_of_the_target_account(
     sm: async_sessionmaker[AsyncSession], mem_storage: object
 ) -> None:
@@ -273,181 +214,10 @@ async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
     from app.models.category import Category
 
     async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9)
+        c = Category(key="DRESSES", name="Платья")
         s.add(c)
         await s.flush()
         return c.id
-
-
-async def _active_item(sm: async_sessionmaker[AsyncSession], owner_id: int) -> int:
-    from app.models.enums import ItemCondition, ItemStatus
-    from app.models.item import Item
-
-    cid = await _category(sm)
-    async with sm() as s, s.begin():
-        it = Item(
-            owner_id=owner_id,
-            category_id=cid,
-            photos=["items/x.jpg"],
-            title="Платье",
-            status=ItemStatus.ACTIVE,
-            condition=ItemCondition.GOOD,
-            price_points=7,
-        )
-        s.add(it)
-        await s.flush()
-        return it.id
-
-
-async def _message_with_photo(
-    sm: async_sessionmaker[AsyncSession], *, giver: int, receiver: int
-) -> int:
-    """Сообщение с фото в живой сделке. Собираем строками, а не через ручку загрузки: тест про
-    журнал, и весь конвейер картинки здесь только шум."""
-    from app.models.chat_message import ChatMessage
-    from app.models.deal import Deal
-    from app.models.enums import DealStatus
-
-    item_id = await _active_item(sm, giver)
-    async with sm() as s, s.begin():
-        deal = Deal(item_id=item_id, giver_id=giver, receiver_id=receiver, status=DealStatus.AGREED)
-        s.add(deal)
-        await s.flush()
-        msg = ChatMessage(
-            deal_id=deal.id, sender_id=giver, text="подпись", image_key="chat/secret.jpg"
-        )
-        s.add(msg)
-        await s.flush()
-        return msg.id
-
-
-async def test_chat_photo_removal_is_recorded(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Снятие фото из ЧУЖОЙ переписки — самое «кто это сделал» действие набора, и именно оно
-    оставалось вне журнала: `CHAT_PHOTO_REMOVED` был объявлен в enum'е и в миграции, а писать его
-    было некому.
-
-    Проверяем заодно, что в записи НЕТ ничего пользовательского: журнал живёт 3 года, и подпись
-    к фото или ключ объекта стали бы второй копией тех же ПД поверх окон ретеншна (чат 90 дней,
-    фото чата 30) — то есть поверх ровно того, ради чего фото и удаляют.
-    """
-    mod = await _user(sm, "+79995559020", mod=True)
-    giver = await _user(sm, "+79995559021")
-    receiver = await _user(sm, "+79995559022")
-    mid = await _message_with_photo(sm, giver=giver, receiver=receiver)
-    headers = _auth(mod) | _via_proxy(monkeypatch)
-
-    r = await api.delete(f"/admin/chat-messages/{mid}/photo", headers=headers)
-    assert r.status_code == 204, r.text
-
-    rows = await _rows(sm)
-    assert [x.action for x in rows] == [AdminAuditAction.CHAT_PHOTO_REMOVED]
-    assert rows[0].moderator_id == mod
-    assert rows[0].moderator_ip == _MOD_IP
-    assert rows[0].target_type == "chat_message" and rows[0].target_id == mid
-    assert rows[0].reason is None  # ни подписи, ни текста сообщения, ни ключа объекта
-
-    # Повтор идемпотентен и фото уже нет — второй строки быть не должно: журнал идёт за ФАКТОМ,
-    # а не за запросом, иначе три повтора выглядят при разборе как три удаления.
-    again = await api.delete(f"/admin/chat-messages/{mid}/photo", headers=headers)
-    assert again.status_code == 204
-    assert len(await _rows(sm)) == 1
-
-
-async def test_item_takedown_is_recorded(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Снятие опубликованной вещи (D-103). В `reason` — только КОД причины из закрытого списка и
-    исходный статус: свободный текст вердикта адресован хозяйке и в журнал не едет."""
-    mod = await _user(sm, "+79995559023", mod=True)
-    owner = await _user(sm, "+79995559024")
-    item_id = await _active_item(sm, owner)
-
-    r = await api.post(
-        f"/admin/moderation/items/{item_id}/takedown",
-        headers=_auth(mod) | _via_proxy(monkeypatch),
-        json={
-            "reason": "prohibited_item",
-            "reason_text": "Косметика — по правилам её отдавать нельзя.",
-        },
-    )
-    assert r.status_code == 200, r.text
-
-    rows = await _rows(sm)
-    assert [x.action for x in rows] == [AdminAuditAction.ITEM_TAKEDOWN]
-    assert rows[0].moderator_id == mod and rows[0].moderator_ip == _MOD_IP
-    assert rows[0].target_type == "item" and rows[0].target_id == item_id
-    assert rows[0].reason is not None and "prohibited_item" in rows[0].reason
-    assert "Косметика" not in rows[0].reason  # текст вердикта — не в журнал
-
-
-async def test_seed_account_deletion_is_recorded(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Снос посевного аккаунта необратим — он уносит вещи, чат и историю. Без записи о нём
-    восстановить даже сам ФАКТ удаления потом не по чему: строки пользователя больше нет."""
-    mod = await _user(sm, "+79995559025", mod=True)
-    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: удаление — супер-only
-    headers = _auth(mod) | _via_proxy(monkeypatch)
-    created = await api.post(
-        "/admin/seed-accounts",
-        headers=headers,
-        json={"slug": "audited", "name": "Марина", "city": "Казань"},
-    )
-    assert created.status_code == 201, created.text
-    seed_id = int(created.json()["id"])
-    # Security 24.09 L-3: снос посевного, как и `DELETE /users/me`, стирает память шторки Shop.
-    from redis.asyncio import Redis
-
-    from app.services import shop_profile
-
-    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    try:
-        await redis.set(shop_profile.price_max_key(seed_id, "kids"), "3000")
-        await redis.hset(shop_profile.sizes_key(seed_id, "main"), mapping={"APPAREL": "APPAREL_44"})
-
-        r = await api.delete(f"/admin/seed-accounts/{seed_id}", headers=headers)
-        assert r.status_code == 204, r.text
-        assert (
-            await redis.exists(
-                shop_profile.price_max_key(seed_id, "kids"), shop_profile.sizes_key(seed_id, "main")
-            )
-            == 0
-        )
-    finally:
-        await redis.aclose()
-
-    rows = await _rows(sm)
-    assert [x.action for x in rows] == [AdminAuditAction.SEED_ACCOUNT_DELETED]
-    assert rows[0].moderator_id == mod and rows[0].moderator_ip == _MOD_IP
-    assert rows[0].target_type == "user" and rows[0].target_id == seed_id
-
-
-async def test_seed_token_issue_is_recorded(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Выдача доступа к чужому (пусть и служебному) аккаунту: дальше CRM ходит обычными ручками
-    приложения от его имени. Сам токен в журнал не попадает никогда — только факт, кому и кем."""
-    mod = await _user(sm, "+79995559026", mod=True)
-    headers = _auth(mod) | _via_proxy(monkeypatch)
-    created = await api.post(
-        "/admin/seed-accounts",
-        headers=headers,
-        json={"slug": "tokened", "name": "Марина", "city": "Казань"},
-    )
-    assert created.status_code == 201, created.text
-    seed_id = int(created.json()["id"])
-
-    r = await api.post(f"/admin/seed-accounts/{seed_id}/token", headers=headers)
-    assert r.status_code == 200, r.text
-
-    rows = await _rows(sm)
-    assert [x.action for x in rows] == [AdminAuditAction.SEED_TOKEN_ISSUED]
-    assert rows[0].moderator_id == mod and rows[0].moderator_ip == _MOD_IP
-    assert rows[0].target_type == "user" and rows[0].target_id == seed_id
-    token = r.json()["access_token"]
-    assert rows[0].reason is None or token not in rows[0].reason
 
 
 async def test_notify_target_deletion_is_recorded(
@@ -492,16 +262,15 @@ async def test_moderator_ip_survives_from_the_proxy_header(
     клиент — иначе оператор «различался» бы значением, которое ему прислали снаружи).
     """
     mod = await _user(sm, "+79995559029", mod=True)
-    giver = await _user(sm, "+79995559030")
-    receiver = await _user(sm, "+79995559031")
-    mid = await _message_with_photo(sm, giver=giver, receiver=receiver)
+    target = await _user(sm, "+79995559030")
     monkeypatch.setattr(get_settings(), "trust_proxy_headers", True)
 
-    r = await api.delete(
-        f"/admin/chat-messages/{mid}/photo",
+    r = await api.post(
+        f"/admin/users/{target}/ban",
+        json={"days": 3},
         headers=_auth(mod) | {"X-Forwarded-For": f"1.2.3.4, {_MOD_IP}"},
     )
-    assert r.status_code == 204, r.text
+    assert r.status_code == 200, r.text
 
     rows = await _rows(sm)
     assert len(rows) == 1

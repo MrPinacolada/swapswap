@@ -6,7 +6,6 @@
 ЗАПУСК В КОНТЕЙНЕРЕ (Coolify → терминал ресурса backend):
 
     python scripts/liveness_dump.py > /tmp/liveness.json && cat /tmp/liveness.json
-    SEED=1 python scripts/liveness_dump.py     # включить посевные аккаунты
     DAYS=90 python scripts/liveness_dump.py    # окно рядов (по умолчанию 60 дней)
 
 Если скрипт ещё не доехал деплоем — положить файлом и запустить так:
@@ -18,10 +17,9 @@ JSON — в stdout.
 
 КОГО СЧИТАЕМ И ЧТО ТАКОЕ «АКТИВНЫЙ» — `app/services/activity.py` (D-183): одно определение с CRM
 (главная «Аналитики» и «Окупаемость»), тест сверки в `tests/test_analytics_v2.py`. Действия —
-решения в лентах Shop и Даром, уходы в магазин, поиск, заявки, «Я отдала» / «Я забрала» (без
-автозачёта) и чат, вещи, гардероб, свои образы, примерки; без учёток CRM (`admin:%`),
-модераторов, номеров команды (`activity.TEAM_PHONES`), демо-аккаунта ревью сторов и посевных
-(`is_seed`), если не задан SEED=1. День по Москве, «за 7 / 30 дней» — скользящие 7 и 30
+решения в ленте Shop, уходы в магазин, поиск, гардероб, свои образы, примерки; без учёток CRM
+(`admin:%`), модераторов, номеров команды (`activity.TEAM_PHONES`) и демо-аккаунта ревью сторов.
+День по Москве, «за 7 / 30 дней» — скользящие 7 и 30
 московских дней, включая сегодня. Удалённые аккаунты: их прошлые действия в активности остаются,
 в «живых людях» их нет. Чистый просмотр без единого действия сюда не попадает: клиентские события
 считаем отдельно — по запускам и заходам.
@@ -29,8 +27,8 @@ JSON — в stdout.
 СМЫСЛ ЦИФР (12.10, после ошибок второго аналитика). Каждое действие, экран, нажатие и событие
 несёт `label` и `what` прямо в выгрузке (словари ACTION_WHAT, SCREENS, TAPS, CLIENT_EVENTS,
 SERVER_EVENTS). Плюс `context` (касса, бесплатные примерки, сроки хранения), `shop_catalog`,
-воронки `shop_funnel` / `tryon_funnel` / `darom_funnel` с источником каждого шага (`people` —
-люди без команды и посева, `client` — сессии приложения, `server` и `all` — журналы без
+воронки `shop_funnel` / `tryon_funnel` с источником каждого шага (`people` —
+люди без команды, `client` — сессии приложения, `server` и `all` — журналы без
 человека) и `swipe_concentration_7d` (доля свайпов у самых активных).
 """
 
@@ -340,21 +338,19 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    with_seed = os.environ.get("SEED") == "1"
     days = max(14, min(int(os.environ.get("DAYS", "60")), 180))
-    counted = counted_where(with_seed=with_seed)
+    counted = counted_where()
     live = f"{counted} AND u.deleted_at IS NULL"
     people = f"SELECT u.id FROM users u WHERE {counted}"
     # Все действия всех аккаунтов без нижней границы — для давности последнего действия.
     union = raw_union_sql()
     # Действия людей «в счёте» с днём по Москве: не короче окна рядов и не короче 30 дней (окна
     # «за 7 / 30 дней» ниже — скользящие московские дни, `in_window_sql`).
-    acts = actions_sql(with_seed=with_seed, since=day_start_sql(max(days, MAU_DAYS) - 1))
+    acts = actions_sql(since=day_start_sql(max(days, MAU_DAYS) - 1))
     now = datetime.now(UTC)
     out: dict[str, object] = {
         "generated_at": now.isoformat(),
         "window_days": days,
-        "with_seed": with_seed,
         "tz": TZ,
         "actions": [
             {"key": k, "label": label, "group": ACTION_GROUP[k], "what": ACTION_WHAT[k]}
@@ -401,7 +397,7 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
         ]
 
         # ── активные по дням: DAU, WAU и MAU скользящие — тот же SQL, что у CRM ──────────
-        daily = await rows(active_by_day_sql(days=days, with_seed=with_seed))
+        daily = await rows(active_by_day_sql(days=days))
         out["active_by_day"] = [
             {
                 "day": str(r.day),
@@ -447,13 +443,11 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             {
                 "day": str(r.day),
                 "shop": int(r.shop),
-                "darom": int(r.darom),
                 "swipers": int(r.swipers),
             }  # type: ignore[attr-defined]
             for r in await rows(
                 f"WITH a AS ({acts}) SELECT day, "
                 "count(*) FILTER (WHERE kind IN ('shop_heart','shop_skip')) AS shop, "
-                "count(*) FILTER (WHERE kind IN ('darom_like','darom_skip')) AS darom, "
                 f"count(DISTINCT uid) FILTER (WHERE kind IN ({kinds})) AS swipers "
                 f"FROM a WHERE {in_window_sql(days, col='a.day')} GROUP BY day ORDER BY day"
             )
@@ -916,55 +910,6 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
                 ),
             ]
 
-        def darom_steps(w: int) -> list[Step]:
-            return [
-                (
-                    "likes",
-                    "Сердечки",
-                    ACTION_WHAT["darom_like"],
-                    "people",
-                    people_q(w, "'darom_like'"),
-                ),
-                (
-                    "requests",
-                    "Заявки «Хочу забрать»",
-                    ACTION_WHAT["deal_request"],
-                    "people",
-                    people_q(w, "'deal_request'"),
-                ),
-                (
-                    "accepted",
-                    "Заявки приняты",
-                    ACTION_WHAT["deal_accept"],
-                    "people",
-                    people_q(w, "'deal_accept'"),
-                ),
-                (
-                    "completed",
-                    "Вещь передана",
-                    "Сделка закрыта передачей (подтверждение или "
-                    "автозачёт через 72 ч); человек здесь получатель.",
-                    "people",
-                    "SELECT count(*) AS n, count(DISTINCT d.receiver_id) AS u FROM deals d "
-                    f"JOIN ({people}) p ON p.id = d.receiver_id WHERE d.status::text = 'COMPLETED' "
-                    f"AND d.settled_at >= now() - interval '{w} days'",
-                ),
-                (
-                    "uploads",
-                    "Вещей выложено",
-                    ACTION_WHAT["item_upload"],
-                    "people",
-                    people_q(w, "'item_upload'"),
-                ),
-                (
-                    "deck_end",
-                    "Лента Даром кончилась",
-                    CLIENT_EVENTS["client:deck_exhausted"][1],
-                    "client",
-                    client_q(w, "client:deck_exhausted"),
-                ),
-            ]
-
         async def funnel(build: Callable[[int], list[Step]]) -> list[dict[str, object]]:
             res: list[dict[str, object]] = []
             for w in (30, 7):
@@ -986,7 +931,6 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
 
         out["shop_funnel"] = await funnel(shop_steps)
         out["tryon_funnel"] = await funnel(tryon_steps)
-        out["darom_funnel"] = await funnel(darom_steps)
 
         # Кошелёк примерок: грант выдаётся при первом обращении к балансу (открыли примерку) и
         # задним числом тем, кто был до D-55, поэтому «получили» не равно «открывали».
@@ -1015,7 +959,6 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
 
         out["swipe_concentration_7d"] = [
             await concentration("Shop", "'shop_heart','shop_skip'"),
-            await concentration("Даром", "'darom_like','darom_skip'"),
         ]
 
     await engine.dispose()

@@ -1,10 +1,8 @@
 import {
   CARD_CHIP_MAX_FONT_SCALE,
   deckControlsGap,
-  gridTileWidth,
   isNarrowWindow,
   NARROW_WINDOW_W,
-  tabLabelsVisible,
   tryOnHitWidth,
   windowFit,
 } from '../narrowLayout';
@@ -95,29 +93,6 @@ describe('windowFit', () => {
   });
 });
 
-describe('tabLabelsVisible', () => {
-  it('держит подписи на всех живых портретах — и с гардеробом, и без', () => {
-    for (const w of LIVE_PORTRAITS) {
-      expect(tabLabelsVisible(w, 5)).toBe(true);
-      expect(tabLabelsVisible(w, 4)).toBe(true);
-    }
-  });
-
-  it('прячет подписи в леттербоксе', () => {
-    // 194 / 5 ≈ 39 dp на слот. «Избранное» требует ~53 — отсюда «Изб…» в отчёте QA.
-    expect(tabLabelsVisible(LETTERBOX, 5)).toBe(false);
-    expect(tabLabelsVisible(LETTERBOX, 4)).toBe(false);
-  });
-
-  it('считает по ширине СЛОТА, а не окна: четырём вкладкам хватает более узкого окна', () => {
-    expect(tabLabelsVisible(250, 4)).toBe(true); // 62.5 dp на слот
-    expect(tabLabelsVisible(250, 5)).toBe(false); // 50 dp на слот
-  });
-
-  it('переживает нулевое число слотов, не деля на ноль', () => {
-    expect(tabLabelsVisible(360, 0)).toBe(true);
-  });
-});
 
 describe('deckControlsGap', () => {
   it('на живых портретах отдаёт прежние 96', () => {
@@ -163,24 +138,6 @@ describe('tryOnHitWidth', () => {
   });
 });
 
-describe('gridTileWidth', () => {
-  it('повторяет прежнюю формулу лукбука на обычном экране', () => {
-    // Было: round((width − 2·gutter − COLUMN_GAP) / 2) с gutter 20 и gap 14.
-    for (const w of LIVE_PORTRAITS) {
-      expect(gridTileWidth(w, 20, 14, 2)).toBe(Math.round((w - 40 - 14) / 2));
-    }
-  });
-
-  it('в леттербоксе обе колонки остаются внутри окна', () => {
-    const tile = gridTileWidth(LETTERBOX, 20, 14, 2);
-    expect(tile * 2 + 14 + 40).toBeLessThanOrEqual(LETTERBOX);
-  });
-
-  it('не отдаёт нулевую или отрицательную плитку', () => {
-    expect(gridTileWidth(40, 20, 14, 2)).toBeGreaterThan(0);
-    expect(gridTileWidth(360, 20, 14, 0)).toBe(0);
-  });
-});
 
 describe('CARD_CHIP_MAX_FONT_SCALE', () => {
   it('удерживает баллы и «Примерить» в одной строке карточки при крупном системном шрифте', () => {

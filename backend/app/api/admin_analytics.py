@@ -3,8 +3,7 @@
 обнулилась бы — деанонимизация только как отдельная ручная процедура, не фича).
 
 Таймзона: day-бакеты здесь — Europe/Moscow (BA-gate: раздел читает один владелец в Москве
-несколько раз в день, «сегодня» должно быть московским). Это СОЗНАТЕЛЬНОЕ расхождение с
-liquidity_cohort_sql (UTC): метрика №1 — стабильная когорта, её бакет не трогаем.
+несколько раз в день, «сегодня» должно быть московским).
 
 DAU/WAU/«активные» считаются по ОПЕРАЦИОННЫМ таблицам с реальным user_id, НЕ по session_id из
 анонимного потока: session_id ротируется с 30-мин access-токеном и фрагментирует день одного юзера
@@ -24,7 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, select
 
 from app.api.deps import (
     ModeratorUser,
@@ -39,16 +38,13 @@ from app.core.ratelimit import client_ip
 from app.models.acquisition_click import AcquisitionClick
 from app.models.acquisition_spend import AcquisitionSpend
 from app.models.analytics_event import AnalyticsEvent
-from app.models.deal import Deal
 from app.models.enums import (
     AdminAuditAction,
     CreditWallet,
-    ItemStatus,
     PaymentStatus,
     ShopProductStatus,
     TryonCreditType,
 )
-from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.payment import Payment
@@ -70,7 +66,6 @@ from app.schemas.admin_analytics import (
     EventRow,
     FunnelsOut,
     FunnelStage,
-    LiquidityRow,
     LoginCodesWindow,
     MoneyFeatureRow,
     MoneyOut,
@@ -95,7 +90,6 @@ from app.services import (
     paid_analytics,
 )
 from app.services.admin_user_service import telegram_stats
-from app.services.analytics import liquidity_cohort_sql
 from app.services.quota_hits import msk_today
 
 router = APIRouter(prefix="/admin/analytics", tags=["admin-analytics"])
@@ -118,53 +112,21 @@ def _lower_type() -> Any:
     return func.lower(AnalyticsEvent.event_type)
 
 
-# ── D-86: посевная активность отделена от органической ──────────────────────────────────────
-# Владелец публикует с посевных аккаунтов вещи, собранные на выездном расхламлении, и сам же
-# доводит по ним сделки. Считать это вместе с настоящими пользователями — значит мерить самого
-# себя: в первые дни метрика ликвидности показала бы под сотню процентов, а когда пойдут живые
-# вещи, «упала» бы втрое, хотя ничего не сломалось (PM-гейт).
-#
-# Фильтруем по ВЛАДЕЛЬЦУ вещи и сделки, а не по признаку в самом событии. Причина важная:
-# поток `analytics_events` анонимен и `user_id` в нём нет by design (D-60), а мест отправки —
-# полсотни. Проп на каждом из них означал бы, что новое событие однажды забудут пометить, и
-# загрязнение будет необратимым (постфактум чинить нечем). Джойн на владельца через `item_id`/
-# `deal_id` не забывается никогда, потому что не требует ничего помнить.
-#
-# Непокрытый остаток — события без вещи и сделки (sms_*, bot_*, client:*). Для посевного
-# аккаунта они физически невозможны: входа по SMS у него нет, бота нет, приложения нет.
-#
-# D-183, шаг 3а: «кого считаем» — одно правило `activity.counted_where` на все ручки этого
-# модуля (посевные — по `include_seed`, учётки CRM, модераторы, номера команды и демо-аккаунт —
-# всегда). Своих условий на флаги пользователя здесь нет: замок — `tests/test_analytics_v2.py`.
-def _organic_only(*, include_seed: bool = False) -> Any:
-    """События, чья вещь или сделка не принадлежит аккаунту вне счёта. Вещи и сделки, которых
-    уже нет (`item_id` в событии — не FK), проходят: исключаем только то, что точно чужое."""
-    people = activity.counted_user_ids(with_seed=include_seed)
-    foreign_items = select(Item.id).where(Item.owner_id.notin_(people))
-    foreign_deals = select(Deal.id).where(Deal.giver_id.notin_(people))
-    return and_(
-        or_(AnalyticsEvent.item_id.is_(None), AnalyticsEvent.item_id.notin_(foreign_items)),
-        or_(AnalyticsEvent.deal_id.is_(None), AnalyticsEvent.deal_id.notin_(foreign_deals)),
-    )
-
-
 async def _event_count(
     session: SessionDep,
     event_type: str,
     since: datetime | None,
     *,
     distinct_col: Any | None = None,
-    include_seed: bool = False,
     extra_where: Any | None = None,
 ) -> int:
     """`extra_where` - доп. предикат по строке события (например `props->>'screen'`).
 
-    Заведён, чтобы у стадий одной воронки не было двух путей подсчёта: срезы по props раньше
-    считались отдельным запросом мимо `_organic_only()`/`include_seed`, и соседние строки одного
-    ряда фильтровались по-разному (код-ревью 2026-09-07, app_entry).
+    Заведён, чтобы у стадий одной воронки не было двух путей подсчёта (код-ревью 2026-09-07,
+    app_entry).
     """
     agg = func.count(func.distinct(distinct_col)) if distinct_col is not None else func.count()
-    where: list[Any] = [_lower_type() == event_type, _organic_only(include_seed=include_seed)]
+    where: list[Any] = [_lower_type() == event_type]
     if since is not None:  # None = окно «всего», без нижней границы (бот-воронка)
         where.append(AnalyticsEvent.created_at >= since)
     if extra_where is not None:
@@ -174,81 +136,29 @@ async def _event_count(
 
 
 @router.get("/summary", response_model=SummaryOut)
-async def summary(
-    _mod: ModeratorUser, session: SessionDep, include_seed: bool = False
-) -> SummaryOut:
-    """`include_seed=false` (по умолчанию) — только органика. Смотреть надо именно её:
-    метрика, в которую входит собственный посев, льстит и потом пугает падением.
-
-    D-183, шаг 3а: все числа «за 7 дней» — скользящие 7 московских дней (D−6…D) и только по людям
+async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
+    """D-183, шаг 3а: все числа «за 7 дней» — скользящие 7 московских дней (D−6…D) и только по людям
     в счёте (`activity.counted_where`), из тех же источников, что «активные»."""
-    now = datetime.now(UTC)
-    since_14d = now - timedelta(days=14)
-
     # D-183 (tester 12.10, HIGH №1): DAU/WAU — `services/activity.py`, одно определение с
-    # `liveness_dump.py`: Shop и Даром из журналов решений, без учёток CRM и номеров команды, а
-    # «за 7 дней» — скользящие 7 московских дней (раньше — 7×24 часа от «сейчас»). Ряд — все 14
-    # дней подряд, нулевые дни тоже: пропуск в спарклайне выглядел как «данных нет».
-    series = await activity.active_by_day(session, days=_DAU_SERIES_DAYS, with_seed=include_seed)
+    # скриптами: журналы решений, без учёток CRM и номеров команды, а «за 7 дней» — скользящие 7
+    # московских дней. Ряд — все 14 дней подряд, нулевые дни тоже: пропуск в спарклайне выглядел
+    # как «данных нет».
+    series = await activity.active_by_day(session, days=_DAU_SERIES_DAYS)
     today_row = series[-1]
     yesterday_row = series[-2]
-
-    # Свайпы, загрузки, сделки — D-183, шаг 3а. Раньше: события `swipe_right` / `swipe_left`
-    # анонимного потока (только Даром, 7×24 часа, посев по владельцу вещи, учётки CRM и команда
-    # внутри). Теперь виды `activity.ACTIONS` по ключу — журналы решений обеих лент (Даром —
-    # `item_interactions`, Shop — `shop_interactions`), люди в счёте, московские дни. Журналы
-    # append-only: снятое сердечко или заявка по нему число задним числом не уменьшают
-    # (владелец-баг 2026-08-27 со строками `favorites`). Kids входит в Shop и на «Обзоре»
-    # отдельно не выделяется. В журнале Shop есть `lane` (`ADULT` / `KIDS_SHOP`), но это линия
-    # ТОВАРА, а не лента, в которой человек свайпал.
+    # Журнал решений Shop append-only: снятое сердечко число задним числом не уменьшает. Kids
+    # входит в Shop и на «Обзоре» отдельно не выделяется.
     kinds = await activity.counts_by_kind(
-        session,
-        days=activity.WAU_DAYS,
-        kinds=("darom_like", "darom_skip", "shop_heart", "shop_skip", "item_upload"),
-        with_seed=include_seed,
+        session, days=activity.WAU_DAYS, kinds=("shop_heart", "shop_skip")
     )
-    deals = await activity.deal_steps(session, days=activity.WAU_DAYS, with_seed=include_seed)
-
-    liq = (
-        await session.execute(
-            select(
-                func.count(),
-                func.count()
-                .filter(
-                    Item.status == ItemStatus.HANDED_OVER,
-                    Item.terminal_at <= Item.activated_at + text("interval '72 hours'"),
-                )
-                .label("done"),
-            ).where(
-                Item.activated_at.is_not(None),
-                Item.activated_at >= since_14d,
-                # Владелец-баг 2026-08-27: вещи, активированные меньше 72ч назад, ещё не имели
-                # шанса дойти — с ними в знаменателе каждая свежая партия загрузок «роняла»
-                # процент, хотя ничего не ломалось. Считаем только созревшую когорту.
-                Item.activated_at <= now - timedelta(hours=72),
-                Item.owner_id.in_(activity.counted_user_ids(with_seed=include_seed)),
-            )
-        )
-    ).one()
-    activated, handed = int(liq[0] or 0), int(liq[1] or 0)
-
     return SummaryOut(
         tz=_TZ,
         dau_today=today_row.dau,
         dau_yesterday=yesterday_row.dau,
         wau_7d=today_row.wau,
         dau_series=[DayCount(day=str(r.day), count=r.dau) for r in series],
-        swipes_7d_take=kinds["darom_like"],
-        swipes_7d_skip=kinds["darom_skip"],
         shop_swipes_7d_heart=kinds["shop_heart"],
         shop_swipes_7d_skip=kinds["shop_skip"],
-        deals_7d_requested=deals.requested,
-        deals_7d_accepted=deals.accepted,
-        deals_7d_completed=deals.completed,
-        items_7d_uploaded=kinds["item_upload"],
-        liquidity_14d_activated=activated,
-        liquidity_14d_handed_over_72h=handed,
-        liquidity_14d_pct=round(handed / activated * 100, 1) if activated else None,
     )
 
 
@@ -542,12 +452,11 @@ async def timeseries(
     session: SessionDep,
     days: int = 14,
     event_type: str | None = None,
-    include_seed: bool = False,
 ) -> list[TimeseriesRow]:
     days = min(max(days, 1), 90)
     since = datetime.now(UTC) - timedelta(days=days)
     day = _msk_day(AnalyticsEvent.created_at)
-    where = [AnalyticsEvent.created_at >= since, _organic_only(include_seed=include_seed)]
+    where = [AnalyticsEvent.created_at >= since]
     if event_type:
         where.append(_lower_type() == event_type.lower())
     rows = (
@@ -562,40 +471,15 @@ async def timeseries(
 
 
 @router.get("/funnels", response_model=FunnelsOut)
-async def funnels(
-    _mod: ModeratorUser, session: SessionDep, days: int = 14, include_seed: bool = False
-) -> FunnelsOut:
+async def funnels(_mod: ModeratorUser, session: SessionDep, days: int = 14) -> FunnelsOut:
     days = min(max(days, 1), 90)
     since = datetime.now(UTC) - timedelta(days=days)
-    iid, did = AnalyticsEvent.item_id, AnalyticsEvent.deal_id
 
     async def cnt(t: str, dc: Any | None = None, extra: Any | None = None) -> int:
-        return await _event_count(
-            session, t, since, distinct_col=dc, include_seed=include_seed, extra_where=extra
-        )
+        return await _event_count(session, t, since, distinct_col=dc, extra_where=extra)
 
-    # Знаменатель модерации — только item_uploaded (create); resubmit-попытки отдельным событием
-    # (BA-gate: иначе числитель item_moderated:* > знаменателя и воронка врёт). DISTINCT item_id
-    # в вердиктах гасит многопроходность (resubmit → второй вердикт того же item).
     async def stage(key: str, label: str, t: str, dc: Any | None = None) -> FunnelStage:
         return FunnelStage(key=key, label=label, count=await cnt(t, dc))
-
-    items = [
-        await stage("uploaded", "Загружено", "item_uploaded"),
-        await stage("active", "Прошло модерацию", "item_moderated:active", iid),
-        await stage("rejected", "Отклонено", "item_moderated:rejected", iid),
-        await stage("needs_review", "Ручная очередь", "item_moderated:needs_review", iid),
-    ]
-    deals = [
-        await stage("requested", "Хочу забрать", "deal_requested", did),
-        await stage("accepted", "Договорились", "deal_accepted", did),
-        await stage("completed", "Передано", "deal_completed", did),
-    ]
-    attrition = [
-        await stage("declined", "Отклонено гивером", "deal_declined", did),
-        await stage("cancelled", "Отменено/таймаут", "deal_cancelled", did),
-        await stage("disputed", "Споры", "deal_disputed", did),
-    ]
 
     # P3.5: «вход в приложение» — первый шаг, который до публичного канала (P3) не измерялся
     # ничем: между «поставила» и «ввела номер» у нас не было ни одного события, а на дешёвом
@@ -613,11 +497,9 @@ async def funnels(
     launch_key = func.coalesce(AnalyticsEvent.session_id, AnalyticsEvent.launch_id)
 
     async def screen(key: str, label: str, name: str) -> FunnelStage:
-        # Через тот же `_event_count`, что и «Открыли приложение» строкой ниже. Раньше здесь
-        # стоял свой запрос, и три стадии ОДНОГО ряда считались двумя путями: у первой стоял
-        # фильтр посева (`_organic_only`, `include_seed`), у двух других - нет. Ряд, у которого
-        # соседние строки отвечают на разные вопросы, врёт тем убедительнее, чем ближе числа
-        # (код-ревью 2026-09-07). Экран лежит в props, а не в типе события - отсюда `extra`.
+        # Через тот же `_event_count`, что и «Открыли приложение» строкой ниже: стадии одного ряда
+        # считаются одним путём (код-ревью 2026-09-07). Экран лежит в props, а не в типе события -
+        # отсюда `extra`.
         # `count(distinct session_id)` NULL'ы не считает, поэтому отдельный `is_not(None)` не
         # нужен.
         return FunnelStage(
@@ -637,9 +519,6 @@ async def funnels(
     ]
     return FunnelsOut(
         days=days,
-        items=items,
-        deals=deals,
-        deals_attrition=attrition,
         app_entry=app_entry,
         # ⚠️ Ряд выше и серверные sms_sent/sms_verified ниже — ДВА РЯДА РЯДОМ, а не одна
         # воронка. Серверные события `launch_id` не несут (SMS-эндпоинты о запуске приложения
@@ -652,8 +531,6 @@ async def funnels(
         ),
         sms_sent=await cnt("sms_sent"),
         sms_verified=await cnt("sms_verified"),
-        feed_loaded=await cnt("feed_loaded"),
-        swipe_right=await cnt("swipe_right"),
     )
 
 
@@ -714,7 +591,7 @@ async def bot_funnel(_mod: ModeratorUser, session: SessionDep, sm: SessionmakerD
 
     Три окна одним ответом (7д/14д/всего — сравнение снапшотов, паттерн /summary), платёжные
     нуджи и коды входа — РАЗДЕЛЬНЫМИ рядами (разные знаменатели и разные инциденты, BA-гейт).
-    `include_seed`-параметра нет намеренно: посевному аккаунту бот структурно недоступен
+    Фильтра «кого считаем» нет намеренно: служебные учётки бот не подключают
     (deps запрещают link-ручки), фильтровать нечего. День-разрез при нужде уже даёт готовый
     /timeseries?event_type=bot_nudge:<исход> — суффиксная схема событий выбрана ради этого.
     Блок connected — переиспользованный admin_user_service.telegram_stats, не вторая копия.
@@ -757,23 +634,6 @@ async def paid(_mod: ModeratorUser, session: SessionDep) -> PaidAnalyticsOut:
     )
 
 
-@router.get("/liquidity", response_model=list[LiquidityRow])
-async def liquidity(_mod: ModeratorUser, session: SessionDep) -> list[LiquidityRow]:
-    """Метрика №1 как есть — тот же SQL, что владелец гонял руками (analytics.py, UTC-когорты).
-    Чьи вещи — `activity.counted_where`, как у карточки ликвидности на «Обзоре» (D-183, шаг 3а)."""
-    rows = (await session.execute(text(liquidity_cohort_sql()))).all()
-    return [
-        LiquidityRow(
-            city=r.city,
-            cohort_day=str(r.cohort_day),
-            items_activated=int(r.items_activated),
-            handed_over_72h=int(r.handed_over_72h),
-            liquidity_pct=float(r.liquidity_pct) if r.liquidity_pct is not None else None,
-        )
-        for r in rows
-    ]
-
-
 @router.get("/events", response_model=list[EventRow])
 async def events(
     _super: SuperAdminUser,
@@ -805,8 +665,6 @@ async def events(
             created_at=e.created_at,
             event_type=e.event_type.lower(),
             session_id=e.session_id,
-            item_id=e.item_id,
-            deal_id=e.deal_id,
             props=e.props,
         )
         for e in rows
@@ -822,7 +680,6 @@ async def daily_looks(
     days: int = 14,
     page: int = 1,
     limit: int = 30,
-    seed: bool = False,
 ) -> list[DailyLookRow]:
     """Образы дня с подписью, которую ПРОЧИТАЛ человек (owner 2026-09-04).
 
@@ -831,8 +688,6 @@ async def daily_looks(
     сегодняшней погоде — всё берётся из снимка `looks.shown_as`, снятого в момент показа. Снимка
     нет (образ до миграции или ни разу не открытый) — поля пустые, и так и надо показывать: пустота
     честнее правдоподобного пересчёта, который человек никогда не видел.
-
-    Посевные аккаунты по умолчанию вычтены: их выдачу разбирать незачем, а ленту она забивает.
     """
     limit = min(max(limit, 1), 100)
     offset = max(page - 1, 0) * limit
@@ -841,8 +696,6 @@ async def daily_looks(
     since = datetime.now(UTC).date() - timedelta(days=days)
 
     where = [Look.daily_on.is_not(None), Look.daily_on >= since]
-    if not seed:
-        where.append(User.id.notin_(activity.seed_user_ids()))
     rows = (
         await session.execute(
             select(Look, User)
@@ -964,8 +817,6 @@ async def money_report(
     redis: RedisDep,
     page: int = 1,
     limit: int = 50,
-    seed: bool = False,
-    days: int = 30,
     exclude_phones: str = "",
 ) -> MoneyOut:
     """D-136: во что нам обходится пользователь — обязательное, переменное и уже потраченное.
@@ -981,20 +832,15 @@ async def money_report(
     `exclude_phones` — префиксы номеров НАШИХ аккаунтов (через запятую или пробел, `+7999`
     вырезает диапазон целиком). Они выбрасываются ДО всех сумм: смысл фильтра в том, чтобы итог
     был «без нашего учёта», а не в том, чтобы спрятать строки, оставив их в общей цифре.
-    `days` управляет ТОЛЬКО колонкой сделок — деньги в отчёте накопительные, и подмешивать в них
-    окно значило бы отвечать на вопрос, которого никто не задавал.
     """
     limit = min(max(limit, 1), 200)
     page = max(page, 1)
-    days = min(max(days, 1), 365)
     s = get_settings()
     rate = await fx.usd_rub(redis, s)
     rep = await money.report(
         session,
         s,
         rate,
-        include_seed=seed,
-        days=days,
         exclude_phones=money.phone_prefixes(exclude_phones),
         # D-138 (draft): «Постоянные» — из таблицы `fixed_costs`; None (пусто) → фолбэк на env.
         infra_monthly_rub=await money_tables.fixed_costs_monthly_total(session),
@@ -1008,7 +854,8 @@ async def money_report(
             usd_rub_markup_pct=rep.rates.usd_rub_markup_pct,
             sms_rub=rep.rates.sms_rub,
             fashn_call_rub=rep.rates.fashn_call_rub,
-            neuro_pass_rub_est=rep.rates.neuro_pass_rub_est,
+            packshot_credits=rep.rates.packshot_credits,
+            packshot_rub=rep.rates.packshot_rub,
             infra_monthly_rub=rep.rates.infra_monthly_rub,
         ),
         users_total=rep.users_total,
@@ -1016,15 +863,9 @@ async def money_report(
         limit=limit,
         spend_total_rub=rep.spend_total_rub,
         mandatory_total_rub=rep.mandatory_total_rub,
-        neuro_total_rub=rep.neuro_total_rub,
         fashn_total_rub=rep.fashn_total_rub,
         revenue_total_rub=rep.revenue_total_rub,
         net_total_rub=rep.net_total_rub,
-        neuro_exact_share=rep.neuro_exact_share,
-        deals_period=rep.deals_period,
-        deals_total=rep.deals_total,
-        days=rep.days,
-        cost_per_deal_rub=rep.cost_per_deal_rub,
         excluded_by_phone=rep.excluded_by_phone,
         features=[MoneyFeatureRow(**vars(f)) for f in rep.features],
         max_per_user_lifetime_rub=rep.max_per_user_lifetime_rub,
@@ -1040,22 +881,16 @@ async def money_report(
                 name=x.name,
                 city=x.city,
                 created_at=x.created_at,
-                is_seed=x.is_seed,
                 deleted=x.deleted,
                 sms_count=x.sms_count,
-                items=x.items,
-                neuro_passes=x.neuro_passes,
                 tryons=x.tryons,
                 look_calls=x.look_calls,
                 packshots=x.packshots,
-                deals_period=x.deals_period,
                 mandatory_rub=x.mandatory_rub,
-                neuro_rub=x.neuro_rub,
                 fashn_rub=x.fashn_rub,
                 total_rub=x.total_rub,
                 revenue_rub=x.revenue_rub,
                 net_rub=x.net_rub,
-                neuro_exact=x.neuro_exact,
             )
             for x in rep.rows[start : start + limit]
         ],
@@ -1142,11 +977,6 @@ async def payback_facts(
         .select_from(TryOnResult)
         .where(TryOnResult.created_at >= since, TryOnResult.user_id.in_(counted))
     )
-    items = await scalar(
-        select(func.count())
-        .select_from(Item)
-        .where(Item.created_at >= since, Item.owner_id.in_(counted))
-    )
     ads = await scalar(
         select(func.coalesce(func.sum(AcquisitionSpend.money_rub), 0)).where(
             AcquisitionSpend.spent_on >= since_day
@@ -1157,10 +987,8 @@ async def payback_facts(
         await fx.usd_rub(redis, s),
         infra_monthly_rub=await money_tables.fixed_costs_monthly_total(session),
     )
-    variable = (
-        r.sms_rub * int(new_users or 0)
-        + r.neuro_pass_rub_est * int(items or 0)
-        + r.fashn_call_rub * (int(tryons or 0) + int(look_calls or 0))
+    variable = r.sms_rub * int(new_users or 0) + r.fashn_call_rub * (
+        int(tryons or 0) + int(look_calls or 0)
     )
     return PaybackFactsOut(
         days=days,
@@ -1178,13 +1006,11 @@ async def payback_facts(
         tryons=int(tryons or 0),
         looks_rendered=int(looks_rendered or 0),
         look_fashn_calls=int(look_calls or 0),
-        items_uploaded=int(items or 0),
         variable_spend_rub=round(variable, 2),
         infra_monthly_rub=r.infra_monthly_rub,
         ads_spend_rub=int(ads or 0),
         fashn_call_rub=r.fashn_call_rub,
         sms_rub=r.sms_rub,
-        neuro_pass_rub_est=r.neuro_pass_rub_est,
         tryon_packs=[
             PaybackPack(key=k, credits=p["credits"], price_rub=p["price_rub"])
             for k, p in s.billing_products.items()

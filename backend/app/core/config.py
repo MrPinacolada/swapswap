@@ -23,7 +23,6 @@ _PACKSHOT_CREDITS = FASHN_CREDITS_1K
 # Видео fashn `image-to-video`, 5 с 720p без звука = 3 кредита (README §11; звук удваивает цену и
 # не берётся). SWAP 2.0, волна 1 §2.5.
 FASHN_VIDEO_CREDITS = 3
-_DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
 # P2.7 (legal-гейт §2.1): ключ HMAC для хэша IP в acquisition_clicks.
 # Дев-дефолт, прод предупреждает.
 _DEFAULT_ACQ_IP_HMAC_SECRET = "dev-acq-ip-hmac-change-me"  # noqa: S105
@@ -102,11 +101,6 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_ttl_min: int = 30
     refresh_token_ttl_days: int = 30
-    # D-86: срок доступа к посевному аккаунту, выданного из CRM. Час — рабочая сессия «залил
-    # партию вещей, ответил в чатах»; больше не нужно, а переминтовать CRM умеет в один клик.
-    # Refresh для посевных не выдаётся вовсе: долгоживущего секрета к чужому аккаунту в
-    # localStorage админки быть не должно.
-    seed_token_ttl_min: int = 60
 
     # SMS auth (D-11 decided: прод-шлюз — SigmaSMS, flash call primary + SMS-фолбэк каскадом
     # на стороне провайдера; dev mode returns the code to the client)
@@ -153,21 +147,19 @@ class Settings(BaseSettings):
     tg_webhook_path_secret: str = ""  # SECRET — сегмент пути вебхука
     tg_webhook_header_secret: str = ""  # SECRET — X-Telegram-Bot-Api-Secret-Token
 
-    # Служебный чат владельца: куда падает сигнал «пришла заявка на выезд» (D-78). Пусто →
-    # уведомлений нет, всё остальное работает как раньше.
+    # Служебный чат владельца: запасной адресат служебных сигналов (`services/ops_notify.py`),
+    # когда адресатов из таблицы CRM нет. Пусто → уведомлений нет, всё остальное работает.
     #
-    # ⚠️ В это сообщение НЕЛЬЗЯ класть ПД. Telegram — зарубежный сервис, а имя и телефон
-    # заявителя лежат в РФ-контуре именно потому, что мы их туда не отправляем (152-ФЗ). Сюда
-    # едут только номер обращения, город и объём — этого хватает, чтобы понять «пора открыть
-    # CRM», а сами контакты человек читает уже там.
+    # ⚠️ В это сообщение НЕЛЬЗЯ класть ПД. Telegram — зарубежный сервис (152-ФЗ): сюда едут только
+    # тип события и номера — этого хватает, чтобы понять «пора открыть CRM».
     tg_ops_chat_id: str = ""
 
-    # D-175/D-176: автопостинг в Telegram-канал (образ дня + сделка Даром), спека
+    # D-175/D-176: автопостинг в Telegram-канал (образ дня, образ по знаку), спека
     # docs/research/tg-autopost-2026-10-07. Один флаг гасит и генерацию, и отправку разом.
     # Постит основной бот (`tg_bot_token`): владелец добавляет его админом канала. Переезд с
     # тестового канала на основной — смена `TG_CHANNEL_CHAT_ID`, без кода. Флаг задаётся И у
     # backend, И у worker (Coolify держит env ресурсов раздельно).
-    # Только автоматика по расписанию (кроны образа дня и сделок). Ручная сборка из CRM, пэкшоты и
+    # Только автоматика по расписанию (кроны образов). Ручная сборка из CRM, пэкшоты и
     # отправка одобренного работают и при false: так проверяют канал руками до включения.
     autopost_enabled: bool = False
     tg_channel_chat_id: str = ""  # "-100…" или "@username" канала
@@ -175,8 +167,6 @@ class Settings(BaseSettings):
     # Публичное имя канала без @ — для ссылки «Открыть в Telegram» в CRM. Пусто → ссылка строится
     # по числовому id (`t.me/c/…`), она открывается только у участников канала.
     tg_channel_username: str = ""
-    # Черновиков постов о сделках за один проход крона (спека §4.2).
-    autopost_deal_drafts_per_day: int = Field(3, ge=0, le=20)
     # Кнопка под постом ведёт на мост лендинга (`/open`), а не на `swap://`: Telegram пускает в
     # url-кнопки только https. UTM — в `services/autopost/links.py`.
     autopost_open_url: str = "https://swapswap.ru/open"
@@ -254,13 +244,12 @@ class Settings(BaseSettings):
     # Страны глобального сигнала через запятую (ISO-коды, переводы фраз — в словаре CRM).
     fashion_global_countries: str = "GB,DE,FR,IT,ES"
 
-    # D-88: служебные уведомления оператора об активности ПОСЕВНЫХ аккаунтов (D-86) и о заявках
-    # на вывоз. Адресаты живут в таблице `ops_notify_targets` (env-чат остаётся фолбэком, когда
-    # включённых целей нет). Выключено по умолчанию: пока цель не настроена, слать некуда.
+    # D-88: служебные уведомления оператора (`services/ops_notify.py`). Флаг включает адресатов из
+    # таблицы `ops_notify_targets`; выключен → только env-чат `tg_ops_chat_id`. Имя историческое
+    # (посевные аккаунты D-86 линии Даром), env на проде не переименовываем.
     #
     # ⚠️ Инвариант, который держит эту фичу в рамках закона: в сообщение НЕ попадает ни байта
-    # ПД — ни имени заявителя, ни телефона, ни района, ни текста чата. Только тип события, наши
-    # собственные строки и id. «Кто именно хочет забрать» смотрится в CRM, внутри РФ-контура.
+    # ПД — ни имени, ни телефона, ни текста жалобы. Только тип события, наши строки и id.
     seed_notify_enabled: bool = False
     # Потолок на цель: всплеск активности не должен превращаться в сотню сообщений подряд.
     seed_notify_per_min: int = 6
@@ -336,12 +325,6 @@ class Settings(BaseSettings):
     # жизнью: их не сравнивает никакой код, они только печатаются в читалке.
     consent_version: str = "1.0"
 
-    # Economy (D-01: signup bonus). Owner-locked 20 (2026-07-30; было 30, до того 9). Цены
-    # категорий остаются на ×3-шкале (D-02). Грант выдаётся ОДИН раз на номер (idempotency
-    # `signup:{uid}`), поэтому смена значения касается только НОВЫХ юзеров — у существующих
-    # уже начисленное не пересчитывается.
-    signup_bonus_points: int = 20
-
     # Feedback «Написать нам» (D-72): alpha bug/wish channel. Anti-spam daily quota (BA-gate: same
     # per-UTC-day pattern as report/upload). Retention: purge DONE rows N days after resolution.
     feedback_max_per_day: int = 10
@@ -354,20 +337,6 @@ class Settings(BaseSettings):
     smartcaptcha_server_key: str = ""  # SECRET — только env
     smartcaptcha_timeout_sec: float = 5.0
 
-    # Заявка на вывоз (D-78) — публичная форма БЕЗ авторизации, единственный ключ квот — IP.
-    # Базовый слой работает всегда и капчей не выключается.
-    pickup_ip_burst_per_window: int = 1  # повторный тап «Отправить»
-    pickup_ip_burst_window_sec: int = 300
-    pickup_ip_per_day: int = 3  # потолок на одного посетителя в сутки
-    pickup_ip_per_hour_no_captcha: int = 1  # путь «капча не загрузилась» — узкое окно
-    pickup_global_per_day: int = 200
-    # Ревью D-78: отдельный ГЛОБАЛЬНЫЙ потолок на путь «капча не загрузилась». Личная квота
-    # растягивала обход по времени, но не ограничивала его в сумме — перебор адресов сводил
-    # защиту к нулю. Заметно меньше общего капа: этот путь редкий и по определению непроверенный.
-    pickup_global_per_day_no_captcha: int = 20  # потолок ущерба при ботнете с ротацией IP
-    pickup_dedup_hours: int = 24  # повторная заявка с того же номера → тихий 201
-    pickup_request_retention_days: int = Field(90, ge=1)
-
     # Анкета «Твой мудборд» на лендинге (D-182, спека docs/research/mood-2026-10-10). Выключено
     # по умолчанию: при `false` все ручки `/moodboard/*` отвечают 404, кроме `/moodboard/status`.
     # Ретеншн бежит и при выключенном флаге — данные уже собранных анкет срок не продлевает.
@@ -379,14 +348,6 @@ class Settings(BaseSettings):
     # не сохранит, и анкета не переживёт перезагрузку.
     moodboard_cookie_secure: bool = True
 
-    # Реферальная регистрация (D-132). Привязка идёт к НОМЕРУ до установки, а не к устройству
-    # после неё: детерминированной атрибуции установки на iOS не существует.
-    #
-    # ⚠️ ВЫКАТЫВАЕМСЯ С НУЛЁМ. 0 = связи копятся, начисления нет; владелец включит `7` флипом
-    # переменной. Задним числом не пересчитываем — привязавшиеся при нуле остаются без баллов
-    # (D-132, зафиксировано решением, а не забыто).
-    referral_reward_points: int = 0
-    referral_daily_cap: int = 5  # начислений в сутки на пригласившего
     referral_claim_ttl_days: int = 30  # окно на установку, дальше воркер физически удаляет заявку
     # ⚠️ SECRET — только env. Пусто = ветка заявок ВЫКЛЮЧЕНА целиком (форма отвечает как обычно,
     # но ничего не сохраняет; шторка приглашения не показывается). Это осознанный дефолт: без
@@ -439,51 +400,6 @@ class Settings(BaseSettings):
     # ограниченным объём хэшей, который можно накопить по одной ссылке (минимизация).
     referral_token_phones_global_per_day: int = 100
 
-    # D-151: одноразовые промокоды на баллы (владелец 2026-09-24). Код выпускает супер-админ в CRM,
-    # погашает пользователь в профиле. ВЫКЛЮЧЕНО по умолчанию: включать флипом переменной.
-    promo_enabled: bool = False
-    # ⚠️ SECRET — только env (Coolify). В БД лежит HMAC кода под этим ключом, не сам код: дамп БД
-    # без ключа офлайн-перебора не даёт. НЕ jwt-секрет — ротация JWT не должна гасить выпущенные
-    # коды, а утечка одного ключа не должна тянуть за собой другой. Имя кончается на `_key` →
-    # значение маскируется в логах (`logging_setup._SECRET_FIELD_HINTS`). При `promo_enabled` в
-    # проде пустое значение — ошибка конфига (`_forbid_insecure_prod`).
-    promo_code_hmac_key: str = ""
-    promo_code_max_points: int = Field(20, ge=1)  # номинал одного кода (CRM не даст больше)
-    promo_code_ttl_days: int = Field(30, ge=1)  # срок жизни кода с момента выпуска
-    # Анти-фарм: только что заведённый аккаунт гасить не может (свежие номера под раздачу).
-    promo_min_account_age_hours: int = Field(1, ge=0)
-    # Сколько баллов человек может получить промокодами ЗА ВСЮ ЖИЗНЬ (Σ PROMO в журнале).
-    promo_user_lifetime_max_points: int = Field(100, ge=0)
-    # Потолок эмиссии: Σ по ВСЕМ погашениям за московские сутки. Проверяется под глобальным
-    # advisory-локом промо — две параллельные транзакции не проскочат его вместе.
-    promo_daily_emission_max_points: int = Field(100, ge=0)
-    # Попытки погашения (ключи `rl:promo:*`). Успешные попытки тоже тратят окно — это тормоз
-    # перебора, а не счётчик ошибок; счётчик ошибок — отдельный и с блоком.
-    promo_attempts_user_per_hour: int = Field(5, ge=1)
-    promo_attempts_user_per_day: int = Field(20, ge=1)
-    promo_attempts_subnet_per_hour: int = Field(20, ge=1)  # /24 или /64, ratelimit.ip_bucket
-    promo_fail_block_threshold: int = Field(10, ge=1)  # неудач за сутки → блок погашения
-    promo_fail_block_hours: int = Field(24, ge=1)
-    # D-166: промокоды для листовок — один код на многих, каждому один раз. Возраст аккаунта 0:
-    # главный сценарий «увидел листовку, поставил, сразу ввёл»; фарм держат SMS-номер и потолки.
-    promo_campaign_min_account_age_hours: int = Field(0, ge=0)
-    # Σ погашений ВСЕХ кампаний за московские сутки. Свой бюджет: суточный потолок одноразовых
-    # (`promo_daily_emission_max_points`) кампании не трогают, иначе листовка закрывала бы коды.
-    promo_campaign_daily_emission_max_points: int = Field(500, ge=0)
-
-    # D-84: серверная выгрузка конверсий в Яндекс.Метрику по ClientID.
-    # Мотив: клиентская цель не уходит у людей с блокировщиками, а Директ на оплате за конверсии
-    # откручивает ровно пока их видит — то есть чужой блокировщик душит нашу кампанию.
-    # ВЫКЛЮЧЕНО по умолчанию: включать только после проверки в Директе, что офлайн-конверсия
-    # действительно доступна как цель кампании и корректно тарифицируется.
-    metrika_offline_conversions_enabled: bool = False
-    metrika_counter_id: str = ""  # тот же счётчик, что на лендинге
-    metrika_oauth_token: str = ""  # SECRET — токен Яндекс.OAuth с доступом к Метрике
-    # ОТДЕЛЬНАЯ цель, не та, что шлёт браузер: иначе одна заявка засчиталась бы дважды —
-    # клиентским событием и серверной выгрузкой.
-    metrika_conversion_target: str = "pickup_request_server"
-    # Метрика принимает конверсию не позже N дней от визита; берём с запасом.
-    metrika_conversion_max_age_days: int = 18
     # ── Атрибуция кликов лендинга (acquisition_clicks) ───────────────────────────────────────
     # P2.7 (code-fixes.md), условие legal-гейта §2.1: `ip_hash` перестаёт быть голым sha256.
     # Пространство IPv4 - 2^32 значений, полный перебор хэшей делается за минуты на бытовой
@@ -552,52 +468,7 @@ class Settings(BaseSettings):
     analytics_actor_episodes_per_day: int = Field(300, ge=1)
     analytics_actor_events_per_day: int = Field(5000, ge=1)
 
-    # Абсолютный потолок для заявок, не дошедших до терминального статуса (ревью D-78): без
-    # него строка с чужим именем и телефоном живёт вечно, если до неё не дошли руки.
-    pickup_request_max_age_days: int = Field(
-        180, ge=1
-    )  # удаление N дней после терминального статуса
-
-    # Deal disputes (D-22: confirmed fraud → rating penalty + temp-ban; magnitudes owner-locked,
-    # ban window tunable). The penalty feeds User.rating_penalty; rating recomputes around it.
-    fraud_rating_penalty: float = 1.0
     fraud_ban_days: int = 30
-
-    # Deal timeouts + cancel penalties (D-20/D-22/D-26; Settings-tunable, no migration).
-    # T1c accept window. D-174 (owner 2026-10-01): 6 → 12 ч по отзыву — отдающая не успевала
-    # ответить, и заявка сгорала. Клиент зеркалит: DEAL_REQUEST_TIMEOUT_HOURS
-    # в mobile/src/lib/deal.ts.
-    deal_request_timeout_hours: int = 12
-    deal_giver_confirmed_timeout_hours: int = 72  # T6 auto-settle in the giver's favour
-    # D-59: окно пост-спора ПОСЛЕ авто-закрытия T6 (только settled_by=AUTO). Открытый параметр —
-    # тюнить по метрике «% открытых/удовлетворённых» (PM: >30% удовлетворённых = красный флаг).
-    post_dispute_window_hours: int = 72
-    deal_reminder_hours: list[int] = [4, 24, 48, 71]  # receiver reminder ladder (D-26 M-1)
-    # Лестница напоминаний по AGREED — обеим сторонам, отсчёт от accepted_at (owner 2026-08-03).
-    # Авто-отмены AGREED по времени больше нет (D-141, owner 2026-09-08): сделку до «Я отдала»
-    # закрывает только «Отменить». Напоминание — единственное, что не даёт паре молча держать
-    # вещь вне ленты; ступени оставлены прежними.
-    deal_agreed_reminder_hours: list[int] = [24, 60]
-    # АМЕНДМЕНТ к owner-locked D-22 (owner 2026-08-03): было 0.1. Стимул был перевёрнут —
-    # честно нажать «Отменить» стоило хозяйке 0.1, а просто пропасть на 72 часа не стоило НИЧЕГО
-    # (тогдашний T5 штрафовал только получательницу), при том что вещь висела вне ленты и
-    # физически не могла попасть в 72ч-метрику. Продукт платил тому, кто ведёт себя хуже.
-    # Ноль — это и есть «уровень молчания» для отдающей стороны. Сдерживание не пропало: сверх
-    # квоты честных отмен сделка идёт в знаменатель рейтинга полным весом, а это, как показал
-    # разбор D-81, и есть основной рычаг (дискретные штрафы там — 6% ущерба).
-    giver_cancel_penalty: float = 0.0  # T4a giver-cancel after accept (D-22, амендмент D-81)
-    receiver_cancel_penalty: float = 0.05  # T4b receiver-cancel (D-22)
-    # D-54 (owner-directed): получатель при «Я забрала» отвечает «состояние соответствует фото?»
-    # «Нет» = штраф рейтингу отдающего (фото врут — руки нет). Сеттлмент НЕ трогается (никакого
-    # денежного рычага получателю — иначе враньё ради возврата). Между cancel 0.05 и fraud 1.0.
-    condition_mismatch_penalty: float = 0.15
-    # Квота честных отмен (owner 2026-08-03). Своя отмена до встречи не идёт в знаменатель
-    # рейтинга, пока их не больше квоты за окно; сверх квоты считается полностью и получает
-    # дискретный штраф, как раньше. Так закрывается развилка «не наказывать за живую жизнь» vs
-    # «не дать серийной отвальщице держать ★5.0»: одним знаменателем её не решить, нужен порог.
-    # ⚠️ Число подобрано, не выведено — тюнить по факту, когда наберётся статистика отмен.
-    free_cancels_quota: int = 2
-    free_cancels_window_days: int = 30
 
     # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests). TWO buckets: item-card
     # + event-cover photos live in a bucket-level-PUBLIC bucket (direct URL, no presign); avatars /
@@ -620,107 +491,23 @@ class Settings(BaseSettings):
     # посчитанная для хоста s3_endpoint'а, остаётся валидной). Пусто = без подмены (dev).
     # Prod: "uploads.swapswap.ru" (+ S3_PUBLIC_URL_BASE=https://uploads.swapswap.ru/<bucket>).
     s3_presigned_host_override: str = ""
-    max_photos: int = 5
     max_photo_bytes: int = 8 * 1024 * 1024
     image_max_dimension: int = 1200
-    # Avatar (B-04): capped below item photos; square-ish 512px long side. Stays RF-resident,
-    # never sent to the foreign moderation provider (legal: avatar = ordinary PD, not biometric).
-    avatar_max_bytes: int = 5 * 1024 * 1024
-    avatar_max_dimension: int = 512
 
-    # ── Фото в чате сделки (D-80) ───────────────────────────────────────────────────────────
-    # Killswitch: выключает ТОЛЬКО отправку. Уже отправленные фото продолжают отдаваться и
-    # пуржиться по расписанию — иначе выключение флага молча ломает историю живых сделок.
-    # Порядок раскатки: бэк с флагом off → OTA с рендером → флаг on (старый клиент не умеет
-    # рисовать сообщение без текста).
-    chat_photos_enabled: bool = False
-    # 1600, а не 1200 как у карточки вещи: доминирующий сценарий — бирка с составом и дефект
-    # крупным планом. На витрине важна лёгкость, здесь — читаемость мелкого (UX-гейт D-80).
+    # Фото в вопросе Нити: 1600, а не 1200 как у карточки вещи — на кадре бывает бирка с составом
+    # и деталь крупным планом, важна читаемость мелкого (UX-гейт D-80, имя от чата сделок Даром).
     chat_photo_max_dimension: int = 1600
-    chat_photo_max_bytes: int = 8 * 1024 * 1024  # тот же потолок, что у фото вещи
-    # Ручка чата не была лимитирована ВООБЩЕ (долг с закрытия Sprint 5). Вешать на неё
-    # 8-мегабайтный аплоад нельзя: это и счёт за хранилище, и способ травли — завалить
-    # картинками. Три окна: час / сутки-на-сделку / бурст под мультивыбор.
-    chat_photo_user_per_hour: int = 20
-    chat_photo_deal_per_day: int = 40  # потолок на сделку = оба участника по 20
-    chat_photo_burst_per_min: int = 5  # мультивыбор проходит залпом, шестое ждёт
-    chat_photo_dedup_ttl_sec: int = 86_400  # ретрай по сотовой сети не должен задваивать
-    # Автопроверки содержимого фото на входе НЕТ (owner-decided 2026-08-01, D-80). Личное
-    # сообщение — не публикация, и приватные мессенджеры живут в сторах без фильтрации картинок;
-    # у нас вдобавок нет случайного мэтчинга — чат открывается только после принятой заявки.
-    # Защита постфактум: жалоба на сообщение, скрытие кадра до вердикта, блокировка, бан.
 
-    # Neuromoderation (D-05/D-29). `neuro_provider` is the kill-switch: "stub" (dev/test
-    # default + revert target) | "gemini" (Google, FOREIGN/trans-border) | "anthropic" (Claude
-    # vision, FOREIGN/trans-border). For anthropic, leave neuro_endpoint/neuro_model_id at the
-    # Gemini defaults and they auto-resolve to https://api.anthropic.com + claude-sonnet-5; override
-    # to point at a proxy (e.g. KZ) or pick claude-haiku-4-5-20251001. NEURO_API_KEY = the active
-    # provider's key. Real-provider creds are env-only + prod-guarded (see _forbid_insecure_prod).
+    # Зрение (D-05/D-29): проверка фото фигуры, авто-детект вещи шкафа, канарейка `/health/deep`.
+    # Имена — от нейромодерации вещей Даром (снята 25.10). "stub" (dev/test) | "anthropic" (Claude
+    # vision, FOREIGN/trans-border). Для anthropic neuro_endpoint/neuro_model_id с гемини-
+    # дефолтами сами разворачиваются в https://api.anthropic.com + claude-sonnet-5; задать — чтобы
+    # пойти через прокси (KZ) или выбрать другую модель. Ключ — только env, прод-гард ниже.
     neuro_provider: str = "stub"
     neuro_endpoint: str = "https://generativelanguage.googleapis.com"
     neuro_model_id: str = "gemini-flash-lite-latest"
     neuro_api_key: str = ""  # SECRET — env only, never committed (.env.example placeholder)
     neuro_timeout_sec: int = 30  # < p90 budget; timeout → manual queue (D-29 cost-guard)
-    neuro_no_train: bool = True  # foreign provider MUST NOT train on users' photos
-    # D-27: <threshold confidence (per axis) → manual review queue. Tunable, no migration.
-    moderation_confidence_threshold: float = 0.80
-    # PR-2+ (moderation-rework-spec §5): пер-осевые ручки. 0.80 выше ОСТАЁТСЯ порогом condition-оси
-    # и РЕДЖЕКТА group-мисматча; ручки ниже гейтят новые, дешёвые-в-ошибке оси.
-    # Порог счёта вещей (модель хронически 0.7–0.8 на пёстрых фото) — читается с PR-4.
-    moderation_count_confidence_threshold: float = 0.70
-    # M0 (spec §4.1): реджект zero-match ТОЛЬКО при направленном no_match с conf ≥ этого порога.
-    moderation_no_match_confidence_threshold: float = 0.70
-    # Порог ПОКАЗА подсказки (suggested_group / suggested_category_key) — НЕ порог реджекта.
-    moderation_mismatch_suggest_threshold: float = 0.75
-    # Kill-switch'и новых осей (точечный откат одним env): M0 zero-match / атомарная сверка
-    # (PR-3) / PHOTO_UNCLEAR (PR-4).
-    moderation_zero_match_enabled: bool = True
-    moderation_atomic_check_enabled: bool = True
-    moderation_photo_unclear_enabled: bool = True
-    # D-104: площадка про женский гардероб — мужские вещи не принимаем (директива владельца
-    # 2026-08-18, принята вопреки PM-гейту, который предлагал сначала померить долю и понижать
-    # в ранжировании вместо реджекта; расхождение записано в DECISIONS).
-    #
-    # Порог ВЫШЕ общего 0.80 намеренно. Унисекс — это 22 атомика каталога из ~35 (джинсы,
-    # кроссовки, худи, футболки, рюкзаки), и ложное «мужское» на женском оверсайзе стоит
-    # потерянной вещи и обиженного человека — то есть ровно того supply, на котором стоит
-    # метрика №1. Ошибаться дешевле в сторону «пропустили мужской свитер».
-    moderation_menswear_enabled: bool = True
-    moderation_menswear_threshold: float = 0.85
-    # D-105: вещь со сквозной дыркой в ленту не идёт — забирающая должна получить вещь в
-    # порядке (директива владельца 2026-08-18). Порог тот же 0.85 и по той же причине, что у
-    # пола: рваные джинсы — массовая женская вещь, и отбить фасон ошибкой хуже, чем пропустить
-    # одну дырку. Модель об этом предупреждена и в промпте.
-    moderation_damaged_enabled: bool = True
-    moderation_damaged_threshold: float = 0.85
-    # Owner 2026-07-24 «фото норм качества и освещения, иначе не пускать»: хард-бар по
-    # presentation_quality (промпт-калибровка: 0.1-0.3 = реально плохо читаемый кадр, 0.5 =
-    # норма смартфона). ≤ порога → PHOTO_UNCLEAR на каждой попытке. None (stub) — без бара.
-    moderation_min_presentation_quality: float = 0.35
-    # План ленты 25.09, Ф3 «Ось kids_gender»: на кого рассчитана детская ВЕЩЬ (GIRL / BOY /
-    # UNISEX / UNCLEAR). Спрашивается только у детской одежды и обуви (атомики KIDS_* кроме
-    # игрушек, книг и аксессуаров) — им достаётся взрослый промпт с довеском про пол вещи;
-    # остальной поток идёт прежним промптом байт в байт. Выключено по умолчанию: до включения —
-    # vision-регресс (scripts/vision_regress.py) и гейты PM/BA/legal. Ось описательная: в
-    # вердикт, цену и допустимость не входит.
-    moderation_kids_gender: bool = False
-    # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
-    # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
-    # PR-4 (spec §5): 2 → 3 — recoverable-реджектов стало больше (mismatch → re-pick → quality →
-    # resubmit уже съедал бы 2); исключать recoverable из капа НЕЛЬЗЯ (счётчик = анти-инъекционный
-    # лимит B-53), вместо этого кап поднят + one-tap двойная подсказка + анти-петля → человек.
-    item_max_resubmits: int = 3
-    # Cost-guard (PR-4, пере-выведен честно — прежний «$0.75» был Sonnet-эрой с капом 2 и
-    # intro-прайсом до 2026-08-31): кап resubmits 3 = 4 модерационных пасса на item; worst pass ≤6
-    # vision-вызовов (sonnet-5 standard $3/$15, ~10k in / 0.4k out ≈ $0.036/вызов) ≈ $0.22/пасс →
-    # worst item ≈ $0.9–1.0; средний ≤$0.05 (happy-path = 1 вызов). Потолок осознанно принят до
-    # $1.1/item (license-gate sign-off); opus-only ЗАПРЕЩЁН. Per-USER дневной кап ниже ограничивает
-    # суммарный спенд (Valkey day-bucket, как try-on); 25 загрузок за вечер — целевая персона.
-    items_max_uploads_per_day: int = 30
-    # B-55: secret keying the per-item location-obfuscation shift (SECRET — env only, ротируемый,
-    # НЕ jwt_secret). Without it the public «примерно здесь» circle could be reversed to the true
-    # pickup point. Dev default is non-secret; prod MUST override (validated below).
-    item_geo_secret: str = _DEFAULT_ITEM_GEO_SECRET
 
     # Virtual try-on (B-13/D-37). `tryon_provider` is the kill-switch: "disabled" (dev/test
     # default + revert target, no foreign call) | "fashn" (alpha real provider, fashn.ai —
@@ -819,17 +606,12 @@ class Settings(BaseSettings):
     # литерал 10 в миграции b3d5f7a9c1e2 — исторический факт бэкфилла, его НЕ меняем.
     # SWAP 2.0, волна 3 (владелец 20.10): 0 с релизом 2.0 — бесплатная примерка теперь живёт в
     # тарифе (`entitlements`: часть `tryon` и разовая под знак), а не подарком в кошельке D-55.
-    # Ключ идемпотентен: кто уже получил 3 (или 10), свои сохраняет; грант ленивый.
-    # Гейт tester 21.10 (H-2, M-1): ноль — только людям 2.0 (флаг или allowlist в момент первого
-    # открытия кошелька), иначе выкат кода до релиза 2.0 обнулил бы подарок всем новым в 1.x.
-    tryon_welcome_credits: int = 3
+    # Ключ идемпотентен: кто уже получил 3 (или 10), свои сохраняет; грант ленивый. Значение 1.x
+    # (3) снято вместе с клиентом 1.x (25.10).
     tryon_welcome_credits_2_0: int = 0
     # За подключение TG-бота, один раз на юзера И на tg-аккаунт (анти-фарм).
     # Owner-locked 2 (2026-07-30; было 5).
     tryon_bot_bonus_credits: int = 2
-    # Анти-абьюз потолок ПОВЕРХ кредитов (Valkey day-bucket): платящий не должен в него
-    # упираться, бот с ворованной картой — должен (D-55: дневной фри-лимит 5/день УШЁЛ).
-    tryon_daily_cap: int = 30
     billing_pending_reuse_min: int = 15  # анти-дабл-сабмит: живой PENDING того же продукта
 
     # ---- Wardrobe (D-66): personal closet + look combining. Feature-flagged staged rollout. ----
@@ -920,31 +702,6 @@ class Settings(BaseSettings):
     # выключается (см. там), а `tryon_provider=disabled` погасил бы и платную ручную примерку.
     # Читает API при постановке цепочки; уже поставленные задачи воркер доделает.
     daily_look_render_enabled: bool = True
-    # ---- D-137: сессия разбора («Витрина», wardrobe-home-variants.md §5, BA FR-5) ----
-    # Сколько НЕ показывать вещь в колоде после решения. Срок — предикат поверх `reviewed_at`, а не
-    # записанная дата: правка числа применяется ко всему шкафу сразу и без бэкфилла.
-    #
-    # `ge=1` у обоих обязателен по прецеденту соседей (`wardrobe_own_uploads_max_per_day`,
-    # `look_tryon_daily_cap` выше): ноль — ровно то значение, которым оператор в Coolify пробует
-    # «выключить отсрочку», и при нуле разбор превращается в бесконечный показ одних и тех же вещей.
-    # D-142 (владелец 2026-09-09): было 14. Две недели тишины после «оставляю себе» слишком долги
-    # для альфы: шкаф из десятка вещей после одного прохода замолкал на полмесяца, и проверить
-    # саму механику разбора было не на чем.
-    wardrobe_review_keep_days: int = Field(7, ge=1)  # «Оставляю себе» — неделя тишины
-    wardrobe_review_later_hours: int = Field(12, ge=1)  # «Потом» — до следующего дня
-    # СОЗРЕВАНИЕ: вещь не попадает в разбор раньше N дней после добавления. Довод был такой:
-    # спрашивать «носишь ли ты это?» про вещь, сфотографированную десять минут назад, — способ
-    # получить случайный ответ, человек только что сам решил, что она нужна.
-    #
-    # D-142 (владелец 2026-09-09): ВЫКЛЮЧЕНО. «Разобрать должна появляться от 10 вещей без
-    # ограничения по таймингу». Довод выше остаётся верным, но проигрывает другому: кнопка
-    # открывалась по числу вещей, а колода набиралась по сроку, и у свежего шкафа единственный
-    # мост «не ношу → отдаю» первые трое суток вёл в пустой экран. Пустой экран вместо входа в
-    # флагманскую петлю дороже случайного ответа на один вопрос.
-    #
-    # `ge=0`, а не `ge=1`: ноль здесь — ОСМЫСЛЕННОЕ значение, а не «оператор выключил фичу». Тем и
-    # отличается от двух настроек выше, где ноль ломает разбор.
-    wardrobe_review_min_age_days: int = Field(0, ge=0)
     wardrobe_max_custom_categories: int = 8  # D-94: своих «полок» на юзера
     wardrobe_max_accessories_per_look: int = 6
     # Background removal (D-66): self-host via onnxruntime + a vendored U2Net ONNX model
@@ -1159,14 +916,6 @@ class Settings(BaseSettings):
     # backend↔box leg is encrypted too. See docs/operations/egress-proxy.md.
     egress_proxy_url: str = ""
 
-    # Rate limits (D-04: right-swipe antibot, Valkey sliding-window; tunable w/o migration)
-    swipe_rate_user_per_window: int = 20
-    swipe_rate_user_window_sec: int = 3600
-    swipe_burst_user_per_window: int = 10
-    swipe_burst_user_window_sec: int = 300
-    swipe_rate_ip_per_window: int = 100
-    swipe_rate_ip_window_sec: int = 3600
-
     # /auth/refresh throttle (B-07): per-IP, blocks DoS + brute-forcing the JWT secret. Generous
     # for legit clients (one refresh per ~access-TTL), tight enough to choke a guesser.
     auth_refresh_ip_per_window: int = 30
@@ -1178,9 +927,6 @@ class Settings(BaseSettings):
     # Security review 2026-10-19 (money M-3): то же окно по подсети (/24 IPv4, /64 IPv6) — один
     # /64 у IPv6-провайдера это неограниченно «разных» адресов по цене одной машины.
     auth_reqcode_net_per_window: int = 60
-    # HR5 2026-10-19 (M-5): блокировок в час на человека. Живой человек блокирует единицы, а
-    # перебор id через блокировку был оракулом существования аккаунтов.
-    user_block_per_hour: int = Field(30, ge=1)
     # Security review 2026-10-19 (H-1): окно на /auth/verify по адресу. Легитимный вход — одна-две
     # попытки; 60 за 15 минут хватает даже подъезду за одним CGNAT-выходом, а перебор держит
     # атомарный бюджет попыток в `sms_service.verify_code`, это окно лишь режет объём.
@@ -1197,185 +943,12 @@ class Settings(BaseSettings):
     auth_tgticket_ip_per_window: int = 60
     auth_tgticket_ip_window_sec: int = 3600
 
-    # ── Feed ranking (docs/architecture/feed-algorithm.md, Layer 1) ─────────────────────────
-    # Kill-switch: true → ranked by the precomputed `Item.feed_score` (worker, 5-min cron); false
-    # → chronological `ORDER BY id DESC` fallback (owner directive «делай сразу с алгоритмом» → the
-    # algorithm is the standing behavior, the flag stays only as a rollback lever).
-    # All weights/priors/thresholds below are the gate's STARTING values (senior-data-scientist);
-    # tuned by telemetry once impressions accrue — no migration needed to change any of them.
-    feed_ranking_enabled: bool = True
-    feed_w_fresh: float = 35.0
-    feed_fresh_halflife_h: float = 30.0  # freshness = 2^(-age_h / halflife)
-    feed_cond_new: float = 15.0  # condition offsets; GOOD = 0 baseline
-    feed_cond_like_new: float = 10.0
-    feed_cond_fair: float = -30.0
-    # Presentation (Layer 2, §3 C): 0..1 photo-quality from the neuro pass (how well the best
-    # shot showcases the item), orthogonal to condition. NULL (pre-Layer-2 items) → contributes 0.
-    feed_w_photo: float = 15.0
-    feed_w_fav: float = 10.0  # favorite demand (free swipe → dampened prior)
-    feed_w_req: float = 15.0  # request demand (with-hold → stronger)
-    feed_w_rej: float = 40.0  # rejection (left-swipe), gated + Wilson-LB
-    feed_w_rep: float = 10.0  # giver reputation, newcomer-floored
-    feed_w_stale: float = 30.0  # staleness ramp after the liquidity window
-    feed_fraud_penalty: float = 15.0  # confirmed-fraud giver (D-21/D-22 ban window)
-    # Owner 2026-07-24: «сильно несезонное — в конец». ≈ сумма всех позитивных термов, чтобы
-    # купальник в январе не всплывал даже свежим/красивым; календарь — services/feed_ranking.py.
-    feed_w_season: float = 100.0
-    # Beta shrinkage priors (unknown item → «average», not 0). fav μ0.15 s20; req μ0.04 s15.
-    feed_fav_prior_alpha: float = 3.0
-    feed_fav_prior_beta: float = 17.0
-    feed_fav_saturation: float = 0.35
-    feed_req_prior_alpha: float = 0.6
-    feed_req_prior_beta: float = 14.4
-    feed_req_saturation: float = 0.08
-    # Rejection: hard impressions gate (Wilson bites at n=5, so a floor is required) + saturation.
-    feed_rej_min_impressions: int = 20
-    feed_rej_saturation: float = 0.50
-    # M6 (аудит ленты 2026-09-25): знаменатель спроса и отказов — РЕШЕНИЯ (item_interactions,
-    # «показ = решение»), а не отданные страницы. Среди решений свайп-колоды «мимо» — норма
-    # (≈ 80 %), поэтому штраф отказов считается от ПРЕВЫШЕНИЯ над общей долей «мимо» по пулу:
-    # base = (Σleft + prior·k) / (Σseen + k). Обычная вещь с долей на уровне пула штрафа не
-    # получает — без этой базы знаменатель-по-решениям утопил бы весь каталог (знак feed_score).
-    feed_rej_baseline_prior: float = 0.80
-    feed_rej_baseline_strength: float = 200.0
-    # Staleness linear ramp (hours from activation): 0 at T0=72h (liquidity window) → 1 at T1=168h
-    # (the 7-day prune horizon, D-08), flat after.
-    feed_stale_start_h: float = 72.0
-    feed_stale_full_h: float = 168.0
-    # Reputation gate: <this many deals reaching AGREED (D-13 denominator) → rep contributes 0
-    # (newcomer neutral — User.rating defaults to 5.0, so gate on deal COUNT, not the rating).
-    feed_rep_min_deals: int = 3
-    # §4 FAIR gating: worn (FAIR) items are held out of the DEFAULT deck (don't occupy hot slots).
-    # Auto-blended back in when a viewer's non-FAIR ACTIVE inventory drops below this floor (thin-
-    # inventory soft-degradation, e.g. alpha districts) — otherwise the viewer opts in via the
-    # «Показывать и вещи с историей» toggle (include_worn). 0 disables FAIR gating (always show).
-    feed_fair_blend_min: int = 12
-    # §5 auto-hide: the crowd self-moderates junk. An ACTIVE item flips → NEEDS_REVIEW (out of the
-    # deck, into the moderator queue) on: impressions ≥ feed_rej_min_impressions (20) AND a high
-    # Wilson-LB left-rate AND unique left-swipers ≥ floor. `left_count` is deduped 1/user by the
-    # SwipeLeft PK, so it IS the unique count — a 5-bot brigade can't reach the floor.
-    feed_autohide_wlb: float = 0.60
-    feed_autohide_min_unique: int = 8
-    # M5 (аудит 2026-09-25): автоскрытие — только за явный хлам. Кроме толпы «мимо» нужен
-    # предметный признак: дефекты от нейромодуля или хотя бы одна жалоба. Нишевая вещь, которую
-    # просто мало кто берёт, не скрывается, а уходит вниз сортировкой (§12.6). Порог доли —
-    # превышение над базой пула (см. feed_rej_baseline_*): wlb ≥ base + excess·(1 − base).
-    feed_autohide_excess: float = 0.5
-    feed_autohide_min_reports: int = 1
-    # §8 nightly counter-healing (cron): recompute favorite/left/request counters from the source
-    # tables (favorites/swipe_lefts/deals) so fast-path-increment drift is bounded to a day.
-    # §5 anti-fake-farm dampener: a favorite from a brand-new AND unproven account (younger than
-    # feed_heal_young_hours AND no accepted deal) counts feed_favorite_young_damp instead of 1.
-    feed_heal_young_hours: float = 72.0
-    feed_favorite_young_damp: float = 0.5
-    # §6 report → automatic re-moderation (no human «смотритель»). Distinct reporters are counted in
-    # a Valkey set; at the threshold a one-pass re-check is enqueued (fires once per window). A lone
-    # troll can't yank an item — need ≥ threshold DISTINCT reporters, and a clean re-check keeps it.
-    # Threshold 3 (security-gate M2): a 2-account collusion can't trigger a paid re-check alone.
-    report_remoderate_threshold: int = 3
-    report_dedup_ttl_sec: int = 604_800  # 7d: reporter-set + fired-guard window
-    # security-gate M2: per-user daily report cap (a report fans into a paid vision re-check) —
-    # generous for real users, stops the catalog-wide amplification loop.
-    report_max_per_user_per_day: int = 20
-    # D-63: per-user daily cap on USER reports (Play UGC). No paid fanout here — the cap stops
-    # queue-flooding/brigading; the 24h per-pair dedup (SET NX) handles repeats separately.
-    report_user_max_per_day: int = 10
-    # §7 exploration (ε-greedy, page-1 only): reserve ~ε of the first page for low-impression items
-    # so a card posted into a quiet hour still gets discovered (the freshness-seed alone only lifts
-    # brand-new items). Eligible = impressions < ceiling; a SEPARATE random query (never mutates the
-    # keyset ORDER BY, §9.4); the last page slot stays a ranked item so pagination isn't disturbed.
-    feed_explore_epsilon: float = 0.15
-    feed_explore_impr_ceiling: int = 5
-    # QS-H2 (B-65): explore rows sit BELOW the page tail's feed_score, so the keyset (feed_score,id)
-    # of the next page would re-select them → the same card twice. Remember shown-explore ids in a
-    # short-TTL per-user Valkey set and exclude them from every feed query for the session.
-    # TTL ~ one browsing session; after it lapses a stale explore item may resurface (acceptable).
-    feed_explore_shown_ttl_sec: int = 3600
-    # Slой 4 — персонализация (per-viewer, read-time). A WITHIN-PAGE re-rank: items in the groups a
-    # viewer engages with (favorites + requests) float up inside each page, but page membership and
-    # the cursor tail stay feed_score-driven — so it never mutates the keyset ORDER BY (§9.4) and
-    # can't create a filter bubble beyond one page (exploration + freshness keep discovery alive).
-    # Boost = feed_w_pers × normalized-affinity[group] (top group = 1.0). 0 disables. Affinity is
-    # cached per viewer in Valkey for feed_pers_cache_ttl s (staleness bounded, cheap).
-    feed_w_pers: float = 12.0
-    feed_pers_cache_ttl: int = 120
-
     # ── Персональная колода ленты (docs/architecture/feed-deck-spec.md) ─────────────────────
     # §8: `feed_deck_enabled` выбирает read-path так же, как feed_ranking_enabled — свою
     # (откат = флип флага, id-курсор валиден в обеих механиках). `feed_deck_shadow` — фаза 1
     # (§9): на page-1 собрать колоду и снапшот, ОТДАТЬ legacy-ответ, залогировать латентность
     # сборки / overlap@20 / Herfindahl / FAIR-долю.
     feed_deck_enabled: bool = False
-    feed_deck_shadow: bool = False
-    # §2: кандидат-кэп intrinsic-топа. На альфе не-binding (пул меньше N — сортируем весь);
-    # порог боли ~1-2k ACTIVE в городе. 0 = без кэпа. ε-кандидаты идут МИМО кэпа из полного
-    # пула (§4) — у каждой ACTIVE-вещи остаётся путь к показу.
-    feed_deck_candidate_cap: int = 300
-    # §5: sliding-TTL снапшота (EXPIRE на каждой отданной странице); пауза дольше TTL = новая
-    # сессия = свежая колода. Valkey общий с ARQ-брокером → eviction нельзя, гарантия — TTL
-    # на КАЖДОМ deck-ключе (обязательный тест).
-    feed_deck_ttl_sec: int = 1800
-    # §4: глубина принудительных ε-слотов. 0 = на всю глубину колоды (L10, аудит 2026-09-25:
-    # при 60 длинные сессии глубже трёх страниц оставались без разведки и уходили в пузырь).
-    feed_deck_explore_depth: int = 0
-    # L10: ε-кандидаты берутся только ВНЕ топ-N по intrinsic (N ≤ половины пула) — иначе свежая
-    # вещь с нулём показов вынималась из верха и пинилась до позиции 54.
-    feed_deck_explore_skip_top: int = 20
-    feed_deck_min_rebuild_sec: int = 0  # §8: троттлинг пересборок на refresh-спам; рычаг, не дефолт
-    # H6 (аудит 2026-09-25): последние отданные id колоды — feed:served:{uid}:{lane}. Ступень 3
-    # лесенки (протухший курсор) отдаёт новую колоду с позиции 0 МИНУС этот набор: дублей нет
-    # без клиентского дедупа (линия 0.1.2 OTA не получает). 20 = страница клиента, буфер
-    # непросвайпнутых карточек всегда внутри последней страницы.
-    feed_deck_served_keep: int = 20
-    feed_deck_served_ttl_sec: int = 86_400
-    # ── Колода Даром учится на каждом курсоре (план ленты 25.09, Ф2; волна C, пакет C2) ──────
-    # Страница ленты Даром (решение владельца 25.09: 10). Сервер режет `limit` клиента до этого
-    # числа: старые линии (PREFETCH_AT=5) догружают чаще, и пересортировка хвоста доезжает до
-    # экрана через 5–14 карточек, а не через 15–34. Все линии 0.1.x считают ленту законченной
-    # только на ПУСТОЙ странице (FeedScreen: `more.length === 0` с июня), короткая страница им
-    # не конец. 0 — без обрезки.
-    feed_live_page_size: int = Field(10, ge=0, le=50)
-    # Пересортировка непоказанного хвоста колоды по живому профилю на КАЖДОМ запросе по курсору.
-    # Даром живой → по умолчанию выключено, владелец включает env. Работает только вместе с
-    # FEED_PROFILE_V2=on (выдача) или shadow (только лог rerank), и не у холдаута (v1).
-    feed_rerank_on_page: bool = False
-    # Окно жадной расстановки с квотами (план: 30–40 позиций) и сами квоты: в любых
-    # `feed_quota_block` подряд не больше `feed_quota_atom` вещей одного атомика и
-    # `feed_quota_color` одного цвета (цвет подключится в Ф4, пока у вещей Даром его нет). Квота,
-    # которую нечем выполнить (в пуле два атомика), не держит ячейку пустой — идёт лучшая вещь.
-    feed_rerank_window: int = Field(40, ge=0, le=200)
-    feed_quota_block: int = Field(10, ge=2, le=50)
-    feed_quota_atom: int = Field(3, ge=1)
-    feed_quota_color: int = Field(4, ge=1)
-    # Холодный старт (меньше 10 решений в линии): первая страница — не меньше стольких разных
-    # атомиков (MMR среди топа по скору), чтобы каждый свайп проверял новую гипотезу.
-    feed_cold_distinct_atoms: int = Field(8, ge=0, le=50)
-    # MMR на первой странице новичка после набора разных атомиков: штраф скора за каждый уже
-    # стоящий на странице тот же атомик. 20 — больше разброса Thompson-сэмпла (±5 на атомик),
-    # поэтому бедный пул (два атомика) даёт ровную страницу, а не перекос в «везучий».
-    feed_cold_mmr_penalty: float = Field(20.0, ge=0.0)
-    # Пул города больше кэпа кандидатов → при сборке добавляется срез топ-N вещей атомиков, которые
-    # профиль ставит в плюс (кэп по intrinsic остаётся, срез только добавляет). 0 — без среза.
-    feed_deck_profile_slice: int = Field(100, ge=0, le=500)
-    # Сколько ждать лок вливания/пересортировки (второе устройство на границе страницы). Не взяли —
-    # страница уходит без вливания и пересортировки, в лог — `feed-deck lock:`.
-    feed_deck_lock_wait_ms: int = Field(100, ge=0, le=1000)
-    # Kendall τ в логе пересортировки — на каждой N-й странице (по сиду): метрика анализа, не
-    # выдачи, и O(n log n) по хвосту незачем платить на каждой странице (волна D, задержка).
-    feed_rerank_tau_every: int = Field(5, ge=1)
-    # ── Волна E (план ленты 25.09, Ф7) ─────────────────────────────────────────────────────
-    # Курсор решения: клиент каждые два решения присылает `keep` (карточки, которые уже на
-    # экране), сервер пересортировывает всё непросвайпнутое за ними, включая отданные, но ещё не
-    # показанные карточки, и отдаёт замену буфера (заголовок X-Feed-Replace). Обучение доезжает
-    # до экрана через ~2 карточки вместо 5–14. Только при живом профиле с пересортировкой
-    # (FEED_PROFILE_V2=on + FEED_RERANK_ON_PAGE), не у холдаута. Клиент узнаёт, что можно,
-    # из заголовка X-Feed-Decision каждой страницы; старые клиенты `keep` не шлют.
-    feed_decision_cursor: bool = False
-    # «Похожие» (M17): после лайка или заявки 1–2 ближайшие непоказанные вещи того же атомика
-    # (ближе — тот же цвет, стиль, принт) встают в начало следующей пересортировки; квоты окна
-    # их не пропускают вне очереди. Считается только на пересортировке по живому профилю.
-    feed_similar: bool = False
-    feed_similar_n: int = Field(2, ge=0, le=4)
     # feed-signals §12.4: сессионный буст. С волны C hash `feed:sess:{uid}` не пишет и не читает
     # никто: сессию Даром (C2) и Shop (C3) учит сессионный остаток живого профиля
     # (`feed_profile`). Флаг и TTL оставлены, чтобы env старого воркера не ломал запуск и тесты
@@ -1392,13 +965,6 @@ class Settings(BaseSettings):
     # ПЕРВЫЙ ПРОД-СБОР, не код. Выключен → сигнальные поля /swipes/* принимаются и молча
     # игнорируются (ни строки interactions, ни Valkey-агрегата) — старый контракт нетронут.
     feed_signals_enabled: bool = False
-    # §4.4: анти-DoS-потолок на /swipes/* (не UX-лимитер) — с сигнальным довеском у свайпа
-    # появилась write-amplification. Префикс swipe_signal_* НАМЕРЕННО: swipe_rate_* уже занят
-    # экономическим тормозом заявок «Хочу забрать» (D-04, выше), и правка «лимита свайпов» под
-    # тем же именем молча перенастроила бы его. Не мешает decluttering-сессии (90/мин),
-    # останавливает скрипт, накручивающий dwell/zoom чужой вещи.
-    swipe_signal_rate_per_min: int = 90
-    swipe_signal_rate_per_day: int = 3000
     # Security 21.09 (M-3): анти-DoS-потолок записи в shop_* (out / favorite / skip) на юзера.
     shop_action_rate_per_min: int = 60
     shop_action_rate_per_day: int = 1500
@@ -1408,12 +974,6 @@ class Settings(BaseSettings):
     # по всему каталогу — десяток параллельных скриптов без потолка занимал ядро Postgres.
     shop_feed_rate_per_min: int = Field(120, ge=1)
     shop_feed_rate_per_day: int = Field(5000, ge=1)
-    # Гейт 25.09 (A04): тот же потолок на чтение ленты Даром `GET /items/feed`. Волна C добавила
-    # каждой странице по курсору живой профиль (подложка + свёртка журнала), лок колоды с
-    # поллингом, LRANGE колоды и пересортировку, а страница 10 удвоила число запросов. Человеку
-    # 120 страниц в минуту (1 200 карточек) не долистать; скрипт с одним аккаунтом — останавливает.
-    feed_read_rate_per_min: int = Field(120, ge=1)
-    feed_read_rate_per_day: int = Field(5000, ge=1)
     # §3.3: сырьё item_interactions живёт 90 дней — это ЖЕ окно пересчёта агрегата вкуса (§3.2):
     # одна ручка, потому что окно пересчёта > ретеншна означало бы считать по несуществующему.
     interaction_retention_days: int = Field(90, ge=1)
@@ -1580,28 +1140,6 @@ class Settings(BaseSettings):
     # первый месяц. Бессрочно — хранение без цели, ст. 5 ч. 7.
     admin_audit_retention_days: int = Field(1095, ge=1)
 
-    # Retention workers (D-32, Sprint 8). Tunable, no migration.
-    # `ge=1` на всех окнах ниже (security review 2026-08-19, H-3): нет семантики «0 = выключено»,
-    # а `retention.py`-предикаты — `created_at < now - N`, так что при N=0 порог = «сейчас» и
-    # удаляет ВСЁ, включая живые сделки/заявки. 0 — естественное значение, которым оператор в
-    # Coolify UI попытался бы выключить проход; вместо этого база теряет данные молча.
-    photo_purge_days: int = Field(
-        7, ge=1
-    )  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)
-    chat_purge_days: int = Field(
-        90, ge=1
-    )  # delete chat N days after deal terminal (COMPLETED/CANCELLED)
-    # Фото чата живут ВТРОЕ меньше текста (D-80, ст. 5 ч. 7): доказательная ценность
-    # исчерпывается вместе с окном пост-спора, а держать лица и интерьеры квартир столько же,
-    # сколько «встретимся в 18:00», нечем оправдать.
-    chat_photo_purge_days: int = Field(30, ge=1)
-    # Второй эшелон: put в S3 прошёл, коммит не случился (или процесс убит между ними).
-    # Компенсирующий delete в except этого не переживает. Порог по возрасту обязателен —
-    # иначе свип удалит фото, которое прямо сейчас загружается.
-    chat_photo_orphan_days: int = Field(40, ge=1)  # chat_photo_purge_days + фора
-    # Сделка, зависшая в DISPUTED, не пуржится НИКОГДА: якорь purge — только терминальные
-    # статусы, а SLA модерации сверху не ограничен. Абсолютный потолок по возрасту сделки.
-    chat_hard_max_days: int = Field(365, ge=1)
     phone_pseudonymize_days: int = Field(
         30, ge=1
     )  # pseudonymize phone N days after account deletion
@@ -1610,7 +1148,6 @@ class Settings(BaseSettings):
     )  # keep the salted hash 12 months for anti-fraud, then purge
     phone_hash_salt: str = ""  # SECRET — HMAC salt for phone pseudonymization (prod-guarded)
     retention_batch_size: int = 500
-    photo_purge_batch_size: int = 200
     # ── Сироты медиа магазинов `shop/<store_id>/…` (роадмап Shop §7 п.7, построено 23.09) ──
     # Пересъём меняет `src` кадра → старые превью и полосы остаются в бакете навсегда (у Love
     # Republic после перехода на полноразмерные фото — 4 381 превью на 2 403 карточки). Ключ
@@ -1628,14 +1165,12 @@ class Settings(BaseSettings):
     # ещё рисуется, без `band_url` переходят на клиентский блюр кадра (`glassBandMode` → blur) —
     # вид почти тот же. `true` вернёт генерацию полос.
     shop_media_bands: bool = False
-    swipe_left_retention_days: int = Field(7, ge=1)  # physical cleanup of old left-swipes
     # D-60 (legal): потолок хранения session-псевдонимных analytics-строк (ст.5 ч.1 п.7);
     # агрегатные записи без session_id живут без purge (D-34 by design).
     analytics_session_retention_days: int = Field(365, ge=1)
 
     # Left-swipe recovery (D-31, Sprint 8). Tunable, no migration.
     swipe_missed_window_hours: int = 72
-    swipe_missed_max: int = 10
 
     # ── Пуши (D-129, релиз 1) ────────────────────────────────────────────────────────────────
     # Kill-switch: "noop" (дефолт дев/тестов и прода до выдачи кред — доставки нет) | "live"
@@ -1705,24 +1240,6 @@ class Settings(BaseSettings):
     push_max_tokens_per_user: int = Field(10, ge=1, le=50)
     # Антифлуд на саму регистрацию токена (ротация FCM/APNs — редкое событие).
     push_register_per_hour: int = Field(30, ge=1)
-
-    # ── SWAP 2.0 «новый акцент» (docs/research/new-accent-2026-10-13/07-wave0-spec.md §1.1) ──
-    # Строим рядом со старым за флагом. Выключен → новые роутеры 2.0 отвечают 404 всем, кроме
-    # allowlist ниже, а кроны 2.0, которые тратят деньги, работают только для него. Включается в
-    # день релиза в env И бэка, И воркера (сверка — строка `flags:` в `swap.startup`).
-    new_accent_enabled: bool = False
-    # `users.id` через запятую: кому 2.0 открыт при выключенном флаге — проверка своими на проде
-    # без стейджинга. Читать через `new_accent_user_id_set`. Мусор в значении не роняет старт:
-    # громкий error и пустой allowlist (закрыто всем) — лежащий вход дороже закрытой беты.
-    new_accent_user_ids: str = ""
-    # Демо-логин сторов (`demo_login_phone`) в allowlist — только на время ревью сборки 2.0:
-    # фиксированный код выдан ревьюерам, а за ручками 2.0 стоят платные вызовы (security 19.10).
-    new_accent_demo_enabled: bool = False
-    # Флаг дня релиза 2.0. False → роутеры Даром отвечают 404 (`require_darom_enabled`), кроны
-    # сделок, ленты Даром и вывоза спят, бонус за регистрацию не начисляется. `/ws`,
-    # `/users/me`, `/events`, `/app/*` флаг не трогает. Старые сборки к этому моменту упираются в
-    # стену обновления (`app_update_min_supported`).
-    darom_enabled: bool = True
 
     # ── SWAP Shop (docs/research/shop-transition-2026-09-18/08-ui-final.md §1.1) ────────────
     # Мастер-флаг магазинных лент. Выключен → `/shop/*` отвечает 404, крон снятия фидов спит,
@@ -2113,9 +1630,8 @@ class Settings(BaseSettings):
     # строка `swap.startup` (`logging_setup`), чтобы ошибка была видна и после старта, а не
     # только в stderr момента импорта.
     _analytics_key_problems: list[str] = PrivateAttr(default_factory=list)
-    # SWAP 2.0 (волна 0, §1.1): разобранный `NEW_ACCENT_USER_IDS` и что с ним было не так.
-    _new_accent_ids: frozenset[int] = PrivateAttr(default_factory=frozenset)
-    _new_accent_problems: list[str] = PrivateAttr(default_factory=list)
+    # SWAP 2.0 (волна 0, §1.3): что было не так со стеной обновления.
+    _update_wall_problems: list[str] = PrivateAttr(default_factory=list)
     # Волна 4 (1.7): что гард Нити нашёл на старте; непусто — Нить отвечает `unavailable`.
     _stylist_problems: list[str] = PrivateAttr(default_factory=list)
     # Волна 5 (3.1): что гард коллажа нашёл на старте.
@@ -2145,14 +1661,9 @@ class Settings(BaseSettings):
         )
 
     @property
-    def new_accent_user_id_set(self) -> frozenset[int]:
-        """`NEW_ACCENT_USER_IDS` как множество id; при мусоре в значении — пустое (см. гард)."""
-        return self._new_accent_ids
-
-    @property
-    def new_accent_problems(self) -> tuple[str, ...]:
-        """Что гард флагов 2.0 нашёл на старте — для строки `flags:` в `swap.startup`."""
-        return tuple(self._new_accent_problems)
+    def update_wall_problems(self) -> tuple[str, ...]:
+        """Что гард стены обновления нашёл на старте — для строки `flags:` в `swap.startup`."""
+        return tuple(self._update_wall_problems)
 
     @property
     def analytics_actor_enabled(self) -> bool:
@@ -2216,13 +1727,6 @@ class Settings(BaseSettings):
             if k and k not in out:
                 out.append(k)
         return tuple(out)
-
-    @property
-    def neuro_is_trans_border(self) -> bool:
-        """True unless the provider is on the explicit RF-resident allowlist (ст.12 152-ФЗ).
-        FAIL-CLOSED (D-34, L3): a new/unknown provider is assumed trans-border so the ст.12
-        gate fires by default; adding an RF-resident provider is a reviewable code change."""
-        return self.neuro_provider not in {"stub", "yandex_vision"}
 
     @model_validator(mode="after")
     def _check_scroll_weight(self) -> Settings:
@@ -2421,12 +1925,6 @@ class Settings(BaseSettings):
                     "timing and per-subnet quotas only (D-182).",
                     stacklevel=2,
                 )
-            # B-55: the geo-obfuscation secret guards users' real pickup points — a leaked/default
-            # secret lets the public circle be reversed to the home address (physical-safety risk).
-            if self.item_geo_secret == _DEFAULT_ITEM_GEO_SECRET or len(self.item_geo_secret) < 32:
-                raise ValueError(
-                    "ITEM_GEO_SECRET must be set in prod (>= 32 chars, not the dev default)."
-                )
             # P2.7 / legal-гейт §2.1: без своего секрета `ip_hash` кликов - голый sha256 от IPv4,
             # то есть перебирается за минуты, и вся конструкция «псевдонимизированный анонимный
             # поток» держится на слове. Громко, НЕ фатально, и это осознанно: ip_geo_secret выше
@@ -2447,27 +1945,13 @@ class Settings(BaseSettings):
                     "rotating it blinds the 72h click→registration match for one window.",
                     stacklevel=2,
                 )
-            # Neuromoderation prod-guards (D-29, license-engineer checklist).
-            if self.neuro_provider != "stub":
-                if not self.neuro_api_key or not self.neuro_endpoint:
-                    raise ValueError(
-                        "NEURO_API_KEY and NEURO_ENDPOINT must be set in prod for a real "
-                        "moderation provider."
-                    )
-                if self.neuro_is_trans_border and not self.neuro_no_train:
-                    raise ValueError(
-                        "NEURO_NO_TRAIN must be true for a trans-border provider in prod "
-                        "(no training on users' photos)."
-                    )
-            else:
-                # Stub auto-approves everything → a prohibited-content hole in prod. Loud,
-                # non-fatal (allows a pre-provider deploy); wire a real provider before launch.
-                import warnings
-
-                warnings.warn(
-                    "neuro_provider=stub in production: ALL uploads auto-approve, no prohibited "
-                    "screening. Wire a real provider before public testing (D-29).",
-                    stacklevel=2,
+            # D-29: настоящий провайдер зрения без ключа или адреса — молча пустые ответы проверки
+            # фото фигуры и авто-детекта. Фатально, как раньше у модерации вещей.
+            no_creds = not self.neuro_api_key or not self.neuro_endpoint
+            if self.neuro_provider != "stub" and no_creds:
+                raise ValueError(
+                    "NEURO_API_KEY and NEURO_ENDPOINT must be set in prod for a real vision "
+                    "provider."
                 )
             # D-67 prod-guard: авто-детект — тот же класс «молча выключенной фичи», что и neuro
             # выше. Дефолт `stub` (или anthropic без ключа) отдаёт ПУСТЫЕ поля с кодом 200, и
@@ -2578,16 +2062,6 @@ class Settings(BaseSettings):
                     )
             if self.push_copy_mode not in ("data", "alert"):
                 raise ValueError('PUSH_COPY_MODE must be "data" or "alert".')
-            # D-151: без ключа коды хешировать нечем. Фатально ТОЛЬКО при включённом флаге:
-            # выключенные промокоды не должны ронять контейнер (прецедент крэш-лупа биллинга).
-            # Security 24.09 (L-6): короткий ключ ловим так же, как пустой. Смена ключа гасит ВСЕ
-            # ещё не погашенные коды (их хэши больше не совпадут) — ключ ставится один раз.
-            if self.promo_enabled and len(self.promo_code_hmac_key) < 32:
-                raise ValueError(
-                    "PROMO_CODE_HMAC_KEY must be at least 32 chars in production when "
-                    "PROMO_ENABLED=true (D-151, openssl rand -hex 32). Changing it voids all "
-                    "unredeemed codes."
-                )
             # Phone-pseudonymization needs a real HMAC salt (D-32) — without it the retention
             # worker can't honor the published Privacy Policy. Refuse to boot.
             if not self.phone_hash_salt:
@@ -2648,32 +2122,20 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _new_accent_guard(self) -> Settings:
-        """SWAP 2.0, волна 0 (§1.1, §1.3): разбор allowlist и формата стены обновления.
+    def _update_wall_guard(self) -> Settings:
+        """SWAP 2.0, волна 0 (§1.3): формат стены обновления.
 
-        Громко, но не фатально — как гард ключей аналитики выше. Мусор в `NEW_ACCENT_USER_IDS`
-        закрывает 2.0 всем (fail-closed), мусор в `APP_UPDATE_MIN_SUPPORTED` снимает стену: оба
-        исхода дешевле контейнера, который не поднялся из-за одной опечатки в Coolify.
-        Работает в любом окружении: allowlist нужен и на деве.
+        Громко, но не фатально — как гард ключей аналитики выше: мусор в
+        `APP_UPDATE_MIN_SUPPORTED` снимает стену, это дешевле контейнера, который не поднялся из-за
+        одной опечатки в Coolify.
         """
         import logging  # локальный импорт: config грузится раньше настройки логов
 
         log = logging.getLogger("swap.startup")
-        parts = [p.strip() for p in self.new_accent_user_ids.split(",") if p.strip()]
-        if all(p.isascii() and p.isdigit() and int(p) > 0 for p in parts):
-            self._new_accent_ids = frozenset(int(p) for p in parts)
-        else:
-            msg = (
-                "NEW_ACCENT_USER_IDS rejected (expected comma-separated positive user ids): "
-                "allowlist is EMPTY, SWAP 2.0 is closed to everyone."
-            )
-            self._new_accent_problems.append(msg)
-            log.error(msg)
-            self._new_accent_ids = frozenset()
         wall = self.app_update_min_supported.strip()
         if wall and not _SEMVER_RE.fullmatch(wall):
             msg = "APP_UPDATE_MIN_SUPPORTED rejected (expected X.Y.Z): update wall is OFF."
-            self._new_accent_problems.append(msg)
+            self._update_wall_problems.append(msg)
             log.error(msg)
             wall = ""
         self.app_update_min_supported = wall

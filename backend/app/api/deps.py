@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -16,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
-from app.core.flags import new_accent_open
 from app.core.redis import redis as _redis
 from app.core.security import decode_access_claims, decode_access_payload, decode_pay_claims
 from app.models.user import User, is_admin_phone
@@ -32,10 +30,8 @@ from app.workers.enqueue import (
     enqueue_bg_removal,
     enqueue_daily_render,
     enqueue_look_tryon,
-    enqueue_moderation,
     enqueue_mood_build,
     enqueue_onboarding_tryon,
-    enqueue_remoderation,
     enqueue_shop_photos,
     enqueue_shop_sync_store,
     enqueue_stylist_answer,
@@ -49,7 +45,7 @@ _vision_detect: VisionDetectProvider = make_vision_detect_provider(get_settings(
 # Valkey, а не в себе. На пустом ключе `make_weather_provider` молча отдаёт стаб: погода —
 # украшение, и её отсутствие не имеет права ронять старт.
 _weather: WeatherProvider = make_weather_provider(get_settings())
-ModerationEnqueuer = Callable[[int], Awaitable[None]]
+IdEnqueuer = Callable[[int], Awaitable[None]]
 # §4.1: (user_id, look_id, body_key, plan, charge-токен "" | "quota" | "spend:<key>") →
 # постановка цепочки примерки образа (D-55: лук может списываться из кошелька LOOK).
 LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
@@ -77,114 +73,6 @@ AutopostGptImageEnqueuer = Callable[[int, str], Awaitable[None]]
 def admin_revoked_key(jti: str) -> str:
     """QS-M10: Valkey denylist entry for a revoked (logged-out) admin token jti."""
     return f"admin:revoked:{jti}"
-
-
-def seed_token_key(user_id: int) -> str:
-    """D-86: jti ЕДИНСТВЕННОГО живого доступа к посевному аккаунту.
-
-    Не денайлист, а наоборот — «кто сейчас действующий». Новая выдача перезаписывает ключ, и
-    предыдущий токен умирает в ту же секунду. Денайлист копил бы отозванные jti и позволял
-    держать пять параллельных доступов к одному аккаунту; здесь их всегда ровно один.
-    """
-    return f"seed:tok:{user_id}"
-
-
-# Куда посевному токену нельзя. Он выпущен для одного: публиковать вещи, вести сделки и чаты,
-# править собственный профиль — то есть делать ровно то, что делает человек в приложении.
-#
-# Всё остальное — это либо распоряжение аккаунтом как объектом (удалить себя, переписать
-# согласия), либо чужая зона (админка, касса, вход). Разрешать их значит превращать
-# «доступ к посевному профилю» в универсальный ключ, а он лежит в localStorage админки.
-#
-# SWAP 2.0 (security 19.10): у посева в 2.0 назначения нет — стилист, «Сегодня», стиль, звёзды,
-# мерки и дата рождения ему закрыты (за ними платные вызовы и ПД).
-_SEED_FORBIDDEN_PREFIXES = (
-    "/admin",
-    "/auth",
-    "/billing",
-    "/stylist",
-    "/today",
-    "/style",
-    "/stars",
-    "/me/entitlements",
-    # Префиксом, а не точным путём (security L-7): подпути мерок и даты рождения из волн 1–3
-    # (`/users/me/fit/…`) закрыты посеву без правки этого списка.
-    "/users/me/fit",
-    "/users/me/birth",
-    # Волна 1 (§2.3, security M-2): онбординг 2.0 — фото тела и бесплатная примерка входа.
-    "/onboarding",
-    # Волна 3 (5.2): фоновая примерка на её фигуре — платный вызов и фото тела.
-    "/tryon/saved",
-    # Волна 7 (security M-5): согласия по целям и настройки профиля — префиксами.
-    "/users/me/consents",
-    "/users/me/prefs",
-)
-_SEED_FORBIDDEN_PATHS = (
-    "/users/me/consent",
-    "/users/me/tryon-consent",
-    "/users/me/trans-border-consent",
-    "/users/me/telegram-consent",
-    "/users/me/mood-face-consent",
-    "/users/me/telegram-link-token",
-    "/users/me/telegram-link",
-)
-
-
-def _seed_path_allowed(method: str, path: str) -> bool:
-    if path.startswith(_SEED_FORBIDDEN_PREFIXES) or path in _SEED_FORBIDDEN_PATHS:
-        return False
-    # Самоудаление посевного аккаунта идёт только из CRM (`DELETE /admin/seed-accounts/{id}`),
-    # где есть проверка на живые сделки и атрибуция модератора.
-    return not (method == "DELETE" and path == "/users/me")
-
-
-async def check_seed_token_state(redis: Redis, user: User, payload: dict[str, object]) -> None:
-    """Жив ли посевной токен: аккаунт всё ещё посевной, не на паузе, и это ПОСЛЕДНЯЯ выдача.
-
-    Отдельно от `_enforce_seed_token`, потому что нужна и WebSocket-рукопожатию, где нет
-    `Request` и пути ручки: без неё вытесненный или приостановленный посевной токен держал бы
-    сокет открытым до конца своего TTL (сверка спеки 2026-09-30).
-    """
-    jti = payload.get("jti")
-    # Аккаунт мог перестать быть посевным (или им и не был, если токен подделан по форме).
-    if not user.is_seed:
-        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
-    if user.seed_disabled_at is not None:
-        raise AppError("seed_paused", "Посевной аккаунт на паузе.", 403)
-    # Посев — инструмент Даром: с выключенным Даром и выданный раньше токен больше не работает
-    # (security второго захода волны 7, LOW).
-    if not get_settings().darom_enabled:
-        raise AppError("seed_paused", "Посевные аккаунты выключены вместе с Даром.", 403)
-    if not isinstance(jti, str) or await redis.get(seed_token_key(user.id)) != jti:
-        # Токен вытеснен более поздней выдачей — либо это старая вкладка CRM, либо утёкшая копия.
-        raise AppError("unauthorized", "Доступ к аккаунту перевыдан. Обнови страницу.", 401)
-
-
-async def _enforce_seed_token(
-    request: Request, redis: Redis, user: User, payload: dict[str, object]
-) -> None:
-    """Проверки, применимые ТОЛЬКО к доступу, выданному из CRM на посевной аккаунт.
-
-    Живут здесь, а не в отдельной зависимости и не в middleware, по одной причине: через
-    `get_current_user` проходит каждый аутентифицированный запрос, и «новый роут забыл повесить
-    проверку» тут невозможно по построению.
-    """
-    moderator_id = payload.get("seed")
-    await check_seed_token_state(redis, user, payload)
-    if not _seed_path_allowed(request.method, request.url.path):
-        raise AppError("forbidden", "Это действие недоступно из админки.", 403)
-
-    # Аудит. Токен в лог не попадает никогда — только кто, от чьего имени и куда. Без этой
-    # строки действие посевного аккаунта неотличимо от действия живого человека, а объясняться
-    # придётся именно по конкретному сообщению в чате или по конкретной вещи.
-    if request.method != "GET":
-        logging.getLogger("swap.seed").info(
-            "seed action mod=%s seed=%s %s %s",
-            moderator_id,
-            user.id,
-            request.method,
-            request.url.path,
-        )
 
 
 def bearer_amr(authorization: str | None) -> list[str]:
@@ -247,6 +135,10 @@ async def get_current_user(
         user_id, tv = decode_access_claims(token)
     except jwt.InvalidTokenError as exc:
         raise AppError("unauthorized", "Сессия истекла, войди заново.", 401) from exc
+    # Доступ к посевному аккаунту (D-86) выдавала CRM; посевных больше нет (выпил Даром 25.10), и
+    # такой токен не годится ни для чего, даже если пережил удаление аккаунта.
+    if payload.get("seed") is not None:
+        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
     user = await session.get(User, user_id)
     if user is None:
         raise AppError("unauthorized", "Профиль не найден.", 401)
@@ -266,32 +158,7 @@ async def get_current_user(
     # обычный телефон). Настоящее закрытие — клейм `aud:"crm"` (R-60, TECHDEBT T-13).
     if is_admin_phone(user.phone) and not request.url.path.startswith("/admin"):
         raise AppError("forbidden", "Учётка оператора работает только в админке.", 403)
-    # D-86: доступ, выданный модератором на посевной аккаунт, живёт по своим правилам.
-    if payload.get("seed") is not None:
-        await _enforce_seed_token(request, redis, user, payload)
     return user
-
-
-async def require_new_accent_enabled(user: User = Depends(get_current_user)) -> User:
-    """Гейт роутеров SWAP 2.0 (волна 0, §1.1): `NEW_ACCENT_ENABLED` или allowlist, иначе 404.
-
-    404, а не 403 — как у магазина (`api/shop.require_shop_enabled`): до релиза ручек 2.0 для
-    остальных не существует. Пользователь кэшируется зависимостями FastAPI, так что ручка, которая
-    сама берёт `CurrentUser`, второй раз токен не разбирает. Настройки читаются на каждом запросе —
-    тесты подменяют синглтон через `get_settings()`.
-    """
-    if not new_accent_open(get_settings(), user_id=user.id, phone=user.phone):
-        raise AppError("not_found", "Не найдено.", 404)
-    return user
-
-
-def require_darom_enabled() -> None:
-    """Гейт роутеров Даром для дня релиза 2.0 (§1.1): `DAROM_ENABLED=false` → 404 без
-    переходного режима (владелец 19.10: покупок ноль, старые сборки упираются в стену
-    обновления). Навешивается на `APIRouter(dependencies=…)` целиком; `/ws`, `/users/me`,
-    `/events`, `/app/*` им не закрываются."""
-    if not get_settings().darom_enabled:
-        raise AppError("not_found", "Не найдено.", 404)
 
 
 async def get_payer(
@@ -446,26 +313,17 @@ def get_weather_provider() -> WeatherProvider:
     return _weather
 
 
-def get_moderation_enqueuer() -> ModerationEnqueuer:
-    return enqueue_moderation
-
-
-def get_remoderation_enqueuer() -> ModerationEnqueuer:
-    return enqueue_remoderation
-
-
-def get_bg_removal_enqueuer() -> ModerationEnqueuer:
+def get_bg_removal_enqueuer() -> IdEnqueuer:
     """D-66: enqueue self-host background removal for a wardrobe item (takes the item id)."""
     return enqueue_bg_removal
 
 
-def get_feed_bg_removal_enqueuer() -> ModerationEnqueuer:
-    """D-142: та же постановка вырезки, но С ЗАДЕРЖКОЙ — для вещей, добавленных ИЗ ЛЕНТЫ.
+def get_delayed_bg_removal_enqueuer() -> IdEnqueuer:
+    """D-142: та же постановка вырезки, но С ЗАДЕРЖКОЙ — для товара, добавленного в Шкаф из ленты.
 
-    Спека обещала окно отмены, интерфейс показывает его тостом, а платный пэкшот стартовал в
-    момент тапа: «Отменить» возвращал строку уже после того, как деньги ушли. Отдельная
-    зависимость, а не параметр на общей: у своего фото окна отмены нет и в интерфейсе, и задержка
-    там была бы просто торможением.
+    Интерфейс показывает окно «Отменить» тостом, а платный пэкшот стартовал бы в момент тапа:
+    «Отменить» возвращал строку уже после того, как деньги ушли. У своего фото окна отмены нет, и
+    задержка там была бы просто торможением.
     """
     return partial(enqueue_bg_removal, delay_sec=get_settings().wardrobe_feed_bg_delay_sec)
 
@@ -546,10 +404,8 @@ SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessio
 RedisDep = Annotated[Redis, Depends(get_redis)]
 StorageDep = Annotated[StorageProvider, Depends(get_storage)]
 VisionDetectDep = Annotated[VisionDetectProvider, Depends(get_vision_detect_provider)]
-EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]
-RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)]
-BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enqueuer)]
-FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_removal_enqueuer)]
+BgRemovalEnqueueDep = Annotated[IdEnqueuer, Depends(get_bg_removal_enqueuer)]
+DelayedBgRemovalEnqueueDep = Annotated[IdEnqueuer, Depends(get_delayed_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 TryonSavedEnqueueDep = Annotated[TryonSavedEnqueuer, Depends(get_tryon_saved_enqueuer)]
 StylistAnswerEnqueueDep = Annotated[StylistAnswerEnqueuer, Depends(get_stylist_answer_enqueuer)]

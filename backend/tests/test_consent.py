@@ -15,8 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.enums import ItemStatus
-from app.models.item import Item
 from app.models.user import User
 
 
@@ -157,38 +155,6 @@ async def test_patch_lat_lon_allowed_after_geo_consent(
     assert r.status_code == 200, r.text
 
 
-async def test_geo_consent_withdrawal_purges_item_geo(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """M1 (security-audit / D-43 «при отзыве геосогласия точка удаляется»): re-submitting consent
-    with geo_pd=False purges the private pickup point on the user's still-pinned items."""
-    async with sm() as s, s.begin():
-        u = User(phone="+79992220099", geo_consent=True)
-        c = Category(key="TOPS_TSHIRTS", name="Футболки", base_price_points=6, group_key="TOPS")
-        s.add_all([u, c])
-        await s.flush()
-        item = Item(
-            owner_id=u.id,
-            category_id=c.id,
-            photos=["a.jpg"],
-            title="x",
-            status=ItemStatus.ACTIVE,
-            geo_pinned=True,
-            lat=55.76,
-            lon=37.62,
-        )
-        s.add(item)
-        await s.flush()
-        uid, iid = u.id, item.id
-    r = await api.post("/users/me/consent", json=_consent_body(geo_pd=False), headers=_auth(uid))
-    assert r.status_code == 200, r.text
-    async with sm() as s:
-        it = await s.get(Item, iid)
-        assert it is not None and it.geo_pinned is False and it.lat is None and it.lon is None
-        u2 = await s.get(User, uid)
-        assert u2 is not None and u2.geo_consent is False
-
-
 # ───────────────────────────── trans-border upload gate (D-28/D-29) ─────────────────────
 
 
@@ -210,81 +176,10 @@ async def _user(sm: async_sessionmaker[AsyncSession], phone: str, *, trans_borde
 
 async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
     async with sm() as s, s.begin():
-        c = Category(key="TOPS_BOTTOMS", name="Верх и низ", base_price_points=6)
+        c = Category(key="TOPS_BOTTOMS", name="Верх и низ")
         s.add(c)
         await s.flush()
         return c.id
-
-
-async def test_upload_blocked_without_trans_border_consent(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    uid = await _user(sm, "+79992220010", trans_border=False)
-    cid = await _category(sm)
-    r = await api.post(
-        "/items",
-        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
-        headers=_auth(uid),
-    )
-    assert r.status_code == 422 and r.json()["error"] == "trans_border_consent_required"
-
-
-async def test_upload_allowed_with_trans_border_consent(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    uid = await _user(sm, "+79992220011", trans_border=True)
-    cid = await _category(sm)
-    r = await api.post(
-        "/items",
-        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
-        headers=_auth(uid),
-    )
-    assert r.status_code == 201, r.text
-
-
-async def test_point_of_use_grant_unblocks_upload_and_keeps_other_purposes(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
-) -> None:
-    """Отказ → выдача Цели 4 точечной ручкой → публикация проходит, а ГЕО не откатывается.
-
-    Ровно та ловушка, ради которой ручка и заведена: единственный существовавший путь (POST
-    /users/me/consent) перезаписывает все цели сразу, и клиент, не знающий текущего geo_pd,
-    отозвал бы его вместе с точками самовывоза."""
-    uid = await _user(sm, "+79992220012", trans_border=False)
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.geo_consent = True  # гео уже выдано на гейте — не должно пострадать
-
-    cid = await _category(sm)
-    blocked = await api.post(
-        "/items",
-        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
-        headers=_auth(uid),
-    )
-    assert blocked.json()["error"] == "trans_border_consent_required"
-
-    granted = await api.post(
-        "/users/me/trans-border-consent", json={"platform": "android"}, headers=_auth(uid)
-    )
-    assert granted.status_code == 200, granted.text
-
-    async with sm() as s:
-        u = await s.get(User, uid)
-        assert u is not None
-        assert u.trans_border_consent is True
-        assert u.geo_consent is True  # ← вся суть теста
-
-    r = await api.post(
-        "/items",
-        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
-        headers=_auth(uid),
-    )
-    assert r.status_code == 201, r.text
 
 
 # ───────────────────────────── legal document API (D-14) ─────────────────────────────
@@ -320,7 +215,8 @@ def _prod(**over: object) -> dict[str, object]:
         "jwt_secret": "x" * 40,
         "sms_dev_mode": False,
         "phone_hash_salt": "prod-salt",  # required in prod (D-32); set so neuro guards are tested
-        "item_geo_secret": "y" * 40,  # required in prod (B-55); set so neuro guards are reached
+        "acquisition_ip_hmac_secret": "y"
+        * 40,  # required in prod (B-55); set so neuro guards are reached
         # D-06: prod requires real Timeweb S3 — set so the OTHER guards are reached.
         "storage_backend": "s3",
         "s3_access_key": "real-key",
@@ -353,30 +249,22 @@ def test_prod_gemini_without_key_refuses_boot() -> None:
         Settings(_env_file=None, **_prod(neuro_provider="gemini", neuro_api_key=""))  # type: ignore[arg-type]
 
 
-def test_prod_gemini_no_train_false_refuses_boot() -> None:
-    with pytest.raises(ValueError, match="NEURO_NO_TRAIN"):
+def test_prod_real_vision_provider_without_key_refuses_boot() -> None:
+    """D-29: настоящий провайдер зрения без ключа — молча пустые ответы проверки фото фигуры и
+    авто-детекта; на проде такой старт фатален."""
+    with pytest.raises(ValueError, match="NEURO_API_KEY"):
         Settings(
             _env_file=None,
-            **_prod(
-                neuro_provider="gemini",
-                neuro_api_key="k",
-                neuro_endpoint="https://x",
-                neuro_no_train=False,
-            ),  # type: ignore[arg-type]
+            **_prod(neuro_provider="anthropic", neuro_api_key=""),  # type: ignore[arg-type]
         )
 
 
-def test_prod_stub_warns() -> None:
-    with pytest.warns(UserWarning, match="auto-approve"):
-        Settings(_env_file=None, **_prod(neuro_provider="stub"))  # type: ignore[arg-type]
-
-
-def test_prod_gemini_configured_ok() -> None:
+def test_prod_vision_provider_configured_ok() -> None:
     s = Settings(
         _env_file=None,
-        **_prod(neuro_provider="gemini", neuro_api_key="k", neuro_endpoint="https://x"),  # type: ignore[arg-type]
+        **_prod(neuro_provider="anthropic", neuro_api_key="k", neuro_endpoint="https://x"),  # type: ignore[arg-type]
     )
-    assert s.neuro_is_trans_border is True
+    assert s.neuro_provider == "anthropic"
 
 
 async def test_the_version_the_client_will_send_matches_the_one_the_server_expects(

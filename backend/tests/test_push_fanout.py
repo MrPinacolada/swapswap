@@ -14,9 +14,8 @@ iOS-пуш в полуконфигурации считался отправле
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-import httpx
 import pytest
 from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -24,13 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import ItemCondition, ItemStatus, PointsTxType
-from app.models.item import Item
 from app.models.user import User
 from app.services import push_service
-from app.services.points_service import apply_ledger_entry, atomic
 from app.services.push import NoopPushProvider
 
 
@@ -63,40 +58,10 @@ async def _user(
 
 async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
     async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9)
+        c = Category(key="DRESSES", name="Платья")
         s.add(c)
         await s.flush()
         return c.id
-
-
-async def _item(
-    sm: async_sessionmaker[AsyncSession], owner_id: int, category_id: int, *, price: int = 7
-) -> int:
-    async with sm() as s, s.begin():
-        it = Item(
-            owner_id=owner_id,
-            category_id=category_id,
-            photos=["items/x.jpg"],
-            title="Платье",
-            status=ItemStatus.ACTIVE,
-            condition=ItemCondition.GOOD,
-            price_points=price,
-            district="Хамовники",
-        )
-        s.add(it)
-        await s.flush()
-        return it.id
-
-
-async def _grant(sm: async_sessionmaker[AsyncSession], user_id: int, amount: int) -> None:
-    async with atomic(sm) as s:
-        await apply_ledger_entry(
-            s,
-            user_id=user_id,
-            tx_type=PointsTxType.SIGNUP_BONUS,
-            amount=amount,
-            idempotency_key=f"seed:{user_id}",
-        )
 
 
 @pytest.fixture
@@ -337,182 +302,7 @@ async def test_alert_mode_uses_constant_copy_only(
 # ─────────────────────────── проводка: сделки (REST) ───────────────────────────
 
 
-async def _flow(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], phones: tuple[str, str]
-) -> tuple[int, int, int, int]:
-    """(giver, receiver, item_id, deal_id) в статусе AGREED. Токены: `g` и `r`."""
-    giver = await _user(sm, phones[0], token="g")
-    receiver = await _user(sm, phones[1], token="r")
-    cid = await _category(sm)
-    item = await _item(sm, giver, cid, price=7)
-    await _grant(sm, receiver, 9)
-    r = await api.post(f"/items/{item}/request", headers=_auth(receiver))
-    assert r.status_code == 200, r.text
-    deal_id = int(r.json()["id"])
-    a = await api.post(f"/deals/{deal_id}/accept", headers=_auth(giver))
-    assert a.status_code == 200, a.text
-    return giver, receiver, item, deal_id
-
-
-async def test_request_and_accept_notify_the_other_side(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    await _flow(api, sm, ("+79995553001", "+79995553002"))
-    assert _events(push_on) == [("g", "deal:requested"), ("r", "deal:accepted")]
-
-
-async def test_giver_confirm_notifies_only_the_receiver(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    """До D-129 отдающая получала пуш о СВОЁМ же нажатии «Я отдала» секунду назад."""
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995553003", "+79995553004"))
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/giver-confirm", headers=_auth(giver))
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("r", "deal:giver_confirmed")]
-
-
-async def test_receiver_confirm_notifies_only_the_giver(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    giver, receiver, _item, deal = await _flow(api, sm, ("+79995553005", "+79995553006"))
-    assert (await api.post(f"/deals/{deal}/giver-confirm", headers=_auth(giver))).status_code == 200
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/receiver-confirm", headers=_auth(receiver))
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("g", "deal:completed")]
-
-
-async def test_dispute_sends_no_push(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    """Тревога, на которую человеку нечего ответить, — не уведомление (§8 ресёрча). WS остаётся."""
-    _giver, receiver, _item, deal = await _flow(api, sm, ("+79995553007", "+79995553008"))
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/dispute", headers=_auth(receiver))
-    assert r.status_code == 200, r.text
-    assert push_on.sent == []
-
-
-async def test_cancel_notifies_only_the_other_side(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    """Пуш о СОБСТВЕННОМ нажатии «Отменить» — ровно тот шум, ради которого `push_to` и появился.
-    Инициатор смотрит на ответ этого же запроса; вторая сторона узнаёт новость впервые.
-    (В ветке воркера T1c/T5 пуш идёт обеим — там инициатора нет, см. тест ниже.)"""
-    _giver, receiver, _item, deal = await _flow(api, sm, ("+79995553009", "+79995553010"))
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/cancel", headers=_auth(receiver))
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("g", "deal:cancelled")]
-
-
-async def test_cancel_by_the_giver_notifies_the_receiver(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    """Зеркальная сторона: адресат выбирается по инициатору, а не зашит константой."""
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995553019", "+79995553020"))
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/cancel", headers=_auth(giver))
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("r", "deal:cancelled")]
-
-
-async def test_decline_is_its_own_event(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    """«Тебе отказали» и «сделка развалилась» — разные новости; один текст врал бы в одной из
-    двух ситуаций."""
-    giver = await _user(sm, "+79995553011", token="g")
-    receiver = await _user(sm, "+79995553012", token="r")
-    cid = await _category(sm)
-    item = await _item(sm, giver, cid)
-    await _grant(sm, receiver, 9)
-    deal = int((await api.post(f"/items/{item}/request", headers=_auth(receiver))).json()["id"])
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/decline", headers=_auth(giver))
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("r", "deal:declined")]
-
-
-async def test_withdraw_notifies_the_giver(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    giver = await _user(sm, "+79995553013", token="g")
-    receiver = await _user(sm, "+79995553014", token="r")
-    cid = await _category(sm)
-    item = await _item(sm, giver, cid)
-    await _grant(sm, receiver, 9)
-    deal = int((await api.post(f"/items/{item}/request", headers=_auth(receiver))).json()["id"])
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/withdraw", headers=_auth(receiver))
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("g", "deal:cancelled")]
-
-
 # ─────────────────────────── проводка: чат ───────────────────────────
-
-
-async def test_chat_notifies_only_the_recipient(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995554001", "+79995554002"))
-    push_on.sent.clear()
-    r = await api.post(f"/deals/{deal}/chat", json={"text": "Привет!"}, headers=_auth(giver))
-    assert r.status_code == 201, r.text
-    assert _events(push_on) == [("r", "deal:message")]
-
-
-async def test_chat_burst_is_one_push(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995554003", "+79995554004"))
-    push_on.sent.clear()
-    for text_ in ("раз", "два", "три"):
-        r = await api.post(f"/deals/{deal}/chat", json={"text": text_}, headers=_auth(giver))
-        assert r.status_code == 201, r.text
-    assert _events(push_on) == [("r", "deal:message")]
-
-
-async def test_chat_is_silent_when_already_read(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Человек мог прочитать чат на другом устройстве — водяной знак D-110 знает это точно."""
-    from app.services import deal_service
-
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995554005", "+79995554006"))
-    push_on.sent.clear()
-
-    async def _read(*_a: object, **_kw: object) -> dict[int, tuple[int, None]]:
-        return {deal: (0, None)}
-
-    monkeypatch.setattr(deal_service, "unread_by_deal", _read)
-    r = await api.post(f"/deals/{deal}/chat", json={"text": "Привет!"}, headers=_auth(giver))
-    assert r.status_code == 201, r.text
-    assert push_on.sent == []
 
 
 # ─────────────────────────── проводка: воркеры ───────────────────────────
@@ -540,199 +330,39 @@ async def _run_timeouts(
         await client.aclose()
 
 
-async def test_worker_timeout_cancel_notifies_both(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Самая тихая и самая обидная ветка: до D-129 человек, чья заявка сгорела ночью, не получал
-    ничего вообще — воркер писал в сокет, которого в его процессе нет."""
-    giver = await _user(sm, "+79995555001", token="g")
-    receiver = await _user(sm, "+79995555002", token="r")
-    cid = await _category(sm)
-    item = await _item(sm, giver, cid)
-    await _grant(sm, receiver, 9)
-    deal = int((await api.post(f"/items/{item}/request", headers=_auth(receiver))).json()["id"])
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(Deal)
-            .where(Deal.id == deal)
-            .values(created_at=datetime.now(UTC) - timedelta(hours=48))
-        )
-    push_on.sent.clear()
-    result = await _run_timeouts(monkeypatch, sm)
-    assert result["request_timeouts"] == 1
-    assert sorted(_events(push_on)) == [("g", "deal:cancelled"), ("r", "deal:cancelled")]
-
-
-async def test_worker_auto_settle_notifies_both(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995555003", "+79995555004"))
-    assert (await api.post(f"/deals/{deal}/giver-confirm", headers=_auth(giver))).status_code == 200
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(Deal)
-            .where(Deal.id == deal)
-            .values(giver_confirmed_at=datetime.now(UTC) - timedelta(hours=100))
-        )
-    push_on.sent.clear()
-    result = await _run_timeouts(monkeypatch, sm)
-    assert result["giver_confirmed_timeouts"] == 1
-    assert sorted(_events(push_on)) == [("g", "deal:completed"), ("r", "deal:completed")]
-
-
-async def test_worker_reminders_push_only_the_two_useful_steps(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Ступень 24 не несёт нового смысла против 4, а 48 против 71: обе говорят «всё ещё жду».
-    WS-напоминания идут все, пуш — только 4 и 71."""
-    giver, _receiver, _item, deal = await _flow(api, sm, ("+79995555005", "+79995555006"))
-    assert (await api.post(f"/deals/{deal}/giver-confirm", headers=_auth(giver))).status_code == 200
-    push_on.sent.clear()
-    # 71.5, а не 72: на 72 часах T6 закрывает сделку сам и напоминание уже не при чём.
-    for elapsed, expect_push in ((5, True), (25, False), (49, False), (71.5, True)):
-        async with sm() as s, s.begin():
-            await s.execute(
-                update(Deal)
-                .where(Deal.id == deal)
-                .values(giver_confirmed_at=datetime.now(UTC) - timedelta(hours=elapsed))
-            )
-        push_on.sent.clear()
-        await _run_timeouts(monkeypatch, sm)
-        assert bool(push_on.sent) is expect_push, f"elapsed={elapsed}"
-        if expect_push:
-            assert _events(push_on) == [("r", "deal:reminder")]
-
-
-async def test_worker_warns_the_giver_before_the_request_expires(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    giver = await _user(sm, "+79995555007", token="g")
-    receiver = await _user(sm, "+79995555008", token="r")
-    cid = await _category(sm)
-    item = await _item(sm, giver, cid)
-    await _grant(sm, receiver, 9)
-    deal = int((await api.post(f"/items/{item}/request", headers=_auth(receiver))).json()["id"])
-    timeout_h = get_settings().deal_request_timeout_hours
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(Deal)
-            .where(Deal.id == deal)
-            .values(created_at=datetime.now(UTC) - timedelta(hours=timeout_h - 0.5))
-        )
-    push_on.sent.clear()
-    result = await _run_timeouts(monkeypatch, sm)
-    assert result["request_expiry_warnings"] == 1
-    assert _events(push_on) == [("g", "deal:request_expiring")]
-    # Один раз за жизнь заявки — дедуп-ключ переживает следующий прогон крона.
-    push_on.sent.clear()
-    await _run_timeouts(monkeypatch, sm)
-    assert push_on.sent == []
-
-
-async def test_worker_does_not_warn_about_an_already_dead_request(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """«Заявка скоро сгорит» вдогонку сгоревшей — ровно та ложь, ради недопуска которой тихие
-    часы отбрасывают, а не откладывают."""
-    giver = await _user(sm, "+79995555009", token="g")
-    receiver = await _user(sm, "+79995555010", token="r")
-    cid = await _category(sm)
-    item = await _item(sm, giver, cid)
-    await _grant(sm, receiver, 9)
-    deal = int((await api.post(f"/items/{item}/request", headers=_auth(receiver))).json()["id"])
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(Deal)
-            .where(Deal.id == deal)
-            .values(created_at=datetime.now(UTC) - timedelta(hours=99))
-        )
-    push_on.sent.clear()
-    await _run_timeouts(monkeypatch, sm)
-    assert [e for _t, e in _events(push_on)] == ["deal:cancelled", "deal:cancelled"]
-
-
 # ─────────────────────────── проводка: модерация ───────────────────────────
-
-
-async def test_manual_moderation_verdicts_reach_the_owner(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    push_on: NoopPushProvider,
-) -> None:
-    """D-30 обещал этот пуш таблицей — вызова не было ни одного до D-129."""
-    owner = await _user(sm, "+79995556001", token="o")
-    async with sm() as s, s.begin():
-        await s.execute(update(User).where(User.id == owner).values(is_moderator=True))
-    cid = await _category(sm)
-    item = await _item(sm, owner, cid)
-    async with sm() as s, s.begin():
-        await s.execute(update(Item).where(Item.id == item).values(status=ItemStatus.NEEDS_REVIEW))
-    push_on.sent.clear()
-    r = await api.post(
-        f"/admin/moderation/items/{item}/reject",
-        json={"reason": "prohibited"},
-        headers=_auth(owner),
-    )
-    assert r.status_code == 200, r.text
-    assert _events(push_on) == [("o", "item:moderated:rejected")]
-
-
-async def test_moderation_event_types_carry_the_outcome(
-    sm: async_sessionmaker[AsyncSession], push_on: NoopPushProvider
-) -> None:
-    """Три отдельных event_type, а не один с суб-ключом: в конверте `{event_type, entity_id}`
-    исходу больше негде ехать."""
-    from app.services import push_copy
-
-    for outcome in ("active", "rejected", "needs_review"):
-        assert f"item:moderated:{outcome}" in push_copy.known_event_types()
 
 
 # ─────────────────────────── тексты ───────────────────────────
 
 
-def test_copy_registry_covers_every_release_1_event() -> None:
+def test_copy_registry_covers_every_live_event() -> None:
     from app.services import push_copy
 
     for event in (
-        "deal:requested",
-        "deal:accepted",
-        "deal:declined",
-        "deal:giver_confirmed",
-        "deal:completed",
-        "deal:cancelled",
-        "deal:reminder",
-        "deal:request_expiring",
-        "deal:message",
         "feedback:replied",
-        "item:moderated:active",
         "look:tryon_done",
+        "today:ready",
+        "stylist:answered",
+        "mood:ready",
+        "access:granted",
+        "shop:price_drop",
     ):
         assert push_copy.copy_for(event) is not push_copy.copy_for("нет такого события")
+    # Пуши линии Даром сняты вместе с ней (25.10): в реестре их нет, такой тип получил бы общий
+    # запасной текст.
+    assert not any(k.startswith(("deal:", "item:")) for k in push_copy.known_event_types())
 
 
 def test_copy_never_says_neighbours() -> None:
-    """Запрет владельца 2026-08-13: в текстах только «рядом с домом» / «в твоём районе»."""
+    """Запрет владельца: «сосед», «рядом», «в твоём районе» в текстах пушей не бывает."""
     from app.services import push_copy
 
     for event in push_copy.known_event_types():
         copy = push_copy.copy_for(event)
-        assert "сосед" not in (copy.title + copy.body).lower(), event
+        text = (copy.title + copy.body).lower()
+        for word in ("сосед", "рядом", "в твоём районе"):
+            assert word not in text, (event, word)
 
 
 def test_copy_has_no_interpolation_placeholders() -> None:

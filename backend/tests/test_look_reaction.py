@@ -25,7 +25,6 @@ def _auth(uid: int) -> dict[str, str]:
 
 @pytest.fixture
 def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
     monkeypatch.setattr(get_settings(), "wardrobe_enabled", True)
 
 
@@ -61,15 +60,6 @@ async def _react(
         headers=_auth(uid),
         json={"reaction": reaction, "reasons": list(reasons)},
     )
-
-
-async def test_closed_outside_2_0(
-    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(get_settings(), "wardrobe_enabled", True)
-    uid = await _user(sm, "+79990100001")
-    look_id = await _look(sm, uid, "daily", daily_on=_today())
-    assert (await _react(api, uid, look_id, "like")).status_code == 404
 
 
 async def test_someone_elses_look_is_404(api: httpx.AsyncClient, sm: SM, accent_on: None) -> None:

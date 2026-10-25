@@ -105,19 +105,15 @@ const read = (p: string) => readFileSync(join(SRC, p), 'utf8');
 
 describe('замки по исходнику', () => {
   it('плашки уведомлений над лентой Shop нет', () => {
-    expect(read('screens/shop/ShopFeedScreen.tsx')).not.toMatch(/<PushBanner\b/);
+    expect(read('screens/shop2/ShopFeed2Screen.tsx')).not.toMatch(/<PushBanner\b/);
   });
 
-  it('просьба ложится в колоду за следующую карточку, а не всплывает поверх (владелец 05.10)', () => {
-    const screen = read('screens/shop/ShopFeedScreen.tsx');
-    // За следующую карточку, и не ближе INSERT_GAP к прошлой вставке (tester 05.10, L-3).
-    expect(screen).toMatch(/const askAt = last == null \? at \+ 2 : Math\.max\(at \+ 2, last \+ INSERT_GAP\);/);
-    expect(screen).toMatch(/noteShopHeart\(product, askAt, canPlaceInsert\(\)\)/);
-    const deck = read('components/shop/ShopSwipeDeck.tsx');
-    expect(deck).toMatch(/inserts\?\.find\(\(i\) => i\.index === cursor\)/);
-    expect(deck).toMatch(/inserts\?\.find\(\(i\) => i\.index === cursor \+ 1\)/);
-    expect(deck).toMatch(/\{peek \? \(\s*<InsertPeek/);
-    // Решение синхронное: никакого await между сердечком и колодой.
+  it('просьба ложится в ленту за следующую вещь, а не всплывает поверх (владелец 05.10)', () => {
+    const screen = read('screens/shop2/ShopFeed2Screen.tsx');
+    // За следующую вещь, и не ближе INSERT_GAP к прошлой вставке (tester 05.10, L-3).
+    expect(screen).toMatch(/const at = last == null \? pi \+ 2 : Math\.max\(pi \+ 2, last \+ INSERT_GAP\);/);
+    expect(screen).toMatch(/noteShopHeart\(p, at, mode === 'feed' && canPlaceInsert\(\)\)/);
+    // Решение синхронное: никакого await между сердечком и лентой.
     const helper = read('lib/pushPrimer.ts');
     const fn = helper.slice(helper.indexOf('export function noteShopHeart'));
     expect(fn.slice(0, fn.indexOf('\n}\n'))).not.toMatch(/await/);

@@ -43,7 +43,6 @@ def _auth(uid: int) -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(get_settings(), "new_accent_enabled", True)
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
 
 

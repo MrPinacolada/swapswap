@@ -8,9 +8,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import DealStatus, ItemStatus, UserReportReason, UserReportResolution
-from app.schemas.deal import ChatMessageRead
-
 
 class AdminLoginIn(BaseModel):
     # D-139 (draft), R-17: одна схема на оба пути. `login` отсутствует → супер-путь по общему
@@ -59,76 +56,7 @@ class PasskeyVerifyFinishIn(BaseModel):
     credential: dict[str, Any]
 
 
-class AdminDealParticipant(BaseModel):
-    id: int
-    name: str | None
-
-
-class AdminDealListItem(BaseModel):
-    """One deal in the moderation list. `item_photo_url` is presigned in the router."""
-
-    deal_id: int
-    item_id: int
-    item_title: str
-    item_photo_url: str | None
-    giver: AdminDealParticipant
-    receiver: AdminDealParticipant
-    status: DealStatus
-    disputed_at: datetime | None
-    created_at: datetime
-    # D-59: пост-спор авто-закрытой сделки (модераторская очередь, вкладка в CRM).
-    settled_by: str | None = None
-    post_dispute_opened_at: datetime | None = None
-    post_dispute_reason: str | None = None
-    post_dispute_resolved_at: datetime | None = None
-    post_dispute_outcome: str | None = None
-
-
-class AdminDealDetail(AdminDealListItem):
-    """Deal + the full chat transcript, so the moderator resolves the dispute on evidence (D-21)."""
-
-    messages: list[ChatMessageRead]
-    # D-80: повод, по которому модератору показаны ФОТО из переписки («dispute» / «post_dispute»
-    # / «report»), либо None — тогда кадры приходят скрытыми. CRM показывает это явно, чтобы
-    # модератор видел не «фото сломались», а «оснований смотреть нет».
-    photo_access_trigger: str | None = None
-
-
 # ---- User reports (D-63, Play UGC) -----------------------------------------------------------
-
-
-class AdminReportParticipant(BaseModel):
-    """Either side of a user report (reporter / target). `avatar_url` is presigned in the
-    router (the column stores an opaque storage key)."""
-
-    id: int
-    name: str | None
-    avatar_url: str | None
-
-
-class AdminUserReportItem(BaseModel):
-    """One report in the CRM queue. `reporter_count` = UNIQUE reporters on this target — the
-    primary sort key (more independent reporters → higher in the queue)."""
-
-    id: int
-    reporter: AdminReportParticipant
-    target: AdminReportParticipant
-    reason: UserReportReason
-    note: str | None
-    created_at: datetime
-    reporter_count: int
-    resolved_at: datetime | None
-    resolution: UserReportResolution | None
-    # D-80: якорь жалобы из чата. Оба поля null у обычной жалобы с профиля.
-    source_deal_id: int | None = None
-    source_message_id: int | None = None
-
-
-class UserReportResolveIn(BaseModel):
-    """Verdict on a report. BANNED reuses the D-22 temp-ban (banned_until = now +
-    fraud_ban_days); replay of a resolved report → 409 already_resolved."""
-
-    resolution: UserReportResolution
 
 
 # ── D-88: адресаты служебных уведомлений в Telegram ────────────────────────────────────────
@@ -167,7 +95,7 @@ class OpsNotifyTargetPatch(BaseModel):
     enabled: bool
 
 
-# ---- Люди (owner 2026-08-23): карточка пользователя, его вещи, бан ----------------------------
+# ---- Люди (owner 2026-08-23): карточка пользователя и бан ------------------------------------
 
 
 class AdminUserListItem(BaseModel):
@@ -182,18 +110,12 @@ class AdminUserListItem(BaseModel):
     id: int
     phone: str
     name: str | None
-    avatar_url: str | None
     city: str | None
     district: str | None
-    rating: float
     created_at: datetime
     banned_until: datetime | None
-    is_seed: bool
     is_moderator: bool
     deleted_at: datetime | None
-    items_live: int
-    items_total: int
-    deals_done: int
     # Состояние Telegram-бота, НЕ то же самое, что `telegram_consent` (там про уведомления).
     # 'ACTIVE' — бот пишет · 'BLOCKED' — человек заблокировал бота · 'DISABLED' — отвязал сам ·
     # null — никогда не подключал.
@@ -210,35 +132,17 @@ class AdminTelegramStats(BaseModel):
     disabled: int
 
 
-class AdminUserItemRow(BaseModel):
-    id: int
-    title: str | None
-    status: ItemStatus
-    price_points: int | None
-    photos: list[str]
-    created_at: datetime
-    activated_at: datetime | None
-
-
 class AdminUserDetail(AdminUserListItem):
     """Карточка. Точных координат здесь НЕТ сознательно: `lat`/`lon` — самое чувствительное поле
     профиля, а для разбирательства «кто это и что он делает» хватает города и района. Показывать
     их «на всякий случай» — ровно тот случай, когда данные собираются без цели."""
 
-    bio: str | None
-    points: int
-    points_held: int
-    points_committed: int
-    deals_live: int
-    deals_disputed: int
     consent_given_at: datetime | None
     geo_consent: bool
     trans_border_consent: bool
     telegram_consent: bool
     acq_source: str | None
     acq_campaign: str | None
-    rating_penalty: float
-    items: list[AdminUserItemRow]
 
 
 class AdminUserBanIn(BaseModel):

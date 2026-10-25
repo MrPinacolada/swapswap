@@ -11,15 +11,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Self
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.api.deps import ActiveUser, RedisDep, SessionDep, require_new_accent_enabled
+from app.api.deps import ActiveUser, RedisDep, SessionDep
 from app.core.ratelimit import Window, enforce
 from app.schemas.user import BirthRead, FitRead, SignKey
 from app.services import fit_service, geo, stars_card
 
-router = APIRouter(tags=["fit"], dependencies=[Depends(require_new_accent_enabled)])
+router = APIRouter(tags=["fit"])
 
 
 

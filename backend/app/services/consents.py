@@ -33,7 +33,6 @@ from app.core.db import atomic
 from app.core.errors import AppError
 from app.models.device_token import DeviceToken
 from app.models.enums import TelegramLinkState
-from app.models.item import Item
 from app.models.telegram_link import TelegramLink
 from app.models.user import User
 from app.models.user_consent import UserConsent
@@ -147,11 +146,6 @@ async def set_purpose(
             elif purpose == "geo":
                 user.lat = None
                 user.lon = None
-                await session.execute(
-                    update(Item)
-                    .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))
-                    .values(lat=None, lon=None, geo_pinned=False)
-                )
             elif purpose == "telegram":
                 await session.execute(
                     update(TelegramLink)

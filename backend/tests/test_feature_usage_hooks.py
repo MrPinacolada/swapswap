@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import io
-from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -156,46 +155,6 @@ async def test_429_детекта_одна_строка_в_день(
 
 
 @pytest.mark.asyncio
-async def test_402_примерки_это_упёрлись_в_пожизненную_квоту(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    mem_storage: MemoryStorageProvider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.models.category import Category
-    from app.models.enums import ItemStatus
-    from app.models.item import Item
-
-    monkeypatch.setattr(get_settings(), "tryon_welcome_credits", 0)
-    uid = await _user(sm, "+79997770104", trans_border_consent=True)
-    async with sm() as s, s.begin():
-        cat = Category(key="DRESSES_HOOK", name="Платья", base_price_points=9, group_key="DRESSES")
-        s.add(cat)
-        await s.flush()
-        item = Item(
-            owner_id=uid,
-            category_id=cat.id,
-            photos=["items/garment.jpg"],
-            title="Платье",
-            status=ItemStatus.ACTIVE,
-            price_points=9,
-            district="Москва",
-        )
-        s.add(item)
-        await s.flush()
-        item_id = item.id
-    mem_storage.store["items/garment.jpg"] = _jpeg()
-    r = await api.post(
-        "/tryon",
-        data={"item_id": str(item_id)},
-        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
-        headers=_auth(uid),
-    )
-    assert r.status_code == 402 and r.json()["error"] == "tryon_no_credits"
-    assert await _hits(sm) == [(uid, "tryon_feed", quota_hits.msk_today())]
-
-
-@pytest.mark.asyncio
 async def test_ручная_корректировка_не_пишет_упёрлись(
     sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -204,7 +163,7 @@ async def test_ручная_корректировка_не_пишет_упёр�
     # несёт только `spend()`.
     from app.services import billing_service
 
-    monkeypatch.setattr(get_settings(), "tryon_welcome_credits", 0)
+    monkeypatch.setattr(get_settings(), "tryon_welcome_credits_2_0", 0)
     uid = await _user(sm, "+79997770111")
     with pytest.raises(billing_service.NoCredits) as adjust_exc:
         await billing_service.admin_adjust(
@@ -260,77 +219,7 @@ async def _add_wardrobe(api: httpx.AsyncClient, uid: int, group: str) -> None:
     assert r.status_code == 201, r.text
 
 
-@pytest.mark.asyncio
-async def test_проглоченный_кап_рендера_всё_равно_в_журнале(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # AC-12: `DailyLookRenderQuotaExceeded` гасится в `_enqueue_renders` и наружу не выходит —
-    # строка «упёрлись» пишется там же. Кап 0: первое же открытие упирается.
-    monkeypatch.setattr(get_settings(), "daily_look_renders_max_per_day", 0)
-    uid = await _user(sm, "+79997770105")
-    await _add_wardrobe(api, uid, "TOPS")
-    await _add_wardrobe(api, uid, "TOPS")
-    await _add_wardrobe(api, uid, "BOTTOMS")
-    r = await api.get("/wardrobe/daily", headers=_auth(uid))
-    assert r.status_code == 200, r.text
-    assert r.json()["tryon_quota_reached"] is True, "кап не сработал — проверять нечего"
-    assert await _hits(sm) == [(uid, "daily_look", quota_hits.msk_today())]
-    # Повторное открытие в тот же день — та же одна строка.
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    assert len(await _hits(sm)) == 1
-
-
 # ── показ образа дня ─────────────────────────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_показ_образа_дня_идемпотентен(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
-) -> None:
-    uid = await _user(sm, "+79997770106")
-    today = datetime.now(UTC).date()
-    async with sm() as s, s.begin():
-        today_look = Look(
-            user_id=uid, daily_on=today, kind="daily", tryon_result_key="tryon/ready.jpg"
-        )
-        saved = Look(user_id=uid, title="мой")  # сохранённый образ — не образ дня
-        s.add_all([today_look, saved])
-        await s.flush()
-        look_id = today_look.id
-    assert (await api.post("/wardrobe/daily/revealed", headers=_auth(uid))).status_code == 204
-    assert (await api.post("/wardrobe/daily/revealed", headers=_auth(uid))).status_code == 204
-    rows = await _usage_rows(sm, "daily_look_revealed")
-    assert [(r.ref_id, r.calls, r.user_id) for r in rows] == [(look_id, 0, uid)]
-    async with sm() as s:
-        u = await s.get(User, uid)
-        assert u is not None and u.daily_look_revealed_on == today
-
-
-@pytest.mark.asyncio
-async def test_показ_образа_дня_параллельно_одна_строка(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
-) -> None:
-    # Ревью 14 N-6: read-then-insert инвариант не держал — два параллельных POST давали две
-    # строки. Теперь partial unique index + `ON CONFLICT DO NOTHING`.
-    import asyncio
-
-    uid = await _user(sm, "+79997770113")
-    today = datetime.now(UTC).date()
-    async with sm() as s, s.begin():
-        look = Look(user_id=uid, daily_on=today, kind="daily", tryon_result_key="tryon/ready.jpg")
-        s.add(look)
-        await s.flush()
-        look_id = look.id
-    r1, r2 = await asyncio.gather(
-        api.post("/wardrobe/daily/revealed", headers=_auth(uid)),
-        api.post("/wardrobe/daily/revealed", headers=_auth(uid)),
-    )
-    assert (r1.status_code, r2.status_code) == (204, 204)
-    rows = await _usage_rows(sm, "daily_look_revealed")
-    assert [(r.ref_id, r.calls) for r in rows] == [(look_id, 0)]
 
 
 # ── воркер цепочки ───────────────────────────────────────────────────────────────────────────

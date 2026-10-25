@@ -42,9 +42,8 @@ OTA-обновление прилетает на **канал** (сейчас `p
    «раз в 6 часов, после минуты в фоне, «Секунду, обновляем»».
 
 ⚠️ **Занятость — не формальность.** Применение блокируется, пока открыта примерка (её результат
-НЕ сохраняется на бэке и умрёт вместе с рантаймом — человек заплатит и не увидит ничего), пока в
-чате сделки набран текст, пока в форме отдачи что-то введено, пока летит аплоад и пока сфокусировано
-поле ввода. Заводишь новый экран, где есть что терять, — впиши его в `store/fullScreen.ts`.
+НЕ сохраняется на бэке и умрёт вместе с рантаймом — человек заплатит и не увидит ничего), пока летит
+аплоад и пока сфокусировано поле ввода. Заводишь новый экран, где есть что терять, — впиши его в `store/fullScreen.ts`.
 
 ⚠️ **Само это изменение доехало до людей СТАРЫМ путём** (за два холодных старта): код применения
 едет внутри обновления, и чтобы он заработал, устройство должно уже крутить новый бандл. Так будет
@@ -180,8 +179,7 @@ cd mobile && mv .env /tmp/env_backup
 export EXPO_PUBLIC_API_URL="https://api.swapswap.ru" \
        EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru" \
        EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
-       EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793" \
-       EXPO_PUBLIC_WARDROBE_ENABLED="1"
+       EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793"
 CI=1 eas update --branch production --clear-cache -m "..."
 mv /tmp/env_backup .env
 ```
@@ -220,7 +218,7 @@ mv /tmp/env_backup .env
 iOS-бандле — публиковать нельзя, это 2.3.1 (скрытая функциональность) и риск для аккаунта.
 
 ### ⚠️ Подводный камень: `EXPO_PUBLIC_*` переменные
-Значения `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_WARDROBE_ENABLED`, `EXPO_PUBLIC_YANDEX_MAPKIT_KEY` и т.п. **впекаются в бандл заново на момент `eas update`** — из того окружения, что есть при экспорте. Поэтому технически они меняются по OTA, но:
+Значения `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_YANDEX_MAPKIT_KEY` и т.п. **впекаются в бандл заново на момент `eas update`** — из того окружения, что есть при экспорте. Поэтому технически они меняются по OTA, но:
 1. Это **опасно**: если в `mobile/.env` лежит `EXPO_PUBLIC_DEV_TOKEN` или другой dev-секрет — он утечёт в прод-бандл (такое уже ловили). **Перед `eas update` окружение = чистый прод-набор; dev-секреты из .env убрать.**
 2. Значения должны совпадать с тем, что зашито в текущий билд по смыслу, иначе поведение «поедет».
 
@@ -247,8 +245,8 @@ iOS-бандле — публиковать нельзя, это 2.3.1 (скры
 Разница только в источнике значений, и она обманчива.
 
 **Почему кажется, что сборка защищена.** У всех трёх профилей в [eas.json](../../mobile/eas.json)
-прописан блок `env` с прод-значениями (`EXPO_PUBLIC_API_URL`, `MEDIA_ORIGIN`, `YANDEX_MAPKIT_KEY`,
-`WARDROBE_ENABLED`). Они действительно перекрывают одноимённые строки из `mobile/.env`.
+прописан блок `env` с прод-значениями (`EXPO_PUBLIC_API_URL`, `MEDIA_ORIGIN`, `YANDEX_MAPKIT_KEY`;
+`WARDROBE_ENABLED` убран 25.10: мобилка 2.0 его не читает). Они действительно перекрывают одноимённые строки из `mobile/.env`.
 
 **Где дыра.** Перекрыть можно только то, что объявлено. Переменная, которой в профиле НЕТ, берётся
 из `.env` как ни в чём не бывало. В нашем `.env` это:
@@ -343,8 +341,7 @@ python3 -c "import zipfile;b=zipfile.ZipFile('build/<файл>.apk').read('asset
   export EXPO_PUBLIC_API_URL="https://api.swapswap.ru" \
          EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru" \
          EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
-         EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793" \
-         EXPO_PUBLIC_WARDROBE_ENABLED="1"
+         EXPO_PUBLIC_APPMETRICA_API_KEY="8c561231-e407-4591-b789-bf8710b89793"
   unset EXPO_PUBLIC_DEV_TOKEN
   # боевая линия — версия из app.json (0.1.4 с D-165), без подписи
   CI=1 eas update --branch production --clear-cache --non-interactive -m "..."

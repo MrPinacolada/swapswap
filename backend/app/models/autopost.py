@@ -1,4 +1,4 @@
-"""Автопостинг в Telegram-канал (D-175 образ дня, D-176 сделка Даром).
+"""Автопостинг в Telegram-канал (D-175 образ дня, D-184 образ по знаку).
 
 Спека — `docs/research/tg-autopost-2026-10-07/README.md` §1. Четыре таблицы:
 
@@ -36,9 +36,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
 
-#: D-184: третий вид — рубрика знака. Миграция `a9f2c4e7d1b3` импортирует эти константы (alembic
-#: и так грузит `app.models` ради метаданных), поэтому модель и миграция держат одну строку.
-KIND_CHECK = "kind IN ('daily_look', 'deal_done', 'zodiac_look')"
+#: Виды поста: образ дня (D-175) и рубрика знака (D-184). Посты о сделках Даром (`deal_done`,
+#: D-176) сняты m20 вместе с линией.
+KIND_CHECK = "kind IN ('daily_look', 'zodiac_look')"
 _KIND_CHECK = KIND_CHECK
 #: Условие частичного индекса «один образ на день» (модель и миграция берут одну строку).
 DAILY_LOOK_DAY_WHERE = (
@@ -171,14 +171,8 @@ class AutopostPost(Base, IdCreatedMixin):
     #: обнуляет эту колонку без перерисовки. Действующий креатив поста: `custom_image_key or
     #: image_key` (`service.creative_key`). Перерисовки её не трогают.
     custom_image_key: Mapped[str | None] = mapped_column(String(300))
-    #: Копия фото вещи Даром (`autopost-src/deals/`, приватный бакет): оригинал через 7 дней
-    #: удаляет ретеншн, копия уходит с отказом, удалением аккаунта или через 7 дней без публикации.
-    source_photo_key: Mapped[str | None] = mapped_column(String(300))
     post_look_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("post_looks.id", ondelete="SET NULL")
-    )
-    deal_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("deals.id", ondelete="SET NULL")
     )
     for_date: Mapped[date | None] = mapped_column(Date)
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("1"))
@@ -246,13 +240,6 @@ class AutopostPost(Base, IdCreatedMixin):
             "for_date",
             unique=True,
             postgresql_where=sa_text(DAILY_LOOK_DAY_WHERE),
-        ),
-        # Сделку не постим дважды — и отклонённую тоже.
-        Index(
-            "uq_autopost_posts_deal",
-            "deal_id",
-            unique=True,
-            postgresql_where=sa_text("deal_id IS NOT NULL"),
         ),
         Index("ix_autopost_posts_status_kind", "status", "kind"),
     )

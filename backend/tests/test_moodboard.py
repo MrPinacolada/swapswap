@@ -1287,7 +1287,7 @@ def _prod(**over: object) -> dict[str, object]:
         "jwt_secret": "x" * 40,
         "sms_dev_mode": False,
         "phone_hash_salt": "prod-salt",
-        "item_geo_secret": "y" * 40,
+        "acquisition_ip_hmac_secret": "y" * 40,
         "storage_backend": "s3",
         "s3_access_key": "real-key",
         "s3_secret_key": "real-secret",

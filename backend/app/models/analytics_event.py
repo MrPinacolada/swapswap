@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Index, SmallInteger, String, text
+from sqlalchemy import DateTime, Index, SmallInteger, String, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,9 +29,6 @@ class AnalyticsEvent(Base, IdCreatedMixin):
 
     event_type: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
     session_id: Mapped[str | None] = mapped_column(String(64))  # sha256(token)[:16], not PD
-    # Internal entity references — NOT PD, NOT FKs (must outlive user deletion).
-    item_id: Mapped[int | None] = mapped_column(BigInteger)
-    deal_id: Mapped[int | None] = mapped_column(BigInteger)
     props: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # no PD keys (emit() guard)
     # ── D-183 ──
     # Псевдоним человека; наружу не отдаётся (ни API, ни CRM, ни логи). NULL — строки без

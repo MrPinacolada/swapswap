@@ -209,12 +209,6 @@ export interface ShopWardrobeResponse {
  */
 export type ShopWardrobeEntry = 'feed' | 'favorites' | 'store' | 'wardrobe';
 
-/** Смахнутый товар на полке «Мимо» (05.10; бэк: `schemas/shop.ShopMissedRead`, `GET /shop/missed`). */
-export interface ShopMissed {
-  product: ShopProductCard;
-  /** UTC ISO последнего свайпа влево: окно возврата считается от него, как у вещей. */
-  swiped_left_at: string;
-}
 /** Откуда человек ушёл в магазин (05.10; бэк: `schemas/shop.SHOP_OUT_ENTRIES`): экран товара,
  * открытый одним из четырёх путей, либо кнопка под результатом примерки (`tryon`). Уезжает в
  * событие ухода, чтобы уход из примерки считался отдельно. */
@@ -299,10 +293,6 @@ export interface PostLook {
  *  последнего поста новой пользовательнице (§6.2, п. 1–4). Уезжает в `client:post_look_open`. */
 export type PostLookSource = 'link' | 'deferred' | 'latest';
 
-export interface FavoritesUnseen {
-  count: number;
-}
-
 /** Параметры колоды `GET /shop/feed` — то, что выбирает шторка фильтров (15). */
 export interface ShopFeedQuery {
   position: ShopPosition;
@@ -338,8 +328,3 @@ export interface ShopCardReason {
   thumbs: { url: string; own: boolean }[];
 }
 
-/** `FeedPositionRead` / `FeedPositionIn` бэка. */
-export type ServerFeedPosition = 'main' | 'kids' | 'free';
-
-/** Разовые подсказки (`POST /users/me/hints/{hint}/seen`). */
-export type UserHint = 'shop_switcher' | 'free_disc';

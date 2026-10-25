@@ -13,7 +13,6 @@
         "EXPO_PUBLIC_MEDIA_ORIGIN": "https://uploads.swapswap.ru",
         "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a",
         "EXPO_PUBLIC_APPMETRICA_API_KEY": "8c561231-e407-4591-b789-bf8710b89793",
-        "EXPO_PUBLIC_WARDROBE_ENABLED": "1",
         "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a",
         "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-Xmx4g -XX:MaxMetaspaceSize=1g\""
       }
@@ -25,8 +24,7 @@
         "EXPO_PUBLIC_API_URL": "https://api.swapswap.ru",
         "EXPO_PUBLIC_MEDIA_ORIGIN": "https://uploads.swapswap.ru",
         "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a",
-        "EXPO_PUBLIC_APPMETRICA_API_KEY": "8c561231-e407-4591-b789-bf8710b89793",
-        "EXPO_PUBLIC_WARDROBE_ENABLED": "1"
+        "EXPO_PUBLIC_APPMETRICA_API_KEY": "8c561231-e407-4591-b789-bf8710b89793"
       },
       "android": {
         "buildType": "apk"
@@ -41,7 +39,6 @@
         "EXPO_PUBLIC_MEDIA_ORIGIN": "https://uploads.swapswap.ru",
         "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a",
         "EXPO_PUBLIC_APPMETRICA_API_KEY": "8c561231-e407-4591-b789-bf8710b89793",
-        "EXPO_PUBLIC_WARDROBE_ENABLED": "1",
         "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-Xmx4g -XX:MaxMetaspaceSize=1g\""
       },
       "android": {
@@ -57,8 +54,7 @@
         "EXPO_PUBLIC_API_URL": "https://api.swapswap.ru",
         "EXPO_PUBLIC_MEDIA_ORIGIN": "https://uploads.swapswap.ru",
         "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a",
-        "EXPO_PUBLIC_APPMETRICA_API_KEY": "8c561231-e407-4591-b789-bf8710b89793",
-        "EXPO_PUBLIC_WARDROBE_ENABLED": "1"
+        "EXPO_PUBLIC_APPMETRICA_API_KEY": "8c561231-e407-4591-b789-bf8710b89793"
       }
     }
   },

@@ -33,7 +33,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import AppError, QuotaHit
-from app.core.flags import new_accent_open
 from app.models.enums import (
     AdminAuditAction,
     CreditWallet,
@@ -42,7 +41,6 @@ from app.models.enums import (
 )
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit as TC
-from app.models.user import User
 from app.services import access, analytics, audit_service
 
 _log = logging.getLogger("swap.billing")
@@ -197,16 +195,14 @@ async def _ensure_welcome(session: AsyncSession, s: Settings, user_id: int) -> N
     welcome:{uid} совпадает с бэкфилл-миграцией — второго гранта не будет никогда. У LOOK
     welcome-гранта в журнале нет: бесплатный 1 лук живёт счётчиком users.wardrobe_tryon_used
     (промо-механика D-66, вне ledger'а)."""
-    # 2.0: бесплатная примерка живёт в тарифе, подарка в кошельке нет; 1.x — прежние 3.
-    user = await session.get(User, user_id)
-    in_2_0 = user is not None and new_accent_open(s, user_id=user_id, phone=user.phone)
+    # 2.0: бесплатная примерка живёт в тарифе, подарка в кошельке нет.
     await session.execute(
         pg_insert(TC)
         .values(
             user_id=user_id,
             wallet=CreditWallet.TRYON,
             type=TryonCreditType.WELCOME_GRANT,
-            amount=s.tryon_welcome_credits_2_0 if in_2_0 else s.tryon_welcome_credits,
+            amount=s.tryon_welcome_credits_2_0,
             idempotency_key=f"welcome:{user_id}",
         )
         .on_conflict_do_nothing(index_elements=["idempotency_key"])

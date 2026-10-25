@@ -29,7 +29,8 @@ def _rates_out(r: money.Rates) -> MoneyRatesOut:
         usd_rub_markup_pct=r.usd_rub_markup_pct,
         sms_rub=r.sms_rub,
         fashn_call_rub=r.fashn_call_rub,
-        neuro_pass_rub_est=r.neuro_pass_rub_est,
+        packshot_credits=r.packshot_credits,
+        packshot_rub=r.packshot_rub,
         infra_monthly_rub=r.infra_monthly_rub,
     )
 
@@ -40,13 +41,12 @@ async def money_features(
     session: SessionDep,
     redis: RedisDep,
     months: int = 12,
-    seed: bool = False,
 ) -> MoneyFeaturesOut:
     """Лист «Фичи»: вызовы, рубли, на активного, доля, «впустую», «упёрлись» — по календарным
     месяцам MSK, последняя колонка — текущий (неполный) месяц. `null` = нет данных."""
     s = get_settings()
     rate = await fx.usd_rub(redis, s)
-    grid = await money_monthly.features_grid(session, s, rate, months=months, include_seed=seed)
+    grid = await money_monthly.features_grid(session, s, rate, months=months)
     return MoneyFeaturesOut(
         months=grid.months,
         current_month=grid.current_month,
@@ -103,13 +103,12 @@ async def money_summary(
     session: SessionDep,
     redis: RedisDep,
     month: str | None = None,
-    seed: bool = False,
 ) -> MoneySummaryOut:
     """Лист «Сводка». Без `month` — последний ЗАВЕРШЁННЫЙ месяц (MSK); текущий — только по явному
     выбору, с `partial=true`."""
     s = get_settings()
     rate = await fx.usd_rub(redis, s)
-    out = await money_monthly.summary(session, s, rate, month=month, include_seed=seed)
+    out = await money_monthly.summary(session, s, rate, month=month)
     return MoneySummaryOut(
         month=out.month,
         partial=out.partial,

@@ -3,18 +3,19 @@
 Запуск: `cd backend && .venv/bin/python scripts/autopost_make_templates.py`
 Пишет в `assets/autopost/`: `<key>.png`, `<key>.mask.png`, `<key>.json` для `look-scene` (один
 холст под раскладку пэкшотов, §14), `zodiac-scene` (та же сцена для рубрики знака, D-184 §18.6:
-заголовок не впечатан, вместо него слот `rubric`) и `deal-1`. Детерминирован: тот же код даёт те
+заголовок не впечатан, вместо него слот `rubric`). Детерминирован: тот же код даёт те
 же байты, поэтому перерисовка не меняет sha256 залитых шаблонов (скрипт заливки откажет, если
 дизайн поменялся под старым ключом).
 
 Шаблоны со слотами под каждую вещь (`look-2`, `look-3`, `look-4`, генератор `make_look` с
 `LOOK_LAYOUTS`) сняты 08.10 (§14): в базе их гасит `is_active=false`, из `assets/` они убраны,
-код — в истории git. Путь рендера со слотами на бэке остаётся (сделка, тест геометрии).
+код — в истории git. Путь рендера со слотами на бэке остаётся (тест геометрии). Шаблон поста о
+сделке Даром (`deal-1`) снят вместе с линией 25.10.
 
 Почему генератор, а не экспорт из Figma: тот же приём, что у `marketing/*.py` — вордмарк и токены
 берутся из кода, а не перерисовываются на глаз. Отправная точка — временные шаблоны, которые
 владелец назвал «почти то, что нужно» (07.10): бумага `bg`, вордмарк слева сверху, карточки с
-радиусом 28, крупная строка температур, полароид у сделки.
+радиусом 28, крупная строка температур.
 
 Вордмарк здесь — одна строка `SWAP` чернилами с первой `S`, разрезанной пополам: верх чернила,
 низ малиновый, как в иконке приложения (`mobile/assets/icon.png`; владелец 07.10). Это не
@@ -53,7 +54,6 @@ MASK_TEXT = (0x00, 0xFF, 0xFF)
 MARK_TRACKING = -0.045  # em, как у вордмарка лендинга
 CARD_RADIUS = 28
 FOOTER_TEXT = "все вещи в приложении SWAP"
-DEAL_CAPTION = "нашла новую хозяйку"
 
 
 def font(name: str, size: int) -> ImageFont.FreeTypeFont:
@@ -222,79 +222,6 @@ def make_zodiac_scene(key: str = "zodiac-scene") -> None:
     (OUT / f"{key}.json").write_text(json.dumps(geometry, ensure_ascii=False, indent=2) + "\n")
 
 
-# ── сделка Даром ────────────────────────────────────────────────────────────────────────────
-
-DEAL_FRAME = (170, 210, 910, 1030)  # полароид
-DEAL_PHOTO: Rect = (200, 240, 680, 700)
-DEAL_TEXTS: list[dict[str, Any]] = [
-    {
-        "key": "city",
-        "x": 60,
-        "y": 1075,
-        "w": 960,
-        "h": 90,
-        "font": "unbounded-700",
-        "size": 60,
-        "min_size": 40,
-        "color": hexc(ACCENT_DEEP),
-        "align": "center",
-        "max_lines": 1,
-    },
-    {
-        "key": "category",
-        "x": 60,
-        "y": 1175,
-        "w": 960,
-        "h": 60,
-        "font": "golos-600",
-        "size": 40,
-        "min_size": 30,
-        "color": hexc(INK),
-        "align": "center",
-        "max_lines": 1,
-    },
-    {
-        "key": "days_text",
-        "x": 60,
-        "y": 1255,
-        "w": 960,
-        "h": 44,
-        "font": "golos-400",
-        "size": 28,
-        "min_size": 22,
-        "color": hexc(MUTED),
-        "align": "center",
-        "max_lines": 1,
-    },
-]
-
-
-def make_deal(key: str = "deal-1") -> None:
-    im = Image.new("RGB", (W, H), BG)
-    draw_header(im, "Даром", ACCENT_DEEP)
-    d = ImageDraw.Draw(im)
-    fx0, fy0, fx1, fy1 = DEAL_FRAME
-    d.rounded_rectangle((fx0 - 2, fy0 - 2, fx1 + 2, fy1 + 2), radius=12, outline=LINE, width=2)
-    d.rounded_rectangle(DEAL_FRAME, radius=10, fill=WHITE)
-    cf = font("GolosText_600SemiBold.ttf", 36)
-    d.text(((fx0 + fx1) / 2, 985), DEAL_CAPTION, font=cf, fill=INK, anchor="mm")
-    im.save(OUT / f"{key}.png", optimize=True)
-
-    x, y, w, h = DEAL_PHOTO
-    geometry = {
-        "_note": "Дизайн 07.10.2026 (impeccable, по временному шаблону владельца). Генератор: "
-        "scripts/autopost_make_templates.py. Фото вещи пользовательницы — cover в полароиде.",
-        "kind": "deal_done",
-        "canvas": [W, H],
-        "layouts": {
-            "1": [{"x": x, "y": y, "w": w, "h": h, "radius": 4, "fit": "cover", "bg": hexc(WHITE)}]
-        },
-        "texts": DEAL_TEXTS,
-    }
-    save_mask(im, key, [DEAL_PHOTO], DEAL_TEXTS)
-    (OUT / f"{key}.json").write_text(json.dumps(geometry, ensure_ascii=False, indent=2) + "\n")
-
-
 def save_mask(im: Image.Image, key: str, photos: list[Rect], texts: list[dict[str, Any]]) -> None:
     mask = im.copy()
     md = ImageDraw.Draw(mask)
@@ -309,8 +236,7 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     make_scene()
     make_zodiac_scene()
-    make_deal()
-    print("ok: look-scene, zodiac-scene, deal-1")
+    print("ok: look-scene, zodiac-scene")
 
 
 if __name__ == "__main__":

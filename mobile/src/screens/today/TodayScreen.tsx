@@ -35,7 +35,6 @@ import { ModelPhotoSheet, type ModelPhotoHandle } from '../../components/wardrob
 import { Img } from '../../components/ui/Img';
 import { ItemCard2Sheet, type ItemCard2Handle } from '../wardrobe2/ItemCard2Sheet';
 import { haptics } from '../../lib/haptics';
-import { isNewAccentOffError } from '../../lib/newAccent';
 import { getPushPermission, registerForPush, requestPushPermission } from '../../lib/registerForPush';
 import { shareImageFile } from '../../lib/nativeSharing';
 import { reportLookImage } from '../../lib/reportImage';
@@ -261,8 +260,7 @@ export function TodayScreen() {
           zero_liked: out.wall?.hero_kind !== 'liked',
         });
       }
-    } catch (e) {
-      if (isNewAccentOffError(e)) return;
+    } catch {
       const cached = await readCachedToday();
       if (cached) {
         setData(cached);

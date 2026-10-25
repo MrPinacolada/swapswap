@@ -56,19 +56,6 @@
     "lqip": "data:image/webp;base64,UklGRjoBAABXRUJQVlA4IC4BAABwBQCdASoYABgAPu1oqU+ppiOiKA1RMB2JbACdMuilrwt9bkHjTohNr4+4PuSx9rI+wV+AAP3SqlzpQgPlnoQOmKGpJym+ktyfbshpLHf5HauCZ0z7CJTisMu5vy7IugfDBrITP9yDDXA2Qe035C9/Zko4wRRYjuH5WDS4pz5mq8MyzuYlXAYD1XN7yWjSu0wNU+mkc55tUmEpRGnojA4pmWKbXLPlDr4npx7M61UDxPKb5k+vSO9tkV6qqRAY/Y1U4j3PGsINjSJB6ndrKqnhPRNsdUf5z3AZtIDnWC8+oNxDoOQ0z02iEjoWSNpypwBC4ciAGIAD3tsCr2VLp3oquQAi59L3nunViNsy1yLhj0HVGmF/nfb+B/F8833cdCOTYInXky1R4qKk1gAAAA==",
     "color": "#97645c"
   },
-  "panel-hands": {
-    "w": 1254,
-    "h": 1254,
-    "widths": [
-      400,
-      640,
-      900
-    ],
-    "jpg": 640,
-    "sizes": "(max-width: 760px) calc(100vw - 46px), (max-width: 1100px) calc(50vw - 40px), 390px",
-    "lqip": "data:image/webp;base64,UklGRjwBAABXRUJQVlA4IDABAABwBgCdASoYABgAPu1oqU+ppiOiKA1RMB2JbACdMoR/UvQJWj3ejDSha8AuZP71G4PMEGvXyCJBK6/m62gA/tvnglGi3UpPw+KiJD+bblrxcusKJxKfoonkd0YSmDxjqE/XaQ+pUY+dm73+eEM4uO1NRSgdgiQwsYrrWYDfNitXRsK5Ad3gJ/P5MV99yZWPNEKhjoZ56OXO6i1yR883knj+FCKVappxmk9KY86QxEz0FgBfhBF+soE1D3YE+GvN8IBMkcHTcnKBq7ZMlORwBQTmQnkEkqfN6pRN2ERroOwVE8mnIvHUf7zjlTr1uMhd8wvpyerq4V5Uf+IrwuokbdUAWh8KERhdjr7Ev09uCkOjtWK45oM9p8Mv3gk3qnyHegvkDlWK0TbAMq8RzFiqn4AA",
-    "color": "#90524d"
-  },
   "kids": {
     "w": 1122,
     "h": 1402,
