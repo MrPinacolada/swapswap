@@ -183,7 +183,7 @@ export function Privacy2Screen() {
           />
           <Toggle
             title="Сервисы за рубежом"
-            hint="Нить и распознавание вещей (Anthropic), примерка (fashn.ai), пуши (Google и Apple). Выключишь, и всё это остановится."
+            hint="Нить и распознавание вещей (Anthropic), примерка (fashn.ai), коллаж (Higgsfield), пуши (Google и Apple). Выключишь, и всё это остановится."
             value={c?.trans_border === true}
             disabled={c == null || busy != null}
             onChange={onAbroad}
@@ -191,7 +191,7 @@ export function Privacy2Screen() {
           {!collageOff || c?.mood_face === true ? (
             <Toggle
               title="Моё фото в коллаже"
-              hint="Мудборд с твоим лицом рисует сервис за рубежом. Выключишь, и коллажи будут без тебя."
+              hint="Коллаж с твоим лицом рисует Higgsfield (США). Выключишь, и коллажи будут без тебя."
               value={c?.mood_face === true}
               disabled={c == null || busy != null}
               onChange={onMoodFace}
@@ -251,7 +251,7 @@ export function Privacy2Screen() {
       <ConfirmSheet
         ref={abroadOffRef}
         title="Выключить сервисы за рубежом?"
-        body="Перестанут работать Нить, распознавание вещей, примерка, мудборд и пуши."
+        body="Перестанут работать Нить, распознавание вещей, примерка, коллаж мудборда и пуши."
         note="Шкаф, лента магазинов и мерки останутся. Включить снова можно здесь же."
         primaryLabel="Выключить"
         cancelLabel="Оставить"

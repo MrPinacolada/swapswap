@@ -9,14 +9,15 @@ import { color, font, space } from '../../theme';
 import type { LegalSlug } from '../../types/legal';
 
 /**
- * «Документы» профиля 2.0 (волна 7, холст `ProfileDocs`). Оферта примерок — только там, где
- * примерки продаются в приложении: на iOS кассы нет (Apple 3.1.1), и договора о покупке там тоже нет.
+ * «Документы» профиля 2.0 (волна 7, холст `ProfileDocs`). Оферта (доступ на 30 дней и примерки) —
+ * только там, где их продают в приложении: на iOS кассы нет (Apple 3.1.1), и договора о покупке там
+ * тоже нет.
  */
 const DOCS: { slug: LegalSlug; title: string }[] = [
   { slug: 'tos', title: 'Условия использования' },
   { slug: 'privacy', title: 'Политика обработки данных' },
   { slug: 'pd-consent', title: 'Согласие на обработку персональных данных' },
-  ...(Platform.OS === 'ios' ? [] : [{ slug: 'oferta' as const, title: 'Оферта: примерки' }]),
+  ...(Platform.OS === 'ios' ? [] : [{ slug: 'oferta' as const, title: 'Оферта' }]),
   { slug: 'recsys', title: 'Как работают рекомендации' },
 ];
 

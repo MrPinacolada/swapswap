@@ -302,12 +302,12 @@ def test_out_counter_on_by_default_is_described_in_goal_12() -> None:
         "pd-consent Цель 12": _legal_section("pd-consent", "### Цель 12", "### Цель 13"),
         "privacy §3.12": _legal_section("privacy", "### 3.12.", "### 3.13."),
         "privacy §6.7б": _legal_section("privacy", "### 6.7б.", "### 6.7в."),
-        "recsys §2.2": _legal_section("recsys", "### 2.2.", "## 3."),
+        "recsys §2.1": _legal_section("recsys", "### 2.1.", "### 2.2."),
         "recsys §5": _legal_section("recsys", "## 5.", "## 6."),
     }
     for where, text in sections.items():
         assert counter.search(text), where
-    for where in ("pd-consent Цель 12", "privacy §3.12", "recsys §2.2", "recsys §5"):
+    for where in ("pd-consent Цель 12", "privacy §3.12", "recsys §2.1", "recsys §5"):
         assert no_product.search(sections[where]), where
     for where in ("pd-consent Цель 12", "privacy §6.7б", "recsys §5"):
         assert term.search(sections[where]), where
