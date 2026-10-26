@@ -11,9 +11,21 @@ import { startOnboardingTryon } from '../../api/onboarding';
 import { useAuth } from '../../store/auth';
 import { useOnboarding2 } from '../../store/onboarding2';
 import type { OnboardingTryon } from '../../types/onboarding';
+import { nativeVideo } from '../../lib/nativeVideo';
 import { onWsMessage } from '../../ws/socket';
 
 const WATCH_MS = 5 * 60_000;
+
+/** Кадр готов, видео ещё снимается: вход ждёт его (владелец 26.10: видео — эффект входа). Без
+ *  нативного модуля видео не показать — тогда не ждём. */
+export function videoPending(t: OnboardingTryon | null | undefined): boolean {
+  return (
+    t != null &&
+    t.status === 'ready' &&
+    nativeVideo != null &&
+    (t.video_status === 'queued' || t.video_status === 'rendering')
+  );
+}
 
 export function isTerminal(t: OnboardingTryon | null | undefined): boolean {
   if (t == null) return true;
@@ -33,7 +45,8 @@ export function useTryonWatch(): void {
   useEffect(() => {
     if (lookId == null) return;
     return onWsMessage((msg) => {
-      if (typeof msg.type === 'string' && msg.type.startsWith('look:tryon_') && Number(msg.look_id) === lookId) {
+      const ours = Number(msg.look_id) === lookId;
+      if (typeof msg.type === 'string' && (msg.type.startsWith('look:tryon_') || msg.type === 'look:video_ready') && ours) {
         void refresh();
       }
     });
@@ -44,8 +57,10 @@ export function useTryonWatch(): void {
   // после долгой колоды опроса не было вовсе (сверка 25.10). Возврат из фона перечитывает всегда.
   const watchFrom = useRef<{ key: string; at: number } | null>(null);
   useEffect(() => {
-    if (pollAfter == null || isTerminal(tryon)) return;
-    const key = `${lookId}:${tryon?.attempts ?? 0}`;
+    const video = videoPending(tryon);
+    if (pollAfter == null || (isTerminal(tryon) && !video)) return;
+    // Видео снимается после кадра: у него своё окно опроса.
+    const key = `${lookId}:${tryon?.attempts ?? 0}:${video ? 'video' : 'frame'}`;
     if (watchFrom.current?.key !== key) watchFrom.current = { key, at: Date.now() };
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') void refresh();

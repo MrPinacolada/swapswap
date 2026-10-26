@@ -301,4 +301,7 @@ export interface TryonSaved {
   on_you?: string | null;
   /** «ты в пальто SELA». */
   store: string | null;
+  /** Та же вещь на той же фигуре уже примерена или примеряется (26.10): без списания и без нового
+   *  образа. */
+  reused?: boolean;
 }

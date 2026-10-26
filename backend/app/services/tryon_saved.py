@@ -17,6 +17,7 @@ TRYON → 402 `no_credits`. Бюджет списывается пошагово
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -368,6 +369,42 @@ async def _target(
     return wi, slot, False
 
 
+#: Сколько помним «эта вещь на этой фигуре уже примерена»: дольше месяца образ живёт на полке сам.
+SAME_TTL_SEC: Final = 30 * 86400
+
+
+def _same_key(user_id: int, body: TryonSavedIn, figure_key: str) -> str:
+    """Вещь + фигура. Сменила фото или готовую фигуру — другой ключ, новая примерка законна."""
+    target = (
+        f"p{body.target.product_id}"
+        if body.target.product_id is not None
+        else f"w{body.target.wardrobe_item_id}"
+    )
+    fig = hashlib.sha256(figure_key.encode()).hexdigest()[:16]
+    return f"tryon:same:{user_id}:{target}:{fig}"
+
+
+async def _same_look(
+    session: AsyncSession, redis: Redis, user_id: int, key: str
+) -> Look | None:
+    """Готовая или идущая примерка по ключу. Образ убрали с полки, примерка упала или «Удалить
+    фото» стёрло кадр — повтор законен."""
+    try:
+        raw = await redis.get(key)
+    except Exception:  # noqa: BLE001 — без Valkey просто примеряем заново
+        return None
+    if not raw:
+        return None
+    look = await session.get(Look, int(raw))
+    if look is None or look.user_id != user_id or look.kind != "tryon":
+        return None
+    if look.render_state in ("queued", "rendering"):
+        return look
+    if look.render_state == "ready" and look.tryon_result_key:
+        return look
+    return None
+
+
 async def start(
     session: AsyncSession,
     sm: async_sessionmaker[AsyncSession],
@@ -390,6 +427,14 @@ async def start(
     if await chain.breaker_open(redis):
         raise AppError("tryon_unavailable", "Примерка сейчас недоступна, попробуй позже.", 503)
     src = figure(user, settings)
+    # Та же вещь на той же фигуре уже примерена или примеряется (владелец 26.10: три тапа давали
+    # три платных примерки и три одинаковых образа на полке) — отдаём её, без списания.
+    same = _same_key(user.id, body, src.key)
+    prev = await _same_look(session, redis, user.id, same)
+    if prev is not None:
+        out = await read(session, storage, user_id=user.id, look=prev)
+        out.reused = True
+        return out, False
     if not consent_gate.foreign_allowed(user, "tryon_body", body_key=src.key):
         raise AppError(
             "trans_border_consent_required",
@@ -436,6 +481,8 @@ async def start(
         raise
     with contextlib.suppress(Exception):
         await redis.set(lock, str(look.id), xx=True, ex=chain.SAVED_LOCK_TTL)
+    with contextlib.suppress(Exception):
+        await redis.set(same, str(look.id), ex=SAME_TTL_SEC)
     with contextlib.suppress(Exception):
         await chain.park_charge(redis, look.id, funding.charge, funding.budget_ctx)
     if created:

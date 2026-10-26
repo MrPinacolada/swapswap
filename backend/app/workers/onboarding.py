@@ -99,6 +99,11 @@ async def process_onboarding_tryon(
         await _give_up(user_id, look_id)
         return
     plan, body_key = prepared
+    if settings.onboarding_video_enabled:
+        # Видео — эффект входа: приложение ждёт его на экране ожидания (владелец 26.10). Помечаем
+        # до кадра, иначе между «кадр готов» и постановкой видео был миг, когда сервер про видео
+        # ещё не знал, и приложение уходило на раскрытие без него.
+        await _set_video(look_id, "queued")
     await process_look_tryon(
         SessionFactory,
         storage,
@@ -119,6 +124,7 @@ async def process_onboarding_tryon(
         # Цепочка встала до первого вызова (согласие отозвали между шагами, вещь пропала) —
         # грант не потрачен, возвращаем.
         await _release(user_id)
+        await _set_video(look_id, None)
         return
     # §2.4 п. 6: частичный кадр на входе — сбой и повтор (начало цепочки уже в кэше кадров), а не
     # раскрытие «наполовину одетой» (tester 19.10 M-3). Грант при этом уже потрачен.
@@ -139,22 +145,32 @@ async def process_onboarding_tryon(
     await _maybe_video(user_id, look_id)
 
 
+async def _set_video(look_id: int, state: str | None) -> None:
+    async with SessionFactory() as session, session.begin():
+        await session.execute(update(Look).where(Look.id == look_id).values(video_state=state))
+
+
 async def _maybe_video(user_id: int, look_id: int) -> None:
-    """Видео первого образа (§2.5): только на полном кадре и при включённой настройке. Постановка
-    не удалась — раскрытие остаётся на фото."""
+    """Видео первого образа (§2.5): только на полном кадре и при включённой настройке. Кадра нет —
+    отметка «видео будет» снимается; постановка не удалась — `failed`: приложение не ждёт видео,
+    раскрытие на фото."""
     if not get_settings().onboarding_video_enabled:
         return
     async with SessionFactory() as session:
         look = await session.get(Look, look_id)
-        if look is None or look.render_state != "ready" or look.video_state is not None:
+        if look is None or look.video_state not in (None, "queued"):
+            return
+        if look.render_state != "ready":
+            # Сбой или полукадр: видео не будет, пока повтор не даст полный кадр (он пометит снова).
+            await _set_video(look_id, None)
             return
     try:
         await enqueue.enqueue_look_video(user_id, look_id)
     except Exception:  # noqa: BLE001
         _log.warning("look video enqueue failed look=%s", look_id)
+        await _set_video(look_id, "failed")
         return
-    async with SessionFactory() as session, session.begin():
-        await session.execute(update(Look).where(Look.id == look_id).values(video_state="queued"))
+    await _set_video(look_id, "queued")
 
 
 async def _prepare(

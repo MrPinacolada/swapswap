@@ -233,15 +233,17 @@ async def test_ladder_sign_then_budget_then_d55_then_402(
     assert len(jobs) == 1  # повтор ничего не поставил и не списал
     await _run(sm, mem_storage, vk, jobs[-1])
 
-    second = await _post(api, uid, pid, "stars")
+    # Каждая ступень — другая вещь: ту же на той же фигуре второй раз не примеряем (26.10).
+    second = await _post(api, uid, await _product(sm, mem_storage), "stars")
     assert second.status_code == 202 and second.json()["funding"] == "budget"
     await _run(sm, mem_storage, vk, jobs[-1])
 
-    broke = await _post(api, uid, pid, "feed")
+    third = await _product(sm, mem_storage)
+    broke = await _post(api, uid, third, "feed")
     assert broke.status_code == 402  # приветственного гранта нет, кошелёк пуст
 
     await _wallet(sm, uid, 1, "adj-1")
-    paid = await _post(api, uid, pid, "feed")
+    paid = await _post(api, uid, third, "feed")
     assert paid.status_code == 202 and paid.json()["funding"] == "d55"
     assert jobs[-1][4].startswith("spend:tryon:")  # кошелёк в токене списания
 
@@ -363,6 +365,38 @@ async def test_result_is_a_tryon_look_with_wardrobe_row_and_result(
     await api.post(f"/shop/products/{pid}/skip", headers=h, json={"gesture": "dismiss"})
     async with sm() as s:
         assert await s.scalar(select(func.count()).select_from(ShopSwipeLeft)) == 1
+
+
+async def test_same_item_on_same_figure_is_not_tried_twice(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Владелец 26.10: три тапа «Примерить» на одну вещь давали три платных примерки и три образа.
+    Вторая — та же примерка (идущая или готовая), без списания и без нового образа."""
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Ok())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    uid = await _user(sm, "+79990096017")
+    pid = await _product(sm, mem_storage)
+    first = (await _post(api, uid, pid)).json()
+    running = (await _post(api, uid, pid)).json()  # ещё идёт — та же, а не «уже примеряю»
+    assert running["look_id"] == first["look_id"] and running["reused"] is True
+    assert len(jobs) == 1
+    await _run(sm, mem_storage, vk, jobs[-1])
+    again = await _post(api, uid, pid)
+    assert again.status_code == 200, again.text
+    body = again.json()
+    assert body["look_id"] == first["look_id"] and body["reused"] is True
+    assert body["state"] == "ready" and body["funding"] is None
+    assert len(jobs) == 1
+    async with sm() as s:
+        n = await s.scalar(
+            select(func.count()).select_from(Look).where(Look.user_id == uid, Look.kind == "tryon")
+        )
+    assert n == 1
 
 
 async def test_lock_is_released_with_the_workers_bytes_client(

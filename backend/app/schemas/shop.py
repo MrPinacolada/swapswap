@@ -606,6 +606,10 @@ class ShopWardrobeIn(ShopDecisionIn):
     довесок решения — от `ShopDecisionIn` (S-LOG)."""
 
     entry: ShopWardrobeEntry | None = None
+    #: Кнопка «В шкаф» (владелец 26.10): «эта вещь у меня есть» — вещь уходит в «Мои», сердце
+    #: снимается. Без признака — как раньше: вещь в Шкафу только для образов (так зовёт, например,
+    #: «Собрать с ним образ» из ленты, которому нужен лишь id вещи).
+    mine: bool = False
 
 
 class ShopWardrobeResponse(BaseModel):

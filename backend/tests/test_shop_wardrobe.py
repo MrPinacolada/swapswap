@@ -95,9 +95,7 @@ async def _user(sm: SM, phone: str) -> int:
 
 async def _category(sm: SM) -> None:
     async with sm() as s, s.begin():
-        s.add(
-            Category(key="DRESSES_DRESSES", name="Платья", group_key="DRESSES")
-        )
+        s.add(Category(key="DRESSES_DRESSES", name="Платья", group_key="DRESSES"))
 
 
 async def _store(sm: SM, *, enabled: bool = True) -> int:
@@ -234,6 +232,51 @@ async def test_add_is_idempotent(
     assert first.json() == second.json()
     assert len(await _rows(sm, uid)) == 1
     assert bg_enqueued == [first.json()["wardrobe_item_id"]]
+
+
+async def test_mine_moves_the_item_to_own_and_drops_the_heart(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    bg_enqueued: list[int],
+    shop_on: None,
+    wardrobe_on: None,
+) -> None:
+    """Владелец 26.10: кнопка «В шкаф» = «эта вещь у меня есть» — вещь в «Мои», сердце снято,
+    повтор и добавление системой не заводят второй строки. Без признака — как раньше."""
+    from app.models.shop import ShopFavorite
+    from app.services import wardrobe_service
+
+    uid = await _user(sm, "+79995559011")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _product(sm, mem_storage, store_id)
+    async with sm() as s, s.begin():
+        s.add(ShopFavorite(user_id=uid, product_id=pid, saved_price=2990))
+
+    plain = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid), json={})
+    assert plain.status_code == 200
+    assert (await _rows(sm, uid))[0].source_type is WardrobeSourceType.SHOP_PRODUCT
+
+    r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid), json={"mine": True})
+    assert r.status_code == 200 and r.json()["wardrobe_item_id"] == plain.json()["wardrobe_item_id"]
+    rows = await _rows(sm, uid)
+    assert len(rows) == 1 and rows[0].source_type is WardrobeSourceType.OWN
+    assert rows[0].shop_product_id == pid and rows[0].title == "Платье"  # без названия из фида
+    async with sm() as s:
+        user = await s.get(User, uid)
+        hearts = (await s.scalars(select(ShopFavorite).where(ShopFavorite.user_id == uid))).all()
+        assert user is not None and hearts == [] and not user.own_items_added  # утр не даёт
+        prod = await s.get(ShopProduct, pid)
+        assert prod is not None
+    # Система кладёт тот же товар (образ, Нить) — та же строка, второй магазинной нет.
+    async with sm() as s, s.begin():
+        again, created = await wardrobe_service.add_shop_product(
+            s, mem_storage, user_id=uid, product=prod, max_dim=1200, max_photo_bytes=8_000_000
+        )
+    assert not created and again.id == rows[0].id
+    own = (await api.get("/wardrobe/items?source=own", headers=_auth(uid))).json()
+    assert [it["id"] for it in own] == [rows[0].id]
 
 
 async def test_remove_is_idempotent_and_drops_the_photo(

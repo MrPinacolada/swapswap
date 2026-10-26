@@ -709,7 +709,10 @@ export function ShopFeed2Screen() {
         next.delete(p.id);
         return next;
       });
-      if (out.kind === 'started') follow(p, out.run);
+      if (out.kind === 'started' && out.run.reused && out.run.state === 'ready') {
+        // Уже примерена на этой фигуре (26.10): открываем готовый образ, второй раз не платим.
+        nav.navigate('LookCard2', { lookId: out.run.look_id });
+      } else if (out.kind === 'started') follow(p, out.run);
       else if (out.kind === 'no_credits')
         void showNoCredits(() => void openAccess(nav, { trigger: 'tryon_out' }));
       else if (out.kind === 'busy') showToast('Примерка уже идёт, покажу, как будет готово.');
@@ -931,17 +934,17 @@ export function ShopFeed2Screen() {
       haptics.commit();
       setInWardrobe((prev) => new Set(prev).add(p.id));
       tracker.current.markPlus(p.id, 'heart');
-      addProductToWardrobe(p.id, 'feed')
+      // «В шкаф» = «эта вещь у меня есть» (владелец 26.10): в «Мои», сердце сервер снимает.
+      addProductToWardrobe(p.id, 'feed', decision(p.id, { gesture: 'button' }), true)
         .then((r) => {
           if (r.wardrobe_item_id != null) wardrobeIds.current.set(p.id, r.wardrobe_item_id);
-          // «В шкаф» ставит и сердце (решение 15.10): товар не теряет пуши о цене.
-          if (!saved.has(p.id)) {
-            setSaved((prev) => new Set(prev).add(p.id));
-            return favoriteProduct(p.id, decision(p.id, { gesture: 'button' })).then((count) =>
-              dispatchUnseen({ type: 'server', count }),
-            );
+          if (saved.has(p.id)) {
+            setSaved((prev) => {
+              const next = new Set(prev);
+              next.delete(p.id);
+              return next;
+            });
           }
-          return undefined;
         })
         .catch((e: unknown) => {
           setInWardrobe((prev) => {
@@ -953,7 +956,7 @@ export function ShopFeed2Screen() {
           showToast(shopWardrobeAddError(e instanceof ApiClientError ? e : null));
         });
     },
-    [inWardrobe, saved, decision, dispatchUnseen, showToast, nav],
+    [inWardrobe, saved, decision, showToast, nav],
   );
 
   /** 13д: «Лежит в Шкафу · собери с ним образ» → конструктор с этой вещью. Вещь лежала в Шкафу ещё

@@ -148,8 +148,10 @@ export function addProductToWardrobe(
   id: number,
   entry?: ShopWardrobeEntry,
   signals?: ShopDecisionSignals,
+  /** Кнопка «В шкаф» (владелец 26.10): «эта вещь у меня есть» — в «Мои», сердце снимается. */
+  mine?: boolean,
 ): Promise<ShopWardrobeResponse> {
-  const body = { ...(entry ? { entry } : {}), ...signals };
+  const body = { ...(entry ? { entry } : {}), ...signals, ...(mine ? { mine: true } : {}) };
   return api<unknown>(`/shop/products/${id}/wardrobe`, {
     method: 'POST',
     ...(Object.keys(body).length > 0 ? { body: JSON.stringify(body) } : {}),

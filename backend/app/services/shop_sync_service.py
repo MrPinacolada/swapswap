@@ -66,7 +66,6 @@ from app.models.enums import (
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
-    WardrobeSourceType,
 )
 from app.models.shop import (
     ShopCategoryMap,
@@ -485,7 +484,6 @@ async def _merge_into(session: AsyncSession, loser: ShopProduct, survivor: ShopP
             ~exists().where(
                 ward.user_id == WardrobeItem.user_id,
                 ward.shop_product_id == survivor.id,
-                ward.source_type == WardrobeSourceType.SHOP_PRODUCT,
             ),
         )
         .values(shop_product_id=survivor.id)

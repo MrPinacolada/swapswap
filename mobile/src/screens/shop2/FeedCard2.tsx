@@ -681,8 +681,9 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(20,17,19,0.5)',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingLeft: 24,
-    paddingRight: 92,
+    // По центру экрана (владелец 26.10): отступ справа под колонку значков сдвигал блок влево, а
+    // колонка начинается ниже блока — места хватает и с равными полями.
+    paddingHorizontal: 32,
     paddingBottom: 82,
   },
   tryonTitle: {

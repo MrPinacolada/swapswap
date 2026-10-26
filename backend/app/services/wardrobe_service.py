@@ -162,6 +162,8 @@ async def create_custom_category(
 
 # D-95: допустимые ключи ящиков в пользовательском порядке комода.
 _DRAWER_KEY_RE = re.compile(r"^(TOPS|BOTTOMS|DRESSES|FOOTWEAR|OTHER|c\d+)$")
+
+
 async def get_drawer_order(session: AsyncSession, *, user_id: int) -> list[str]:
     row = await session.get(WardrobeDrawerPref, user_id)
     return list(row.drawer_order) if row is not None else []
@@ -327,11 +329,11 @@ async def shop_products_in_wardrobe(
     """
     if not product_ids:
         return set()
+    # Любая строка с товаром — и магазинная, и её (`OWN` после «В шкаф», 26.10): товар один раз.
     rows = await session.scalars(
         select(WardrobeItem.shop_product_id).where(
             WardrobeItem.user_id == user_id,
             WardrobeItem.shop_product_id.in_(product_ids),
-            WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
         )
     )
     return {i for i in rows if i is not None}
@@ -481,9 +483,7 @@ async def add_own_item(
     # группы («Другое») бесплатных утр не даёт, иначе их добывали бы мусорными снимками.
     if group_key and group_key != "OTHER":
         await session.execute(
-            update(User)
-            .where(User.id == user_id)
-            .values(own_items_added=User.own_items_added + 1)
+            update(User).where(User.id == user_id).values(own_items_added=User.own_items_added + 1)
         )
     # D-115: до этого гардероб не эмитил НИ ОДНОГО события — ни на бэке, ни на клиенте. То есть
     # нельзя было ответить даже на «сколько вещей реально завели» иначе как прямым SQL по
@@ -563,11 +563,12 @@ async def add_shop_product(
     # два тапа подряд читали бы «строки нет» одновременно, и второй падал бы 500-м
     # IntegrityError на `uq_wardrobe_user_shop_product` вместо идемпотентного ответа.
     await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    # Строка с этим товаром любого вида: после «В шкаф» она её (`OWN`, 26.10), и система не
+    # заводит рядом вторую магазинную. Дубль держит лок выше (индекс — только на магазинные).
     existing = await session.scalar(
         select(WardrobeItem).where(
             WardrobeItem.user_id == user_id,
             WardrobeItem.shop_product_id == product.id,
-            WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
         )
     )
     if existing is not None:
@@ -669,6 +670,22 @@ async def add_shop_product(
     return wi, True
 
 
+def claim_shop_item(wi: WardrobeItem) -> bool:
+    """«В шкаф» с экрана товара или из ленты (владелец 26.10): «эта вещь у меня есть» — строка
+    становится её (`OWN`): «Мои», счётчик «Мои N», в образах «Твоя». Ссылка на товар остаётся
+    (кадр, «где взять» не показываем, но магазин в примерке — да). Название — словом категории:
+    у её вещи название уходит в запрос Нити, а название из фида партнёра туда не пускаем (M-1).
+    Бесплатных утр не даёт: `own_items_added` растёт только у снятых самой. `False` — уже её."""
+    from app.services.autopost import wording  # noqa: PLC0415 — цикл импорта через shop_look_card
+
+    if wi.source_type == WardrobeSourceType.OWN:
+        return False
+    word = wording.category_singular(wi.category_key)
+    wi.source_type = WardrobeSourceType.OWN
+    wi.title = (word[:1].upper() + word[1:]) if word else None
+    return True
+
+
 async def remove_shop_product(
     session: AsyncSession,
     storage: StorageProvider,
@@ -687,7 +704,6 @@ async def remove_shop_product(
         .where(
             WardrobeItem.user_id == user_id,
             WardrobeItem.shop_product_id == shop_product_id,
-            WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
         )
         .with_for_update()
     )

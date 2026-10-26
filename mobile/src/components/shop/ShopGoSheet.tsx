@@ -1,8 +1,8 @@
 /**
  * Шторка перехода в магазин 2.0 (13и `FeedGo`, `11-wave2-spec.md` 4.2; решение 15.10: erid не на
  * карточке, а в момент перехода). Миниатюра, бренд, название, цена, «✓ Твой размер M есть»,
- * «Перейти в магазин ↗», куда откроется («Покупка и доставка на finn-flare.ru») и пометка рекламы
- * с рекламодателем и erid. «Перейти» — `POST /out` с входом поверхности и открытие ссылки.
+ * «Перейти в магазин ↗» и мелкая пометка рекламы с рекламодателем и erid (строку «Покупка и
+ * доставка на …» владелец убрал 26.10). «Перейти» — `POST /out` с входом поверхности и открытие ссылки.
  *
  * Открытие шторки пишется отдельно (`client:shop_go_sheet {surface}`, без товара — D-60): это
  * лишний шаг до магазина, и отказ на нём не должен читаться как потеря интереса к вещи.
@@ -143,10 +143,13 @@ export const ShopGoSheet = forwardRef<ShopGoHandle, Props>(function ShopGoSheet(
               <Text style={styles.ctaText}>Перейти в магазин</Text>
               <Ionicons name="arrow-up-outline" size={18} color={color.white} style={styles.arrow} />
             </Pressable>
-            {detail?.destination_host ? (
-              <Text style={styles.where}>{`Покупка и доставка на ${detail.destination_host}`}</Text>
+            {/* Владелец 26.10: под кнопкой одна строка — маркировка рекламы, мелко. Строку «Покупка
+                и доставка на …» убрали. */}
+            {ad ? (
+              <Text style={styles.ad} maxFontSizeMultiplier={1.2}>
+                {ad}
+              </Text>
             ) : null}
-            {ad ? <Text style={styles.ad}>{ad}</Text> : null}
           </>
         ) : null}
       </BottomSheetView>
@@ -180,6 +183,5 @@ const styles = StyleSheet.create({
   },
   ctaText: { fontFamily: font.semibold, fontSize: 16, color: color.white },
   arrow: { transform: [{ rotate: '45deg' }] },
-  where: { marginTop: 10, textAlign: 'center', fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
-  ad: { marginTop: 8, textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: '#4a4046' },
+  ad: { marginTop: 12, textAlign: 'center', fontFamily: font.regular, fontSize: 9, lineHeight: 12, color: color.muted },
 });

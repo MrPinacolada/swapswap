@@ -340,10 +340,19 @@ async def test_tryon_starts_once_and_moves_to_wait(
     # Готовый кадр — шаг раскрытия: выводится из статуса примерки, в состояние его не пишут.
     state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
     assert (state["step"], state["poll_after_ms"] is not None) == ("wait", True)
+    # Кадр готов, видео ещё снимается — всё ещё ожидание, опрос идёт (владелец 26.10: видео —
+    # эффект входа, раскрытие ждёт его).
     async with sm() as s, s.begin():
         look = await s.get(Look, look_id)
         assert look is not None
         look.render_state = "ready"
+        look.video_state = "rendering"
+    state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
+    assert state["step"] == "wait" and state["poll_after_ms"] is not None
+    async with sm() as s, s.begin():
+        look = await s.get(Look, look_id)
+        assert look is not None
+        look.video_state = "ready"
     state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
     assert (state["step"], state["poll_after_ms"]) == ("reveal", None)
 

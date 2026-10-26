@@ -20,7 +20,7 @@ from typing import Final, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.enums import ShopInteractionOutcome, WardrobeSourceType
+from app.models.enums import ShopInteractionOutcome
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.wardrobe_item import WardrobeItem
@@ -80,7 +80,6 @@ async def look_products(session: AsyncSession, look: Look) -> list[int]:
             .join(LookItem, LookItem.wardrobe_item_id == WardrobeItem.id)
             .where(
                 LookItem.look_id == look.id,
-                WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
                 WardrobeItem.shop_product_id.is_not(None),
             )
         )

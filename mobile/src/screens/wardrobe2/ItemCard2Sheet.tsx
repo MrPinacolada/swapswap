@@ -196,7 +196,6 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
     });
   }, [item, dismiss, nav]);
 
-  const cutout = item != null && item.has_cutout && item.bg_status === 'DONE' && item.display_mode === 'AUTO';
   const bucket = item ? bucketOf(item) : null;
   const category = item
     ? [item.category_word ? cap(item.category_word) : null, bucket ? BUCKET_LABEL[bucket].toLowerCase() : null]
@@ -226,7 +225,9 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
             </View>
           </View>
           <View style={styles.plate}>
-            <Img uri={item?.photo} style={styles.fill} contentFit={cutout ? 'contain' : 'cover'} />
+            {/* Целиком и без вырезки (владелец 26.10): плита горизонтальная, а снимок вещи обычно
+                вертикальный — `cover` срезал голову и подол, пока вырезка ещё готовилась. */}
+            <Img uri={item?.photo} style={styles.fill} contentFit="contain" />
           </View>
           <Text style={styles.title}>{item?.title ?? 'Вещь'}</Text>
           <Pressable

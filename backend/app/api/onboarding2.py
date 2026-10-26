@@ -110,7 +110,16 @@ async def get_state(
     # статус примерки и есть «раскрытие». `reveal → done` ставит `POST /onboarding/complete`.
     # Сбой с правом на повтор — ещё ожидание: повтор ставит экран «Пока примеряю» (§2.4 п. 7).
     step = st["step"]
-    if step == "wait" and look is not None and _status(look) in _TERMINAL and not _can_retry(look):
+    # Видео в работе — ещё ожидание: раскрытие ждёт видео (владелец 26.10), и после перезапуска
+    # приложения вход возвращается на экран ожидания, а не на раскрытие без видео.
+    video_pending = look is not None and look.video_state in ("queued", "rendering")
+    if (
+        step == "wait"
+        and look is not None
+        and _status(look) in _TERMINAL
+        and not _can_retry(look)
+        and not video_pending
+    ):
         step = "reveal"
     return OnboardingStateOut(
         required=onboarding2_service.required(user, get_settings()),
@@ -131,8 +140,11 @@ async def get_state(
 
 
 def _poll_after(look: Look | None) -> int | None:
-    if look is None or _status(look) in _TERMINAL:
+    if look is None:
         return None
+    if _status(look) in _TERMINAL:
+        # Кадр готов, видео ещё в работе: приложение ждёт его на экране ожидания (владелец 26.10).
+        return _POLL_FAST_MS if look.video_state in ("queued", "rendering") else None
     age = (datetime.now(UTC) - look.created_at).total_seconds()
     return _POLL_FAST_MS if age < _POLL_FAST_FOR_SEC else _POLL_SLOW_MS
 

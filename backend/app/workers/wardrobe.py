@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
-from app.models.enums import BgStatus, WardrobeSourceType
+from app.models.enums import BgStatus
 from app.models.feature_usage import FeatureUsage
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -99,7 +99,9 @@ async def process_bg_removal(
         # Согласия это не касается: трансграничный гейт выше защищает КВАРТИРУ в кадре, а
         # каталожное фото ПД не несёт — но галочка одна на всю линию, и второго смысла ей здесь
         # не заводим (нет согласия → внешних вызовов нет, точка).
-        from_shop = item.source_type == WardrobeSourceType.SHOP_PRODUCT
+        # По ссылке на товар, а не по виду строки: после «В шкаф» вещь уже её (`OWN`, 26.10), а
+        # кадр всё тот же магазинный — путь пэкшота прежний.
+        from_shop = item.shop_product_id is not None
         skip_paid_packshot = from_shop and item.shop_frame_packshot is not False
         # D-138: расход на чужой ассортимент виден в «Деньгах» ОТДЕЛЬНОЙ строкой (владелец должен
         # понимать, сколько платит за товары магазинов, а не за вещи людей). Различать источники

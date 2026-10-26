@@ -141,29 +141,25 @@ export function ShopProduct2Screen() {
     [saved, dispatchUnseen],
   );
 
-  /** «В шкаф» кладёт в Шкаф и ставит сердце (решение 15.10: товар не теряет пуши о цене). */
+  /** «В шкаф» = «эта вещь у меня есть» (владелец 26.10): вещь уходит в «Мои», сердце сервер снимает —
+   *  пуш «подешевело» про купленную вещь не нужен. */
   const addToWardrobe = useCallback(() => {
     if (!product || busy || inWardrobe) return;
     haptics.commit();
     setBusy(true);
     setInWardrobe(true);
-    addProductToWardrobe(product.id, entry ?? 'wardrobe')
+    addProductToWardrobe(product.id, entry ?? 'wardrobe', undefined, true)
       .then((res) => {
         setInWardrobe(res.in_wardrobe);
         noteWardrobe(product.id, res.in_wardrobe);
-        if (!saved) {
-          setSaved(true);
-          favoriteProduct(product.id)
-            .then((count) => dispatchUnseen({ type: 'server', count }))
-            .catch(() => undefined);
-        }
+        if (saved) setSaved(false);
       })
       .catch((e: unknown) => {
         setInWardrobe(false);
         showToast(shopWardrobeAddError(e instanceof ApiClientError ? e : null));
       })
       .finally(() => setBusy(false));
-  }, [product, busy, inWardrobe, entry, saved, noteWardrobe, dispatchUnseen, showToast]);
+  }, [product, busy, inWardrobe, entry, saved, noteWardrobe, showToast]);
 
   const openSimilar = useCallback(() => {
     if (!product) return;

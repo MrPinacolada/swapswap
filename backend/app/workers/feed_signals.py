@@ -35,7 +35,6 @@ from app.models.enums import (
     ShopPlacement,
     TasteLane,
     TasteSeason,
-    WardrobeSourceType,
 )
 from app.models.new_accent import ShopView
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore, ShopSwipeLeft
@@ -303,7 +302,7 @@ async def _collect_decisions(
             .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)
             .where(
-                WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
+                # Любая строка с товаром: после «В шкаф» она её (`OWN`, 26.10), сигнал тот же.
                 WardrobeItem.shop_product_id.is_not(None),
                 WardrobeItem.created_at >= cutoff,
                 WardrobeItem.user_id.in_(shop_scope),

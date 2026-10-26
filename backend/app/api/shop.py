@@ -548,6 +548,11 @@ async def wardrobe_add(
             fixed=body.fixed if body is not None else None,
             redis=redis,
         )
+    if body is not None and body.mine:
+        # «У меня есть» (владелец 26.10): вещь — её, в «Мои»; сердце снимаем — пуш «подешевело»
+        # про купленную вещь ни к чему.
+        wardrobe_service.claim_shop_item(wi)
+        await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
     await session.commit()
     if created:
         paid = wi.shop_frame_packshot is False  # кадр на модели → пэкшот fashn будет оплачен

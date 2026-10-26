@@ -33,13 +33,16 @@ import { color, font } from '../../theme';
 import type { Fit } from '../../types/onboarding';
 import type { Look } from '../../types/wardrobe';
 import { OnbHeader, RunBar } from './parts';
-import { isTerminal, useTryonWatch } from './useTryonWatch';
+import { isTerminal, useTryonWatch, videoPending } from './useTryonWatch';
 
 type Props = NativeStackScreenProps<Onboarding2ParamList, 'OnbWait'>;
 type Phase = 'fit' | 'birth' | 'hold';
 
 const SLOW_MS = 45_000;
 const FLAT_MS = 90_000;
+/** Видео входа: «Дольше обычного» и предел ожидания (рендер видео у воркера — до 240 с). */
+const VIDEO_SLOW_MS = 60_000;
+const VIDEO_WAIT_MS = 270_000;
 
 function Pulse({ tint }: { tint: string }) {
   const reduce = useReducedMotion();
@@ -66,7 +69,23 @@ export function OnbWaitScreen({ navigation, route }: Props) {
   const showToast = useToast((s) => s.show);
   const state = useOnboarding2((s) => s.state);
   const tryon = state?.tryon ?? null;
-  const ready = tryon != null && isTerminal(tryon) && tryon.status !== 'consent_missing';
+  const frameReady = tryon != null && isTerminal(tryon) && tryon.status !== 'consent_missing';
+  // Видео — эффект входа (владелец 26.10): готовый кадр ждёт видео на этом экране. Не дольше
+  // VIDEO_WAIT_MS: видео не вышло или застряло — раскрытие на фото, а не вечное ожидание.
+  const pendingVideo = videoPending(tryon);
+  const [videoSlow, setVideoSlow] = useState(false);
+  const [videoGaveUp, setVideoGaveUp] = useState(false);
+  useEffect(() => {
+    if (!pendingVideo) return undefined;
+    const slowTimer = setTimeout(() => setVideoSlow(true), VIDEO_SLOW_MS);
+    const giveUpTimer = setTimeout(() => setVideoGaveUp(true), VIDEO_WAIT_MS);
+    return () => {
+      clearTimeout(slowTimer);
+      clearTimeout(giveUpTimer);
+    };
+  }, [pendingVideo]);
+  const waitingVideo = frameReady && pendingVideo && !videoGaveUp;
+  const ready = frameReady && !waitingVideo;
   const [phase, setPhase] = useState<Phase>('fit');
   const [fit, setFit] = useState<Fit>({
     figure: null,
@@ -181,8 +200,9 @@ export function OnbWaitScreen({ navigation, route }: Props) {
   const items = (look?.items ?? []).map((li) => li.item);
   const composition = (tryon?.titles ?? []).join(', ');
 
+  const plaqueTitle = ready ? 'Образ готов' : waitingVideo ? 'Снимаю видео' : 'Примеряю на тебе';
   const statusPlaque = (
-    <View style={styles.plaque} accessibilityLiveRegion="polite" accessibilityLabel={ready ? 'Образ готов' : 'Примеряю на тебе'}>
+    <View style={styles.plaque} accessibilityLiveRegion="polite" accessibilityLabel={plaqueTitle}>
       {/* Стопка как на холсте: первым — её фото, следом вещи образа. */}
       <View style={styles.stack}>
         {[...(modelUrl ? [{ key: 'me', uri: modelUrl }] : []), ...items.map((it) => ({ key: String(it.id), uri: it.photo }))]
@@ -192,7 +212,7 @@ export function OnbWaitScreen({ navigation, route }: Props) {
           ))}
       </View>
       <View style={styles.plaqueText}>
-        <Text style={styles.plaqueTitle}>{ready ? 'Образ готов' : 'Примеряю на тебе'}</Text>
+        <Text style={styles.plaqueTitle}>{plaqueTitle}</Text>
         {composition ? (
           <Text style={styles.plaqueSub} numberOfLines={1}>
             {composition}
@@ -226,7 +246,7 @@ export function OnbWaitScreen({ navigation, route }: Props) {
             ) : (
               <View style={styles.nightStatus}>
                 <Pulse tint={NIGHT.accent} />
-                <Text style={styles.nightStatusText}>Примеряю на тебе</Text>
+                <Text style={styles.nightStatusText}>{waitingVideo ? 'Снимаю видео' : 'Примеряю на тебе'}</Text>
               </View>
             )
           }
@@ -237,8 +257,9 @@ export function OnbWaitScreen({ navigation, route }: Props) {
 
   let holdView: ReactNode = null;
   if (phase === 'hold') {
-    const slow = elapsed > SLOW_MS;
-    const flat = elapsed > FLAT_MS && items.length > 0;
+    // Пока снимается видео — не «Пока вещами»: кадр уже есть, ждём только видео.
+    const slow = waitingVideo ? videoSlow : elapsed > SLOW_MS;
+    const flat = !waitingVideo && elapsed > FLAT_MS && items.length > 0;
     holdView = (
       <Reanimated.View
         entering={FadeIn.duration(450)}
@@ -254,18 +275,24 @@ export function OnbWaitScreen({ navigation, route }: Props) {
             ))}
           </View>
         </View>
-        <Text style={styles.holdTitle}>{flat ? 'Пока вещами' : 'Примеряю на тебе'}</Text>
+        <Text style={styles.holdTitle}>
+          {waitingVideo ? 'Снимаю видео' : flat ? 'Пока вещами' : 'Примеряю на тебе'}
+        </Text>
         <Text style={styles.holdBody}>
-          {flat
-            ? 'Примерка ещё идёт. Как будет готово, покажу на тебе.'
-            : slow
-              ? 'Дольше обычного. Можно закрыть приложение, образ дождётся.'
-              : composition || ' '}
+          {waitingVideo
+            ? slow
+              ? 'Дольше обычного. Можно закрыть приложение, видео дождётся.'
+              : 'Ещё немного, и покажу тебя в образе.'
+            : flat
+              ? 'Примерка ещё идёт. Как будет готово, покажу на тебе.'
+              : slow
+                ? 'Дольше обычного. Можно закрыть приложение, образ дождётся.'
+                : composition || ' '}
         </Text>
         <View style={styles.holdBar}>
-          <RunBar width={180} label="Примерка" />
+          <RunBar width={180} label={waitingVideo ? 'Видео' : 'Примерка'} />
         </View>
-        {flat || elapsed > FLAT_MS ? (
+        {!waitingVideo && (flat || elapsed > FLAT_MS) ? (
           // Не держим на ожидании бесконечно (tester 19.10 M-4): образ дождётся на «Сегодня».
           <Button
             label="Дальше"

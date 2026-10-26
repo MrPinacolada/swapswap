@@ -505,7 +505,7 @@ export function TodayScreen() {
   const stale = offline && cacheAge >= 1;
 
   // Заголовок и строка «почему так» по экрану.
-  let title = 'Сегодня';
+  let title: string | null = 'Сегодня';
   let body: string | null = look?.why ?? null;
   if (stale) {
     title = cacheAge >= 2 ? 'Последний образ' : 'Вчерашний образ';
@@ -550,8 +550,11 @@ export function TodayScreen() {
           canEarn && !wallLineOff ? ' Сними свою вещь, и я снова примерю образ на тебе.' : ''
         }`;
   } else if (screen === 'wall') {
-    // Стена без героини — не сбой: образ вещами и есть сегодняшний ответ.
-    body = `Образ вещами.${look?.why ? ` ${look.why}` : ''}`;
+    // Стена без героини — не сбой: образ вещами и есть сегодняшний ответ. Без заголовка и строки
+    // (владелец 26.10, вариант A): «Сегодня» повторяло вкладку и дату в шапке, кнопки встают
+    // сразу под образом.
+    title = null;
+    body = null;
   } else if (screen === 'empty') {
     title = 'Сегодня';
     body = 'Сфотографируй свою вещь, и я соберу из неё образ.';
@@ -653,7 +656,12 @@ export function TodayScreen() {
             {flat ? (
               <ItemsGrid
                 items={items}
-                style={[styles.flatGrid, { top: insets.top + 72, bottom: sectionH + 48 + 12 + 30 }]}
+                style={[
+                  styles.flatGrid,
+                  { top: insets.top + 72, bottom: sectionH + 48 + 12 + 30 },
+                  // Без заголовка (стена без кадра, вариант A 26.10) сетка доходит до кнопок.
+                  title == null && styles.flatGridTall,
+                ]}
               />
             ) : null}
           </View>
@@ -746,9 +754,11 @@ export function TodayScreen() {
         {heroDate ? (
           <Text style={styles.kicker}>{heroLiked ? `Ты выбрала его ${heroDate}` : heroDate}</Text>
         ) : null}
-        <Text style={[styles.title, rose && styles.roseText]} accessibilityRole="header">
-          {title}
-        </Text>
+        {title ? (
+          <Text style={[styles.title, rose && styles.roseText]} accessibilityRole="header">
+            {title}
+          </Text>
+        ) : null}
         {body ? <Text style={[styles.body, rose && styles.roseText]}>{body}</Text> : null}
 
         {pending ? (
@@ -957,7 +967,7 @@ export function TodayScreen() {
             <Img uri={(heroUrl ?? items[0]?.photo) as string} style={styles.compactThumb} contentFit="cover" />
           ) : null}
           <View style={styles.compactText}>
-            <Text style={styles.compactTitle}>{title.split('\n')[0]}</Text>
+            <Text style={styles.compactTitle}>{(title ?? 'Сегодня').split('\n')[0]}</Text>
             <Text style={styles.compactSub} numberOfLines={1}>
               {/* Холст `TodayScroll`: «Среда, 21 октября · Казань, +6°» — без слова погоды, в строку. */}
               {[dayTitle(data.date), [data.city, data.weather ? tempText(data.weather.temp_c) : null].filter(Boolean).join(', ')]
@@ -1022,6 +1032,7 @@ const styles = StyleSheet.create({
   flatBg: { backgroundColor: '#2b2529' },
   // Холст `TodayFlat`: 300×330 по центру (поля 45 на 390).
   flatGrid: { position: 'absolute', left: 45, right: 45, maxHeight: 330 },
+  flatGridTall: { maxHeight: '100%' },
   shadeTop: {
     position: 'absolute',
     left: 0,
