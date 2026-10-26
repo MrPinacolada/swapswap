@@ -1,6 +1,6 @@
 """TryonCredit — append-only журнал примерок, единственный источник баланса (D-55).
 
-balance(user) = SUM(amount). Зеркало PointsTransaction: никогда не мутируется/не удаляется,
+balance(user) = SUM(amount). Append-only: никогда не мутируется/не удаляется,
 idempotency_key UNIQUE делает каждую мутацию retry-safe (ON CONFLICT DO NOTHING). Отдельное
 пространство advisory-локов от баллов (см. billing_service). Деньги ↔ баллы не пересекаются:
 пакеты примерок НЕ являются баллами, не покупаются баллами и не конвертируются (юр. инвариант

@@ -410,30 +410,7 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
     {
         "client:session_end",
         "client:screen_view",
-        "client:feed_opened",
         "client:tap",
-        "client:tryon_viewed",
-        # §3.3: показ ленты «Сегодня» с её СОСТОЯНИЕМ (`props.state`, плюс `props.count` для
-        # ready). Без него не узнать даже базового распределения состояний — а не зная его, нельзя
-        # судить ни о текстах, ни о пороге отсева. Отдельное событие, а не `screen_view`: экран
-        # открывается и без ленты. Запрошено UX-гейтом 2026-08-25; ПД не несёт (состояние + число).
-        #
-        # Набор `state` на 2026-08-26: ready | deficit | variety | rotation_exhausted | hidden |
-        # weather_exhausted | no_weather | unavailable.
-        #
-        # Старых рядов здесь три, и они означают ровно то, что означали: `ready`, `deficit` и
-        # `no_weather` («флагов нет и погоды нет»). Новые с этой даты — `variety` (шкаф не даёт и
-        # двух разных образов), `rotation_exhausted` (свежие составы кончились), `hidden` (человек
-        # убрал карточку сам) и `unavailable` — последний вообще не состояние ленты, а состояние
-        # связи: запрос слейта упал, и клиент честно говорит об этом вместо вечного скелетона.
-        #
-        # А вот `weather_exhausted` СМЫСЛ СМЕНИЛ, не сменив имени, и по нему ряд разрывается
-        # 2026-08-26: до этой даты под ним лежали вперемешку четыре случая (человек убрал карточку
-        # сам, кончились свежие составы, шкаф не добирает разнообразия, погода действительно всё
-        # срезала), после — только последний. Числа до и после несравнимы, и склеивать их в один
-        # график нельзя: падение `weather_exhausted` в этот день означает не улучшение подбора, а
-        # то, что чужие случаи разъехались по своим рядам.
-        "client:daily_seen",
         # ── Пуши, релиз 1 (D-129) ────────────────────────────────────────────────────────────
         # Вписаны ПЕРВЫМ коммитом, ДО того как мобилка начнёт их слать: незнакомое значение
         # дропается молча и без ошибки (`api/analytics.py`), и именно так уже потерялись
@@ -459,13 +436,6 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # к тапам `push_banner` / `update_banner`: без него доля тапов не считается. `banner` ∈
         # push | update, `action` ∈ primer | settings (только у push). ПД не несёт.
         "client:banner_shown",  # props: {banner, action?}
-        # ⚠️ Сверка 2026-09-07 (P6, code-fixes.md §6.2) - ШЕСТОЙ зафиксированный разъезд после
-        # пяти прежних. `client:ota_reload_failed` мобилка шлёт из
-        # `components/update/OtaReloadHost.tsx`, а список о нём не знал, то есть сервер молча
-        # дропал его в warn. Ценность события для рекламы нулевая, но пока оно дропается, любой
-        # отчёт «сколько событий доехало» врёт, и релизный рассинхрон неотличим от провала
-        # кампании (разрыв №10).
-        "client:ota_reload_failed",
         # Жёсткое OTA-обновление (владелец 12.10, docs/research/analytics-v2-2026-10-12 §8):
         # стадии экрана «Обновляем приложение…». `stage` ∈ shown | applied | timeout | failed |
         # cancelled, `cold` — холодный старт или возврат из фона, `ms` — сколько человек ждал.
@@ -476,26 +446,6 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # (`/analytics/public-batch`, P3), поэтому стоит и здесь, и в
         # CLIENT_PREAUTH_EVENT_ALLOWLIST ниже: авторизованный батч имеет право прислать его же.
         "client:app_open",
-        # ── D-137: главный экран гардероба («Витрина», wardrobe-home-variants.md §7 FR-6) ──────
-        # Показ экрана с его СОСТОЯНИЕМ и наполненностью шкафа. Без него нельзя ответить на
-        # единственный доказанный вопрос ветки — доводит ли экран шкаф до рабочего размера:
-        # `screen_view` знает только «зашли», а вся продуктовая рамка (D-108: медиана 2 вещи,
-        # 39% шкафа — чужое) стоит на РАЗЛИЧИИ своих и всех.
-        #
-        # `state` ∈ empty | seed | filled. `items_bucket` и `own_bucket` ∈ "0" | "1-2" | "3-5" |
-        # "6-11" | "12+" — БАКЕТЫ, а не числа: точное «сколько вещей у этого человека» вместе с
-        # псевдонимом сессии сужает круг до одного аккаунта, а бакет отвечает на вопрос («растёт
-        # ли наполненность») и не идентифицирует.
-        #
-        # `variant` ∈ a | b — какая раскладка главного экрана. A/B-инфраструктуры нет, окна
-        # сравниваются последовательно, поэтому метка обязана приехать ВМЕСТЕ с механикой: без неё
-        # два окна нечем развести задним числом.
-        #
-        # Все четыре ключа проходят денилист (проверено тестом, а не глазами; ловушка — подстрока
-        # `name`, которая уронила бы `group_name` / `item_name`).
-        # props: state, items_bucket, own_bucket, shop_bucket, variant;
-        # с D-170 (variant `b`) ещё segment и looks_bucket.
-        "client:wardrobe_home",
         # D-130: исход СЪЁМКИ при заведении вещи в шкаф (`AddWardrobeSheet.tsx`). Мобилка шлёт с
         # 11.09, а список не знал — три дропа `unknown_event_type` в логах 03–17.09 (разбор
         # 2026-09-17), то есть метрика «камера не открывается» не писалась вовсе.
@@ -519,12 +469,10 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         #   client:shop_filter_applied — применение шторки фильтров; props: {categories, sizes,
         #                                price_max, stores} — ЧИСЛА/булевы, не тексты (фильтр
         #                                «со скидкой» убран владельцем 25.09)
-        #   client:shop_view           — показ ленты Shop/Kids; props: {position, source}
         # ПД не несут; ключи проходят денилист (`position`, `source`, `dwell_ms`).
         "client:shop_card_tap",
         "client:shop_swipe_left",
         "client:shop_filter_applied",
-        "client:shop_view",
         # Карточка образа в колоде Shop (05.10, холст кадры 12–13). Числа, без id (D-60):
         #   client:shop_look_card_shown — показ; props: {own_items, saved_items, shop_items}
         #   client:shop_look_card_tryon — «Примерить в гардеробе»; props: {saved_items_added}
@@ -559,13 +507,9 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # `wardrobe_add_open` и `push_banner`). Схемы props ЗАКРЫТЫЕ — `CLIENT_CLOSED_SCHEMAS`
         # ниже: лишний ключ, пропущенный ключ или значение вне перечисления роняют событие.
         #   client:episode_start — начало захода (выход на передний план); props: {cold: bool}
-        #   client:feed_switch   — переключение ленты; props: {from, to ∈ shop|kids|free,
-        #                          via ∈ header|sheet|chip|cta}. До него было только открытие шторки
-        #                          (`kids_layer_open`), самого переключения не было видно
         #   client:deck_end      — колода кончилась в ЛЮБОЙ ленте; props: {feed ∈ shop|kids|free}
         #                          (`deck_exhausted` есть только у Даром и остаётся как был)
         "client:episode_start",
-        "client:feed_switch",
         "client:deck_end",
         # ── D-183, волна 2 (§4 спеки): события, которых не хватало. Схемы — ниже, закрытые ──────
         #   client:product_open  — открыт полный экран товара Shop; props: {source}. Заменяет
@@ -704,6 +648,8 @@ SERVER_ACTOR_EVENTS = frozenset(
         # Волна 6 (2.7): создание платежа-периода и выданный период — действия человека.
         "access_payment_created",
         "access_period_granted",
+        # Платная упёрлась в бюджет «образа на ней» недели (05 §7, KPI Basic): раз за срок.
+        "budget_soft_hit",
         # Волна 7 (1.4): выключатель «Образ на мне» — её действие, без значения мерок.
         "daily_on_me_toggled",
     }
@@ -717,14 +663,15 @@ SERVER_ACTOR_EVENTS = frozenset(
 # подделки KPI (BA-гейт A3-FR-04).
 CLIENT_PREAUTH_EVENT_ALLOWLIST = frozenset({"client:app_open", "client:screen_view"})
 # Подмножество CLIENT_SCREENS, доступное публичному каналу: ровно три экрана пути до логина.
-# Всё остальное (Feed, Wardrobe, …) человек физически не видит без токена, значит присланное
+# Всё остальное (Today, Wardrobe, …) человек физически не видит без токена, значит присланное
 # оттуда - либо старый клиент, либо заливка мусора.
 CLIENT_PREAUTH_SCREENS = frozenset({"Splash", "Phone", "Code"})
 # props публичного события - фиксированный словарь, а не «всё, кроме ПД». Любой лишний ключ
 # роняет СОБЫТИЕ целиком (не вычищается): вычистка ключа означала бы, что мы приняли строку от
 # клиента, которого не понимаем.
 CLIENT_PREAUTH_PROP_KEYS = frozenset({"screen", "platform"})
-# Реальные route-имена из mobile RootNavigator/TabNavigator (не свободный текст).
+# Реальные route-имена из mobile RootNavigator/TabNavigator2 (не свободный текст). Экраны
+# клиента 1.x (Feed, Favorites, Looks, Onboarding, Profile, ShopStore, ShopFilters) сняты 25.10.
 #
 # ⚠️ Список ОБЯЗАН совпадать с mobile/src/navigation/types.ts: App.tsx шлёт `route.name` как есть,
 # и всё, чего тут нет, молча выбрасывается. Сверен 2026-08-01 — до сверки список был устаревшим
@@ -736,14 +683,9 @@ CLIENT_PREAUTH_PROP_KEYS = frozenset({"screen", "platform"})
 # согласия — то есть ровно тот шаг, который дороже всего.
 CLIENT_SCREENS = frozenset(
     {
-        "Feed",
-        "Favorites",
-        "Profile",
         "EventDetail",
-        "Onboarding",
-        # D-66: гардероб, образы и композер.
+        # D-66: гардероб и композер.
         "Wardrobe",
-        "Looks",
         "LookComposer",
         "ConsentGate",
         "Feedback",
@@ -758,12 +700,8 @@ CLIENT_SCREENS = frozenset(
         "Splash",
         "Phone",
         "Code",
-        # D-0.36: экраны SWAP Shop (08-ui-final §2.3: товар 12, магазин 14, фильтры 15). Заведены
-        # до мобилки — иначе первые сутки после релиза дропались бы как `unknown_screen`, как уже
-        # было со «Swaps» (D-147).
+        # D-0.36: экран товара SWAP Shop (08-ui-final §2.3).
         "ShopProduct",
-        "ShopStore",
-        "ShopFilters",
         # Экран образа из пуша «Новый образ» (07.10).
         "ShopLook",
     }
@@ -772,93 +710,22 @@ CLIENT_SCREENS = frozenset(
 # payment-CTA и чужих профилей — trust-рамка).
 CLIENT_TAP_TARGETS = frozenset(
     {
-        "filter_open",
         # Поиск в ленте магазинов (02.10): лупа в шапке, чип полосы уточнений, разделитель стадии.
         "search_open",
         "refine_open",
         "search_divider_more",
         "search_divider_stay",
+        # Нейтральный CTA анонса события; заведён до кнопки.
         "event_banner",
-        "tryon_open",
         "look_tryon_open",  # §4.1: пилюля «Примерить» в композере образа (та же trust-рамка)
-        "profile_open",
-        # Переключатель слоя SWAP Kids. Мобилка шлёт его с релиза слоя (FeedScreen), а список
-        # не обновили — за неделю 02–09.08 шесть открытий слоя выброшено. Нейтральный
-        # функциональный CTA, в trust-рамку укладывается.
-        "kids_layer_open",
-        # §3.7 (D-107): «Собрать образ с этой вещью» в шторке вещи — вторая точка входа в
-        # конструктор. Без неё шаг «замер» не отличит людей, пришедших этим путём, от тех, кто
-        # дошёл до образов сам, то есть не сможет сказать, окупилась ли правка. Нейтральный
-        # функциональный CTA — в trust-рамку D-60 укладывается (не платёжный, не чужой профиль).
-        "look_build_from_item",
-        # D-115: добавление вещи в гардероб. До него на этот путь не было НИ ОДНОГО события —
-        # нечем отличить «сняла камерой» от «выбрала из галереи» от «импортировала из ленты», то
-        # есть нечем проверить, сработала ли работа над наполнением шкафа (§3.1 wardrobe-core —
-        # единственное узкое место ветки). `props.source`: camera | gallery_single | batch.
+        # D-115: добавление вещи в гардероб. `props.source`: camera | gallery_single | batch.
+        # `wardrobe_add_open` — знаменатель воронки заведения.
         "wardrobe_add_photo",
-        # ⚠️ Сверка 2026-08-25 (по наводке UX-гейта): эти ДВА мобилка шлёт с релиза D-115, а
-        # список их не знал — то есть они дропались молча всё это время. Особенно дорого первое:
-        # `wardrobe_add_open` — ЗНАМЕНАТЕЛЬ воронки заведения, без него «сняли камерой N раз» не
-        # с чем сравнить, а наполнение шкафа — единственное узкое место всей ветки гардероба.
-        # Проверять расхождение надо не по логам («что дропнулось за сутки»), а сверкой списков -
-        # команда в конце набора (переписана в P6: прежняя не видела JSX-пропов).
         "wardrobe_add_open",
-        "wardrobe_drawer_open",
-        # §3.3 «Сегодня». Три точки ленты: открыть предложенный образ, уйти собирать самой,
-        # добавить недостающую вещь из приглашения. Соотношение первых двух — это agency ratio:
-        # если «собрать самой» устойчиво побеждает, автоподбор не резонирует, и чинить надо
-        # генератор, а не вёрстку.
-        "daily_look_open",
-        "daily_compose",
-        "daily_add",
-        # ⚠️ Сверка 2026-08-26 (тем же грепом, что заказан выше): эти ДВА мобилка шлёт с релиза
-        # ленты, а список их не знал — то есть они дропались молча всё это время.
+        # ⚠️ Сверка 2026-09-03 (прод-логи: `drop client:tap: unknown_tap_target (push_banner)`):
+        # плашка — единственный вход в разрешение на уведомления после системного диалога.
         #
-        # `daily_own_open` — тап по СВОЕМУ образу в ленте. Без него у agency ratio нет второго
-        # слагаемого: «собрала сама» меряется не только уходом в конструктор, но и возвратами к
-        # уже собранному, а это как раз оно.
-        #
-        # `daily_pick_model` — переход в выбор фигуры из приглашения под лентой. Приглашение и
-        # заведено ради того, чтобы человек дошёл до своей фигуры вместо средней; без события
-        # проверить, доходит ли, нечем.
-        "daily_own_open",
-        "daily_pick_model",
-        # Кнопка «Собрать» из строки «почему сегодняшнего образа нет» (`dailyEmpty.ts`). Отдельный
-        # таргет от `daily_compose`, и это не дубль: `daily_compose` — обычная строка «Собрать
-        # образ самой» под лентой с карточками, а этот приходит только из пустого состояния, то
-        # есть меряет «ушла собирать сама, потому что нам нечего было предложить». Слить их значит
-        # потерять ровно тот числитель, ради которого замер и заказан.
-        #
-        # Мобилка шлёт его с этой правки; не дописать сюда — значит молча выбрасывать (см. сверку
-        # 2026-08-25 выше: так же тихо дропались `wardrobe_add_open` и `wardrobe_drawer_open`).
-        "daily_empty_compose",
-        # «Повторить» в строке «не получилось загрузить образы на сегодня». Отказ слейта раньше
-        # выглядел как вечная загрузка и не оставлял следа нигде: ни в этом ряду, ни в
-        # `client:daily_seen`. Теперь у него есть и состояние (`state: unavailable`), и тап —
-        # то есть видно, как часто главная поверхность гардероба не открывается и помогает ли
-        # повтор.
-        "daily_retry",
-        # D-125: «Добавить вещь» на полноэкранном анонсе образа дня. Отдельный таргет, а не
-        # `wardrobe_add_open`, и это ровно та правка, ради которой замер вообще чинили: шторка
-        # добавления шлёт `wardrobe_add_open` с ЛЮБОГО входа (таб гардероба, «Избранное», шторка
-        # вещи), поэтому нажатие кнопки анонса в ней растворялось без следа. Числитель к
-        # серверному `daily_look_promo_shown` — здесь.
-        "daily_look_promo_add",
-        # ⚠️ Сверка 2026-09-03 (прод-логи 31.08–03.09: пять `drop client:tap: unknown_tap_target
-        # (push_banner)`). Тот же разъезд, что у `kids_layer_open` и `wardrobe_add_open`: мобилка
-        # шлёт таргет с релиза плашки (`components/push/PushBanner.tsx`), а список о нём не знал.
-        #
-        # Плашка — единственный оставшийся вход в разрешение на уведомления после того, как
-        # системный диалог отработан (iOS показывает его один раз за установку, Android 13
-        # замолкает после двух отказов), поэтому без этого события у неё нет НИКАКОГО замера: ни
-        # сколько раз по ней нажали, ни помогает ли увод в настройки. Нейтральный функциональный
-        # CTA — в trust-рамку D-60 укладывается.
-        #
-        # Сверять расхождение по-прежнему грепом, а не логами. Но команда выше была
-        # ЛОЖНО-ЗЕЛЁНОЙ и её пришлось переписать (P6, code-fixes.md §6.3): она ловила только
-        # одинарные кавычки и пропускала JSX-пропы вида `target="daily_pick_model"`
-        # (`components/wardrobe/TodayStrip.tsx`). Второй строки не было вовсе - именно поэтому
-        # разъезд по ТИПАМ событий (`client:ota_reload_failed`) жил незамеченным:
+        # Сверять расхождение грепом, а не логами (P6, code-fixes.md §6.3; ловить и JSX-пропы):
         #
         #   grep -rhoE "target[:=] ?[\"'][a-z_]+[\"']" mobile/src \
         #     | grep -oE "[a-z_]+[\"']$" | tr -d "\"'" | sort -u
@@ -866,33 +733,11 @@ CLIENT_TAP_TARGETS = frozenset(
         #
         # Первую сверять с этим набором, вторую - с CLIENT_EVENT_ALLOWLIST.
         "push_banner",
-        # D-172: тап «Обновить» на плашке новой версии. До 01.10 плашка тапов не слала вовсе, и
-        # проверить гипотезу владельца («висит всегда — не тыкают») было не на чем.
+        # D-172: тап «Обновить» на плашке новой версии.
         "update_banner",
         "update_wall",  # SWAP 2.0, волна 0 (§1.3): кнопка стены обновления
-        # ── D-137: «Витрина» + сессия разбора (§7 FR-6) ────────────────────────────────────────
-        # Вписаны ПЕРВЫМ коммитом, до того как мобилка начнёт их слать: незнакомый таргет
-        # дропается молча (`api/analytics.py`), и именно так уже терялись `wardrobe_add_open`,
-        # `daily_empty_compose` и `push_banner`.
-        #
-        # `wardrobe_item_open` — тап по вещи в сетке/полосе/колоде (`props.source`:
-        # grid | strip | deck). Один таргет с полем источника, а не три: воронка «увидела вещь →
-        # что-то с ней сделала» читается одним GROUP BY, как у `client:claim_stub`.
-        "wardrobe_item_open",
-        # Вход в сессию разбора («Разобрать») — ЗНАМЕНАТЕЛЬ всей ветки: без него «отдала N вещей»
-        # не с чем сравнить, а разбор и заведён ради моста в ленту.
-        "wardrobe_sort_open",
-        # Решение «Отдаю даром» внутри разбора. Числитель к нему — но считать конверсию моста надо
-        # по ФАКТУ созданного Item (`item_uploaded` с `from_wardrobe`), а не по этому тапу: между
-        # решением и публикацией стоит целая форма черновика, и разница между двумя числами и есть
-        # то, сколько людей на ней отваливается.
-        "wardrobe_sort_give",
-        # ── D-170: гардероб «Образы · Вещи» ────────────────────────────────────────────────────
-        # Переключение сегмента (`props`: from, to, looks — число своих образов). Главный замер
-        # решения: как часто человек уходит с сегмента, открытого по умолчанию. Остальные входы
-        # нового экрана шлют уже известные таргеты с полем `source` (`daily_compose` / header,
-        # `daily_own_open` / looks_grid, `look_build_from_item` / looks_empty).
-        "wardrobe_segment",
+        # Таргеты клиента 1.x (образ дня 1.x, полки и разбор «Отдаю даром», слой Kids, фильтры и
+        # профиль 1.x) сняты 25.10 вместе с ним; старые строки остаются в журнале.
     }
 )
 # Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.
@@ -999,17 +844,6 @@ PRODUCT_OPEN_SOURCES = frozenset(
 CLIENT_TAP_PROPS: dict[str, dict[str, _Rule]] = {
     # D-115: камера, одна из галереи, пачка из галереи.
     "wardrobe_add_photo": {"source": frozenset({"camera", "gallery_single", "batch"})},
-    # D-137: сетка, полоса, колода разбора.
-    "wardrobe_item_open": {"source": frozenset({"grid", "strip", "deck"})},
-    # D-170: входы нового экрана гардероба шлют известные таргеты с полем источника.
-    "daily_compose": {"source": frozenset({"header"})},
-    "daily_own_open": {"source": frozenset({"looks_grid"})},
-    "look_build_from_item": {"source": frozenset({"looks_empty"})},
-    "wardrobe_segment": {
-        "from": frozenset({"looks", "items"}),
-        "to": frozenset({"looks", "items"}),
-        "looks": _COUNT,
-    },
 }
 
 CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
@@ -1027,30 +861,8 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
         }
     ),
     "client:screen_view": PropSchema({"screen": CLIENT_SCREENS}, frozenset({"screen"})),
-    "client:feed_opened": PropSchema({}),
     # Поля сверх `target` — по таргету, `CLIENT_TAP_PROPS`.
     "client:tap": PropSchema({"target": CLIENT_TAP_TARGETS}, frozenset({"target"})),
-    "client:tryon_viewed": PropSchema({}),
-    "client:daily_seen": PropSchema(
-        {
-            "state": frozenset(
-                {
-                    "ready",
-                    "deficit",
-                    "variety",
-                    "rotation_exhausted",
-                    "hidden",
-                    "weather_exhausted",
-                    "no_weather",
-                    "unavailable",
-                    "blocked",
-                    "absent",
-                }
-            ),
-            "count": _COUNT,
-            "own": _COUNT,
-        }
-    ),
     "client:push_primer_shown": PropSchema(
         {
             "trigger": _PUSH_TRIGGERS,
@@ -1072,17 +884,12 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
     "client:push_settings_open": PropSchema(
         {"trigger": _PUSH_TRIGGERS, "step": _SMALL, "cycle": _SMALL, "via": _PUSH_VIA}
     ),
-    # Тип пуша из payload: только те, что сервер шлёт (каталог текстов `push_copy`, там же
-    # трёхчастные `item:moderated:*`, которые прежний шаблон ронял). Новый пуш без строки в
-    # каталоге получил бы запасной текст, так что каталог — полный список.
+    # Тип пуша из payload: только те, что сервер шлёт (каталог текстов `push_copy`). Новый пуш без
+    # строки в каталоге получил бы запасной текст, так что каталог — полный список.
     "client:push_opened": PropSchema({"event_type": push_copy.known_event_types()}),
     "client:push_registered": PropSchema({"platform": frozenset({"android", "ios"})}),
     "client:banner_shown": PropSchema(
         {"banner": frozenset({"push", "update"}), "action": frozenset({"primer", "settings"})}
-    ),
-    # Старые бандлы (до жёсткого OTA 12.10).
-    "client:ota_reload_failed": PropSchema(
-        {"reason": frozenset({"cancelled", "watchdog", "rejected"})}
     ),
     "client:ota_update": _closed(
         {
@@ -1092,17 +899,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
         }
     ),
     "client:app_open": PropSchema({}),
-    "client:wardrobe_home": PropSchema(
-        {
-            "state": frozenset({"empty", "seed", "filled"}),
-            "items_bucket": _WARDROBE_BUCKETS,
-            "own_bucket": _WARDROBE_BUCKETS,
-            "shop_bucket": _WARDROBE_BUCKETS,
-            "looks_bucket": _WARDROBE_BUCKETS,
-            "variant": frozenset({"a", "b"}),
-            "segment": frozenset({"looks", "items"}),
-        }
-    ),
     "client:wardrobe_add_camera": PropSchema(
         {
             "own": _BOOL,
@@ -1130,9 +926,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
             "q": _COUNT,  # число слов остатка запроса, не текст (legal 02.10)
         }
     ),
-    "client:shop_view": PropSchema(
-        {"position": frozenset({"main", "kids"}), "source": frozenset({"open", "switcher"})}
-    ),
     "client:shop_look_card_shown": PropSchema(
         {"own_items": _COUNT, "saved_items": _COUNT, "shop_items": _COUNT}
     ),
@@ -1150,15 +943,6 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
         }
     ),
     "client:episode_start": _closed({"cold": _BOOL}),
-    "client:feed_switch": _closed(
-        {
-            "from": _FEEDS,
-            "to": _FEEDS,
-            # `cta` — кнопки «Открыть SWAP Даром» в конце колоды Shop и «Выйти из SWAP Kids» в
-            # пустой детской ленте (контракт мобильной линии 12.10).
-            "via": frozenset({"header", "sheet", "chip", "cta"}),
-        }
-    ),
     "client:deck_end": _closed({"feed": _FEEDS}),
     # Волна 2 (контракт мобильной линии 12.10). Id товара, магазина, вещи и сделки — нет нигде.
     "client:product_open": _closed({"source": PRODUCT_OPEN_SOURCES}),
@@ -1386,13 +1170,18 @@ CLIENT_SCREENS = CLIENT_SCREENS | frozenset(
     # Волна 7: «Данные и приватность» и «Документы» профиля 2.0 (tester №1).
     | {"Privacy2", "ProfileDocs"}
 )
+# Схема `screen_view` выше собрана на базовом наборе: имя `CLIENT_SCREENS` здесь перепривязано, а
+# схема держит прежний объект. Без пересборки экраны 2.0 проходили проверку типа, но падали в
+# схеме (`schema_bad_value`) у строк с человеком — то есть при включённых ключах D-183 (25.10).
+CLIENT_PROP_SCHEMAS["client:screen_view"] = PropSchema(
+    {"screen": CLIENT_SCREENS}, frozenset({"screen"})
+)
 
 #: Типы, заведённые с D-183: их схема действует и в строке без человека (у них нет старых
 #: клиентов, которых она могла бы сломать).
 CLIENT_CLOSED_TYPES = frozenset(
     {
         "client:episode_start",
-        "client:feed_switch",
         "client:deck_end",
         "client:ota_update",
         "client:product_open",

@@ -133,7 +133,7 @@ async def create_custom_category(
     clean = normalize_custom_name(name)
     if not clean:
         raise AppError("bad_category_name", "Название — буквы и цифры, до 24 символов.", 422)
-    # Сериализация конкурентных созданий одного юзера (ревью 2026-08-15, паттерн points_service):
+    # Сериализация конкурентных созданий одного юзера (ревью 2026-08-15, advisory-лок на человека):
     # без лока двойной тап/ретрай пробивал cap гонкой count-check-then-insert, а дубль имени
     # ловил IntegrityError-500 вместо идемпотентного ответа. READ COMMITTED: SELECT'ы ПОСЛЕ
     # ожидания лока видят всё закоммиченное конкурентом.
@@ -179,7 +179,7 @@ async def set_drawer_order(session: AsyncSession, *, user_id: int, order: list[s
             clean.append(k)
     clean = clean[:32]
     # Гонка первого сохранения (двойной PUT) без лока била в PK IntegrityError → голый 500;
-    # паттерн points_service, как у create/rename выше.
+    # тот же advisory-лок, что у create выше.
     await session.execute(select(func.pg_advisory_xact_lock(user_id)))
     row = await session.get(WardrobeDrawerPref, user_id)
     if row is None:

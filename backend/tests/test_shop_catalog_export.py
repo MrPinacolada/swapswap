@@ -40,7 +40,7 @@ def test_user_links_are_nulled_and_catalogue_is_closed() -> None:
 
 def test_settings_snapshot_has_flags_and_no_addresses() -> None:
     snap = export.settings_snapshot(get_settings())
-    assert "shop_feed_enabled" in snap and "shop_w_size" in snap and "feed_profile_v2" in snap
+    assert "shop_feed_enabled" in snap and "shop_w_size" in snap and "shop_profile_v2" in snap
     assert all(k.startswith(("feed_", "shop_")) for k in snap)
     assert not [k for k in snap if export._SENSITIVE.search(k)]
     json.dumps(snap)  # сериализуется как есть

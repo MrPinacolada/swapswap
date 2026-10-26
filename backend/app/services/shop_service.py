@@ -847,7 +847,7 @@ def _score_expr(
 
 def _explore_positions(s: Settings, limit: int) -> list[int]:
     """ε-слоты страницы: позиции 5, 12, 19… (шаг ⌈1/ε⌉, старт step−2) — та же арифметика, что
-    `feed_deck.explore_pin_positions`. С L12 (аудит 25.09) слоты есть на КАЖДОЙ странице режима
+    была у колоды Даром. С L12 (аудит 25.09) слоты есть на КАЖДОЙ странице режима
     множества, при странице 10 — одна карточка на страницу. Раньше подмес был только на первой, и
     длинная сессия после неё уходила в пузырь."""
     if s.shop_explore_epsilon <= 0 or limit < 2:
@@ -1049,7 +1049,7 @@ async def _smart_explore_rows(
 
 
 def _insert_at[T](rows: Sequence[T], pins: Sequence[T], positions: Sequence[int]) -> list[T]:
-    """Вставка по возрастающим абсолютным позициям — как в `feed_deck.build_deck`: индексы
+    """Вставка по возрастающим абсолютным позициям: индексы
     5, 12, 19… получаются в итоге ровно такими."""
     out = list(rows)
     for pos, row in zip(positions, pins, strict=False):
@@ -1673,7 +1673,7 @@ async def feed(
     # Valkey: множество отданного (H1), кэш профиля, память шторки. None (тесты, вызовы без
     # роутера) — keyset-фолбэк с первой страницы.
     redis: Redis | None = None,
-    # Служебный аккаунт (посевной, модератор) — вне эксперимента холдаута (серверный лог выдачи).
+    # Служебный аккаунт (модератор) — вне эксперимента холдаута (серверный лог выдачи).
     service_account: bool = False,
     # Волна 3 (4.3): лупа стиль-профиля (`style_service.lens_for`), её знак и режим «В твоём
     # направлении». Без них — прежняя сборка.
@@ -1714,7 +1714,7 @@ async def feed(
     # Ф2b: персональная часть — живой профиль линии позиции (детская лента — KIDS_SHOP, K-LEAK).
     # Режим множества читает профиль на сейчас: границы нет, и страница N+1 видит свайпы страницы
     # N. Фолбэку нужен один и тот же скор на всех страницах — профиль заморожен на якорь.
-    live = feed_log.uses_live_profile(feed_log.SURFACE_SHOP, variant, s)
+    live = feed_log.uses_live_profile(variant, s)
     prof: feed_profile.LiveProfile | None = None
     shadow = s.shop_profile_v2 == "shadow" and s.feed_signals_enabled
     if live or shadow:
@@ -1729,7 +1729,6 @@ async def feed(
                     s,
                     user_id=user_id,
                     lane=lane,
-                    surface=feed_profile.SRC_SHOP,
                     now=cur.anchor if keyset else now,
                     until=cur.anchor if keyset else None,
                 )

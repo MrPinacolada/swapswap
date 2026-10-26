@@ -6,7 +6,7 @@
 
 По шагам:
 
-1. Две временные таблицы дня релиза (`models/darom_release.py`).
+1. Три временные таблицы дня релиза (`models/darom_release.py`).
 2. Посевные аккаунты (D-86) мягко удаляются — как `account_service.delete_account`: личные поля,
    согласия, токены, устройства, привязка Telegram.
 3. Вещи, которые у человека на руках, переезжают в Шкаф строкой OWN: ACTIVE, PENDING,
@@ -15,13 +15,17 @@
    KIDS), с фото и без своей строки Шкафа (вещь, опубликованная из Шкафа, там уже есть). Первое
    фото — тем же ключом; в приватный бакет Шкафа его переносит `scripts/darom_purge.py`. Признаки
    вещи (`item_features`) — в `visual_attrs` и `warmth` строки Шкафа.
+   3б. Адресаты разового пуша дня релиза — в `darom_release_notices` (владелицы перенесённых вещей и
+   участницы живых сделок); шлёт `scripts/darom_release_push.py`.
 4. Строки Шкафа: опубликованные и отданные (вещь HANDED_OVER или сделка дошла до «Я отдала»)
    удаляются; FEED_ITEM, полученные по сделке, становятся OWN, остальные FEED_ITEM удаляются.
 5. Посты канала о сделках (`deal_done`, D-176) и их шаблоны удаляются целиком, вместе с
    опубликованными: в канале они остаются, в CRM им больше нечем управлять. Вид снимается из
    CHECK трёх таблиц автопостинга.
 6. Ключи S3, которые после дропа никому не принадлежат, — в `darom_purge_keys` для скрипта.
-7. Строки вкуса детской линии Даром (`KIDS_DAROM`) удаляются.
+7. Вкус, накопленный на Даром, удаляется: детская линия `KIDS_DAROM`, строки подложки живого
+   профиля без `@shop` и база источника `darom`, срезы вкуса категорий до осени 2026 (Shop вышел
+   24.09.2026; осенний срез смешанный и остаётся).
 8. Дроп колонок, таблиц и типов Даром.
 
 Живые сделки исчезают вместе с таблицами: баллов больше нет, возвращать холды некуда (решение 4).
@@ -53,6 +57,8 @@ _UNDER_DEAL = ("PENDING_ACCEPTANCE", "RESERVED")
 _GONE_DEALS = ("GIVER_CONFIRMED", "COMPLETED", "DISPUTED")
 #: Сделка, по которой вещь у получательницы.
 _RECEIVED_DEALS = ("GIVER_CONFIRMED", "COMPLETED")
+#: Живая сделка на день релиза: её участницы получают разовый пуш (шаг 2 п. 4).
+_LIVE_DEALS = ("REQUESTED", "AGREED", "GIVER_CONFIRMED", "DISPUTED")
 
 _ATTR_AXES = (
     "color_primary",
@@ -179,6 +185,20 @@ def upgrade() -> None:
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
     )
+    op.create_table(
+        "darom_release_notices",
+        sa.Column(
+            "user_id",
+            sa.BigInteger(),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            primary_key=True,
+        ),
+        sa.Column("kind", sa.String(8), nullable=False),
+        sa.Column("sent_at", sa.DateTime(timezone=True)),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+    )
 
     # ── 2. Посевные аккаунты ─────────────────────────────────────────────────────────────────
     seeds = "SELECT id FROM users WHERE is_seed"
@@ -254,6 +274,28 @@ def upgrade() -> None:
             ),
             {"i": r["id"], "w": wardrobe_id, "u": r["owner_id"], "k": r["photo_key"]},
         )
+
+    # ── 3б. Адресаты пуша дня релиза (шаг 2 п. 4) ────────────────────────────────────────────
+    # До дропа `deals`: потом участниц живых сделок не найти. Владелицы перенесённых вещей —
+    # `items` («вещи в Шкафу»), остальные участницы живых сделок — `closed`.
+    bind.execute(
+        sa.text(
+            "INSERT INTO darom_release_notices (user_id, kind) "
+            "SELECT DISTINCT user_id, 'items' FROM darom_item_transfers "
+            "ON CONFLICT (user_id) DO NOTHING"
+        )
+    )
+    bind.execute(
+        sa.text(
+            "INSERT INTO darom_release_notices (user_id, kind) "
+            "SELECT DISTINCT p.uid, 'closed' FROM ("
+            f"  SELECT giver_id AS uid FROM deals WHERE status::text IN ({_in(_LIVE_DEALS)}) "
+            f"  UNION SELECT receiver_id FROM deals WHERE status::text IN ({_in(_LIVE_DEALS)})"
+            ") p JOIN users u ON u.id = p.uid "
+            "WHERE u.deleted_at IS NULL AND NOT u.is_seed "
+            "ON CONFLICT (user_id) DO NOTHING"
+        )
+    )
 
     # ── 4. Строки Шкафа, завязанные на Даром ─────────────────────────────────────────────────
     gone = bind.execute(
@@ -335,9 +377,29 @@ def upgrade() -> None:
         )
     )
 
-    # ── 7. Вкус детской линии Даром ──────────────────────────────────────────────────────────
+    # ── 7. Вкус, накопленный на Даром ────────────────────────────────────────────────────────
     for table in ("user_feature_taste", "user_category_taste", "user_store_taste"):
         bind.execute(sa.text(f"DELETE FROM {table} WHERE lane = 'KIDS_DAROM'"))  # noqa: S608
+    # Подложка живого профиля: признак Shop хранится с суффиксом `@shop`, без него — решения Даром;
+    # база источника `darom` — тоже его. Иначе их «наблюдалось» и дальше двигало бы ленту Shop.
+    bind.execute(
+        sa.text(
+            "DELETE FROM user_feature_taste WHERE feature NOT IN ('_base', '_lane', '_dwell') "
+            "AND feature NOT LIKE '%@shop'"
+        )
+    )
+    bind.execute(
+        sa.text("DELETE FROM user_feature_taste WHERE feature = '_base' AND value = 'darom'")
+    )
+    # Срезы вкуса категорий до осени 2026 собраны только на Даром: Shop вышел 24.09.2026, внутри
+    # осеннего захода (`TasteSeason`: зима N — декабрь N…февраль N+1). Осенний срез смешанный и
+    # остаётся: разделить его по источнику нечем.
+    bind.execute(
+        sa.text(
+            "DELETE FROM user_category_taste WHERE season_year < 2026 "
+            "OR (season_year = 2026 AND season IN ('SPRING', 'SUMMER'))"
+        )
+    )
 
     # ── 8. Дроп ──────────────────────────────────────────────────────────────────────────────
     # Колонки со ссылками на таблицы Даром — первыми: вместе с ними уходят их ключи и индексы.

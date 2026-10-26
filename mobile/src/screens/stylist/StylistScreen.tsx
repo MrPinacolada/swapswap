@@ -98,6 +98,7 @@ import { useToast } from '../../store/toast';
 import { sendWs } from '../../ws/socket';
 import { color, font } from '../../theme';
 import type { StylistChip, StylistContext, StylistLook, StylistMehReason, StylistMessage } from '../../types/stylist';
+import type { PhotoFile } from '../../types/photo';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 const VIEW_EVERY_MS = 30_000;
@@ -129,6 +130,9 @@ export function StylistScreen() {
   const [text, setText] = useState('');
   const [context, setContext] = useState<StylistContext | null>(route.params?.context ?? null);
   const [photo, setPhoto] = useState<{ uri: string; id: string } | null>(null);
+  // Кадр последнего вопроса с фото — для чипа «Добавить вещь в Шкаф» под ответом.
+  const pickedFile = useRef<PhotoFile | null>(null);
+  const sentFile = useRef<PhotoFile | null>(null);
   const [uploading, setUploading] = useState(false);
   const [menuFor, setMenuFor] = useState<number | null>(null);
   const [mehFor, setMehFor] = useState<{ answerId: number; n: number } | null>(null);
@@ -345,6 +349,7 @@ export function StylistScreen() {
       photoId: photo?.id,
       photoUri: photo?.uri,
     });
+    if (photo) sentFile.current = pickedFile.current;
     setText('');
     setPhoto(null);
     setContext(null);
@@ -359,7 +364,11 @@ export function StylistScreen() {
         else
           nav.navigate('Tabs', {
             screen: 'Wardrobe',
-            params: { addSeq: Date.now() },
+            // «Добавить вещь в Шкаф» под ответом на фото — с этим же кадром (сверка 25.10).
+            params: {
+              addSeq: Date.now(),
+              ...(chip.id === 'add_photo_item' && sentFile.current ? { addPhoto: sentFile.current } : {}),
+            },
           });
         return;
       }
@@ -385,6 +394,7 @@ export function StylistScreen() {
       setUploading(true);
       try {
         const up = await uploadStylistPhoto(file);
+        pickedFile.current = file;
         setPhoto({ uri: file.uri, id: up.photo_id });
       } catch (e) {
         showToast(e instanceof ApiClientError ? e.message : 'Фото не загрузилось. Попробуй ещё раз.');

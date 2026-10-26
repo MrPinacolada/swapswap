@@ -1,8 +1,7 @@
-"""«Сегодня» SWAP 2.0 (волна 1, `08-wave1-spec.md` §5). За флагом 2.0; посеву закрыт префиксом
-`/today` (`deps._SEED_FORBIDDEN_PREFIXES`).
+"""«Сегодня» SWAP 2.0 (волна 1, `08-wave1-spec.md` §5).
 
-Рендер при открытии, один в сутки, кэш на день (05 §2, рычаг 4). Старый `GET /wardrobe/daily`
-людям 2.0 рендер не ставит — только этот путь, со счётчиком открытий, стеной и выключателем.
+Рендер при открытии, один в сутки, кэш на день (05 §2, рычаг 4): только этот путь, со счётчиком
+открытий, стеной и выключателем (выдача 1.x `GET /wardrobe/daily` снята 25.10).
 """
 
 from __future__ import annotations
@@ -124,7 +123,7 @@ async def open_today(
             shop_slot=shop_slot,
         )
     wall = None
-    if st.screen == "wall":
+    if st.screen in ("wall", "liked"):
         hero = st.hero
         wall = TodayWall(
             hero_look_id=hero.id if hero else None,
@@ -136,7 +135,10 @@ async def open_today(
             hero_kind=None
             if hero is None
             else ("onboarding" if hero.kind == "onboarding" else "liked"),
-            can_earn=(user.own_items_added or 0) < entitlements.OWN_ITEM_OPENINGS_MAX,
+            # Своя вещь даёт утро только бесплатным; у платной упор — в бюджет недели.
+            can_earn=st.screen == "wall"
+            and (user.own_items_added or 0) < entitlements.OWN_ITEM_OPENINGS_MAX,
+            next_at=st.budget_next_at,
         )
     return TodayOut(
         date=st.day,

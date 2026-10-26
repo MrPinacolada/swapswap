@@ -51,7 +51,7 @@ class Feedback(Base, IdCreatedMixin):
     # Set when → DONE; anchors the retention purge (workers/retention.purge_feedback).
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # D-128: до какого ответа команды обращение прочитано. ID реплики, а не время — прецедент
-    # D-110 (`Deal.giver_read_up_to`): индекс `ix_feedback_reply_feedback_id (feedback_id, id)`
+    # D-110 (отметки прочтения): индекс `ix_feedback_reply_feedback_id (feedback_id, id)`
     # уже есть, порядок ответов тоже по `id`, и совпасть два `id` не могут (в отличие от
     # `created_at`). Не FK — знак не должен откатываться назад из-за удаления строки.
     #

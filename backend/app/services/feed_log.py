@@ -28,8 +28,9 @@ user_id и аналитики с псевдонимом, быть не долж�
 позиции — технические поля Цели 13: в журнале они NULL-яются через 14 дней.
 
 Холдаут. Плечо — детерминированный hash(uid) по `feed_holdout_pct` (по умолчанию 0: маршрутизация
-построена, эксперимент стартует в волне B). Служебные аккаунты (посевные, модераторы) — вне
-эксперимента (`excl`), в Kids холдаута нет (switchback по сессиям).
+построена, эксперимент стартует в волне B). Служебные аккаунты (модераторы) — вне эксперимента
+(`excl`), в Kids холдаута нет (switchback по сессиям). Лента одна — Shop: колода Даром и её поток
+сняты 25.10.
 """
 
 from __future__ import annotations
@@ -51,7 +52,6 @@ from app.models.enums import TasteLane
 
 _log = logging.getLogger(__name__)
 
-SURFACE_DAROM: Final = "darom"
 SURFACE_SHOP: Final = "shop"
 
 VARIANT_HOLDOUT: Final = "v1"
@@ -64,8 +64,8 @@ _PROP = "_prop"
 
 
 def meta_key(user_id: int, stream: str) -> str:
-    """Хэш меты отданных страниц одного потока выдачи человека. Поток — лента и режим:
-    `darom` / `kids` у колоды Даром (`feed_deck.lane_of`), `shop_main` / `shop_kids` у Shop."""
+    """Хэш меты отданных страниц одного потока выдачи человека. Поток — режим ленты Shop:
+    `shop_main` / `shop_kids`."""
     return f"feed:log:meta:{user_id}:{stream}"
 
 
@@ -73,9 +73,9 @@ def shop_stream(position: str) -> str:
     return f"shop_{position}"
 
 
-#: Все потоки выдачи (удаление аккаунта сносит их разом). Имена колоды Даром — `feed_deck.LANE_*`
-#: (здесь строками: `feed_deck` сам импортирует этот модуль).
-ALL_STREAMS: Final = ("darom", "kids", shop_stream("main"), shop_stream("kids"))
+#: Все потоки выдачи (удаление аккаунта сносит их разом). Потоки колоды Даром (`darom`, `kids`)
+#: ушли 25.10; их мета истекает сама по `feed_log_meta_ttl_sec`.
+ALL_STREAMS: Final = (shop_stream("main"), shop_stream("kids"))
 
 
 # ── Холдаут ─────────────────────────────────────────────────────────────────────────────────
@@ -89,11 +89,11 @@ def holdout_bucket(user_id: int) -> int:
 
 
 def variant_for(user_id: int, *, lane: TasteLane, service: bool, s: Settings) -> str:
-    """Плечо эксперимента для линии. Холдаут (`v1`) получает политику v1 после исправлений Ф0
-    (`feed_deck.deck_score_v1`), остальные — `v2` (живой профиль там, где он включён флагом).
+    """Плечо эксперимента для линии. Холдаут (`v1`) получает выдачу без персональной части
+    живого профиля, остальные — `v2` (живой профиль там, где он включён флагом).
 
     - Kids: холдаута нет (план §Kids п.10: switchback по сессиям), всегда `v2`;
-    - служебные аккаунты (посевные, модераторы): `excl` — их решения в анализ не идут, а выдача у
+    - служебные аккаунты (модераторы): `excl` — их решения в анализ не идут, а выдача у
       них та же, что у `v2`."""
     if lane is not TasteLane.ADULT:
         return VARIANT_TREATMENT
@@ -104,11 +104,10 @@ def variant_for(user_id: int, *, lane: TasteLane, service: bool, s: Settings) ->
     return VARIANT_TREATMENT
 
 
-def uses_live_profile(surface: str, variant: str, s: Settings) -> bool:
+def uses_live_profile(variant: str, s: Settings) -> bool:
     """Читает ли выдача этого плеча персональную часть живого профиля (режим `on` флага ленты и
     не холдаут). `shadow` профиль считает, но выдачу не меняет."""
-    mode = s.feed_profile_v2 if surface == SURFACE_DAROM else s.shop_profile_v2
-    return s.feed_signals_enabled and mode == "on" and variant != VARIANT_HOLDOUT
+    return s.feed_signals_enabled and s.shop_profile_v2 == "on" and variant != VARIANT_HOLDOUT
 
 
 def policy_version(surface: str, *, live: bool, s: Settings, style: str | None = None) -> str:
@@ -326,7 +325,6 @@ async def forget(redis: Redis | None, user_id: int, streams: Sequence[str]) -> N
 
 __all__ = [
     "ALL_STREAMS",
-    "SURFACE_DAROM",
     "SURFACE_SHOP",
     "VARIANT_EXCLUDED",
     "VARIANT_HOLDOUT",

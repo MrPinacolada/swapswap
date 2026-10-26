@@ -561,10 +561,8 @@ def test_epoch_norms_are_split_by_ui(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     deck = Ev(**base)  # type: ignore[arg-type]
     vertical = Ev(**{**base, "ui": "vertical"})  # type: ignore[arg-type]
-    darom = Ev(**{**base, "src": feed_profile.SRC_DAROM})  # type: ignore[arg-type]
     # С релизом 2.0 лента магазинов только вертикальная: колодные строки в нормы не идут.
     assert feed_profile.in_epoch(vertical) and not feed_profile.in_epoch(deck)
-    assert feed_profile.in_epoch(darom)
 
 
 def test_coec_reads_deep_buckets_without_the_deck_tail() -> None:

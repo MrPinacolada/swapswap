@@ -6,6 +6,7 @@
  * рисует. Офлайн — последний ответ из кэша (9е). Готовность примерки — сокет, опрос — страховка.
  */
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
@@ -61,6 +62,8 @@ import type { OfferTrigger } from '../../types/features';
 import { color, dur, easeOut, font } from '../../theme';
 import type { TodayOut } from '../../types/today';
 import { onWsMessage } from '../../ws/socket';
+import { RevealVideo } from '../../components/onboarding2/RevealVideo';
+import { nativeVideo } from '../../lib/nativeVideo';
 import { ItemsGrid } from './ItemsGrid';
 import { TodayLookSection } from './TodayLookSection';
 import { TodayNotQuiteSheet, type TodayMehReason } from './TodayNotQuiteSheet';
@@ -73,6 +76,8 @@ import { openAccess as openAccessFor } from '../../lib/accessOpen';
 const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 const POLL_MS = 8000;
 const POLL_FOR_MS = 3 * 60_000;
+/** Образ недели, чьё видео уже сыграло: видео играет один раз за образ (холст 9и). */
+const WEEK_VIDEO_SEEN_KEY = 'today:week_video_seen';
 
 const WEEKDAYS = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
 const MONTHS = [
@@ -294,6 +299,32 @@ export function TodayScreen() {
   const lookId = look?.look.id ?? null;
   const pending = look?.tryon === 'pending';
 
+  // Видео образа недели (владелец 26.10: «так же, как видео на онбординге»): поверх кадра, без
+  // звука, один раз за образ. Адрес фиксируется на первом показе: presign меняется на каждой
+  // перечитке, и новый адрес пересоздал бы плеер — видео играло бы заново.
+  const weekVideoLive =
+    look?.kind === 'week' && look.tryon === 'ready' && nativeVideo != null ? look.video_url : null;
+  const [weekVideo, setWeekVideo] = useState<{ id: number; url: string } | null>(null);
+  useEffect(() => {
+    if (lookId == null || weekVideoLive == null || weekVideo?.id === lookId) return undefined;
+    let alive = true;
+    void (async () => {
+      let seen: string | null = null;
+      try {
+        seen = await AsyncStorage.getItem(WEEK_VIDEO_SEEN_KEY);
+      } catch {
+        // Памяти нет — покажем: лишний раз сыгранное видео лучше пропавшего.
+      }
+      if (alive && seen !== String(lookId)) setWeekVideo({ id: lookId, url: weekVideoLive });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [lookId, weekVideoLive, weekVideo?.id]);
+  const onWeekVideoPlay = useCallback(() => {
+    if (lookId != null) void AsyncStorage.setItem(WEEK_VIDEO_SEEN_KEY, String(lookId)).catch(() => undefined);
+  }, [lookId]);
+
   // Показ образа — один раз на образ (знаменатель доли образов дня с вещью магазина, §5.4).
   useEffect(() => {
     if (!look || offline || trackedLook.current === look.look.id) return;
@@ -330,6 +361,14 @@ export function TodayScreen() {
       clearInterval(t);
     };
   }, [pending, lookId, load]);
+
+  // Видео недели приходит позже кадра: воркер шлёт `look:video_ready`.
+  useEffect(() => {
+    if (lookId == null || look?.kind !== 'week') return undefined;
+    return onWsMessage((msg) => {
+      if (msg.type === 'look:video_ready' && Number(msg.look_id) === lookId) void load(true);
+    });
+  }, [lookId, look?.kind, load]);
 
   const surfaceKind = look?.kind ?? 'daily';
 
@@ -436,7 +475,8 @@ export function TodayScreen() {
   const items = (look?.look.items ?? []).map((li) => li.item);
   const onHer = look?.tryon === 'ready' && look.look.tryon_result_url != null && !offline;
   const offlineFrame = offline && look?.look.tryon_result_url != null;
-  const wallHero = screen === 'wall' ? data.wall?.hero_url ?? null : null;
+  // Героиня из любимых — на стене бесплатной и у платной с выбранным бюджетом недели (`liked`).
+  const wallHero = screen === 'wall' || screen === 'liked' ? data.wall?.hero_url ?? null : null;
   // На стене с героиней кадр — её любимый образ, а не сегодняшний: жалоба и подпись — про него.
   const heroLookId = wallHero ? data.wall?.hero_look_id ?? null : lookId;
   const heroDate = wallHero && data.wall?.hero_date ? dayMonth(data.wall.hero_date) : null;
@@ -487,6 +527,18 @@ export function TodayScreen() {
       : 'Сфотографируйся в полный рост, и образы будут на тебе.';
   } else if (screen === 'week') {
     title = 'На выходные';
+  } else if (screen === 'liked') {
+    // Бюджет «образа на ней» на неделю выбран (07 §2.3): кадр из любимых без кассы и день, когда
+    // образы на ней вернутся.
+    const back = data.wall?.next_at
+      ? `Новые образы на тебе снова с ${dayMonth(data.wall.next_at)}.`
+      : 'Новые образы на тебе в этом сроке закончились.';
+    if (wallHero) {
+      title = heroLiked ? 'Из любимых' : 'Твой первый образ';
+      body = `Образ на сегодня собран вещами, он внизу. ${back}`;
+    } else {
+      body = `Образ вещами. ${back}`;
+    }
   } else if (screen === 'wall' && wallHero) {
     // ux + impeccable 19.10: прошлый кадр под «Сегодня» без пояснения читается как сбой; первая
     // фраза связывает кадр с полосой, вторая (её прячет «Не сейчас») ведёт к бесплатному утру.
@@ -518,7 +570,10 @@ export function TodayScreen() {
     !offline &&
     look != null &&
     !pending &&
-    (screen === 'day' || screen === 'week' || screen === 'no_photo_later' || (screen === 'wall' && heroUrl == null));
+    (screen === 'day' ||
+      screen === 'week' ||
+      screen === 'no_photo_later' ||
+      ((screen === 'wall' || screen === 'liked') && heroUrl == null));
   // 8г (без фото, 4-й день) — с «Как тебе?», хотя на холсте только строка про фото: владелец 19.10
   // («а кнопки нравится не нравится?») — реакция нужна и образу вещами.
 
@@ -579,6 +634,9 @@ export function TodayScreen() {
         {heroUrl ? (
           <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale: zoom }] }]}>
             <Img uri={heroUrl} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={{ top: '18%' }} />
+            {weekVideo != null && !wallHero && weekVideo.id === lookId ? (
+              <RevealVideo url={weekVideo.url} onPlay={onWeekVideoPlay} />
+            ) : null}
           </Animated.View>
         ) : (
           <View style={[StyleSheet.absoluteFill, rose ? styles.roseBg : styles.flatBg]}>
@@ -706,7 +764,7 @@ export function TodayScreen() {
           </Pressable>
         ) : null}
 
-        {accessOn && wallHero && !wallLineOff ? (
+        {accessOn && screen === 'wall' && wallHero && !wallLineOff ? (
           // W1 (3.2, бриф 3.7): доступ — главная кнопка, светлая во всю ширину; «Снять свою вещь» —
           // стекло с камерой; «Не сейчас» прячет всё на 3 дня. Разный смысл — разный вид.
           <>

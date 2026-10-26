@@ -1,5 +1,13 @@
 # Выкат ленты v2: волны A, C, D и E
 
+> ⚠️ **25.10.2026: лента Даром снята вместе с линией** (`docs/research/new-accent-2026-10-13/29-darom-removal.md`).
+> Колода Даром, её живой профиль и флаги `FEED_DECK_ENABLED`, `FEED_DECK_SHADOW`, `FEED_PROFILE_V2`,
+> `FEED_ATTENTION`, `FEED_ATTR_FEATURES`, `FEED_SESS_*`, `FEED_W_*`, `FEED_RERANK_ON_PAGE`,
+> `MODERATION_KIDS_GENDER` из кода удалены; в env Coolify они ни на что не влияют, их можно стереть.
+> Движок вкуса учится только на журнале Shop; действуют `FEED_SIGNALS_ENABLED`, `SHOP_PROFILE_V2`,
+> `SHOP_ATTENTION`, `SHOP_ATTR_FEATURES`, `FEED_KIDS_PROFILE`, `FEED_HOLDOUT_PCT`. Всё про Даром ниже —
+> история.
+
 > **Сверено с кодом 2026-09-29.** Построено целиком: волны A, C, D и E в `main` и в `origin/main` (последний коммит волны E — `f887a40`). Дефолты env ниже совпадают с `backend/app/core/config.py`; поправки 28.09 (D-162…D-164) внесены в таблицу. Что из шагов уже выполнено на проде и какие там флаги, по коду не видно: последние записанные прод-значения — `FEED_SIGNALS_ENABLED`, `FEED_DECK_ENABLED`, `FEED_DECK_SHADOW` = `true` (владелец, 23.09, [21-feed-personalisation.md §0](../research/shop-transition-2026-09-18/21-feed-personalisation.md)). Волна B (холдаут и измерение) в DECISIONS не записана.
 
 *25.09.2026, правки 29.09. Коммиты: волна A `7dbbd95` + `cbe6f76`, волна C `6fcde84` и правки после него,

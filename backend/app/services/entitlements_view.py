@@ -13,9 +13,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.models.enums import CreditWallet, PaymentStatus
+from app.models.enums import CreditWallet
 from app.models.feature_usage import FeatureUsage
-from app.models.payment import Payment
 from app.models.user import User
 from app.schemas.features import Features
 from app.services import (
@@ -29,24 +28,6 @@ from app.services import (
 )
 from app.services.entitlements import LIMITS, PlanState
 from app.services.stylist import quota as stylist_quota
-
-#: Сколько стена молчит после создания платежа-периода (2.2, ux): только что оплатившая не должна
-#: видеть «оплати», пока вебхук в пути.
-PENDING_WALL_QUIET = timedelta(minutes=30)
-
-
-async def _period_payment_pending(session: AsyncSession, user_id: int, now: datetime) -> bool:
-    found = await session.scalar(
-        select(Payment.id)
-        .where(
-            Payment.user_id == user_id,
-            Payment.product_key.in_(tuple(access.PERIOD_PRODUCTS)),
-            Payment.status == PaymentStatus.PENDING,
-            Payment.created_at > now - PENDING_WALL_QUIET,
-        )
-        .limit(1)
-    )
-    return found is not None
 
 
 def _window(state: PlanState, part: str, user: User, now: datetime) -> tuple[datetime, datetime]:
@@ -100,7 +81,7 @@ async def build(
         )
         openings_left = max(0, entitlements.free_openings(own) - used_openings)
         wall, wall_tomorrow = openings_left == 0, openings_left == 1
-        if wall and await _period_payment_pending(session, user.id, now):
+        if wall and await access.period_payment_pending(session, user.id, now):
             wall = False
         sign_left, _, _ = await left("tryon_sign")
         # Волна 3 (5.3): бесплатная под знак — раз на НОМЕР; после перерегистрации бюджет новый,

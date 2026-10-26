@@ -45,11 +45,10 @@ def now() -> datetime:
 
 @pytest.fixture
 def engine_on(monkeypatch: pytest.MonkeyPatch) -> Settings:
-    """Мастер-флаг сбора и движок обеих лент включены; кэши процесса пусты (id повторяются между
+    """Мастер-флаг сбора и движок ленты включены; кэши процесса пусты (id повторяются между
     тестами). Только `monkeypatch.setattr` на синглтон, без `cache_clear()`."""
     s = get_settings()
     monkeypatch.setattr(s, "feed_signals_enabled", True)
-    monkeypatch.setattr(s, "feed_profile_v2", "on")
     monkeypatch.setattr(s, "shop_profile_v2", "on")
     feed_profile.reset_caches()
     return s
@@ -113,12 +112,11 @@ async def profile(
     uid: int,
     *,
     lane: TasteLane = TasteLane.ADULT,
-    surface: str = feed_profile.SRC_DAROM,
     at: datetime | None = None,
 ) -> LiveProfile:
     async with sm() as s:
         return await feed_profile.live_profile(
-            s, r, get_settings(), user_id=uid, lane=lane, surface=surface, now=at
+            s, r, get_settings(), user_id=uid, lane=lane, now=at
         )
 
 

@@ -15,9 +15,9 @@ import { Platform } from 'react-native';
  *            threshold. Frictionless, repeatable, never fatiguing.
  *   commit — a decision *lands* with body: swipe committed, primary confirm. Heavier
  *            than tick on purpose — you feel that you chose.
- *   arrive — something ambient arrived (заявка на твою вещь, вещь снова доступна).
+ *   arrive — something ambient arrived (образ дня готов, ответ Нити).
  *            Present but soft — clearly *not* the peak, so the peak stays special.
- *   moment — RESERVED for the dopamine peaks: «тебя выбрали», «вещь дома». Use
+ *   moment — RESERVED for the dopamine peaks: первый образ на тебе, готовый коллаж. Use
  *            sparingly; two, maybe three call-sites in the entire app.
  *   oops   — a gentle reversal / recoverable «не вышло»: undo, a mild error. Signals
  *            «мы это откатили» without alarming.

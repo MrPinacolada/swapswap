@@ -1,5 +1,13 @@
 # SWAP — Build Map
 
+> ⚠️ **25.10.2026: линия SWAP Даром и клиент 1.x удалены** (`docs/research/new-accent-2026-10-13/29-darom-removal.md`).
+> Карта ниже снята 29.09, до выпила: поток «вещь → модерация → заявка → сделка → баллы», журнал баллов,
+> документы [deal-flow.md](deal-flow.md), [claim-prompt-spec.md](claim-prompt-spec.md),
+> [feed-deck-spec.md](feed-deck-spec.md), [moderation.md](moderation.md),
+> [moderation-rework-spec.md](moderation-rework-spec.md) и части про Даром в остальных — история, в коде
+> этого нет. Актуальная карта 2.0 — [CLAUDE.md](../../CLAUDE.md) и спеки волн
+> `docs/research/new-accent-2026-10-13/`.
+
 > Сверено с кодом 2026-09-29. Карта архитектуры: что где лежит и какой документ читать. Авторитет по
 > контракту и решениям — [CLAUDE.md](../../CLAUDE.md), [docs/DECISIONS.md](../DECISIONS.md) и полное
 > описание по коду [SWAP_project_spec.md](../../SWAP_project_spec.md). Подача продукта наружу —

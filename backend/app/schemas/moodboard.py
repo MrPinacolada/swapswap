@@ -418,7 +418,7 @@ class MoodboardCreateIn(_DbSafeInput):
     # Галка «мне есть 18 и согласна» — без неё заявки нет (юр-гейт 10.10).
     consent: Literal[True]
 
-    # --- антиабьюз, как у вывоза (api/pickup.py) ---
+    # --- антиабьюз: honeypot и тайминг (тот же приём, что был у вывоза до 25.10) ---
     captcha_token: str | None = Field(default=None, max_length=4096)
     captcha_unavailable: bool = False
     hp_website: str | None = Field(default=None, max_length=200)

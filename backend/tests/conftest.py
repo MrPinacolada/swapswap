@@ -395,7 +395,12 @@ async def api(
         bg_enqueued.append(item_id)
 
     async def _daily_render(
-        user_id: int, look_id: int, model_key: str, plan: list[dict[str, object]], mode: str
+        user_id: int,
+        look_id: int,
+        model_key: str,
+        plan: list[dict[str, object]],
+        mode: str,
+        budget_ctx: dict[str, object] | None = None,  # платным — бюджет тарифа (07 §2.3)
     ) -> None:
         daily_renders.append((user_id, look_id, model_key, len(plan), mode))
 

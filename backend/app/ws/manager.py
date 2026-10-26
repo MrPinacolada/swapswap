@@ -1,10 +1,10 @@
 """WebSocket connection manager: per-user rooms `user:{id}`, with a Valkey pub/sub fanout.
 
-Connections live in the memory of ONE process. A worker-originated event (item:moderated from the
-ARQ worker, deal timeouts from cron) would be delivered into an EMPTY room in the worker process
-and never reach the socket, which is held by the web process. So `send_to_user` PUBLISHES to a
-Valkey channel; every web process runs `run_fanout()`, receives, and delivers to its own live
-sockets. Call sites are unchanged — they still just call `send_to_user`.
+Connections live in the memory of ONE process. A worker-originated event (a ready daily look, a
+try-on step, an answer of Нить from the ARQ worker) would be delivered into an EMPTY room in the
+worker process and never reach the socket, which is held by the web process. So `send_to_user`
+PUBLISHES to a Valkey channel; every web process runs `run_fanout()`, receives, and delivers to its
+own live sockets. Call sites are unchanged — they still just call `send_to_user`.
 
 No publisher configured (tests use httpx.ASGITransport, which skips lifespan; single-process dev
 without Valkey) → `send_to_user` delivers in-process directly, exactly as before. Nothing needs

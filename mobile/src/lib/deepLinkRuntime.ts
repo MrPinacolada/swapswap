@@ -118,11 +118,6 @@ function gateOpen(): boolean {
 
 function route(link: DeepLink, source: PostLookSource): void {
   try {
-    if (link.kind === 'darom') {
-      // Ссылки из старых постов о сделках: Даром закрыт — на «Сегодня».
-      navigationRef.navigate('Tabs', { screen: 'Today' });
-      return;
-    }
     // push, а не navigate: `ShopLook` из пуша «Новый образ» мог уже лежать в стеке, и navigate
     // вернул бы к нему с подменёнными параметрами вместо нового экрана.
     navigationRef.dispatch(
@@ -242,7 +237,6 @@ export const deepLinking: LinkingOptions<RootStackParamList> = {
   config: {
     screens: {
       ShopLook: 'look/:publicId',
-      Tabs: { screens: { Today: 'darom' } },
     },
   },
   getInitialURL() {

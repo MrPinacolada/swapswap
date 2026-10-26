@@ -34,7 +34,7 @@ from app.services.stylist.compose import Composed, item_word
 from app.services.weather_score import DayWeather
 
 _ASSETS = Path(__file__).resolve().parents[3] / "assets" / "stylist"
-PROMPT_V = "nit-1"
+PROMPT_V = "nit-2"  # 26.10: блок <reactions>
 ROUTE_TOOL = "route_question"
 WRITE_TOOL = "write_answer"
 MEMORY_TOOL = "write_memory"

@@ -42,20 +42,55 @@ def _look_words(look: Mapping[str, Any]) -> str:
     return " + ".join(str(m.get("word") or "") for m in look.get("members") or ())
 
 
+#: Причины «Не очень» словами — для блока реакций в запросе модели.
+REASON_WORDS: dict[str, str] = {
+    "not_my_style": "не мой стиль",
+    "not_weather": "не по погоде",
+    "too_bold": "слишком смело",
+    "too_much_shop": "много из магазинов",
+    "other": "другое",
+}
+#: Сколько последних реакций уходит модели: дальше они уже в выжимке, а запрос не пухнет.
+REACTIONS_IN_PROMPT = 5
+
+
+def reactions_block(facts: Mapping[str, Any]) -> str:
+    """Её ♥ и «Не очень» на прошлые образы Нити — блоком для модели (волна 4, 3.4; сверка 25.10:
+    факты писались, но в запрос не уходили). Только слова категорий и причины, без названий."""
+    lines: list[str] = []
+    for like in list(facts.get("likes") or ())[-REACTIONS_IN_PROMPT:]:
+        words = prompt.clean(str(like.get("look") or ""), 120)
+        if words:
+            lines.append(f"нравится: {words}")
+    for meh in list(facts.get("mehs") or ())[-REACTIONS_IN_PROMPT:]:
+        words = prompt.clean(str(meh.get("look") or ""), 120)
+        why = ", ".join(REASON_WORDS[r] for r in meh.get("reasons") or () if r in REASON_WORDS)
+        if words:
+            lines.append(f"не очень{f' ({why})' if why else ''}: {words}")
+    return "<reactions>\n" + "\n".join(lines) + "\n</reactions>\n" if lines else ""
+
+
 def facts_from(answers: list[StylistMessage], prev: Mapping[str, Any]) -> dict[str, Any]:
     """Факты по ответам треда: реакции, причины «Не очень» со счётом, задачи и поводы."""
     likes: list[dict[str, Any]] = []
     mehs: list[dict[str, Any]] = []
     reasons: dict[str, int] = {}
     tasks: list[str] = []
+    occasions: list[str] = []
     for row in answers:
         p = row.payload or {}
         ask = p.get("ask") or {}
         if ask.get("task"):
             tasks.append(str(ask["task"]))
+        occasion = ask.get("occasion")
+        if occasion:
+            occasions.append(str(occasion))
         for look in p.get("looks") or ():
             if look.get("reaction") == "like":
-                likes.append({"look": _look_words(look)})
+                like: dict[str, Any] = {"look": _look_words(look)}
+                if occasion:
+                    like["occasion"] = str(occasion)
+                likes.append(like)
             elif look.get("reaction") == "meh":
                 why = [str(r) for r in look.get("reasons") or ()]
                 mehs.append({"look": _look_words(look), "reasons": why})
@@ -66,6 +101,7 @@ def facts_from(answers: list[StylistMessage], prev: Mapping[str, Any]) -> dict[s
     out["mehs"] = mehs[-KEEP_MEH:]
     out["meh_reasons"] = reasons
     out["tasks"] = tasks[-6:]
+    out["occasions"] = occasions[-6:]
     # `prefs` (сказанное словами) пишет шаг 7 — сохраняем как есть.
     return out
 

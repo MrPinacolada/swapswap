@@ -107,7 +107,7 @@ export function OnbWaitScreen({ navigation, route }: Props) {
       .catch(() => undefined);
   }, []);
 
-  // Часы для «Дольше обычного» и раскладки: считаются от серверного начала примерки.
+  // Часы для «Дольше обычного» и раскладки: считаются от входа на этот экран (см. `elapsed`).
   useEffect(() => {
     if (phase !== 'hold' || ready) return;
     const t = setInterval(() => setNow(Date.now()), 5000);
@@ -174,8 +174,10 @@ export function OnbWaitScreen({ navigation, route }: Props) {
     [showToast],
   );
 
-  const started = state?.started_at ? Date.parse(state.started_at) : startedAt;
-  const elapsed = now - started;
+  // От входа на этот экран, а не от `state.started_at`: то — начало всего входа (колода, фото),
+  // и кто шёл по шагам дольше полутора минут, сразу видел «Дольше обычного» и образ вещами.
+  // Примерка уходит в работу на шаге фото, прямо перед этим экраном.
+  const elapsed = now - startedAt;
   const items = (look?.items ?? []).map((li) => li.item);
   const composition = (tryon?.titles ?? []).join(', ');
 

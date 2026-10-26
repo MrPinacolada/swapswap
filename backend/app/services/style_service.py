@@ -283,6 +283,7 @@ async def save_answers(
         row = await _row(session, user_id, lock=True)
         assert row is not None  # noqa: S101 — строка только что вставлена или уже была
     answers: dict[str, Any] = dict(row.answers or {})
+    before = dict(answers)
     sent = body.model_dump(exclude_unset=True)
     # Растение и место приходят отдельными запросами — сливаются по ключу, как доски
     # (гейт tester 21.10, M-5: раньше «Место» стирало «Растение»).
@@ -296,7 +297,10 @@ async def save_answers(
     # Ревизия — «вход коллажа поменялся» (`stale` на M11). Реакция, «Не очень» и смена слова
     # коллаж не перерисовывают (6.3), иначе ♥ вешала «Ответы поменялись» и звала тратить сборку
     # (tester 22.10, M-1).
-    if set(body.model_fields_set) - _NOT_COLLAGE_INPUT:
+    # Повтор того же ответа («изменить → Готово» без правок) ревизию не трогает (сверка 25.10):
+    # иначе ложное «Ответы поменялись» звало тратить пересборку, а у Basic она одна в неделю.
+    changed = {k for k in answers if answers.get(k) != before.get(k)}
+    if changed - _NOT_COLLAGE_INPUT:
         row.answers_rev = (row.answers_rev or 0) + 1
     if row.completed_at is not None:
         _store(row, style_profile.compute(answers))

@@ -1,8 +1,7 @@
 /**
  * B-46/B-55: city → centre coords, a hand-mirror of backend `app/services/geo.py` CITY_CENTERS
- * (the same cities, same order: population top-30, then launch additions). Used to anchor the
- * pickup-location map on the user's city when there's no precise pin yet, and by `resolveCity` to
- * accept a pin — a city missing HERE shows up in the picker but can't take a pin.
+ * (the same cities, same order: population top-30, then launch additions). Kept with the map
+ * module for future use (the Darom pickup map that anchored on it was removed on 25.10).
  * Keep in sync with the backend list in the SAME PR.
  * Centroids © OpenStreetMap contributors (ODbL) — reference points, not precise geometry.
  */

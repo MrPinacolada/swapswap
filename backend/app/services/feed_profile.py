@@ -12,7 +12,7 @@
 (M-1/D-60).
 Действия Shop во взрослой линии ×0,5 (`shop_action_scale`), скип под фильтром ×0,5 (M14).
 
-Внимание (владелец 25.09, флаги FEED_ATTENTION / SHOP_ATTENTION): a ∈ [0, 1] =
+Внимание (владелец 25.09, флаг SHOP_ATTENTION): a ∈ [0, 1] =
 0,4·перцентиль dwell (по её собственному распределению в линии, клип 20 с) + 0,25·[фото ≥ 2] +
 0,2·[зум] + 0,15·[второй экран]. Зум и второй экран при dwell ниже порога не засчитываются
 (тап-бот). Быстрый скип — КОНЪЮНКЦИЯ a < 0,2 И dwell < 1,2 с: вес ×1,5; остальной скип —
@@ -34,15 +34,16 @@ dwell; база r_u считается при чтении из живых су�
 персональная часть 40·tanh(x/40). Thompson — один сэмпл на атомик из Beta, потолок 0,25·w_атомика;
 по сиду (`score_many(seed=…)`) пропенсити восстанавливается офлайн.
 
-Линии ADULT / KIDS_SHOP — по товару (`TasteLane`), раздельные в обе стороны. Решения Даром
-(журнал, сделки, вещи в шкафу) ушли вместе с его таблицами 25.10; раскладка ячеек подложки
-([p, e_darom, e_shop, n]) сохранена — её формат лежит в `user_feature_taste`, слот Даром пустует.
+Линии ADULT / KIDS_SHOP — по товару (`TasteLane`), раздельные в обе стороны. Источник один —
+Shop: решения Даром ушли вместе с его таблицами 25.10, их строки подложки (признак без `@shop`)
+m20 удалила, а чтение такие строки пропускает. Раскладка ячейки [p, —, e_shop, n] сохранена:
+второй слот был ожиданием Даром и всегда пуст.
 Мастер-флаг `feed_signals_enabled` выключен или флаг ленты `off` → пустой профиль (D-127).
 Скор наружу не отдаётся (ux hard-rule), ничего не скрывается (§12.6): профиль только
 переставляет.
 
 Публичный API (для SQL-страницы Shop):
-- `live_profile(session, redis, s, user_id=, lane=, surface=)` → `LiveProfile`;
+- `live_profile(session, redis, s, user_id=, lane=)` → `LiveProfile`;
 - `shop_features(session, ids)` → признаки кандидатов (кэш процесса);
 - `score_many(profile, candidates, seed=)` → `ScoreResult` (персональная часть по id);
 - `cold_start_label(profile)` — метка для лога выдачи.
@@ -94,7 +95,6 @@ from app.services.shop_signal_service import out_counter_key, price_band
 
 _log = logging.getLogger(__name__)
 
-SRC_DAROM: Final = "darom"
 SRC_SHOP: Final = "shop"
 
 POP_KEY: Final = "feed:profile:pop"
@@ -144,7 +144,7 @@ _POP_TTL_SEC: Final = 300.0
 _CAT_TTL_SEC: Final = 600.0
 _FEAT_TTL_SEC: Final = 600.0
 _BASELINE_TTL_SEC: Final = 86_400.0
-# Подложка активной юзерки — до сотен строк (атомики × сезоны × Даром/Shop), ~50 КБ в процессе;
+# Подложка активной юзерки — до сотен строк (атомики × сезоны), ~50 КБ в процессе;
 # потолок по числу людей держит кэш в десятках МБ на воркер uvicorn. Промах стоит одного чтения
 # по префиксу PK (~1 мс), так что сессия важнее охвата.
 _BASELINE_MAX: Final = 2_000
@@ -331,8 +331,7 @@ async def category_groups(session: AsyncSession) -> dict[str, str]:
 
 @dataclass(frozen=True, slots=True)
 class Ev:
-    """Одно событие журнала (строка `item_interactions` / `shop_interactions`, шаг сделки,
-    вещь Даром в шкафу)."""
+    """Одно событие журнала Shop (строка `shop_interactions`, вещь магазина в шкафу)."""
 
     uid: int
     src: str
@@ -360,7 +359,7 @@ class Ev:
     sattrs: tuple[tuple[str, str], ...] = ()
     fixed: tuple[str, ...] = ()
     # Вертикальная лента 2.0 (волна 2, 5.1 п. 3): жест скипа (`scroll` / `dismiss`) и скорость
-    # жеста, унёсшего вещь (pt/с). У Даром и старых клиентов — None.
+    # жеста, унёсшего вещь (pt/с). У старых клиентов — None.
     gesture: str | None = None
     exit_v: int | None = None
     # Эпоха интерфейса строки Shop (`deck` / `vertical`, NULL — колода старого клиента): нормы
@@ -410,7 +409,7 @@ def in_epoch(ev: Ev) -> bool:
     """Строка из текущей эпохи интерфейса (5.1 п. 10, гейт data-scientist 20.10). Колода и
     вертикальная лента живут с разной длиной взгляда: смесь в норме dwell сдвинула бы внимание
     всех. С релизом 2.0 лента магазинов вертикальная; колодные строки в нормы не идут."""
-    return ev.src != SRC_SHOP or ev.ui == "vertical"
+    return ev.ui == "vertical"
 
 
 def own_dwell(events: Iterable[Ev], s: Settings) -> tuple[float, float, float] | None:
@@ -442,16 +441,11 @@ def _zoom_counts(ev: Ev, s: Settings) -> bool:
     return bool(ev.zoomed) and (ev.dwell is None or ev.dwell >= s.attention_zoom_min_dwell_ms)
 
 
-def _info_counts(ev: Ev, s: Settings) -> bool:
-    """Второй экран засчитан. В Даром он внутри карточки и его время входит в dwell, так что
-    порог по dwell отсекает тап-бота. В Shop описание — отдельный экран, дека на это время на
-    паузе, и dwell его не видит; клиент сам ставит `info_opened` только после 1 с на экране
-    товара (`SHOP_INFO_OPENED_MIN_MS`), поэтому порог по dwell там не применяется (гейт 25.09)."""
-    if not ev.info:
-        return False
-    if ev.src == SRC_SHOP:
-        return True
-    return ev.dwell is None or ev.dwell >= s.attention_info_min_dwell_ms
+def _info_counts(ev: Ev) -> bool:
+    """Второй экран засчитан. В Shop описание — отдельный экран, лента на это время на паузе, и
+    dwell его не видит; клиент сам ставит `info_opened` только после 1 с на экране товара
+    (`SHOP_INFO_OPENED_MIN_MS`), поэтому порог по dwell не применяется (гейт 25.09)."""
+    return bool(ev.info)
 
 
 def attention(ev: Ev, ref: DwellRef, s: Settings) -> float | None:
@@ -467,7 +461,7 @@ def attention(ev: Ev, ref: DwellRef, s: Settings) -> float | None:
         a += s.attention_w_photos
     if _zoom_counts(ev, s):
         a += s.attention_w_zoom
-    if _info_counts(ev, s):
+    if _info_counts(ev):
         a += s.attention_w_info
     return min(a, 1.0)
 
@@ -521,7 +515,7 @@ def _skip_reward(ev: Ev, lane: TasteLane, ctx: RewardCtx) -> tuple[float, float]
         and ev.dwell is not None
         and ev.dwell < s.attention_fast_ms
         and not _zoom_counts(ev, s)
-        and not _info_counts(ev, s)
+        and not _info_counts(ev)
     ):
         return s.attention_fast_mult, 0.0
     return 1.0, s.attention_skip_y * a
@@ -548,11 +542,10 @@ def pair_features(
         feats.append((F_GROUP, snap.grp))
     if snap.cat:
         feats.append((F_ATOM, snap.cat))
-    if snap.src == SRC_SHOP:
-        if snap.store is not None:
-            feats.append((F_STORE, str(snap.store)))
-        if snap.band is not None:
-            feats.append((F_PRICE, str(snap.band)))
+    if snap.store is not None:
+        feats.append((F_STORE, str(snap.store)))
+    if snap.band is not None:
+        feats.append((F_PRICE, str(snap.band)))
     if attrs_learning(s) and snap.cat:
         # Ф4: атрибуты — остатком к атомику («красное среди платьев»), значение хранится в паре
         # с атомиком. Цвет — снимок строки журнала (семья на момент решения), иначе атрибуты вещи.
@@ -570,23 +563,22 @@ def pair_features(
         for f, v in snap.attrs:
             if f in (F_KID_GENDER, F_KID_SIZE):
                 feats.append((f, v))
-    if snap.src == SRC_SHOP:
-        if snap.kind == "SEARCH" and attrs_learning(s) and snap.cat:
-            # Поиск (02.10): оси запроса — те же атрибуты остатком к атомику, что у товара.
-            for f, v in snap.sattrs:
-                if f in ATTR_FEATURES:
-                    feats.append((f, f"{v}|{snap.cat}"))
-        elif snap.fixed:
-            # Правило против петли: под запросом «джинсы» сердце на джинсах про джинсы не
-            # говорит — эти признаки несёт сама строка SEARCH, один раз.
-            feats = _without_fixed(feats, snap.fixed)
+    if snap.kind == "SEARCH" and attrs_learning(s) and snap.cat:
+        # Поиск (02.10): оси запроса — те же атрибуты остатком к атомику, что у товара.
+        for f, v in snap.sattrs:
+            if f in ATTR_FEATURES:
+                feats.append((f, f"{v}|{snap.cat}"))
+    elif snap.fixed:
+        # Правило против петли: под запросом «джинсы» сердце на джинсах про джинсы не
+        # говорит — эти признаки несёт сама строка SEARCH, один раз.
+        feats = _without_fixed(feats, snap.fixed)
     return lane, tuple(feats)
 
 
 def attrs_learning(s: Settings) -> bool:
-    """Профиль учит атрибуты, когда они в скоре хоть одной ленты (взрослая линия общая), и детские
-    признаки — при FEED_KIDS_PROFILE."""
-    return s.feed_attr_features or s.shop_attr_features or s.feed_kids_profile
+    """Профиль учит атрибуты, когда они в скоре ленты (SHOP_ATTR_FEATURES), и детские признаки —
+    при FEED_KIDS_PROFILE."""
+    return s.shop_attr_features or s.feed_kids_profile
 
 
 def _expand(
@@ -616,7 +608,7 @@ def pair_decision(evs: Sequence[Ev], ctx: RewardCtx) -> Decision | None:
     lane, feats = pf
     src = evs[0].src
     s = ctx.s
-    scale = s.shop_action_scale if src == SRC_SHOP and lane is TasteLane.ADULT else 1.0
+    scale = s.shop_action_scale if lane is TasteLane.ADULT else 1.0
 
     def dec(ts: datetime, w: float, y: float, seq: int | None) -> Decision:
         return Decision(src=src, lane=lane, ts=ts, w=w * scale, y=y, seq=seq, feats=feats)
@@ -890,19 +882,20 @@ def season_weight(feature: str, season: TasteSeason, now: datetime, s: Settings)
     return off
 
 
-def _stored_feature(feature: str, src: str) -> str:
-    """Имя признака в подложке: решения Shop хранятся отдельной строкой (`atom@shop`), потому что
-    ожидание ê = Σ w·r_u·… зависит от базы ИСТОЧНИКА, а r_u считается при чтении."""
-    return f"{feature}{SHOP_SUFFIX}" if src == SRC_SHOP else feature
+def _stored_feature(feature: str) -> str:
+    """Имя признака в подложке: `atom@shop`. Суффикс остался от двух источников (Shop и Даром,
+    у каждого своя база r_u); после 25.10 источник один, а формат строк тот же."""
+    return f"{feature}{SHOP_SUFFIX}"
 
 
 SHOP_SUFFIX: Final = "@shop"
 
 
-def _split_stored(feature: str) -> tuple[str, str]:
+def _split_stored(feature: str) -> str | None:
+    """Строка подложки → признак. Без `@shop` — строка Даром до 25.10: не читается."""
     if feature.endswith(SHOP_SUFFIX):
-        return feature[: -len(SHOP_SUFFIX)], SRC_SHOP
-    return feature, SRC_DAROM
+        return feature[: -len(SHOP_SUFFIX)]
+    return None
 
 
 @dataclass
@@ -936,7 +929,7 @@ def _add_decision(
     # Доля на размер вверх — только от положительных решений: скипы размера, из которого ребёнок
     # вырос, не должны топить текущий (гейт tester D, находка 5).
     for f, v, k in _expand(d.feats, credit, up_credit if d.y > 0 else 0.0):
-        cell = acc.setdefault((_stored_feature(f, d.src), v, season), [0.0, 0.0, 0.0])
+        cell = acc.setdefault((_stored_feature(f), v, season), [0.0, 0.0, 0.0])
         cell[0] += d.w * d.y * dec * k
         cell[1] += unit_e * k
         cell[2] += dec * k
@@ -950,7 +943,7 @@ def _lane_ctx(lane: TasteLane, ref: DwellRef, s: Settings) -> RewardCtx:
     return RewardCtx(
         s=s,
         refs={lane: ref},
-        attention_on={SRC_DAROM: s.feed_attention, SRC_SHOP: s.shop_attention},
+        attention_on={SRC_SHOP: s.shop_attention},
     )
 
 
@@ -1030,8 +1023,8 @@ class LiveProfile:
     """Живой профиль линии. `terms[(признак, значение)]` — уже посчитанный вклад на единицу веса
     (1,5·tanh(lift_long/1,5) + λ·lift_sess); `score_many` только складывает.
 
-    Ячейки `long`: [p, e_darom, e_shop, n] — сырое ожидание по источникам, база r_u умножается в
-    `_finalize`. Ячейки `sess` — та же раскладка: [p_s, e_s_darom, e_s_shop, x_s]."""
+    Ячейки `long`: [p, —, e_shop, n] — сырое ожидание, база r_u умножается в `_finalize`; второй
+    слот был Даром и пуст. Ячейки `sess` — та же раскладка: [p_s, —, e_s_shop, x_s]."""
 
     user_id: int
     lane: TasteLane
@@ -1059,11 +1052,11 @@ class LiveProfile:
         return cls(user_id=user_id, lane=lane)
 
     def e_hat(self, cell: Sequence[float]) -> float:
-        """Ожидание ячейки: сырое по источникам × их базы r_u."""
-        return self.r_u.get(SRC_DAROM, 0.0) * cell[1] + self.r_u.get(SRC_SHOP, 0.0) * cell[2]
+        """Ожидание ячейки: сырое × база r_u."""
+        return self.r_u.get(SRC_SHOP, 0.0) * cell[2]
 
 
-def weights_for(lane: TasteLane, s: Settings, surface: str = SRC_SHOP) -> dict[str, float]:
+def weights_for(lane: TasteLane, s: Settings) -> dict[str, float]:
     """Веса признаков линии. Атрибуты вещи (Ф4) — по флагу ленты (SHOP_ATTR_FEATURES)."""
     if lane is TasteLane.ADULT:
         w = {
@@ -1091,7 +1084,7 @@ def weights_for(lane: TasteLane, s: Settings, surface: str = SRC_SHOP) -> dict[s
             "color2": s.profile_kids_w_color2,
             "print": s.profile_kids_w_print,
         }
-    if s.shop_attr_features if surface == SRC_SHOP else s.feed_attr_features:
+    if s.shop_attr_features:
         w.update(attrs)
     if lane is not TasteLane.ADULT and s.feed_kids_profile:
         w[F_KID_GENDER] = s.profile_kids_w_gender
@@ -1099,9 +1092,8 @@ def weights_for(lane: TasteLane, s: Settings, surface: str = SRC_SHOP) -> dict[s
     return w
 
 
-def profile_enabled(surface: str, s: Settings) -> bool:
-    mode = s.feed_profile_v2 if surface == SRC_DAROM else s.shop_profile_v2
-    return s.feed_signals_enabled and mode != "off"
+def profile_enabled(s: Settings) -> bool:
+    return s.feed_signals_enabled and s.shop_profile_v2 != "off"
 
 
 BaselineRow = tuple[str, str, TasteSeason, float, float, float, datetime]
@@ -1194,7 +1186,6 @@ async def live_profile(
     *,
     user_id: int,
     lane: TasteLane,
-    surface: str,
     now: datetime | None = None,
     until: datetime | None = None,
 ) -> LiveProfile:
@@ -1207,7 +1198,7 @@ async def live_profile(
 
     Запросов в базу два (подложка — один раз на прогон, дальше кэш процесса; события — один
     UNION ALL), в Valkey два (нормы — кэш 5 мин; счётчик уходов)."""
-    if not profile_enabled(surface, s):
+    if not profile_enabled(s):
         return LiveProfile.empty(user_id, lane)
     at = now or datetime.now(UTC)
     # Замороженный профиль — на дефолтных нормах, а не на кэше процесса: кэш у каждого процесса
@@ -1230,7 +1221,7 @@ async def live_profile(
         enabled=True,
         as_of=as_of,
         groups=groups,
-        weights=weights_for(lane, s, surface),
+        weights=weights_for(lane, s),
         m=s.taste_lift_m,
         cap=s.profile_cap,
         thompson_cap=s.profile_thompson_cap,
@@ -1248,9 +1239,11 @@ async def live_profile(
         elif f == F_DWELL:
             own = (p, e, n)
         else:
-            feat, src = _split_stored(f)
+            feat = _split_stored(f)
+            if feat is None:
+                continue
             sw = season_weight(feat, season, at, s)
-            _merge(prof.long, feat, v, src, p * fade * sw, e * fade * sw, n * fade * sw)
+            _merge(prof.long, feat, v, p * fade * sw, e * fade * sw, n * fade * sw)
     events = await load_events(
         session,
         *live_events_query(user_id=user_id, lane=lane, lo=lo, hi=until, touched_since=since),
@@ -1328,9 +1321,11 @@ async def live_profile(
         )
 
     for (f, v, season), (p, e, n) in delta.items():
-        feat, src = _split_stored(f)
+        feat = _split_stored(f)
+        if feat is None:
+            continue
         sw = season_weight(feat, season, at, s)
-        _merge(prof.long, feat, v, src, p * sw, e * sw, n * sw)
+        _merge(prof.long, feat, v, p * sw, e * sw, n * sw)
 
     # База источника r_u = (P + k·r_pop)/(E + k) — из живых сумм, не из ночи.
     k = s.taste_base_prior_n
@@ -1353,10 +1348,10 @@ async def live_profile(
                 s.profile_color_neighbor_credit,
                 s.profile_kids_size_up_credit if d.y > 0 else 0.0,
             ):
-                # Раскладка как у долгой ячейки: [p_s, ê_s даром, ê_s shop, x_s].
+                # Раскладка как у долгой ячейки: [p_s, —, ê_s, x_s].
                 cell = prof.sess.setdefault((f, _agg_value(f, v)), [0.0, 0.0, 0.0, 0.0])
                 cell[0] += d.w * d.y * k
-                cell[2 if d.src == SRC_SHOP else 1] += d.w * coec * k
+                cell[2] += d.w * coec * k
                 cell[3] += d.w * k
     _finalize(prof, s)
     return prof
@@ -1371,20 +1366,18 @@ def _merge(
     long: dict[tuple[str, str], list[float]],
     feature: str,
     value: str,
-    src: str,
     p: float,
     e: float,
     n: float,
 ) -> None:
     """Сложить вклад в ячейку профиля. Атрибуты (Ф4) копятся ещё и по парам «значение|атомик»:
     их ожидание в `_finalize` домножается на ρ-цепочку атомика."""
-    idx = 2 if src == SRC_SHOP else 1
     cells = [long.setdefault((feature, _agg_value(feature, value)), [0.0, 0.0, 0.0, 0.0])]
     if feature in ATTR_FEATURES and "|" in value:
         cells.append(long.setdefault(("_attr:" + feature, value), [0.0, 0.0, 0.0, 0.0]))
     for cell in cells:
         cell[0] += p
-        cell[idx] += e
+        cell[2] += e
         cell[3] += n
 
 
@@ -1637,11 +1630,11 @@ async def attach_attrs(session: AsyncSession, events: list[Ev], s: Settings) -> 
     события как есть, запросов нет."""
     if not events or not attrs_learning(s):
         return events
-    s_ids = {e.pair for e in events if e.src == SRC_SHOP and e.pair > 0}
+    s_ids = {e.pair for e in events if e.pair > 0}
     s_map = await _shop_attrs(session, s_ids) if s_ids else {}
     out: list[Ev] = []
     for e in events:
-        a = s_map.get(e.pair, ()) if e.src == SRC_SHOP and e.pair > 0 else ()
+        a = s_map.get(e.pair, ()) if e.pair > 0 else ()
         out.append(replace(e, attrs=a) if a else e)
     return out
 
@@ -1765,8 +1758,8 @@ def score_many(
     scores: dict[int, float] = {}
     weights, terms = prof.weights, prof.terms
     for c in cands:
-        # То же, что сумма `_feature_parts`, без словаря на кандидата: страница колоды Даром
-        # скорит весь хвост (~300) на каждой замене буфера (волна E, задержка).
+        # То же, что сумма `_feature_parts`, без словаря на кандидата: страница скорит весь хвост
+        # кандидатов на каждой замене буфера (волна E, задержка).
         x = 0.0
         size: float | None = None
         for key in c.feats():
@@ -1821,7 +1814,6 @@ __all__ = [
     "ATTR_FEATURES",
     "COEC_BASELINE_KEY",
     "POP_KEY",
-    "SRC_DAROM",
     "SRC_SHOP",
     "F_KID_GENDER",
     "F_KID_SIZE",

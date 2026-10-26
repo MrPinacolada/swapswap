@@ -60,7 +60,7 @@ def _auth(uid: int) -> dict[str, str]:
 def _ev(**kw: object) -> Ev:
     base: dict[str, object] = {
         "uid": 1,
-        "src": "darom",
+        "src": "shop",
         "kind": "SKIP",
         "pair": 1,
         "ts": now(),
@@ -93,51 +93,47 @@ def test_attention_components_have_their_own_weights() -> None:
     assert full is not None and full > 0.9
 
 
-def test_tap_bot_zoom_and_info_do_not_count_at_instant_dwell() -> None:
+def test_tap_bot_zoom_does_not_count_at_instant_dwell() -> None:
     s, ref = get_settings(), _ref()
-    bot = feed_profile.attention(_ev(dwell=50, zoomed=True, info=True), ref, s)
+    bot = feed_profile.attention(_ev(dwell=50, zoomed=True), ref, s)
     only_dwell = feed_profile.attention(_ev(dwell=50), ref, s)
     assert bot == pytest.approx(only_dwell)
-    # Выше порогов — засчитываются.
-    real = feed_profile.attention(_ev(dwell=600, zoomed=True, info=True), ref, s)
-    assert real == pytest.approx(feed_profile.attention(_ev(dwell=600), ref, s) + 0.35)  # type: ignore[operator]
+    # Выше порога — засчитывается.
+    real = feed_profile.attention(_ev(dwell=600, zoomed=True), ref, s)
+    assert real == pytest.approx(feed_profile.attention(_ev(dwell=600), ref, s) + 0.2)  # type: ignore[operator]
 
 
 def _ctx(on: bool = True, ref: DwellRef | None = None) -> RewardCtx:
     return RewardCtx(
         s=get_settings(),
         refs={TasteLane.ADULT: ref or _ref()},
-        attention_on={"darom": on, "shop": on},
+        attention_on={"shop": on},
     )
 
 
 def test_fast_skip_is_a_conjunction_of_low_attention_and_short_dwell() -> None:
     """BA: быстрый скип — ТОЛЬКО a < 0,2 И dwell < 1,2 с. a < 0,2 при dwell ≥ 1,2 с — это не
-    быстрый скип, а внимательный с y = 0,25·a."""
+    быстрый скип, а внимательный с y = 0,25·a. Веса взрослой линии Shop ×`shop_action_scale`."""
+    scale = get_settings().shop_action_scale
     fast = feed_profile.pair_decision([_ev(dwell=800)], _ctx())
-    assert fast is not None and (fast.w, fast.y) == (pytest.approx(1.5), 0.0)
+    assert fast is not None and (fast.w, fast.y) == (pytest.approx(1.5 * scale), 0.0)
     slow_low = feed_profile.pair_decision([_ev(dwell=1500)], _ctx())
     a = feed_profile.attention(_ev(dwell=1500), _ref(), get_settings())
     assert a is not None and a < 0.2
-    assert slow_low is not None and slow_low.w == pytest.approx(1.0)
+    assert slow_low is not None and slow_low.w == pytest.approx(1.0 * scale)
     assert slow_low.y == pytest.approx(0.25 * a)
     # Короткий dwell, но зум — внимание ≥ 0,2: тоже не быстрый скип.
     zoomed = feed_profile.pair_decision([_ev(dwell=800, zoomed=True)], _ctx())
-    assert zoomed is not None and zoomed.w == pytest.approx(1.0) and zoomed.y > 0
+    assert zoomed is not None and zoomed.w == pytest.approx(1.0 * scale) and zoomed.y > 0
 
 
 def test_shop_info_counts_without_dwell_gate_and_blocks_fast_skip() -> None:
     """Гейт 25.09: в Shop время экрана товара в dwell не входит, поэтому `info_opened` там
-    засчитывается при любом dwell, и скип с прочитанным описанием не бывает быстрым. В Даром
-    порог тап-бота остаётся (там второй экран внутри карточки)."""
+    засчитывается при любом dwell, и скип с прочитанным описанием не бывает быстрым."""
     s, ref = get_settings(), _ref()
     shop_ev = _ev(src="shop", dwell=300, info=True)
-    darom_ev = _ev(dwell=300, info=True)
     assert feed_profile.attention(shop_ev, ref, s) == pytest.approx(
         feed_profile.attention(_ev(src="shop", dwell=300), ref, s) + 0.15  # type: ignore[operator]
-    )
-    assert feed_profile.attention(darom_ev, ref, s) == pytest.approx(
-        feed_profile.attention(_ev(dwell=300), ref, s)
     )
     for dwell in (300, 600, 1000):
         d = feed_profile.pair_decision([_ev(src="shop", dwell=dwell, info=True)], _ctx())
@@ -147,9 +143,6 @@ def test_shop_info_counts_without_dwell_gate_and_blocks_fast_skip() -> None:
     fast = feed_profile.pair_decision([_ev(src="shop", dwell=600)], _ctx())
     assert fast is not None
     assert fast.w == pytest.approx(1.5 * get_settings().shop_action_scale)
-    # Даром: засчитанный второй экран (dwell ≥ 400) тоже снимает «быстрый».
-    d = feed_profile.pair_decision([_ev(dwell=500, info=True)], _ctx())
-    assert d is not None and d.w == pytest.approx(1.0)
 
 
 def test_attention_off_gives_plain_rewards() -> None:
@@ -158,7 +151,7 @@ def test_attention_off_gives_plain_rewards() -> None:
     like = feed_profile.pair_decision(
         [_ev(src="shop", kind="HEART", dwell=9000, zoomed=True, photos=3)], _ctx(on=False)
     )
-    assert skip is not None and (skip.w, skip.y) == (1.0, 0.0)
+    assert skip is not None and (skip.w, skip.y) == (pytest.approx(scale), 0.0)
     assert like is not None and (like.w, like.y) == (pytest.approx(scale), 1.0)
 
 
@@ -217,16 +210,16 @@ async def test_unhearted_product_leaves_no_plus(
     await feed_signals.recompute_feature_taste(
         sm, r, settings=engine_on, now=now() - timedelta(hours=1)
     )
-    hearted = await profile(sm, r, uid, surface="shop")
+    hearted = await profile(sm, r, uid)
     assert score(hearted, DRESS) > 1
     await shop(sm, uid, "DRESSES_DRESSES", ShopInteractionOutcome.UNHEART, at=now(), product_id=pid)
-    live = await profile(sm, r, uid, surface="shop")
+    live = await profile(sm, r, uid)
     assert score(live, DRESS) <= 0.0
     await feed_signals.recompute_feature_taste(
         sm, r, settings=engine_on, now=now() + timedelta(minutes=2)
     )
     feed_profile.reset_caches()
-    night = await profile(sm, r, uid, surface="shop")
+    night = await profile(sm, r, uid)
     assert score(night, DRESS) <= 0.0
     async with sm() as s:
         p_sum = await s.scalar(
@@ -245,16 +238,16 @@ async def test_out_counter_feeds_the_live_profile(
     monkeypatch.setattr(engine_on, "shop_out_counter_enabled", True)
     await seed_categories(sm)
     uid = await user(sm, "+79990001004")
-    assert score(await profile(sm, r, uid, surface="shop"), DRESS) == 0.0
+    assert score(await profile(sm, r, uid), DRESS) == 0.0
     await r.hset(f"feed:shop:out:{uid}", "ADULT|DRESSES_DRESSES||", 2)  # type: ignore[misc]
-    prof = await profile(sm, r, uid, surface="shop")
+    prof = await profile(sm, r, uid)
     assert score(prof, DRESS) > 3
     assert prof.lift_sess[("atom", "DRESSES_DRESSES")] > 0
     # Детская линия чужой уход не видит.
-    assert score(await profile(sm, r, uid, lane=TasteLane.KIDS_SHOP, surface="shop"), KIDS) == 0.0
+    assert score(await profile(sm, r, uid, lane=TasteLane.KIDS_SHOP), KIDS) == 0.0
     # Выключен — счётчик не читается (и не пишется, см. test_shop_interactions).
     monkeypatch.setattr(engine_on, "shop_out_counter_enabled", False)
-    assert score(await profile(sm, r, uid, surface="shop"), DRESS) == 0.0
+    assert score(await profile(sm, r, uid), DRESS) == 0.0
 
 
 # ── Пары с настоящей вещью: история до водяного знака + решение после ─────────────────────────
@@ -368,7 +361,7 @@ async def test_serve_meta_recreated_between_transactions_still_expires(
     """Повторный гейт 25.09 (M-1): ключ меты исчез между счётчиком страниц и записью полей
     (истёк срок посреди листания, `forget` при удалении аккаунта) — HSET пересоздаёт его, и у
     пересозданного обязан быть срок, иначе связка «человек → отданные id» живёт вечно."""
-    uid, stream = 4343, "darom"
+    uid, stream = 4343, feed_log.shop_stream("main")
     key = feed_log.meta_key(uid, stream)
 
     class _Racy:

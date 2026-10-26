@@ -22,10 +22,10 @@ import { getMyReferralLink } from '../../api/referrals';
 import { deleteAccount, getConsents, revokeConsent, setPrefs } from '../../api/users';
 import { getTryOnModel } from '../../api/wardrobe';
 import { GeoPicker } from '../../components/feed/GeoPicker';
-import { SIZES_BOTTOM, SIZES_TOP } from '../../components/onboarding2/FitParts';
+import { SIZES_TOP } from '../../components/onboarding2/FitParts';
 import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
 import type { EditFieldHandle } from '../../components/profile/EditFieldSheet';
-import { FitSheet } from '../../components/profile/FitSheet';
+import { FitSheet, SIZES_BOTTOM_FULL } from '../../components/profile/FitSheet';
 import type { FitField, FitSheetHandle } from '../../components/profile/FitSheet';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
@@ -96,7 +96,8 @@ function fitCells(fit: Fit | null): { field: FitField; label: string; value: str
     },
     { field: 'height_cm', label: 'Рост', value: fit?.height_cm ? `${fit.height_cm} см` : null },
     { field: 'size_top', label: 'Верх', value: sizeLabel(fit?.size_top ?? null, SIZES_TOP) },
-    { field: 'size_bottom', label: 'Низ', value: sizeLabel(fit?.size_bottom ?? null, SIZES_BOTTOM) },
+    // Шкала шторки, а не входа: в ней есть 52, и выбранный 52 показывался пустым (сверка 25.10).
+    { field: 'size_bottom', label: 'Низ', value: sizeLabel(fit?.size_bottom ?? null, SIZES_BOTTOM_FULL) },
     { field: 'size_shoe', label: 'Обувь', value: sizeLabel(fit?.size_shoe ?? null, []) },
   ];
 }

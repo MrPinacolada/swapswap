@@ -1,5 +1,5 @@
 """User — identified by phone (SMS-verified). Balance is NOT a column; it is the
-running sum of PointsTransaction (invariant #1)."""
+running sum of its ledger (`tryon_credits`); Darom points are gone since 25.10."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base, IdCreatedMixin
 
 # D-139 (draft): строка `users` под именную учётку оператора CRM (см. `models/admin_account.py`).
-# Тот же приём, что у посевных (`seed:{slug}` в `seed_service.SEED_PHONE_PREFIX`): телефон в этом
+# Тот же приём, что был у посевных аккаунтов (`seed:{slug}`, сняты 25.10): телефон в этом
 # формате не проходит `normalize_phone` (буквы вырезаются, двоеточие тоже) — `/auth/*` для такой
 # строки структурно недостижим, а unique по `users.phone` даёт уникальность логина бесплатно.
 # Логин из одних цифр запрещён отдельно (R-16): `admin:7999…` после вырезания букв превращался бы

@@ -7,12 +7,9 @@ export function getMe(): Promise<User> {
 }
 
 /** B-04: partial profile update. Only the keys sent change server-side (model_fields_set); an
- * empty string clears the field. Used for «о себе» (bio), name, the #41 profile opt-out and the
- * D-0.49 shop-personalisation opt-out. */
+ * empty string clears the field. В 2.0 правится только имя. */
 export interface ProfilePatch {
   name?: string | null;
-  bio?: string | null;
-  public_hidden?: boolean;
 }
 export function updateProfile(patch: ProfilePatch): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify(patch) });
@@ -36,8 +33,7 @@ export function updateLocation(lat: number, lon: number): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify({ lat, lon }) });
 }
 
-/** Soft-delete the account (204). 409 active_deal_exists if a live deal blocks it; after this
- * every authed call returns 403 account_deleted, which the client maps to a forced sign-out. */
+/** Soft-delete the account (204). After this every authed call returns 403 account_deleted, which the client maps to a forced sign-out. */
 export function deleteAccount(): Promise<void> {
   return api<void>('/users/me', { method: 'DELETE' });
 }

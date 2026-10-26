@@ -62,5 +62,8 @@ class TryonSavedRead(BaseModel):
     wardrobe_item_id: int | None = None
     #: «Примеряю пальто на тебе»: категория в винительном, без названия вещи.
     word: str | None = None
+    #: «ты в юбке», «ты с сумкой» (13е′): предлог и падеж для подписи готовой примерки. Слова нет
+    #: в словаре — `None`, подпись тогда только с магазином.
+    on_you: str | None = None
     #: «ты в пальто SELA» — магазин товара.
     store: str | None = None

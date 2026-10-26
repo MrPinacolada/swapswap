@@ -269,10 +269,9 @@ def _log_flags() -> None:
     s = get_settings()
     log = logging.getLogger("swap.startup")
     log.info(
-        "flags: shop_feed=%s feed_signals=%s feed_deck=%s min_supported=%s",
+        "flags: shop_feed=%s feed_signals=%s min_supported=%s",
         _onoff(s.shop_feed_enabled),
         _onoff(s.feed_signals_enabled),
-        _onoff(s.feed_deck_enabled),
         s.app_update_min_supported or "-",
     )
     for problem in s.update_wall_problems:

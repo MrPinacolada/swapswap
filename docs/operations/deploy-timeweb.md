@@ -30,7 +30,8 @@
    «Переменные окружения не приезжают из репозитория».
 3. **Список §3 неполон.** Источник правды — прод-гард `_forbid_insecure_prod` в
    `backend/app/core/config.py`. Сверх перечисленного он требует или предупреждает про
-   `SMS_PROVIDER` / `SIGMA_API_TOKEN`, `NEURO_NO_TRAIN` и `TRYON_NO_TRAIN`, разные
+   `SMS_PROVIDER` / `SIGMA_API_TOKEN`, ключ и эндпоинт `NEURO_*` при живом провайдере,
+   `TRYON_NO_TRAIN`, разные
    `S3_PUBLIC_BUCKET` и `S3_PRIVATE_BUCKET`, `TG_WEBHOOK_*` при заданном `TG_BOT_TOKEN`,
    `BILLING_*` и `YOOKASSA_*` при `BILLING_ENABLED`, `PUSH_*` при `PUSH_PROVIDER=live`,
    `WEBAUTHN_*` при `WEBAUTHN_REQUIRED`.
@@ -99,7 +100,6 @@ SMS_CODE_LENGTH=6
 TRUST_PROXY_HEADERS=true                          # QS-M1: читаем XFF от edge-прокси
 TRUSTED_HOSTS=api.swap.<домен>                    # QS-L2 (через запятую если несколько)
 CORS_ORIGINS=https://swap.<домен>,https://admin.swap.<домен>
-ITEM_GEO_SECRET=<openssl rand -hex 32>            # B-55
 PHONE_HASH_SALT=<openssl rand -hex 32>            # D-32
 ACQUISITION_IP_HMAC_SECRET=<openssl rand -hex 32> # P2.7: хэш IP в acquisition_clicks; смена
                                                   # значения = 72ч без матчинга «клик → регистрация»

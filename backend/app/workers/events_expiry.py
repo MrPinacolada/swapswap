@@ -3,7 +3,7 @@
 The DB flip PUBLISHED→ENDED is the reliable deliverable — GET /events/active already double-
 filters on ends_at, so a lagging sweep never leaks a past event; this just keeps the status clean
 for the CRM and drops the banner from open sessions. WS fanout here is BEST-EFFORT (the worker is a
-separate process; delivery rides the Valkey channel), same as deal_timeout.
+separate process; delivery rides the Valkey channel).
 """
 
 from __future__ import annotations

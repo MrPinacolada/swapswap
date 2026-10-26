@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +26,7 @@ RENDER_MARK = "look:daily_render:{look_id}"
 
 #: (user_id, look_id, model_key, plan, generation_mode) → постановка задачи воркера. Тот же тип,
 #: что `api.deps.DailyRenderEnqueuer`; здесь свой, чтобы сервис не импортировал слой роутеров.
-DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+DailyRenderEnqueuer = Callable[..., Awaitable[None]]  # (…, mode[, budget_ctx])
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,8 @@ async def enqueue_renders(
     looks: list[Look],
     source: tryon_model.ModelSource,
     render: DailyRenderEnqueuer,
+    *,
+    budget_ctx: dict[str, Any] | None = None,
 ) -> RenderOutcome:
     """Поставить отрисовку образов слейта — по одному разу на образ. Возвращает id тех, у кого
     картинка действительно ЕДЕТ, и признак упора в дневной кап.
@@ -122,12 +125,15 @@ async def enqueue_renders(
             # человека это три разных новости — одна чинится согласием, вторая не чинится никак,
             # третья пройдёт сама в полночь UTC. Отсюда отдельный признак наружу.
             return RenderOutcome(enqueued, True)
+        # Бюджет тарифа (платные, 07 §2.3) — шестым аргументом, только когда он есть: задачи
+        # бесплатных идут в прежней форме.
         await render(
             lk.user_id,
             lk.id,
             source.key,
             [dict(step.__dict__) for step in plan],
             source.generation_mode,
+            *((budget_ctx,) if budget_ctx is not None else ()),
         )
         # SWAP 2.0, волна 1 (§2.4 п. 6): статус в базе, а не только метка в Valkey — из него
         # выводятся экраны «Сегодня» 9д / 9л. Дальше его ведёт воркер цепочки.

@@ -1,6 +1,6 @@
 """billing_service — D-55: пакеты примерок за деньги. Единственная точка мутаций баланса примерок.
 
-Инварианты (зеркало points_service, инвариант №1):
+Инварианты (append-only журнал):
   1. balance(user) = SUM(TryonCredit.amount); журнал append-only, поле-баланса нет.
   2. Каждая мутация — в одной транзакции: advisory-lock (СВОЁ пространство ключей, не
      пересекается с баллами) → пересчёт под локом → overdraft-reject → append
@@ -46,7 +46,7 @@ from app.services import access, analytics, audit_service
 _log = logging.getLogger("swap.billing")
 
 # Два-аргументное advisory-lock пространство (int4, int4) — НЕ пересекается с однимаргументным
-# int8-локом points_service. user_id как int4 хватает до 2.1 млрд аккаунтов.
+# int8-локом прежнего сервиса баллов. user_id как int4 хватает до 2.1 млрд аккаунтов.
 _LOCK_CLASS = 0x55D  # 1373 ≈ «D-55»
 _YK_TIMEOUT = 15.0
 # Старше этого возраста объект ЮKassa, которого нет в нашей БД, считается ЧУЖИМ (счёт из

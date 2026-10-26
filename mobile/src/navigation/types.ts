@@ -3,6 +3,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { ProductOpenSource } from '../lib/funnelEvents';
 import type { LegalSlug } from '../types/legal';
+import type { PhotoFile } from '../types/photo';
 import type { PostLookSource, ShopOutEntry, ShopWardrobeEntry } from '../types/shopApi';
 import type { CollageReason, CollageTrigger } from '../types/style';
 import type { StylistContext } from '../types/stylist';
@@ -111,7 +112,8 @@ export type RootStackParamList = {
 export type TabParamList = {
   // `08-wave1-spec.md` §6 (`TabNavigator2`): Сегодня · Шкаф · [+ Вещь] · Стиль · Магазины. `addSeq` —
   // запрос «открой шторку добавления» от диска «+» в баре (монотонное число: повторный тап отличался).
-  Wardrobe: { addSeq?: number } | undefined;
+  /** `addPhoto` — шторка добавления сразу с этим кадром (чип Нити «Добавить вещь в Шкаф»). */
+  Wardrobe: { addSeq?: number; addPhoto?: PhotoFile } | undefined;
   Today: undefined;
   Add: undefined;
   Style: undefined;

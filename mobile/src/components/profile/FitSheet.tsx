@@ -24,13 +24,14 @@ export interface FitSheetHandle {
   open: (field: FitField, fit: Fit | null) => void;
 }
 
-const SIZES_SHOE: readonly SizeOption[] = ['35', '36', '37', '38', '39', '40', '41', '42'].map((n) => ({
+/** Обувь 35–46 — вся шкала `SHOE_*` бэка (владелец 26.10: «размеры обуви в профиле пишем»). */
+const SIZES_SHOE: readonly SizeOption[] = Array.from({ length: 12 }, (_, i) => String(35 + i)).map((n) => ({
   label: n,
   code: `SHOE_${n}`,
 }));
 
-/** Низ до 52 — последний код шкалы D-52 у бэка; на входе ряд короче, ему тесно в строку. */
-const SIZES_BOTTOM_FULL: readonly SizeOption[] = [...SIZES_BOTTOM, { label: '52', code: 'APPAREL_52' }];
+/** Низ до 52; на входе ряд короче, ему тесно в строку. Ячейка профиля читает подпись отсюда же. */
+export const SIZES_BOTTOM_FULL: readonly SizeOption[] = [...SIZES_BOTTOM, { label: '52', code: 'APPAREL_52' }];
 
 const TITLES: Record<FitField, string> = {
   figure: 'Фигура',

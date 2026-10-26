@@ -10,23 +10,26 @@ interface Props {
   approxLat: number;
   approxLon: number;
   radiusM: number;
-  /** Высота мини-карты. По умолчанию — прежние 160 (шторка избранного не меняется); детальный
-   *  экран «дверей» просит вдвое больше (владелец 2026-09-10: на нём карта — не сноска). */
+  /** Высота мини-карты. По умолчанию 160. */
   height?: number;
+  /** Подпись под мини-картой и на полноэкранной карте; тексты задаёт экран, который карту зовёт. */
+  caption?: string;
+  fullCaption?: string;
 }
 
 /**
- * B-55: the receiver-side «примерно здесь» zone. Isolated in its own module because it statically
- * imports `react-native-yamap-plus` (which crashes Expo Go on import) — callers must `require()` it
- * lazily behind MAPS_ENABLED (see src/lib/maps.ts). The centre here is the SERVER-obfuscated point
- * (shifted off the true address), so this map never reveals the giver's exact spot.
+ * Общая карта зоны «примерно здесь» (Yandex MapKit). Заводилась под точку передачи вещи Даром
+ * (B-55); линия снята 25.10, карта оставлена на будущее без привязки к вещам (`29-darom-removal.md`).
+ * Отдельный модуль, потому что статически импортирует `react-native-yamap-plus` (роняет Expo Go
+ * на импорте): звать лениво через `require()` за MAPS_ENABLED (см. src/lib/maps.ts). Центр
+ * передаёт вызывающий; точный адрес сюда класть нельзя.
  *
  * Owner-баг 2026-07-17: мини-карта была глухой (interactiveDisabled без обработчиков) — юзеру
  * нечем сориентироваться. Теперь тап открывает ПОЛНОЭКРАННУЮ интерактивную карту (RN Modal —
  * живёт над bottom-sheet'ом, жесты карты не дерутся с жестами шторки). Мини-карта остаётся
  * статичной картинкой-кнопкой: скролл шторки поверх неё не цепляет пан карты.
  */
-export function PickupZoneMap({ approxLat, approxLon, radiusM, height }: Props) {
+export function ZoneMap({ approxLat, approxLon, radiusM, height, caption, fullCaption }: Props) {
   const [expanded, setExpanded] = useState(false);
   const insets = useSafeAreaInsets();
 
@@ -36,7 +39,7 @@ export function PickupZoneMap({ approxLat, approxLon, radiusM, height }: Props) 
         style={[styles.map, height != null ? { height } : null]}
         onPress={() => setExpanded(true)}
         accessibilityRole="button"
-        accessibilityLabel="Открыть карту зоны встречи"
+        accessibilityLabel="Открыть карту"
       >
         <Yamap
           style={StyleSheet.absoluteFill}
@@ -57,7 +60,7 @@ export function PickupZoneMap({ approxLat, approxLon, radiusM, height }: Props) 
           <Text style={styles.expandText}>Открыть</Text>
         </View>
       </Pressable>
-      <Text style={styles.caption}>Примерно здесь · точный адрес договоритесь в чате</Text>
+      {caption ? <Text style={styles.caption}>{caption}</Text> : null}
 
       <Modal
         visible={expanded}
@@ -88,11 +91,11 @@ export function PickupZoneMap({ approxLat, approxLon, radiusM, height }: Props) 
           >
             <Ionicons name="close" size={24} color={color.ink} />
           </Pressable>
-          <View style={[styles.fullCaption, { bottom: Math.max(insets.bottom, 12) + 12 }]}>
-            <Text style={styles.fullCaptionText}>
-              Вещь примерно в этом круге. Точный адрес договоритесь в чате после взаимного выбора.
-            </Text>
-          </View>
+          {fullCaption ? (
+            <View style={[styles.fullCaption, { bottom: Math.max(insets.bottom, 12) + 12 }]}>
+              <Text style={styles.fullCaptionText}>{fullCaption}</Text>
+            </View>
+          ) : null}
         </View>
       </Modal>
     </View>

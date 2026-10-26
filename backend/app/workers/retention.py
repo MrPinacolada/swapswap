@@ -38,7 +38,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import SessionFactory
 from app.models.admin_audit_log import AdminAuditLog
 from app.models.analytics_event import AnalyticsEvent
-from app.models.darom_release import DaromItemTransfer
+from app.models.darom_release import DaromItemTransfer, DaromReleaseNotice
 from app.models.device_token import DeviceToken
 from app.models.enums import (
     FeedbackStatus,
@@ -745,6 +745,20 @@ async def purge_darom_transfers(sm: async_sessionmaker[AsyncSession], *, days: i
         return int(res.rowcount or 0)
 
 
+async def purge_darom_notices(sm: async_sessionmaker[AsyncSession], *, days: int = 30) -> int:
+    """Адресаты разового пуша дня релиза (m20) живут 30 дней: пуш разовый, дальше строка никому не
+    нужна. Неотправленные тоже уходят — через месяц «Даром закрыт» уже не новость."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        res = cast(
+            "CursorResult[Any]",
+            await session.execute(
+                delete(DaromReleaseNotice).where(DaromReleaseNotice.created_at < cutoff)
+            ),
+        )
+        return int(res.rowcount or 0)
+
+
 _FAILED = -1  # sentinel in `result`: this pass raised and was skipped, NOT "0 rows matched"
 
 
@@ -880,6 +894,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     )
     referral_claims = await _pass("referral_claims", purge_referral_claims(SessionFactory))
     darom_transfers = await _pass("darom_transfers", purge_darom_transfers(SessionFactory))
+    darom_notices = await _pass("darom_notices", purge_darom_notices(SessionFactory))
     # D-182: анкеты мудборда — ДО свипа сирот: проход унесёт ключи из строк, и не удалившиеся
     # объекты свип подберёт на следующем прогоне (сирота моложе суток не трогается).
     moodboard_rows = await _pass("moodboard", purge_moodboard(SessionFactory, storage))
@@ -956,6 +971,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "tryon_check_photos": check_photos,
         "referral_claims": referral_claims,
         "darom_transfers": darom_transfers,
+        "darom_notices": darom_notices,
         "wardrobes": wardrobes,
         "deleted_user_signals": signal_rows,
         "admin_audit": audit_rows,

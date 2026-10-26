@@ -33,9 +33,9 @@ interface Props {
   link?: { label: string; onPress: () => void };
 }
 
-/** A light confirm shim (bottom sheet, not a full modal) for destructive deal actions —
- * cancel (T4a/T4b) and dispute (T7). Deliberate friction before a step with point/rating
- * stakes (UX gate). The screen drives it via ref.present(); copy is passed per use. */
+/** A light confirm shim (bottom sheet, not a full modal) for destructive actions — deliberate
+ * friction before an irreversible step (UX gate). The screen drives it via ref.present(); copy is
+ * passed per use. */
 export const ConfirmSheet = forwardRef<BottomSheetModal, Props>(function ConfirmSheet(
   {
     title,

@@ -543,13 +543,15 @@ export function ShopFeed2Screen() {
     [],
   );
 
-  // Пауза счёта внимания: уход с экрана и фон (5.2). Перед уходом — всё отложенное.
+  // Пауза счёта внимания: уход с экрана и фон (5.2). Перед уходом — всё отложенное, кроме вещи на
+  // экране: уход — не пролистывание. Иначе тап по названию или смена вкладки ставили скип и
+  // прятали на 3 дня ту вещь, которую она только что открыла (сверка 25.10).
   useFocusEffect(
     useCallback(() => {
       tracker.current.setPaused(false, Date.now());
       return () => {
         tracker.current.setPaused(true, Date.now());
-        sendDue(true);
+        sendDue(true, true);
       };
     }, [sendDue]),
   );
@@ -561,7 +563,9 @@ export function ShopFeed2Screen() {
         void useShopPushAsk.getState().refreshPermission();
       } else {
         tracker.current.setPaused(true, Date.now());
-        sendDue(true); // iOS выгружает приложение в фоне — концы сессий иначе терялись бы
+        // iOS выгружает приложение в фоне — концы прошлых сессий иначе терялись бы. Вещь на
+        // экране остаётся: если приложение выгрузят, её сессия пропадёт, но ложного скипа не будет.
+        sendDue(true, true);
       }
     });
     return () => sub.remove();
@@ -1287,7 +1291,8 @@ export function ShopFeed2Screen() {
             pictures_meta: [],
             photo_count: 1,
           };
-          const sub = [ins.run.word ? `ты в ${ins.run.word}` : null, ins.run.store].filter(Boolean).join(' ');
+          // `word` — винительный («Примеряю юбку»); для «ты в …» нужен предложный, его даёт сервер.
+          const sub = [ins.run.on_you ? `ты ${ins.run.on_you}` : null, ins.run.store].filter(Boolean).join(' ');
           return (
             <FeedCard2
               product={shown}

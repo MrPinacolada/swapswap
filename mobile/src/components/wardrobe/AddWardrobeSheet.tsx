@@ -49,6 +49,8 @@ import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 export interface AddWardrobeOpenOpts {
   bucket?: WardrobePickerBucket;
   source?: 'gallery' | 'camera';
+  /** Кадр уже на руках (фото из вопроса Нити): сразу одиночный флоу с ним, без выбора источника. */
+  photo?: PhotoFile;
 }
 
 /** Как запущен выбор кадра. `auto` — шторку открыли СРАЗУ на источнике (плитка пустого шкафа), и
@@ -464,11 +466,18 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         // фото», и переспрашивать его тем же вопросом внутри шторки — лишний тап ровно там, где
         // стоит единственный измеренный обрыв воронки (первая вещь, 8,1%). Шторка при этом
         // остаётся: в ней живут превью, категория и название.
-        if (opts.source === 'gallery') void pick({ auto: true });
+        if (opts.photo) {
+          // Сверка 25.10: чип «Добавить вещь в Шкаф» открывал пустое добавление, и фото из
+          // вопроса Нити приходилось искать заново.
+          setBatch([]);
+          setPhotoSource('gallery_single');
+          setPhoto(opts.photo);
+          runDetect(opts.photo);
+        } else if (opts.source === 'gallery') void pick({ auto: true });
         else if (opts.source === 'camera') void shoot({ auto: true });
       },
     }),
-    [reset, pick, shoot, onImportPress],
+    [reset, pick, shoot, onImportPress, runDetect],
   );
 
   /** Поворот кадра на 90°. В ленте он есть с августа («снятое боком нечем было поправить»), в

@@ -16,7 +16,7 @@ Google-reCAPTCHA-фолбэк оригинала НЕ переносим: ауд
      а наша ошибка конфигурации, и молча принимать любой токен в ней нельзя (ревью D-78).
 
 Важно: capcha — НЕ единственный слой. Базовая защита (honeypot + timing + IP-квоты + суточный
-cap + дедуп по телефону) работает всегда и флагом не выключается — см. api/pickup.py.
+cap) работает всегда и флагом не выключается.
 
 Что уходит в Яндекс: токен виджета и IP посетителя. Содержимое полей формы — никогда
 (privacy.md §7.1.8). Обучение ML-моделей отключается галкой в настройках сервиса.
@@ -84,13 +84,13 @@ class CaptchaService:
             # деле принимает любой мусорный токен. Поэтому 4xx — fail-CLOSED и error в лог.
             if 400 <= exc.response.status_code < 500:
                 _log.error(
-                    "pickup_captcha_misconfigured: smartcaptcha validate http %s — проверь "
+                    "captcha_misconfigured: smartcaptcha validate http %s — проверь "
                     "SMARTCAPTCHA_SERVER_KEY",
                     exc.response.status_code,
                 )
                 return False
             _log.warning(
-                "pickup_captcha_failopen: smartcaptcha validate http %s",
+                "captcha_failopen: smartcaptcha validate http %s",
                 exc.response.status_code,
             )
             return True
@@ -100,7 +100,7 @@ class CaptchaService:
             # Имя счётчика — из телеметрии D-78 (§4.7): по нему в Loki видно, как часто форма
             # пропускает мимо проверки, потому что Яндекс не ответил.
             _log.warning(
-                "pickup_captcha_failopen: smartcaptcha validate error (%s)", type(exc).__name__
+                "captcha_failopen: smartcaptcha validate error (%s)", type(exc).__name__
             )
             return True
         return bool(isinstance(data, dict) and data.get("status") == "ok")

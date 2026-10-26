@@ -106,6 +106,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     // Android — пакеты ОБРАЗОВ + оплата (внешний браузер ЮKassa); iOS — payments-стаб → текст.
     const [noCredits, setNoCredits] = useState(false);
     const [billing, setBilling] = useState<BillingConfig | null>(null);
+    const lookPacks = billing?.products.filter((p) => p.wallet === 'look') ?? [];
     const [pack, setPack] = useState<string | null>(null);
     const [buying, setBuying] = useState(false);
     // Человек ушёл отсюда в браузер ЮKassa. Возврат из оплаты выглядит как обычное возвращение
@@ -502,10 +503,12 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
                   Результат выше сохранён — он останется на образе и никуда не денется.
                 </Text>
               ) : null}
-              {paymentsAvailable && billing?.enabled ? (
+              {/* Пакетов образов на витрине может не быть: с доступом на 30 дней их убрали
+                  (волна 6, 1.2), и без этой проверки кнопка «Выбери пакет» висела мёртвой. */}
+              {paymentsAvailable && billing?.enabled && lookPacks.length > 0 ? (
                 <>
                   <View style={styles.packs}>
-                    {billing.products.filter((p) => p.wallet === 'look').map((p) => (
+                    {lookPacks.map((p) => (
                       <Pressable
                         key={p.key}
                         onPress={() => {

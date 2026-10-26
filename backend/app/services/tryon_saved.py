@@ -187,6 +187,52 @@ def _word(category_key: str | None) -> str | None:
     return wardrobe_home._ACCUSATIVE.get(word, word) if word else None
 
 
+#: Подпись готовой примерки «ты в юбке» (13е′): винительный из `_word` давал «ты в юбку»
+#: (сверка 25.10). Сумки и прочее, что не надевают, — «с …». Детского нет: примерка на ней.
+_ON_YOU: Final[dict[str, str]] = {
+    "босоножки": "в босоножках",
+    "ботинки": "в ботинках",
+    "брюки": "в брюках",
+    "джинсы": "в джинсах",
+    "домашняя обувь": "в домашней обуви",
+    "жакет": "в жакете",
+    "жилет": "в жилете",
+    "клатч": "с клатчем",
+    "комбинезон": "в комбинезоне",
+    "кроссовки": "в кроссовках",
+    "куртка": "в куртке",
+    "легинсы": "в легинсах",
+    "очки": "в очках",
+    "пальто": "в пальто",
+    "перчатки": "в перчатках",
+    "пижама": "в пижаме",
+    "платье": "в платье",
+    "плащ": "в плаще",
+    "пляжная одежда": "в пляжной одежде",
+    "пуховик": "в пуховике",
+    "ремень": "с ремнём",
+    "рубашка": "в рубашке",
+    "рюкзак": "с рюкзаком",
+    "сарафан": "в сарафане",
+    "свитер": "в свитере",
+    "сумка": "с сумкой",
+    "топ": "в топе",
+    "туфли": "в туфлях",
+    "украшение": "с украшением",
+    "футболка": "в футболке",
+    "худи": "в худи",
+    "шапка": "в шапке",
+    "шарф": "в шарфе",
+    "шорты": "в шортах",
+    "юбка": "в юбке",
+}
+
+
+def _on_you(category_key: str | None) -> str | None:
+    word = wording.category_singular(category_key)
+    return _ON_YOU.get(word) if word else None
+
+
 async def read(
     session: AsyncSession, storage: StorageProvider, *, user_id: int, look: Look
 ) -> TryonSavedRead:
@@ -210,6 +256,7 @@ async def read(
         product_id=wi.shop_product_id if wi is not None else None,
         wardrobe_item_id=wi.id if wi is not None else None,
         word=_word(wi.category_key) if wi is not None else None,
+        on_you=_on_you(wi.category_key) if wi is not None else None,
         store=store,
     )
 

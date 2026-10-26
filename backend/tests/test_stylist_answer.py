@@ -25,9 +25,9 @@ from app.models.shop import ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.stylist import StylistSendIn
-from app.services import outfit_service
+from app.services import outfit_service, wardrobe_service
 from app.services.storage import MemoryStorageProvider
-from app.services.stylist import check, memory, prompt, quota, texts, thread
+from app.services.stylist import check, compose, memory, prompt, quota, texts, thread
 from app.services.stylist.provider import CallResult
 from app.services.weather import StubWeatherProvider
 from app.workers import stylist as worker
@@ -458,6 +458,54 @@ def test_outfit_anchor_and_exclusions_and_default_unchanged() -> None:
     )
     assert no_outer and all(4 not in o.item_ids for o in no_outer)
 
+    # Сверка 25.10: со «Сегодня» якоря — весь образ. «Без пальто» и «Чем заменить …» сильнее якоря.
+    today = (items[0], items[2], items[3])
+    no_outer_today = outfit_service.generate(
+        items,
+        None,
+        count=3,
+        seed=7,
+        anchors=today,
+        exclude_slots=frozenset({outfit_service.LookSlot.OUTERWEAR}),
+    )
+    assert no_outer_today and all(4 not in o.item_ids for o in no_outer_today)
+    swap_top = outfit_service.generate(
+        items, None, count=3, seed=7, anchors=today, exclude_ids=frozenset({1})
+    )
+    assert swap_top and all(1 not in o.item_ids for o in swap_top)
+
+
+async def test_dressier_from_today_does_not_pin_the_whole_look(sm: SM, redis: Any) -> None:
+    """«Наряднее» к образу дня: при всех слотах-якорях подборщику нечего было менять (25.10)."""
+    uid = await _user(sm, "+79990440031")
+    async with sm() as s, s.begin():
+        s.add(
+            WardrobeItem(
+                user_id=uid,
+                source_type=WardrobeSourceType.OWN,
+                original_photo_key=f"w/{uid}/top2.jpg",
+                group_key="TOPS",
+                category_key="TOPS_TOPS",
+                title="Вторая блузка",
+            )
+        )
+    async with sm() as s:
+        user = await s.get(User, uid)
+        assert user is not None
+        items = await wardrobe_service.list_items(s, user_id=uid)
+        top = next(wi for wi in items if wi.group_key == "TOPS")
+        jeans = next(wi for wi in items if wi.group_key == "BOTTOMS")
+        ask = compose.Ask(shift="dressier", own_only=True, anchor_ids=(top.id, jeans.id))
+        whole = await compose.compose(s, user, ask, c=None, lens=None, seed=3)
+        ask = compose.Ask(shift="dressier", own_only=True, anchor_ids=(top.id,))
+        single = await compose.compose(s, user, ask, c=None, lens=None, seed=3)
+
+    def ids(look: compose.ComposedLook) -> set[int]:
+        return {m.wid for m in look.members if m.wid is not None}
+
+    assert len(whole.looks) == 2 and not all(top.id in ids(lk) for lk in whole.looks)
+    assert single.looks and all(top.id in ids(lk) for lk in single.looks)
+
 
 def test_usage_counts_cached_prompt_at_its_price() -> None:
     """Кэш системного промпта платный: запись ×1,25, чтение ×0,1 — иначе «Деньги» и потолок eval
@@ -579,3 +627,31 @@ def test_item_words_are_matched_by_ending_not_first_five_letters() -> None:
     assert check.problems(["Добавь сумку и юбку."], allowed_words=["сумка", "юбка"]) == []
     assert check.problems(["С шарфом и ботинок не надо."], allowed_words=["шарф", "ботинки"]) == []
     assert check.problems(["Идеально, можно комбинировать."]) == []
+
+
+async def test_reactions_and_occasion_reach_the_model_and_the_shelf(sm: SM, redis: Any) -> None:
+    """Сверка 25.10, волна 4 п. 2–3: «Не очень» с причиной уходит модели блоком <reactions>, повод
+    из разбора остаётся в задаче (заголовок образа на полке, нарядность, память)."""
+    from app.services.stylist import memory as stylist_memory
+    from app.services.stylist import reactions
+
+    await _catalog(sm)
+    uid = await _user(sm, "+79990440041")
+    office = {**ROUTE_OK, "occasion": "office"}
+    prov = FakeProvider(route_question=office, write_answer=WRITE_OK)
+    first = await _run(sm, redis, await _ask(sm, redis, uid, text="Что надеть в офис?"), prov)
+    assert (first.payload or {})["ask"]["occasion"] == "office"
+    async with sm() as s, s.begin():
+        await reactions.meh(s, user_id=uid, answer_id=first.id, n=0, reasons=["too_bold"])
+        await stylist_memory.refresh_facts(s, uid)
+
+    prov2 = FakeProvider(route_question=ROUTE_OK, write_answer=WRITE_OK)
+    await _run(sm, redis, await _ask(sm, redis, uid, text="А на завтра?"), prov2)
+    sent = json.dumps(prov2.bodies[0], ensure_ascii=False)
+    assert "<reactions>" in sent and "не очень (слишком смело)" in sent
+
+    block = stylist_memory.reactions_block(
+        {"likes": [{"look": "свитер + джинсы"}], "mehs": [{"look": "платье", "reasons": ["x"]}]}
+    )
+    assert "нравится: свитер + джинсы" in block and "не очень: платье" in block
+    assert stylist_memory.reactions_block({}) == ""

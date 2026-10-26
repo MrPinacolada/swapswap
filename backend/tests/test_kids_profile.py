@@ -136,7 +136,7 @@ async def test_shop_kids_gender_sql_equals_score_many(
         )
     async with sm() as s:
         prof = await feed_profile.live_profile(
-            s, r, kids_on, user_id=uid, lane=TasteLane.KIDS_SHOP, surface="shop"
+            s, r, kids_on, user_id=uid, lane=TasteLane.KIDS_SHOP
         )
         assert any(k[0] == F_KID_GENDER for k in prof.terms)
         terms = await shop_service._live_terms(s, prof, seed=7)

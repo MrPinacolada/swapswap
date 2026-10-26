@@ -72,8 +72,12 @@ export function StarsDateScreen() {
   // Венера по ответу сервера, когда лента встала. Ответ привязан к дате, на которую спрашивали:
   // другая дата на лентах — строка снова «Венера …», без синхронного сброса в эффекте.
   const dateKey = `${safeDay}.${month}.${year ?? ''}`;
-  const [venusFor, setVenusFor] = useState<{ key: string; text: string | null } | null>(null);
+  const [venusFor, setVenusFor] = useState<{ key: string; text: string | null; boundary: boolean } | null>(null);
   const venus = venusFor?.key === dateKey ? venusFor.text : null;
+  // Дата на границе Венеры. Сервер повтор той же даты не переспрашивает (выбор переживает повтор),
+  // поэтому выбор открываем по превью: иначе обещание «Поменять можно в карте знака» было ложным —
+  // «Изменить дату» с той же датой просто закрывалось (сверка 25.10).
+  const onBoundary = venusFor?.key === dateKey && venusFor.boundary;
   useEffect(() => {
     if (!touched || year == null) return undefined;
     const key = dateKey;
@@ -87,6 +91,7 @@ export function StarsDateScreen() {
               : p.venus_candidates
                 ? 'Венера на границе'
                 : null,
+            boundary: Boolean(p.venus_candidates?.length),
           }),
         )
         .catch(() => undefined);
@@ -129,7 +134,7 @@ export function StarsDateScreen() {
       void useStyleTab.getState().refresh(); // вкладка «Стиль» — уже с новым знаком
       haptics.moment();
       track('client:stars_set', { has_year: year != null });
-      finish(Boolean(birth.venus_candidates?.length), { day: safeDay, month, year });
+      finish(Boolean(birth.venus_candidates?.length) || onBoundary, { day: safeDay, month, year });
     } catch (e) {
       // `too_young` на этом экране не бывает (в ленте года только 18+), но сервер решает сам.
       showToast(e instanceof ApiClientError && e.message ? e.message : 'Не получилось сохранить.');
@@ -240,7 +245,7 @@ export function StarsDateScreen() {
               </Text>
             </View>
             <Text style={styles.note}>
-              Дату используем только для расчёта знаков. Удалить можно в «Данных и приватности».
+              Дату используем только для расчёта знаков. Удалить можно на вкладке «Стиль», в «Что учитываю в образах».
             </Text>
             <Pressable onPress={openGrid} accessibilityRole="button" style={styles.linkRow} hitSlop={6}>
               <Text style={styles.link}>Знаю знак, выберу сама ›</Text>

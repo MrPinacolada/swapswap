@@ -51,6 +51,9 @@ const RELEASE_1: PushEventType[] = [
   'access:ended',
   'access:revoked',
   'tg:linked',
+  // День релиза 2.0: разовый пуш о закрытии Даром.
+  'release:darom_items',
+  'release:darom_closed',
 ];
 
 describe('реестр текстов', () => {
@@ -117,9 +120,13 @@ describe('запреты владельца и правила копирайта
   });
 
   it('ни слова про Даром, сделки и баллы', () => {
+    // Исключение одно: разовый пуш дня релиза сообщает ровно о закрытии Даром. Сделок, баллов и
+    // свопа нет и в нём.
     for (const e of RELEASE_1) {
       const { title, body } = pushCopyFor(e);
-      expect(`${title} ${body}`).not.toMatch(/даром|сделк|балл|заявк|своп/i);
+      const text = `${title} ${body}`;
+      if (e.startsWith('release:')) expect(text).not.toMatch(/сделк|балл|своп/i);
+      else expect(text).not.toMatch(/даром|сделк|балл|заявк|своп/i);
     }
   });
 

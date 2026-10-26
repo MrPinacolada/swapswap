@@ -82,6 +82,10 @@ async def left(
     session: AsyncSession, user: User, now: datetime | None = None
 ) -> tuple[int, datetime | None]:
     """→ (сколько сборок осталось в окне, когда откроется новое — только если осталось 0)."""
+    if consent_gate.is_demo_2_0(user):
+        # Демо сторов: вместо лимита тарифа — суточный потолок `_demo_gate` (сверка 25.10). Иначе
+        # после трёх сборок за 90 дней ревьюеры видели «Пересборки закончились».
+        return consts.DEMO_PER_DAY, None
     w = await window(session, user, now)
     used = await session.scalar(
         select(func.count()).where(

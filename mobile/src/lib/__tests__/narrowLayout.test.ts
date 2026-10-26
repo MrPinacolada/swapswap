@@ -48,7 +48,7 @@ describe('windowFit', () => {
         titleFontSize: 21, // type.screen.fontSize
         titleLineHeight: 26, // type.screen.lineHeight
         sheetTitleFontSize: 24, // FeedFilterSheet.title
-        cardChipInset: 14, // SwipeCard.pointsPill left / TryOnBadge right
+        cardChipInset: 14, // CardChrome.pillBase left / TryOnBadge right
         tryOnCompact: false,
         titleMaxFontScale: undefined,
       });

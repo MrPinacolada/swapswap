@@ -53,7 +53,7 @@ from app.services.captcha_service import CaptchaFailed, CaptchaService
 router = APIRouter(prefix="/referrals", tags=["referrals"])
 _log = logging.getLogger("swap.referral")
 _settings = get_settings()
-# Читает настройки лениво (держит объект-синглтон, не срез значений) — как в api/pickup.py.
+# Читает настройки лениво (держит объект-синглтон, не срез значений).
 _captcha = CaptchaService(_settings)
 
 

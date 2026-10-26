@@ -372,6 +372,28 @@ python3 -c "import zipfile;b=zipfile.ZipFile('build/<файл>.apk').read('asset
 
 ---
 
+## SWAP 2.0: стена на старые линии (публикуется ДО дня релиза)
+
+Решение владельца 26.10. В дереве 2.0 клиента 1.x нет, а `app.json` = `2.0.0`, поэтому стену на
+линии 0.1.x публикуют **не из main**, а из копии на последнем опубликованном коммите `cde83d8`
+(12.10) плюс только стена: [патч](../research/new-accent-2026-10-13/ota-wall-0.1x.patch)
+(`UpdateWallHost`, функции стены в `lib/appUpdate.ts` рядом с плашкой, подключение в `App.tsx`,
+тесты). Проверено 26.10 в такой копии: `tsc` чистый, `appUpdate.test.ts` 17/17.
+
+```bash
+git worktree add --detach ../swap-ota-wall cde83d8
+cd ../swap-ota-wall && git apply ../swapswap/docs/research/new-accent-2026-10-13/ota-wall-0.1x.patch
+ln -s ../swapswap/mobile/node_modules mobile/node_modules   # или npm ci в копии
+./scripts/preflight.sh --ota     # ШАГ 0, зелёный — иначе не публикуем
+# дальше — процедура под все линии из «Операционных правил» (0.1.4 + 0.1.3/0.1.1/0.1.0, 0.1.2 нет);
+# .env в копии нет, `mv .env` пропустить, прод-набор экспортировать как там же
+```
+
+Стена молчит, пока `/app/version` отдаёт пустое `min_supported`, и встаёт, только если
+`min_supported` не новее `latest`. День релиза: после того как 2.0.0 доступна в магазине
+платформы — `APP_UPDATE_<PLATFORM>_VERSION=2.0.0`, затем `APP_UPDATE_MIN_SUPPORTED=2.0.0` (backend).
+Старый бэк поля не знает — до дня релиза стена не встанет ни у кого.
+
 ## Как сказать людям про новую сборку
 
 Старая сборка о новой сама **никогда не узнает**: OTA целится в runtimeVersion (= версию

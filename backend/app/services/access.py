@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.models.enums import PaymentStatus
 from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
@@ -48,21 +49,20 @@ PLAN_PRICE_RUB: Final[dict[str, int]] = {"basic": 399, "pro": 699}
 #: Одни и те же строки на экране оплаты, на сайте, в боте и в оферте; тест сверяет числа с LIMITS.
 PLAN_INCLUDES: Final[dict[str, tuple[str, ...]]] = {
     # Коротко, по пункту в строку, число первым (владелец 23.10: «слишком длинно»).
+    # Владелец 26.10: видео недели — только у Pro (у Basic одно видео входа, оно бесплатное у всех);
+    # «Примерка целого образа» и «первыми в очереди» сняты — их нет в коде.
     "basic": (
         "Около 10 новых образов на твоём фото",
         "4 примерки",
         "60 ответов Нити",
-        "1 видео образа недели",
         "1 пересборка мудборда в неделю",
     ),
     "pro": (
         "Около 16 новых образов на твоём фото",
         "10 примерок",
-        "Примерка целого образа из магазина",
         "До 60 ответов Нити в день",
         "Видео образа недели по субботам",
         "3 пересборки мудборда в неделю",
-        "Твои образы первыми в очереди",
     ),
 }
 #: Поводы, по которым бот присылает тарифы (2.4): стена, кончились примерки, видео недели,
@@ -197,6 +197,27 @@ async def paid_ever(session: AsyncSession, user_id: int) -> bool:
     """Платила хоть раз: разовые бесплатные счётчики после этого не возвращаются (1.4, PM M9)."""
     found = await session.scalar(
         select(AccessPeriod.id).where(AccessPeriod.user_id == user_id).limit(1)
+    )
+    return found is not None
+
+
+#: Сколько стена молчит после создания платежа-периода (2.2, ux): только что оплатившая не должна
+#: видеть «оплати», пока вебхук в пути.
+PENDING_WALL_QUIET: Final = timedelta(minutes=30)
+
+
+async def period_payment_pending(session: AsyncSession, user_id: int, now: datetime) -> bool:
+    """Платёж за период создан недавно и ещё не зачислен. Смотрят оба места, где решается стена:
+    `features.wall` и `/today` (стену рисует он, а не DTO)."""
+    found = await session.scalar(
+        select(Payment.id)
+        .where(
+            Payment.user_id == user_id,
+            Payment.product_key.in_(tuple(PERIOD_PRODUCTS)),
+            Payment.status == PaymentStatus.PENDING,
+            Payment.created_at > now - PENDING_WALL_QUIET,
+        )
+        .limit(1)
     )
     return found is not None
 

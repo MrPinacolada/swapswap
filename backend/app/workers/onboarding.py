@@ -111,6 +111,9 @@ async def process_onboarding_tryon(
         generation_mode=settings.tryon_generation_mode_onboarding,
         kind=FEATURE,
         usage=USAGE,
+        # Пока она в приложении, раскрытие и есть ответ — пуш не нужен (сверка 25.10).
+        quiet_if_active=True,
+        partial_push="look:tryon_failed",
     )
     if await _provider_calls(look_id) == 0:
         # Цепочка встала до первого вызова (согласие отозвали между шагами, вещь пропала) —

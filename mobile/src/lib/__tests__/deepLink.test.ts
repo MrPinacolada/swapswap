@@ -27,12 +27,6 @@ describe('parseDeepLink', () => {
     expect(parseDeepLink('swap:///look/Ab3dE6gH9k')).toEqual({ kind: 'look', publicId: 'Ab3dE6gH9k' });
   });
 
-  it('лента Даром', () => {
-    expect(parseDeepLink('swap://darom')).toEqual({ kind: 'darom' });
-    expect(parseDeepLink('swap://darom/')).toEqual({ kind: 'darom' });
-    expect(parseDeepLink('swap://darom?utm_source=telegram')).toEqual({ kind: 'darom' });
-  });
-
   it.each([
     [null],
     [undefined],
@@ -45,6 +39,7 @@ describe('parseDeepLink', () => {
     ['swap://look/id%20with%20space'],
     ['swap://look/%E0%A4%A'],
     ['swap://look/abc'], // короче минимума
+    ['swap://darom'], // посты о сделках Даром сняты 25.10
     ['swap://darom/extra'],
     ['swap://feed'],
     ['https://swapswap.ru/open?look=Ab3dE6gH9k'],
@@ -65,8 +60,8 @@ describe('отложенная ссылка', () => {
       source: 'link',
       savedAt: t0,
     });
-    expect(decodePendingLink(encodePendingLink({ kind: 'darom' }, 'deferred', t0), t0)).toEqual({
-      link: { kind: 'darom' },
+    expect(decodePendingLink(encodePendingLink(look, 'deferred', t0), t0)).toEqual({
+      link: look,
       source: 'deferred',
       savedAt: t0,
     });
@@ -88,8 +83,9 @@ describe('отложенная ссылка', () => {
     [''],
     ['{'],
     ['"str"'],
-    ['{"v":2,"link":{"kind":"darom"},"source":"link","savedAt":1}'],
-    ['{"v":1,"link":{"kind":"darom"},"source":"link"}'],
+    ['{"v":2,"link":{"kind":"look","publicId":"Ab3dE6gH9k"},"source":"link","savedAt":1}'],
+    ['{"v":1,"link":{"kind":"look","publicId":"Ab3dE6gH9k"},"source":"link"}'],
+    ['{"v":1,"link":{"kind":"darom"},"source":"link","savedAt":1}'],
     ['{"v":1,"link":{"kind":"look","publicId":"../x"},"source":"link","savedAt":1}'],
     ['{"v":1,"link":{"kind":"feed"},"source":"link","savedAt":1}'],
   ])('битая запись: %p', (raw) => {
@@ -97,7 +93,7 @@ describe('отложенная ссылка', () => {
   });
 
   it('незнакомый источник читается как ссылка', () => {
-    const raw = JSON.stringify({ v: 1, link: { kind: 'darom' }, source: 'x', savedAt: t0 });
+    const raw = JSON.stringify({ v: 1, link: look, source: 'x', savedAt: t0 });
     expect(decodePendingLink(raw, t0)?.source).toBe('link');
   });
 });

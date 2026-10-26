@@ -8,7 +8,7 @@ from app.models.admin_passkey import AdminPasskey
 from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
 from app.models.category import Category
-from app.models.darom_release import DaromItemTransfer, DaromPurgeKey
+from app.models.darom_release import DaromItemTransfer, DaromPurgeKey, DaromReleaseNotice
 from app.models.device_token import DeviceToken
 from app.models.enums import (
     BgStatus,
@@ -128,6 +128,7 @@ __all__ = [
     "Category",
     "DaromItemTransfer",
     "DaromPurgeKey",
+    "DaromReleaseNotice",
     "DeviceToken",
     "Event",
     "EventSeen",

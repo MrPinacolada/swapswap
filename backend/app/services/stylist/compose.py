@@ -58,6 +58,30 @@ class Ask:
     anchor_ids: tuple[int, ...] = ()
     exclude_ids: tuple[int, ...] = ()
     exclude_slots: tuple[str, ...] = ()
+    #: Повод из разбора или чипа («В офис», «На свидание»): задаёт нарядность, когда сдвига нет.
+    occasion: str | None = None
+
+
+#: Повод → нарядность подбора, когда сдвига нет (сверка 25.10): иначе чипы «В офис», «На свидание»
+#: и повод из разбора собирали тот же образ, что без повода.
+OCCASION_FORMALITY: dict[str, str] = {
+    "office": "dressier",
+    "date": "dressier",
+    "party": "dressier",
+    "culture": "dressier",
+    "interview": "dressier",
+    "wedding_guest": "dressier",
+    "celebration": "dressier",
+    "everyday": "simpler",
+    "outdoor": "simpler",
+    "travel": "simpler",
+}
+
+
+def formality_of(ask: Ask) -> str | None:
+    if ask.shift in ("dressier", "simpler"):
+        return ask.shift
+    return OCCASION_FORMALITY.get(ask.occasion or "")
 
 
 @dataclass
@@ -78,7 +102,9 @@ class ComposedLook:
     off_weather: bool = False
 
     def shop_members(self) -> list[Member]:
-        return [m for m in self.members if m.role != "own"]
+        # Вещь с её фото — её вещь, не магазинная (сверка 25.10): иначе образ вокруг фото не
+        # получал вещь «к этому образу», а чип «Только из моего» вставал там, где магазина нет.
+        return [m for m in self.members if m.role not in ("own", "photo")]
 
 
 @dataclass
@@ -223,6 +249,13 @@ async def compose(
     anchors = found + list(extra_anchors)
     anchor_missing = len(found) < len(ask.anchor_ids)
     exclude_slots = frozenset(LookSlot(s) for s in ask.exclude_slots if s in LookSlot.__members__)
+    # «Наряднее» / «Попроще» или повод к целому образу (контекст «Сегодня» или уточнение после
+    # него): якоря — все его вещи, и при каждом занятом слоте сортировке по нарядности нечего
+    # выбирать — ответ повторял тот же образ (сверка 25.10). Одна вещь-якорь («С чем носить»)
+    # остаётся.
+    formality = formality_of(ask)
+    if formality and len(anchors) > 1:
+        anchors = []
     cc = _shifted(c, ask.shift)
 
     rank: dict[int, int] = {}
@@ -287,7 +320,7 @@ async def compose(
         anchors=tuple(anchors),
         exclude_ids=frozenset(ask.exclude_ids),
         exclude_slots=exclude_slots,
-        formality=ask.shift if ask.shift in ("dressier", "simpler") else None,
+        formality=formality,
         source_rank=rank,
     )
 

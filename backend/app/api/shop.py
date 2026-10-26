@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from datetime import UTC, datetime
@@ -793,6 +794,10 @@ async def look_card_apply(
             )
             if created:
                 created_items.append((wi.id, wi.shop_frame_packshot is False))
+            # Как «В шкаф» (решение 15.10): с сердцем. Иначе вещь лежала в Шкафу невидимой —
+            # «Из магазинов» строится из сердец (сверка 25.10).
+            with contextlib.suppress(AppError):
+                await shop_service.favorite_add(session, user_id=user.id, product_id=product.id)
             placed.append((wi.id, m.slot))
         elif m.wardrobe_item_id is not None:
             placed.append((m.wardrobe_item_id, m.slot))
@@ -918,4 +923,3 @@ async def out(
     # достаётся эфемерным счётчиком без `product_id`, после всех коммитов и best-effort.
     await shop_signal_service.bump_out(session, redis, user_id=user.id, product_id=product_id)
     return ShopOutResponse(url=url)
-

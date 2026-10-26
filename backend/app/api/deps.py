@@ -52,7 +52,8 @@ LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awai
 #: Волна 3 (5.2): (user, look, тело, план, charge, бюджет, surface, товар, режим).
 TryonSavedEnqueuer = Callable[..., Awaitable[None]]
 # §3.3: (user_id, look_id, model_key, plan, generation_mode) → отрисовка образа дня.
-DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+#: (user_id, look_id, model_key, plan, mode[, budget_ctx]) — бюджет тарифа только у платных.
+DailyRenderEnqueuer = Callable[..., Awaitable[None]]
 #: SWAP 2.0, волна 1 (§2.4): (user_id, look_id, [[slot, product_id], …]) → задача входа.
 OnboardingTryonEnqueuer = Callable[[int, int, list[list[object]]], Awaitable[None]]
 #: Волна 4 (1.3): (id ответа Нити) → задача ответа.
@@ -294,7 +295,7 @@ async def get_superadmin(user: User = Depends(get_moderator)) -> User:
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     """The session FACTORY (not a request session) for services that open their own
-    transaction — the points/interest atomic pattern. Overridable in tests."""
+    transaction — the atomic ledger pattern. Overridable in tests."""
     return SessionFactory
 
 

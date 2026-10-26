@@ -4,19 +4,19 @@
  * когда показывать запасной образ. Без RN и без сети, под тестом `lib/__tests__/deepLink.test.ts`.
  * Исполнитель — `lib/deepLinkRuntime.ts`.
  *
- * Ссылки две, обе приходят со страницы `/open` лендинга (кнопка под постом в канале):
- * - `swap://look/<public_id>` — экран образа из поста;
- * - `swap://darom` — лента Даром (пост о сделке).
- * Всё прочее (голое `swap://`, ссылка дев-клиента Expo) — не наше и молча игнорируется.
+ * Ссылка одна, приходит со страницы `/open` лендинга (кнопка под постом в канале):
+ * `swap://look/<public_id>` — экран образа из поста. `swap://darom` (посты о сделках Даром)
+ * снят 25.10 вместе с линией: такая ссылка, как и всё прочее (голое `swap://`, ссылка
+ * дев-клиента Expo), не наша и молча игнорируется — приложение просто открывается.
  */
 import type { PostLookSource } from '../types/shopApi';
 
-export type DeepLink = { kind: 'look'; publicId: string } | { kind: 'darom' };
+export type DeepLink = { kind: 'look'; publicId: string };
 
 /** `public_id` у бэка — 10 символов base62; берём с запасом, но только base62. */
 const PUBLIC_ID = /^[0-9A-Za-z]{4,32}$/;
 
-/** `swap://look/<id>`, `swap://darom`; регистр схемы и хоста не важен, хвостовой `/`, query и
+/** `swap://look/<id>`; регистр схемы и хоста не важен, хвостовой `/`, query и
  *  якорь отбрасываются. Не наше — `null`. */
 export function parseDeepLink(url: string | null | undefined): DeepLink | null {
   if (typeof url !== 'string') return null;
@@ -24,7 +24,6 @@ export function parseDeepLink(url: string | null | undefined): DeepLink | null {
   if (!m) return null;
   const parts = (m[1] ?? '').split('/').filter((p) => p.length > 0);
   const host = (parts[0] ?? '').toLowerCase();
-  if (host === 'darom' && parts.length === 1) return { kind: 'darom' };
   if (host === 'look' && parts.length === 2) {
     let id = parts[1] ?? '';
     try {
@@ -73,7 +72,6 @@ export function decodePendingLink(raw: string | null | undefined, now: number): 
   if (age < 0 || age > PENDING_LINK_TTL_MS) return null;
   const source: PendingSource = x.source === 'deferred' ? 'deferred' : 'link';
   const l = x.link as Record<string, unknown> | null | undefined;
-  if (l?.kind === 'darom') return { link: { kind: 'darom' }, source, savedAt: x.savedAt };
   if (l?.kind === 'look' && typeof l.publicId === 'string' && PUBLIC_ID.test(l.publicId)) {
     return { link: { kind: 'look', publicId: l.publicId }, source, savedAt: x.savedAt };
   }

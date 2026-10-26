@@ -118,9 +118,14 @@ async def _push_one(
         if st.look is None:
             return False
         event = "today:week" if st.look.kind == "week" else "today:ready"
-        if event == "today:ready" and not today_service.render_allowed(user):
+        if not today_service.render_allowed(user) or (
+            redis is not None
+            and not await today_service.on_her_budget_ok(session, redis, settings, user, now)
+        ):
             # Волна 7 (1.10): фото нет или «Образ на мне» выключен — примерки не будет, пуш её не
-            # обещает.
+            # обещает. Образ недели тоже: он рисуется по тому же правилу (сверка 25.10), а
+            # «Образ на сегодня готов» в субботу так же верен. И у платной с выбранным бюджетом
+            # недели: утром будет образ из любимых, а не свежий на ней.
             event = "today:ready_things"
         look_id = st.look.id
         grown = list(st.grown or [])

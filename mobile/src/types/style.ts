@@ -297,6 +297,8 @@ export interface TryonSaved {
   wardrobe_item_id: number | null;
   /** «Примеряю пальто на тебе»: категория в винительном. */
   word: string | null;
+  /** «в юбке», «с сумкой» — подпись готовой «ты в юбке SELA»; нет слова в словаре — null. */
+  on_you?: string | null;
   /** «ты в пальто SELA». */
   store: string | null;
 }

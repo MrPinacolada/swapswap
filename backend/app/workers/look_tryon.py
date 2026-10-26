@@ -398,6 +398,8 @@ async def process_look_tryon(
     ready_push: str = "look:tryon_done",
     quiet_if_active: bool = False,
     fail_push: bool = True,
+    # Вход (§2.4 п. 6): частичный кадр там — сбой и повтор, пуш «не вышла», а не «собралось не всё».
+    partial_push: str = "look:tryon_partial",
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -418,6 +420,7 @@ async def process_look_tryon(
                 ready_push=ready_push,
                 quiet_if_active=quiet_if_active,
                 fail_push=fail_push,
+                partial_push=partial_push,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -484,6 +487,42 @@ async def process_look_tryon(
                 await redis.delete(inflight_key(user_id))
 
 
+async def _maybe_week_video(user_id: int, look_id: int) -> None:
+    """Видео образа недели (владелец 26.10: «так же, как видео на онбординге»): по готовому полному
+    кадру субботнего образа, если тариф даёт видео и лимит срока не выбран. Не поставилось — образ
+    остаётся фото; лимит воркер видео перепроверяет сам."""
+    from app.workers import enqueue, look_video  # noqa: PLC0415 — воркеры импортируют друг друга
+
+    if not get_settings().week_video_enabled:
+        return
+    async with SessionFactory() as session:
+        look = await session.get(Look, look_id)
+        if (
+            look is None
+            or look.kind != "week"
+            or look.render_state != "ready"
+            or look.video_state is not None
+            or not look.tryon_result_key
+        ):
+            return
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is not None:
+            return
+        if await look_video.week_video_funding(session, user) is None:
+            return
+    try:
+        await enqueue.enqueue_look_video(user_id, look_id)
+    except Exception:  # noqa: BLE001 — без видео образ остаётся фото
+        _log.warning("week video enqueue failed look=%s", look_id)
+        return
+    async with SessionFactory() as session, session.begin():
+        await session.execute(
+            update(Look)
+            .where(Look.id == look_id, Look.video_state.is_(None))
+            .values(video_state="queued")
+        )
+
+
 async def _count_opening(user_id: int, look_id: int) -> None:
     """SWAP 2.0, волна 1 (§5.2): засчитать бесплатное утро «образ на ней» по ГОТОВОМУ кадру, один
     раз за день образа. Только людям 2.0: старый путь образа дня иначе заранее съел бы им
@@ -539,6 +578,8 @@ async def _process_look_tryon(
     ready_push: str = "look:tryon_done",
     quiet_if_active: bool = False,
     fail_push: bool = True,
+    # Вход (§2.4 п. 6): частичный кадр там — сбой и повтор, пуш «не вышла», а не «собралось не всё».
+    partial_push: str = "look:tryon_partial",
 ) -> None:
     """`budget_ctx` — поток SWAP 2.0 (волна 0, §2.3): `{part, period_key, plan, allowance,
     expire_at}`. Тогда каждый шаг списывается из бюджета тарифа ПЕРЕД вызовом провайдера, а строки
@@ -974,7 +1015,7 @@ async def _process_look_tryon(
     await push_service.notify(
         sm,
         user_ids=[user_id],
-        event_type=ready_push if full else "look:tryon_partial",
+        event_type=ready_push if full else partial_push,
         entity_id=look_id,
         skip_active=quiet_if_active,
     )
@@ -1036,8 +1077,10 @@ async def run_daily_look_render(
     plan: list[dict[str, Any]],
     mode: str,
     attempt: int = 0,
+    budget_ctx: dict[str, Any] | None = None,
 ) -> None:
-    """§3.3: образ дня на выбранной модели. Без списания, модель не удаляется, режим снаружи.
+    """§3.3: образ дня на выбранной модели. Модель не удаляется, режим снаружи. У бесплатных без
+    списания (утро считает `_count_opening`), у платных — по шагу из бюджета тарифа `budget_ctx`.
 
     **Цепочки одного юзера идут ПО ОЧЕРЕДИ, а не веером** (инцидент 2026-08-25). Лента ставит на
     отрисовку сразу все свои образы; ARQ запускал их параллельно, и все они попадали в ОДНУ
@@ -1069,6 +1112,7 @@ async def run_daily_look_render(
                 plan,
                 mode,
                 attempt + 1,
+                budget_ctx=budget_ctx,
                 _defer_by=timedelta(seconds=_SLATE_RETRY_SEC),
             )
             return
@@ -1090,8 +1134,10 @@ async def run_daily_look_render(
             persist_model=True,
             generation_mode=mode,
             kind="daily_look",  # D-138 (draft): в журнале расхода это «Образ дня», не примерка
+            budget_ctx=budget_ctx,
         )
         await _count_opening(user_id, look_id)
+        await _maybe_week_video(user_id, look_id)
     finally:
         # Снимаем при ЛЮБОМ исходе: упавшая цепочка не имеет права держать очередь до TTL.
         if redis is not None:

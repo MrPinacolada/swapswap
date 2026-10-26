@@ -101,7 +101,7 @@ class MoodboardApplication(Base, IdCreatedMixin):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     anonymized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # Метки визита — как у вывоза (D-84, P2.4): те же поля и лимиты, что в `pickup_requests`.
+    # Метки визита (D-84, P2.4): те же поля и лимиты, что были у заявок на вывоз (сняты 25.10).
     ym_client_id: Mapped[str | None] = mapped_column(String(32))
     utm_source: Mapped[str | None] = mapped_column(String(64))
     utm_medium: Mapped[str | None] = mapped_column(String(64))

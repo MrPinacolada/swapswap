@@ -183,6 +183,13 @@ async def test_apply_saves_look_and_products_then_card_does_not_repeat(
         ).all()
     assert {wi.shop_product_id for wi in items} == {m["product_id"] for m in members}
     assert len(in_look) == len(members)
+    async with sm() as s:  # как «В шкаф»: с сердцем, иначе вещь в Шкафу не видна (25.10)
+        hearts = set(
+            (
+                await s.scalars(select(ShopFavorite.product_id).where(ShopFavorite.user_id == uid))
+            ).all()
+        )
+    assert hearts == {m["product_id"] for m in members}
     # Тот же состав карточкой больше не приходит.
     again = (await api.get("/shop/look-card", headers=_auth(uid))).json()
     assert again is None or again["signature"] != card["signature"]

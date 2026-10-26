@@ -17,7 +17,7 @@ import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import { Button } from '../ui/Button';
 
-export type EditField = 'name' | 'bio';
+export type EditField = 'name';
 
 export interface EditConfig {
   field: EditField;
@@ -33,11 +33,8 @@ export interface EditFieldHandle {
   open: (config: EditConfig) => void;
 }
 
-// Soft-guard (UX R-3): WARN, never block, when a bio carries contacts/links that belong in the
-// deal chat — phones, social handles, URLs. Минимизация овершеринга, не цензура.
-const UNSAFE = /(https?:\/\/|www\.|t\.me\/|vk\.com|instagram|telegram|@[a-z0-9_]{3,}|\d[\d\s().-]{7,})/i;
-
-/** Bottom-sheet editor for a single profile field (name / «о себе»), B-04. Imperative `open(cfg)`
+/** Bottom-sheet editor for a single profile field (name), B-04. Поле «о себе» ушло с профилем 1.x
+ * 25.10. Imperative `open(cfg)`
  * seeds it and presents; on save it PATCHes /users/me and re-applies the returned user. */
 export const EditFieldSheet = forwardRef<EditFieldHandle>(function EditFieldSheet(_props, ref) {
   const insets = useSafeAreaInsets();
@@ -73,7 +70,7 @@ export const EditFieldSheet = forwardRef<EditFieldHandle>(function EditFieldShee
     setBusy(true);
     try {
       const trimmed = text.trim();
-      const patch: ProfilePatch = cfg.field === 'bio' ? { bio: trimmed } : { name: trimmed };
+      const patch: ProfilePatch = { name: trimmed };
       applyUser(await updateProfile(patch));
       sheet.current?.dismiss();
       showToast('Сохранено');
@@ -85,7 +82,6 @@ export const EditFieldSheet = forwardRef<EditFieldHandle>(function EditFieldShee
   };
 
   const remaining = cfg != null ? cfg.maxLength - text.length : 0;
-  const warn = cfg?.field === 'bio' && text.trim().length > 0 && UNSAFE.test(text);
 
   return (
     <BottomSheetModal
@@ -109,10 +105,8 @@ export const EditFieldSheet = forwardRef<EditFieldHandle>(function EditFieldShee
           autoFocus
         />
         <View style={styles.metaRow}>
-          <Text style={[styles.hint, warn ? styles.warn : null]} numberOfLines={2}>
-            {warn
-              ? 'Лучше без телефона и ссылок.'
-              : (cfg?.hint ?? ' ')}
+          <Text style={styles.hint} numberOfLines={2}>
+            {cfg?.hint ?? ' '}
           </Text>
           {cfg != null && remaining <= 40 ? (
             <Text style={styles.counter}>{remaining}</Text>
@@ -144,7 +138,6 @@ const styles = StyleSheet.create({
   inputMultiline: { minHeight: 96, textAlignVertical: 'top' },
   metaRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, minHeight: 18 },
   hint: { flex: 1, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
-  warn: { color: color.accentDeep },
   counter: { fontFamily: font.medium, fontSize: 13, color: color.muted },
   cta: { marginTop: 4 },
 });

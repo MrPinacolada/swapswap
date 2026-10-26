@@ -61,7 +61,7 @@ async def test_batch_accepts_and_stamps_session_and_launch(
                     "client_event_id": "evt-0001-aaaa",
                     "props": {"swipes_take": 3, "swipes_skip": 7, "duration_sec": 61},
                 },
-                {"type": "client:feed_opened", "client_event_id": "evt-0002-aaaa"},
+                {"type": "client:shop_swipe_left", "client_event_id": "evt-0002-aaaa"},
             ],
         },
         headers=headers,
@@ -75,7 +75,7 @@ async def test_batch_accepts_and_stamps_session_and_launch(
     assert row.props is not None
     assert row.props["launch_id"] == "launch-0001-aaaa"
     assert row.props["swipes_take"] == 3 and row.props["platform"] == "android"
-    assert len(await _rows(sm, "client:feed_opened")) == 1
+    assert len(await _rows(sm, "client:shop_swipe_left")) == 1
 
 
 async def test_batch_dedups_and_drops_business_invalid(
@@ -86,7 +86,7 @@ async def test_batch_dedups_and_drops_business_invalid(
     body = {
         "launch_id": "launch-0002-bbbb",
         "events": [
-            {"type": "client:feed_opened", "client_event_id": "evt-dedup-0001"},
+            {"type": "client:shop_swipe_left", "client_event_id": "evt-dedup-0001"},
             # не в allowlist → тихий дроп, батч всё равно 204
             {"type": "client:totally_unknown", "client_event_id": "evt-unknown-01"},
             # screen вне enum → дроп
@@ -105,158 +105,37 @@ async def test_batch_dedups_and_drops_business_invalid(
             {
                 "type": "client:tap",
                 "client_event_id": "evt-pd-000001",
-                "props": {"target": "filter_open", "photo_url": "s3://oops"},
+                "props": {"target": "search_open", "photo_url": "s3://oops"},
             },
         ],
     }
     assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
     # Ретрай того же батча (сеть моргнула) → dedup по client_event_id, второй строки нет.
     assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
-    assert len(await _rows(sm, "client:feed_opened")) == 1
+    assert len(await _rows(sm, "client:shop_swipe_left")) == 1
     for t in ("client:totally_unknown", "client:screen_view", "client:undo", "client:tap"):
         assert await _rows(sm, t) == []
 
 
-async def test_kids_layer_and_consent_gate_are_accepted(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
-    """Разъезд списков — не гипотеза, а факт из логов прода 02–09.08: шесть открытий слоя Kids
-    и заход на экран согласий выброшены с `unknown_*`. Мобилка шлёт их сама, значит принимать
-    обязан бэк — иначе метрики по свежей фиче нет вообще, а её отсутствие читается как «фичей
-    не пользуются»."""
-    uid = await _user(sm, "+79996001007")
-    headers, _token = _auth(uid)
-    body = {
-        "launch_id": "launch-0007-gggg",
-        "events": [
-            {
-                "type": "client:tap",
-                "client_event_id": "evt-kids-000001",
-                "props": {"target": "kids_layer_open"},
-            },
-            {
-                "type": "client:screen_view",
-                "client_event_id": "evt-consent-0001",
-                "props": {"screen": "ConsentGate"},
-            },
-        ],
-    }
-    assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
-    assert len(await _rows(sm, "client:tap")) == 1
-    assert len(await _rows(sm, "client:screen_view")) == 1
-
-
-async def test_the_empty_state_compose_tap_is_not_dropped(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
-    """`daily_empty_compose` — кнопка «Собрать» из строки «почему сегодняшнего образа нет».
-
-    Тот же класс разъезда, что у `kids_layer_open` и `wardrobe_add_open`: мобилка шлёт таргет с
-    релиза, а серверный allowlist о нём не знает — и событие пропадает молча, батч при этом 204.
-    Здесь пропажа особенно дорогая: это ЧИСЛИТЕЛЬ «ушла собирать сама, потому что нам нечего было
-    предложить», то есть единственная мера того, спасает ли пустое состояние хоть кого-то.
-
-    Отдельный таргет от `daily_compose` (обычная строка «Собрать образ самой» под непустой
-    лентой) — слить их значит потерять как раз это различие, поэтому проверяем оба сразу.
-    """
-    uid = await _user(sm, "+79996001010")
-    headers, _token = _auth(uid)
-    body = {
-        "launch_id": "launch-0010-jjjj",
-        "events": [
-            {
-                "type": "client:tap",
-                "client_event_id": "evt-empty-comp-1",
-                "props": {"target": "daily_empty_compose"},
-            },
-            {
-                "type": "client:tap",
-                "client_event_id": "evt-daily-comp-1",
-                "props": {"target": "daily_compose"},
-            },
-        ],
-    }
-    assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
-    rows = await _rows(sm, "client:tap")
-    assert {r.props["target"] for r in rows if r.props} == {
-        "daily_empty_compose",
-        "daily_compose",
-    }, "таргет пустого состояния выброшен молча"
-
-
-async def test_the_promo_button_tap_is_not_dropped(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
-    """`daily_look_promo_add` — кнопка «Добавить вещь» на полноэкранном анонсе образа дня (D-125).
-
-    Своего таргета у неё не было, и это ломало ровно тот замер, ради которого экран и утвердили:
-    кнопка ведёт в шторку добавления, шторка шлёт `wardrobe_add_open` — но его же шлёт любой другой
-    вход (таб гардероба, «Избранное», шторка вещи), так что нажатие анонса растворялось без следа.
-    Числитель к серверному `daily_look_promo_shown` должен быть отличим, поэтому проверяем оба
-    таргета сразу: общий вход остаётся собой, кнопка анонса видна отдельно.
-    """
-    uid = await _user(sm, "+79996001011")
-    headers, _token = _auth(uid)
-    body = {
-        "launch_id": "launch-0011-kkkk",
-        "events": [
-            {
-                "type": "client:tap",
-                "client_event_id": "evt-promo-add-1",
-                "props": {"target": "daily_look_promo_add"},
-            },
-            {
-                "type": "client:tap",
-                "client_event_id": "evt-add-open-1",
-                "props": {"target": "wardrobe_add_open"},
-            },
-        ],
-    }
-    assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
-    rows = await _rows(sm, "client:tap")
-    assert {r.props["target"] for r in rows if r.props} == {
-        "daily_look_promo_add",
-        "wardrobe_add_open",
-    }, "тап по кнопке анонса выброшен молча — числитель замера D-125 не собрать"
-
-
-# Таргеты, которые мобилка шлёт СЕГОДНЯ. Снимок сверки 2026-09-03 (`grep -rho "target: '[a-z_]*'"
-# mobile/src | sort -u` плюс два места, где `target` приходит переменной: `TodayStrip.Invitation`
-# из `dailyEmpty.ts` и `daily_pick_model` пропом). Список literal, а не производный от
+# Таргеты, которые мобилка 2.0 шлёт СЕГОДНЯ. Снимок сверки 2026-10-25 (`grep` по
+# `mobile/src`, команда — у `CLIENT_TAP_TARGETS`). Список literal, а не производный от
 # `CLIENT_TAP_TARGETS`, — иначе тест повторял бы за кодом и разъезд, ради которого он написан,
 # прошёл бы мимо: три раза подряд (`kids_layer_open` 08-09, `wardrobe_add_open` 08-25,
 # `push_banner` 09-03) серверный список отставал от мобилки и события дропались молча.
 #
-# Обратная сторона списка (`event_banner`, `chat_open` в allowlist'е, но клиент их не шлёт) здесь
-# НЕ проверяется: лишнее разрешённое значение ничего не теряет, а старые APK ещё живы.
+# Обратная сторона списка (`event_banner` в allowlist'е, но клиент его не шлёт) здесь НЕ
+# проверяется: лишнее разрешённое значение ничего не теряет.
 _LIVE_CLIENT_TAP_TARGETS = (
-    "filter_open",
-    "profile_open",
-    "kids_layer_open",
-    "tryon_open",
+    "search_open",
+    "refine_open",
+    "search_divider_more",
+    "search_divider_stay",
     "look_tryon_open",
-    "look_build_from_item",
-    "wardrobe_add_open",
     "wardrobe_add_photo",
-    "wardrobe_drawer_open",
-    "daily_look_open",
-    "daily_own_open",
-    "daily_compose",
-    "daily_add",
-    "daily_pick_model",
-    "daily_empty_compose",
-    "daily_retry",
-    "daily_look_promo_add",
+    "wardrobe_add_open",
     "push_banner",
     "update_banner",
-    # D-137 «Витрина»: вписаны ВМЕСТЕ с серверным allowlist'ом, до релиза мобилки. Ровно этот
-    # порядок и есть вывод из четырёх прошлых инцидентов — список отставал от клиента, и события
-    # дропались молча неделями.
-    "wardrobe_item_open",
-    "wardrobe_sort_open",
-    "wardrobe_sort_give",
-    # D-170: сегменты гардероба «Образы · Вещи».
-    "wardrobe_segment",
+    "update_wall",
 )
 
 
@@ -649,7 +528,7 @@ async def test_platform_capture_and_admin_breakdown(
         json={
             "launch_id": "launch-plat-0002",
             "platform": "web-junk",
-            "events": [{"type": "client:feed_opened", "client_event_id": "evt-plat-0002"}],
+            "events": [{"type": "client:shop_swipe_left", "client_event_id": "evt-plat-0002"}],
         },
         headers=headers,
     )

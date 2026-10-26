@@ -127,7 +127,7 @@ async def _batch(
     assert r.status_code == 204, r.text
 
 
-def _ev(n: int, type_: str = "client:feed_opened", **kw: Any) -> dict[str, Any]:
+def _ev(n: int, type_: str = "client:shop_swipe_left", **kw: Any) -> dict[str, Any]:
     return {"type": type_, "client_event_id": f"evt-v2-{n:06d}", **kw}
 
 
@@ -210,14 +210,14 @@ async def test_actor_comes_only_from_the_server(
         "launch-v2-act-01",
         [
             _ev(1, actor_id="f" * 24, episode_id="episode-act-01"),
-            _ev(2, "client:tryon_viewed", props={"actor_id": "f" * 24}),
-            _ev(3, "client:tryon_viewed", props={"episode_id": "episode-forged"}),
+            _ev(2, "client:push_registered", props={"actor_id": "f" * 24}),
+            _ev(3, "client:push_registered", props={"episode_id": "episode-forged"}),
         ],
         actor_id="f" * 24,
         schema_version=2,
     )
     rows = await _rows(sm, AnalyticsEvent.event_type.like("client:%"))
-    assert [r.event_type for r in rows] == ["client:feed_opened"]
+    assert [r.event_type for r in rows] == ["client:shop_swipe_left"]
     row = rows[0]
     assert row.actor_id == analytics.actor_id_for(uid) and row.actor_id != "f" * 24
     # Формула из спеки: первые 24 hex HMAC-SHA256(ANALYTICS_ACTOR_KEY, "actor:v1:" + user_id).
@@ -281,7 +281,7 @@ async def test_subid_is_its_own_pseudonym_and_shop_out_is_gone(
         json={
             "launch_id": "launch-v2-sub-01",
             "schema_version": 2,
-            "events": [_ev(10, "client:shop_view", episode_id="episode-sub-01")],
+            "events": [_ev(10, "client:shop_swipe_left", episode_id="episode-sub-01")],
         },
         headers=headers,
     )
@@ -291,7 +291,7 @@ async def test_subid_is_its_own_pseudonym_and_shop_out_is_gone(
     rows = await _rows(sm)
     assert not [r for r in rows if r.event_type == "shop_out"]
     mine = [r for r in rows if r.actor_id is not None]
-    assert {r.event_type for r in mine} >= {"client:shop_view", "shop_feed_loaded"}
+    assert {r.event_type for r in mine} >= {"client:shop_swipe_left", "shop_feed_loaded"}
     for row in mine:
         assert expected not in {row.session_id, row.launch_id, row.episode_id}
         assert expected not in (row.props or {}).values()
@@ -324,7 +324,7 @@ async def test_without_keys_subid_and_rows_are_as_before(
         token=token,
         schema_version=2,
     )
-    rows = await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")
+    rows = await _rows(sm, AnalyticsEvent.event_type == "client:shop_swipe_left")
     assert len(rows) == 1
     row = rows[0]
     assert row.session_id == analytics.session_hash(token)
@@ -365,13 +365,14 @@ async def test_actor_props_must_be_flat_short_scalars(
         {f"k_{letters[i]}": i for i in range(12)},
         {"x" * 40: 1, "_": 2, "items_bucket": "3-5"},
     ]
-    events = [_ev(100 + i, "client:tryon_viewed", props=p) for i, p in enumerate(bad)]
-    events += [_ev(200 + i, "client:feed_opened", props=p) for i, p in enumerate(good)]
+    events = [_ev(100 + i, "client:push_registered", props=p) for i, p in enumerate(bad)]
+    events += [_ev(200 + i, "client:shop_swipe_left", props=p) for i, p in enumerate(good)]
     with caplog.at_level(logging.WARNING, logger="swap.client"):
         await _batch(api, uid, "launch-v2-shape-1", events)
-    assert await _rows(sm, AnalyticsEvent.event_type == "client:tryon_viewed") == []
-    assert len(await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")) == len(good)
-    drops = [r.getMessage() for r in caplog.records if "drop client:tryon_viewed" in r.getMessage()]
+    assert await _rows(sm, AnalyticsEvent.event_type == "client:push_registered") == []
+    assert len(await _rows(sm, AnalyticsEvent.event_type == "client:shop_swipe_left")) == len(good)
+    msgs = [r.getMessage() for r in caplog.records]
+    drops = [m for m in msgs if "drop client:push_registered" in m]
     assert len(drops) == len(bad), drops
     assert sum("props_bad_key" in d for d in drops) == 7, drops
     actor = analytics.actor_id_for(uid)
@@ -382,16 +383,13 @@ async def test_actor_props_must_be_flat_short_scalars(
 async def test_new_events_have_closed_schemas(
     api: httpx.AsyncClient, sm: SM, mode: str, request: pytest.FixtureRequest
 ) -> None:
-    """Типы, заведённые с D-183 (`feed_switch` с `via = cta`, `deck_end`, `episode_start`,
+    """Типы, заведённые с D-183 (`deck_end`, `episode_start`,
     `ota_update` и волна 2: `product_open`, `tryon_photo_picked`, `look_tryon_result_viewed`):
     пропущенный ключ или значение вне перечисления — дроп, лишний ключ вырезается
     (волна 2: событие с новым полем не теряется); при любом режиме привязки."""
     request.getfixturevalue(mode)
     uid = await _user(sm, "+79995583050")
     ok: list[tuple[str, dict[str, Any]]] = [
-        ("client:feed_switch", {"from": "shop", "to": "kids", "via": "header"}),
-        ("client:feed_switch", {"from": "kids", "to": "shop", "via": "cta"}),
-        ("client:feed_switch", {"from": "kids", "to": "shop", "via": "chip"}),
         ("client:deck_end", {"feed": "kids"}),
         ("client:episode_start", {"cold": True}),
         ("client:ota_update", {"stage": "timeout", "cold": False, "ms": 8000}),
@@ -403,17 +401,10 @@ async def test_new_events_have_closed_schemas(
     ]
     # Лишний ключ вырезается, событие остаётся.
     extra: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
-        (
-            "client:feed_switch",
-            {"from": "shop", "to": "kids", "via": "chip", "x": 1},
-            {"from": "shop", "to": "kids", "via": "chip"},
-        ),
+        ("client:deck_end", {"feed": "shop", "x": 1}, {"feed": "shop"}),
         ("client:product_open", {"source": "push", "rank": 3}, {"source": "push"}),
     ]
     bad: list[tuple[str, dict[str, Any]]] = [
-        ("client:feed_switch", {"from": "shop", "to": "free", "via": "swipe"}),
-        ("client:feed_switch", {"from": "shop", "to": "darom", "via": "header"}),
-        ("client:feed_switch", {"from": "shop", "to": "free"}),
         ("client:deck_end", {"feed": "all"}),
         ("client:deck_end", {}),
         ("client:episode_start", {"cold": "yes"}),
@@ -473,8 +464,8 @@ async def test_old_batch_without_episode_or_schema_is_accepted(
                     "media_fail": 0,
                 },
             ),
-            _ev(401, "client:tap", props={"target": "filter_open"}),
-            _ev(402, "client:screen_view", props={"screen": "Feed"}),
+            _ev(401, "client:tap", props={"target": "search_open"}),
+            _ev(402, "client:screen_view", props={"screen": "Today"}),
         ],
     )
     rows = await _rows(sm, AnalyticsEvent.event_type.like("client:%"))
@@ -520,7 +511,7 @@ async def test_client_at_is_kept_only_inside_the_window(
     }
     events = [
         {
-            "type": "client:tryon_viewed",
+            "type": "client:push_registered",
             "client_event_id": cid,
             "at": at,
             "episode_id": "episode-at-01",
@@ -528,7 +519,7 @@ async def test_client_at_is_kept_only_inside_the_window(
         for cid, at in cases.items()
     ]
     await _batch(api, uid, "launch-v2-at-0001", events, schema_version=2)
-    rows = await _rows(sm, AnalyticsEvent.event_type == "client:tryon_viewed")
+    rows = await _rows(sm, AnalyticsEvent.event_type == "client:push_registered")
     assert len(rows) == len(cases)
     kept = sorted(r.client_at for r in rows if r.client_at is not None)
     assert len(kept) == 2
@@ -558,13 +549,13 @@ async def test_daily_caps_per_person(
     uid = await _user(sm, "+79995583090")
     events = [_ev(600 + i, episode_id=f"episode-cap-{i % 3:03d}") for i in range(6)]
     await _batch(api, uid, "launch-v2-cap-0001", events, schema_version=2)
-    rows = await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")
+    rows = await _rows(sm, AnalyticsEvent.event_type == "client:shop_swipe_left")
     # Третий заход дня не влез: его события дропнуты, первые два — целиком.
     assert sorted({str(r.episode_id) for r in rows}) == ["episode-cap-000", "episode-cap-001"]
     assert len(rows) == 4
     # Событийный бюджет (6) уже израсходован резервом первого батча — дальше дроп.
     await _batch(api, uid, "launch-v2-cap-0001", [_ev(700, episode_id="episode-cap-000")])
-    assert len(await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")) == 4
+    assert len(await _rows(sm, AnalyticsEvent.event_type == "client:shop_swipe_left")) == 4
 
 
 # ── Pre-auth связывание ─────────────────────────────────────────────────────────────────────
@@ -656,7 +647,7 @@ async def test_keys_switched_on_mid_launch_share_nothing(
     old_subid = analytics.subid(token)
     assert old_subid == analytics.session_hash(token)
     await _public(api, launch, ["Splash", "Phone", *(["Code"] if code_screen else [])], 4000)
-    await _batch(api, uid, launch, [_ev(980), _ev(981, "client:tryon_viewed")], token=token)
+    await _batch(api, uid, launch, [_ev(980), _ev(981, "client:push_registered")], token=token)
     before = await _rows(sm)
     assert {(r.props or {}).get("launch_id") for r in before} == {launch}
     assert old_subid in {r.session_id for r in before}
@@ -667,7 +658,7 @@ async def test_keys_switched_on_mid_launch_share_nothing(
         api,
         uid,
         launch,
-        [_ev(982, episode_id="episode-switch-1"), _ev(983, "client:tryon_viewed")],
+        [_ev(982, episode_id="episode-switch-1"), _ev(983, "client:push_registered")],
         token=token,
         schema_version=2,
     )
@@ -868,7 +859,7 @@ async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: Non
     async with sm() as s, s.begin():
         for n in (1, 2, 3):
             analytics.emit(s, "wardrobe_item_added", actor=1, props={"n": n}, **_person_row_kw(n))
-        analytics.emit(s, "client:tryon_viewed", session_id="c" * 16)
+        analytics.emit(s, "client:push_registered", session_id="c" * 16)
         analytics.emit(s, "sms_sent", props={"n": 4})
     ages = {1: 400, 2: 200, 3: 10, 4: 400}
     async with sm() as s, s.begin():
@@ -880,7 +871,7 @@ async def test_retention_detaches_at_180_and_deletes_at_365(sm: SM, keys_on: Non
             )
         await s.execute(
             update(AnalyticsEvent)
-            .where(AnalyticsEvent.event_type == "client:tryon_viewed")
+            .where(AnalyticsEvent.event_type == "client:push_registered")
             .values(created_at=datetime.now(UTC) - timedelta(days=400))
         )
     await purge_session_analytics(sm, days=365, actor_days=180)
@@ -1273,11 +1264,9 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     # Марафонский заход: свайпов больше 10 000 — событие живёт (tester 12.10, LOW-2).
     ("client:session_end", {"duration_sec": 9000, "sw_shop": 12_000}),
     ("client:screen_view", {"screen": "ShopProduct"}),
-    ("client:feed_opened", None),
-    ("client:tryon_viewed", None),
+    ("client:shop_swipe_left", None),
+    ("client:push_registered", None),
     ("client:app_open", None),
-    ("client:daily_seen", {"state": "rotation_exhausted", "count": 0, "own": 2}),
-    ("client:daily_seen", {"state": "absent", "count": 0, "own": 0}),
     ("client:push_primer_shown", {"trigger": "first_item"}),
     ("client:push_primer_shown", {"trigger": "onboarding_wait"}),
     ("client:push_primer_shown", {"trigger": "shop_heart", "kind": "ask", "step": 1, "cycle": 0}),
@@ -1295,20 +1284,7 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ("client:push_registered", {"platform": "ios"}),
     ("client:banner_shown", {"banner": "push", "action": "settings"}),
     ("client:banner_shown", {"banner": "update"}),
-    ("client:ota_reload_failed", {"reason": "watchdog"}),
     ("client:ota_update", {"stage": "applied", "cold": True, "ms": 2300}),
-    (
-        "client:wardrobe_home",
-        {
-            "state": "seed",
-            "items_bucket": "1-2",
-            "own_bucket": "1-2",
-            "shop_bucket": "0",
-            "variant": "b",
-            "segment": "items",
-            "looks_bucket": "12+",
-        },
-    ),
     ("client:wardrobe_add_camera", {"own": True, "outcome": "denied_camera"}),
     ("client:wardrobe_add_camera", {"own": False, "outcome": "to_gallery"}),
     ("client:shop_card_tap", {"source": "look"}),
@@ -1325,7 +1301,6 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
             "q": 0,
         },
     ),
-    ("client:shop_view", {"position": "kids", "source": "switcher"}),
     ("client:shop_look_card_shown", {"own_items": 1, "saved_items": 2, "shop_items": 1}),
     ("client:shop_look_card_tryon", {"saved_items_added": 1}),
     ("client:shop_look_card_skip", {}),
@@ -1338,40 +1313,22 @@ MOBILE_PAYLOADS: list[tuple[str, dict[str, Any] | None]] = [
     ("client:paywall", {"wallet": "look", "event": "pack_selected", "pack": "look_5"}),
     ("client:paywall", {"wallet": "tryon", "event": "closed"}),
     ("client:episode_start", {"cold": False}),
-    ("client:feed_switch", {"from": "shop", "to": "kids", "via": "sheet"}),
     ("client:deck_end", {"feed": "shop"}),
     ("client:product_open", {"source": "favorites"}),
     ("client:tryon_photo_picked", {"source": "gallery", "subject": "product"}),
     ("client:look_tryon_result_viewed", {"partial": False}),
     # Таргеты нажатий: со своими полями и без.
     ("client:tap", {"target": "wardrobe_add_photo", "source": "gallery_single"}),
-    ("client:tap", {"target": "wardrobe_item_open", "source": "deck"}),
-    ("client:tap", {"target": "daily_compose", "source": "header"}),
-    ("client:tap", {"target": "daily_own_open", "source": "looks_grid"}),
-    ("client:tap", {"target": "look_build_from_item", "source": "looks_empty"}),
-    ("client:tap", {"target": "wardrobe_segment", "from": "looks", "to": "items", "looks": 2}),
     *(
         ("client:tap", {"target": t})
         for t in (
-            "filter_open",
             "search_open",
             "refine_open",
             "search_divider_more",
-            "tryon_open",
             "look_tryon_open",
-            "profile_open",
-            "kids_layer_open",
             "wardrobe_add_open",
-            "daily_look_open",
-            "daily_add",
-            "daily_pick_model",
-            "daily_empty_compose",
-            "daily_retry",
-            "daily_look_promo_add",
             "push_banner",
             "update_banner",
-            "wardrobe_sort_open",
-            "wardrobe_sort_give",
         )
     ),
 ]
@@ -1549,13 +1506,13 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
     request.getfixturevalue(mode)
     uid = await _user(sm, "+79995583320")
     events = [
-        _ev(2100, "client:tap", props={"target": "tryon_open", "item_title": "x"}),
-        _ev(2101, "client:shop_view", props={"position": "main", "source": "open", "a": 1, "b": 2}),
+        _ev(2100, "client:tap", props={"target": "search_open", "item_title": "x"}),
+        _ev(2101, "client:banner_shown", props={"banner": "update", "a": 1, "b": 2}),
         _ev(2102, "client:tap", props={"target": "wardrobe_add_photo", "source": "scanner"}),
         _ev(2103, "client:session_end", props={"duration_sec": 10, "sw_shop": -1}),
         _ev(2104, "client:session_end", props={"duration_sec": "10"}),
         _ev(2105, "client:paywall", props={"wallet": "tryon", "event": "shown", "cassa": 1}),
-        _ev(2106, "client:daily_seen", props={"state": "ready", "count": 2, "phone_hint": 1}),
+        _ev(2106, "client:push_registered", props={"platform": "ios", "phone_hint": 1}),
         _ev(2107, "client:shop_card_tap", props={"source": "feed"}),
         _ev(2108, "client:push_opened", props={"event_type": "shop:unknown_kind"}),
     ]
@@ -1570,7 +1527,7 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
         # Прежние типы без ключей схемой не проверяются: всё, кроме ПД-ключа, как до D-183.
         assert set(rows) == {
             "client:tap",
-            "client:shop_view",
+            "client:banner_shown",
             "client:session_end",
             "client:paywall",
             "client:shop_card_tap",
@@ -1580,18 +1537,14 @@ async def test_person_rows_strip_unknown_keys_and_drop_bad_values(
         return
     assert set(rows) == {
         "client:tap",
-        "client:shop_view",
+        "client:banner_shown",
         "client:shop_card_tap",
     }
-    assert rows["client:tap"].props == {"target": "tryon_open", "platform": "android"}
-    assert rows["client:shop_view"].props == {
-        "position": "main",
-        "source": "open",
-        "platform": "android",
-    }
+    assert rows["client:tap"].props == {"target": "search_open", "platform": "android"}
+    assert rows["client:banner_shown"].props == {"banner": "update", "platform": "android"}
     assert sum("schema_bad_value" in m for m in msgs) == 5, msgs
     assert any("strip client:tap: unknown_prop_keys x1" in m for m in msgs), msgs
-    assert any("strip client:shop_view: unknown_prop_keys x2" in m for m in msgs), msgs
+    assert any("strip client:banner_shown: unknown_prop_keys x2" in m for m in msgs), msgs
 
     # В лог — только счёт, не имена вырезанных ключей.
     assert "item_title" not in caplog.text
@@ -1724,29 +1677,21 @@ async def test_core_users_dump_fills_person_fields_with_keys(
 
     ep1, ep2, ep3 = "episode-core-001", "episode-core-002", "episode-core-003"
     plan: list[tuple[str, str, dict[str, Any] | None]] = [
-        # Заход 1: начался с ленты Shop, ушёл в Kids.
+        # Заход 1: лента Shop. События клиента 1.x (показ ленты, переключатель, образ дня 1.x,
+        # «Примерить» 1.x) сняты 25.10: скрипт считает их только по истории.
         (ep1, "client:episode_start", {"cold": True}),
-        (ep1, "client:shop_view", {"position": "main", "source": "open"}),
         (ep1, "client:product_open", {"source": "feed"}),
         (ep1, "client:product_open", {"source": "favorites"}),
         (ep1, "client:shop_card_tap", {"source": "store"}),
-        (ep1, "client:feed_switch", {"from": "shop", "to": "kids", "via": "header"}),
         (ep1, "client:deck_end", {"feed": "kids"}),
         (ep1, "client:shop_filter_applied", {"categories": 1}),
         (ep1, "client:screen_view", {"screen": "ShopProduct"}),
-        (ep1, "client:tap", {"target": "tryon_open"}),
         (ep1, "client:tryon_photo_picked", {"source": "camera", "subject": "product"}),
-        (ep1, "client:tryon_viewed", None),
         (ep1, "client:session_end", {"duration_sec": 60}),
-        # Заход 2: начался с Kids, конец колоды, обратно в Shop.
-        (ep2, "client:shop_view", {"position": "kids", "source": "open"}),
+        # Заход 2: конец колоды Kids.
         (ep2, "client:deck_end", {"feed": "kids"}),
-        (ep2, "client:feed_switch", {"from": "kids", "to": "shop", "via": "chip"}),
         (ep2, "client:session_end", {"duration_sec": 180}),
-        # Заход 3: только гардероб — лента не показана.
-        (ep3, "client:wardrobe_home", {"state": "seed"}),
-        (ep3, "client:tap", {"target": "daily_look_open"}),
-        (ep3, "client:tap", {"target": "daily_add"}),
+        # Заход 3: только гардероб.
         (ep3, "client:screen_view", {"screen": "Wardrobe"}),
         (ep3, "client:screen_view", {"screen": "Wardrobe"}),
         (ep3, "client:look_tryon_result_viewed", {"partial": True}),
@@ -1778,20 +1723,11 @@ async def test_core_users_dump_fills_person_fields_with_keys(
     act, shop = person["activity_30d"], person["shop"]
     assert act["sessions"] == 3
     assert (act["session_median_sec"], act["session_max_sec"]) == (120.0, 180.0)
-    assert act["start_feed_share"] == {
-        "shop": 0.5,
-        "kids": 0.5,
-        "free": 0.0,
-        "known_episodes": 2,
-        "unknown_episodes": 1,
-    }
     assert shop["product_opens"] == {"feed": 1, "favorites": 1, "store": 1}
     assert shop["shop_filters"] == 1
-    assert shop["kids_toggled"] == {"to_kids": 1, "from_kids": 1, "kids_chip": 0}
     assert shop["deck_end_count"] == {"shop": 0, "kids": 2, "free": 0}
-    wd, tr = person["wardrobe"], person["tryon"]
-    assert (wd["wardrobe_opens"], wd["daily_look_opened"], wd["daily_look_added"]) == (1, 1, 1)
-    assert tr["tryon_opens"] == 1 and tr["tryon_viewed"] == 1 and tr["look_tryon_viewed"] == 1
+    tr = person["tryon"]
+    assert tr["look_tryon_viewed"] == 1
     assert tr["tryon_photo_picked"] == {
         "n": 1,
         "source": {"camera": 1},
@@ -1830,7 +1766,7 @@ async def test_nested_props_are_dropped_even_without_actor_keys(
         "launch-v2-nested-1",
         [_ev(990, props={"x": {"phone": "+79990000000"}}), _ev(991, props={"ok": "flat"})],
     )
-    rows = await _rows(sm, AnalyticsEvent.event_type == "client:feed_opened")
+    rows = await _rows(sm, AnalyticsEvent.event_type == "client:shop_swipe_left")
     assert [r.props.get("ok") if r.props else None for r in rows] == ["flat"]
 
 

@@ -112,7 +112,7 @@ async def _feed(
 ) -> tuple[list[str], list[str]]:
     """«Любит» и «пропускает» из живого профиля Shop (взрослая линия): смахнутое влево — тут же."""
     prof = await feed_profile.live_profile(
-        session, redis, settings, user_id=user_id, lane=TasteLane.ADULT, surface="shop"
+        session, redis, settings, user_id=user_id, lane=TasteLane.ADULT
     )
     scored: list[tuple[float, str]] = []
     seen: set[str] = set()

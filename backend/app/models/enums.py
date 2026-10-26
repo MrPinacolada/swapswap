@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 class TryonCreditType(enum.StrEnum):
     """D-55: append-only журнал примерок — единственный источник баланса примерок
-    (зеркало PointsTransaction; деньги ↔ баллы изолированы полностью).
+    (append-only журнал; баллов в продукте нет с 25.10).
 
     Знаки: WELCOME_GRANT / PURCHASE / BOT_BONUS / SPEND_REVERT > 0;
     SPEND = −1 (одна примерка); REFUND_CLAWBACK < 0 (денежный возврат остатка пакета);
@@ -613,9 +613,8 @@ class ReferralStatus(enum.StrEnum):
 
 
 # ── SWAP Shop (D-0.36, docs/research/shop-transition-2026-09-18/19-feed-mapping.md §2) ────────
-# Товары магазинов живут в своих таблицах `shop_*`, не в `items`: у них нет хозяйки, состояния,
-# баллов и сделки. Значения enum'ов — в верхнем регистре, как у всех соседей в этом файле
-# (TS-типы мобилки и админки зеркалят их руками).
+# Товары магазинов живут в своих таблицах `shop_*`. Значения enum'ов — в верхнем регистре, как у
+# всех соседей в этом файле (TS-типы мобилки и админки зеркалят их руками).
 
 
 class ShopNetwork(enum.StrEnum):

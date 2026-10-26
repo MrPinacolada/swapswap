@@ -203,10 +203,10 @@ def _log_push_state() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    # Route WS delivery through the Valkey fanout so worker-originated events (item:moderated, deal
-    # timeouts) reach the socket held by THIS web process. run_fanout() subscribes for the lifetime
-    # of the app. (Tests use httpx.ASGITransport, which skips lifespan → send_to_user stays in
-    # process there, so the WS tests need no Valkey.)
+    # Route WS delivery through the Valkey fanout so worker-originated events (try-on steps, Нить,
+    # the collage) reach the socket held by THIS web process. run_fanout() subscribes for the
+    # lifetime of the app. (Tests use httpx.ASGITransport, which skips lifespan → send_to_user stays
+    # in process there, so the WS tests need no Valkey.)
     _check_consent_version()
     _log_push_state()
     # D-139 R-18: dummy-хеш для неизвестного логина считается один раз на процесс (~150 мс

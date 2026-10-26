@@ -47,7 +47,15 @@ from app.models.tryon_credit import TryonCredit
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import billing_service, budget, free_grants, presence, push_copy, push_service
+from app.services import (
+    billing_service,
+    budget,
+    free_grants,
+    presence,
+    push_copy,
+    push_service,
+    tryon_saved,
+)
 from app.services.storage import MemoryStorageProvider
 from app.workers import look_tryon as chain
 
@@ -129,9 +137,7 @@ async def _product(sm: SM, storage: MemoryStorageProvider, *, group: str = "DRES
     async with sm() as s, s.begin():
         cat = await s.scalar(select(Category).where(Category.key == f"{group}_{group}"))
         if cat is None:
-            s.add(
-                Category(key=f"{group}_{group}", name=group, group_key=group)
-            )
+            s.add(Category(key=f"{group}_{group}", name=group, group_key=group))
         st = await s.scalar(select(ShopStore).where(ShopStore.connector_key == "admitad_a"))
         if st is None:
             st = ShopStore(
@@ -325,6 +331,8 @@ async def test_result_is_a_tryon_look_with_wardrobe_row_and_result(
     r = await _post(api, uid, pid)
     look_id = r.json()["look_id"]
     assert r.json()["word"] == "платье" and r.json()["store"] == "SELA"
+    assert r.json()["on_you"] == "в платье"  # «ты в платье SELA», а не винительный (25.10)
+    assert tryon_saved._on_you("BOTTOMS_SKIRTS") == "в юбке"
     await _run(sm, mem_storage, vk, jobs[-1])
     assert await vk.get(chain.saved_lock_key(uid)) is None  # лок снят своей цепочкой
 

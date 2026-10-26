@@ -12,7 +12,16 @@ from app.schemas.shop import ShopProductCard
 from app.schemas.wardrobe import LookRead
 
 TodayScreen = Literal[
-    "first_day", "first_day_meh", "no_photo", "no_photo_later", "day", "week", "wall", "empty"
+    "first_day",
+    "first_day_meh",
+    "no_photo",
+    "no_photo_later",
+    "day",
+    "week",
+    "wall",
+    # Платная, бюджет «образа на ней» на неделю выбран: из любимых (или вещами), без кассы.
+    "liked",
+    "empty",
 ]
 
 
@@ -60,6 +69,9 @@ class TodayWall(BaseModel):
     #: Чья героиня: любимый образ («Из любимых», «Ты выбрала его…») или образ входа, который она не
     #: выбирала («Твой первый образ», подпись только датой).
     hero_kind: Literal["liked", "onboarding"] | None = None
+    #: Экран `liked`: с какого дня образы на ней вернутся (новая неделя бюджета). `None` — в этом
+    #: сроке уже нет.
+    next_at: date | None = None
 
 
 class TodayOut(BaseModel):

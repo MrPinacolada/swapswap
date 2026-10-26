@@ -245,14 +245,14 @@ async def test_public_batch_never_accepts_session_end(
             "client_event_id": "pub-pd-000001",
             "props": {"screen": "Phone", "phone": "+79990000000"},
         },
-        # Экран вне pre-auth подмножества (A3-AC-05): Feed без токена человек не видит.
+        # Экран вне pre-auth подмножества (A3-AC-05): «Сегодня» без токена человек не видит.
         {
             "type": "client:screen_view",
             "client_event_id": "pub-feed-00001",
-            "props": {"screen": "Feed"},
+            "props": {"screen": "Today"},
         },
         # Тип не из pre-auth allowlist, хотя в основном он есть.
-        {"type": "client:feed_opened", "client_event_id": "pub-feed-00002"},
+        {"type": "client:shop_swipe_left", "client_event_id": "pub-feed-00002"},
         # Лишний ключ в props — дроп, даже если он безобиден.
         {
             "type": "client:app_open",
@@ -477,35 +477,6 @@ async def test_app_entry_funnel_counts_launches(
 
 
 # ── P6: шестой разъезд allowlist'ов ──────────────────────────────────────────────────────────
-
-
-async def test_ota_reload_failed_is_accepted(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
-    """Мобилка шлёт его с релиза OtaReloadHost, а сервер дропал молча. Пока такое событие
-    дропается, отчёт «сколько событий доехало» врёт, и релизный рассинхрон неотличим от провала
-    кампании (code-fixes.md §6.2)."""
-    uid = await _user(sm, "+79990000801")
-    r = await api.post(
-        "/analytics/batch",
-        json={
-            "launch_id": "launch-ota-0001",
-            "events": [{"type": "client:ota_reload_failed", "client_event_id": "evt-ota-00001"}],
-        },
-        headers=_auth(uid),
-    )
-    assert r.status_code == 204
-    async with sm() as s:
-        rows = list(
-            (
-                await s.scalars(
-                    select(AnalyticsEvent).where(
-                        AnalyticsEvent.event_type == "client:ota_reload_failed"
-                    )
-                )
-            ).all()
-        )
-    assert len(rows) == 1
 
 
 async def test_ota_update_stage_is_accepted(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:

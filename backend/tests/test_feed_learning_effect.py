@@ -70,35 +70,7 @@ async def _viewer(sm: SM, phone: str) -> int:
         return u.id
 
 
-@pytest.fixture
-def deck_on(monkeypatch: pytest.MonkeyPatch, engine_on: Settings) -> Settings:
-    """Колода Даром на живом профиле: v2 + пересортировка хвоста на каждом курсоре (C2)."""
-    monkeypatch.setattr(engine_on, "feed_deck_enabled", True)
-    monkeypatch.setattr(engine_on, "feed_rerank_on_page", True)
-    monkeypatch.setattr(engine_on, "feed_explore_epsilon", 0.0)
-    return engine_on
-
-
 # ── (1) обобщение цвета на другие категории ──────────────────────────────────────────────────
-
-
-async def test_1c_shop_color_off_by_flag_for_darom_on_for_shop(
-    sm: SM,
-    r: Redis,
-    engine_on: Settings,
-) -> None:
-    """Флаги Ф4 раздельные: в скоре Shop атрибуты по умолчанию есть (SHOP_ATTR_FEATURES), в
-    скоре Даром — нет (FEED_ATTR_FEATURES выкл), хотя профиль учит цвет один на обе ленты."""
-    assert engine_on.shop_attr_features and not engine_on.feed_attr_features
-    await seed_categories(sm)
-    uid = await user(sm, "+79990004010")
-    t = now() - H
-    await shop(sm, uid, "DRESSES_DRESSES", ShopInteractionOutcome.SKIP, at=t, n=4, color="WHITE")
-    await shop(sm, uid, "DRESSES_DRESSES", ShopInteractionOutcome.HEART, at=t, n=4, color="RED")
-    shop_prof = await profile(sm, r, uid, surface="shop")
-    darom_prof = await profile(sm, r, uid)
-    assert feed_profile.explain(shop_prof, RED_SKIRT).get("color1", 0.0) > 0
-    assert "color1" not in feed_profile.explain(darom_prof, RED_SKIRT)
 
 
 # ── (1b) без ложного обобщения ───────────────────────────────────────────────────────────────
@@ -113,7 +85,6 @@ async def test_1b_red_dresses_do_not_lift_red_skirts(
     """Лайкает ВСЕ платья, а платья попадались только красные; юбки — разных цветов и мимо.
     Красное объяснено платьями (цвет — остаток к атомику), красная юбка не поднимается над
     белой. Контроль: у «плоской» модели (цвет относительно базы) красный лифт был бы большим."""
-    monkeypatch.setattr(engine_on, "feed_attr_features", True)
     await seed_categories(sm)
     uid = await user(sm, "+79990004002")
     t = now() - 3 * D
@@ -121,7 +92,7 @@ async def test_1b_red_dresses_do_not_lift_red_skirts(
     for color in ("RED", "WHITE", "BLACK", "BLUE", "GREEN"):
         await shop(sm, uid, "BOTTOMS_SKIRTS", ShopInteractionOutcome.SKIP, at=t, n=2, color=color)
     await shop(sm, uid, "TOPS_TSHIRTS", ShopInteractionOutcome.SKIP, at=t, n=10)
-    prof = await profile(sm, r, uid, surface="shop")
+    prof = await profile(sm, r, uid)
     # Вклад красного цвета в скор красной юбки — в пределах шума (вес цвета 12, «ложное
     # обобщение» дало бы ≈ 8 пунктов), и юбка остаётся ниже нейтральной (её атомик пролистан).
     red_color = feed_profile.explain(prof, RED_SKIRT)["color1"]
@@ -182,7 +153,6 @@ async def test_attentive_skip_is_a_weak_plus_below_a_like(
 ) -> None:
     """Внимательный скип красного платья поднимает красное в других категориях слабее лайка, но
     выше нуля; тот же скип без телеметрии (старый клиент) — минус."""
-    monkeypatch.setattr(engine_on, "feed_attr_features", True)
     await seed_categories(sm)
     res = {}
     for phone, outcome, tele in (
@@ -205,7 +175,7 @@ async def test_attentive_skip_is_a_weak_plus_below_a_like(
             color="RED",
             **tele,
         )
-        prof = await profile(sm, r, uid, surface="shop")
+        prof = await profile(sm, r, uid)
         res[phone] = score(prof, RED_TSHIRT) - score(prof, BLUE_TSHIRT)
     attentive, like, plain = res.values()
     assert 0 < attentive < like, res
@@ -238,7 +208,7 @@ async def test_shop_skip_after_reading_product_screen_is_not_a_fast_skip(
             at=now() - timedelta(minutes=2),
             **tele,
         )
-        res.append(score(await profile(sm, r, uid, surface="shop"), DRESS))
+        res.append(score(await profile(sm, r, uid), DRESS))
     plain, read_then_skip, fast = res
     assert read_then_skip >= plain, res
     # Контроль: тот же скип без экрана товара — по-прежнему быстрый и сильнее обычного.

@@ -39,7 +39,7 @@ class FeedbackReply(Base, IdCreatedMixin):
     text: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
-        # Чтение ветки обращения по возрастанию id — как `ix_chat_deal_id (deal_id, id)`.
+        # Чтение ветки обращения по возрастанию id.
         # Отдельный индекс по одному `feedback_id` не нужен: этот его префиксом покрывает.
         Index("ix_feedback_reply_feedback_id", "feedback_id", "id"),
     )

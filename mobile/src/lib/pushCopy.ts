@@ -78,7 +78,10 @@ export type PushEventType =
   | 'access:ended'
   | 'access:revoked'
   // Волна 6, гейты: к аккаунту привязан чат с ботом (привязка или перепривязка)
-  | 'tg:linked';
+  | 'tg:linked'
+  // День релиза 2.0: разовый пуш о закрытии Даром (вещи в Шкафу / заявки закрыты)
+  | 'release:darom_items'
+  | 'release:darom_closed';
 
 export interface PushCopy {
   title: string;
@@ -127,19 +130,20 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   // ── D · Примерка ────────────────────────────────────────────────────────────────────────────
   // Только факт состояния. Ни цен, ни «купи ещё», ни единого слова про фигуру, размер и посадку:
   // Apple 3.1.1(a) плюс privacy.md, где фото фигуры названо повышенно-чувствительной категорией.
+  // Тексты 2.0 по таблице пушей холста v82 (зеркало `push_copy.py`).
   'look:tryon_done': {
-    title: 'Образ собрался',
-    body: 'Посмотри в гардеробе, что получилось.',
+    title: 'Образ на тебе готов',
+    body: 'Посмотри в Шкафу.',
     channel: PUSH_CHANNEL.billing,
   },
   'look:tryon_partial': {
     title: 'Собралось не всё',
-    body: 'Одну вещь надеть не вышло, образ в гардеробе. Попытка не потратилась.',
+    body: 'Одну вещь надеть не вышло, образ в Шкафу.',
     channel: PUSH_CHANNEL.billing,
   },
   'look:tryon_failed': {
     title: 'Примерка не вышла',
-    body: 'Бывает. Попытка не потратилась, попробуй ещё раз.',
+    body: 'Бывает. Попробуй ещё раз.',
     channel: PUSH_CHANNEL.billing,
   },
   'billing:credited': {
@@ -204,7 +208,7 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   // Волна 6 (2.5, 2.6): зеркало `push_copy_2_0.WAVE_6`. Без тарифа, даты и цены — они в тосте и боте.
   'access:granted': {
     title: 'Доступ включён',
-    body: '30 дней образов на тебе уже работают.',
+    body: 'Образы на тебе уже работают.',
     channel: PUSH_CHANNEL.billing,
   },
   'access:ending': {
@@ -226,6 +230,17 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
     title: 'Telegram подключён',
     body: 'К аккаунту привязан чат с ботом. Если это не ты, отключи в профиле.',
     channel: PUSH_CHANNEL.billing,
+  },
+  // День релиза 2.0: зеркало `push_copy_2_0.RELEASE`. Разовый, ведёт на «Сегодня».
+  'release:darom_items': {
+    title: 'Даром закрыт',
+    body: 'Твои вещи теперь в Шкафу. Собери с ними образ.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'release:darom_closed': {
+    title: 'Даром закрыт',
+    body: 'Заявки на вещи закрыты. Образы и магазины на месте.',
+    channel: PUSH_CHANNEL.items,
   },
 };
 

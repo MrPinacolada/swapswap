@@ -135,12 +135,13 @@ export function Wardrobe2Screen() {
 
   // «+ Вещь» в баре — параметр роута (`TabNavigator2.navigateAdd`), как у 1.x.
   const addSeq = route.params?.addSeq;
+  const addPhoto = route.params?.addPhoto;
   const handledSeq = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (addSeq == null || addSeq === handledSeq.current) return;
     handledSeq.current = addSeq;
-    addRef.current?.open();
-  }, [addSeq]);
+    addRef.current?.open(addPhoto ? { photo: addPhoto } : undefined);
+  }, [addSeq, addPhoto]);
 
   const loadMoreOwn = useCallback(() => {
     if (!ownCursor || loadingMore.current || half !== 'mine') return;
@@ -517,7 +518,12 @@ export function Wardrobe2Screen() {
       />
       <AddWardrobeSheet
         ref={addRef}
-        onAdded={(it) => setOwn((prev) => (it.source_type === 'OWN' ? [it, ...prev.filter((x) => x.id !== it.id)] : prev))}
+        onAdded={(it) => {
+          setOwn((prev) => (it.source_type === 'OWN' ? [it, ...prev.filter((x) => x.id !== it.id)] : prev));
+          // Ступень, лесенка и «Мои N» живут в `/wardrobe/home`: без перечитки первая своя вещь
+          // висела под плитой «Теперь одну свою вещь» до ухода с вкладки (сверка 25.10).
+          void load();
+        }}
         onBatchStart={(s) => setStubs(s)}
         onBatchProgress={(key, it) => {
           setStubs((prev) => prev.filter((s) => s.key !== key));

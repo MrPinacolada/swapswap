@@ -488,8 +488,8 @@ async def _rebuild_store_taste(
 async def recompute_taste(
     session: AsyncSession, *, settings: Settings, now: datetime | None = None
 ) -> int:
-    """Пересчёт user_category_taste из сырья за окно 90 дней (§3.2) + лесенка §12.3 джойнами
-    deals/favorites/wardrobe_items и лесенка магазинов. Возвращает число записанных срезов.
+    """Пересчёт user_category_taste из журнала Shop за окно 90 дней (§3.2) и вкус по магазину.
+    Возвращает число записанных срезов.
 
     Какие срезы пишутся (SEAS, план ленты 25.09):
     - «живые» заходы — текущий и только что закончившийся (ещё `taste_season_freeze_days` после

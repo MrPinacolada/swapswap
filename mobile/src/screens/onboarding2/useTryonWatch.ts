@@ -1,7 +1,7 @@
 /**
  * Ждём примерку входа (`08-wave1-spec.md` §2.4): сокет `look:tryon_*` — основной сигнал, опрос
  * `GET /onboarding/state` — страховка (`poll_after_ms`: 3 с первые 30 с, потом 8 с; в фоне не
- * опрашиваем; стоп на конечном статусе или через 5 мин от `started_at`). Сбой с правом на повтор —
+ * опрашиваем; стоп на конечном статусе или через 5 мин от старта попытки). Сбой с правом на повтор —
  * просим сервер повторить (`POST /onboarding/tryon`), грант заново не берётся.
  */
 import { useEffect, useRef } from 'react';
@@ -39,28 +39,33 @@ export function useTryonWatch(): void {
     });
   }, [lookId, refresh]);
 
-  // Опрос-страховка: только на переднем плане и не дольше 5 минут от старта примерки.
+  // Опрос-страховка: только на переднем плане и не дольше 5 минут от старта этой попытки. Окно —
+  // от момента, как попытку увидели здесь, а не от `state.started_at`: то — начало всего входа, и
+  // после долгой колоды опроса не было вовсе (сверка 25.10). Возврат из фона перечитывает всегда.
+  const watchFrom = useRef<{ key: string; at: number } | null>(null);
   useEffect(() => {
     if (pollAfter == null || isTerminal(tryon)) return;
-    const started = state?.started_at ? Date.parse(state.started_at) : Date.now();
-    if (Date.now() - started > WATCH_MS) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const arm = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (AppState.currentState === 'active') void refresh();
-        else arm();
-      }, pollAfter);
-    };
-    arm();
+    const key = `${lookId}:${tryon?.attempts ?? 0}`;
+    if (watchFrom.current?.key !== key) watchFrom.current = { key, at: Date.now() };
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') void refresh();
     });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (Date.now() - watchFrom.current.at <= WATCH_MS) {
+      const arm = () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (AppState.currentState === 'active') void refresh();
+          else arm();
+        }, pollAfter);
+      };
+      arm();
+    }
     return () => {
       if (timer) clearTimeout(timer);
       sub.remove();
     };
-  }, [pollAfter, tryon, state?.started_at, refresh]);
+  }, [pollAfter, tryon, lookId, refresh]);
 
   // Сбой с правом на повтор: один запрос на каждую попытку.
   useEffect(() => {

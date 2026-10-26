@@ -36,7 +36,7 @@ SessionFactory: async_sessionmaker[AsyncSession] = async_sessionmaker(
 async def atomic(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
     """Одна транзакция на мутацию и связанную с ней смену статусов.
 
-    Жила в `points_service` (D-07), переехала сюда в волне 0 (§3.2); журнал баллов снят вместе с
+    Жила в сервисе баллов (D-07), переехала сюда в волне 0 (§3.2); журнал баллов снят вместе с
     Даром, а транзакцией пользуются вход, бюджеты и подписки.
     """
     async with sm() as session, session.begin():

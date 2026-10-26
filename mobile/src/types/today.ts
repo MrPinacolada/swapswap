@@ -12,6 +12,8 @@ export type TodayScreen =
   | 'day'
   | 'week'
   | 'wall'
+  /** Платная, бюджет «образа на ней» на неделю выбран: из любимых (или вещами), без кассы. */
+  | 'liked'
   | 'empty';
 
 export type TodayTryon = 'ready' | 'pending' | 'failed' | 'none' | 'wall';
@@ -45,6 +47,8 @@ export interface TodayWall {
   can_earn?: boolean;
   /** Любимый образ («Из любимых») или образ входа, который она не выбирала. */
   hero_kind?: 'liked' | 'onboarding' | null;
+  /** Экран `liked`: с какого дня образы на ней вернутся; null — в этом сроке уже нет. */
+  next_at?: string | null;
 }
 
 export interface TodayOut {

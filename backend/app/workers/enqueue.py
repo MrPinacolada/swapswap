@@ -100,7 +100,12 @@ async def enqueue_look_tryon(
 
 
 async def enqueue_daily_render(
-    user_id: int, look_id: int, model_key: str, plan: list[dict[str, object]], mode: str
+    user_id: int,
+    look_id: int,
+    model_key: str,
+    plan: list[dict[str, object]],
+    mode: str,
+    budget_ctx: dict[str, object] | None = None,
 ) -> None:
     """§3.3: отрисовать образ дня на выбранной модели.
 
@@ -110,7 +115,13 @@ async def enqueue_daily_render(
     рендера приходит снаружи (готовая фигура дешевле вдвое).
     """
     pool = await _get_pool()
-    await pool.enqueue_job("run_daily_look_render", user_id, look_id, model_key, plan, mode)
+    if budget_ctx is None:
+        await pool.enqueue_job("run_daily_look_render", user_id, look_id, model_key, plan, mode)
+        return
+    # Платным — бюджет тарифа (07 §2.3, сверка 25.10): воркер списывает его по шагу.
+    await pool.enqueue_job(
+        "run_daily_look_render", user_id, look_id, model_key, plan, mode, budget_ctx=budget_ctx
+    )
 
 
 async def enqueue_tryon_saved(
@@ -186,7 +197,7 @@ async def enqueue_onboarding_tryon(user_id: int, look_id: int, members: list[lis
 
 
 async def enqueue_look_video(user_id: int, look_id: int) -> None:
-    """SWAP 2.0, волна 1 (§2.5): видео первого образа — медиа-очередь, одно на образ (`_job_id`)."""
+    """Видео образа входа (волна 1, §2.5) и недели (26.10): медиа-очередь, одно на образ."""
     pool = await _get_pool()
     await pool.enqueue_job(
         "run_look_video",

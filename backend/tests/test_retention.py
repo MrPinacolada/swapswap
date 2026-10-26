@@ -550,6 +550,7 @@ async def test_run_retention_actually_invokes_every_pass(
         "purge_deleted_user_wardrobes": "wardrobes",
         "purge_deleted_user_signals": "deleted_user_signals",
         "purge_darom_transfers": "darom_transfers",  # m20: журнал переноса вещей Даром
+        "purge_darom_notices": "darom_notices",  # m20: адресаты пуша дня релиза
         "purge_shop_out_intents": "shop_out_intents",
         "purge_shop_interactions": "shop_interactions",
         "null_stale_shop_positions": "shop_interaction_positions",

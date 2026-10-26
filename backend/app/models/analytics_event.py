@@ -1,8 +1,6 @@
-"""AnalyticsEvent — funnel/liquidity instrumentation (D-34). No raw user_id, no PD in props
+"""AnalyticsEvent — funnel instrumentation (D-34). No raw user_id, no PD in props
 (enforced by the emit() guard). `session_id` is sha256(token)[:16], not the token. No FK — events
 survive user deletion (aggregate signal, not ПД). First-party RF only (no foreign analytics SaaS).
-The 72h-liquidity cohort is computed by SQL over the production tables (users.city +
-Item.activated_at/terminal_at), not from this table.
 
 D-183 (аналитика v2): строка может нести человека — `actor_id` = HMAC(`ANALYTICS_ACTOR_KEY`,
 user_id)[:24], считает только сервер (`analytics.emit(actor=…)`). Это псевдоним с ключом у

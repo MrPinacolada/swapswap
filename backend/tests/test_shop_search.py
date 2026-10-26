@@ -736,7 +736,7 @@ def test_profile_learns_search_axes_and_skips_fixed_features(
     ctx = feed_profile.RewardCtx(
         s=s,
         refs={TasteLane.ADULT: feed_profile.dwell_ref(None, (7.8, 8.5), s)},
-        attention_on={"darom": True, "shop": True},
+        attention_on={"shop": True},
     )
     d = feed_profile.pair_decision([search], ctx)
     assert (

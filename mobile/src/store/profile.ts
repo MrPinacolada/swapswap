@@ -55,6 +55,10 @@ export const useProfile = create<ProfileState>((set, get) => ({
   setDistrict: (district) => set({ district }),
   setFit: (fit) => set({ fit }),
   applyUser: (me) => {
+    // `features` и `fit` приходят только в GET /users/me; ответы PATCH/POST собраны без них. Их
+    // отсутствие — «не прислали», а не «нет»: иначе выбор города геолокацией на ожидании входа
+    // снимал вход (`onboarding2Required = null`), а мерки в профиле становились «Указать».
+    const prev = get();
     set({
       userId: me.id,
       name: me.name,
@@ -63,11 +67,11 @@ export const useProfile = create<ProfileState>((set, get) => ({
       telegramConsent: me.telegram_consent,
       dailyOnMe: me.daily_on_me_enabled ?? true,
       phone: me.phone ?? null,
-      fit: me.fit ?? null,
+      fit: me.fit ?? prev.fit,
       onboarding2Required:
         typeof me.features?.onboarding2_required === 'boolean'
           ? me.features.onboarding2_required
-          : null,
+          : prev.onboarding2Required,
       accountNew: me.onboarding_existing === false,
       loaded: true,
     });

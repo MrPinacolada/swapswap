@@ -319,7 +319,6 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
     Цвет (гейт 25.09): обе стороны читают ОДНО правило источников — строка Sonnet с уверенным
     цветом, Sonnet с неуверенным цветом, Sonnet без цвета при сказавшем фиде (Sonnet вытесняет
     фид), строка только фида и товар вовсе без строки признаков; и при выключенном запасном пути."""
-    monkeypatch.setattr(shop_live, "feed_attr_features", True)
     monkeypatch.setattr(shop_live, "shop_color_feed_fallback", feed_fallback)
     cat = await _catalogue(sm, stores=3, per_cat=2)
     async with sm() as s, s.begin():
@@ -377,7 +376,7 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
             )
     async with sm() as s:
         prof = await feed_profile.live_profile(
-            s, r, shop_live, user_id=uid, lane=TasteLane.ADULT, surface="shop"
+            s, r, shop_live, user_id=uid, lane=TasteLane.ADULT
         )
         assert prof.enabled and prof.trust > 0
         # Ф4: профиль выучил атрибуты по ответам Sonnet (`attach_attrs`), не только цвет.
@@ -432,7 +431,6 @@ async def test_feed_ranks_by_sonnet_colour_not_feed_word(
     """Гейт 25.09: профиль учит цвет по Sonnet, значит и кандидат оценивается по Sonnet. Футболки
     A: в фиде «Черный», Sonnet — RED; футболки B: в фиде «Красный», Sonnet — BLACK. Её вкус —
     красное (сердца красных платьев, скипы чёрных пальто): через API страница ставит A выше B."""
-    monkeypatch.setattr(shop_live, "feed_attr_features", True)
     monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
     monkeypatch.setattr(shop_live, "profile_thompson_cap", 0.0)
     cat = await _catalogue(sm, stores=2, per_cat=4)
@@ -575,7 +573,7 @@ async def test_frozen_profile_does_not_depend_on_the_process_norms_cache(
                 )
             )
     primed = feed_profile.PopStats(
-        rates={f"{feed_profile.SRC_SHOP}:ADULT": 0.9, f"{feed_profile.SRC_DAROM}:ADULT": 0.9}
+        rates={f"{feed_profile.SRC_SHOP}:ADULT": 0.9}
     )
 
     async def build(*, until: datetime | None, prime: bool) -> dict[Any, float]:
@@ -589,7 +587,6 @@ async def test_frozen_profile_does_not_depend_on_the_process_norms_cache(
                 shop_live,
                 user_id=uid,
                 lane=TasteLane.ADULT,
-                surface="shop",
                 now=now,  # как у ленты: фолбэк считает на якорь
                 until=until,
             )

@@ -367,6 +367,10 @@ def generate(
     anchor_off_weather = False
     for anchor in anchors:
         anchor_slot = slot_for_group(anchor.group_key or "")
+        # «Без пальто» и «Чем заменить …» сильнее якоря (сверка 25.10): со «Сегодня» якоря — все
+        # вещи образа, и пальто-якорь возвращалось в слот, который только что убрали.
+        if anchor.id in exclude_ids or anchor_slot in exclude_slots:
+            continue
         anchored[anchor_slot] = anchor
         by_slot[anchor_slot] = [anchor]
         anchor_off_weather = anchor_off_weather or not _passes_weather(anchor, c)

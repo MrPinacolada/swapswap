@@ -169,7 +169,7 @@ const TITLE_BACKDROP_PAD_Y = 3;
 
 export function CardChrome(props: Props) {
   const { photoIndex = 0, handleStyle, onStoreFrame, onInfoLayout } = props;
-  // M-04: чипы верхней полосы (баллы слева, «Примерить» справа) — ОДИН ряд, а не два независимых
+  // M-04: чипы верхней полосы (цена слева, «Примерить» справа) — ОДИН ряд, а не два независимых
   // абсолюта: раньше каждая пилюля знала только свой край и в узком окне они наезжали.
   const { width } = useWindowDimensions();
   const fit = windowFit(width);
@@ -294,9 +294,9 @@ export function CardChrome(props: Props) {
       >
         {/* Пилюля цены графитом (материал «настоящие деньги»), текст белый. */}
         {subject.pill ? (
-          <View style={[styles.pointsPill, styles.pricePill]}>
+          <View style={[styles.pillBase, styles.pricePill]}>
             <Text
-              style={styles.pointsText}
+              style={styles.pillText}
               numberOfLines={1}
               maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
             >
@@ -466,9 +466,9 @@ const styles = StyleSheet.create({
     gap: 8,
     zIndex: 3,
   },
-  pointsPill: {
-    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA/AAA); white on
-    // the medium accent was only ~3.2:1 (fails AA for this size).
+  pillBase: {
+    // Основа пилюли верхней полосы; цвет задаёт `pricePill`. Розовая пилюля баллов (B-32) ушла
+    // вместе с Даром 25.10.
     backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     // Поля НЕ симметричные (owner 2026-09-16, «текст не по центру чипа»; 22.09 «текст в чипах не
@@ -482,19 +482,19 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 8,
     paddingHorizontal: 14,
-    // Если места всё же не хватит, ужимается ЭТА пилюля: число баллов с многоточием остаётся
-    // читаемым фактом, а обрезанная иконка примерки перестаёт быть аффордансом.
+    // Если места всё же не хватит, ужимается ЭТА пилюля: цена с многоточием остаётся читаемым
+    // фактом, а обрезанная иконка примерки перестаёт быть аффордансом.
     flexShrink: 1,
   },
-  pointsText: {
+  pillText: {
     color: color.white,
     fontFamily: font.bold,
     fontSize: 14,
     includeFontPadding: false,
   },
   // Цена товара: графит primary-кнопки (DESIGN.md: «чёрный/графит = действие», материал «настоящие
-  // деньги», обход §7), не бренд-роза баллов. Белый текст на #232323 ≈ 16:1.
-  // Цена — всегда цифры и ₽ (капитель, без строчных): перенос 0,5, см. `pointsPill`.
+  // деньги», обход §7). Белый текст на #232323 ≈ 16:1.
+  // Цена — всегда цифры и ₽ (капитель, без строчных): перенос 0,5, см. `pillBase`.
   pricePill: { backgroundColor: color.btnBg, paddingTop: 6.5, paddingBottom: 7.5 },
   // Строка бренда над названием товара: 12/600 с трекингом 0,36 (0,03 em), цвет и тень как у
   // ручки и названия (`BAND.brand`). Ширина по тексту (`alignSelf`): фрейм тап-зоны — сама
@@ -569,7 +569,7 @@ const styles = StyleSheet.create({
   // Текст пилюли тоже НЕ сжимается: это он резался в «Подробне ›».
   handleText: { flexShrink: 0, fontFamily: font.semibold, fontSize: 12 },
   row: { flexDirection: 'row', gap: 8 },
-  // Поля 4/6 и 3/5 вместо 5/5 и 4/4: см. комментарий у `pointsPill`, сумма прежняя.
+  // Поля 4/6 и 3/5 вместо 5/5 и 4/4: см. комментарий у `pillBase`, сумма прежняя.
   deckScrim: {
     position: 'absolute',
     left: 0,

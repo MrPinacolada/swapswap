@@ -1,9 +1,14 @@
-"""Видео первого образа (SWAP 2.0, волна 1, `08-wave1-spec.md` §2.5). Медиа-очередь.
+"""Видео образа (SWAP 2.0). Медиа-очередь.
 
-Владелец 19.10: видео 5 с 720p новеньким включено; выключатель `onboarding_video_enabled` (бэк и
-воркер, проверяет воркер). Одно видео на образ входа (`_job_id` постановки). Строка расхода пишется
-ДО вызова провайдера, id задачи fashn — ДО опроса: повтор ARQ продолжает опрос, а не платит второй
-раз. Не вышло — `video_state='failed'`, раскрытие остаётся на фото.
+- Образ входа (волна 1, `08-wave1-spec.md` §2.5): владелец 19.10 — видео 5 с 720p новеньким,
+  выключатель `onboarding_video_enabled`, расход `funding='free'`.
+- Образ недели (владелец 26.10: «так же, как видео на онбординге»): по готовому кадру субботнего
+  образа у тарифов с видео (`LIMITS.video_per_period`), выключатель `week_video_enabled`, расход
+  `funding='budget'` с тарифом и сроком — его видят «Бюджеты» и счётчик `video_left`.
+
+Одно видео на образ (`_job_id` постановки). Строка расхода пишется ДО вызова провайдера, id задачи
+fashn — ДО опроса: повтор ARQ продолжает опрос, а не платит второй раз. Не вышло —
+`video_state='failed'`, кадр остаётся фото. Готово — событие `look:video_ready` в сокет.
 """
 
 from __future__ import annotations
@@ -12,23 +17,29 @@ import asyncio
 import contextlib
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import FASHN_VIDEO_CREDITS, get_settings
 from app.core.db import SessionFactory
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.user import User
-from app.services import consent_gate, fashn_credits
+from app.services import consent_gate, entitlements, fashn_credits
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import TryOnError
 from app.services.tryon_video import VideoProvider, make_video_provider
+from app.ws.manager import manager
 
 _log = logging.getLogger("swap.look_video")
 
 FEATURE = "onboarding_video"
+WEEK_FEATURE = "week_video"
+#: Виды образов, у которых бывает видео.
+_KINDS = ("onboarding", "week")
 POLL_SEC = 3.0
 BUDGET_SEC = 240.0
 _JOB_KEY = "look_video:job:{look_id}"
@@ -72,16 +83,25 @@ async def process_look_video(
     budget_sec: float = BUDGET_SEC,
 ) -> None:
     settings = get_settings()
-    if not settings.onboarding_video_enabled:
-        await _set_state(user_id, look_id, video_state="off")
-        return
     async with SessionFactory() as session, session.begin():
         user = await session.get(User, user_id)
         look = await session.get(Look, look_id)
-        if user is None or look is None or look.user_id != user_id or look.kind != "onboarding":
+        if user is None or look is None or look.user_id != user_id or look.kind not in _KINDS:
+            return
+        week = look.kind == "week"
+        if not (settings.week_video_enabled if week else settings.onboarding_video_enabled):
+            look.video_state = "off"
             return
         if look.video_state == "ready" or not look.tryon_result_key:
             return
+        # Видео недели — из лимита тарифа; перепроверка здесь, а не только при постановке: срок
+        # мог кончиться, пока задача ждала в очереди.
+        funding: tuple[str, str] | None = None
+        if week:
+            funding = await week_video_funding(session, user)
+            if funding is None:
+                look.video_state = "off"
+                return
         # Согласие — по КАДРУ, который уходит в fashn, а не по нынешней фигуре: образ входа
         # нарисован на её фото, и смена фигуры на готовую после рендера не делает кадр безличным
         # (security 19.10 M-1, тот же класс, что `look_tryon._render_permitted`).
@@ -98,7 +118,7 @@ async def process_look_video(
     try:
         if not job:
             image = await storage.get(frame_key)
-            await _record_usage(user_id, look_id)
+            await _record_usage(user_id, look_id, funding)
             job = await provider.submit(image=image, mime=_mime_of(frame_key))
             if redis is not None:
                 await redis.set(job_key, job, ex=86400)
@@ -115,6 +135,12 @@ async def process_look_video(
                     # должен осиротеть с лицом и телом.
                     with contextlib.suppress(Exception):
                         await storage.delete(key)
+                else:
+                    # «Сегодня» перечитывает образ: видео недели приходит позже кадра.
+                    with contextlib.suppress(Exception):
+                        await manager.send_to_user(
+                            user_id, {"type": "look:video_ready", "look_id": look_id}
+                        )
                 if redis is not None:
                     with contextlib.suppress(Exception):
                         await redis.delete(job_key)
@@ -128,12 +154,36 @@ async def process_look_video(
     await _set_state(user_id, look_id, video_state="failed")
 
 
-async def _record_usage(user_id: int, look_id: int) -> None:
+async def week_video_funding(session: AsyncSession, user: User) -> tuple[str, str] | None:
+    """(тариф, ключ срока), если видео недели ей сейчас положено: тариф с видео и лимит срока не
+    выбран. Счёт — по строкам расхода `part='video'` за срок, тот же, что у `video_left`."""
+    state = await entitlements.plan_of(session, user.id)
+    limit = entitlements.LIMITS[state.plan].video_per_period
+    if not limit or state.period_start is None or state.period_end is None:
+        return None
+    used = await session.scalar(
+        select(func.count()).where(
+            FeatureUsage.user_id == user.id,
+            FeatureUsage.part == "video",
+            FeatureUsage.created_at >= state.period_start,
+            FeatureUsage.created_at < state.period_end,
+        )
+    )
+    if int(used or 0) >= limit:
+        return None
+    key = entitlements.period_key(
+        state, "video", registered_at=user.created_at, now=datetime.now(UTC)
+    )
+    return state.plan, key
+
+
+async def _record_usage(user_id: int, look_id: int, funding: tuple[str, str] | None) -> None:
+    """`funding` — (тариф, срок) у видео недели; `None` — видео входа, бесплатное."""
     settings = get_settings()
     async with SessionFactory() as session, session.begin():
         session.add(
             FeatureUsage(
-                feature=FEATURE,
+                feature=WEEK_FEATURE if funding else FEATURE,
                 user_id=user_id,
                 calls=1,
                 ref_id=look_id,
@@ -141,7 +191,9 @@ async def _record_usage(user_id: int, look_id: int) -> None:
                 model="image-to-video",
                 credits=FASHN_VIDEO_CREDITS,
                 part="video",
-                funding="free",
+                funding="budget" if funding else "free",
+                plan=funding[0] if funding else None,
+                period_key=funding[1] if funding else None,
                 cost_usd_micro=fashn_credits.cost_usd_micro(FASHN_VIDEO_CREDITS, settings),
             )
         )

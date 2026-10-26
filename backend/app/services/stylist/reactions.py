@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -29,7 +30,7 @@ from app.models.look_item import LookItem
 from app.models.new_accent import StylistMessage
 from app.models.shop import ShopProduct
 from app.models.wardrobe_item import WardrobeItem
-from app.services import look_taste, wardrobe_service
+from app.services import look_taste, shop_service, wardrobe_service
 from app.services.storage import StorageProvider
 from app.services.stylist import memory, thread
 
@@ -157,6 +158,10 @@ async def like(
         except AppError:
             not_added.append(int(pid))
             continue
+        # «Как „В шкаф“» (решение 21.10): вещь ещё и сохранённая. Без сердца она лежала в Шкафу
+        # невидимой — «Из магазинов» строится из сердец, «Мои» — только свои (сверка 25.10).
+        with contextlib.suppress(AppError):
+            await shop_service.favorite_add(session, user_id=user_id, product_id=prod.id)
         m["wid"] = wi.id
         if created:
             added.append(wi.id)

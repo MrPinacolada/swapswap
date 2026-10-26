@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -36,11 +37,14 @@ from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import (
+    access,
     analytics,
+    budget,
     catalog_fill,
     consent_gate,
     daily_look_service,
     entitlements,
+    fashn_credits,
     free_grants,
     look_render,
     look_service,
@@ -69,7 +73,15 @@ WEEK_MIN_ITEMS = 3
 NO_PHOTO_LATER_DAYS = 3
 
 Screen = Literal[
-    "first_day", "first_day_meh", "no_photo", "no_photo_later", "day", "week", "wall", "empty"
+    "first_day",
+    "first_day_meh",
+    "no_photo",
+    "no_photo_later",
+    "day",
+    "week",
+    "wall",
+    "liked",
+    "empty",
 ]
 TryonState = Literal["ready", "pending", "failed", "none", "wall"]
 
@@ -93,6 +105,9 @@ class TodayState:
     orphaned: list[str] | None = None
     #: Вещи, перенесённые сегодня ростом Шкафа: вызывающий ставит им вырезку фона после commit.
     grown: list[int] | None = None
+    #: `liked`: с какого дня образы на ней вернутся (новая неделя бюджета); `None` — в этом сроке
+    #: уже нет.
+    budget_next_at: date | None = None
 
 
 def _entry_day(user: User) -> date | None:
@@ -202,6 +217,66 @@ async def _hero(session: AsyncSession, user: User, seen: list[int]) -> Look | No
     if onb is not None and onb.reaction != "meh" and onb.tryon_result_key and onb.id not in seen:
         return onb
     return None
+
+
+async def on_her_budget_ok(
+    session: AsyncSession, redis: Redis, settings: Settings, user: User, now: datetime
+) -> bool:
+    """Будет ли сегодня свежий образ на ней по деньгам: бесплатным решают утра (стена), платным —
+    бюджет недели. Для утреннего пуша: при выбранном бюджете он не обещает примерку."""
+    if (await entitlements.plan_of(session, user.id, now)).plan == "free":
+        return True
+    source = tryon_model.resolve(user, settings)
+    if source is None or source.is_preset:
+        return True
+    ctx, _ = await _look_budget(session, redis, settings, user, source, now)
+    return ctx is not None
+
+
+#: Ключ бюджета живёт неделю после конца срока: поздние шаги воркера списываются в тот же счёт.
+_BUDGET_TAIL = timedelta(days=7)
+
+
+async def _look_budget(
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    source: tryon_model.ModelSource,
+    now: datetime,
+) -> tuple[dict[str, Any] | None, date | None]:
+    """Бюджет «образа на ней» у платных (волна 0, `07-wave0-spec.md` §2.3): контекст для воркера,
+    если на вызов хватает допуска недели, иначе `(None, день возврата)`.
+
+    Остаток — по журналу расхода в Postgres (источник правды); жёсткое списание по шагу делает
+    воркер в Valkey (`budget.take`), так что гонка двух открытий не уводит в минус."""
+    state = await entitlements.plan_of(session, user.id, now)
+    cpc = fashn_credits.credits_for(source.generation_mode, settings)
+    total = entitlements.total_credits(state, "look", own_items_added=user.own_items_added)
+    key = entitlements.period_key(state, "look", registered_at=user.created_at, now=now)
+    allow = entitlements.allowance(total, part="look", state=state, now=now, credits_per_call=cpc)
+    used = await budget.spent_in_db(session, user_id=user.id, period_key=key, part="look")
+    if allow - used >= cpc:
+        expire = (state.period_end or now) + _BUDGET_TAIL
+        ctx = {
+            "part": "look",
+            "period_key": key,
+            "plan": state.plan,
+            "allowance": allow,
+            "expire_at": expire.isoformat(),
+        }
+        return ctx, None
+    # KPI Basic (05 §7): упор в бюджет — раз за срок.
+    with contextlib.suppress(Exception):
+        if await redis.set(f"budget:soft_hit:{user.id}:{key}", "1", nx=True, ex=40 * 86400):
+            analytics.emit(session, "budget_soft_hit", props={"part": "look"}, actor=user.id)
+    next_at: date | None = None
+    if state.period_start is not None and used < total:
+        weeks = (now - state.period_start).days // 7
+        nxt = state.period_start + timedelta(days=7 * (weeks + 1))
+        if state.period_end is None or nxt < state.period_end:
+            next_at = local_day(user.city or DEFAULT_CITY, nxt)
+    return None, next_at
 
 
 async def _wall_hero(session: AsyncSession, user: User, day: date) -> Look | None:
@@ -585,6 +660,7 @@ async def open_today(
     tryon = tryon_of(look)
     wall_hint = False
     hero: Look | None = None
+    budget_next_at: date | None = None
     screen = "week" if look.kind == "week" else "day"
     if not has_photo:
         since = _entry_day(user) or (user.created_at.date() if user.created_at else day)
@@ -595,15 +671,37 @@ async def open_today(
             tryon = "none"
         else:
             openings = await _free_openings(session, settings, user)
-            if openings is not None and openings[0] >= openings[1]:
+            # Только что оплатившая стену не видит, пока вебхук в пути (2.2): тот же признак, что у
+            # `features.wall`, — стену рисует этот ответ, а не DTO.
+            if (
+                openings is not None
+                and openings[0] >= openings[1]
+                and await access.period_payment_pending(session, user.id, now)
+            ):
+                tryon = "none"
+            elif openings is not None and openings[0] >= openings[1]:
                 tryon = "wall"
                 screen = "wall"
                 hero = await _wall_hero(session, user, day)
             else:
                 source = tryon_model.resolve(user, settings)
-                if source is not None and not source.is_preset:
+                budget_ctx: dict[str, Any] | None = None
+                exhausted = False
+                if openings is None and source is not None and not source.is_preset:
+                    budget_ctx, budget_next_at = await _look_budget(
+                        session, redis, settings, user, source, now
+                    )
+                    exhausted = budget_ctx is None
+                if exhausted:
+                    # Бюджет «образа на ней» на эту неделю выбран (07 §2.3): из любимых — готовый
+                    # кадр, 0 ₽; любимых нет — образ вещами. Сверка 25.10: раньше платным рендер
+                    # шёл каждое утро мимо бюджета.
+                    tryon = "none"
+                    screen = "liked"
+                    hero = await _wall_hero(session, user, day)
+                elif source is not None and not source.is_preset:
                     outcome = await look_render.enqueue_renders(
-                        session, redis, [look], source, render
+                        session, redis, [look], source, render, budget_ctx=budget_ctx
                     )
                     tryon = "pending" if look.id in outcome.pending else "none"
                 if openings is not None and openings[0] + 1 >= openings[1]:
@@ -641,6 +739,7 @@ async def open_today(
         created=picked.created,
         orphaned=orphaned,
         grown=grown,
+        budget_next_at=budget_next_at,
     )
 
 

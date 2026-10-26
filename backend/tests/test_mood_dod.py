@@ -436,7 +436,12 @@ async def test_reaction_and_words_do_not_make_collage_stale(
         assert r.status_code == 200, r.text
         state = (await api.get("/style/collage", headers=_auth(uid))).json()
         assert state["collage"]["stale"] is False, body
+    # Тот же ответ ещё раз («изменить → Готово» без правок) коллаж не старит (сверка 25.10): у
+    # профиля уже «Ничего из этого».
     r = await api.put("/style/answers", json={"avoid": ["none"]}, headers=_auth(uid))
+    assert r.status_code == 200
+    assert (await api.get("/style/collage", headers=_auth(uid))).json()["collage"]["stale"] is False
+    r = await api.put("/style/answers", json={"status": {"1": "want"}}, headers=_auth(uid))
     assert r.status_code == 200
     assert (await api.get("/style/collage", headers=_auth(uid))).json()["collage"]["stale"]
 

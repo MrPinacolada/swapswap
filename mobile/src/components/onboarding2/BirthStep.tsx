@@ -160,7 +160,7 @@ export function BirthStep({
               <Text style={styles.signText}>{touched ? signLine(sign) : ' '}</Text>
             </View>
             <Text style={styles.note}>
-              Дату используем только для расчёта знаков. Удалить можно в «Данных и приватности».
+              Дату используем только для расчёта знаков. Удалить можно на вкладке «Стиль», в «Что учитываю в образах».
             </Text>
             <Pressable
               onPress={() => setPickSign(true)}

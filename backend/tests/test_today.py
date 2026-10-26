@@ -21,7 +21,11 @@ from app.api.deps import get_daily_render_enqueuer
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
+from app.models.enums import PaymentStatus
+from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
+from app.models.new_accent import AccessPeriod
+from app.models.payment import Payment
 from app.models.user import User
 from app.services import free_grants, today_service
 from app.services.storage import MemoryStorageProvider
@@ -49,11 +53,19 @@ def accent_on(monkeypatch: pytest.MonkeyPatch) -> None:
 class _Renders:
     def __init__(self) -> None:
         self.jobs: list[tuple[int, int]] = []
+        self.budgets: list[dict[str, Any] | None] = []
 
     async def __call__(
-        self, user_id: int, look_id: int, model_key: str, plan: list[Any], mode: str
+        self,
+        user_id: int,
+        look_id: int,
+        model_key: str,
+        plan: list[Any],
+        mode: str,
+        budget_ctx: dict[str, Any] | None = None,
     ) -> None:
         self.jobs.append((user_id, look_id))
+        self.budgets.append(budget_ctx)
 
 
 @pytest.fixture
@@ -152,6 +164,33 @@ async def test_two_free_mornings_then_the_wall(
     assert len(renders.jobs) == 2  # стена — без вызова fashn
     # Своих вещей ещё не было: новая своя вещь даст утро — стена может это сказать.
     assert body["wall"]["can_earn"] is True
+
+
+async def test_no_wall_while_period_payment_is_in_flight(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, renders: _Renders
+) -> None:
+    """Сверка 25.10: подавление стены на время платежа было только в `features`, а стену рисует
+    `/today` — только что оплатившая снова видела «Каждое утро на тебе: Basic»."""
+    uid = await _user(sm, "+79990110013", tryon_model_key="tryon-model/me.jpg")
+    await _wardrobe(api, uid)
+    async with sm() as s, s.begin():
+        await s.execute(update(User).where(User.id == uid).values(own_items_added=0))
+        for _ in range(4):
+            await free_grants.bump(s, get_settings(), phone="+79990110013", name="openings_used")
+        s.add(
+            Payment(
+                id="pay-today-wall-1",
+                user_id=uid,
+                product_key="basic_30",
+                amount_rub=399,
+                credits=0,
+                channel="app",
+                status=PaymentStatus.PENDING,
+            )
+        )
+    body = (await api.post("/today", headers=_auth(uid))).json()
+    assert body["screen"] != "wall" and body["look"]["tryon"] == "none"
+    assert renders.jobs == []  # и fashn не зовём: бесплатные утра кончились
 
 
 async def test_wall_hero_is_pinned_for_the_day(
@@ -784,3 +823,72 @@ async def test_no_photo_days_count_from_entry_not_registration(
         )
     body = (await api.post("/today", headers=_auth(uid))).json()
     assert body["screen"] == "no_photo_later", body
+
+
+async def test_paid_render_goes_with_plan_budget_then_falls_back_to_liked(
+    api: httpx.AsyncClient, sm: SM, accent_on: None, renders: _Renders
+) -> None:
+    """Сверка 25.10 (волна 0, 07 §2.3): у Basic образ на ней тратит бюджет тарифа, а выбранный
+    бюджет недели — «из любимых» без кассы и с днём возврата, без вызова fashn."""
+    uid = await _user(sm, "+79990110021", tryon_model_key="tryon-model/me.jpg")
+    await _wardrobe(api, uid)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        period = AccessPeriod(
+            user_id=uid,
+            plan="basic",
+            starts_at=now - timedelta(days=1),
+            ends_at=now + timedelta(days=29),
+            source="payment",
+        )
+        s.add(period)
+        await s.flush()
+        period_key = f"p{period.id}"
+    body = (await api.post("/today", headers=_auth(uid))).json()
+    assert body["look"]["tryon"] == "pending" and renders.jobs
+    ctx = renders.budgets[-1]
+    assert ctx is not None and (ctx["part"], ctx["plan"], ctx["period_key"]) == (
+        "look",
+        "basic",
+        period_key,
+    )
+
+    # Бюджет первой недели выбран (половина периода — 10 кредитов у Basic).
+    async with sm() as s, s.begin():
+        s.add(
+            FeatureUsage(
+                feature="daily_look",
+                user_id=uid,
+                calls=5,
+                credits=10,
+                part="look",
+                funding="budget",
+                plan="basic",
+                period_key=period_key,
+            )
+        )
+        src = Look(user_id=uid, kind="daily", tryon_result_key="tryon/src-liked.jpg")
+        s.add(src)
+        await s.flush()
+        s.add(
+            Look(
+                user_id=uid,
+                kind="manual",
+                src_look_id=src.id,
+                tryon_result_key="tryon/fav-liked.jpg",
+                reaction="like",
+            )
+        )
+        await s.execute(
+            update(Look)
+            .where(Look.user_id == uid, Look.kind.in_(("daily", "week")))
+            .values(created_at=now - timedelta(days=3), render_state=None, tryon_result_key=None)
+        )
+    jobs_before = len(renders.jobs)
+    async with sm() as s, s.begin():
+        await s.execute(update(User).where(User.id == uid).values(onboarding_state=None))
+    body = (await api.post("/today", headers=_auth(uid))).json()
+    assert body["screen"] == "liked", body
+    assert body["look"]["tryon"] == "none" and len(renders.jobs) == jobs_before
+    assert body["wall"]["hero_kind"] == "liked" and body["wall"]["hero_url"]
+    assert body["wall"]["can_earn"] is False and body["wall"]["next_at"] is not None

@@ -223,7 +223,7 @@ async def understanding(
 
     s = get_settings()
     prof = await feed_profile.live_profile(
-        session, redis, s, user_id=user_id, lane=lane, surface=feed_profile.SRC_SHOP
+        session, redis, s, user_id=user_id, lane=lane
     )
     full = await belief(session, redis, prof, user_id=user_id, position=position, filters=filters)
     feats: dict[int, Any] = {}

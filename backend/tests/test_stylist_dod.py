@@ -27,7 +27,7 @@ from app.models.enums import WardrobeSourceType
 from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.new_accent import StylistMessage
-from app.models.shop import ShopProduct
+from app.models.shop import ShopFavorite, ShopProduct
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import account_service
@@ -347,7 +347,9 @@ def test_every_refusal_scope_has_template() -> None:
 # ── DoD 2: ♥ кладёт образ на полку, «Отменить» снимает только образ ─────────────────────────
 
 
-async def test_like_puts_look_on_shelf_and_unlike_removes_only_it(sm: SM, redis: Any) -> None:
+async def test_like_puts_look_on_shelf_and_unlike_removes_only_it(
+    sm: SM, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _catalog(sm)
     uid = await _user(sm, "+79990491013")
     async with sm() as s, s.begin():
@@ -364,6 +366,24 @@ async def test_like_puts_look_on_shelf_and_unlike_removes_only_it(sm: SM, redis:
     prov = FakeProvider(route_question=ROUTE_OK, write_answer=WRITE_OK)
     row = await _run(sm, redis, await _ask(sm, redis, uid, text="Что надеть?"), prov)
     storage = MemoryStorageProvider()
+    # Картинки каталога в тесте не скачать: «В Шкаф» подменён строкой без кадра.
+    added_pids: set[int] = set()
+
+    async def _add(session: Any, _storage: Any, *, user_id: int, product: Any, **_kw: Any) -> Any:
+        wi = WardrobeItem(
+            user_id=user_id,
+            source_type=WardrobeSourceType.SHOP_PRODUCT,
+            shop_product_id=product.id,
+            original_photo_key=f"w/{user_id}/p{product.id}.jpg",
+            group_key="TOPS",
+            category_key=product.category_key,
+        )
+        session.add(wi)
+        await session.flush()
+        added_pids.add(product.id)
+        return wi, True
+
+    monkeypatch.setattr(reactions.wardrobe_service, "add_shop_product", _add)
 
     async def _counts() -> tuple[int | None, int | None]:
         async with sm() as s:
@@ -381,6 +401,14 @@ async def test_like_puts_look_on_shelf_and_unlike_removes_only_it(sm: SM, redis:
         await reactions.like(s, storage, get_settings(), user_id=uid, answer_id=row.id, n=0)
     shelf, items = await _counts()
     assert shelf == 1
+    # Вещи магазина образа — ещё и сохранённые: «Из магазинов» строится из сердец (25.10).
+    async with sm() as s:
+        hearts = set(
+            (
+                await s.scalars(select(ShopFavorite.product_id).where(ShopFavorite.user_id == uid))
+            ).all()
+        )
+    assert added_pids and added_pids <= hearts
     async with sm() as s, s.begin():
         await reactions.unlike(s, user_id=uid, answer_id=row.id, n=0)
     assert await _counts() == (0, items)

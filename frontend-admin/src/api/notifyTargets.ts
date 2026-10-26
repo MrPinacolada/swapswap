@@ -30,7 +30,7 @@ export function deleteTarget(id: number): Promise<unknown> {
   return api(`/admin/notify-targets/${id}`, { method: 'DELETE' })
 }
 
-/** Без этой кнопки первую проверку канала делает боевая заявка — то есть выясняется, что
+/** Без этой кнопки первую проверку канала делает боевой сигнал — то есть выясняется, что
  *  уведомления не доходят, ровно в тот момент, когда они были нужны. */
 export function sendTest(): Promise<{ sent: number }> {
   return api<{ sent: number }>('/admin/notify-targets/test', { method: 'POST' })

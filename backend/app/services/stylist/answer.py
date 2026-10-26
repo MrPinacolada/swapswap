@@ -34,6 +34,7 @@ from app.models.wardrobe_item import WardrobeItem
 from app.services import consent_gate, geo, style_service, taste_context, wardrobe_service, weather
 from app.services.storage import StorageProvider
 from app.services.stylist import check, chips, compose, prompt, quota, texts
+from app.services.stylist import memory as stylist_memory
 from app.services.stylist import prefs as stylist_prefs
 from app.services.stylist.provider import ProviderError, StylistProvider, user_hash
 from app.services.weather_score import Conditions, DayWeather, conditions_for_day
@@ -205,7 +206,13 @@ async def _history(ctx: _Ctx, before_id: int) -> str:
         if memory and memory.summary
         else ""
     )
-    return mem + "<history>\n" + "\n".join(lines) + "\n</history>"
+    reactions = stylist_memory.reactions_block(memory.facts or {}) if memory else ""
+    return mem + reactions + "<history>\n" + "\n".join(lines) + "\n</history>"
+
+
+def _occasion(raw: object) -> str | None:
+    """Повод из разбора или прошлой задачи — только из закрытого списка схемы."""
+    return str(raw) if raw in prompt.OCCASIONS else None
 
 
 def _ask_from_chip(chip: chips.Chip, *, anchor_ids: tuple[int, ...] = ()) -> compose.Ask:
@@ -217,6 +224,7 @@ def _ask_from_chip(chip: chips.Chip, *, anchor_ids: tuple[int, ...] = ()) -> com
         own_only=it.own_only,
         anchor_ids=anchor_ids,
         exclude_slots=it.exclude_slots,
+        occasion=it.occasion,
     )
 
 
@@ -352,6 +360,12 @@ async def produce(
     scope = "style"
     prefs: list[dict[str, str]] = []
     photo: list[WardrobeItem] = []
+    # Отказ по тексту (кризис, тело, вне стиля) — до платного разбора фото (сверка 25.10): вопрос
+    # с фото и кризисным текстом раньше всё равно шёл в Sonnet.
+    if chip is None:
+        pre = check.pre_scope(text)
+        if pre is not None:
+            return Outcome("system", texts.REFUSALS[pre], scope=pre)
     photo_key = qp.get("photo_key")
     if photo_key and chip is None and storage is not None:
         await status("look_photo")
@@ -372,9 +386,6 @@ async def produce(
         ask = _ask_from_chip(chip, anchor_ids=anchors)
         day_kind = chip.intent.day
     else:
-        pre = check.pre_scope(text)
-        if pre is not None:
-            return Outcome("system", texts.REFUSALS[pre], scope=pre)
         await status("look_wardrobe")
         cond_now, lines_now = await _weather(ctx, weather_provider, today, "today")
         context = prompt.context_block(
@@ -420,6 +431,7 @@ async def produce(
                 refs.by_ref[r].id for r in route.get("exclude_refs") or () if r in refs.by_ref
             ),
             exclude_slots=tuple(route.get("exclude_slots") or ()),
+            occasion=_occasion(route.get("occasion")),
         )
         day_kind = str(route.get("day") or "unspecified")
 
@@ -562,6 +574,7 @@ async def produce(
             "anchor_ids": list(ask.anchor_ids),
             "exclude_ids": list(ask.exclude_ids),
             "exclude_slots": list(ask.exclude_slots),
+            "occasion": ask.occasion,
             "day": day_kind,
         },
         prefs=prefs,
@@ -597,6 +610,7 @@ async def _refine(
         anchor_ids=tuple(int(i) for i in base.get("anchor_ids") or ()),
         exclude_ids=tuple(int(i) for i in base.get("exclude_ids") or ()),
         exclude_slots=tuple(base.get("exclude_slots") or ()) + tuple(it.exclude_slots),
+        occasion=it.occasion or _occasion(base.get("occasion")),
     )
     shown: set[int] = set()
     if prev is not None and chip.id == "more":
@@ -624,6 +638,12 @@ async def _refine(
         looks=compose.to_payload(composed),
         shop_line=composed.shop_line,
         chips=[c for c in ("more", "simpler", "own_only") if c != chip.id][:3],
-        ask={**base, "shift": ask.shift, "own_only": ask.own_only, "task": ask.task},
+        ask={
+            **base,
+            "shift": ask.shift,
+            "own_only": ask.own_only,
+            "task": ask.task,
+            "occasion": ask.occasion,
+        },
         basis=composed.basis,
     )
