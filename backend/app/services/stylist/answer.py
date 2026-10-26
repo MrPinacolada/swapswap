@@ -215,7 +215,9 @@ def _occasion(raw: object) -> str | None:
     return str(raw) if raw in prompt.OCCASIONS else None
 
 
-def _ask_from_chip(chip: chips.Chip, *, anchor_ids: tuple[int, ...] = ()) -> compose.Ask:
+def _ask_from_chip(
+    chip: chips.Chip, *, anchor_ids: tuple[int, ...] = (), whole_look: bool = False
+) -> compose.Ask:
     it = chip.intent
     return compose.Ask(
         task=it.task,
@@ -225,7 +227,13 @@ def _ask_from_chip(chip: chips.Chip, *, anchor_ids: tuple[int, ...] = ()) -> com
         anchor_ids=anchor_ids,
         exclude_slots=it.exclude_slots,
         occasion=it.occasion,
+        whole_look=whole_look,
     )
+
+
+def _whole_look(context: Mapping[str, Any] | None, anchors: tuple[int, ...]) -> bool:
+    """Контекст — образ (со «Сегодня»), а не одна её вещь: его вещи можно менять сдвигом."""
+    return bool(context) and (context or {}).get("kind") != "item" and len(anchors) > 1
 
 
 async def _context_anchors(ctx: _Ctx, context: Mapping[str, Any] | None) -> tuple[int, ...]:
@@ -345,6 +353,8 @@ async def produce(
 
     text = question.text or ""
     anchors = await _context_anchors(ctx, qp.get("context"))
+    whole = _whole_look(qp.get("context"), anchors)
+    photo_item: dict[str, Any] | None = None
     items = await wardrobe_service.list_items(session, user_id=user.id)
     own = [wi for wi in items if wi.source_type != WardrobeSourceType.SHOP_PRODUCT]
     saved = [wi for wi in items if wi.source_type == WardrobeSourceType.SHOP_PRODUCT]
@@ -381,9 +391,10 @@ async def produce(
                 scope="photo_nothing",
             )
         photo = [compose.photo_anchor(user.id, seen[0])]
+        photo_item = dict(seen[0])
         taste = [*taste, "на фото: " + " | ".join(_photo_words(x) for x in seen)]
     if chip is not None:
-        ask = _ask_from_chip(chip, anchor_ids=anchors)
+        ask = _ask_from_chip(chip, anchor_ids=anchors, whole_look=whole)
         day_kind = chip.intent.day
     else:
         await status("look_wardrobe")
@@ -418,9 +429,10 @@ async def produce(
                 "system", texts.REFUSALS.get(scope, texts.REFUSALS["other_topic"]), scope=scope
             )
         prefs = stylist_prefs.normalize(route.get("prefs") or [])
-        anchor_ids = anchors + tuple(
+        named = tuple(
             refs.by_ref[r].id for r in route.get("anchor_refs") or () if r in refs.by_ref
         )
+        anchor_ids = anchors + named
         ask = compose.Ask(
             task=str(route.get("task") or "outfit"),
             shift=str(route.get("shift") or "none"),
@@ -432,6 +444,8 @@ async def produce(
             ),
             exclude_slots=tuple(route.get("exclude_slots") or ()),
             occasion=_occasion(route.get("occasion")),
+            # Назвала вещи сама — их не трогаем, даже если вопрос задан со «Сегодня».
+            whole_look=whole and not named,
         )
         day_kind = str(route.get("day") or "unspecified")
 
@@ -575,6 +589,10 @@ async def produce(
             "exclude_ids": list(ask.exclude_ids),
             "exclude_slots": list(ask.exclude_slots),
             "occasion": ask.occasion,
+            "whole_look": ask.whole_look,
+            # Вещь с фото вопроса — признаками, чтобы уточнение («Ещё варианты», «Попроще») её не
+            # теряло (гейт 26.10, tester M-4). Само фото удаляется как раньше.
+            **({"photo": photo_item} if photo_item else {}),
             "day": day_kind,
         },
         prefs=prefs,
@@ -611,6 +629,11 @@ async def _refine(
         exclude_ids=tuple(int(i) for i in base.get("exclude_ids") or ()),
         exclude_slots=tuple(base.get("exclude_slots") or ()) + tuple(it.exclude_slots),
         occasion=it.occasion or _occasion(base.get("occasion")),
+        whole_look=bool(base.get("whole_look")),
+    )
+    photo_base = base.get("photo")
+    extra = (
+        [compose.photo_anchor(ctx.user.id, photo_base)] if isinstance(photo_base, dict) else []
     )
     shown: set[int] = set()
     if prev is not None and chip.id == "more":
@@ -629,6 +652,7 @@ async def _refine(
         seed=ctx.answer_id,
         recently_shown=frozenset(shown),
         fewer_shop=await _fewer_shop(ctx),
+        extra_anchors=extra,
     )
     if not composed.looks:
         return Outcome("system", texts.NOTHING, chips=list(texts.NOTHING_CHIPS))

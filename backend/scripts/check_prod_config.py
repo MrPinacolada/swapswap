@@ -12,9 +12,11 @@
 os.environ напрямую и повторяет условия руками, чтобы его можно было запустить в ТЕКУЩЕМ (ещё
 старом) контейнере ДО деплоя новой версии.
 
-Запуск на проде:
+Запуск на проде — версия из репозитория через stdin, в КАЖДОМ контейнере (backend и worker: env у
+них раздельный, а в образе worker папки `scripts/` нет):
 
-    docker exec -it <backend-container> python scripts/check_prod_config.py
+    docker exec -i <backend-container> python - < backend/scripts/check_prod_config.py
+    docker exec -i <worker-container> python - < backend/scripts/check_prod_config.py
 
 Код возврата: 0 — новые гарды пройдут, 1 — контейнер НЕ поднимется, чинить env до деплоя.
 """
@@ -26,22 +28,25 @@ import sys
 
 # Окна ретеншна: у всех появился `Field(ge=1)`. Ноль — то значение, которым оператор
 # естественно попытался бы «выключить» проход, а семантики «0 = off» в модуле нет нигде.
+# Окна вещей, чата, самовывоза и свайпов Даром сняты с линией 25.10: их переменные код больше не
+# читает (`extra="ignore"`), проверять нечего.
 _POSITIVE_INT_VARS = (
     "FEEDBACK_RETENTION_DAYS",
-    "PICKUP_REQUEST_RETENTION_DAYS",
-    "PICKUP_REQUEST_MAX_AGE_DAYS",
     "TRYON_SRC_ORPHAN_HOURS",
-    "PHOTO_PURGE_DAYS",
-    "CHAT_PURGE_DAYS",
-    "CHAT_PHOTO_PURGE_DAYS",
-    "CHAT_PHOTO_ORPHAN_DAYS",
-    "CHAT_HARD_MAX_DAYS",
     "PHONE_PSEUDONYMIZE_DAYS",
     "PHONE_HASH_TTL_DAYS",
-    "SWIPE_LEFT_RETENTION_DAYS",
     "ANALYTICS_SESSION_RETENTION_DAYS",
     "ADMIN_AUDIT_RETENTION_DAYS",
 )
+
+# SWAP 2.0: переменные-перечисления (`config._LITERAL_FALLBACK`). Опечатка старт больше не роняет
+# (гейт 26.10, прод M-2), но тихо включает запасное: Нить без провайдера, коллаж выключен.
+_LITERALS = {
+    "STYLIST_PROVIDER": ({"stub", "anthropic"}, "stub"),
+    "MOOD_IMAGE_PROVIDER": ({"higgsfield", "openai", "stub", "off"}, "off"),
+    "SHOP_PROFILE_V2": ({"off", "shadow", "on"}, "on"),
+}
+_ON = ("1", "true", "yes", "on")
 
 _MIN_SECRET = 16
 
@@ -109,6 +114,38 @@ def main() -> int:
             "ЛЮБОГО номера. Это вход в любой аккаунт. (Гард на это есть и раньше — если "
             "контейнер сейчас работает, значит ENVIRONMENT не прод, см. выше.)"
         )
+
+    # 5. SWAP 2.0. Запускать в КАЖДОМ контейнере (backend и worker): env у них раздельный, и
+    # половина 2.0 — образ дня, примерки, видео, коллаж, ответы Нити — живёт в воркере.
+    for name, (allowed, fallback) in _LITERALS.items():
+        raw = env.get(name)
+        if raw is None or raw.strip() == "":
+            continue
+        if raw.strip().lower() not in allowed:
+            warn.append(
+                f"{name}={raw!r} — не из {sorted(allowed)}: 2.0 возьмёт {fallback!r}, "
+                "в логе будет ошибка `swap.startup`."
+            )
+    if is_prod:
+        stylist_on = env.get("STYLIST_ENABLED", "true").lower() in _ON
+        if stylist_on and env.get("STYLIST_PROVIDER", "stub").strip().lower() != "anthropic":
+            warn.append("STYLIST_PROVIDER не 'anthropic' — Нить будет отвечать «недоступна».")
+        collage_on = env.get("MOOD_COLLAGE_ENABLED", "").lower() in _ON
+        mood = env.get("MOOD_IMAGE_PROVIDER", "off").strip().lower()
+        if collage_on and mood not in ("higgsfield", "openai"):
+            warn.append(
+                f"MOOD_COLLAGE_ENABLED включён, а MOOD_IMAGE_PROVIDER={mood!r} — сборка "
+                "коллажа ответит 503."
+            )
+        if collage_on and mood == "higgsfield" and ":" not in env.get("HIGGSFIELD_CREDENTIALS", ""):
+            warn.append("HIGGSFIELD_CREDENTIALS пуст или не 'key-id:key-secret'.")
+        if env.get("WEATHER_PROVIDER", "stub").strip().lower() != "openweather":
+            warn.append(
+                "WEATHER_PROVIDER не 'openweather' — образ дня подбирается без погоды "
+                "(в воркере это главный потребитель)."
+            )
+        elif not env.get("WEATHER_API_KEY"):
+            warn.append("WEATHER_PROVIDER=openweather без WEATHER_API_KEY — погоды не будет.")
 
     for line in warn:
         print(f"[warn]  {line}\n")

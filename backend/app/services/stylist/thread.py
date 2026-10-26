@@ -44,7 +44,7 @@ from app.schemas.stylist import (
 from app.services import consent_gate, daily_look_service, shop_service, wardrobe_service
 from app.services.autopost import wording
 from app.services.storage import StorageProvider
-from app.services.stylist import chips, quota
+from app.services.stylist import check, chips, quota, texts
 
 LIMIT_TEXT = "Живые ответы на этот период закончились. Быстрые вопросы работают."
 PAGE_DEFAULT = 30
@@ -343,7 +343,16 @@ async def send(
         user_id=user.id, author_kind="nit", kind="text", status="queued", payload=payload
     )
     enqueue = True
-    if not live:
+    # Отказ по тексту (кризис, здоровье и вес) отвечается шаблоном без модели — раньше лимита и
+    # недоступности: кризисный текст не должен получать «ответы закончились» (гейт 26.10, M-3).
+    pre = check.pre_scope(body.text) if body.text and body.chip_id is None else None
+    if pre is not None:
+        answer.status = "done"
+        answer.kind = "system"
+        answer.text = texts.REFUSALS[pre]
+        answer.payload = {**payload, "scope": pre}
+        enqueue = False
+    elif not live:
         answer.status = "failed"
         answer.payload = {**payload, "failure": "unavailable"}
         enqueue = False

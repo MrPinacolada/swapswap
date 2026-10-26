@@ -25,7 +25,12 @@ def upgrade() -> None:
     # D-48: pre-computed падежи of the first name for warm copy («Написать Ане», «у Лены»).
     op.add_column('users', sa.Column('name_cases', postgresql.JSONB(), nullable=True))
     # Backfill existing users — decline what we can; ambiguous/foreign names stay NULL (nominative).
-    from app.services.declension import decline_name  # pure ruleset (pytrovich), no app coupling
+    # Модуль склонения ушёл вместе с Даром (25.10), а m20 дропает и саму колонку: без модуля
+    # заполнение пропускаем — иначе цепочка не проходила на пустой базе (CI, новый стенд).
+    try:
+        from app.services.declension import decline_name  # type: ignore[import-not-found]
+    except ImportError:
+        return
 
     conn = op.get_bind()
     rows = conn.execute(sa.text("SELECT id, name FROM users WHERE name IS NOT NULL")).fetchall()

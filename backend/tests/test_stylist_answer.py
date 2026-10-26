@@ -495,16 +495,21 @@ async def test_dressier_from_today_does_not_pin_the_whole_look(sm: SM, redis: An
         items = await wardrobe_service.list_items(s, user_id=uid)
         top = next(wi for wi in items if wi.group_key == "TOPS")
         jeans = next(wi for wi in items if wi.group_key == "BOTTOMS")
-        ask = compose.Ask(shift="dressier", own_only=True, anchor_ids=(top.id, jeans.id))
+        pair = (top.id, jeans.id)
+        ask = compose.Ask(shift="dressier", own_only=True, anchor_ids=pair, whole_look=True)
         whole = await compose.compose(s, user, ask, c=None, lens=None, seed=3)
         ask = compose.Ask(shift="dressier", own_only=True, anchor_ids=(top.id,))
         single = await compose.compose(s, user, ask, c=None, lens=None, seed=3)
+        # «Моя блузка и джинсы в офис»: названные ею вещи остаются, повод их не стирает (26.10).
+        ask = compose.Ask(occasion="office", own_only=True, anchor_ids=pair)
+        named = await compose.compose(s, user, ask, c=None, lens=None, seed=3)
 
     def ids(look: compose.ComposedLook) -> set[int]:
         return {m.wid for m in look.members if m.wid is not None}
 
     assert len(whole.looks) == 2 and not all(top.id in ids(lk) for lk in whole.looks)
     assert single.looks and all(top.id in ids(lk) for lk in single.looks)
+    assert named.looks and all({top.id, jeans.id} <= ids(lk) for lk in named.looks)
 
 
 def test_usage_counts_cached_prompt_at_its_price() -> None:

@@ -77,6 +77,17 @@ describe('вертикальная лента: сигналы', () => {
     expect(due.views.map((r) => r.id)).toEqual([1]);
   });
 
+  it('уход из выдачи: прошлые — пропуском, вещь на экране — просмотром (перепроверка 26.10)', () => {
+    const t = tracker();
+    t.show(1, 0, 0);
+    t.show(2, 1, 3000);
+    const due = t.leave(1, 6000);
+    expect(due.skips.map((r) => r.id)).toEqual([1]);
+    expect(due.views.map((r) => r.id)).toEqual([2]);
+    expect(due.views[0]?.totalMs).toBe(3000);
+    expect(t.leave(1, 7000).views).toEqual([]); // второй раз не пишется
+  });
+
   it('скорость жеста: pt/с на iOS, px/мс на Android', () => {
     expect(exitVelocity(1.8, 'ios', 3)).toBe(1800);
     expect(exitVelocity(-5.4, 'android', 3)).toBe(1800);

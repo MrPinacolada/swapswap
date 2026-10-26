@@ -139,7 +139,11 @@ async def _prefill_colors(session: AsyncSession, user_id: int) -> list[str]:
     hearts = await session.execute(
         select(ShopProductFeatures.color_primary, func.count())
         .join(ShopFavorite, ShopFavorite.product_id == ShopProductFeatures.product_id)
-        .where(ShopFavorite.user_id == user_id, ShopProductFeatures.color_primary.is_not(None))
+        .where(
+            ShopFavorite.user_id == user_id,
+            ShopFavorite.by_system.is_(False),  # палитра — из её сердец, не роста Шкафа (m21)
+            ShopProductFeatures.color_primary.is_not(None),
+        )
         .group_by(ShopProductFeatures.color_primary)
     )
     for fam, n in hearts:
@@ -436,7 +440,9 @@ async def explain(
         venus = DICTS.venus.get(user.venus_sign or "")
         sign = f"{sun.name}, Венера {venus.prep}" if venus is not None else sun.name
     saved = await session.scalar(
-        select(func.count()).select_from(ShopFavorite).where(ShopFavorite.user_id == user.id)
+        select(func.count())
+        .select_from(ShopFavorite)
+        .where(ShopFavorite.user_id == user.id, ShopFavorite.by_system.is_(False))  # m21
     )
     hidden = await session.scalar(
         select(func.count())

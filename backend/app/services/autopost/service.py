@@ -1484,7 +1484,10 @@ async def _pool_filters(
     recent = {int(m["product_id"]) for members in recent_rows for m in members}
     favs = (
         select(ShopFavorite.product_id, func.count(ShopFavorite.id).label("n"))
-        .where(ShopFavorite.created_at >= now - timedelta(days=POPULARITY_DAYS))
+        .where(
+            ShopFavorite.created_at >= now - timedelta(days=POPULARITY_DAYS),
+            ShopFavorite.by_system.is_(False),  # популярность — сердца людей, не роста Шкафа (m21)
+        )
         .group_by(ShopFavorite.product_id)
         .subquery()
     )

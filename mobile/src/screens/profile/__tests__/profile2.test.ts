@@ -63,6 +63,12 @@ describe('«Данные и приватность»', () => {
   it('потери — только с подтверждением, «Оставить» текстом', () => {
     expect(PRIVACY).toContain('title="Удалить фото и выключить примерку?"');
     expect(PRIVACY).toContain('title="Выключить сервисы за рубежом?"');
-    expect(PRIVACY.match(/quietCancel/g)?.length).toBe(2);
+    expect(PRIVACY).toContain('title="Выйти на всех устройствах?"');
+    expect(PRIVACY.match(/quietCancel/g)?.length).toBe(3);
+  });
+
+  it('«Выйти на всех устройствах» ждёт сервер и не выходит молча при сбое (гейт 26.10, M-1)', () => {
+    expect(PRIVACY).toMatch(/signOutEverywhere\(\)/);
+    expect(PRIVACY).toMatch(/unregisterForPush\(\)[\s\S]*signOutEverywhere/);
   });
 });

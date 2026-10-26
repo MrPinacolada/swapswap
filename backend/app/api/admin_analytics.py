@@ -542,6 +542,7 @@ _NUDGE_OUTCOMES = [
     ("not_linked", "Бот не подключен"),
     ("consent_off", "Уведомления выключены"),
     ("bot_disabled", "Бот выключен глобально"),
+    ("no_packs", "Пакетов нет на витрине"),
 ]
 _CODE_STAGES = [
     ("issued", "Тикет выдан", "tg_ticket_issued"),

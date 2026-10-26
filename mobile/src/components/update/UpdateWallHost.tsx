@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Image, Modal, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { initialWindowMetrics } from 'react-native-safe-area-context';
 
 import {
   WALL_KEY,
@@ -40,7 +40,9 @@ export const WALL_BODY = 'Обнови приложение, чтобы прод
 export function UpdateWallHost() {
   const [wall, setWall] = useState<string | null>(null);
   const awaySince = useRef<number | null>(null);
-  const insets = useSafeAreaInsets();
+  // Отступы экрана — снимком при запуске, а не хуком: стена смонтирована вне `SafeAreaProvider`
+  // (вне ErrorBoundary), а без провайдера хук бросает.
+  const insets = initialWindowMetrics?.insets ?? { top: 0, bottom: 0, left: 0, right: 0 };
 
   const refresh = useCallback(async () => {
     const next = await checkUpdateWall();

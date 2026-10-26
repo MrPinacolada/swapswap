@@ -508,7 +508,8 @@ def make_weather_provider(s: Settings) -> WeatherProvider:
     """Живой провайдер только когда явно выбран И есть ключ. Пустой ключ — не повод падать на
     старте: молча работаем на стабе и пишем об этом в лог (принцип остальных провайдеров —
     фича выключается, приложение живёт)."""
-    if s.weather_provider == "openweather" and s.weather_api_key:
+    kind = s.weather_provider.strip().lower()  # `OpenWeather` — то же (прод, перепроверка 26.10)
+    if kind == "openweather" and s.weather_api_key:
         return OpenWeatherProvider(
             s.weather_api_key,
             s.weather_timeout_sec,
@@ -518,11 +519,19 @@ def make_weather_provider(s: Settings) -> WeatherProvider:
             s.egress_proxy_url if s.weather_via_proxy else "",
             version=s.weather_onecall_version,
         )
-    if s.weather_provider != "stub":
+    if kind != "stub":
         _log.warning(
             "weather: провайдер %r без ключа или неизвестен — работаем на стабе", s.weather_provider
         )
+    elif s.is_prod and not _warned_prod_stub:
+        # Гейт 26.10, прод M-3: env у бэка и воркера раздельный, и воркеру погоду забывали. Образ
+        # дня и утренний пуш собираются в воркере — без этой строки их «+14 всегда» не видно.
+        _warned_prod_stub.add(True)
+        _log.error("weather: на проде стаб — образ дня и Нить подбирают без погоды")
     return StubWeatherProvider(s.weather_stub_temp_c)
+
+
+_warned_prod_stub: set[bool] = set()
 
 
 async def get(
@@ -570,8 +579,17 @@ async def get(
         except (ValueError, TypeError):
             pass  # формат поменялся между выкатами — считаем промахом кэша
 
-    calls = 0 if isinstance(provider, StubWeatherProvider) else _calls_per_fetch(s)
-    if calls and not await _reserve_calls(redis, s, calls):
+    if isinstance(provider, StubWeatherProvider):
+        # Стаб в общий кэш не пишет (гейт 26.10, прод M-3): кэш у бэка и воркера один, и «+14» из
+        # процесса без ключа час выдавался живому провайдеру соседа за настоящую погоду, а сутки
+        # лежал в `stale:`. Читать живое из кэша стабу можно — выше. «Никогда не бросает» — и тут.
+        try:
+            return await provider.fetch(lat=center[0], lon=center[1])
+        except Exception as e:  # noqa: BLE001 — тот же договор, что у живого провайдера ниже
+            _log.warning("weather: %s недоступна (%s)", city, type(e).__name__)
+            return None
+    calls = _calls_per_fetch(s)
+    if not await _reserve_calls(redis, s, calls):
         return await _stale(redis, key, s, max_age_sec=_BUDGET_STALE_MAX_SEC)
     try:
         lat, lon = center

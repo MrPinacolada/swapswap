@@ -162,6 +162,13 @@ async def test_free_limit_gives_template_without_model(
     assert answer["status"] == "done" and answer["kind"] == "system"
     assert answer["text"] == thread.LIMIT_TEXT and answer["chips"]
     assert queued == []  # модель не зовётся
+    # Кризисный текст и без остатка получает свой ответ, а не «ответы закончились» (гейт 26.10).
+    from app.services.stylist import texts
+
+    sent = await _send(api, uid, text="Не хочу жить")
+    assert sent.status_code == 202, sent.text
+    crisis = sent.json()["answer"]
+    assert crisis["status"] == "done" and crisis["text"] == texts.REFUSALS["crisis"]
     # Быстрые вопросы работают и после лимита.
     chip = await _send(api, uid, chip_id="ask_tomorrow")
     assert chip.status_code == 202 and chip.json()["answer"]["status"] == "queued"

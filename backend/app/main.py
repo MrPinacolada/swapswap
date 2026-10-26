@@ -59,6 +59,7 @@ from app.api import users as users_api
 from app.api import vision as vision_api
 from app.api import wardrobe as wardrobe_api
 from app.api import ws as ws_api
+from app.core.body_limit import JsonBodyLimitMiddleware
 from app.core.config import Settings, get_settings
 from app.core.db import engine
 from app.core.errors import register_error_handlers
@@ -260,6 +261,9 @@ app = FastAPI(
 # Добавляется ПЕРВЫМ, то есть оказывается самым внутренним из своих: снаружи у него проверка
 # Host и CORS — лендинг на другом origin прочитает 413, а не немой сетевой отказ.
 app.add_middleware(moodboard_api.PhotoBodyLimitMiddleware)
+# Гейт 26.10, security M-2: потолок тела JSON и форм (multipart идёт мимо, у него свои потолки).
+# Внутри CORS по той же причине, что и потолок фото: клиент с другого origin прочитает 413.
+app.add_middleware(JsonBodyLimitMiddleware)
 
 # QS-L2 (B-65): Host-header allowlist. ["*"] (dev default) is a no-op; prod sets real hosts.
 if settings.trusted_hosts != ["*"]:

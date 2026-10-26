@@ -413,6 +413,12 @@ class ShopFavorite(Base, IdCreatedMixin):
     # NULL = ещё не просмотрено во вкладке → считается в счётчик на сердце; `POST /favorites/seen`
     # проставляет всем разом.
     seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Сердце поставила система, а не она: «Сегодня» кладёт вещь в Шкаф (m21, гейт 26.10). Видно в
+    # «Из магазинов», а вкус, ценовой коридор, пуши вкуса и популярность на нём не учатся. Её
+    # собственное сердце на ту же вещь снимает признак (`shop_service.favorite_add`).
+    by_system: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
     __table_args__ = (
         # Одно сохранение на (user, product); повтор идемпотентен (ON CONFLICT DO NOTHING).

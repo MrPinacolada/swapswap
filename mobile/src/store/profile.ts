@@ -33,7 +33,7 @@ interface ProfileState {
   applyUser: (me: User) => void;
 }
 
-export const useProfile = create<ProfileState>((set, get) => ({
+const EMPTY = {
   userId: null,
   name: null,
   city: null,
@@ -45,6 +45,10 @@ export const useProfile = create<ProfileState>((set, get) => ({
   onboarding2Required: null,
   accountNew: false,
   loaded: false,
+} satisfies Partial<ProfileState>;
+
+export const useProfile = create<ProfileState>((set, get) => ({
+  ...EMPTY,
   refresh: async () => {
     try {
       get().applyUser(await getMe());
@@ -79,3 +83,11 @@ export const useProfile = create<ProfileState>((set, get) => ({
     useAuth.getState().setConsentRequired(me.consent_required);
   },
 }));
+
+// Гейт 26.10, L-5: выход стирает профиль. Иначе следующий на устройстве до ответа `/users/me` видит
+// чужие имя, телефон и мерки, а `onboarding2Required` прошлого аккаунта решает, пускать ли его
+// во вход. Подписка здесь, а не вызов из `signOut`: профиль уже импортирует auth, обратный импорт
+// замкнул бы цикл.
+useAuth.subscribe((s, prev) => {
+  if (prev.signedIn && !s.signedIn) useProfile.setState(EMPTY);
+});

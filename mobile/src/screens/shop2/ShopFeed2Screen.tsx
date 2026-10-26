@@ -376,10 +376,12 @@ export function ShopFeed2Screen() {
   }, []);
 
   /** `force` — всё накопленное; `keepCurrent` — кроме вещи на экране (перед следующей страницей:
-   *  её ещё могут отметить). */
+   *  её ещё могут отметить); `leaving` — уход из выдачи, вещь на экране уходит просмотром. */
   const sendDue = useCallback(
-    (force: boolean, keepCurrent = false) => {
-      const due = tracker.current.due(currentRef.current, force, keepCurrent);
+    (force: boolean, keepCurrent = false, leaving = false) => {
+      const due = leaving
+        ? tracker.current.leave(currentRef.current, Date.now())
+        : tracker.current.due(currentRef.current, force, keepCurrent);
       for (const rec of due.skips) {
         const exitV = rec.exitV;
         const signals = decision(rec.id, {
@@ -509,7 +511,9 @@ export function ShopFeed2Screen() {
     currentInsert.current = null;
     void load(null);
     list.current?.scrollToOffset({ offset: 0, animated: false });
-    return () => sendDueRef.current(true);
+    // Вещь на экране — просмотром, а не пропуском (гейт 26.10, tester M-5): с неё обычно и уходят
+    // в «Похожие» или в поиск, это интерес. Уход из ленты на вещи — тоже не «не нравится».
+    return () => sendDueRef.current(true, true, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- перезагрузка только по смене режима
   }, [scopeKey]);
 
@@ -651,7 +655,8 @@ export function ShopFeed2Screen() {
     watchers.current.delete(p.id);
     if (run.state === 'ready' && run.result_url) {
       haptics.moment();
-      setInWardrobe((prev) => new Set(prev).add(p.id));
+      // «В Шкафу» здесь не ставим (перепроверка 26.10, M-7): примерка кладёт строку магазина для
+      // образа, а кнопка значит «вещь у меня есть» — сказать это после примерки должно быть можно.
       const key = `tryon-${run.look_id}`;
       // «Готовую покажу следующей»: за вещью на экране, где бы она ни была.
       setInserts((list) =>
@@ -1024,6 +1029,22 @@ export function ShopFeed2Screen() {
     [goEntry],
   );
 
+  // Открыть карточку товара — интерес (гейт 26.10, tester M-6): без отметки, вернувшись и
+  // пролистав дальше, она отправляла «пропуск» вещи, которую на карточке сохранила или купила.
+  const openInfo = useCallback(
+    (p: ShopProductCard) => {
+      tracker.current.markPlus(p.id, 'other');
+      nav.navigate('ShopProduct', {
+        id: p.id,
+        saved: saved.has(p.id),
+        from: 'feed',
+        source: 'feed',
+        outEntry: goEntry,
+      });
+    },
+    [nav, saved, goEntry],
+  );
+
   const openSimilar = useCallback(
     (p: ShopProductCard) => {
       tracker.current.markPlus(p.id, 'other');
@@ -1320,9 +1341,7 @@ export function ShopFeed2Screen() {
               onTryOn={() => void startTry(q)}
               onWardrobe={() => toWardrobe(q)}
               onGo={() => openGo(q)}
-              onInfo={() =>
-                nav.navigate('ShopProduct', { id: q.id, saved: saved.has(q.id), from: 'feed', source: 'feed', outEntry: goEntry })
-              }
+              onInfo={() => openInfo(q)}
             />
           );
         }
@@ -1448,15 +1467,7 @@ export function ShopFeed2Screen() {
           tryon={tryonOf(p)}
           onWardrobe={() => toWardrobe(p)}
           onGo={() => openGo(p)}
-          onInfo={() =>
-            nav.navigate('ShopProduct', {
-              id: p.id,
-              saved: saved.has(p.id),
-              from: 'feed',
-              source: 'feed',
-              outEntry: goEntry,
-            })
-          }
+          onInfo={() => openInfo(p)}
           onStatus={(() => {
             // Строка нажимается, только когда ей есть куда вести: «почему» — карточка образа,
             // «Лежит в Шкафу» — конструктор с вещью (13д). Опора 13к — подпись, не кнопка.
@@ -1482,12 +1493,12 @@ export function ShopFeed2Screen() {
       heart,
       dismiss,
       openSimilar,
+      openInfo,
       toWardrobe,
       openGo,
       statusOf,
       composeWith,
       query,
-      goEntry,
       nav,
       metaMap,
       insertBusy,

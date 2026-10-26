@@ -40,7 +40,7 @@ from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import ItemSize, LookSlot, ShopInteractionOutcome
+from app.models.enums import ItemSize, LookSlot, ShopInteractionOutcome, WardrobeSourceType
 from app.models.shop import ShopProduct
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.shop import (
@@ -557,7 +557,10 @@ async def wardrobe_add(
     if created:
         paid = wi.shop_frame_packshot is False  # кадр на модели → пэкшот fashn будет оплачен
         await (enqueue_bg_delayed if paid else enqueue_bg)(wi.id)
-    return ShopWardrobeResponse(in_wardrobe=True, wardrobe_item_id=wi.id)
+    # `in_wardrobe` — тот же смысл, что у карточки: вещь её (гейт 26.10, tester M-7).
+    return ShopWardrobeResponse(
+        in_wardrobe=wi.source_type == WardrobeSourceType.OWN, wardrobe_item_id=wi.id
+    )
 
 
 @router.delete("/products/{product_id}/wardrobe", response_model=ShopWardrobeResponse)
@@ -652,12 +655,14 @@ async def skip(
                 body=body,
                 redis=redis,
             )
-    if gesture == "scroll" and await shop_service.tried_on_recently(
-        session, user_id=user.id, product_id=product_id
+    if gesture == "scroll" and (
+        await shop_service.tried_on_recently(session, user_id=user.id, product_id=product_id)
+        or await shop_service.kept(session, user_id=user.id, product_id=product_id)
     ):
         # Волна 3 (5.4): пролистнутая в вертикальной ленте примеренная за 7 дней — не отказ. Она
         # её уже видела на себе; рядом с клиентским правилом волны 2 это серверная страховка.
-        # Крестик и свайп колоды 1.x (жеста нет) — явный отказ, пишем (гейт tester 21.10, L-3).
+        # Так же сохранённая и лежащая в Шкафу (гейт 26.10, tester M-6). Крестик и свайп колоды
+        # 1.x (жеста нет) — явный отказ, пишем (гейт tester 21.10, L-3).
         await session.commit()
         return Response(status_code=204)
     # M14: тело необязательное — голый POST старых линий OTA даёт filtered = NULL (полный вес).
@@ -892,7 +897,7 @@ async def out(
     # момент ухода: вещь потом уберут из шкафа, и задним числом состояние не восстановить. В
     # событие клика они НЕ идут (security 05.10, M-1), см. `bump_out_context` ниже.
     in_wardrobe = await shop_service.in_wardrobe_ids(
-        session, user_id=user.id, product_ids=[product_id]
+        session, user_id=user.id, product_ids=[product_id], mine_only=False
     )
     after_tryon = await shop_service.tried_on(session, user_id=user.id, product_id=product_id)
     url = await shop_service.out(

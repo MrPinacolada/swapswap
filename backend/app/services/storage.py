@@ -74,7 +74,14 @@ def is_public_key(key: str) -> bool:
 # кэше браузера CRM на год после удаления — здесь `no-store`.
 # Волна 5 (спека 4.1): коллаж, где может быть её лицо, картинка шеринга и копия её фото —
 # без кэша на диске клиента и браузера CRM (security 22.10, L-1; тот же класс, что D-182 L-3).
-_NO_STORE_PREFIXES: tuple[str, ...] = ("moodboard/", "mood/", "mood-share/", "mood-face/")
+# Фото из вопросов Нити — тоже (гейт 26.10, LOW-3): на них бывает она сама в примерочной.
+_NO_STORE_PREFIXES: tuple[str, ...] = (
+    "moodboard/",
+    "mood/",
+    "mood-share/",
+    "mood-face/",
+    "stylist/",
+)
 
 
 def cache_control_for(key: str) -> str:

@@ -377,12 +377,17 @@ python3 -c "import zipfile;b=zipfile.ZipFile('build/<файл>.apk').read('asset
 Решение владельца 26.10. В дереве 2.0 клиента 1.x нет, а `app.json` = `2.0.0`, поэтому стену на
 линии 0.1.x публикуют **не из main**, а из копии на последнем опубликованном коммите `cde83d8`
 (12.10) плюс только стена: [патч](../research/new-accent-2026-10-13/ota-wall-0.1x.patch)
-(`UpdateWallHost`, функции стены в `lib/appUpdate.ts` рядом с плашкой, подключение в `App.tsx`,
-тесты). Проверено 26.10 в такой копии: `tsc` чистый, `appUpdate.test.ts` 17/17.
+(`UpdateWallHost`, функции стены в `lib/appUpdate.ts` рядом с плашкой, подключение в `App.tsx`
+**вне ErrorBoundary** — упавший экран 1.x не прячет стену, тесты). Проверено 26.10: патч
+накладывается на чистый `cde83d8` (`git apply --check`), `tsc` чистый, `appUpdate.test.ts` 17/17.
+⚠️ Патч — обычный `git diff`. Пересобирать его только через `rtk proxy git diff`: хук rtk сжимает
+вывод `git diff`, и 26.10 так получился неприменимый файл (гейт, H-1).
 
 ```bash
 git worktree add --detach ../swap-ota-wall cde83d8
-cd ../swap-ota-wall && git apply ../swapswap/docs/research/new-accent-2026-10-13/ota-wall-0.1x.patch
+cd ../swap-ota-wall
+git apply --check ../swapswap/docs/research/new-accent-2026-10-13/ota-wall-0.1x.patch  # молча = ок
+git apply ../swapswap/docs/research/new-accent-2026-10-13/ota-wall-0.1x.patch
 ln -s ../swapswap/mobile/node_modules mobile/node_modules   # или npm ci в копии
 ./scripts/preflight.sh --ota     # ШАГ 0, зелёный — иначе не публикуем
 # дальше — процедура под все линии из «Операционных правил» (0.1.4 + 0.1.3/0.1.1/0.1.0, 0.1.2 нет);
@@ -393,6 +398,10 @@ ln -s ../swapswap/mobile/node_modules mobile/node_modules   # или npm ci в �
 `min_supported` не новее `latest`. День релиза: после того как 2.0.0 доступна в магазине
 платформы — `APP_UPDATE_<PLATFORM>_VERSION=2.0.0`, затем `APP_UPDATE_MIN_SUPPORTED=2.0.0` (backend).
 Старый бэк поля не знает — до дня релиза стена не встанет ни у кого.
+
+⚠️ **Откат после m20 — только из снапшота БД.** m20 (выпил Даром) необратима: старый образ бэка
+поверх схемы после m20 поднимется (`start-api.sh` на «Can't locate revision» стартует как есть), но
+без таблиц Даром. Кнопкой Rollback в Coolify после успешной m20 не пользоваться (гейт 26.10, L-3).
 
 ## Как сказать людям про новую сборку
 

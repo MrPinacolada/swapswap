@@ -120,7 +120,9 @@ async def _push_one(
         event = "today:week" if st.look.kind == "week" else "today:ready"
         if not today_service.render_allowed(user) or (
             redis is not None
-            and not await today_service.on_her_budget_ok(session, redis, settings, user, now)
+            and not await today_service.on_her_budget_ok(
+                session, redis, settings, user, now, st.look
+            )
         ):
             # Волна 7 (1.10): фото нет или «Образ на мне» выключен — примерки не будет, пуш её не
             # обещает. Образ недели тоже: он рисуется по тому же правилу (сверка 25.10), а

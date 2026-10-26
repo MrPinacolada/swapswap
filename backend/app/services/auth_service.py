@@ -8,6 +8,7 @@ all inside one atomic transaction.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from dataclasses import dataclass
@@ -137,18 +138,20 @@ async def get_token_version(sm: async_sessionmaker[AsyncSession], user_id: int) 
 
 async def bump_token_version(
     sm: async_sessionmaker[AsyncSession], user_id: int, *, only_if: int | None = None
-) -> None:
+) -> bool:
     """Revoke the whole refresh-token family (detected reuse/theft, logout-all): bumping `tv` makes
     every outstanding refresh fail its version check (B-07).
 
     `only_if` — бампать, только если текущая версия равна этой (одним условным UPDATE, без гонки
-    «прочитал — записал»). Нужно повтору refresh: отзывать стоит только ЖИВУЮ семью.
+    «прочитал — записал»). Нужно повтору refresh: отзывать стоит только ЖИВУЮ семью. True —
+    версия выросла.
     """
     stmt = update(User).where(User.id == user_id)
     if only_if is not None:
         stmt = stmt.where(User.token_version == only_if)
     async with sm() as session, session.begin():
-        await session.execute(stmt.values(token_version=User.token_version + 1))
+        res = await session.execute(stmt.values(token_version=User.token_version + 1))
+    return bool(getattr(res, "rowcount", 0))
 
 
 async def rotate_refresh(
@@ -166,6 +169,9 @@ async def rotate_refresh(
     # The old exists()→…→set() was a TOCTOU: two concurrent redemptions of the same token both saw
     # the jti un-spent and both minted a family, defeating theft-detection. Now the first redemption
     # wins the claim; any concurrent/replayed redemption of the same jti fails to claim → reuse.
+    if await redis.exists(_LOGGED_OUT.format(jti=claims.jti)):
+        # Вышла на этом устройстве (гейт 26.10): обычный 401, остальные её сессии живут.
+        raise AppError("unauthorized", "Сессия истекла, войди заново.", 401)
     spent_key = f"rt:spent:{claims.jti}"
     ttl = max(1, claims.exp - int(time.time()))  # spend the old jti for its remaining life
     claimed = await redis.set(spent_key, "1", nx=True, ex=ttl)
@@ -191,6 +197,38 @@ async def rotate_refresh(
         create_access_token(claims.user_id, token_version=tv),  # QS-L1: carry tv for revocation
         create_refresh_token(claims.user_id, token_version=tv),
     )
+
+
+#: refresh, по которому вышли на сервере (`logout`): живёт до истечения самого токена.
+_LOGGED_OUT = "rt:out:{jti}"
+
+
+async def logout(
+    sm: async_sessionmaker[AsyncSession], redis: Redis, refresh_token: str, *, everywhere: bool
+) -> int | None:
+    """Выход на сервере (гейт 26.10, security M-1): refresh гасится как отработанный — обменять его
+    больше нельзя; `everywhere` — «Выйти на всех устройствах»: версия токенов растёт, и все
+    refresh и access человека перестают проходить проверку. Только живой семьи (как у повтора
+    refresh): старый токен из уже отозванной семьи ничего не трогает. Чужой или битый токен —
+    тихо ничего: ответ одинаков, по нему нельзя проверять токены.
+
+    Возвращает id человека, если все его сессии отозваны сейчас (вызывающий закрывает сокеты).
+
+    Отработанный jti здесь кражей не считается (перепроверка 26.10, L-c не взят): «Выйти», нажатое
+    во время рефреша, приходит с прежним токеном, и такая проверка выкидывала бы человека на всех
+    устройствах. Свежий токен из этого рефреша клиент гасит сам (`store/auth.ts`)."""
+    try:
+        claims = decode_refresh_token(refresh_token)
+    except jwt.InvalidTokenError:
+        return None
+    ttl = max(1, claims.exp - int(time.time()))
+    # Своя метка, а не «отработан»: повтор отработанного считается кражей и гасит все сессии, а
+    # запоздалый refresh этого же устройства после выхода — не кража (см. `rotate_refresh`).
+    with contextlib.suppress(Exception):
+        await redis.set(_LOGGED_OUT.format(jti=claims.jti), "1", ex=ttl)
+    if everywhere and await bump_token_version(sm, claims.user_id, only_if=claims.token_version):
+        return claims.user_id
+    return None
 
 
 async def submit_consent(

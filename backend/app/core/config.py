@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
@@ -82,6 +82,18 @@ def _rewrap_pem(raw: str) -> str:
     body = _NOT_B64.sub("", raw_body)
     lines = [body[i : i + 64] for i in range(0, len(body), 64)]
     return "\n".join([f"-----BEGIN {label}-----", *lines, f"-----END {label}-----"]) + "\n"
+
+
+#: Переменные-перечисления: допустимое и что брать при опечатке (`Settings._literal_soft`).
+#: Запасное — выключенное или заглушка, гарды Нити и коллажа на проде скажут об этом сами.
+_LITERAL_FALLBACK: dict[str, tuple[frozenset[str], str]] = {
+    "stylist_provider": (frozenset({"stub", "anthropic"}), "stub"),
+    "mood_image_provider": (frozenset({"higgsfield", "openai", "stub", "off"}), "off"),
+    "shop_profile_v2": (frozenset({"off", "shadow", "on"}), "on"),
+}
+#: Найденное валидатором полей до сборки модели; `_collect_literal_problems` забирает в экземпляр
+#: (у валидатора полей экземпляра ещё нет). Сборка настроек синхронна — чужих строк тут не бывает.
+_pending_literal_problems: list[str] = []
 
 
 class Settings(BaseSettings):
@@ -1616,6 +1628,8 @@ class Settings(BaseSettings):
     _stylist_problems: list[str] = PrivateAttr(default_factory=list)
     # Волна 5 (3.1): что гард коллажа нашёл на старте.
     _mood_problems: list[str] = PrivateAttr(default_factory=list)
+    # Гейт 26.10: опечатки в переменных-перечислениях (`_literal_soft`).
+    _literal_problems: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def is_prod(self) -> bool:
@@ -1655,6 +1669,38 @@ class Settings(BaseSettings):
         """D-184: дни недели «знака дня» по ISO, по возрастанию, без повторов; пусто — только
         сезонные посты. Строка уже проверена валидатором при старте."""
         return parse_iso_weekdays(self.autopost_zodiac_weekdays)
+
+    @field_validator("stylist_provider", "mood_image_provider", "shop_profile_v2", mode="before")
+    @classmethod
+    def _literal_soft(cls, value: object, info: ValidationInfo) -> object:
+        """Гейт 26.10, прод M-2: регистр и пробелы прощаем, неизвестное значение — безопасный
+        вариант и ошибка в логе. Раньше `Anthropic` или опечатка роняли старт бэка и воркера,
+        и гарды ниже (они старт не роняют, а пишут причину) до дела не доходили."""
+        if not isinstance(value, str):
+            return value
+        name = info.field_name or ""
+        allowed, fallback = _LITERAL_FALLBACK[name]
+        norm = value.strip().lower()
+        if norm in allowed:
+            return norm
+        import logging  # локальный импорт: config грузится раньше настройки логов
+
+        msg = f"{name.upper()}={value!r} is not one of {sorted(allowed)}: using {fallback!r}"
+        _pending_literal_problems.append(msg)
+        logging.getLogger("swap.startup").error(msg)
+        return fallback
+
+    @model_validator(mode="after")
+    def _collect_literal_problems(self) -> Settings:
+        """Опечатки перечислений — в строку `swap.startup` (`logging_setup`): ошибка из валидатора
+        уходит в stderr до настройки логов и после старта не видна (прод, перепроверка 26.10)."""
+        self._literal_problems = list(_pending_literal_problems)
+        _pending_literal_problems.clear()
+        return self
+
+    @property
+    def literal_problems(self) -> tuple[str, ...]:
+        return tuple(self._literal_problems)
 
     @model_validator(mode="after")
     def _check_weekdays(self) -> Settings:

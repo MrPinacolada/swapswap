@@ -482,6 +482,12 @@ async def notify_no_credits(
     if not (s.billing_enabled and s.yookassa_shop_id):
         await _record_nudge(sm, wallet, "cassa_off")
         return True  # привязан, но касса выключена — молчим
+    kb = _packages_kb(s, wallet)
+    if not kb["inline_keyboard"]:
+        # Пакетов этого кошелька на витрине нет (с доступом на 30 дней `look_*` убраны): «Выбери
+        # пакет» без единой кнопки — тупик, лучше промолчать (гейт 26.10, tester M-9).
+        await _record_nudge(sm, wallet, "no_packs")
+        return True
     key = f"tg:nudge:{wallet.value.lower()}:{user_id}"
     if not await redis.set(key, "1", ex=_NUDGE_TTL_SEC, nx=True):
         await _record_nudge(sm, wallet, "daily_cap")
@@ -492,7 +498,7 @@ async def notify_no_credits(
         chat_id,
         f"{what} закончились 🙃\n\nВыбери пакет — оплата на защищённой странице ЮKassa,\n"
         "зачислю сразу и напишу сюда.",
-        reply_markup=_packages_kb(s, wallet),
+        reply_markup=kb,
     )
     if status == 200:
         await _record_nudge(sm, wallet, "sent")

@@ -51,6 +51,12 @@ export interface RefreshIn {
   refresh_token: string;
 }
 
+/** POST /auth/logout (зеркалит `LogoutIn` бэка). `all` — выйти на всех устройствах. */
+export interface LogoutIn {
+  refresh_token: string;
+  all?: boolean;
+}
+
 /** B-07: POST /auth/refresh — rotated tokens. No is_new_user/consent_required (login-only facts). */
 export interface RefreshOut {
   access_token: string;

@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 import { create } from 'zustand';
 
-import { refreshTokens } from '../api/auth';
+import { logout, refreshTokens } from '../api/auth';
 import { swipeQueue } from '../api/swipeQueue';
 import { isTokenExpiring } from '../lib/jwt';
 import { onAppMetricaStoredSession, reportAppMetricaEvent } from '../lib/appMetrica';
@@ -78,7 +78,15 @@ if (devToken) {
 const devSplashMs = __DEV__ ? Number(process.env.EXPO_PUBLIC_DEV_SPLASH_MS ?? '') || 0 : 0;
 const devSplashHold = devToken != null && devSplashMs > 0;
 
-export const useAuth = create<AuthState>((set) => ({
+/**
+ * Поколение сессии: растёт на каждом `signOut`. Рефреш, улетевший до выхода и вернувшийся после,
+ * сверяет его и свежий токен не сохраняет, а гасит на сервере (перепроверка 26.10, L-a): иначе
+ * выход во время рефреша клал на устройство живой токен, и холодный старт молча поднимал сессию.
+ * Флаг `signedIn` для этого не годится — на холодном старте он ложен до конца оживления.
+ */
+let sessionGen = 0;
+
+export const useAuth = create<AuthState>((set, get) => ({
   accessToken: devToken,
   refreshToken: null,
   isNewUser: false,
@@ -103,8 +111,17 @@ export const useAuth = create<AuthState>((set) => ({
     });
   },
   signOut: () => {
+    sessionGen += 1;
+    const mirror = get().refreshToken;
     setAccessToken(null);
-    void clearRefresh(); // a dead refresh must not survive logout (license + security gate)
+    // a dead refresh must not survive logout (license + security gate). И сервер его гасит (гейт
+    // 26.10, security M-1): копия токена, утёкшая с устройства, больше не оживит сессию. Best
+    // effort: без сети выходим всё равно, на устройстве токена уже нет.
+    void (async () => {
+      const rt = mirror ?? (await loadRefresh().catch(() => null));
+      await clearRefresh();
+      if (rt) await logout({ refresh_token: rt }).catch(() => undefined);
+    })();
     // Флаг онбординга здесь НЕ трогаем (B-92, внешний QA M-03). Раньше выход его стирал, и
     // возврат тем же номером прогонял человека по четырём экранам заново — причём каждый раз, а
     // не только в сценарии лаборатории. Человека, который видит приложение впервые, ловит другая
@@ -135,6 +152,26 @@ export const useAuth = create<AuthState>((set) => ({
   },
   setConsentRequired: (v) => set({ consentRequired: v }),
 }));
+
+/**
+ * «Выйти на всех устройствах» (гейт 26.10, security M-1): сервер отзывает все сессии номера, потом
+ * выходим здесь. В отличие от `signOut`, ждём ответа: человек нажал это, потому что боится за
+ * аккаунт, и молча не дошедший запрос оставил бы чужую сессию живой. false → сеть, сессия цела.
+ */
+export async function signOutEverywhere(): Promise<boolean> {
+  const rt = useAuth.getState().refreshToken ?? (await loadRefresh().catch(() => null));
+  if (!rt) {
+    useAuth.getState().signOut();
+    return true;
+  }
+  try {
+    await logout({ refresh_token: rt, all: true });
+  } catch {
+    return false;
+  }
+  useAuth.getState().signOut();
+  return true;
+}
 
 // A 403 `account_deleted` from any authed call → force the session down (the deleted account can't
 // recover). Registered once at module load to avoid a client ↔ store import cycle.
@@ -178,12 +215,23 @@ let inflight: Promise<string | null> | null = null;
 
 function refreshOnce(): Promise<string | null> {
   inflight ??= (async (): Promise<string | null> => {
+    const gen = sessionGen;
     const rt = useAuth.getState().refreshToken ?? (await loadRefresh());
     if (!rt) return null;
     try {
       const out = await refreshTokens({ refresh_token: rt });
-      setAccessToken(out.access_token);
+      const late = (): null => {
+        void logout({ refresh_token: out.refresh_token }).catch(() => undefined);
+        return null;
+      };
+      if (gen !== sessionGen) return late();
       await saveRefresh(out.refresh_token);
+      if (gen !== sessionGen) {
+        // Выход пришёлся на запись: `clearRefresh` из `signOut` мог отработать раньше неё.
+        await clearRefresh();
+        return late();
+      }
+      setAccessToken(out.access_token);
       useAuth.setState({ accessToken: out.access_token, refreshToken: out.refresh_token });
       return out.access_token;
     } catch (e) {

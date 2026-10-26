@@ -106,6 +106,29 @@ async def test_city_outside_launch_list_is_logged_once(
     assert p.calls == 0  # наблюдаемость не стоит внешних вызовов
 
 
+def test_provider_name_ignores_case() -> None:
+    """Прод, перепроверка 26.10: `OpenWeather` в env — живой провайдер, а не молчаливый стаб."""
+    s = get_settings().model_copy(
+        update={"weather_provider": " OpenWeather ", "weather_api_key": "k"}
+    )
+    assert isinstance(make_weather_provider(s), OpenWeatherProvider)
+
+
+async def test_stub_never_poisons_the_shared_cache(redis: Redis) -> None:
+    """Гейт 26.10, прод M-3: воркер без ключа писал «+14» в общий кэш, и живой провайдер бэка
+    час отдавал его за настоящую погоду. Стаб читает живое из кэша, но сам туда не пишет."""
+    s = get_settings()
+    stub = StubWeatherProvider(14.0)
+    got = await weather.get(redis, stub, s, CITY)
+    assert got is not None and got.feels_like_c == 14.0
+    assert await redis.get(f"weather:city:{CITY}") is None
+    assert await redis.get(f"stale:weather:city:{CITY}") is None
+
+    live = _Counting()
+    await weather.get(redis, live, s, CITY)  # живой прогрел кэш
+    assert (await weather.get(redis, stub, s, CITY)) == live.snap
+
+
 async def test_broken_cache_entry_is_a_miss_not_a_crash(redis: Redis) -> None:
     """Формат снимка поменяется между выкатами — старая запись не должна ронять запрос."""
     s = get_settings()

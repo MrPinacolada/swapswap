@@ -184,6 +184,20 @@ export class ViewTracker {
     return out;
   }
 
+  /** Уход из выдачи (смена режима, уход из ленты): всё, как при `force`, но вещь на экране —
+   *  просмотром, а не пропуском. С неё уходят в «Похожие» и поиск, это интерес; а без строки её
+   *  время на экране пропадало вместе с `reset` (перепроверка 26.10). */
+  leave(currentIndex: number, now: number): Due {
+    const cur = this.current != null ? this.recs.get(this.current) : undefined;
+    if (cur) this.stop(cur, now);
+    const out = this.due(currentIndex, true, true);
+    if (cur && !cur.dismissed && cur.plus !== 'heart' && !cur.viewLogged && !cur.skipSent && cur.totalMs > 0) {
+      cur.viewLogged = true;
+      out.views.push(cur);
+    }
+    return out;
+  }
+
   /** Новая сессия ленты (новая выдача, смена запроса): всё прошлое уже отправлено `flush`. */
   reset(): void {
     this.recs.clear();

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from redis.asyncio import Redis
 from sqlalchemy import update
 
@@ -16,6 +17,7 @@ from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User
 from app.schemas.auth import (
     EntryConsentIn,
+    LogoutIn,
     ReactivateIn,
     RefreshIn,
     RefreshOut,
@@ -32,6 +34,7 @@ from app.services import (
     tg_bot_service,
 )
 from app.services.sms_service import DevSmsProvider, SigmaSmsProvider, SmsProvider, SmsService
+from app.ws.manager import manager as ws_manager
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _settings = get_settings()
@@ -216,10 +219,14 @@ async def verify(
 
 
 @router.post("/reactivate", response_model=TokenOut)
-async def reactivate(body: ReactivateIn, sm: SessionmakerDep, redis: RedisDep) -> TokenOut:
+async def reactivate(
+    body: ReactivateIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> TokenOut:
     """QS-L3 (B-65): the user confirmed «Восстановить аккаунт?» → consume the one-shot ticket,
     restore the account, mint tokens. consent_required=True (consent was nulled at deletion) → the
     ConsentGate forces fresh re-consent before anything resumes (legal)."""
+    # Гейт 26.10, M-2: ручка до входа — то же окно по IP, что у refresh.
+    await enforce(redis, [_refresh_window(request)])
     raw = await redis.getdel(_reactivate_key(body.ticket))  # single-use
     if raw is None:
         raise AppError("reactivation_expired", "Время на восстановление истекло.", 401)
@@ -240,16 +247,32 @@ async def refresh(
 ) -> RefreshOut:
     """B-07: redeem a refresh token for a new access (+ rotated refresh). Per-IP rate-limited
     (DoS / secret brute-force). Reuse of a rotated token revokes the family (401 token_reuse)."""
-    ip = client_ip(request, _settings)  # QS-M1: proxy-aware
-    await enforce(
-        redis,
-        [
-            Window(
-                f"rl:refresh:ip:{ip}",
-                _settings.auth_refresh_ip_per_window,
-                _settings.auth_refresh_ip_window_sec,
-            )
-        ],
-    )
+    await enforce(redis, [_refresh_window(request)])
     access, new_refresh = await auth_service.rotate_refresh(sm, redis, body.refresh_token)
     return RefreshOut(access_token=access, refresh_token=new_refresh)
+
+
+def _refresh_window(request: Request) -> Window:
+    ip = client_ip(request, _settings)  # QS-M1: proxy-aware
+    return Window(
+        f"rl:refresh:ip:{ip}",
+        _settings.auth_refresh_ip_per_window,
+        _settings.auth_refresh_ip_window_sec,
+    )
+
+
+@router.post("/logout", status_code=204, response_class=Response)
+async def logout(
+    body: LogoutIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> Response:
+    """Выход на сервере (гейт 26.10, security M-1): «Выйти» гасит этот refresh, «Выйти на всех
+    устройствах» (`all`) — все сессии человека. Без access-токена: он мог уже истечь. Ответ всегда
+    204, по нему нельзя проверять токены."""
+    await enforce(redis, [_refresh_window(request)])
+    revoked = await auth_service.logout(sm, redis, body.refresh_token, everywhere=body.all)
+    if revoked is not None:
+        # Токен сокета проверяется только на рукопожатии: открытые сокеты на украденном телефоне
+        # иначе получали бы события дальше (перепроверка 26.10, L-b). Как при удалении аккаунта.
+        with contextlib.suppress(Exception):
+            await ws_manager.close_user(revoked)
+    return Response(status_code=204)

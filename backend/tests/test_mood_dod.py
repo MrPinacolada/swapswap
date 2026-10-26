@@ -570,6 +570,9 @@ async def test_account_deletion_takes_reported_collage_too(
 def test_mood_objects_are_not_cached_by_clients() -> None:
     for key in ("mood/1/2-ab.jpg", "mood-share/x.jpg", "mood-face/y.jpg", "moodboard/1/a.jpg"):
         assert cache_control_for(key) == "private, no-store"
+    # Фото из вопросов Нити (гейт 26.10, LOW-3); Шкаф по-прежнему кэшируется навсегда.
+    assert cache_control_for("stylist/1/abc.jpg") == "private, no-store"
+    assert cache_control_for("wardrobe/abc.jpg").endswith("immutable")
 
 
 async def test_slot_ttl_is_not_extended_by_traffic(redis: Redis) -> None:

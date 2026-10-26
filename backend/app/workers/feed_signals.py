@@ -234,7 +234,12 @@ async def _collect_decisions(
             .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
             .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)
-            .where(ShopFavorite.created_at >= cutoff, ShopFavorite.user_id.in_(shop_scope))
+            .where(
+                ShopFavorite.created_at >= cutoff,
+                ShopFavorite.user_id.in_(shop_scope),
+                # Сердце системы (рост Шкафа, m21) — не её выбор, вкус на нём не учится.
+                ShopFavorite.by_system.is_(False),
+            )
         )
     ).all()
     for sf in shop_fav_rows:

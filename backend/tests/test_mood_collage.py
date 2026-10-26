@@ -414,8 +414,88 @@ async def test_hf_cancel_ignores_foreign_host() -> None:
             sent.append(url)
 
     await p._cancel(C(), "r1", "https://evil.test/requests/r1/cancel")  # type: ignore[arg-type]
+    # Гейт 26.10: хост, который лишь начинается с базы, — чужой (ключ ушёл бы туда).
+    await p._cancel(C(), "r1", "https://hf.test.evil.com/requests/r1/cancel")  # type: ignore[arg-type]
     await p._cancel(C(), "r1", None)  # type: ignore[arg-type]
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://cdn.test/out.png",
+        "https://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1/out.png",
+        "https://[::1]/out.png",
+        "https://10.0.0.5/out.png",
+        "https://localhost/out.png",
+        "https://user:pw@cdn.test/out.png",
+        "https://cdn.test:8443/out.png",
+        "https://2130706433/out.png",
+        "https://127.1/out.png",
+        "https://0x7f000001/out.png",
+        "https://localhost./out.png",
+        "https://100.64.1.1/out.png",
+    ],
+)
+async def test_hf_download_refuses_internal_and_odd_urls(url: str) -> None:
+    """Гейт 26.10, M-1 новой поверхности: адрес картинки из ответа — не повод ходить внутрь."""
+    p = _hf(HF(["completed"]))
+    hits: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        hits.append(str(req.url))
+        return httpx.Response(200, content=_png())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ImageError) as exc:
+            await p._download(client, url, "r1", 5)
+    assert exc.value.reason == "download" and exc.value.charged is True
+    assert hits == []
+
+
+async def test_hf_download_caps_size_and_ignores_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.mood import provider as mood_provider
+
+    p = _hf(HF(["completed"]))
+    monkeypatch.setattr(mood_provider, "MAX_IMAGE_BYTES", 100)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/big.png":
+            return httpx.Response(200, content=b"x" * 101)
+        if req.url.path == "/hop.png":
+            return httpx.Response(302, headers={"Location": "https://127.0.0.1/secret"})
+        return httpx.Response(500)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    ) as client:
+        for path in ("/big.png", "/hop.png"):
+            with pytest.raises(ImageError):
+                await p._download(client, f"https://cdn.test{path}", "r1", 5)
+
+
+async def test_hf_upload_refuses_internal_upload_url() -> None:
+    """Подменённый `upload_url` не получает её доску: заливки нет, генерация падает."""
+    scn = HF(["completed"])
+    base_handler = scn.handler
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if str(req.url) == f"{BASE}/files/generate-upload-url":
+            scn.log.append(req)
+            return httpx.Response(
+                200,
+                json={"upload_url": "https://192.168.1.10/put", "public_url": "https://cdn.test/r"},
+            )
+        return base_handler(req)
+
+    scn.handler = handler  # type: ignore[method-assign]
+    with pytest.raises(ImageError) as exc:
+        await _hf(scn).draw(_req())
+    assert exc.value.reason == "upload_bad_url"
+    assert not any(r.method == "PUT" for r in scn.log)
 
 
 def test_model_inputs_follow_each_schema() -> None:
@@ -466,6 +546,36 @@ def test_prod_guard_names_missing_key_without_crashing() -> None:
     off_flag = _prod_settings(mood_collage_enabled=False, mood_image_provider="off")
     assert off_flag.mood_problems == ()
     assert isinstance(ok, Settings)
+
+
+def test_literal_env_typo_does_not_crash_start() -> None:
+    """Гейт 26.10, прод M-2: регистр прощается, опечатка — запасное значение и причина в гарде."""
+    case = _prod_settings(
+        mood_collage_enabled=True,
+        mood_image_provider=" Higgsfield ",
+        higgsfield_credentials="a:b",
+        stylist_provider="ANTHROPIC",
+        shop_profile_v2="Shadow",
+    )
+    assert (case.mood_image_provider, case.stylist_provider, case.shop_profile_v2) == (
+        "higgsfield",
+        "anthropic",
+        "shadow",
+    )
+    typo = _prod_settings(
+        mood_collage_enabled=True,
+        mood_image_provider="higsfield",
+        stylist_provider="antropic",
+        shop_profile_v2="yes",
+    )
+    assert (typo.mood_image_provider, typo.stylist_provider, typo.shop_profile_v2) == (
+        "off",
+        "stub",
+        "on",
+    )
+    assert any("'off'" in p for p in typo.mood_problems)
+    # В строку `swap.startup` — по одной на опечатку, у чистого набора — ни одной.
+    assert case.literal_problems == () and len(typo.literal_problems) == 3
 
 
 # ── ручки и лимит ─────────────────────────────────────────────────────────────────────────────

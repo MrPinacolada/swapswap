@@ -119,7 +119,16 @@ async def move_photos(
                             wi.original_photo_key = dst
                         if wi.cutout_photo_key == src:
                             wi.cutout_photo_key = dst
-                        pending_bg = wi.bg_status == BgStatus.PENDING
+                        # Вырезки нет — в очередь. И из FAILED тоже (гейт 26.10, прод M-5): через
+                        # 30 минут после m20 свип зависших (`sweep_stuck_wardrobe_bg`) переводит
+                        # PENDING в FAILED, и запуск позже оставлял вещи без вырезки, а ручной
+                        # «Повторить» стоил бы ей платной попытки.
+                        pending_bg = wi.cutout_photo_key is None and wi.bg_status in (
+                            BgStatus.PENDING,
+                            BgStatus.FAILED,
+                        )
+                        if pending_bg:
+                            wi.bg_status = BgStatus.PENDING  # и `updated_at` — свип не тронет
                 await session.execute(
                     update(DaromItemTransfer)
                     .where(DaromItemTransfer.item_id == item_id)

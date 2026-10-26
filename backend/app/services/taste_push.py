@@ -87,7 +87,9 @@ async def measured(session: AsyncSession, user_id: int) -> bool:
     if built is not None:
         return True
     hearts = await session.scalar(
-        select(func.count()).select_from(ShopFavorite).where(ShopFavorite.user_id == user_id)
+        select(func.count())
+        .select_from(ShopFavorite)
+        .where(ShopFavorite.user_id == user_id, ShopFavorite.by_system.is_(False))  # m21
     )
     return int(hearts or 0) >= HEARTS_MIN
 

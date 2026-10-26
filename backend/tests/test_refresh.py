@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
@@ -118,3 +119,77 @@ async def test_access_token_revoked_by_token_version_bump(
     assert revoked.status_code == 401 and revoked.json()["error"] == "unauthorized"
     fresh = {"Authorization": f"Bearer {create_access_token(uid, token_version=1)}"}
     assert (await api.get("/users/me", headers=fresh)).status_code == 200  # new tv works
+
+
+async def test_logout_kills_this_refresh_only_and_all_kills_every_session(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Гейт 26.10, security M-1: «Выйти» гасит этот refresh (без отзыва других устройств), «Выйти
+    на всех устройствах» — все сессии; чужой или битый токен — тот же 204."""
+    uid = await _user(sm, "+79996660011")
+    phone_a = create_refresh_token(uid, token_version=0)
+    phone_b = create_refresh_token(uid, token_version=0)
+    r = await api.post("/auth/logout", json={"refresh_token": phone_a})
+    assert r.status_code == 204
+    gone = await api.post("/auth/refresh", json={"refresh_token": phone_a})
+    assert gone.status_code == 401 and gone.json()["error"] == "unauthorized"  # не «кража»
+    alive = await api.post("/auth/refresh", json={"refresh_token": phone_b})
+    assert alive.status_code == 200  # второе устройство живо
+    phone_b2 = alive.json()["refresh_token"]
+
+    assert (await api.post("/auth/logout", json={"refresh_token": "junk"})).status_code == 204
+    r = await api.post("/auth/logout", json={"refresh_token": phone_b2, "all": True})
+    assert r.status_code == 204
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.token_version == 1
+    stale_access = create_access_token(uid, token_version=0)
+    me = await api.get("/users/me", headers={"Authorization": f"Bearer {stale_access}"})
+    assert me.status_code == 401
+
+
+async def test_huge_json_body_is_413_before_parsing(api: httpx.AsyncClient) -> None:
+    """Гейт 26.10, security M-2: тело больше потолка не разбирается — 413 сразу."""
+    from app.core.body_limit import JSON_BODY_MAX_BYTES
+
+    big = '{"refresh_token": "' + "a" * (JSON_BODY_MAX_BYTES + 10) + '"}'
+    r = await api.post("/auth/refresh", content=big, headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and r.json()["error"] == "body_too_large"
+
+
+async def test_multipart_header_does_not_bypass_the_body_limit(api: httpx.AsyncClient) -> None:
+    """Перепроверка 26.10: заголовок `multipart/` на ручке с JSON-телом обходил потолок, а FastAPI
+    всё равно читал тело целиком. У multipart свой потолок — кадр плюс поля формы."""
+    from app.core.body_limit import MULTIPART_OVERHEAD_BYTES
+    from app.core.config import get_settings
+
+    size = get_settings().max_photo_bytes + MULTIPART_OVERHEAD_BYTES + 10
+    r = await api.post(
+        "/auth/refresh",
+        content=b"a" * size,
+        headers={"Content-Type": "multipart/form-data; boundary=zzz"},
+    )
+    assert r.status_code == 413 and r.json()["error"] == "body_too_large"
+
+
+async def test_logout_everywhere_closes_open_sockets_once(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Перепроверка 26.10, L-b: открытые сокеты закрываются вместе с отзывом сессий. Повтор тем же
+    (уже отозванным) токеном ничего не отзывает и сокеты не трогает."""
+    from app.ws.manager import manager
+
+    closed: list[int] = []
+
+    async def fake_close(user_id: int) -> None:
+        closed.append(user_id)
+
+    monkeypatch.setattr(manager, "close_user", fake_close)
+    uid = await _user(sm, "+79996660012")
+    rt = create_refresh_token(uid, token_version=0)
+    assert (await api.post("/auth/logout", json={"refresh_token": rt})).status_code == 204
+    assert closed == []  # выход на одном устройстве сокеты других не трогает
+    for _ in range(2):
+        r = await api.post("/auth/logout", json={"refresh_token": rt, "all": True})
+        assert r.status_code == 204
+    assert closed == [uid]

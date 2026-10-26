@@ -14,9 +14,10 @@ import { Screen } from '../../components/ui/Screen';
 import type { ModelPhotoHandle } from '../../components/wardrobe/ModelPhotoSheet';
 import { ModelPhotoSheet } from '../../components/wardrobe/ModelPhotoSheet';
 import { haptics } from '../../lib/haptics';
-import { registerForPush } from '../../lib/registerForPush';
+import { registerForPush, unregisterForPush } from '../../lib/registerForPush';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import type { RootStackParamList } from '../../navigation/types';
+import { signOutEverywhere } from '../../store/auth';
 import { useProfile } from '../../store/profile';
 import { useStyleTab } from '../../store/styleTab';
 import { useTelegram } from '../../store/telegram';
@@ -48,6 +49,7 @@ export function Privacy2Screen() {
   const [busy, setBusy] = useState<string | null>(null);
   const photoOffRef = useRef<BottomSheetModal>(null);
   const abroadOffRef = useRef<BottomSheetModal>(null);
+  const everywhereRef = useRef<BottomSheetModal>(null);
   const photoRef = useRef<ModelPhotoHandle>(null);
 
   const load = useCallback(() => {
@@ -112,6 +114,19 @@ export function Privacy2Screen() {
       })
       .catch(() => showToast('Не получилось удалить фото. Попробуй ещё раз.'))
       .finally(() => setBusy(null));
+  }, [showToast]);
+
+  const confirmEverywhere = useCallback(() => {
+    setBusy('everywhere');
+    // Токен пушей отвязываем, пока сессия жива (как «Выйти» в профиле): после отзыва уже нечем.
+    void Promise.race([unregisterForPush(), new Promise((resolve) => setTimeout(resolve, 1500))])
+      .then(() => signOutEverywhere())
+      .then((ok) => {
+        if (ok) return;
+        setBusy(null);
+        everywhereRef.current?.dismiss();
+        showToast('Не получилось. Проверь интернет и попробуй ещё раз.');
+      });
   }, [showToast]);
 
   const onAbroad = useCallback(
@@ -209,6 +224,17 @@ export function Privacy2Screen() {
         >
           <Text style={styles.linkText}>Копию своих данных можно запросить в «Написать нам» ›</Text>
         </Pressable>
+        <Pressable
+          onPress={() => everywhereRef.current?.present()}
+          disabled={busy != null}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.group, styles.row, pressed && styles.pressed]}
+        >
+          <View style={styles.rowText}>
+            <Text style={[styles.rowTitle, styles.danger]}>Выйти на всех устройствах</Text>
+            <Text style={styles.rowHint}>Если потеряла телефон или видишь вход, который был не твой.</Text>
+          </View>
+        </Pressable>
       </ScrollView>
 
       <ConfirmSheet
@@ -235,6 +261,17 @@ export function Privacy2Screen() {
           change('trans_border', false);
         }}
         busy={busy === 'trans_border'}
+      />
+      <ConfirmSheet
+        ref={everywhereRef}
+        title="Выйти на всех устройствах?"
+        body="Выйду из аккаунта везде, где ты входила, и на этом телефоне тоже."
+        note="Вернуться можно по коду на этот же номер. Образы, Шкаф и мерки останутся."
+        primaryLabel="Выйти везде"
+        cancelLabel="Остаться"
+        quietCancel
+        onConfirm={confirmEverywhere}
+        busy={busy === 'everywhere'}
       />
       <ModelPhotoSheet
         ref={photoRef}
@@ -318,5 +355,6 @@ const styles = StyleSheet.create({
   },
   link: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   linkText: { fontFamily: font.semibold, fontSize: 14, color: color.primaryDeep },
+  danger: { color: color.danger },
   pressed: { opacity: 0.6 },
 });

@@ -190,7 +190,9 @@ async def test_add_makes_a_snapshot_and_enqueues_the_cutout(
     r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["in_wardrobe"] is True
+    # Без `mine` строка магазинная (для образа), и вещью «у меня есть» она не считается (гейт
+    # 26.10, tester M-7).
+    assert body["in_wardrobe"] is False
 
     rows = await _rows(sm, uid)
     assert len(rows) == 1
@@ -257,9 +259,15 @@ async def test_mine_moves_the_item_to_own_and_drops_the_heart(
     plain = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid), json={})
     assert plain.status_code == 200
     assert (await _rows(sm, uid))[0].source_type is WardrobeSourceType.SHOP_PRODUCT
+    # Магазинная строка кнопку не гасит: сказать «у меня есть» можно (гейт 26.10, tester M-7).
+    card = (await api.get(f"/shop/products/{pid}", headers=_auth(uid))).json()
+    assert card["in_wardrobe"] is False
 
     r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid), json={"mine": True})
     assert r.status_code == 200 and r.json()["wardrobe_item_id"] == plain.json()["wardrobe_item_id"]
+    assert r.json()["in_wardrobe"] is True
+    card = (await api.get(f"/shop/products/{pid}", headers=_auth(uid))).json()
+    assert card["in_wardrobe"] is True
     rows = await _rows(sm, uid)
     assert len(rows) == 1 and rows[0].source_type is WardrobeSourceType.OWN
     assert rows[0].shop_product_id == pid and rows[0].title == "Платье"  # без названия из фида
@@ -864,7 +872,7 @@ async def test_card_carries_in_wardrobe_everywhere_it_is_shown(
     mine = await _product(sm, mem_storage, store_id, key="p-mine")
     other = await _product(sm, mem_storage, store_id, key="p-other")
     assert (
-        await api.post(f"/shop/products/{mine}/wardrobe", headers=_auth(uid))
+        await api.post(f"/shop/products/{mine}/wardrobe", headers=_auth(uid), json={"mine": True})
     ).status_code == 200
 
     # Лента — ДО сохранения: сохранённые из колоды исключаются (`_user_exclusions`), и проверять
@@ -905,7 +913,7 @@ async def test_in_wardrobe_is_per_person_and_dies_with_the_master_flag(
     store_id = await _store(sm)
     pid = await _product(sm, mem_storage, store_id)
     assert (
-        await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(mine))
+        await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(mine), json={"mine": True})
     ).status_code == 200
 
     assert (await api.get(f"/shop/products/{pid}", headers=_auth(mine))).json()["in_wardrobe"]
@@ -932,7 +940,7 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
     store_id = await _store(sm)
     in_shelf = await _product(sm, mem_storage, store_id, key="p-shelf")
     plain = await _product(sm, mem_storage, store_id, key="p-plain")
-    await api.post(f"/shop/products/{in_shelf}/wardrobe", headers=_auth(uid))
+    await api.post(f"/shop/products/{in_shelf}/wardrobe", headers=_auth(uid), json={"mine": True})
 
     for pid in (in_shelf, plain):
         assert (await api.post(f"/shop/products/{pid}/out", headers=_auth(uid))).status_code == 200

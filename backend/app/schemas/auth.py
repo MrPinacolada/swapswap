@@ -83,11 +83,20 @@ class TokenOut(BaseModel):
 class ReactivateIn(BaseModel):
     # QS-L3: the one-shot ticket issued by /auth/verify for a soft-deleted account (proves the SMS
     # was just verified). Consuming it restores the account — an explicit, user-confirmed act.
-    ticket: str
+    # Гейт 26.10, M-2: строка клиента уходит ключом в Valkey — потолок длины.
+    ticket: str = Field(min_length=16, max_length=128)
 
 
 class RefreshIn(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(min_length=1, max_length=4096)
+
+
+class LogoutIn(BaseModel):
+    """Выход на сервере (гейт 26.10, security M-1): этот refresh больше не обменять; `all` —
+    погасить все сессии человека («Выйти на всех устройствах»)."""
+
+    refresh_token: str = Field(min_length=1, max_length=4096)
+    all: bool = False
 
 
 class RefreshOut(BaseModel):

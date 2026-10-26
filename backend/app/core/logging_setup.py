@@ -303,6 +303,8 @@ def _log_flags() -> None:
     )
     for problem in s.mood_problems:
         log.error("mood: %s", problem)
+    for problem in s.literal_problems:
+        log.error("config: %s", problem)
 
 
 def _mood_ref_count() -> int:

@@ -48,9 +48,11 @@ from app.services import (
     free_grants,
     look_render,
     look_service,
+    look_tryon,
     onboarding2_service,
     outfit_service,
     shop_features,
+    shop_service,
     style_service,
     tryon_model,
     wardrobe_service,
@@ -220,7 +222,12 @@ async def _hero(session: AsyncSession, user: User, seen: list[int]) -> Look | No
 
 
 async def on_her_budget_ok(
-    session: AsyncSession, redis: Redis, settings: Settings, user: User, now: datetime
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    now: datetime,
+    look: Look | None = None,
 ) -> bool:
     """Будет ли сегодня свежий образ на ней по деньгам: бесплатным решают утра (стена), платным —
     бюджет недели. Для утреннего пуша: при выбранном бюджете он не обещает примерку."""
@@ -229,8 +236,28 @@ async def on_her_budget_ok(
     source = tryon_model.resolve(user, settings)
     if source is None or source.is_preset:
         return True
-    ctx, _ = await _look_budget(session, redis, settings, user, source, now)
+    calls = 1
+    if look is not None:
+        members = (await look_service.members_for(session, [look.id])).get(look.id, [])
+        calls = _chain_calls(members, settings)
+    ctx, _ = await _look_budget(
+        session,
+        redis,
+        settings,
+        user,
+        source,
+        now,
+        calls=calls,
+        week=look is not None and look.kind == "week",
+    )
     return ctx is not None
+
+
+def _chain_calls(members: list[tuple[LookItem, WardrobeItem]], settings: Settings) -> int:
+    """Сколько вызовов fashn у цепочки образа: тот же план и тот же потолок длины, что у
+    постановки рендера (`look_render.enqueue_renders`)."""
+    plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members])
+    return max(1, min(len(plan), settings.wardrobe_tryon_chain_max_garments))
 
 
 #: Ключ бюджета живёт неделю после конца срока: поздние шаги воркера списываются в тот же счёт.
@@ -244,9 +271,18 @@ async def _look_budget(
     user: User,
     source: tryon_model.ModelSource,
     now: datetime,
+    *,
+    calls: int = 1,
+    week: bool = False,
 ) -> tuple[dict[str, Any] | None, date | None]:
     """Бюджет «образа на ней» у платных (волна 0, `07-wave0-spec.md` §2.3): контекст для воркера,
-    если на вызов хватает допуска недели, иначе `(None, день возврата)`.
+    если допуска хватает на всю цепочку образа (`calls` вызовов), иначе `(None, день возврата)`.
+    На один вызов мало: воркер остановился бы посреди цепочки, и она увидела бы образ без
+    последней вещи (гейт 26.10, tester M-1).
+
+    Субботний образ Pro (`week`) берёт из бюджета всего срока, без недельного темпа: иначе к субботе
+    допуск выбран, и обещанное «Видео образа недели по субботам» не случалось (гейт 26.10, HIGH-1,
+    решение владельца).
 
     Остаток — по журналу расхода в Postgres (источник правды); жёсткое списание по шагу делает
     воркер в Valkey (`budget.take`), так что гонка двух открытий не уводит в минус."""
@@ -254,9 +290,14 @@ async def _look_budget(
     cpc = fashn_credits.credits_for(source.generation_mode, settings)
     total = entitlements.total_credits(state, "look", own_items_added=user.own_items_added)
     key = entitlements.period_key(state, "look", registered_at=user.created_at, now=now)
-    allow = entitlements.allowance(total, part="look", state=state, now=now, credits_per_call=cpc)
+    if week and state.plan == "pro":
+        allow = (total // max(1, cpc)) * max(1, cpc)
+    else:
+        allow = entitlements.allowance(
+            total, part="look", state=state, now=now, credits_per_call=cpc
+        )
     used = await budget.spent_in_db(session, user_id=user.id, period_key=key, part="look")
-    if allow - used >= cpc:
+    if allow - used >= cpc * max(1, calls):
         expire = (state.period_end or now) + _BUDGET_TAIL
         ctx = {
             "part": "look",
@@ -502,6 +543,12 @@ async def grow_wardrobe(
             )
         except AppError:
             continue  # картинка магазина не отдалась — завтра следующая
+        # И сердце (владелец 26.10, как у Нити 21.10): без него вещь лежала в Шкафу невидимой —
+        # «Мои» только её вещи, «Из магазинов» строится из сердец (гейт 26.10, tester M-8).
+        with contextlib.suppress(AppError):
+            await shop_service.favorite_add(
+                session, user_id=user.id, product_id=prod.id, by_system=True
+            )
         if created:
             added.append(wi.id)
     return Grown(own, added)
@@ -689,7 +736,14 @@ async def open_today(
                 exhausted = False
                 if openings is None and source is not None and not source.is_preset:
                     budget_ctx, budget_next_at = await _look_budget(
-                        session, redis, settings, user, source, now
+                        session,
+                        redis,
+                        settings,
+                        user,
+                        source,
+                        now,
+                        calls=_chain_calls(members, settings),
+                        week=look.kind == "week",
                     )
                     exhausted = budget_ctx is None
                 if exhausted:

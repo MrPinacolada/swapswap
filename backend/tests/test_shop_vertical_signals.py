@@ -222,6 +222,29 @@ async def test_dismiss_on_a_saved_product_drops_the_heart_in_one_request(
     assert rows[0].ui == "vertical" and rows[0].source == "feed"
 
 
+async def test_scroll_past_a_saved_product_is_not_a_skip(
+    api: httpx.AsyncClient, sm: SM, on: None
+) -> None:
+    """Гейт 26.10, tester M-6: сохранила на экране товара, вернулась и пролистнула — не отказ.
+    Крестик по-прежнему отказ (тест выше)."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995571008")
+    r = await api.post(f"/shop/products/{ids['a2']}/favorite", headers=_auth(uid), json={})
+    assert r.status_code == 200
+
+    await _skip(api, uid, ids["a2"], gesture="scroll", ui="vertical")
+
+    async with sm() as s:
+        assert (
+            await s.scalar(
+                select(ShopSwipeLeft).where(
+                    ShopSwipeLeft.user_id == uid, ShopSwipeLeft.product_id == ids["a2"]
+                )
+            )
+        ) is None
+    assert [r.outcome for r in await _rows(sm, uid)] == [ShopInteractionOutcome.HEART]
+
+
 async def test_reclaim_logs_unskip(api: httpx.AsyncClient, sm: SM, on: None) -> None:
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995571007")
@@ -584,3 +607,57 @@ def test_coec_reads_deep_buckets_without_the_deck_tail() -> None:
     )
     assert "31_plus" not in new.coec  # без двойного счёта
     assert new.coec_factor(45) == pytest.approx(0.1 / 0.15)
+
+
+# ── Сердце системы (m21) ──────────────────────────────────────────────────────────────────────
+
+
+async def test_system_heart_is_visible_but_does_not_teach(
+    api: httpx.AsyncClient, sm: SM, on: None
+) -> None:
+    """Гейт 26.10 (tester, решение владельца «помечать как системное»): сердце роста Шкафа видно
+    в сохранённом, но не считается в порог пушей вкуса и в коридор цен; её собственное сердце
+    поверх снимает признак и пишется её решением."""
+    from app.services import shop_profile, shop_service, taste_push
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995571009")
+    async with sm() as s, s.begin():
+        for key in ("a1", "a2", "a3"):
+            await shop_service.favorite_add(s, user_id=uid, product_id=ids[key], by_system=True)
+        await s.execute(  # система поставила их давно
+            update(ShopFavorite)
+            .where(ShopFavorite.user_id == uid)
+            .values(created_at=datetime.now(UTC) - timedelta(days=20))
+        )
+    async with sm() as s:
+        rows = list(await s.scalars(select(ShopFavorite).where(ShopFavorite.user_id == uid)))
+        assert len(rows) == 3 and all(r.by_system for r in rows)
+        assert not await taste_push.measured(s, uid)
+        prof = await shop_profile.load(s, None, get_settings(), user_id=uid, position="main")
+        assert (prof.price_lo, prof.price_hi) == (None, None)
+    assert await _rows(sm, uid) == []  # не её решения
+    # Те же три сердца, будь они её, коридор дали бы — проверка выше не пустая.
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopFavorite).where(ShopFavorite.user_id == uid).values(by_system=False)
+        )
+    async with sm() as s:
+        prof = await shop_profile.load(s, None, get_settings(), user_id=uid, position="main")
+        assert prof.price_lo is not None and await taste_push.measured(s, uid) is False
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopFavorite).where(ShopFavorite.user_id == uid).values(by_system=True)
+        )
+
+    r = await api.post(f"/shop/products/{ids['a2']}/favorite", headers=_auth(uid), json={})
+    assert r.status_code == 200
+    async with sm() as s:
+        mine = await s.scalar(
+            select(ShopFavorite).where(
+                ShopFavorite.user_id == uid, ShopFavorite.product_id == ids["a2"]
+            )
+        )
+        assert mine is not None and mine.by_system is False
+        assert datetime.now(UTC) - mine.created_at < timedelta(minutes=1)  # дата — её сердца
+    assert [j.outcome for j in await _rows(sm, uid)] == [ShopInteractionOutcome.HEART]

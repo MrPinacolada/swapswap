@@ -1545,7 +1545,7 @@ def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictu
 
 
 async def in_wardrobe_ids(
-    session: AsyncSession, *, user_id: int, product_ids: Sequence[int]
+    session: AsyncSession, *, user_id: int, product_ids: Sequence[int], mine_only: bool = True
 ) -> set[int]:
     """Какие из этих товаров уже лежат в шкафу человека — ОДИН запрос на страницу (22.09).
 
@@ -1557,7 +1557,7 @@ async def in_wardrobe_ids(
     if not get_settings().wardrobe_enabled:
         return set()
     return await wardrobe_service.shop_products_in_wardrobe(
-        session, user_id=user_id, product_ids=product_ids
+        session, user_id=user_id, product_ids=product_ids, mine_only=mine_only
     )
 
 
@@ -2655,22 +2655,40 @@ async def mark_seen(session: AsyncSession, *, user_id: int) -> None:
     )
 
 
-async def favorite_add(session: AsyncSession, *, user_id: int, product_id: int) -> tuple[int, bool]:
+async def favorite_add(
+    session: AsyncSession, *, user_id: int, product_id: int, by_system: bool = False
+) -> tuple[int, bool]:
     """Сохранить товар (свайп вправо, D-0.21). Идемпотентно (`ON CONFLICT DO NOTHING`);
     `saved_price` — цена в момент сохранения, снятие фида её не трогает (чип «Дешевле на N ₽»).
     Только ACTIVE: распроданный — 422 `sold_out` (карточка ещё на экране, а товар уже ушёл),
     невидимый — 404. Аналитика — только на реальную вставку. Возвращает `(unseen_count,
-    вставлено)`: второе нужно журналу решений (S-LOG) — повтор идемпотентной ручки не решение."""
+    вставлено)`: второе нужно журналу решений (S-LOG) — повтор идемпотентной ручки не решение.
+
+    `by_system` — сердце ставит не она, а «Сегодня» вещи, положенной в Шкаф само (владелец 26.10):
+    строка с признаком (m21), на ней не учатся вкус и коридор цен, и без события
+    `shop_favorite_add`, иначе воронка считала бы его её решением. Уже стоящее сердце система не
+    трогает; её собственное сердце поверх системного признак снимает и считается её решением."""
     prod, _store = await _load_openable(session, product_id)
     if prod.status != ShopProductStatus.ACTIVE:
         raise AppError("sold_out", "Товар распродан.", 422)
-    inserted = await session.scalar(
-        pg_insert(ShopFavorite)
-        .values(user_id=user_id, product_id=prod.id, saved_price=prod.price)
-        .on_conflict_do_nothing(constraint="uq_shop_favorite_user_product")
-        .returning(ShopFavorite.id)
+    stmt = pg_insert(ShopFavorite).values(
+        user_id=user_id, product_id=prod.id, saved_price=prod.price, by_system=by_system
     )
-    if inserted is not None:
+    if by_system:
+        stmt = stmt.on_conflict_do_nothing(constraint="uq_shop_favorite_user_product")
+    else:
+        # Дата и цена — её: от даты считается окно вкуса, от цены «Дешевле на N ₽» (tester 26.10).
+        stmt = stmt.on_conflict_do_update(
+            constraint="uq_shop_favorite_user_product",
+            set_={
+                "by_system": False,
+                "created_at": func.now(),
+                "saved_price": stmt.excluded.saved_price,
+            },
+            where=ShopFavorite.by_system.is_(True),
+        )
+    inserted = await session.scalar(stmt.returning(ShopFavorite.id))
+    if inserted is not None and not by_system:
         # D-183: с человеком товар и магазин из props вырезаются (`analytics.emit`) — сердечко
         # человека видно, какое именно товар — нет; это знает `shop_favorites`.
         analytics.emit(
@@ -3071,6 +3089,20 @@ async def tried_on_recently(session: AsyncSession, *, user_id: int, product_id: 
                 )
             )
         )
+    )
+
+
+async def kept(session: AsyncSession, *, user_id: int, product_id: int) -> bool:
+    """Вещь у неё: в сохранённом или в Шкафу. Пролистнуть такую в ленте — не отказ (гейт 26.10,
+    tester M-6): сохраняют и уносят в Шкаф и с экрана товара, и клиент об этом не всегда знает."""
+    if await session.scalar(
+        select(
+            exists().where(ShopFavorite.user_id == user_id, ShopFavorite.product_id == product_id)
+        )
+    ):
+        return True
+    return bool(
+        await in_wardrobe_ids(session, user_id=user_id, product_ids=[product_id], mine_only=False)
     )
 
 

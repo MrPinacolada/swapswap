@@ -318,24 +318,28 @@ async def shelf_look_gaps(session: AsyncSession, *, user_id: int) -> dict[str, L
 
 
 async def shop_products_in_wardrobe(
-    session: AsyncSession, *, user_id: int, product_ids: Sequence[int]
+    session: AsyncSession, *, user_id: int, product_ids: Sequence[int], mine_only: bool = True
 ) -> set[int]:
-    """Какие из этих товаров магазина УЖЕ лежат в гардеробе человека (22.09).
+    """Какие из этих товаров магазина у человека СВОИ — лежат в «Мои» после «В шкаф» (22.09,
+    смысл с 26.10).
 
-    Зеркало `feed_items_in_wardrobe` и по тем же доводам: один запрос на страницу
-    (`shop_product_id IN (…)`) вместо EXISTS на карточку, фильтр `SHOP_PRODUCT` повторяет предикат
-    партиал-юника `uq_wardrobe_user_shop_product` (читать «уже добавлено» надо ровно по тому
-    индексу, который делает запись идемпотентной), пустой вход — пустой ответ без запроса.
+    Один запрос на страницу (`shop_product_id IN (…)`) вместо EXISTS на карточку, пустой вход —
+    пустой ответ без запроса. Строка товара у человека одна при любом типе (`add_shop_product`
+    ищет её без фильтра типа под локом), поэтому «уже добавлено» для записи и «её вещь» для
+    кнопки — разные вопросы: здесь второй. `mine_only=False` — первый: «товар лежит в Шкафу в любом
+    виде» (защита от скипа, признак ухода в магазин из Шкафа).
     """
     if not product_ids:
         return set()
-    # Любая строка с товаром — и магазинная, и её (`OWN` после «В шкаф», 26.10): товар один раз.
-    rows = await session.scalars(
-        select(WardrobeItem.shop_product_id).where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.shop_product_id.in_(product_ids),
-        )
+    # Только её вещи (`OWN` после «В шкаф», владелец 26.10): кнопка «В шкаф» значит «эта вещь у
+    # меня есть». Строку `SHOP_PRODUCT` кладёт система (образ, «Собрать с ним образ»), и с ней
+    # кнопка оставалась «В Шкафу» — сказать «у меня есть» было нельзя (гейт 26.10, tester M-7).
+    q = select(WardrobeItem.shop_product_id).where(
+        WardrobeItem.user_id == user_id, WardrobeItem.shop_product_id.in_(product_ids)
     )
+    if mine_only:
+        q = q.where(WardrobeItem.source_type == WardrobeSourceType.OWN)
+    rows = await session.scalars(q)
     return {i for i in rows if i is not None}
 
 

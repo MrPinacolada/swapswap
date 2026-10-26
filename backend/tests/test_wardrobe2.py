@@ -319,10 +319,12 @@ async def test_saved_products_know_category_and_looks_count(
     async with sm() as s, s.begin():
         s.add(ShopFavorite(user_id=uid, product_id=ids["a2"], saved_price=12990))
         s.add(ShopFavorite(user_id=uid, product_id=ids["a3"], saved_price=2990))
+    # Её вещь из магазина («В шкаф» → `OWN`): только такая зажигает `in_wardrobe` (гейт 26.10,
+    # tester M-7), а образы считаются по товару при любом типе строки.
     coat = await _item(
         sm,
         uid,
-        source=WardrobeSourceType.SHOP_PRODUCT,
+        source=WardrobeSourceType.OWN,
         group="OUTERWEAR",
         category="OUTERWEAR_COATS",
         shop_product_id=ids["a2"],

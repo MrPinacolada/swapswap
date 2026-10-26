@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import logging
+import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image, ImageOps
@@ -41,6 +44,35 @@ _RETRYABLE = {500, 502, 503, 504}
 #: 400 на запуске — места под одновременные задачи кончились: ждать и повторить (3.2).
 BUSY_WAIT_SEC = 5.0
 BUSY_RETRIES = 3
+
+
+def _external_url_ok(url: str) -> bool:
+    """Адрес из ответа Higgsfield (заливка референса, готовая картинка) — гейт 26.10, M-1 новой
+    поверхности. Подменённый ответ не должен увести запрос во внутреннюю сеть или на чужой хост
+    с её фото: только https, без логина в адресе, не IP-литерал из частных диапазонов и не
+    localhost. Имена не резолвим: на проде их резолвит KZ-прокси, откуда наша сеть недостижима
+    (так же у примерки, `tryon._assert_safe_output_url`); редиректы по этим адресам выключены."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" or not host or parts.username or parts.password:
+        return False
+    host = host.rstrip(".")  # `localhost.` — тот же localhost
+    if port not in (None, 443) or host in ("", "localhost") or host.endswith(".localhost"):
+        return False
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(host)
+    except ValueError:
+        # Короткие записи IPv4 (`127.1`, `2130706433`, `0x7f000001`, восьмеричные) Python за IP не
+        # считает, а резолвер разворачивает их в адрес: разбираем так же, как он (security 26.10).
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return True  # имя
+    return ip.is_global
 
 
 @dataclass(frozen=True)
@@ -230,14 +262,17 @@ class HiggsfieldProvider:
         if resp.status_code >= 400:
             raise ImageError(f"upload_{resp.status_code}")
         info = resp.json()
+        upload_url, url = str(info["upload_url"]), str(info["public_url"])
+        if not (_external_url_ok(upload_url) and _external_url_ok(url)):
+            raise ImageError("upload_bad_url")
         put = await client.put(
-            str(info["upload_url"]),
+            upload_url,
             headers=dict(info.get("upload_headers") or {}),
             content=ref.data or b"",
+            follow_redirects=False,
         )
         if put.status_code >= 400:
             raise ImageError(f"upload_put_{put.status_code}")
-        url = str(info["public_url"])
         if self.redis is not None:
             try:
                 await self.redis.set(key, url, ex=REF_URL_TTL_SEC)
@@ -383,7 +418,8 @@ class HiggsfieldProvider:
         self, client: httpx.AsyncClient, request_id: str, cancel_url: str | None
     ) -> None:
         """Отменить можно только задачу в очереди — `cancel_url` из ответа на запуск."""
-        if not cancel_url or not cancel_url.startswith(self._base()):
+        # Со слэшем: `https://api.higgsfield.ai.evil.com` начинается с базы и унёс бы ключ.
+        if not cancel_url or not cancel_url.startswith(self._base() + "/"):
             return
         try:
             await client.post(cancel_url, headers=self._headers())
@@ -393,15 +429,28 @@ class HiggsfieldProvider:
     async def _download(
         self, client: httpx.AsyncClient, url: str, request_id: str, cost: int
     ) -> bytes:
+        def fail() -> ImageError:
+            return ImageError("download", charged=True, request_id=request_id, cost_usd_micro=cost)
+
+        if not _external_url_ok(url):
+            raise fail()
+        # Потоком и с потолком: подменённый хост не раздует воркер, отдав гигабайт.
+        chunks: list[bytes] = []
+        total = 0
         try:
-            resp = await client.get(url)
+            async with client.stream("GET", url, follow_redirects=False) as resp:
+                if resp.status_code != 200:  # 3xx с телом — тоже не картинка
+                    raise fail()
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > MAX_IMAGE_BYTES:
+                        raise fail()
+                    chunks.append(chunk)
         except httpx.HTTPError as exc:
-            raise ImageError(
-                "download", charged=True, request_id=request_id, cost_usd_micro=cost
-            ) from exc
-        if resp.status_code >= 400 or len(resp.content) > MAX_IMAGE_BYTES or not resp.content:
-            raise ImageError("download", charged=True, request_id=request_id, cost_usd_micro=cost)
-        return resp.content
+            raise fail() from exc
+        if not total:
+            raise fail()
+        return b"".join(chunks)
 
 
 # ── OpenAI, запасной путь ─────────────────────────────────────────────────────────────────────

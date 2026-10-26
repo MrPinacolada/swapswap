@@ -630,6 +630,37 @@ async def test_nudge_sent_cassa_off_and_daily_cap(
 
 
 @pytest.mark.asyncio
+async def test_nudge_without_packs_on_the_shelf_stays_silent(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Гейт 26.10, tester M-9: пакетов кошелька на витрине нет — «Выбери пакет» без кнопок не
+    шлём, исход `no_packs` виден в воронке CRM."""
+    from app.models.enums import CreditWallet
+
+    uid = await _user(sm, "+79995552074")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=7474, upd=712))
+    async with sm() as ses, ses.begin():
+        u = await ses.get(User, uid)
+        assert u is not None
+        u.telegram_consent = True
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+    monkeypatch.setattr(tg_bot_service.billing_service, "visible_products", lambda _s: {})
+    sent_before = len(tg_sent)
+    r = _redis()
+    assert await tg_bot_service.notify_no_credits(sm, r, s, uid, CreditWallet.LOOK) is True
+    await r.aclose()
+    assert len(tg_sent) == sent_before
+    assert (await _nudge_events(sm)).get("no_packs") == 1
+
+
+@pytest.mark.asyncio
 async def test_nudge_403_flips_link_to_blocked_but_5xx_does_not(
     api: httpx.AsyncClient,
     sm: async_sessionmaker[AsyncSession],

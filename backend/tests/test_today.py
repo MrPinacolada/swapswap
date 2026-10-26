@@ -696,6 +696,28 @@ async def test_growth_skips_a_saved_item_that_makes_no_new_look(
         }
     assert ids["top"] not in have  # одинокий верх к платью образа не даёт
     assert len(have) == 3
+    # Добранная вещь — в сохранённом (владелец 26.10, tester M-8): иначе её не видно ни в «Мои», ни
+    # в «Из магазинов». Сердце системное — в воронку как её решение не идёт.
+    from app.models.analytics_event import AnalyticsEvent
+
+    (grown,) = have - {ids["dress"], ids["coat"]}
+    async with sm() as s:
+        hearts = set(
+            await s.scalars(select(ShopFavorite.product_id).where(ShopFavorite.user_id == uid))
+        )
+        emitted = (
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "shop_favorite_add")
+            )
+        ).all()
+    assert grown in hearts and emitted == []
+    async with sm() as s:
+        fav = await s.scalar(
+            select(ShopFavorite).where(
+                ShopFavorite.user_id == uid, ShopFavorite.product_id == grown
+            )
+        )
+        assert fav is not None and fav.by_system is True  # m21: на нём не учатся
 
 
 # ── Вещь магазина по погоде (владелец 19.10: «летняя панама в конце октября») ─────────────────
@@ -892,3 +914,61 @@ async def test_paid_render_goes_with_plan_budget_then_falls_back_to_liked(
     assert body["look"]["tryon"] == "none" and len(renders.jobs) == jobs_before
     assert body["wall"]["hero_kind"] == "liked" and body["wall"]["hero_url"]
     assert body["wall"]["can_earn"] is False and body["wall"]["next_at"] is not None
+
+
+async def test_budget_covers_whole_chain_and_pro_saturday_uses_the_period(
+    sm: SM, accent_on: None
+) -> None:
+    """Гейт 26.10: допуск проверяется на всю цепочку (иначе образ без последней вещи), а субботний
+    образ Pro берёт из бюджета срока без недельного темпа (иначе видео недели не случалось)."""
+    from fakeredis.aioredis import FakeRedis
+
+    from app.services import fashn_credits, tryon_model
+
+    redis = FakeRedis(decode_responses=True)
+
+    s = get_settings()
+    now = datetime.now(UTC)
+    uid = await _user(sm, "+79990110031", tryon_model_key="tryon-model/me.jpg")
+    async with sm() as ss, ss.begin():
+        period = AccessPeriod(
+            user_id=uid,
+            plan="pro",
+            starts_at=now - timedelta(days=8),
+            ends_at=now + timedelta(days=22),
+            source="payment",
+        )
+        ss.add(period)
+        await ss.flush()
+        key = f"p{period.id}"
+    src = tryon_model.ModelSource(key="tryon-model/me.jpg", is_preset=False, generation_mode=None)
+    cpc = fashn_credits.credits_for(None, s)
+    async with sm() as ss:
+        user = await ss.get(User, uid)
+        assert user is not None
+        # Вторая неделя Pro: допуск 16 + 6 = 22. Потрачено 22 — неделя выбрана.
+        weekly, _ = await today_service._look_budget(ss, redis, s, user, src, now)
+    assert weekly is not None  # ещё ничего не потрачено
+    async with sm() as ss, ss.begin():
+        ss.add(
+            FeatureUsage(
+                feature="daily_look",
+                user_id=uid,
+                calls=11,
+                credits=22,
+                part="look",
+                funding="budget",
+                plan="pro",
+                period_key=key,
+            )
+        )
+    async with sm() as ss:
+        user = await ss.get(User, uid)
+        assert user is not None
+        day, _ = await today_service._look_budget(ss, redis, s, user, src, now, calls=2)
+        sat, _ = await today_service._look_budget(ss, redis, s, user, src, now, calls=2, week=True)
+        tight, _ = await today_service._look_budget(
+            ss, redis, s, user, src, now, calls=(32 - 22) // cpc + 1, week=True
+        )
+    assert day is None and sat is not None and sat["allowance"] == (32 // cpc) * cpc
+    assert tight is None  # на всю цепочку не хватает и бюджета срока

@@ -1,4 +1,5 @@
 import type {
+  LogoutIn,
   ReactivateIn,
   RefreshIn,
   RefreshOut,
@@ -13,6 +14,12 @@ import { api, postNoAuth } from './client';
  * gate it) and no refresh-retry (it IS the refresh). Throws ApiClientError on a dead refresh. */
 export function refreshTokens(body: RefreshIn): Promise<RefreshOut> {
   return postNoAuth<RefreshOut>('/auth/refresh', body);
+}
+
+/** Гейт 26.10, security M-1: сервер гасит этот refresh, а с `all` — все сессии номера. Без access
+ * (он мог уже протухнуть) и без повтора; ответ 204 на любой токен, даже битый. */
+export function logout(body: LogoutIn): Promise<null> {
+  return postNoAuth<null>('/auth/logout', body, 5_000);
 }
 
 export function requestCode(body: RequestCodeIn): Promise<RequestCodeOut> {

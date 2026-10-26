@@ -1,254 +1,312 @@
-mobile/App.tsx                                  |   5 +
- mobile/src/components/update/UpdateWallHost.tsx | 144 ++++++++++++++++++++++++
- mobile/src/lib/__tests__/appUpdate.test.ts      |  55 ++++++++-
- mobile/src/lib/appUpdate.ts                     |  55 +++++++++
- 4 files changed, 258 insertions(+), 1 deletion(-)
-
---- Changes ---
-
-mobile/App.tsx
-  @@ -22,6 +22,7 @@
-  +import { UpdateWallHost } from './src/components/update/UpdateWallHost';
-   import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
-   import { AppDialog } from './src/components/ui/AppDialog';
-   import { AppToast } from './src/components/ui/AppToast';
-  @@ -207,6 +208,10 @@
-  +              {/* SWAP 2.0 (волна 0, §1.3): стена «обнови приложение» для сборок ниже
-  +                  `min_supported`. После OTA-хоста намеренно: её модалка обязана лечь поверх всего,
-  +                  включая экран применения OTA. Молчит, пока сервер не выставил стену. */}
-  +              <UpdateWallHost />
-                 {/* Листопад рисуется поверх всего и никогда не ловит касания. */}
-                 <AutumnLeavesOverlay />
-                 {/* Меню у кнопки «•••» (D-107). Ниже диалога: из меню выбирают действие, а
-  +5 -0
-
-mobile/src/components/update/UpdateWallHost.tsx
-  @@ -0,0 +1,144 @@
-  +import AsyncStorage from '@react-native-async-storage/async-storage';
-  +import * as Updates from 'expo-updates';
-  +import { useCallback, useEffect, useRef, useState } from 'react';
-  +import { AccessibilityInfo, AppState, Image, Modal, StyleSheet, Text, View } from 'react-native';
-  +import { useSafeAreaInsets } from 'react-native-safe-area-context';
-  +
-  +import {
-  +  WALL_KEY,
-  +  checkUpdateWall,
-  +  openStore,
-  +  wallFromStored,
-  +  wallStoreUrl,
-  +} from '../../lib/appUpdate';
-  +import { isOpening } from '../../lib/otaReload';
-  +import { track } from '../../lib/telemetry';
-  +import { color, font, space, type } from '../../theme';
-  +import { Button } from '../ui/Button';
-  +
-  +const MARK = require('../../../assets/splash-icon.png');
-  +
-  +export const WALL_TITLE = 'Вышла SWAP 2.0';
-  +export const WALL_BODY = 'Обнови приложение, чтобы продолжить.';
-  +
-  +/**
-  + * Стена обновления (SWAP 2.0, волна 0, §1.3; владелец 19.10: «всех, кто до 2-й версии, насильно
-  + * отправить в 2.0»). JS версии 2.0 до старых сборок не доедет (`runtimeVersion = appVersion`),
-  + * поэтому этот хост уезжает OTA на старые линии ЗАРАНЕЕ и молчит, пока сервер отдаёт пустое
-  + * `min_supported`. В день релиза владелец ставит `APP_UPDATE_MIN_SUPPORTED=2.0.0`.
-  + *
-  + * Закрыть нельзя: линия Даром на сервере к этому моменту закрыта, и старое приложение без неё
-  + * не работает. Кнопка ведёт только в магазин своей платформы.
-  + *
-  + * Когда проверяем. Холодный старт и возвращение после долгого отсутствия (то же правило
-  + * «открытия», что у жёсткого OTA, `isOpening`). Решение хранится в AsyncStorage: без сети стена
-  + * стоит по последнему ответу сервера, а снимается только ответом «стены нет».
-  + *
-  + * Стоит НИЖЕ всех прочих хостов в `App.tsx`, после `OtaReloadHost`: его нативная модалка обязана
-  + * лечь поверх всего, включая экран применения OTA.
-  + */
-  +export function UpdateWallHost() {
-  +  const [wall, setWall] = useState<string | null>(null);
-  +  const awaySince = useRef<number | null>(null);
-  +  const insets = useSafeAreaInsets();
-  +
-  +  const refresh = useCallback(async () => {
-  +    const next = await checkUpdateWall();
-  +    if (next === undefined) return; // сеть не ответила — держим то, что знали
-  +    try {
-  +      if (next) await AsyncStorage.setItem(WALL_KEY, next);
-  +      else await AsyncStorage.removeItem(WALL_KEY);
-  +    } catch {
-  +      // Память не записалась — стена всё равно отразит ответ сервера в этом запуске.
-  +    }
-  +    setWall(next);
-  +  }, []);
-  +
-  +  useEffect(() => {
-  +    let alive = true;
-  +    void (async () => {
-  +      try {
-  +        const stored = await AsyncStorage.getItem(WALL_KEY);
-  +        if (alive && wallFromStored(Updates.runtimeVersion, stored)) setWall(stored);
-  +      } catch {
-  +        // Нет памяти — решит сервер.
-  +      }
-  +      if (alive) await refresh();
-  +    })();
-  +    const sub = AppState.addEventListener('change', (state) => {
-  +      if (state !== 'active') {
-  +        awaySince.current ??= Date.now();
-  +        return;
-  +      }
-  +      const away = awaySince.current == null ? 0 : Date.now() - awaySince.current;
-  +      awaySince.current = null;
-  +      if (isOpening('warm', away)) void refresh();
-  +    });
-  +    return () => {
-  +      alive = false;
-  +      sub.remove();
-  +    };
-  +  }, [refresh]);
-  +
-  +  const shown = wall != null;
-  +  useEffect(() => {
-  +    if (shown) AccessibilityInfo.announceForAccessibility(`${WALL_TITLE}. ${WALL_BODY}`);
-  +  }, [shown]);
-  +
-  +  if (!shown) return null;
-  +  const url = wallStoreUrl();
-  +  return (
-  +    <Modal
-  +      visible
-  +      transparent={false}
-  +      statusBarTranslucent
-  +      animationType="fade"
-  +      // Android «назад» стену не закрывает: за ней приложение, которое уже не работает.
-  +      onRequestClose={() => undefined}
-  +    >
-  +      <View
-  +        style={[styles.field, { paddingTop: insets.top, paddingBottom: insets.bottom + space.lg }]}
-  ... (44 lines truncated)
-  +144 -0
-
-mobile/src/lib/__tests__/appUpdate.test.ts
-  @@ -48,7 +48,16 @@
-  -import { checkAppUpdate, decideUpdate, openStore, STORE_URL } from '../appUpdate';
-  +import {
-  +  checkAppUpdate,
-  +  decideUpdate,
-  +  decideWall,
-  +  openStore,
-  +  STORE_URL,
-  +  checkUpdateWall,
-  +  wallFromStored,
-  +  wallStoreUrl,
-  +} from '../appUpdate';
-   
-   beforeEach(() => {
-     osName = 'android';
-  @@ -150,3 +159,47 @@
-  +
-  +// ── SWAP 2.0, волна 0 (§1.3): стена обновления ──────────────────────────────────────────────
-  +
-  +describe('стена обновления', () => {
-  +  it('стоит только у сборок ниже стены, и стена не новее latest', () => {
-  +    expect(decideWall('0.1.4', { latest: '2.0.0', min_supported: '2.0.0' })).toBe('2.0.0');
-  +    expect(decideWall('2.0.0', { latest: '2.0.0', min_supported: '2.0.0' })).toBeNull();
-  +    expect(decideWall('2.1.0', { latest: '2.1.0', min_supported: '2.0.0' })).toBeNull();
-  +    // опечатка в env: стена новее latest — заперла бы и обновившихся
-  +    expect(decideWall('2.0.0', { latest: '2.0.0', min_supported: '2.0.1' })).toBeNull();
-  +    // пусто / нет latest / дев-режим без версии — стены нет
-  +    expect(decideWall('0.1.4', { latest: '2.0.0', min_supported: '' })).toBeNull();
-  +    expect(decideWall('0.1.4', { latest: '', min_supported: '2.0.0' })).toBeNull();
-  +    expect(decideWall(null, { latest: '2.0.0', min_supported: '2.0.0' })).toBeNull();
-  +    // старый бэк без поля — стены нет
-  +    expect(decideWall('0.1.4', { latest: '0.1.4' })).toBeNull();
-  +  });
-  +
-  +  it('без сети держится по сохранённому ответу, а новую сборку не запирает', () => {
-  +    expect(wallFromStored('0.1.3', '2.0.0')).toBe(true);
-  +    expect(wallFromStored('2.0.0', '2.0.0')).toBe(false);
-  +    expect(wallFromStored('0.1.3', null)).toBe(false);
-  +    expect(wallFromStored(null, '2.0.0')).toBe(false);
-  +  });
-  +
-  +  it('сеть упала — undefined (держим известное), пустая стена — null (снять)', async () => {
-  +    runtime = '0.1.3';
-  +    response = { latest: '2.0.0', url: 'https://evil.example', min_supported: '2.0.0' };
-  +    expect(await checkUpdateWall()).toBe('2.0.0');
-  +    response = { latest: '2.0.0', url: '', min_supported: '' };
-  +    expect(await checkUpdateWall()).toBeNull();
-  +    apiThrows = true;
-  +    expect(await checkUpdateWall()).toBeUndefined();
-  +  });
-  +
-  +  it('кнопка стены ведёт только в константу магазина, не по ссылке из ответа', () => {
-  +    osName = 'ios';
-  +    expect(wallStoreUrl()).toBe(STORE_URL.ios);
-  +    osName = 'android';
-  +    expect(wallStoreUrl()).toBe(STORE_URL.android);
-  +    osName = 'web';
-  +    expect(wallStoreUrl()).toBeNull();
-  +  });
-  +});
-  +54 -1
-
-mobile/src/lib/appUpdate.ts
-  @@ -79,6 +79,61 @@
-  +/**
-  + * Стена обновления (SWAP 2.0, волна 0, §1.3): ниже `min_supported` приложение не работает —
-  + * незакрываемый экран «обнови». Уезжает OTA на старые линии ЗАРАНЕЕ и молчит, пока сервер
-  + * отдаёт пустое `min_supported`; в день релиза владелец ставит `APP_UPDATE_MIN_SUPPORTED=2.0.0`.
-  + *
-  + * Стена — только если сборка старше стены И стена не новее `latest`: сервер это уже гасит
-  + * (опечатка в env иначе запирала бы всех, включая обновившихся), здесь — второй замок на случай
-  + * старого бэка. Возвращает версию стены или `null`.
-  + */
-  +export function decideWall(
-  +  current: string | null | undefined,
-  +  remote: { latest?: string | null; min_supported?: string | null } | null | undefined,
-  +): string | null {
-  +  if (!current) return null;
-  +  const wall = remote?.min_supported;
-  +  const latest = remote?.latest;
-  +  if (!wall || !latest) return null;
-  +  if (isNewer(wall, latest)) return null;
-  +  return isNewer(wall, current) ? wall : null;
-  +}
-  +
-  +/** AsyncStorage: последняя стена, которую отдал сервер. Держит экран без сети (авиарежим стену
-  + *  не снимает) и снимается, когда сервер отдал пустую стену. */
-  +export const WALL_KEY = 'update:wall';
-  +
-  +/** Стоит ли стена по сохранённой версии — до ответа сервера и без сети. */
-  +export function wallFromStored(current: string | null | undefined, stored: string | null): boolean {
-  +  return !!current && !!stored && isNewer(stored, current);
-  +}
-  +
-  +/**
-  + * Спрашивает бэк про стену. `undefined` — сеть/сервер не ответили (оставляем, что знали),
-  + * `null` — стены нет (снять сохранённую), строка — версия стены.
-  + */
-  +export async function checkUpdateWall(): Promise<string | null | undefined> {
-  +  const platform = currentPlatform();
-  +  const current = Updates.runtimeVersion;
-  +  if (!platform || !current) return null;
-  +  try {
-  +    const out = await api<AppUpdate & { min_supported?: string }>(
-  +      `/app/version?platform=${platform}`,
-  +    );
-  +    return decideWall(current, out);
-  +  } catch {
-  +    return undefined;
-  +  }
-  +}
-  +
-  +/** Куда ведёт кнопка стены: только константа магазина своей платформы, не ссылка из ответа —
-  + *  у незакрываемого экрана не должно быть лишней степени свободы (security 19.10). */
-  +export function wallStoreUrl(): string | null {
-  +  const platform = currentPlatform();
-  +  return platform ? STORE_URL[platform] : null;
-  +}
-  +
-   /** Спрашивает бэк про последнюю нативную сборку СВОЕЙ платформы. */
-   export async function checkAppUpdate(): Promise<AppUpdate | null> {
-     const platform = currentPlatform();
-  +55 -0
-[full diff: rtk git diff --no-compact]
+diff --git a/mobile/App.tsx b/mobile/App.tsx
+index 9b1ba87a..c7bb8418 100644
+--- a/mobile/App.tsx
++++ b/mobile/App.tsx
+@@ -22,6 +22,7 @@ import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
+ import { DailyLookPromoHost } from './src/components/wardrobe/DailyLookPromoHost';
+ import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+ import { OtaReloadHost } from './src/components/update/OtaReloadHost';
++import { UpdateWallHost } from './src/components/update/UpdateWallHost';
+ import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
+ import { AppDialog } from './src/components/ui/AppDialog';
+ import { AppToast } from './src/components/ui/AppToast';
+@@ -217,6 +218,11 @@ export default function App() {
+           </BottomSheetModalProvider>
+         </SafeAreaProvider>
+       </ErrorBoundary>
++      {/* SWAP 2.0 (волна 0, §1.3): стена «обнови приложение» для сборок ниже `min_supported`.
++          Вне ErrorBoundary: упавший экран не должен прятать спасательный выход. После всего
++          дерева: её модалка ложится поверх всего, включая экран применения OTA. Молчит, пока
++          сервер не выставил стену. */}
++      <UpdateWallHost />
+     </GestureHandlerRootView>
+   );
+ }
+diff --git a/mobile/src/components/update/UpdateWallHost.tsx b/mobile/src/components/update/UpdateWallHost.tsx
+new file mode 100644
+index 00000000..b941ebda
+--- /dev/null
++++ b/mobile/src/components/update/UpdateWallHost.tsx
+@@ -0,0 +1,146 @@
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import * as Updates from 'expo-updates';
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { AccessibilityInfo, AppState, Image, Modal, StyleSheet, Text, View } from 'react-native';
++import { initialWindowMetrics } from 'react-native-safe-area-context';
++
++import {
++  WALL_KEY,
++  checkUpdateWall,
++  openStore,
++  wallFromStored,
++  wallStoreUrl,
++} from '../../lib/appUpdate';
++import { isOpening } from '../../lib/otaReload';
++import { track } from '../../lib/telemetry';
++import { color, font, space, type } from '../../theme';
++import { Button } from '../ui/Button';
++
++const MARK = require('../../../assets/splash-icon.png');
++
++export const WALL_TITLE = 'Вышла SWAP 2.0';
++export const WALL_BODY = 'Обнови приложение, чтобы продолжить.';
++
++/**
++ * Стена обновления (SWAP 2.0, волна 0, §1.3; владелец 19.10: «всех, кто до 2-й версии, насильно
++ * отправить в 2.0»). JS версии 2.0 до старых сборок не доедет (`runtimeVersion = appVersion`),
++ * поэтому этот хост уезжает OTA на старые линии ЗАРАНЕЕ и молчит, пока сервер отдаёт пустое
++ * `min_supported`. В день релиза владелец ставит `APP_UPDATE_MIN_SUPPORTED=2.0.0`.
++ *
++ * Закрыть нельзя: линия Даром на сервере к этому моменту закрыта, и старое приложение без неё
++ * не работает. Кнопка ведёт только в магазин своей платформы.
++ *
++ * Когда проверяем. Холодный старт и возвращение после долгого отсутствия (то же правило
++ * «открытия», что у жёсткого OTA, `isOpening`). Решение хранится в AsyncStorage: без сети стена
++ * стоит по последнему ответу сервера, а снимается только ответом «стены нет».
++ *
++ * Стоит НИЖЕ всех прочих хостов в `App.tsx`, после `OtaReloadHost`: его нативная модалка обязана
++ * лечь поверх всего, включая экран применения OTA.
++ */
++export function UpdateWallHost() {
++  const [wall, setWall] = useState<string | null>(null);
++  const awaySince = useRef<number | null>(null);
++  // Отступы экрана — снимком при запуске, а не хуком: стена смонтирована вне `SafeAreaProvider`
++  // (вне ErrorBoundary), а без провайдера хук бросает.
++  const insets = initialWindowMetrics?.insets ?? { top: 0, bottom: 0, left: 0, right: 0 };
++
++  const refresh = useCallback(async () => {
++    const next = await checkUpdateWall();
++    if (next === undefined) return; // сеть не ответила — держим то, что знали
++    try {
++      if (next) await AsyncStorage.setItem(WALL_KEY, next);
++      else await AsyncStorage.removeItem(WALL_KEY);
++    } catch {
++      // Память не записалась — стена всё равно отразит ответ сервера в этом запуске.
++    }
++    setWall(next);
++  }, []);
++
++  useEffect(() => {
++    let alive = true;
++    void (async () => {
++      try {
++        const stored = await AsyncStorage.getItem(WALL_KEY);
++        if (alive && wallFromStored(Updates.runtimeVersion, stored)) setWall(stored);
++      } catch {
++        // Нет памяти — решит сервер.
++      }
++      if (alive) await refresh();
++    })();
++    const sub = AppState.addEventListener('change', (state) => {
++      if (state !== 'active') {
++        awaySince.current ??= Date.now();
++        return;
++      }
++      const away = awaySince.current == null ? 0 : Date.now() - awaySince.current;
++      awaySince.current = null;
++      if (isOpening('warm', away)) void refresh();
++    });
++    return () => {
++      alive = false;
++      sub.remove();
++    };
++  }, [refresh]);
++
++  const shown = wall != null;
++  useEffect(() => {
++    if (shown) AccessibilityInfo.announceForAccessibility(`${WALL_TITLE}. ${WALL_BODY}`);
++  }, [shown]);
++
++  if (!shown) return null;
++  const url = wallStoreUrl();
++  return (
++    <Modal
++      visible
++      transparent={false}
++      statusBarTranslucent
++      animationType="fade"
++      // Android «назад» стену не закрывает: за ней приложение, которое уже не работает.
++      onRequestClose={() => undefined}
++    >
++      <View
++        style={[styles.field, { paddingTop: insets.top, paddingBottom: insets.bottom + space.lg }]}
++        accessibilityViewIsModal
++      >
++        <View style={styles.center}>
++          <Image source={MARK} style={styles.mark} accessibilityIgnoresInvertColors />
++          <Text style={styles.title} accessibilityRole="header">
++            {WALL_TITLE}
++          </Text>
++          <Text style={styles.body}>{WALL_BODY}</Text>
++        </View>
++        {url ? (
++          <Button
++            label="Обновить"
++            style={styles.cta}
++            accessibilityRole="button"
++            accessibilityLabel="Обновить приложение в магазине"
++            onPress={() => {
++              track('client:tap', { target: 'update_wall' });
++              void openStore(url);
++            }}
++          />
++        ) : null}
++      </View>
++    </Modal>
++  );
++}
++
++const MARK_SIZE = 120;
++
++const styles = StyleSheet.create({
++  field: { flex: 1, backgroundColor: color.bg, paddingHorizontal: space.gutter },
++  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
++  mark: { width: MARK_SIZE, height: MARK_SIZE, marginBottom: space.lg },
++  title: { ...type.screen, textAlign: 'center' },
++  body: {
++    fontFamily: font.regular,
++    fontSize: 16,
++    lineHeight: 22,
++    color: color.muted,
++    textAlign: 'center',
++    marginTop: space.sm,
++    maxWidth: 300,
++  },
++  cta: { alignSelf: 'stretch' },
++});
+diff --git a/mobile/src/lib/__tests__/appUpdate.test.ts b/mobile/src/lib/__tests__/appUpdate.test.ts
+index 640435a3..3294af6e 100644
+--- a/mobile/src/lib/__tests__/appUpdate.test.ts
++++ b/mobile/src/lib/__tests__/appUpdate.test.ts
+@@ -48,7 +48,16 @@ jest.mock('../../api/client', () => ({
+   },
+ }));
+ 
+-import { checkAppUpdate, decideUpdate, openStore, STORE_URL } from '../appUpdate';
++import {
++  checkAppUpdate,
++  checkUpdateWall,
++  decideUpdate,
++  decideWall,
++  openStore,
++  STORE_URL,
++  wallFromStored,
++  wallStoreUrl,
++} from '../appUpdate';
+ 
+ beforeEach(() => {
+   osName = 'android';
+@@ -150,3 +159,47 @@ describe('openStore', () => {
+     expect(opened).toEqual(['https://apps.apple.com/app/id6793574252']);
+   });
+ });
++
++// ── SWAP 2.0, волна 0 (§1.3): стена обновления ──────────────────────────────────────────────
++
++describe('стена обновления', () => {
++  it('стоит только у сборок ниже стены, и стена не новее latest', () => {
++    expect(decideWall('0.1.4', { latest: '2.0.0', min_supported: '2.0.0' })).toBe('2.0.0');
++    expect(decideWall('2.0.0', { latest: '2.0.0', min_supported: '2.0.0' })).toBeNull();
++    expect(decideWall('2.1.0', { latest: '2.1.0', min_supported: '2.0.0' })).toBeNull();
++    // опечатка в env: стена новее latest — заперла бы и обновившихся
++    expect(decideWall('2.0.0', { latest: '2.0.0', min_supported: '2.0.1' })).toBeNull();
++    // пусто / нет latest / дев-режим без версии — стены нет
++    expect(decideWall('0.1.4', { latest: '2.0.0', min_supported: '' })).toBeNull();
++    expect(decideWall('0.1.4', { latest: '', min_supported: '2.0.0' })).toBeNull();
++    expect(decideWall(null, { latest: '2.0.0', min_supported: '2.0.0' })).toBeNull();
++    // старый бэк без поля — стены нет
++    expect(decideWall('0.1.4', { latest: '0.1.4' })).toBeNull();
++  });
++
++  it('без сети держится по сохранённому ответу, а новую сборку не запирает', () => {
++    expect(wallFromStored('0.1.3', '2.0.0')).toBe(true);
++    expect(wallFromStored('2.0.0', '2.0.0')).toBe(false);
++    expect(wallFromStored('0.1.3', null)).toBe(false);
++    expect(wallFromStored(null, '2.0.0')).toBe(false);
++  });
++
++  it('сеть упала — undefined (держим известное), пустая стена — null (снять)', async () => {
++    runtime = '0.1.3';
++    response = { latest: '2.0.0', url: 'https://evil.example', min_supported: '2.0.0' };
++    expect(await checkUpdateWall()).toBe('2.0.0');
++    response = { latest: '2.0.0', url: '', min_supported: '' };
++    expect(await checkUpdateWall()).toBeNull();
++    apiThrows = true;
++    expect(await checkUpdateWall()).toBeUndefined();
++  });
++
++  it('кнопка стены ведёт только в константу магазина, не по ссылке из ответа', () => {
++    osName = 'ios';
++    expect(wallStoreUrl()).toBe(STORE_URL.ios);
++    osName = 'android';
++    expect(wallStoreUrl()).toBe(STORE_URL.android);
++    osName = 'web';
++    expect(wallStoreUrl()).toBeNull();
++  });
++});
+diff --git a/mobile/src/lib/appUpdate.ts b/mobile/src/lib/appUpdate.ts
+index 62cff8c2..92742802 100644
+--- a/mobile/src/lib/appUpdate.ts
++++ b/mobile/src/lib/appUpdate.ts
+@@ -79,6 +79,61 @@ export function decideUpdate(
+   return { latest, url: remote?.url || STORE_URL[platform] };
+ }
+ 
++/**
++ * Стена обновления (SWAP 2.0, волна 0, §1.3): ниже `min_supported` приложение не работает —
++ * незакрываемый экран «обнови». Уезжает OTA на старые линии ЗАРАНЕЕ и молчит, пока сервер
++ * отдаёт пустое `min_supported`; в день релиза владелец ставит `APP_UPDATE_MIN_SUPPORTED=2.0.0`.
++ *
++ * Стена — только если сборка старше стены И стена не новее `latest`: сервер это уже гасит
++ * (опечатка в env иначе запирала бы всех, включая обновившихся), здесь — второй замок на случай
++ * старого бэка. Возвращает версию стены или `null`.
++ */
++export function decideWall(
++  current: string | null | undefined,
++  remote: { latest?: string | null; min_supported?: string | null } | null | undefined,
++): string | null {
++  if (!current) return null;
++  const wall = remote?.min_supported;
++  const latest = remote?.latest;
++  if (!wall || !latest) return null;
++  if (isNewer(wall, latest)) return null;
++  return isNewer(wall, current) ? wall : null;
++}
++
++/** AsyncStorage: последняя стена, которую отдал сервер. Держит экран без сети (авиарежим стену
++ *  не снимает) и снимается, когда сервер отдал пустую стену. */
++export const WALL_KEY = 'update:wall';
++
++/** Стоит ли стена по сохранённой версии — до ответа сервера и без сети. */
++export function wallFromStored(current: string | null | undefined, stored: string | null): boolean {
++  return !!current && !!stored && isNewer(stored, current);
++}
++
++/**
++ * Спрашивает бэк про стену. `undefined` — сеть/сервер не ответили (оставляем, что знали),
++ * `null` — стены нет (снять сохранённую), строка — версия стены.
++ */
++export async function checkUpdateWall(): Promise<string | null | undefined> {
++  const platform = currentPlatform();
++  const current = Updates.runtimeVersion;
++  if (!platform || !current) return null;
++  try {
++    const out = await api<AppUpdate & { min_supported?: string }>(
++      `/app/version?platform=${platform}`,
++    );
++    return decideWall(current, out);
++  } catch {
++    return undefined;
++  }
++}
++
++/** Куда ведёт кнопка стены: только константа магазина своей платформы, не ссылка из ответа —
++ *  у незакрываемого экрана не должно быть лишней степени свободы (security 19.10). */
++export function wallStoreUrl(): string | null {
++  const platform = currentPlatform();
++  return platform ? STORE_URL[platform] : null;
++}
++
+ /** Спрашивает бэк про последнюю нативную сборку СВОЕЙ платформы. */
+ export async function checkAppUpdate(): Promise<AppUpdate | null> {
+   const platform = currentPlatform();

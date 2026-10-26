@@ -102,6 +102,32 @@ async def test_photo_moves_from_the_public_bucket_to_a_private_wardrobe_key(
     assert bg == [wid], "вырезка фона не поставлена"
 
 
+async def test_late_run_requeues_cutout_the_sweep_already_failed(
+    sm: SM, mem_storage: MemoryStorageProvider, bg: list[int]
+) -> None:
+    """Гейт 26.10, прод M-5: запуск позже 30 минут после m20 — свип уже перевёл вещь в FAILED.
+    Вырезки нет, значит снова PENDING и в очередь; вещь с готовой вырезкой не трогаем."""
+    src, done_src = "items/late.jpg", "items/done.jpg"
+    mem_storage.store[src] = b"jpeg"
+    mem_storage.store[done_src] = b"jpeg"
+    wid = await _moved(sm, "+79997770011", src, item_id=111)
+    done = await _moved(sm, "+79997770012", done_src, item_id=112)
+    async with sm() as s, s.begin():
+        late = await s.get(WardrobeItem, wid)
+        ready = await s.get(WardrobeItem, done)
+        assert late is not None and ready is not None
+        late.bg_status = BgStatus.FAILED
+        ready.bg_status = BgStatus.DONE
+        ready.cutout_photo_key = "wardrobe/cut.png"
+
+    await _script().move_photos(sm, mem_storage, apply=True)
+
+    assert bg == [wid]
+    async with sm() as s:
+        late = await s.get(WardrobeItem, wid)
+        assert late is not None and late.bg_status == BgStatus.PENDING
+
+
 async def test_a_failed_copy_stays_for_the_rerun(
     sm: SM, mem_storage: MemoryStorageProvider, bg: list[int]
 ) -> None:

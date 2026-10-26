@@ -217,7 +217,11 @@ async def _build(
         select(ShopFavorite.saved_price)
         .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-        .where(ShopFavorite.user_id == user_id, product_branch() == _BRANCH_OF[position])
+        .where(
+            ShopFavorite.user_id == user_id,
+            product_branch() == _BRANCH_OF[position],
+            ShopFavorite.by_system.is_(False),  # цены выбирала она, а не рост Шкафа (m21)
+        )
     )
     if as_of is not None:
         saved = saved.where(ShopFavorite.created_at <= as_of)
