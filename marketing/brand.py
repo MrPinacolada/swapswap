@@ -453,13 +453,16 @@ def deck(
 # (marketing/ads/2026-09-07-plan/verify.md). Замена «Из рук в руки» - про способ передачи, не про
 # территорию; тот же оборот уже стоит в текстах VK. Готовые PNG в выходных папках до перегенерации
 # несут старую ленту.
+# SWAP 2.0 (owner 2026-10-26, гейты content-marketer + ux 26.10): лента — разделы приложения.
+# Прежние слова («Даром», «Своп», «Без денег») — линия Даром, удалённая 25.10, и «своп» теперь в
+# запретах positioning §3. Готовые PNG в выходных папках до перегенерации несут старую ленту.
 MARQUEE = (
-    "Даром",
-    "Своп",
-    "Вторая жизнь вещей",
-    "Круговорот вещей",
-    "Из рук в руки",
-    "Без денег",
+    "Образ на сегодня",
+    "Шкаф",
+    "Магазины",
+    "Нить",
+    "Стиль",
+    "Звёзды",
 )
 
 
@@ -473,12 +476,17 @@ def marquee_band(
     fpx: int,
     gap: int,
     text_cy: int | None = None,
+    active: str | None = None,
 ) -> None:
     """Лента слов: Unbounded Bold, капс, разделитель «/». Полоса на всю ширину холста и
     стартует за левым краем: маркиза — движущаяся лента, обрезанные по краям слова говорят
     «она продолжается». `fpx` — кегль, `gap` — зазор вокруг разделителя (старт = −2·gap).
     `text_cy` — центр текста по ВИДИМОЙ части полосы (у полосы с вылетом под нож
-    геометрический центр ниже линии реза)."""
+    геометрический центр ниже линии реза).
+
+    `active` (impeccable 26.10, «маркиза как карта разделов»): это слово ставится первым от
+    левого поля цветом `fg`, остальные — приглушённым; лента читается как «где мы» в приложении.
+    Без `active` — прежняя ровная текстура."""
     W = base.width
     d = ImageDraw.Draw(base)
     d.rectangle((0, y0, W, y0 + bh), fill=bg)
@@ -490,11 +498,15 @@ def marquee_band(
     sep_fill = tuple(round(a * 0.55 + b_ * 0.45) for a, b_ in zip(fg, bg))
     words = [w.upper() for w in MARQUEE]
     x, i = -2 * gap, 0
+    if active is not None:
+        i = words.index(active.upper())
+        x = gap * 2  # активное слово целиком от левого поля, без обрезки
     cy = text_cy if text_cy is not None else y0 + bh // 2
     while x < W:
         w = words[i % len(words)]
         bb = f.getbbox(w)
-        d.text((x, cy - (bb[3] - bb[1]) // 2 - bb[1]), w, font=f, fill=fg)
+        fill = fg if active is None or w == active.upper() else sep_fill
+        d.text((x, cy - (bb[3] - bb[1]) // 2 - bb[1]), w, font=f, fill=fill)
         x += bb[2] - bb[0] + gap
         sb = f.getbbox("/")
         d.text((x, cy - (sb[3] - sb[1]) // 2 - sb[1]), "/", font=f, fill=sep_fill)

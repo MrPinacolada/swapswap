@@ -514,9 +514,10 @@ export function TodayScreen() {
   const staleWord = cacheAge >= 2 ? 'последний' : 'вчерашний';
   const stale = offline && cacheAge >= 1;
 
-  // Заголовок и строка «почему так» по экрану.
+  // Заголовок и строка состояния по экрану. В обычный день под заголовком только дата и погода
+  // (владелец 26.10): «почему так» дублировало температуру и снято, оно остаётся в «Что на тебе».
   let title: string | null = 'Сегодня';
-  let body: string | null = look?.why ?? null;
+  let body: string | null = null;
   if (stale) {
     title = cacheAge >= 2 ? 'Последний образ' : 'Вчерашний образ';
     body = 'Новый соберу, как только появится сеть.';
@@ -677,20 +678,22 @@ export function TodayScreen() {
           </View>
         )}
       </Pressable>
-      {/* Затемнения поверх фото на ней (текст поверх снимка). Под вещами они лежат под плитками. */}
+      {/* Затемнения поверх фото на ней. Владелец 26.10 (по кадрам для сторов): верхнее плато 0.7 на
+          190 pt прятало голову и плечи, а дата с погодой ложились на лицо. Теперь сверху только
+          короткий спад под статусбар, дата и погода ушли в нижний блок над заголовком, в шапке
+          остались кнопки у правого края. Под вещами затемнения лежат под плитками. */}
       {heroUrl ? (
         <>
-          <View pointerEvents="none" style={styles.shadeTop} />
+          <View pointerEvents="none" style={[styles.shadeStatus, { height: insets.top + 40 }]} />
           <View pointerEvents="none" style={[styles.shadeBottom, { bottom: STRIP_H - 30 }]} />
         </>
       ) : null}
 
       {/* Шапка: дата, город и погода, профиль. */}
       <View style={[styles.head, { top: insets.top + 6 }]} pointerEvents="box-none">
-        <View style={styles.headText}>
-          <Text style={styles.headDate}>{dayTitle(data.date)}</Text>
-          <Text style={styles.headPlace}>{offline ? data.city ?? '' : placeLine(data)}</Text>
-        </View>
+        {/* Дата и погода — в нижнем блоке (владелец 26.10): сверху на фото они ложились на лицо. */}
+        <View style={styles.headText} />
+
         {screen === 'first_day' && heroUrl && !offline ? (
           <Pressable
             onPress={() => void shareLook(heroUrl)}
@@ -769,7 +772,11 @@ export function TodayScreen() {
             {title}
           </Text>
         ) : null}
-        {body ? <Text style={[styles.body, rose && styles.roseText]}>{body}</Text> : null}
+        {/* Дата и погода — под заголовком (владелец 26.10): сверху на фото они ложились на лицо. */}
+        <Text style={[styles.body, rose && styles.roseText]}>
+          {dayTitle(data.date)} · {offline ? data.city ?? '' : placeLine(data)}
+        </Text>
+        {body ? <Text style={[styles.body, styles.bodyNext, rose && styles.roseText]}>{body}</Text> : null}
 
         {pending ? (
           <View style={styles.status} accessibilityRole="text" accessibilityLiveRegion="polite">
@@ -1051,6 +1058,14 @@ const styles = StyleSheet.create({
     height: 190,
     experimental_backgroundImage: `linear-gradient(${SHADE}0.7) 58%, ${SHADE}0))`,
   },
+  // Только под статусбар и кнопки шапки: спад короткий, до лба фигуры почти не доходит.
+  shadeStatus: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    experimental_backgroundImage: `linear-gradient(${SHADE}0.45), ${SHADE}0))`,
+  },
   shadeBottom: {
     position: 'absolute',
     left: 0,
@@ -1124,6 +1139,8 @@ const styles = StyleSheet.create({
     textShadowRadius: 8,
   },
   body: { marginTop: 6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: 'rgba(255,255,255,0.86)' },
+  // Вторая строка под заголовком (текст состояния после даты) — без своего отступа сверху.
+  bodyNext: { marginTop: 2 },
   status: { marginTop: 20, flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.onDeepAccent },
   statusText: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: color.white },
