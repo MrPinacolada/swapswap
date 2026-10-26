@@ -23,7 +23,7 @@
 
 | Клиент | Кто им пользуется | Когда идёт через прокси |
 | --- | --- | --- |
-| `foreign_client` | Anthropic: модерация и текстовый скрин, автодетект фото (`vision_detect`), кадры Shop (`shop_frames`), канарейка `/health/deep`; fashn: примерка, образ, пэкшот | всегда, если задан `EGRESS_PROXY_URL` |
+| `foreign_client` | Anthropic: модерация и текстовый скрин, автодетект фото (`vision_detect`), кадры Shop (`shop_frames`), канарейка `/health/deep`; fashn: примерка, образ, пэкшот; Higgsfield: коллаж мудборда (воркер, SWAP 2.0) | всегда, если задан `EGRESS_PROXY_URL` |
 | `telegram_client` | бот: касса, фолбэк кода входа (`tg_code_service`), проба `tg_bot` | при `TELEGRAM_VIA_PROXY=true` (дефолт) |
 | `push_client` | FCM и APNs (D-129), пуш-пробы `/health/deep` | только при `PUSH_VIA_PROXY=true` (дефолт `false`) |
 

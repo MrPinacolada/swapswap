@@ -595,9 +595,9 @@ async def main() -> int:  # noqa: C901, PLR0915 — линейный отчёт,
             st = get_settings()
             ctx.update(
                 billing_enabled=st.billing_enabled,
-                tryon_welcome_credits=st.tryon_welcome_credits,
+                tryon_welcome_credits=st.tryon_welcome_credits_2_0,
                 wardrobe_tryon_free_looks=st.wardrobe_tryon_free_looks,
-                # Решения обеих лент (darom_* и shop_*) живут столько — старше дни пустеют.
+                # Решения ленты магазинов живут столько — старше дни пустеют.
                 interaction_retention_days=st.interaction_retention_days,
                 shop_intent_retention_days=st.shop_intent_retention_days,
             )

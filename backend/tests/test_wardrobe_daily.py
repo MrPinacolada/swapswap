@@ -69,7 +69,7 @@ async def test_a_bogus_warmth_is_rejected_at_the_border(
     assert r.status_code == 422
 
 
-async def test_slate_renders_run_one_at_a_time_per_user() -> None:
+async def test_slate_renders_run_one_at_a_time_per_user(monkeypatch: pytest.MonkeyPatch) -> None:
     """Инцидент 2026-08-25: лента ставила все свои образы на отрисовку разом, ARQ гнал их
     параллельно, и все они попадали в ОДНУ внешнюю очередь fashn. Замер той ночи: один и тот же
     кадр, та же вещь, тот же режим — 22,1с в одиночку против больше 60с втроём. Третья цепочка не
@@ -78,6 +78,10 @@ async def test_slate_renders_run_one_at_a_time_per_user() -> None:
 
     Здесь заперто ровно это: пока чья-то цепочка идёт, вторая НЕ начинает работу, а возвращается
     в очередь с отсрочкой. Ждать в занятом слоте воркера нельзя — он держит всю очередь.
+
+    Шаги после кадра (учёт утра, видео недели) ходят в базу через `SessionFactory`, то есть по
+    `DATABASE_URL` процесса, а не по тестовой базе: в preflight его нет, и тест падал на
+    подключении (26.10). Лок к ним отношения не имеет — глушим.
     """
     from redis.asyncio import Redis
 
@@ -103,6 +107,11 @@ async def test_slate_renders_run_one_at_a_time_per_user() -> None:
 
     import app.workers.look_tryon as mod
 
+    async def _no_db(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(mod, "_count_opening", _no_db)
+    monkeypatch.setattr(mod, "_maybe_week_video", _no_db)
     original = mod.process_look_tryon
     mod.process_look_tryon = _never_runs  # type: ignore[assignment]
     try:

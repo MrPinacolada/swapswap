@@ -116,6 +116,8 @@ LOW — в отчётах линий (журнал согласий: `platform` 
 1. Выключить автодеплой backend и worker в Coolify до слияния в `main`.
 2. 2.0.0 в сторах — ручной выпуск (App Store «Manually release», Play «Managed publishing»).
 3. Прогон миграций на свежем снапшоте прода; проверить view и зависимости от таблиц Даром.
+   ✅ 26.10 на бэкапе 26.10 03:00: цепочка до m21 прошла, итоги — `30-v2-build-audit.md`, A5. Если до T-0 на прод
+   приедут новые миграции из `main` или пройдёт много времени — повторить на свежем бэкапе.
 4. Дренаж очереди: остановить backend → дождаться пустой готовой очереди и `arq:in-progress:*` → worker.
 5. pg_dump снапшота до деплоя, плановый бэкап Coolify вне окна (иначе `lock_timeout` 3 с и краш-петля).
 6. Worker — только после строк `Running upgrade b5e1d7c3a9f4 -> d1d2826d2af3` (m20) и
@@ -133,3 +135,7 @@ LOW — в отчётах линий (журнал согласий: `platform` 
    платформах.
 10. Пополнить fashn, Anthropic, Higgsfield; решить про `ONBOARDING_TRYON_DAILY_CAP` на T-0…T+2.
 11. Проверить стену холодным стартом на живом 0.1.4 после `MIN_SUPPORTED`.
+12. До T-0: хосты Higgsfield в allowlist squid на KZ VDS (`.higgsfield.ai`, их CloudFront и S3 заливки — строка
+    `acl providers` в `config/egress-proxy/squid.conf`). В репозитории они есть, на бокс правка руками не доезжает
+    (как OpenAI 08.10): без неё коллаж ловит `ProxyError` и уходит `failed`. Проверка с хоста бэка — CONNECT 200
+    на все три хоста (`docs/operations/egress-proxy.md`).
