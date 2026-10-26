@@ -144,3 +144,31 @@ class AdminConsentRowOut(BaseModel):
     telegram: bool
     mood_face: bool
     tryon: bool
+
+
+class PurchaseRowOut(BaseModel):
+    """«Деньги» → «Покупки» (владелец 26.10): строка платежа. Номер — маской «***45»."""
+
+    created_at: datetime
+    user_id: int
+    phone_mask: str
+    product_key: str
+    product: str
+    kind: Literal["pack", "access"]
+    amount_rub: int
+    refunded_rub: int
+    channel: str
+    status: str
+
+
+class PurchasesOut(BaseModel):
+    month: str
+    kind: Literal["all", "packs", "access"]
+    #: Всего платежей за месяц под фильтром (для пагинации), из них оплачено и на какую сумму.
+    total: int
+    paid: int
+    paid_rub: int
+    refunded_rub: int
+    page: int
+    limit: int
+    rows: list[PurchaseRowOut]

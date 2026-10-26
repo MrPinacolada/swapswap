@@ -1114,6 +1114,34 @@ export interface BudgetsMoney {
   plans: BudgetPlan[]
 }
 
+/** «Деньги» → «Покупки» (владелец 26.10): зеркало `PurchasesOut`. Номер — маской «***45». */
+export interface PurchaseRow {
+  created_at: string
+  user_id: number
+  phone_mask: string
+  product_key: string
+  product: string
+  kind: 'pack' | 'access'
+  amount_rub: number
+  refunded_rub: number
+  channel: string
+  status: string
+}
+
+export type PurchaseKind = 'all' | 'packs' | 'access'
+
+export interface Purchases {
+  month: string
+  kind: PurchaseKind
+  total: number
+  paid: number
+  paid_rub: number
+  refunded_rub: number
+  page: number
+  limit: number
+  rows: PurchaseRow[]
+}
+
 /** Волна 7 (4.4): строка журнала `user_consents` в карточке человека. */
 export interface AdminConsentRow {
   created_at: string

@@ -7,6 +7,8 @@ import type {
   AdminPeriod,
   AdminRefundQuote,
   BudgetsMoney,
+  PurchaseKind,
+  Purchases,
 } from '../types'
 
 /** Волна 6 (`24-wave6-spec.md` шаг 5): доступ на 30 дней в CRM. Суммы — только супер-админу. */
@@ -41,4 +43,9 @@ export function getMoneyBudgets(month?: string): Promise<BudgetsMoney> {
 /** Волна 7 (4.4): журнал согласий человека, новые сверху. Только чтение. */
 export function getUserConsents(userId: number): Promise<AdminConsentRow[]> {
   return api<AdminConsentRow[]>(`/admin/users/${userId}/consents`)
+}
+
+/** «Деньги» → «Покупки» (владелец 26.10): платежи за пакеты и доступ по людям — супер-админу. */
+export function getMoneyPurchases(month: string, kind: PurchaseKind, page = 1): Promise<Purchases> {
+  return api<Purchases>(`/admin/money/purchases?month=${month}&kind=${kind}&page=${page}&limit=50`)
 }

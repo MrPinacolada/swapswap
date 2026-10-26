@@ -403,3 +403,68 @@ async def test_money_access_tab_counts_paid_not_comp(
     assert basic["payments"] == 1 and basic["revenue_rub"] == 399
     assert body["live_basic"] == 1 and body["live_pro"] == 0  # ручной Pro — не «платящий»
     assert body["npd_income_rub"] == 399 and body["npd_limit_rub"] == 2_400_000
+
+
+async def test_money_purchases_lists_packs_and_access_for_super_admin_only(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Владелец 26.10: «Деньги» → «Покупки» — кто что купил. Номер маской, суммы — супер-админу."""
+    her = await _user(sm, "+79996680071")
+    other = await _user(sm, "+79996680072")
+    boss = await _user(sm, "+79996680073", mod=True)
+    mod = await _user(sm, "+79996680074", mod=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", boss)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                Payment(
+                    id="pp-1",
+                    user_id=her,
+                    product_key="tryon_10",
+                    amount_rub=249,
+                    credits=10,
+                    channel="bot",
+                    status=PaymentStatus.SUCCEEDED,
+                ),
+                Payment(
+                    id="pp-2",
+                    user_id=her,
+                    product_key="pro_30",
+                    amount_rub=699,
+                    credits=0,
+                    channel="landing",
+                    status=PaymentStatus.REFUNDED,
+                    refunded_kop=69_900,
+                ),
+                Payment(
+                    id="pp-3",
+                    user_id=other,
+                    product_key="tryon_1",
+                    amount_rub=49,
+                    credits=1,
+                    channel="app",
+                    status=PaymentStatus.PENDING,
+                ),
+            ]
+        )
+
+    r = await api.get("/admin/money/purchases", headers=_auth(mod))
+    assert r.status_code == 403  # обычному модератору — нет
+
+    body = (await api.get("/admin/money/purchases", headers=_auth(boss))).json()
+    assert (body["total"], body["paid"], body["paid_rub"], body["refunded_rub"]) == (3, 2, 948, 699)
+    by_id = {(x["product_key"]): x for x in body["rows"]}
+    assert by_id["tryon_10"]["product"] == "Примерки вещи · 10"
+    assert by_id["tryon_10"]["channel"] == "Бот" and by_id["tryon_10"]["phone_mask"] == "***71"
+    assert by_id["pro_30"]["product"] == "Pro на 30 дней" and by_id["pro_30"]["status"] == "Возврат"
+    assert by_id["tryon_1"]["status"] == "Ожидает"
+
+    packs = (await api.get("/admin/money/purchases?kind=packs", headers=_auth(boss))).json()
+    assert {x["kind"] for x in packs["rows"]} == {"pack"} and packs["total"] == 2
+    acc = (await api.get("/admin/money/purchases?kind=access", headers=_auth(boss))).json()
+    assert [x["product_key"] for x in acc["rows"]] == ["pro_30"]
+
+    csv = await api.get("/admin/money/purchases/export.csv", headers=_auth(boss))
+    assert csv.status_code == 200 and csv.headers["content-type"].startswith("text/csv")
+    assert csv.content.startswith(b"\xef\xbb\xbf") and b"***71" in csv.content
+    assert b"+7999" not in csv.content  # полного номера нет

@@ -12,8 +12,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import cast
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from sqlalchemy import func, select
 
 from app.api.deps import ModeratorUser, RedisDep, SessionDep, SessionmakerDep, SuperAdminUser
@@ -39,6 +40,8 @@ from app.schemas.admin_access import (
     BudgetPartOut,
     BudgetPlanOut,
     BudgetsOut,
+    PurchaseRowOut,
+    PurchasesOut,
 )
 from app.services import (
     access,
@@ -51,6 +54,7 @@ from app.services import (
     entitlements,
     fx,
     money_monthly,
+    money_purchases,
 )
 
 router = APIRouter(tags=["admin"])
@@ -282,6 +286,62 @@ async def money_access(
         npd_income_rub=r.npd_income_rub,
         npd_limit_rub=r.npd_limit_rub,
         npd_pct=r.npd_pct,
+    )
+
+
+_PURCHASE_KIND = Query(default="all", pattern="^(all|packs|access)$")
+
+
+async def _purchases(
+    session: SessionDep, month: str | None, kind: str, page: int, limit: int
+) -> money_purchases.Purchases:
+    return await money_purchases.purchases(
+        session,
+        get_settings(),
+        month=month or money_monthly.current_month(),
+        kind=cast("money_purchases.Kind", kind),
+        page=page,
+        limit=limit,
+    )
+
+
+@router.get("/admin/money/purchases", response_model=PurchasesOut)
+async def money_purchases_list(
+    _boss: SuperAdminUser,
+    session: SessionDep,
+    month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    kind: str = _PURCHASE_KIND,
+    page: int = Query(default=1, ge=1, le=1000),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> PurchasesOut:
+    """«Деньги» → «Покупки» (владелец 26.10): платежи за пакеты и доступ по людям за месяц.
+    Суммы по конкретным людям — только супер-админу."""
+    r = await _purchases(session, month, kind, page, limit)
+    return PurchasesOut(
+        month=r.month,
+        kind=r.kind,
+        total=r.total,
+        paid=r.paid,
+        paid_rub=r.paid_rub,
+        refunded_rub=r.refunded_rub,
+        page=page,
+        limit=limit,
+        rows=[PurchaseRowOut(**vars(x)) for x in r.rows],
+    )
+
+
+@router.get("/admin/money/purchases/export.csv")
+async def money_purchases_csv(
+    _boss: SuperAdminUser,
+    session: SessionDep,
+    month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    kind: str = _PURCHASE_KIND,
+) -> Response:
+    r = await _purchases(session, month, kind, 1, 10_000)
+    return Response(
+        content=money_purchases.purchases_csv(r),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="swap-purchases-{r.month}.csv"'},
     )
 
 
