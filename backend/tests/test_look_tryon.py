@@ -1234,3 +1234,72 @@ async def test_worker_usage_part_and_funding_for_onboarding(
         ("onboarding_look", "onboarding", "free", 3),
         ("onboarding_look", "onboarding", "free", 3),
     ]
+
+
+@pytest.mark.asyncio
+async def test_onboarding_frame_push_in_quiet_hours_goes_out_in_the_morning(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сверка 26.10: пуш о кадре входа в тихие часы отбрасывался и терялся. Теперь — задача на
+    утро; без `defer_quiet` (прочие примерки) по-прежнему ничего не ставится."""
+    from app.services import push_service
+    from app.workers import enqueue
+
+    later: list[tuple[int, str, int, int]] = []
+
+    async def quiet_notify(*_a: Any, **_kw: Any) -> push_service.NotifyResult:
+        return push_service.NotifyResult(quiet=1, quiet_retry_after_sec=3600)
+
+    async def record(user_id: int, event_type: str, look_id: int, defer_sec: int) -> None:
+        later.append((user_id, event_type, look_id, defer_sec))
+
+    monkeypatch.setattr(push_service, "notify", quiet_notify)
+    monkeypatch.setattr(enqueue, "enqueue_look_push_later", record)
+    uid = await _seed_worker_user(sm)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["garment-BOTTOM"] = b"g1"
+    storage.store["garment-TOP"] = b"g2"
+    for defer in (False, True):
+        look_id = await _bare_look(sm, uid)
+        await look_tryon_worker.process_look_tryon(
+            sm,
+            storage,
+            user_id=uid,
+            look_id=look_id,
+            body_key="body.jpg",
+            plan=_plan_dicts("BOTTOM", "TOP"),
+            charge="",
+            persist_model=True,
+            kind="onboarding_look",
+            quiet_if_active=True,
+            defer_quiet=defer,
+        )
+    assert later == [(uid, "look:tryon_done", look_id, 3600)]
+
+
+@pytest.mark.asyncio
+async def test_morning_push_is_dropped_when_the_frame_changed_overnight(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester 26.10 (LOW-1): ночью «не вышла», потом удачный повтор — утром «не вышла» не шлём."""
+    from sqlalchemy import update
+
+    from app.models.look import Look
+    from app.services import push_service
+
+    sent: list[str] = []
+
+    async def record(*_a: Any, **kw: Any) -> push_service.NotifyResult:
+        sent.append(kw["event_type"])
+        return push_service.NotifyResult()
+
+    monkeypatch.setattr(push_service, "notify", record)
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    async with sm() as s, s.begin():
+        await s.execute(update(Look).where(Look.id == look_id).values(render_state="ready"))
+    ctx = {"sm": sm}
+    await look_tryon_worker.push_look_later(ctx, uid, "look:tryon_failed", look_id)
+    await look_tryon_worker.push_look_later(ctx, uid, "look:tryon_done", look_id)
+    assert sent == ["look:tryon_done"]

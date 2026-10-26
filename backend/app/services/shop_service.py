@@ -3152,5 +3152,8 @@ async def record_out_intent(session: AsyncSession, *, user_id: int, product: Sho
             ),
             store_id=product.store_id,
             category_key=product.category_key,
+            # `surface` (m1) НЕ пишем (security 26.10, M-1): редкий вход за сутки давал одну
+            # пару «день · магазин · категория · вход» и сводил `subid` клика с человеком (D-60).
+            # Поверхность ухода живёт у клика и в почасовом счётчике контекста.
         )
     )

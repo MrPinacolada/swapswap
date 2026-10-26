@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -38,7 +39,8 @@ import {
 } from '../../components/wardrobe/AddWardrobeSheet';
 import { priceDropLabel } from '../../lib/favoriteEntries';
 import { haptics } from '../../lib/haptics';
-import { priceLabel } from '../../lib/shopCard';
+import { cardPhotoFit } from '../../lib/glassBand';
+import { priceLabel, productPicture, wardrobePictureIndex } from '../../lib/shopCard';
 import { track } from '../../lib/telemetry';
 import { bucketOf, collapseToBucket, type WardrobeBucket, type WardrobePickerBucket } from '../../lib/wardrobe';
 import {
@@ -97,6 +99,7 @@ export function Wardrobe2Screen() {
   // «Сейчас» для меток полки («Сегодня») — на момент загрузки, а не на каждый рендер.
   const [now, setNow] = useState(() => new Date());
 
+  const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
     const [h, ls, page, fav] = await Promise.allSettled([
       getWardrobeHome(),
@@ -176,6 +179,10 @@ export function Wardrobe2Screen() {
     },
     [nav],
   );
+  const pullRefresh = useCallback(() => {
+    setRefreshing(true);
+    void load().finally(() => setRefreshing(false));
+  }, [load]);
   const openProduct = useCallback(
     (p: FavoriteProduct) => {
       haptics.tick();
@@ -293,7 +300,12 @@ export function Wardrobe2Screen() {
             >
               <View style={styles.productImg}>
                 {/* Без метки «В Шкафу» (холст 11о): в этой половине всё и так лежит в Шкафу. */}
-                <Img uri={p.pictures[0]} style={styles.fill} contentFit="cover" recyclingKey={`w2p-${p.id}`} />
+                <Img
+                  uri={p.pictures[wardrobePictureIndex(p)]}
+                  style={styles.fill}
+                  contentFit={cardPhotoFit('product', productPicture(p, wardrobePictureIndex(p)))}
+                  recyclingKey={`w2p-${p.id}`}
+                />
               </View>
               <Text style={styles.brand} numberOfLines={1}>
                 {p.store.name.toUpperCase()}
@@ -389,7 +401,11 @@ export function Wardrobe2Screen() {
               <Img uri={home.missing.anchor.photo} style={styles.fill} contentFit="contain" />
             </View>
             <View style={[styles.thumb, styles.thumbDashed]}>
-              <Img uri={home.missing.product.pictures[0]} style={styles.fill} contentFit="contain" />
+              <Img
+                uri={home.missing.product.pictures[wardrobePictureIndex(home.missing.product)]}
+                style={styles.fill}
+                contentFit="contain"
+              />
             </View>
           </View>
           <View style={styles.rowText}>
@@ -515,6 +531,8 @@ export function Wardrobe2Screen() {
         onEndReached={loadMoreOwn}
         onEndReachedThreshold={0.5}
         showsVerticalScrollIndicator={false}
+        // «Потяни вниз» в тексте ошибки — теперь правда (сверка 26.10, раздел F).
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullRefresh} tintColor={color.muted} />}
       />
       <AddWardrobeSheet
         ref={addRef}

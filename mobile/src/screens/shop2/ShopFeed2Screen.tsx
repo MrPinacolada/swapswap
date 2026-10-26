@@ -326,7 +326,8 @@ export function ShopFeed2Screen() {
       return {
         interaction_id: newInteractionId(),
         dwell_ms: dw ? Math.min(Math.round(dw.first), 120_000) : null,
-        photo_views: null,
+        // Сколько кадров видела: первый плюс пролистанные вбок. Зума у карточки 2.0 нет.
+        photo_views: rec ? 1 + (photosSeen.current.get(id)?.size ?? 0) : null,
         zoomed: null,
         info_opened: null,
         position: m?.position ?? null,
@@ -465,7 +466,7 @@ export function ShopFeed2Screen() {
         setExactTotal((prev) => (next ? prev : page.total));
         setSimilarTitle((prev) => (next ? prev : page.title));
       } catch {
-        if (!next && seq === loadSeq.current) showToast('Не загрузилось. Потяни вниз или зайди ещё раз.');
+        if (!next && seq === loadSeq.current) showToast('Не загрузилось. Зайди в ленту ещё раз.');
       } finally {
         if (seq === loadSeq.current) {
           setLoading(false);
@@ -491,6 +492,13 @@ export function ShopFeed2Screen() {
     setCursor(null);
     setLoading(true);
   }
+  const deckEndSent = useRef(false);
+  const photosSeen = useRef(new Map<number, Set<number>>());
+  const notePhoto = useCallback((id: number, i: number) => {
+    const seen = photosSeen.current.get(id) ?? new Set<number>();
+    seen.add(i);
+    photosSeen.current.set(id, seen);
+  }, []);
   // Хвост выдачи (1–2 последние вещи) уходит с режимом, в котором её показывали: отправка — в
   // очистке эффекта, а `sendDue` берётся из последнего отрисованного кадра прежнего режима
   // (очистки эффектов идут раньше их тел, ref ещё не обновлён). Уход из ленты — та же очистка.
@@ -500,6 +508,8 @@ export function ShopFeed2Screen() {
   });
   useEffect(() => {
     tracker.current.reset();
+    deckEndSent.current = false;
+    photosSeen.current.clear();
     meta.current.clear();
     pageNo.current = 0;
     currentRef.current = 0;
@@ -519,8 +529,16 @@ export function ShopFeed2Screen() {
 
   // Первый заход (13в): лента один раз приподнимается, «↑ Листай вверх».
   useEffect(() => {
-    void onceFlag(FIRST_VISIT_KEY).then((first) => setHint(first));
+    // Флаг только читается: «уже показывали» ставится, когда подсказка правда на экране (ниже).
+    void AsyncStorage.getItem(FIRST_VISIT_KEY)
+      .then((v) => setHint(v !== '1'))
+      .catch(() => undefined);
   }, []);
+
+  const hintShown = hint && items.length > 1;
+  useEffect(() => {
+    if (hintShown) void AsyncStorage.setItem(FIRST_VISIT_KEY, '1').catch(() => undefined);
+  }, [hintShown]);
 
   // Лестница просьбы с диска, счёт образов за день и разрешение ОС читаются заранее: решение на
   // сердце синхронное (как в колоде 1.x).
@@ -790,13 +808,21 @@ export function ShopFeed2Screen() {
     rowChange.current = (row, index) => {
       currentRef.current = index;
       setCurrent(index);
-      setHint(false);
+      // Первая карточка видна сразу после загрузки — это ещё не листание (C18: подсказка гасла,
+      // не успев появиться).
+      if (index > 0) setHint(false);
       const left = currentInsert.current;
       currentInsert.current = row.kind === 'insert' ? row.insert.key : null;
       if (left && left !== currentInsert.current) leaveInsert(left);
       if (row.kind === 'insert' && row.insert.kind === 'tryon') noteTryonShown(row.insert);
       // Неудачу показали — пролистнутая тоже не вернётся из `pending` после перезапуска (tester L-B).
       if (row.kind === 'insert' && row.insert.kind === 'tryonFail') noteFailSeen(row.insert.run.look_id);
+      // Конец выдачи на экране — `client:deck_end` раз на выдачу (сводка «Выдача кончилась» в
+      // CRM; сверка 26.10, раздел E). Лента 2.0 одна, детское — раздел внутри неё.
+      if (row.kind === 'end' && !deckEndSent.current) {
+        deckEndSent.current = true;
+        track('client:deck_end', { feed: 'shop' });
+      }
       if (row.kind !== 'product') {
         tracker.current.hide(Date.now());
         return;
@@ -1336,6 +1362,7 @@ export function ShopFeed2Screen() {
               caption={null}
               offline={offline}
               onHeart={(g) => heart(q, g)}
+              onPhoto={(i) => notePhoto(q.id, i)}
               onDismiss={() => dismiss(q, index)}
               onSimilar={() => openSimilar(q)}
               onTryOn={() => void startTry(q)}
@@ -1461,6 +1488,7 @@ export function ShopFeed2Screen() {
           caption={caption?.id === p.id ? caption.kind : null}
           offline={offline}
           onHeart={(g) => heart(p, g)}
+              onPhoto={(i) => notePhoto(p.id, i)}
           onDismiss={() => dismiss(p, index)}
           onSimilar={() => openSimilar(p)}
           onTryOn={() => void startTry(p)}
@@ -1494,6 +1522,7 @@ export function ShopFeed2Screen() {
       dismiss,
       openSimilar,
       openInfo,
+      notePhoto,
       toWardrobe,
       openGo,
       statusOf,
@@ -1652,7 +1681,7 @@ export function ShopFeed2Screen() {
         </Reanimated.View>
       ) : null}
 
-      {hint && items.length > 1 ? <FirstVisitHint reduce={reduce} bottom={88 + UNDER_BAR} /> : null}
+      {hintShown ? <FirstVisitHint reduce={reduce} bottom={88 + UNDER_BAR} /> : null}
 
       {/* Экран поиска: оверлей поверх ленты и шапки, смонтирован всегда (закрытый прозрачен и не
           ловит касаний) — открывается без монтажа, как в 1.x. */}

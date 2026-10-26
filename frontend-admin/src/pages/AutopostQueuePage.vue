@@ -40,7 +40,7 @@ const TABS: Record<TabKey, { label: string; statuses: AutopostStatus[]; empty: s
     label: 'Ждут',
     statuses: ['draft'],
     empty: 'Черновиков нет.',
-    hint: 'Образ дня собирается в 07:00 МСК, сделки Даром в 07:10, образ по знаку зодиака в 07:29 в свои дни (вкладка «Звёзды»). Образы публикуются только с пэкшотами вещей: «Пэкшотить» в карточке.',
+    hint: 'Образ дня собирается в 07:00 МСК, образ по знаку зодиака в 07:29 в свои дни (вкладка «Звёзды»). Образы публикуются только с пэкшотами вещей: «Пэкшотить» в карточке.',
   },
   approved: {
     label: 'Запланированы',
@@ -303,7 +303,7 @@ async function regenerateDay(): Promise<void> {
 <template>
   <PageHeader
     title="Автопостинг"
-    subtitle="Посты в Telegram-канал: образ дня, образы по знакам зодиака и вещи Даром, нашедшие новую хозяйку. Без одобрения ничего не уходит."
+    subtitle="Посты в Telegram-канал: образ дня и образы по знакам зодиака. Без одобрения ничего не уходит."
   >
     <template #actions>
       <button class="btn small ghost" type="button" :disabled="loading" @click="refresh">Обновить</button>

@@ -366,3 +366,21 @@ async def test_fixed_window_counts_exactly_and_leaks_no_time(
     finally:
         await redis.aclose()
     assert hit.value.retry_after == int((bucket + 1) * 60 - now) + 1
+
+
+async def test_intent_never_records_the_surface(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 26.10 (M-1): поверхность ухода в намерение не пишется — редкий вход за сутки
+    сводил клик с человеком по «день · магазин · категория · вход»."""
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    uid, pid = await _seed(sm)
+    r = await api.post(
+        f"/shop/products/{pid}/out",
+        headers={"Authorization": f"Bearer {create_access_token(uid)}"},
+        json={"entry": "push_saved"},
+    )
+    assert r.status_code == 200, r.text
+    async with sm() as s:
+        intent = (await s.scalars(select(ShopOutIntent))).one()
+    assert intent.surface is None

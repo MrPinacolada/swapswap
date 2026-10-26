@@ -384,9 +384,7 @@ def _same_key(user_id: int, body: TryonSavedIn, figure_key: str) -> str:
     return f"tryon:same:{user_id}:{target}:{fig}"
 
 
-async def _same_look(
-    session: AsyncSession, redis: Redis, user_id: int, key: str
-) -> Look | None:
+async def _same_look(session: AsyncSession, redis: Redis, user_id: int, key: str) -> Look | None:
     """Готовая или идущая примерка по ключу. Образ убрали с полки, примерка упала или «Удалить
     фото» стёрло кадр — повтор законен."""
     try:

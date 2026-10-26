@@ -31,6 +31,13 @@ export function productPicture(product: Frames, index: number): ShopPicture | nu
   return product.pictures_meta[index] ?? null;
 }
 
+/** Кадр для Шкафа: помеченный `wardrobe` (лучший пэкшот, D-0.46), иначе первый. Плитки «Из
+ *  магазинов» и строка «не хватает» показывают вещь так же, как она ляжет в Шкаф. */
+export function wardrobePictureIndex(product: Frames): number {
+  const i = product.pictures_meta.findIndex((m) => m?.wardrobe === true);
+  return i >= 0 && i < product.pictures.length ? i : 0;
+}
+
 /** Blurhash'и по индексу кадра (индексы `pictures`), для плейсхолдера и цвета стекла; `null` там,
  *  где воркер ещё не обработал фото или меты нет. */
 export function productBlurhashes(product: Frames): (string | null)[] {

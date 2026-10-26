@@ -129,7 +129,11 @@ async def create_payment(
         "access_payment_created"
         if access.is_period(body.product_key)
         else "tryon_purchase_initiated",
-        props={"channel": body.channel, "product_key": body.product_key},
+        props={
+            "channel": body.channel,
+            "product_key": body.product_key,
+            **({"trigger": body.trigger} if body.trigger else {}),
+        },
         actor=user.id,  # D-183
     )
     await session.commit()

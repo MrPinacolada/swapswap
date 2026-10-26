@@ -489,3 +489,35 @@ async def test_wardrobe_survives_a_dead_valkey_limiter(
     uid = await _user(sm, "+79995572901")
     assert (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).status_code == 201
     assert (await api.get("/wardrobe/home", headers=_auth(uid))).status_code == 200
+
+
+async def test_look_card_names_the_missing_slot(
+    api: httpx.AsyncClient, sm: SM, on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сверка 26.10, C15: в карточке образа — «Не хватает: обувь · в магазинах» с опорой на её
+    вещь; образ целый — строки нет; без ленты магазинов вести некуда — тоже нет."""
+    uid = await _user(sm, "+79995581201")
+    top = await _item(sm, uid, group="TOPS", category="TOPS_SWEATERS")
+    bottom = await _item(sm, uid, group="BOTTOMS", category="BOTTOMS_JEANS")
+    shoes = await _item(sm, uid, group="FOOTWEAR", category="FOOTWEAR_SNEAKERS")
+    no_shoes = await _look(sm, uid, [(top, LookSlot.TOP), (bottom, LookSlot.BOTTOM)])
+    whole = await _look(
+        sm, uid, [(top, LookSlot.TOP), (bottom, LookSlot.BOTTOM), (shoes, LookSlot.FOOTWEAR)]
+    )
+    only_top = await _look(sm, uid, [(top, LookSlot.TOP)])
+
+    m = (await api.get(f"/wardrobe/looks/{no_shoes}", headers=_auth(uid))).json()["missing"]
+    assert (m["group_key"], m["title"], m["where"], m["query"], m["anchor_id"]) == (
+        "FOOTWEAR",
+        "Не хватает: обувь",
+        "в магазинах",
+        "Обувь к образу",
+        top,
+    )
+    assert (await api.get(f"/wardrobe/looks/{whole}", headers=_auth(uid))).json()["missing"] is None
+    base = (await api.get(f"/wardrobe/looks/{only_top}", headers=_auth(uid))).json()["missing"]
+    assert base["group_key"] == "BOTTOMS" and base["title"] == "Не хватает: низ"
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", False)
+    off = (await api.get(f"/wardrobe/looks/{no_shoes}", headers=_auth(uid))).json()
+    assert off["missing"] is None

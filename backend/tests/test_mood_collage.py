@@ -234,6 +234,9 @@ class FakeKV:
     async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self.data[key] = value
 
+    async def delete(self, *keys: str) -> int:
+        return sum(1 for k in keys if self.data.pop(k, None) is not None)
+
 
 class HF:
     """Сценарий Higgsfield на `httpx.MockTransport`: статусы опроса по очереди."""
@@ -395,6 +398,27 @@ async def test_hf_submit_errors(code: int, reason: str) -> None:
     with pytest.raises(ImageError) as exc:
         await _hf(HF(["completed"], submit=[code])).draw(_req())
     assert exc.value.reason == reason and exc.value.charged is False
+
+
+async def test_hf_422_with_cached_refs_reuploads_once() -> None:
+    """Сверка 26.10: протухшая у Higgsfield ссылка на доску из кэша давала 422 до конца 12 часов
+    кэша. Теперь кэш сбрасывается, доска заливается заново, запуск повторяется один раз."""
+    kv = FakeKV()
+    kv.data["mood:refs:board1"] = "https://cdn.test/stale.webp"
+    scn = HF(["completed"], submit=[422, 200])
+    res = await _hf(scn, kv=kv).draw(_req())
+    assert res.request_id == "r1" and scn.uploads == 1
+    assert scn.bodies[0]["image_urls"][1] == "https://cdn.test/stale.webp"
+    assert scn.bodies[1]["image_urls"][1] == "https://cdn.test/ref-1.webp"
+    keys = [r.headers["Idempotency-Key"] for r in scn.log if str(r.url) == f"{BASE}/{QWEN}"]
+    assert keys == ["req:1:0", "req:1:0:refs"]
+
+
+async def test_hf_422_without_cached_refs_is_not_retried() -> None:
+    scn = HF(["completed"], submit=[422, 200])
+    with pytest.raises(ImageError) as exc:
+        await _hf(scn, kv=FakeKV()).draw(_req())
+    assert exc.value.reason == "bad_input" and len(scn.bodies) == 1
 
 
 async def test_hf_submit_retries_5xx_with_same_idempotency_key() -> None:

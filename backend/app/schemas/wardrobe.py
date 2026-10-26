@@ -216,6 +216,20 @@ class SetLookMannequinIn(BaseModel):
     on: bool
 
 
+class LookMissingRead(BaseModel):
+    """Карточка образа (11г): пунктир «Не хватает: обувь · в магазинах ›» → лента с опорой (13к).
+    Правило §27: слота нет — его закрывает вещь из магазина. Только в `GET /wardrobe/looks/{id}`."""
+
+    group_key: str
+    title: str
+    where: str = "в магазинах"
+    #: Шапка ленты: «Обувь к образу».
+    query: str
+    #: Опора ленты — вещь образа (её, если есть).
+    anchor_id: int
+    anchor_photo: str | None = None
+
+
 class LookRead(BaseModel):
     id: int
     title: str | None = None
@@ -253,6 +267,8 @@ class LookRead(BaseModel):
     has_shop: bool = False
     #: `tryon` — кадр на ней, `flat` — раскладка вещей пэкшотами.
     frame: Literal["tryon", "flat"] = "flat"
+    #: Чего не хватает образу (сверка 26.10, C15). Считается только в карточке одного образа.
+    missing: LookMissingRead | None = None
 
 
 class WardrobeLadderRead(BaseModel):

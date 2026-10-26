@@ -174,6 +174,18 @@ export interface Look {
   has_shop?: boolean;
   /** `tryon` — кадр на ней, `flat` — раскладка вещей пэкшотами. */
   frame?: 'tryon' | 'flat';
+  /** Карточка образа (C15): «Не хватает: обувь · в магазинах». Только в `GET /wardrobe/looks/{id}`. */
+  missing?: LookMissing | null;
+}
+
+/** Зеркало `LookMissingRead`: слот, которого нет в образе, и лента 13к с опорой на её вещь. */
+export interface LookMissing {
+  group_key: string;
+  title: string;
+  where: string;
+  query: string;
+  anchor_id: number;
+  anchor_photo: string | null;
 }
 
 export interface WardrobePair {

@@ -287,10 +287,8 @@ def _render_permitted(user: User | None, body_key: str) -> bool:
     минуты, и решать по устаревшему состоянию значит отправить за границу то, на что разрешения
     уже нет. Один SELECT против двадцатисекундного платного вызова — цена не обсуждается.
 
-    ⚠️ Отзыва согласия отдельной кнопкой в продукте НЕТ (проверено 2026-08-26): выданное
-    `POST /users/me/trans-border-consent` только ставит `true`. Флаг всё же может уйти в `false` —
-    `POST /users/me/consent` перезаписывает все цели разом, и на бампе версии согласий человек
-    увидит экран заново и может снять галочку.
+    Согласие отзывается в любой момент: переключатель «Сервисы за рубежом» в «Данных и
+    приватности» (волна 7), поэтому между шагами цепочки флаг вполне может уйти в `false`.
 
     ФИГУРУ ЗДЕСЬ БОЛЬШЕ НЕ СВЕРЯЕМ (D-123). Раньше цепочка, начатая на прежней фигуре,
     выбрасывала свой результат: смена фигуры сбрасывала сегодняшние кадры и заказывала новую
@@ -400,6 +398,8 @@ async def process_look_tryon(
     fail_push: bool = True,
     # Вход (§2.4 п. 6): частичный кадр там — сбой и повтор, пуш «не вышла», а не «собралось не всё».
     partial_push: str = "look:tryon_partial",
+    # Пуш о готовом кадре в тихие часы — утром, а не никогда (вход, сверка 26.10).
+    defer_quiet: bool = False,
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -421,6 +421,7 @@ async def process_look_tryon(
                 quiet_if_active=quiet_if_active,
                 fail_push=fail_push,
                 partial_push=partial_push,
+                defer_quiet=defer_quiet,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -580,6 +581,7 @@ async def _process_look_tryon(
     fail_push: bool = True,
     # Вход (§2.4 п. 6): частичный кадр там — сбой и повтор, пуш «не вышла», а не «собралось не всё».
     partial_push: str = "look:tryon_partial",
+    defer_quiet: bool = False,
 ) -> None:
     """`budget_ctx` — поток SWAP 2.0 (волна 0, §2.3): `{part, period_key, plan, allowance,
     expire_at}`. Тогда каждый шаг списывается из бюджета тарифа ПЕРЕД вызовом провайдера, а строки
@@ -1012,13 +1014,20 @@ async def _process_look_tryon(
     # Результат уже сохранён и списание уже решено — падение на доставке события не должно
     # выглядеть как крах задачи, иначе компенсация вернёт честно потраченный кредит (клиент
     # подхватит результат из БД: Look.tryon_result_key пресайнится заново на чтении).
-    await push_service.notify(
+    event_type = ready_push if full else partial_push
+    res = await push_service.notify(
         sm,
         user_ids=[user_id],
-        event_type=ready_push if full else partial_push,
+        event_type=event_type,
         entity_id=look_id,
         skip_active=quiet_if_active,
     )
+    if defer_quiet and res.quiet_retry_after_sec > 0:
+        # Тихие часы: пуш уходит утром той же строкой (как «Мудборд готов», волна 5, 9.1).
+        from app.workers.enqueue import enqueue_look_push_later
+
+        with contextlib.suppress(Exception):
+            await enqueue_look_push_later(user_id, event_type, look_id, res.quiet_retry_after_sec)
     with contextlib.suppress(Exception):
         await manager.send_to_user(
             user_id,
@@ -1338,3 +1347,25 @@ async def sweep_stuck_tryon_saved(ctx: dict[str, Any]) -> int:
     if swept:
         _log.warning("tryon_saved sweep: %s stuck", swept)
     return swept
+
+
+async def push_look_later(ctx: dict[str, Any], user_id: int, event_type: str, look_id: int) -> None:
+    """Отложенный утренний пуш о кадре входа: ночью он отбрасывался тихими часами и терялся.
+    Образа уже нет или она в приложении — молчим."""
+    sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+    if look is None or look.user_id != user_id:
+        return
+    # К утру образ мог перерисоваться: «не вышла» после удачного повтора не шлём (tester 26.10).
+    want = {"look:tryon_failed": "failed", "look:tryon_partial": "partial"}.get(event_type, "ready")
+    if look.render_state != want:
+        return
+    await push_service.notify(
+        sm,
+        user_ids=[user_id],
+        event_type=event_type,
+        entity_id=look_id,
+        dedup=f"{event_type}:{look_id}:am",
+        skip_active=True,
+    )

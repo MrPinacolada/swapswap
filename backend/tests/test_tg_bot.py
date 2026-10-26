@@ -875,3 +875,18 @@ def test_account_mask_shows_two_last_digits_only() -> None:
     assert billing_service.account_mask("+79995553077") == "***77"
     assert billing_service.account_mask(None) == "***"
     assert billing_service.account_mask("7") == "***"
+
+
+@pytest.mark.asyncio
+async def test_second_link_tap_within_cooldown_returns_the_same_link(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], bot_on: None
+) -> None:
+    """Сверка 26.10 (раздел F): вернулась из Telegram и нажала снова — та же ссылка, а не 429."""
+    uid = await _user(sm, "+79995552081")
+    async with sm() as ses, ses.begin():
+        u = await ses.get(User, uid)
+        assert u is not None
+        u.telegram_consent = True
+    first = await _link_token(api, uid)
+    second = await _link_token(api, uid)
+    assert first == second

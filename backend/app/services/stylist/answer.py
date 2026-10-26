@@ -429,9 +429,7 @@ async def produce(
                 "system", texts.REFUSALS.get(scope, texts.REFUSALS["other_topic"]), scope=scope
             )
         prefs = stylist_prefs.normalize(route.get("prefs") or [])
-        named = tuple(
-            refs.by_ref[r].id for r in route.get("anchor_refs") or () if r in refs.by_ref
-        )
+        named = tuple(refs.by_ref[r].id for r in route.get("anchor_refs") or () if r in refs.by_ref)
         anchor_ids = anchors + named
         ask = compose.Ask(
             task=str(route.get("task") or "outfit"),
@@ -632,9 +630,7 @@ async def _refine(
         whole_look=bool(base.get("whole_look")),
     )
     photo_base = base.get("photo")
-    extra = (
-        [compose.photo_anchor(ctx.user.id, photo_base)] if isinstance(photo_base, dict) else []
-    )
+    extra = [compose.photo_anchor(ctx.user.id, photo_base)] if isinstance(photo_base, dict) else []
     shown: set[int] = set()
     if prev is not None and chip.id == "more":
         for look in (prev.payload or {}).get("looks") or ():

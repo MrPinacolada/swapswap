@@ -391,4 +391,3 @@ async def copy_look(
         )
     await session.flush()
     return copy, src.tryon_result_key
-

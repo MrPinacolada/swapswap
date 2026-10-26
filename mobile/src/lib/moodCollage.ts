@@ -105,6 +105,8 @@ export function faceSkipText(skip: string | null | undefined): string | null {
       return 'Нарисовала без твоего фото: на снимке ребёнок.';
     case 'many':
       return 'Нарисовала без твоего фото: на снимке не только ты.';
+    case 'face':
+      return 'Нарисовала без твоего фото: на снимке не видно лица.';
     case 'no_photo':
       return 'Нарисовала без твоего фото: своего фото пока нет.';
     default:

@@ -189,6 +189,21 @@ async def enqueue_mood_ready_push(build_id: int, defer_sec: int) -> None:
     )
 
 
+async def enqueue_look_push_later(
+    user_id: int, event_type: str, look_id: int, defer_sec: int
+) -> None:
+    """Пуш о кадре входа, попавший в тихие часы, — утром; одна задача на образ и событие."""
+    pool = await _get_pool()
+    await pool.enqueue_job(
+        "push_look_later",
+        user_id,
+        event_type,
+        look_id,
+        _job_id=f"look-push:{look_id}:{event_type}",
+        _defer_by=defer_sec,
+    )
+
+
 async def enqueue_onboarding_tryon(user_id: int, look_id: int, members: list[list[object]]) -> None:
     """SWAP 2.0, волна 1 (§2.4): примерка входа. Перенос вещей магазина в Шкаф и цепочка — в
     воркере под локом образа дня (`workers/onboarding.py`)."""

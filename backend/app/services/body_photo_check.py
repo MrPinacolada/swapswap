@@ -34,6 +34,9 @@ REASONS: tuple[str, ...] = ("none", "many", "crop", "cover", "dark", "mirror", "
 #: Причины, которые «Всё равно использовать» не перекрывает никогда: без человека примерять
 #: некого, а с несколькими людьми за рубеж уходят снимки посторонних (security M-3, ux 19.10).
 HARD_REASONS: frozenset[str] = frozenset({"none", "many", "refused", "child"})
+#: Причина только для проверки перед коллажем с лицом (волна 5, сверка 26.10): лицо на снимке
+#: не видно. Для примерки лицо не нужно, поэтому в её проверку причина не входит.
+FACE = "face"
 #: Модель отказалась разбирать снимок (`stop_reason == "refusal"`). Это сигнал о проблемном
 #: снимке, а не о недоступности сервиса: снимок не принимается и «Всё равно использовать» не
 #: предлагается (security 19.10 M-3). В промпт причина не входит — её ставит только код.
@@ -68,13 +71,13 @@ SKIPPED = BodyCheck(ok=True, check="skipped")
 
 
 class BodyCheckProvider(Protocol):
-    async def check(self, *, image: bytes, mime: str) -> BodyCheck: ...
+    async def check(self, *, image: bytes, mime: str, face: bool = False) -> BodyCheck: ...
 
 
 class StubBodyCheckProvider:
     """Выключатель и дефолт без ключа: проверки нет, снимок принимается."""
 
-    async def check(self, *, image: bytes, mime: str) -> BodyCheck:
+    async def check(self, *, image: bytes, mime: str, face: bool = False) -> BodyCheck:
         return SKIPPED
 
 
@@ -128,13 +131,33 @@ _PROMPT = (
 )
 
 
-def parse(payload: dict[str, Any] | None) -> BodyCheck:
+#: Перед коллажем: те же причины и ещё «лицо не видно» — фото уходит рисовать её лицо.
+FACE_REASONS: tuple[str, ...] = (*REASONS, FACE)
+_FACE_TOOL: dict[str, Any] = {
+    **_TOOL,
+    "input_schema": {
+        **_TOOL["input_schema"],
+        "properties": {
+            **_TOOL["input_schema"]["properties"],
+            "reasons": {"type": "array", "items": {"type": "string", "enum": list(FACE_REASONS)}},
+        },
+    },
+}
+_FACE_PROMPT = _PROMPT.replace(
+    "child — на снимке ребёнок или подросток.\n",
+    "child — на снимке ребёнок или подросток;\n"
+    "face — лица не видно: оно закрыто, отвёрнуто, в тени или слишком мелкое, чтобы разобрать "
+    "черты.\n",
+)
+
+
+def parse(payload: dict[str, Any] | None, allowed: tuple[str, ...] = REASONS) -> BodyCheck:
     """Ответ модели → `BodyCheck`. Всё вне закрытого списка отбрасывается; рамки зажимаются в
     [0, 1]. Нет ответа — считаем, что проверки не было (снимок принимается)."""
     if payload is None:
         return SKIPPED
     reasons = tuple(
-        r for r in REASONS if r in {str(x) for x in payload.get("reasons") or [] if x is not None}
+        r for r in allowed if r in {str(x) for x in payload.get("reasons") or [] if x is not None}
     )
     boxes: list[dict[str, float]] = []
     for raw in payload.get("boxes") or []:
@@ -157,7 +180,8 @@ class AnthropicBodyCheckProvider:
         self._model_id = model_id
         self._timeout = timeout_sec
 
-    async def check(self, *, image: bytes, mime: str) -> BodyCheck:
+    async def check(self, *, image: bytes, mime: str, face: bool = False) -> BodyCheck:
+        tool, prompt = (_FACE_TOOL, _FACE_PROMPT) if face else (_TOOL, _PROMPT)
         try:
             small, small_mime, _ext = await process_image_async(image, CHECK_MAX_DIM)
         except Exception:  # noqa: BLE001 — не картинка для Pillow: решит примерка, не мы
@@ -165,13 +189,13 @@ class AnthropicBodyCheckProvider:
         body = {
             "model": self._model_id,
             "max_tokens": 300,
-            "tools": [_TOOL],
-            "tool_choice": {"type": "tool", "name": _TOOL["name"]},
+            "tools": [tool],
+            "tool_choice": {"type": "tool", "name": tool["name"]},
             "messages": [
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": _PROMPT},
+                        {"type": "text", "text": prompt},
                         {
                             "type": "image",
                             "source": {
@@ -202,13 +226,13 @@ class AnthropicBodyCheckProvider:
         except Exception:  # noqa: BLE001 — сбой проверки не держит человека на экране фото
             _log.warning("body photo check failed → skipped")
             return SKIPPED
-        return parse(payload)
+        return parse(payload, FACE_REASONS if face else REASONS)
 
 
 class DevRejectBodyCheckProvider:
     """Дев: отказ с мягкими причинами и рамками — экран отказа без платного вызова."""
 
-    async def check(self, *, image: bytes, mime: str) -> BodyCheck:
+    async def check(self, *, image: bytes, mime: str, face: bool = False) -> BodyCheck:
         return BodyCheck(
             ok=False,
             reasons=("cover", "mirror"),

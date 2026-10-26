@@ -99,8 +99,6 @@ class CaptchaService:
             # как «бот» — это авария на их стороне, а не на стороне посетителя.
             # Имя счётчика — из телеметрии D-78 (§4.7): по нему в Loki видно, как часто форма
             # пропускает мимо проверки, потому что Яндекс не ответил.
-            _log.warning(
-                "captcha_failopen: smartcaptcha validate error (%s)", type(exc).__name__
-            )
+            _log.warning("captcha_failopen: smartcaptcha validate error (%s)", type(exc).__name__)
             return True
         return bool(isinstance(data, dict) and data.get("status") == "ok")

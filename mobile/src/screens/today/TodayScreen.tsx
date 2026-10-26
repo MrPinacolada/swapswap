@@ -55,7 +55,7 @@ import { useConnectivity } from '../../store/connectivity';
 import { useEvents } from '../../store/events';
 import { useTab2 } from '../../store/tab2';
 import { useToast } from '../../store/toast';
-import { useAccess } from '../../store/access';
+import { accessStamp, useAccess } from '../../store/access';
 import { endingHiddenToday, hideEndingToday, accessLine, planName } from '../../lib/access';
 import { ACCESS_COPY, paymentsAvailable } from '../../lib/payments';
 import type { OfferTrigger } from '../../types/features';
@@ -287,6 +287,16 @@ export function TodayScreen() {
       void refreshEvents(true);
     }, [load, refreshEvents]),
   );
+
+  // Доступ сменился, пока экран открыт (оплата в боте на iOS: ушла в Telegram отсюда же и
+  // вернулась, фокус не терялся) — перечитать: иначе стена висела до следующего захода (C16).
+  const stamp = accessStamp(access);
+  const lastStamp = useRef(stamp);
+  useEffect(() => {
+    const prev = lastStamp.current;
+    lastStamp.current = stamp;
+    if (prev && stamp && prev !== stamp) void load(true);
+  }, [stamp, load]);
 
   // 9з: строка анонса в «В образе»; крестик прячет его на этом устройстве.
   const [hiddenEvents, setHiddenEvents] = useState<number[]>([]);

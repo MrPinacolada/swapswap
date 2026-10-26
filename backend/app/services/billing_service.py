@@ -839,7 +839,8 @@ async def _refund_period(
         # PENDING: деньги вернули до зачисления — периода не будет (сверка его не выдаст).
         payment.status = PaymentStatus.REFUNDED
     revoked = await access.revoke_for_payment(session, payment.id)
-    analytics.emit(session, "access_period_revoked", props={"reason": "refund"})
+    if revoked is not None:  # возврат пакета или уже отозванного периода — отзывать нечего
+        analytics.emit(session, "access_period_revoked", props={"reason": "refund"})
     _log.info("billing: refund %s payment=%s %s коп. → период отозван", refund_id, payment.id, kop)
     return revoked
 

@@ -58,6 +58,7 @@ from app.schemas.wardrobe import (
     DrawerOrderRead,
     LookItemRead,
     LookLayout,
+    LookMissingRead,
     LookReactionIn,
     LookReactionOut,
     LookRead,
@@ -95,9 +96,11 @@ from app.services import (
     look_service,
     look_tryon,
     model_presets,
+    outfit_service,
     render_cache,
     shop_service,
     tg_bot_service,
+    today_service,
     wardrobe_home,
     wardrobe_service,
     weather,
@@ -804,7 +807,28 @@ async def get_look(
     look_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> LookRead:
     look = await look_service.get_look(session, user_id=user.id, look_id=look_id)
-    return await _read_look(session, storage, look)
+    members = await look_service.members_for(session, [look.id])
+    rows = members.get(look.id, [])
+    out = _look_to_read(look, rows, storage)
+    if get_settings().shop_feed_enabled:
+        out.missing = _look_missing(out, [wi for _li, wi in rows])
+    return out
+
+
+def _look_missing(read: LookRead, items: list[WardrobeItem]) -> LookMissingRead | None:
+    """C15 (сверка 26.10): «Не хватает: обувь · в магазинах» в карточке образа → лента 13к."""
+    group = outfit_service.missing_in_look(items)
+    noun = today_service._TO_LOOK_NOUN.get(group or "")
+    if group is None or noun is None or not read.items:
+        return None
+    anchor = next((r.item for r in read.items if r.item.source_type == "OWN"), read.items[0].item)
+    return LookMissingRead(
+        group_key=group,
+        title=f"Не хватает: {noun}",
+        query=f"{noun[:1].upper()}{noun[1:]} к образу",
+        anchor_id=anchor.id,
+        anchor_photo=anchor.photo,
+    )
 
 
 @router.patch("/looks/{look_id}", response_model=LookRead)

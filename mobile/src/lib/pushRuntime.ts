@@ -149,7 +149,7 @@ function applyRoute(route: PushRoute): void {
       navigationRef.navigate('ShopProduct', {
         id: route.productId,
         source: 'push',
-        ...(route.taste ? { outEntry: 'push_taste' as const } : {}),
+        outEntry: route.taste ? ('push_taste' as const) : ('push_saved' as const),
       });
       break;
     case 'shops':

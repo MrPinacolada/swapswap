@@ -130,6 +130,8 @@ export interface FeedCard2Props {
   caption: 'saved' | 'dismissed' | null;
   offline: boolean;
   onHeart: (gesture: 'button' | 'double_tap') => void;
+  /** Пролистнула до кадра `i` (>0) — сигнал внимания `photo_views` в решении (сверка 26.10). */
+  onPhoto?: (i: number) => void;
   onDismiss: () => void;
   onSimilar: () => void;
   onTryOn: () => void;
@@ -244,9 +246,10 @@ export const FeedCard2 = memo(function FeedCard2(p: FeedCard2Props) {
       const i = Math.round(e.nativeEvent.contentOffset.x / Math.max(width, 1));
       if (i !== index) {
         setIndex(i);
+        if (i > 0) p.onPhoto?.(i);
       }
     },
-    [width, index],
+    [width, index, p],
   );
 
   const [block, setBlock] = useState<Rect | null>(null);

@@ -83,9 +83,7 @@ async def _rebuild(
         try:
             await pipe.watch(key)
             async with sm() as session:
-                used = await spent_in_db(
-                    session, user_id=user_id, period_key=period_key, part=part
-                )
+                used = await spent_in_db(session, user_id=user_id, period_key=period_key, part=part)
             pipe.multi()  # type: ignore[no-untyped-call]
             pipe.set(key, used)
             await pipe.execute()

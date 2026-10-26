@@ -152,9 +152,9 @@ export interface ShopsQuery {
   /** Миниатюра опоры в шапке. */
   anchorPhoto?: string;
   seq?: number;
-  /** Откуда пришла выдача с опорой — метка ухода в магазин (5.1 п. 8): строка «не хватает» Шкафа
-   *  или по умолчанию лента с опорой (`feed2_query`). */
-  origin?: 'wardrobe_missing';
+  /** Откуда пришла выдача с опорой — метка ухода в магазин (5.1 п. 8): строка «не хватает» Шкафа,
+   *  карточка образа или по умолчанию лента с опорой (`feed2_query`). */
+  origin?: 'wardrobe_missing' | 'look_card';
 }
 
 export type Onboarding2ParamList = {

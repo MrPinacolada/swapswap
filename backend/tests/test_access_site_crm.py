@@ -302,9 +302,21 @@ async def test_comp_period_stacks_is_idempotent_and_only_comp_is_revocable(
         )
         assert audits == 1
     r = await api.post(f"/admin/access/{paid}/revoke", headers=_auth(boss))
-    assert r.status_code == 409 and r.json()["error"] == "access_paid_period"
+    assert r.status_code == 403 and r.json()["error"] == "access_paid_period"
     r = await api.post(f"/admin/access/{r1.json()['id']}/revoke", headers=_auth(boss))
     assert r.status_code == 204
+    # Ручной отзыв пишет то же событие, что возврат (сверка 26.10, раздел E); повтор — нет.
+    r = await api.post(f"/admin/access/{r1.json()['id']}/revoke", headers=_auth(boss))
+    assert r.status_code == 204
+    from app.models.analytics_event import AnalyticsEvent
+
+    async with sm() as s:
+        revoked = (
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "access_period_revoked")
+            )
+        ).all()
+    assert [e.props for e in revoked] == [{"reason": "manual"}]
 
 
 async def test_refund_quote_formula(

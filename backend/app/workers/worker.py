@@ -36,6 +36,7 @@ from app.workers.feed_signals import recompute_coec_baseline, recompute_taste_pr
 from app.workers.feed_stats import feed_stats_daily
 from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import (
+    push_look_later,
     run_daily_look_render,
     run_look_tryon,
     run_tryon_saved,
@@ -220,6 +221,8 @@ class WorkerSettings:
         func(run_mood_build, timeout=mood_consts.BUILD_STALE_SEC + 60),
         # Утренний пуш «Мудборд готов», если сборка закончилась в тихие часы (9.1).
         func(push_mood_ready, keep_result=0),
+        # Утренний пуш о кадре входа, если он готов в тихие часы (сверка 26.10).
+        func(push_look_later, keep_result=0),
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер

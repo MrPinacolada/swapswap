@@ -45,6 +45,7 @@ from app.services import (
     access_budgets,
     access_money,
     admin_account_service,
+    analytics,
     audit_service,
     billing_service,
     entitlements,
@@ -202,18 +203,21 @@ async def grant_comp(
 async def revoke_comp(
     period_id: int, mod: SuperAdminUser, session: SessionDep, request: Request
 ) -> None:
-    period = await session.get(AccessPeriod, period_id)
+    # Под локом строки: два одновременных отзыва дали бы две строки аудита и два события (L-3).
+    period = await session.get(AccessPeriod, period_id, with_for_update=True)
     if period is None:
         raise AppError("not_found", "Период не найден.", 404)
     if period.source != "comp":
         raise AppError(
             "access_paid_period",
             "Оплаченный период отзывается только возвратом в кабинете ЮKassa.",
-            409,
+            403,  # запрет, а не конфликт состояний (сверка 26.10, раздел F)
         )
     was_live = period.revoked_at is None
     await access.revoke_comp(session, period_id)
     if was_live:
+        # Ручной отзыв из CRM — то же событие, что у возврата (сверка 26.10, раздел E).
+        analytics.emit(session, "access_period_revoked", props={"reason": "manual"})
         audit_service.record(
             session,
             AdminAuditAction.ACCESS_COMP_REVOKED,

@@ -962,7 +962,18 @@ CLIENT_PROP_SCHEMAS: dict[str, PropSchema] = {
 _PLANS = frozenset({"free", "basic", "pro"})
 _LOOK_KINDS = frozenset({"manual", "daily", "week", "onboarding", "stylist", "stars"})
 _SURFACES = frozenset(
-    {"feed", "today", "look", "missing", "stylist", "stars", "saved", "search", "wardrobe"}
+    {
+        "feed",
+        "today",
+        "look",
+        "missing",
+        "stylist",
+        "stars",
+        "saved",
+        "search",
+        "wardrobe",
+        "profile",
+    }
 )
 _WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
 #: Волна 6: поводы экрана доступа (зеркало `access.OFFER_TRIGGERS`).
@@ -1064,6 +1075,10 @@ EVENTS_2_0: dict[str, PropSchema] = {
     "client:wardrobe_half": _closed({"half": frozenset({"mine", "shop"})}),
     "client:wardrobe_missing_shown": _closed({}),
     "client:wardrobe_missing_tap": _closed({}),
+    # Сверка 26.10, C15: «Не хватает: …» в карточке образа → лента 13к.
+    "client:look_missing_tap": _closed(
+        {"group": frozenset({"TOPS", "BOTTOMS", "DRESSES", "FOOTWEAR"})}
+    ),
     "client:wardrobe_ladder_tap": _closed({}),
     "client:wardrobe_compose_start": _closed({"from": frozenset({"shelf", "all", "item"})}),
     # Шторка перехода «В магазин» (13и): лишний шаг до магазина — без отдельного счёта отказ на

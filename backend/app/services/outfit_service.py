@@ -153,6 +153,20 @@ def missing_for_skeleton(items: list[WardrobeItem]) -> list[str]:
     return ["TOPS", "BOTTOMS"]
 
 
+def missing_in_look(items: list[WardrobeItem]) -> str | None:
+    """Какого слота нет в образе (карточка образа, правило §27): сначала основа — верх и низ или
+    платье, — потом обувь. Без погоды, как `missing_for_skeleton`: это состав образа, а не
+    прогноз."""
+    if not items:
+        return None
+    skeleton = missing_for_skeleton(items)
+    if skeleton:
+        return skeleton[0]
+    if "FOOTWEAR" not in {wi.group_key for wi in items}:
+        return "FOOTWEAR"
+    return None
+
+
 def _bag(
     pool: list[WardrobeItem], recently_shown: frozenset[int], rnd: random.Random
 ) -> list[WardrobeItem]:

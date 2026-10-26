@@ -129,9 +129,13 @@ async def test_unchecked_photo_never_leaves_and_skip_is_not_cached(
 ) -> None:
     await mem_storage.put("tryon/dod-a.jpg", _png(), "image/png")
     verdicts = [body_photo_check.SKIPPED, body_photo_check.BodyCheck(ok=False, reasons=("child",))]
+    modes: list[bool] = []
 
     class Provider:
-        async def check(self, *, image: bytes, mime: str) -> body_photo_check.BodyCheck:
+        async def check(
+            self, *, image: bytes, mime: str, face: bool = False
+        ) -> body_photo_check.BodyCheck:
+            modes.append(face)
             return verdicts.pop(0)
 
     monkeypatch.setattr(body_photo_check, "make_body_check_provider", lambda _s: Provider())
@@ -139,6 +143,30 @@ async def test_unchecked_photo_never_leaves_and_skip_is_not_cached(
     # Проверки не было — фото не уходит; следующая сборка проверяет заново, а не берёт пропуск.
     assert await mood_worker._face_check(s, mem_storage, redis, "tryon/dod-a.jpg") == "unchecked"
     assert await mood_worker._face_check(s, mem_storage, redis, "tryon/dod-a.jpg") == "child"
+    assert modes == [True, True]  # перед коллажем — проверка с «видно ли лицо»
+
+
+async def test_hidden_face_keeps_her_photo_out_of_the_collage(
+    redis: Redis, mem_storage: MemoryStorageProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сверка 26.10: лицо не видно — фото в коллаж не уходит, причина `face`."""
+    await mem_storage.put("tryon/dod-face.jpg", _png(), "image/png")
+
+    class Provider:
+        async def check(
+            self, *, image: bytes, mime: str, face: bool = False
+        ) -> body_photo_check.BodyCheck:
+            return body_photo_check.BodyCheck(ok=False, reasons=("face",) if face else ())
+
+    monkeypatch.setattr(body_photo_check, "make_body_check_provider", lambda _s: Provider())
+    reason = await mood_worker._face_check(get_settings(), mem_storage, redis, "tryon/dod-face.jpg")
+    assert reason == "face"
+
+
+def test_face_reason_is_parsed_only_in_face_mode() -> None:
+    payload = {"ok": False, "reasons": ["face"], "boxes": []}
+    assert body_photo_check.parse(payload).reasons == ()
+    assert body_photo_check.parse(payload, body_photo_check.FACE_REASONS).reasons == ("face",)
 
 
 async def test_revoke_during_text_step_sends_no_photo(
@@ -758,3 +786,29 @@ async def test_face_collage_without_check_is_not_shown(
     await _profile(sm, plain)
     got = await _build(api, sm, redis, mem_storage, plain, Recording())
     assert got["collage"]["status"] == "done"
+
+
+async def test_unnamed_refusal_counts_as_unchecked(
+    redis: Redis, mem_storage: MemoryStorageProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 26.10 (M-2): «не годится» без причины из списка — фото не уходит и не кэшируется."""
+    await mem_storage.put("tryon/dod-unnamed.jpg", _png(), "image/png")
+
+    class Provider:
+        async def check(
+            self, *, image: bytes, mime: str, face: bool = False
+        ) -> body_photo_check.BodyCheck:
+            return body_photo_check.BodyCheck(ok=False, reasons=())
+
+    monkeypatch.setattr(body_photo_check, "make_body_check_provider", lambda _s: Provider())
+    s = get_settings()
+    assert (
+        await mood_worker._face_check(s, mem_storage, redis, "tryon/dod-unnamed.jpg") == "unchecked"
+    )
+
+
+def test_payment_trigger_from_a_future_build_is_dropped_not_rejected() -> None:
+    from app.schemas.billing import PaymentCreateIn
+
+    assert PaymentCreateIn(product_key="basic_30", trigger="new_screen").trigger is None
+    assert PaymentCreateIn(product_key="basic_30", trigger="wall").trigger == "wall"

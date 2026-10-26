@@ -215,6 +215,7 @@ CATEGORY_SEED: list[dict[str, object]] = _build_seed()
 # Distinct group slugs, in order — the moderator's classification target (D-44).
 CATEGORY_GROUP_KEYS: list[str] = [g["key"] for g in CATEGORY_GROUPS]
 
+
 async def seed_categories(session: AsyncSession) -> int:
     """Idempotent upsert of the catalogue (re-running updates name/group/order/scale by key).
     Does NOT remove retired keys — that's a one-time data migration (D-44 backfill)."""

@@ -57,7 +57,7 @@ export function nudgeBot(wallet: 'tryon' | 'look'): Promise<void> {
   }).catch(() => undefined);
 }
 
-export async function startPurchase(_productKey: string): Promise<void> {
+export async function startPurchase(_productKey: string, _trigger?: string): Promise<void> {
   // недостижимо: UI с кнопками покупки не рендерится при paymentsAvailable=false
 }
 

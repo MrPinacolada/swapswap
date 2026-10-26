@@ -58,6 +58,11 @@ class WalletSpec:
     # прогонов считаем только по нажатиям — `props.source` ∈ paid | free (с 2026-09-26; прежние
     # события метки не несут и в «готово/ошибка» не попадают).
     user_runs_only: bool = False
+    #: SWAP 2.0: примерка вещи — фоновая (`client:tryon_bg_start` → серверное `tryon_bg_done` с
+    #: `outcome`). Считается вместе с событиями 1.x, чтобы окно «всё время» не обрывалось
+    #: (сверка 26.10, раздел E).
+    bg_started: str | None = None
+    bg_done: str | None = None
 
 
 WALLETS: tuple[WalletSpec, ...] = (
@@ -69,6 +74,8 @@ WALLETS: tuple[WalletSpec, ...] = (
         succeeded=("tryon_succeeded",),
         failed="tryon_failed",
         no_credits="tryon_no_credits",
+        bg_started="client:tryon_bg_start",
+        bg_done="tryon_bg_done",
     ),
     WalletSpec(
         key="look",
@@ -315,11 +322,21 @@ async def _window(session: AsyncSession, spec: WalletSpec, days: int | None) -> 
     succeeded = int(pay.succeeded)
     runs: list[Any] = [_prop("source").in_(("paid", "free"))] if spec.user_runs_only else []
 
+    started = await _events(session, (spec.started,), since)
+    succeeded_runs = await _events(session, spec.succeeded, since, *runs)
+    failed_runs = await _events(session, (spec.failed,), since, *runs)
+    if spec.bg_started and spec.bg_done:
+        started += await _events(session, (spec.bg_started,), since)
+        succeeded_runs += await _events(session, (spec.bg_done,), since, _prop("outcome") == "ok")
+        failed_runs += await _events(
+            session, (spec.bg_done,), since, _prop("outcome").in_(("fail", "refunded"))
+        )
+
     return {
         "days": days,
-        "started": await _events(session, (spec.started,), since),
-        "succeeded": await _events(session, spec.succeeded, since, *runs),
-        "failed": await _events(session, (spec.failed,), since, *runs),
+        "started": started,
+        "succeeded": succeeded_runs,
+        "failed": failed_runs,
         "spends": int(spend_row.spends),
         "spenders": int(spend_row.spenders),
         "no_credits_api": await _events(session, (spec.no_credits,), since),

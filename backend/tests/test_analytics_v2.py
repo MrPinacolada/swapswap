@@ -1373,6 +1373,7 @@ MOBILE_PAYLOADS += [
     ("client:wardrobe_half", {"half": "shop"}),
     ("client:wardrobe_missing_shown", None),
     ("client:wardrobe_missing_tap", None),
+    ("client:look_missing_tap", {"group": "FOOTWEAR"}),
     ("client:wardrobe_ladder_tap", None),
     ("client:wardrobe_compose_start", {"from": "item"}),
     ("client:shop_go_sheet", {"surface": "feed2"}),

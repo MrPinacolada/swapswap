@@ -158,6 +158,10 @@ async def test_paid_report_people_windows_packs(
     await _events(sm, "tryon_succeeded", 4)
     await _events(sm, "tryon_failed", 1)
     await _events(sm, "tryon_no_credits", 2)
+    # 2.0 (сверка 26.10): фоновая примерка вещи — те же «начато / готово / ошибка».
+    await _events(sm, "client:tryon_bg_start", 3, {"surface": "feed"})
+    await _events(sm, "tryon_bg_done", 2, {"surface": "feed", "outcome": "ok"})
+    await _events(sm, "tryon_bg_done", 1, {"surface": "feed", "outcome": "refunded"})
     await _events(
         sm,
         "client:paywall",
@@ -233,7 +237,7 @@ async def test_paid_report_people_windows_packs(
 
     w7, w30, wall = tryon["windows"]
     assert (w7["days"], w30["days"], wall["days"]) == (7, 30, None)
-    assert (w7["started"], w7["succeeded"], w7["failed"], w7["no_credits_api"]) == (5, 4, 1, 2)
+    assert (w7["started"], w7["succeeded"], w7["failed"], w7["no_credits_api"]) == (8, 6, 2, 2)
     assert (w7["spends"], w7["spenders"]) == (9, 3)  # A 4, B 2, C 4−1
     assert (w7["paywall_shown_android"], w7["zero_screen_ios"]) == (4, 1)
     assert w7["paywall_with_cassa"] == 3, "экран без пакетов кассой не считается"

@@ -3,7 +3,7 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Updates from 'expo-updates';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Clipboard,
   Linking,
@@ -33,6 +33,7 @@ import { Screen } from '../../components/ui/Screen';
 import type { ModelPhotoHandle } from '../../components/wardrobe/ModelPhotoSheet';
 import { ModelPhotoSheet } from '../../components/wardrobe/ModelPhotoSheet';
 import { accessLine, nextLine, tryonsLeft } from '../../lib/access';
+import { track } from '../../lib/telemetry';
 import { openAccess } from '../../lib/accessOpen';
 import { pluralRu } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
@@ -178,6 +179,24 @@ export function Profile2Screen() {
   const hasPhoto = photoUri != null;
   const paid = access != null && access.plan !== 'free';
   const showAccess = access != null && (paid || access.access_on);
+
+  // Счётчик примерок в 2.0 виден только здесь, в строке доступа: раз на заход в профиль (сверка
+  // 26.10, раздел E; событие волны 0 `tryon_counter_shown`).
+  const counterNoted = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      counterNoted.current = false;
+    }, []),
+  );
+  useEffect(() => {
+    if (!paid || !access || counterNoted.current) return;
+    counterNoted.current = true;
+    track('client:tryon_counter_shown', {
+      left: Math.min(tryonsLeft(access) ?? 0, 1000),
+      total: Math.min(access.tryon_total + access.tryon_wallet, 1000),
+      surface: 'profile',
+    });
+  }, [paid, access]);
 
   const onToggleDaily = useCallback(
     (on: boolean) => {

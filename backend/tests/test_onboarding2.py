@@ -69,7 +69,7 @@ class _Checker:
     def __init__(self, *results: BodyCheck) -> None:
         self.results = list(results)
 
-    async def check(self, *, image: bytes, mime: str) -> BodyCheck:
+    async def check(self, *, image: bytes, mime: str, face: bool = False) -> BodyCheck:
         return self.results.pop(0) if len(self.results) > 1 else self.results[0]
 
 

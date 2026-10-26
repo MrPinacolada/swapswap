@@ -242,16 +242,17 @@ class HiggsfieldProvider:
             raise ImageError("unknown_model")
         return build(req, urls)
 
-    async def _ref_url(self, client: httpx.AsyncClient, ref: RefImage) -> str:
-        """Наш файл → ссылка в их хранилище, один раз на 12 ч (кэш в Valkey по хэшу файла)."""
+    async def _ref_url(self, client: httpx.AsyncClient, ref: RefImage) -> tuple[str, bool]:
+        """Наш файл → ссылка в их хранилище, один раз на 12 ч (кэш в Valkey по хэшу файла).
+        Второе — ссылка взята из кэша (могла протухнуть у них)."""
         if ref.url:
-            return ref.url
+            return ref.url, False
         key = f"mood:refs:{ref.sha}"
         if self.redis is not None:
             try:
                 cached = await self.redis.get(key)
                 if cached:
-                    return cached.decode() if isinstance(cached, bytes) else str(cached)
+                    return (cached.decode() if isinstance(cached, bytes) else str(cached)), True
             except Exception:  # noqa: BLE001 — кэш, не правда
                 _log.debug("mood ref cache read failed", exc_info=True)
         resp = await client.post(
@@ -278,10 +279,25 @@ class HiggsfieldProvider:
                 await self.redis.set(key, url, ex=REF_URL_TTL_SEC)
             except Exception:  # noqa: BLE001
                 _log.debug("mood ref cache write failed", exc_info=True)
-        return url
+        return url, False
 
-    async def _urls(self, client: httpx.AsyncClient, req: DrawRequest) -> list[str]:
-        return [await self._ref_url(client, r) for r in req.refs]
+    async def _urls(self, client: httpx.AsyncClient, req: DrawRequest) -> tuple[list[str], bool]:
+        """Ссылки референсов и признак «хоть одна — из кэша»."""
+        got = [await self._ref_url(client, r) for r in req.refs]
+        return [u for u, _hit in got], any(hit for _u, hit in got)
+
+    async def _forget_refs(self, req: DrawRequest) -> bool:
+        """Сбросить кэш ссылок на залитые референсы. True — было что сбрасывать: тогда отказ
+        «bad_input» мог быть из-за протухшей у них ссылки, и есть смысл залить заново."""
+        if self.redis is None:
+            return False
+        keys = [f"mood:refs:{r.sha}" for r in req.refs if not r.url]
+        if not keys:
+            return False
+        try:
+            return bool(await self.redis.delete(*keys))
+        except Exception:  # noqa: BLE001 — кэш, не правда
+            return False
 
     async def estimate(self, req: DrawRequest) -> int:
         """Цена до запуска (`POST /estimate/<model>`), кэш на сутки по модели, разрешению и
@@ -311,9 +327,20 @@ class HiggsfieldProvider:
     async def draw(self, req: DrawRequest) -> DrawResult:
         timeout = float(self.timeout_sec)
         async with self.client_factory(60.0) as client:
-            urls = await self._urls(client, req)
+            urls, from_cache = await self._urls(client, req)
             body = self._input(req, urls)
-            request_id, status, cancel_url = await self._submit(client, body, req.idem_key)
+            try:
+                request_id, status, cancel_url = await self._submit(client, body, req.idem_key)
+            except ImageError as exc:
+                # 422 на запуске при ссылках из кэша — скорее всего, у них истёк залитый снимок
+                # (срок хранения они не называют, сверка 26.10): заливаем заново, один повтор.
+                if exc.reason != "bad_input" or not from_cache or not await self._forget_refs(req):
+                    raise
+                urls, _ = await self._urls(client, req)
+                body = self._input(req, urls)
+                request_id, status, cancel_url = await self._submit(
+                    client, body, f"{req.idem_key}:refs"
+                )
             cost = await self.estimate(req)
             deadline = self.clock() + timeout
             data: Mapping[str, Any] = {}

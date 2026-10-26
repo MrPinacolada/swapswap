@@ -348,9 +348,7 @@ async def rollup_daily(sm: async_sessionmaker[AsyncSession], *, days: int) -> in
         return len(merged)
 
 
-async def cleanup_clicks(
-    sm: async_sessionmaker[AsyncSession], *, days: int | None = None
-) -> int:
+async def cleanup_clicks(sm: async_sessionmaker[AsyncSession], *, days: int | None = None) -> int:
     """Физическая чистка кликов старше окна. Возвращает число строк.
 
     Окно берётся из настроек (`acquisition_clicks_retention_days`, P5.1): срок в коде и срок в

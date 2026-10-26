@@ -248,17 +248,18 @@ async def _face_ref(
 
 FACE_CHECK_TTL_SEC = 30 * 86_400
 #: Причины проверки снимка, при которых её фото в генерацию не уходит (гейт legal 22.10).
-FACE_BLOCK = frozenset({"child", "many", "none", "refused"})
+FACE_BLOCK = frozenset({"child", "many", "none", "refused", "face"})
 
 
 async def _face_check(
     settings: Settings, storage: StorageProvider, redis: Redis, key: str
 ) -> str | None:
-    """Проверка снимка перед отправкой (2.5): один человек, не ребёнок. → причина отказа или
-    `None`. Вердикт модели кэшируется на 30 дней по ключу снимка. Сверки лиц нет."""
+    """Проверка снимка перед отправкой (2.5): один человек, не ребёнок, лицо видно (сверка 26.10).
+    → причина отказа или `None`. Вердикт модели кэшируется на 30 дней по ключу снимка. Сверки лиц
+    нет: «видно ли лицо» — не «чьё лицо»."""
     from app.services.body_photo_check import make_body_check_provider
 
-    cache = f"mood:facecheck2:{hashlib.sha256(key.encode()).hexdigest()[:24]}"
+    cache = f"mood:facecheck3:{hashlib.sha256(key.encode()).hexdigest()[:24]}"
     with contextlib.suppress(Exception):
         hit = await redis.get(cache)
         if hit is not None:
@@ -266,10 +267,14 @@ async def _face_check(
             return val or None
     try:
         raw = await storage.get(key)
-        verdict = await make_body_check_provider(settings).check(image=raw, mime="image/jpeg")
+        verdict = await make_body_check_provider(settings).check(
+            image=raw, mime="image/jpeg", face=True
+        )
     except Exception:  # noqa: BLE001 — нет снимка или проверки: фото не уходит
         return "unchecked"
-    if verdict.check != "done":
+    if verdict.check != "done" or (not verdict.ok and not verdict.reasons):
+        # «Не годится» без причины из закрытого списка — модель что-то увидела, но не назвала:
+        # такое фото не уходит, и вердикт не кэшируется (security 26.10, M-2).
         # Проверки не было (сбой Anthropic, кончились кредиты, выключатель): непроверенный снимок
         # не уходит, и пропуск не кэшируется — следующая сборка проверит заново (security H-1).
         return "unchecked"

@@ -37,6 +37,7 @@ import { PhotoViewer } from '../../components/ui/PhotoViewer';
 import { LookStage } from '../../components/wardrobe/LookStage';
 import { haptics } from '../../lib/haptics';
 import { shareImageFile } from '../../lib/nativeSharing';
+import { track } from '../../lib/telemetry';
 import { reportLookImage } from '../../lib/reportImage';
 import { originLine } from '../../lib/wardrobe2';
 import type { RootStackParamList } from '../../navigation/types';
@@ -44,7 +45,7 @@ import { confirmDialog } from '../../store/dialog';
 import { anchoredMenu } from '../../store/menu';
 import { useToast } from '../../store/toast';
 import { color, font } from '../../theme';
-import type { Look, WardrobeItem } from '../../types/wardrobe';
+import type { Look, LookMissing, WardrobeItem } from '../../types/wardrobe';
 import { isCutout } from '../today/ItemsGrid';
 import { ItemCard2Sheet, type ItemCard2Handle } from './ItemCard2Sheet';
 
@@ -133,6 +134,31 @@ export function LookCard2Screen() {
         return;
       }
       itemSheet.current?.open(it);
+    },
+    [nav],
+  );
+
+  // C15 (правило §27): слота нет — лента 13к с опорой на её вещь образа, уход в магазин — `look_card`.
+  const openMissing = useCallback(
+    (m: LookMissing | null | undefined) => {
+      if (!m) return;
+      haptics.tick();
+      track('client:look_missing_tap', { group: m.group_key });
+      nav.navigate('Tabs', {
+        screen: 'Shops',
+        params: {
+          query: {
+            anchorId: m.anchor_id,
+            groups: [m.group_key],
+            title: m.query,
+            reasonTitle: 'К твоему образу',
+            reasonSub: 'этого не хватало',
+            anchorPhoto: m.anchor_photo ?? undefined,
+            seq: Date.now(),
+            origin: 'look_card',
+          },
+        },
+      });
     },
     [nav],
   );
@@ -235,6 +261,23 @@ export function LookCard2Screen() {
             </Pressable>
           );
         })}
+        {look?.missing ? (
+          <Pressable
+            onPress={() => openMissing(look.missing)}
+            accessibilityRole="button"
+            accessibilityLabel={`${look.missing.title}, ${look.missing.where}`}
+            style={({ pressed }) => [styles.row, styles.rowLast, pressed && styles.pressed]}
+          >
+            <View style={[styles.thumb, styles.thumbDashed]} />
+            <View style={styles.rowText}>
+              <Text style={styles.rowTitle} numberOfLines={1}>
+                {look.missing.title}
+              </Text>
+              <Text style={styles.rowSub}>{look.missing.where}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={color.muted} />
+          </Pressable>
+        ) : null}
       </ScrollView>
 
       <ItemCard2Sheet
@@ -357,6 +400,9 @@ const styles = StyleSheet.create({
     borderBottomColor: color.line,
   },
   thumb: { width: 40, height: 48, padding: 3, borderRadius: 8, backgroundColor: color.bg, overflow: 'hidden' },
+  // Холст 11г: пустое место пунктиром 1.5 цвета подписи.
+  thumbDashed: { backgroundColor: 'transparent', borderWidth: 1.5, borderStyle: 'dashed', borderColor: color.muted },
+  rowLast: { borderBottomWidth: 0 },
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: color.ink },
   rowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },

@@ -146,9 +146,7 @@ def is_quiet(settings: Settings, city: str | None, *, now: datetime | None = Non
     return h >= start or h < end
 
 
-def quiet_seconds_left(
-    settings: Settings, city: str | None, *, now: datetime | None = None
-) -> int:
+def quiet_seconds_left(settings: Settings, city: str | None, *, now: datetime | None = None) -> int:
     """Секунд до конца тихого окна для этого города; 0 — окно не активно.
 
     Нужно вызывающему, а не самой доставке: тихие часы ОТБРАСЫВАЮТ пуш (решение владельца,

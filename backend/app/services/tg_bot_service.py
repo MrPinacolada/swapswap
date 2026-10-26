@@ -239,6 +239,11 @@ async def issue_link_token(
     непрозрачный токен. После привязки бот сразу присылает тарифы по этому поводу."""
     _guard(s)
     if not await redis.set(f"tg:linkcd:{user_id}", "1", ex=_LINK_COOLDOWN_SEC, nx=True):
+        # Второе нажатие в окне кулдауна (iOS: вернулась и нажала снова) — та же ссылка, а не
+        # отказ «бот недоступен» (сверка 26.10, раздел F). Новой ссылки и строки в капе нет.
+        last = await redis.get(f"tg:linklast:{user_id}")
+        if last:
+            return last.decode() if isinstance(last, bytes) else str(last)
         raise TgRateLimited()
     day_key = f"tg:linkreq:{user_id}"
     await redis.set(day_key, 0, ex=_DAY_SEC, nx=True)
@@ -247,7 +252,9 @@ async def issue_link_token(
     token = secrets.token_urlsafe(24)
     value = f"{user_id}:{trigger}" if trigger in access.OFFER_TRIGGERS else str(user_id)
     await redis.set(f"tg:link:{token}", value, ex=_LINK_TTL_SEC)
-    return f"https://t.me/{s.tg_bot_username}?start=link_{token}"
+    url = f"https://t.me/{s.tg_bot_username}?start=link_{token}"
+    await redis.set(f"tg:linklast:{user_id}", url, ex=_LINK_COOLDOWN_SEC)
+    return url
 
 
 async def get_link(session: AsyncSession, user_id: int) -> TelegramLink | None:
@@ -850,6 +857,9 @@ async def _handle_link(
         return "tg_link_expired"
     uid_s, _, trig = (raw.decode() if isinstance(raw, bytes) else str(raw)).partition(":")
     user_id = int(uid_s)
+    # Ссылка сожжена — повтор нажатия в кулдауне не должен отдать её снова (security 26.10, L-2).
+    with contextlib.suppress(Exception):
+        await redis.delete(f"tg:linklast:{user_id}")
     # Старые токены (без повода) живут ещё 10 минут после выката — формат принимается оба.
     trigger = trig if trig in access.OFFER_TRIGGERS else None
     # Чат уже связан с ДРУГИМ аккаунтом → молча не перекладываем (security 23.10, H-3). Иначе
@@ -1123,10 +1133,17 @@ async def _handle_balance(
             if view.plan == "free" or view.ends_at is None
             else f"Доступ: {access.plan_name(view.plan)} до {access.day_month(view.ends_at)}\n\n"
         )
+    # Пакеты примерки образа в 2.0 не продаются: строка — только тем, у кого остаток с прежних
+    # покупок (сверка 26.10, раздел F).
+    look_line = (
+        f"\nПримерки образа: {look_balance}\n\n"
+        "Образ — примерка нескольких вещей сразу, целым комплектом."
+        if look_balance > 0
+        else ""
+    )
     line = (
         f"Аккаунт SWAP {billing_service.account_mask(phone)}\n\n{status}"
-        f"Твой баланс\n\nПримерки вещи: {balance}\nПримерки образа: {look_balance}\n\n"
-        "Образ — примерка нескольких вещей сразу, целым комплектом."
+        f"Твой баланс\n\nПримерки вещи: {balance}{look_line}"
     )
     if show_packages and s.billing_enabled and s.yookassa_shop_id:
         kb = _packages_kb(s)
@@ -1161,9 +1178,11 @@ async def _handle_offer_button(
     if link is None:
         await _send(s, chat_id, "Чат не привязан. Открой приложение SWAP.")
         return None
-    if await _offer_once(redis, link.user_id, trigger) and not await send_offer(
-        sm, s, link.user_id, chat_id, trigger
-    ):
+    if not await _offer_once(redis, link.user_id, trigger):
+        # Тарифы по этому поводу уже присылали — нажатие не должно молчать (сверка 26.10, F).
+        await _send(s, chat_id, "Тарифы — в сообщении выше.")
+        return None
+    if not await send_offer(sm, s, link.user_id, chat_id, trigger):
         await _send(s, chat_id, "Сейчас продлить нечего: следующий срок уже оплачен.")
     return None
 

@@ -250,7 +250,7 @@ export function AccessScreen() {
     before.current = accessStamp(fresh ?? features);
     try {
       useAccess.getState().awaitPayment();
-      await startPurchase(choice.product.key);
+      await startPurchase(choice.product.key, trigger);
       setStage('idle');
     } catch (e) {
       useAccess.getState().clearAwait();

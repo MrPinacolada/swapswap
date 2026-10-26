@@ -81,6 +81,7 @@ describe('тексты', () => {
   it('почему без её фото', () => {
     expect(faceSkipText(null)).toBeNull();
     expect(faceSkipText('child')).toContain('ребёнок');
+    expect(faceSkipText('face')).toContain('не видно лица');
     expect(faceSkipText('many')).toContain('не только ты');
     expect(faceSkipText('none')).toContain('не получилось проверить');
   });

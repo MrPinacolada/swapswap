@@ -21,7 +21,6 @@ from app.services import fit_service, geo, stars_card
 router = APIRouter(tags=["fit"])
 
 
-
 class FitPatchIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

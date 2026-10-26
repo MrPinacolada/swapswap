@@ -413,9 +413,7 @@ async def home(
     own = agg.own_live_total
     looks_total = (
         await session.scalar(
-            select(func.count())
-            .select_from(Look)
-            .where(*look_service.shelf_where(user.id))
+            select(func.count()).select_from(Look).where(*look_service.shelf_where(user.id))
         )
     ) or 0
     shop_count = (
