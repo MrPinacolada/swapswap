@@ -330,7 +330,21 @@ def render_preview() -> None:
     )
 
 
+def render_appstore_65() -> None:
+    """App Store не принял 1320×2868 у этой карточки (владелец 27.10); принятые прежде кадры —
+    слот 6.5″ 1284×2778. Тот же слайд, уменьшенный (аспект отличается на 0,4 %, на глаз не виден)."""
+    out = OUT["appstore"] / "6.5"
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*.png"):
+        old.unlink()
+    for slide in SLIDES:
+        im = render_slide("appstore", slide).resize((1284, 2778), Image.LANCZOS)
+        im.save(out / f"{slide['name']}.png")
+    print(f"✓ appstore 6.5: {len(SLIDES)} слайдов → {out.relative_to(HERE)}")
+
+
 if __name__ == "__main__":
     render_set("appstore")
+    render_appstore_65()
     render_set("play")
     render_preview()
