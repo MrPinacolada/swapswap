@@ -227,7 +227,14 @@
         color: #272128;
       }
       #boot b + b { color: #a8425f; margin-left: 0.16em; }
+      /* Главная-лента (28.10) ночная: пудровый кадр перед ней мигал бы светлым. */
+      html.boot-night #boot { background: #0f0b0f; }
+      html.boot-night #boot b { color: #f4efe4; }
+      html.boot-night #boot b + b { color: #d2718e; }
     </style>
+    <script>
+      if (location.pathname === '/') document.documentElement.classList.add('boot-night')
+    </script>
   </head>
   <body>
     <!-- Пиксели для посетителей с выключенным JS. Адрес страницы счётчик берёт ЗДЕСЬ не из

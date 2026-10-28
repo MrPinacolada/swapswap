@@ -157,7 +157,7 @@ mypy, ни CI — потому что искать их было некому.
 | Mobile | React Native 0.85 + Expo SDK 56, dev-client (Expo Go не подходит: нативные MapKit и AppMetrica) |
 | Сборки | EAS Build локально (`eas build --local`): AAB в Google Play, iOS в App Store / TestFlight, APK (профиль `preview`) — запасной путь: кнопка на лендинге появляется при заданном `VITE_APK_URL` (в репозитории лежит 0.1.0 от 29.07) |
 | OTA | EAS Update (CDN Expo), `runtimeVersion = appVersion`, без подписи; процедура — [docs/operations/releasing.md](docs/operations/releasing.md) |
-| Лендинг | Vue 3 SPA + Vite: главная Shop-first, цены и оплата доступа и примерок (`/pricing`, `/pay`), анкета `/mood`, реферальная страница; `/darom` и `/zaberem` — 301 на главную |
+| Лендинг | Vue 3 SPA + Vite: главная-лента 2.0 (28.10, одна кнопка установки → `/get`, он разводит по устройству), цены и оплата доступа и примерок (`/pricing`, `/pay`), реферальная страница; `/darom`, `/zaberem`, `/mood` — 301 на главную |
 | Админка | Vue 3 SPA + Vite: внутренняя CRM (D-49/D-50, учётки D-139) |
 | Хранилище фото | Timeweb Cloud Storage (S3, РФ-резидент), minio в dev (D-06); раздача через прокси `uploads.` |
 | Гео | Геолокация устройства → ближайший из 31 города; без разрешения — ручной выбор города. Город нужен погоде образа дня и ранжированию магазинов. Карта Yandex MapKit оставлена на будущее, без точек вещей |
@@ -223,7 +223,7 @@ swapswap/
 │       ├── screens/             # today, wardrobe2, shop2, style, stylist, access, profile, auth, onboarding2, consent, events, feedback, legal
 │       ├── components/          # карточки ленты магазинов, шторки, ui-примитивы (через impeccable)
 │       └── api/ · store/ (zustand) · ws/ · lib/ · types/ · theme.ts
-├── frontend-landing/            # Vue 3 + Vite (pnpm): Home, GetApp, OpenApp, Legal, DeleteAccount, Pricing, Pay, PaySuccess, ReferralInvite, Moodboard; секции главной — src/components/home/
+├── frontend-landing/            # Vue 3 + Vite (pnpm): Home, GetApp, OpenApp, Legal, DeleteAccount, Pricing, Pay, PaySuccess, ReferralInvite; главная-лента целиком в pages/HomePage.vue
 ├── frontend-admin/              # Vue 3 + Vite (npm, :5174): страницы CRM
 ├── scripts/                     # preflight.sh, check_prices.py
 ├── ops/                         # loki.yml, promtail.yml (эталон; на проде — копии в Coolify)
@@ -255,7 +255,7 @@ swapswap/
 - `Category` — `key`, `name`, `group_key` (атомарные подкатегории D-44), `size_scale` (D-52): каталог Shop и Шкафа.
 - Шкаф — `WardrobeItem`, `Look`, `LookItem`, `WardrobeCustomCategory`, `WardrobeDrawerPref`; `TryOnResult`, `RenderCache`.
 - Деньги и доступ — `Payment`, `TryonCredit` (журнал кредитов), `AccessPeriod` (оплаченные сроки доступа, m18–m19), `FreeGrant` (что номер уже получил бесплатно, ключ — HMAC номера).
-- Нить и стиль — `StylistMessage`, `StylistMemory`, `StylistReport`, `StyleProfile`; мудборд — `MoodBuild`, `MoodReport`, `MoodboardApplication` (анкета `/mood`).
+- Нить и стиль — `StylistMessage`, `StylistMemory`, `StylistReport`, `StyleProfile`; мудборд — `MoodBuild`, `MoodReport`, `MoodboardApplication` (анкета `/mood`, на лендинге снята 28.10; ручки бэка за флагом).
 - Shop — `ShopStore`, `ShopProduct`, `ShopSku`, `ShopCategoryMap`, `ShopFavorite`, `ShopSwipeLeft`, `ShopOutClick` (без человека, только `subid`), `ShopOutIntent` (человек без товара, сутки), `ShopInteraction`, `ShopView` ([docs/architecture/shop.md](docs/architecture/shop.md)); вкус — `UserCategoryTaste` / `UserStoreTaste` / `UserFeatureTaste`.
 - `Event` (D-49, **admin-only** анонс офлайн-события) — `title`, `description?`, `city` (таргет), `address` + `lat` / `lon` (точные: публичная площадка), `starts_at` / `ends_at`, `cover_image?`, `status`, `created_by` → модератор. `EventSeen` — server-side seen-state: первый показ полноэкранный, потом плашка.
 - Прочее — `DeviceToken`, `TelegramLink`, `Referral`, `AnalyticsEvent`, `Feedback`, `UserConsent`, учётки и аудит CRM. `DaromItemTransfer` / `DaromPurgeKey` — журнал переноса вещей Даром в Шкаф (m20), строки удаляет ретеншн через 30 дней.

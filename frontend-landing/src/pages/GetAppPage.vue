@@ -1,41 +1,45 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { detectPlatform } from '../lib/device'
 import { APP_STORE_READY, GOOGLE_PLAY_READY, appStoreUrl, playUrl } from '../lib/stores'
 import { reachDownloadGoal } from '../lib/analytics'
 import { sendAcquisition } from '../lib/acquisition'
+import { SOCIALS } from '../data/socials'
 
 /**
- * /get — посадочная QR-кода «с компа на телефон»: человек видит сайт на десктопе, сканирует
- * QR, попадает сюда УЖЕ С ТЕЛЕФОНА — и здесь по userAgent решается, куда его вести:
+ * /get — единственная точка установки (owner 28.10): сюда ведут и QR «с компа на телефон», и
+ * кнопка «Скачать приложение» на главной (`?from=home`). По userAgent решается, куда вести:
  *   iOS     → App Store (авто-редирект + ручная кнопка на случай, если браузер съел переход);
+ *             пока версии в App Store нет — экран «скоро» здесь же. На главную отсюда НЕ уводим:
+ *             её кнопка ведёт сюда же, и человек ходил бы по кругу;
  *   Android → Google Play, тем же приёмом (с 2026-08-31, когда стор доехал до прода);
- *   телефон без живого стора своей ОС → #download на главной. ⚠️ #download — это финальный
- *             экран с кнопками (HomeCta), НЕ секция установки (у той id="install"): ux-гейт
- *             2026-08-12 специально фиксирует, потому что интуиция ведёт в обратную сторону;
- *   десктоп → туда же, на #download: там кнопки сторов и QR (owner 2026-10-02). Раньше здесь был
- *             промежуточный экран «Эта ссылка для телефона» с кнопкой на тот же #download, то
- *             есть лишний клик для человека, который набрал адрес с листовки на компе.
+ *   десктоп → финальная карточка главной (#download), рядом QR в панели слева (owner 2026-10-02).
  *
  * Симметрия iOS/Android появилась не сразу: всю альфу у Android не было стора, и ветка просто
  * роняла телефон на #download. Это пережило публикацию в Play и читалось как «QR не работает»
  * (репорт владельца с Android, 2026-08-31) — телефон приезжал на лендинг вместо магазина.
  */
+const route = useRoute()
 const router = useRouter()
-const state = ref<'detecting' | 'ios' | 'android'>('detecting')
+const state = ref<'detecting' | 'ios' | 'ios-soon' | 'android'>('detecting')
+
+// Кнопка главной или скан QR: в метках трекера это разные каналы (lib/acquisition.ts).
+const fromHome = route.query.from === 'home'
 
 // Play-ссылка с меткой источника установки (P1, code-fixes.md §1.2). Одно значение на обе точки
 // ухода - авто-редирект и ручную кнопку: разъехаться им нельзя, это один и тот же переход.
 // Мост `swap.utm` наполнен в main.ts до монтирования, считаем один раз на setup.
-const playHref = playUrl('get')
-const appStoreHref = appStoreUrl('get')
+const playHref = playUrl(fromHome ? 'cta' : 'get')
+const appStoreHref = appStoreUrl(fromHome ? 'cta' : 'get')
+const telegram = SOCIALS.find((s) => s.id === 'tg')?.url
 
 onMounted(() => {
   const p = detectPlatform()
   // Приземление QR — это и есть «клик» офлайн-канала: шлём с UTM из URL (captureUtm в main.ts
   // уже положил их в sessionStorage) до любых редиректов. keepalive переживает уход в стор.
-  sendAcquisition(`get_${p}`)
+  // С кнопки главной клик уже уходит ниже, в reachDownloadGoal: второй записью он задвоился бы.
+  if (!fromHome) sendAcquisition(`get_${p}`)
   if (p === 'ios' && APP_STORE_READY) {
     state.value = 'ios'
     // Авто-редирект и есть «пошёл ставить» — считаем как клик по бейджу App Store, иначе
@@ -45,15 +49,17 @@ onMounted(() => {
     window.setTimeout(() => window.location.replace(appStoreHref), 400)
     return
   }
+  if (p === 'ios') {
+    state.value = 'ios-soon'
+    return
+  }
   if (p === 'android' && GOOGLE_PLAY_READY) {
     state.value = 'android'
     reachDownloadGoal('download_google_play')
     window.setTimeout(() => window.location.replace(playHref), 400)
     return
   }
-  // Десктоп и телефон, у которого стор своей ОС ещё не прописан (на лендинге там честное «Скоро
-  // в …»): финальный экран главной с кнопками сторов и QR. Остаёмся в SPA: цели скачивания
-  // срабатывают на самих кнопках, приземление голом не считаем.
+  // Десктоп (и Android без прописанного стора): финальная карточка главной, QR рядом. Остаёмся в SPA.
   void router.replace({ path: '/', hash: '#download' })
 })
 </script>
@@ -64,12 +70,17 @@ onMounted(() => {
       <h1 class="get__title">Открываем App&nbsp;Store…</h1>
       <a class="btn btn--primary" :href="appStoreHref" rel="noopener">Открыть App Store</a>
     </template>
+    <!-- Версия для iPhone ещё не в App Store: срока не обещаем (гейт текстов 28.10). Как только
+         владелец пропишет VITE_APP_STORE_URL, эта же ссылка начнёт открывать App Store сама. -->
+    <template v-else-if="state === 'ios-soon'">
+      <h1 class="get__title">SWAP в App&nbsp;Store скоро</h1>
+      <p class="get__text">Версия для iPhone на проверке у Apple. Как только она выйдет, эта ссылка откроет App&nbsp;Store.</p>
+      <a v-if="telegram" class="btn btn--primary" :href="telegram" target="_blank" rel="noopener noreferrer">Образ дня в Telegram</a>
+      <router-link class="get__alt" to="/">На главную</router-link>
+    </template>
     <template v-else-if="state === 'android'">
       <h1 class="get__title">Открываем Google&nbsp;Play…</h1>
       <a class="btn btn--primary" :href="playHref" rel="noopener">Открыть Google Play</a>
-      <!-- Телефон без Google-сервисов упрётся в пустой Play и вернётся сюда по «назад» —
-           тогда эта строка единственное, что уводит его на рабочий путь. -->
-      <router-link class="get__alt" to="/#download">Нет Google Play? Скачать APK напрямую</router-link>
     </template>
   </main>
 </template>
@@ -85,6 +96,7 @@ onMounted(() => {
   text-align: center;
 }
 .get__title { font-size: var(--step-2); }
+.get__text { max-width: 32ch; color: var(--muted); }
 .get__alt {
   font-size: var(--step--1);
   font-weight: 600;

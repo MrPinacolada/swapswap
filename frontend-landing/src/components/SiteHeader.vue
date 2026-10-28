@@ -1,22 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandMark from './BrandMark.vue'
 import SocialLinks from './SocialLinks.vue'
 
 const route = useRoute()
 
-// Анкета «Твой мудборд» (/mood) держит одно действие: длинная форма, и «Скачать» с якорями в
-// шапке уводили бы из неё. Логотип остаётся: куда человек попал и кто мы — вопрос доверия, а не
-// навигации.
-const focused = computed(() => route.path === '/mood')
-
-// Шапка подстраниц; у главной своя. Якоря ведут в разделы главной.
+// Шапка подстраниц; у главной своя. Якоря ведут в карточки ленты на главной (28.10).
 const links = [
-  { hash: '#feeds', label: 'Ленты' },
-  { hash: '#how', label: 'Как' },
-  { hash: '#why', label: 'Зачем' },
-  { hash: '#faq', label: 'Вопросы' },
+  { to: { path: '/', hash: '#c2' }, label: 'Магазины' },
+  { to: { path: '/', hash: '#c3' }, label: 'Примерка' },
+  { to: { path: '/', hash: '#c5' }, label: 'ИИ-стилист' },
+  { to: { path: '/pricing' }, label: 'Цены' },
 ]
 
 // Section anchors live on the home page only; router-links with a hash work from
@@ -36,17 +30,14 @@ function onBrandClick(e: MouseEvent) {
       <RouterLink to="/" class="hdr__brand" aria-label="SWAPSWAP, на главную" @click="onBrandClick">
         <BrandMark />
       </RouterLink>
-      <nav v-if="!focused" class="hdr__nav" aria-label="Основная навигация">
-        <RouterLink v-for="l in links" :key="l.hash" :to="{ path: '/', hash: l.hash }">{{ l.label }}</RouterLink>
+      <nav class="hdr__nav" aria-label="Основная навигация">
+        <RouterLink v-for="l in links" :key="l.label" :to="l.to">{{ l.label }}</RouterLink>
       </nav>
       <!-- Дубль соцсетей вверху (owner 2026-08-27): в футере их не находили. На мобиле шапка
            и так пустая (нав и CTA скрыты) — чипы дают соцсетям видимость с первого экрана. -->
-      <SocialLinks v-if="!focused" variant="icons" class="hdr__soc" />
-      <RouterLink
-        v-if="!focused"
-        :to="{ path: '/', hash: '#download' }"
-        class="btn btn--primary hdr__cta"
-      >
+      <SocialLinks variant="icons" class="hdr__soc" />
+      <!-- Одна установка на весь сайт: /get сам смотрит на устройство (owner 28.10). -->
+      <RouterLink :to="{ path: '/get', query: { from: 'home' } }" class="btn btn--primary hdr__cta">
         Скачать
       </RouterLink>
     </div>
@@ -83,8 +74,8 @@ function onBrandClick(e: MouseEvent) {
   .hdr__nav { display: inline-flex; margin-right: 0.5rem; }
 }
 @media (max-width: 520px) {
-  /* На мобиле «Скачать» в шапке прячем: хиро-кнопка видна с первого экрана, и вторая CTA
-     рядом дала бы тот же дубль, за который owner 2026-08-27 снёс нижний фикс-док. */
+  /* На узком экране «Скачать» в шапке не помещается рядом с вордмарком и соцсетями; на
+     подстраницах (документы, цены, оплата) установка не главное действие. */
   .hdr__cta { display: none; }
 }
 </style>

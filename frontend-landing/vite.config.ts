@@ -1,6 +1,5 @@
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import art from './src/assets/art/art.json'
 import { MAIN_SEO, type PageSeo } from './src/lib/mainSeo'
 
 /**
@@ -40,42 +39,30 @@ function mainSeo(): Plugin {
 }
 
 /**
- * Прелоад картинки героя главной прямо из index.html (концепт 2026-09-26).
+ * Прелоад первого кадра главной (образ на сегодня, 28.10) прямо из index.html.
  *
- * Без него картинка героя начинает качаться только после того, как скачался и выполнился весь
- * бандл: <img> рисует Vue. С ним запрос уходит, как только разобран <head>, параллельно с
- * бандлом, и к концу сплэша кадр уже в кэше. Приоритет у прелоада обычный для картинок (низкий):
- * бандл важнее — без него страницы нет вовсе, и делить с ним канал поровну нельзя.
+ * Без него кадр начинает качаться только после того, как скачался и выполнился весь бандл: <img>
+ * рисует Vue. С ним запрос уходит, как только разобран <head>, параллельно с бандлом.
  *
- * Скрипт, а не <link> в разметке: index.html один на все маршруты, а героя надо тянуть только
- * на главной (на /i/<токен> из мессенджера лишние 100 КБ — это чужой трафик и медленнее страница).
- * Хэшированные имена файлов известны только после сборки, поэтому тег собирается здесь, из того
- * же манифеста, что и <picture> в ArtImage.vue: srcset, sizes и медиа-условие совпадают, и браузер
- * берёт из кэша ровно тот файл, который выберет <picture>. type=image/avif: браузер без AVIF
- * прелоад пропустит и возьмёт WebP сам, когда дойдёт до картинки.
+ * Скрипт, а не <link> в разметке: index.html один на все маршруты, а кадр нужен только главной
+ * (на /i/<токен> из мессенджера лишние 40 КБ — это чужой трафик и медленнее страница).
+ * Хэшированное имя файла известно только после сборки, поэтому тег собирается здесь.
  */
 function heroPreload(): Plugin {
+  const HERO = '/assets/feed/look-100.webp'
   return {
     name: 'swap-hero-preload',
     apply: 'build',
     transformIndexHtml: {
       order: 'post',
       handler(_html, ctx) {
-        const hero = art['hero-swap']
-        const assets = Object.values(ctx.bundle ?? {}).filter((f) => f.type === 'asset')
-        const url = (file: string): string => {
-          const hit = assets.find((a) => (a.originalFileNames ?? []).some((n) => n.endsWith(`/assets/art/${file}`)))
-          if (!hit) throw new Error(`hero preload: ${file} нет в бандле`)
-          return `/${hit.fileName}`
-        }
-        const srcset = hero.widths.map((w: number) => `${url(`hero-swap-${w}.avif`)} ${w}w`).join(', ')
-        const mobile = url('hero-swap-m.avif')
+        const hit = Object.values(ctx.bundle ?? {}).find(
+          (f) => f.type === 'asset' && (f.originalFileNames ?? []).some((n) => n.endsWith(HERO)),
+        )
+        if (!hit) throw new Error(`hero preload: ${HERO} нет в бандле`)
         const js =
-          // Только на главной: герой есть только там.
           `(function(){if(location.pathname!=='/')return;var l=document.createElement('link');` +
-          `l.rel='preload';l.as='image';l.type='image/avif';` +
-          `if(window.matchMedia(${JSON.stringify(hero.mobile.media)}).matches)l.href=${JSON.stringify(mobile)};` +
-          `else{l.setAttribute('imagesrcset',${JSON.stringify(srcset)});l.setAttribute('imagesizes',${JSON.stringify(hero.sizes)})}` +
+          `l.rel='preload';l.as='image';l.type='image/webp';l.href=${JSON.stringify(`/${hit.fileName}`)};` +
           `document.head.appendChild(l)})()`
         return [{ tag: 'script', children: js, injectTo: 'head' }]
       },

@@ -34,17 +34,15 @@ function routeDescription(to: RouteLocationNormalized): string {
     return 'Цены SWAPSWAP: доступ на 30 дней и пакеты виртуальных примерок, автопродления нет.'
   if (to.path.startsWith('/pay'))
     return 'Пакеты виртуальных примерок SWAPSWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
-  if (to.path === '/mood')
-    return 'Анкета «Твой мудборд»: фото, цвета у лица, направления и образы, по которым мы вручную соберём коллаж и список вещей.'
   return DEFAULT_DESCRIPTION
 }
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    // Главная (концепт Claude Design 2026-09-26): своя шапка и подвал в комикс-слое, поэтому
-    // `chrome: 'zine'` — App.vue по нему ставит их вместо общих.
-    { path: '/', component: HomePage, meta: { chrome: 'zine' } },
+    // Главная SWAP 2.0 (28.10) — лента со своим хромом, поэтому `chrome: 'feed'`: App.vue не ставит
+    // ей общие шапку и подвал.
+    { path: '/', component: HomePage, meta: { chrome: 'feed' } },
     // Прежний лендинг Даром и посадочная вывоза вещей сняты вместе с линией Даром 25.10. На проде
     // их отдаёт 301 nginx до загрузки страницы; здесь — запасной путь для дев-сервера.
     { path: '/darom', redirect: (to) => ({ path: '/', query: to.query }) },
@@ -94,15 +92,9 @@ const router = createRouter({
       component: () => import('./pages/PaySuccessPage.vue'),
       meta: { title: 'Оплата' satisfies MetaTitle },
     },
-    // Анкета «Твой мудборд» (docs/research/mood-2026-10-10): разовый тест фичи, ссылка
-    // раздаётся руками в чаты, индексировать нечего. Отдельный чанк.
-    // `chrome: 'focus'` — App.vue убирает общий подвал: длинная форма с панелью «Дальше» внизу,
-    // соцсети и вордмарк под ней только отвлекают (реквизиты страница ставит сама, тихо).
-    {
-      path: '/mood',
-      component: () => import('./pages/MoodboardPage.vue'),
-      meta: { title: 'Твой мудборд' satisfies MetaTitle, robots: 'noindex, nofollow', chrome: 'focus' },
-    },
+    // Анкета «Твой мудборд» снята 28.10 (owner): коллаж стиля собирается в самом приложении. На
+    // проде адрес отвечает 301 nginx; здесь — запасной путь для дев-сервера.
+    { path: '/mood', redirect: (to) => ({ path: '/', query: to.query }) },
     // Приземление реферальной ссылки (D-132). ⚠️ ОБЯЗАТЕЛЬНО ВЫШЕ catch-all: он редиректит всё
     // неизвестное на главную, и без этого маршрута ссылка из мессенджера молча роняла бы
     // человека на лендинг — без токена, то есть без приглашения.
@@ -133,8 +125,8 @@ const router = createRouter({
     if (to.hash) {
       // vue-router scrolls via window.scrollTo (scroll-margin-top is ignored),
       // so clear the fixed header with an explicit offset. Honor reduced motion.
-      // Шапка главной выше общей: 71 px плюс рваный край 22 px (scroll-margin-top там 92).
-      const top = to.meta.chrome === 'zine' ? 92 : 84
+      // У главной-ленты шапки в потоке нет, карточка встаёт к самому верху.
+      const top = to.meta.chrome === 'feed' ? 0 : 84
       return { el: to.hash, top, behavior: reduce ? 'auto' : 'smooth' }
     }
     return { top: 0 }

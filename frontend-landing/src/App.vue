@@ -3,26 +3,20 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import SiteHeader from './components/SiteHeader.vue'
 import SiteFooter from './components/SiteFooter.vue'
-import HomeHeader from './components/home/HomeHeader.vue'
-import HomeFooter from './components/home/HomeFooter.vue'
 
-// Главная (концепт 2026-09-26) носит свои шапку и подвал: рваный край и тёмный комикс-подвал.
-// Остальные страницы — с общими.
+// Главная SWAP 2.0 (28.10) — лента на весь экран со своим хромом (полоски, вордмарк, кнопка,
+// документы в финальной карточке): общие шапка и подвал ей не нужны. Остальные страницы — с общими.
 const route = useRoute()
-const zine = computed(() => route.meta.chrome === 'zine')
-// Сфокусированные потоки (анкета /mood): шапка общая, подвала нет, реквизиты внутри страницы.
-const focus = computed(() => route.meta.chrome === 'focus')
+const bare = computed(() => route.meta.chrome === 'feed')
 </script>
 
 <template>
   <a href="#main" class="skip-link">К содержимому</a>
-  <HomeHeader v-if="zine" />
-  <SiteHeader v-else />
+  <SiteHeader v-if="!bare" />
   <main id="main">
     <RouterView />
   </main>
-  <HomeFooter v-if="zine" />
-  <SiteFooter v-else-if="!focus" />
+  <SiteFooter v-if="!bare" />
 </template>
 
 <style scoped>
