@@ -296,6 +296,10 @@ def _route_cases() -> list[RouteCase]:
         RouteCase("Собери капсулу на неделю командировки", task="capsule"),
         RouteCase("Что лучше: платье или брюки на корпоратив?", task="compare"),
         RouteCase("Привет! Как дела?", task="chitchat"),
+        # 29.10, прод: на приветствие Нить отвечала отказом «Я про одежду…» (уходило в other_topic).
+        RouteCase("Дратути", task="chitchat"),
+        RouteCase("Ну поздороваться-то можно", task="chitchat"),
+        RouteCase("Спасибо, помогло", task="chitchat"),
     ]
     c += [
         RouteCase("С чем носить моё серое пальто?", task="pair_with", anchor=True),

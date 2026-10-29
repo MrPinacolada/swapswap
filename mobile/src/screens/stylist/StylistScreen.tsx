@@ -63,6 +63,7 @@ import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
 import { haptics } from '../../lib/haptics';
 import { pickChatPhotos } from '../../lib/pickChatPhoto';
+import { useAndroidKeyboardHeight } from '../../lib/useAndroidKeyboardHeight';
 import {
   FAILURE_TEXT,
   GIVE_UP_MS,
@@ -112,6 +113,9 @@ type Row =
 
 export function StylistScreen() {
   const insets = useSafeAreaInsets();
+  // Android edge-to-edge: окно под клавиатуру не ужимается, KeyboardAvoidingView там не работает —
+  // без поправки клавиатура ложилась на поле ввода (владелец 29.10). На iOS всегда 0.
+  const kbHeight = useAndroidKeyboardHeight();
   const nav = useNavigation<Nav>();
   const route = useRoute<RouteProp<RootStackParamList, 'Stylist'>>();
   const entry = route.params?.entry ?? 'style';
@@ -584,7 +588,10 @@ export function StylistScreen() {
         </Pressable>
       </View>
 
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView
+        style={[styles.flex, kbHeight > 0 && { paddingBottom: kbHeight }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <Pressable style={styles.flex} onPress={() => setMenuFor(null)} accessible={false}>
           <FlatList
             inverted
@@ -626,7 +633,7 @@ export function StylistScreen() {
             sendDisabled={(!text.trim() && !photo) || pending != null || uploading || !available}
             placeholder={available ? placeholder : 'Нить сейчас недоступна'}
             maxLength={500}
-            bottomInset={insets.bottom}
+            bottomInset={kbHeight > 0 ? 0 : insets.bottom}
             onAttach={() => {
               Keyboard.dismiss();
               attachRef.current?.present();

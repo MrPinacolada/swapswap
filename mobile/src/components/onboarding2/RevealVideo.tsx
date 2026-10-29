@@ -1,6 +1,7 @@
 /**
  * Видео первого образа поверх кадра (`08-wave1-spec.md` §2.5): без звука, не мешает чужому звуку,
- * играет один раз и замирает на последнем кадре. При reduce motion само не стартует. Рендерится
+ * играет по кругу (владелец 29.10: один проигрыш и стоп-кадр выглядел как зависшее видео). При
+ * reduce motion само не стартует. Рендерится
  * только при `nativeVideo != null` — хук плеера живёт внутри, чтобы порядок хуков экрана не зависел
  * от сборки.
  */
@@ -15,7 +16,7 @@ export function RevealVideo({ url, onPlay }: { url: string; onPlay?: () => void 
   const reduce = useReducedMotion();
   const player = video.useVideoPlayer(url, (p) => {
     p.muted = true;
-    p.loop = false;
+    p.loop = true;
     p.audioMixingMode = 'mixWithOthers';
   });
   useEffect(() => {

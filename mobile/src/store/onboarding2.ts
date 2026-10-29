@@ -15,7 +15,8 @@ interface Onboarding2State {
   failed: boolean;
   refresh: () => Promise<OnboardingState | null>;
   /** Вход закончен: версия 3 на сервере, профиль перечитан — корень сам снимет стек входа. */
-  finish: () => Promise<void>;
+  /** `completed` — уже отправленное «вход пройден» (раскрытие шлёт его в начале анимации). */
+  finish: (completed?: Promise<void>) => Promise<void>;
 }
 
 export const useOnboarding2 = create<Onboarding2State>((set) => ({
@@ -33,8 +34,8 @@ export const useOnboarding2 = create<Onboarding2State>((set) => ({
       return null;
     }
   },
-  finish: async () => {
-    await completeOnboarding();
+  finish: async (completed) => {
+    await (completed ?? completeOnboarding());
     await useProfile.getState().refresh();
   },
 }));

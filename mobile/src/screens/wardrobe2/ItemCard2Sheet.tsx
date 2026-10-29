@@ -16,8 +16,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -25,6 +25,7 @@ import {
   deleteWardrobeItem,
   getLooksPage,
   getWardrobeCategories,
+  getWardrobeItem,
   setWardrobeCustomCategory,
   setWardrobeDisplayMode,
   setWardrobeGroup,
@@ -56,6 +57,10 @@ interface Props {
   onAskNit?: (item: WardrobeItem) => void;
 }
 
+/** Пока пэкшот готовится, вещь переспрашивается раз в столько; дольше потолка — показываем что есть. */
+const PACKSHOT_POLL_MS = 3000;
+const PACKSHOT_POLL_MAX = 60;
+
 const LOOK_W = 72;
 const LOOK_H = 96;
 const LOOKS_SHOWN = 3;
@@ -77,10 +82,32 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
   const [looks, setLooks] = useState<Look[]>([]);
   const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(false);
+  const [pollsLeft, setPollsLeft] = useState(0);
+
+  // Пэкшот ещё делается (владелец 29.10): оригинал на плите выглядит криво — вместо него лоадер,
+  // а вещь переспрашивается, пока шторка открыта. FAILED и «Оригинал» показывают снимок как есть.
+  const packing = item?.bg_status === 'PENDING' && item.display_mode === 'AUTO' && pollsLeft > 0;
+  const itemId = item?.id;
+  useEffect(() => {
+    if (!isOpen || !packing || itemId == null) return;
+    const t = setTimeout(() => {
+      getWardrobeItem(itemId)
+        .then((fresh) => {
+          setItem((cur) => (cur?.id === fresh.id ? fresh : cur));
+          if (fresh.bg_status !== 'PENDING') onChanged(fresh);
+        })
+        .catch(() => undefined)
+        .finally(() => setPollsLeft((n) => n - 1));
+    }, PACKSHOT_POLL_MS);
+    return () => clearTimeout(t);
+  }, [isOpen, packing, itemId, pollsLeft, onChanged]);
 
   useImperativeHandle(ref, () => ({
     open: (next) => {
       setItem(next);
+      setIsOpen(true);
+      setPollsLeft(PACKSHOT_POLL_MAX);
       setLooks([]);
       sheet.current?.present();
       // «С чем носить» — образы полки с этой вещью (полка до 100 образов — одним запросом).
@@ -215,6 +242,7 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
         )}
         handleIndicatorStyle={styles.handle}
         backgroundStyle={styles.bg}
+        onDismiss={() => setIsOpen(false)}
       >
         <BottomSheetScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 34 }]}>
           <View style={styles.topRow}>
@@ -227,7 +255,14 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
           <View style={styles.plate}>
             {/* Целиком и без вырезки (владелец 26.10): плита горизонтальная, а снимок вещи обычно
                 вертикальный — `cover` срезал голову и подол, пока вырезка ещё готовилась. */}
-            <Img uri={item?.photo} style={styles.fill} contentFit="contain" />
+            {packing ? (
+              <View style={styles.packing} accessible accessibilityRole="progressbar" accessibilityLabel="Готовлю фото вещи">
+                <ActivityIndicator color={color.primaryDeep} />
+                <Text style={styles.packingText}>Готовлю фото вещи</Text>
+              </View>
+            ) : (
+              <Img uri={item?.photo} style={styles.fill} contentFit="contain" />
+            )}
           </View>
           <Text style={styles.title}>{item?.title ?? 'Вещь'}</Text>
           <Pressable
@@ -331,6 +366,8 @@ const styles = StyleSheet.create({
   topRow: { flexDirection: 'row', justifyContent: 'flex-end', marginRight: -10 },
   more: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   plate: { height: 240, padding: 16, borderRadius: 16, backgroundColor: color.bg, overflow: 'hidden' },
+  packing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
+  packingText: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   title: { marginTop: 14, fontFamily: font.bold, fontSize: 22, lineHeight: 28, color: color.ink },
   catRow: {
     marginTop: 6,

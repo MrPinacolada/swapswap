@@ -26,7 +26,7 @@ import {
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { getOnboardingAlternatives } from '../../api/onboarding';
+import { completeOnboarding, getOnboardingAlternatives } from '../../api/onboarding';
 import { reactToLook } from '../../api/today';
 import { getLook } from '../../api/wardrobe';
 import { RevealVideo } from '../../components/onboarding2/RevealVideo';
@@ -105,6 +105,9 @@ export function OnbRevealScreen({ navigation }: Props) {
     shownAt.current = Date.now();
   }, []);
   const leaving = useRef(false);
+  // «Нравится»: «вход пройден» уходит на сервер в начале полёта, а не после него — иначе после 1,6 с
+  // анимации экран ещё ждал два запроса подряд с погасшим кадром (владелец 29.10, Android).
+  const completing = useRef<Promise<void> | null>(null);
 
   const [ask] = useState(() => new Animated.Value(0));
   const [breath] = useState(() => new Animated.Value(0));
@@ -142,8 +145,9 @@ export function OnbRevealScreen({ navigation }: Props) {
     if (leaving.current) return;
     leaving.current = true;
     try {
-      await finish();
+      await finish(completing.current ?? undefined);
     } catch {
+      completing.current = null;
       leaving.current = false;
       showToast('Нет связи. Попробуй ещё раз.');
     }
@@ -171,6 +175,9 @@ export function OnbRevealScreen({ navigation }: Props) {
       layout: LAYOUT_VERSION,
       t: tBucket(Date.now() - shownAt.current),
     });
+    const done = completeOnboarding();
+    done.catch(() => undefined); // ошибку покажет close() в конце полёта
+    completing.current = done;
     setFlying(true);
     Animated.timing(fly, {
       toValue: 1,
@@ -341,7 +348,9 @@ export function OnbRevealScreen({ navigation }: Props) {
   const ping = fly.interpolate({ inputRange: [0, 0.72, 0.9, 1], outputRange: [0, 0, 1, 1] });
 
   return (
-    <View style={styles.root}>
+    // Под гаснущим кадром — фон приложения, а не чёрный: полёт кончается баром на бумаге, как вход
+    // в «Сегодня», а не чёрным экраном с баром.
+    <View style={[styles.root, flying && styles.rootFlying]}>
       <Pressable
         style={StyleSheet.absoluteFill}
         onLongPress={() => (lookId != null ? void reportLookImage(lookId) : undefined)}
@@ -459,6 +468,7 @@ export function OnbRevealScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#141113' },
+  rootFlying: { backgroundColor: color.bg },
   shadeTop: {
     position: 'absolute',
     left: 0,

@@ -437,8 +437,12 @@ const Card = forwardRef<
         ],
       };
     }
+    // `opacity: 1` в остальных ветках обязателен: Reanimated не сбрасывает свойство, которое пропало
+    // из анимированного стиля, и задняя карточка колоды входа, став верхней, оставалась
+    // полупрозрачной — сквозь неё просвечивала следующая (Android, владелец 29.10).
     if (!active) {
       return {
+        opacity: 1,
         transform: [
           { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
           { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
@@ -446,6 +450,7 @@ const Card = forwardRef<
       };
     }
     return {
+      opacity: 1,
       transform: [
         { translateX: tx.value },
         { translateY: ty.value },
