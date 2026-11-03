@@ -139,3 +139,6 @@ LOW — в отчётах линий (журнал согласий: `platform` 
     `acl providers` в `config/egress-proxy/squid.conf`). В репозитории они есть, на бокс правка руками не доезжает
     (как OpenAI 08.10): без неё коллаж ловит `ProxyError` и уходит `failed`. Проверка с хоста бэка — CONNECT 200
     на все три хоста (`docs/operations/egress-proxy.md`).
+    ✅ 29.10: строка дописана на боксе, `squid -k reconfigure`; из контейнера backend через `EGRESS_PROXY_URL`
+    CONNECT 200 на все три и на Anthropic. В образе backend нет `curl` — проверять питоном (сокет + CONNECT).
+    Проверка с самого VDS даёт 403 на любой хост: `acl swap_backend src 10.8.0.2/32`.

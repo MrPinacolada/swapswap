@@ -17,6 +17,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --no-dev --no-install-project
 
 FROM python:3.12-slim AS runtime
+# ffmpeg — сжатие видео образа перед заливкой (services/video_compress.py, владелец 03.11).
+# Отдельный процесс, без линковки; нет бинаря — ролик льётся как есть.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 app
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

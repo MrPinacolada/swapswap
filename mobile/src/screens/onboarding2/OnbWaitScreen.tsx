@@ -24,6 +24,7 @@ import { FigureTiles, HeightRuler, SIZES_BOTTOM, SIZES_TOP, SizeRow } from '../.
 import { NIGHT } from '../../components/onboarding2/Wheel';
 import { Button } from '../../components/ui/Button';
 import { askPushPrimer } from '../../lib/pushPrimer';
+import { prefetchRevealVideo, REVEAL_VIDEO_CACHE } from '../../lib/revealVideoCache';
 import { tBucket } from '../../lib/tBucket';
 import { track } from '../../lib/telemetry';
 import type { Onboarding2ParamList } from '../../navigation/types';
@@ -43,6 +44,8 @@ const FLAT_MS = 90_000;
 /** Видео входа: «Дольше обычного» и предел ожидания (рендер видео у воркера — до 240 с). */
 const VIDEO_SLOW_MS = 60_000;
 const VIDEO_WAIT_MS = 270_000;
+/** Готовый ролик качается в кэш до раскрытия (D-187); дольше — раскрытие по ссылке. */
+const VIDEO_CACHE_WAIT_MS = 20_000;
 
 function Pulse({ tint }: { tint: string }) {
   const reduce = useReducedMotion();
@@ -84,8 +87,6 @@ export function OnbWaitScreen({ navigation, route }: Props) {
       clearTimeout(giveUpTimer);
     };
   }, [pendingVideo]);
-  const waitingVideo = frameReady && pendingVideo && !videoGaveUp;
-  const ready = frameReady && !waitingVideo;
   const [phase, setPhase] = useState<Phase>('fit');
   const [fit, setFit] = useState<Fit>({
     figure: null,
@@ -119,6 +120,29 @@ export function OnbWaitScreen({ navigation, route }: Props) {
       .then(setLook)
       .catch(() => undefined);
   }, [lookId, titlesKey]);
+
+  // Готовый ролик — сначала в кэш, потом раскрытие (D-187): 30.10 на мобильной сети он не успел
+  // начаться за всё раскрытие. Ссылку берём из стора в момент старта: presign новый на каждом опросе.
+  const hasVideo = tryon?.video_url != null;
+  const [cacheSettled, setCacheSettled] = useState(false);
+  const [cacheGaveUp, setCacheGaveUp] = useState(false);
+  useEffect(() => {
+    if (lookId == null || !hasVideo || !REVEAL_VIDEO_CACHE) return undefined;
+    const url = useOnboarding2.getState().state?.tryon?.video_url;
+    if (url == null) return undefined;
+    let alive = true;
+    const t = setTimeout(() => setCacheGaveUp(true), VIDEO_CACHE_WAIT_MS);
+    void prefetchRevealVideo(lookId, url).then(() => {
+      if (alive) setCacheSettled(true);
+    });
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [lookId, hasVideo]);
+  const caching = hasVideo && REVEAL_VIDEO_CACHE && !cacheSettled && !cacheGaveUp;
+  const waitingVideo = frameReady && (pendingVideo || caching) && !videoGaveUp;
+  const ready = frameReady && !waitingVideo;
 
   useEffect(() => {
     getTryOnModel()

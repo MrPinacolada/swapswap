@@ -35,6 +35,7 @@ import { Img } from '../../components/ui/Img';
 import { haptics } from '../../lib/haptics';
 import { nativeVideo } from '../../lib/nativeVideo';
 import { reportLookImage } from '../../lib/reportImage';
+import { cachedRevealVideo, dropRevealVideo } from '../../lib/revealVideoCache';
 import { tBucket } from '../../lib/tBucket';
 import { track } from '../../lib/telemetry';
 import { TAB2_ROW, TabBar2, tab2BottomPad } from '../../navigation/TabBar2';
@@ -92,7 +93,11 @@ export function OnbRevealScreen({ navigation }: Props) {
   const tryon = state?.tryon ?? null;
   const lookId = tryon?.look_id ?? null;
   const failed = tryon == null || tryon.result_url == null;
-  const video = !failed && tryon?.video_url != null && nativeVideo != null ? tryon.video_url : null;
+  const remoteVideo = !failed && tryon?.video_url != null && nativeVideo != null ? tryon.video_url : null;
+  // Ролик, скачанный экраном ожидания, играет с телефона (D-187); нет файла — по ссылке.
+  const video = remoteVideo != null && lookId != null ? (cachedRevealVideo(lookId) ?? remoteVideo) : remoteVideo;
+  // Уходя с раскрытия, файл с роликом её тела удаляем с телефона.
+  useEffect(() => () => (lookId != null ? dropRevealVideo(lookId) : undefined), [lookId]);
 
   const [view, setView] = useState<'reveal' | 'meh'>('reveal');
   const [look, setLook] = useState<Look | null>(null);

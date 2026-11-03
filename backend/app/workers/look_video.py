@@ -32,6 +32,7 @@ from app.services import consent_gate, entitlements, fashn_credits
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import TryOnError
 from app.services.tryon_video import VideoProvider, make_video_provider
+from app.services.video_compress import shrink_mp4
 from app.ws.manager import manager
 
 _log = logging.getLogger("swap.look_video")
@@ -126,6 +127,8 @@ async def process_look_video(
         while time.monotonic() < deadline:
             data = await provider.fetch(str(job))
             if data:
+                # 18 Мбит/с от fashn на мобильной сети не успевали начаться (03.11): пережимаем.
+                data = await shrink_mp4(data)
                 key = storage_key("mp4", "tryon-video")
                 await storage.put(key, data, "video/mp4")
                 if not await _set_state(

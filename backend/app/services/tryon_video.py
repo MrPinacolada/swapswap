@@ -30,10 +30,12 @@ _log = logging.getLogger("swap.tryon_video")
 
 #: Потолок размера mp4: 5 с 720p — единицы мегабайт; больше — не то, что заказывали.
 MAX_VIDEO_BYTES = 25 * 1024 * 1024
-#: Подсказка движения — константа (license 19.10): шаг, полуоборот, руки не у лица (README §18).
+#: Подсказка движения — константа (license 19.10), без текста человека. 03.11 (владелец: «лицо
+#: превратилось в фильм ужасов»): шаг и полуоборот убраны — на повороте головы видеомодель
+#: перерисовывает лицо. Теперь почти статика: дыхание и лёгкий перенос веса, голова на месте.
 MOTION_PROMPT = (
-    "The person takes a small step and turns slightly, natural relaxed pose, hands away from the "
-    "face, camera still."
+    "Subtle natural movement in place: gentle breathing and a slight shift of weight. The head "
+    "and face stay still and unchanged, facing the camera. Hands away from the face, camera still."
 )
 
 
@@ -69,10 +71,14 @@ class FashnVideoProvider:
         return headers
 
     async def submit(self, *, image: bytes, mime: str) -> str:
+        frame = f"data:{mime};base64,{base64.b64encode(image).decode()}"
         body = {
             "model_name": "image-to-video",
             "inputs": {
-                "image": f"data:{mime};base64,{base64.b64encode(image).decode()}",
+                "image": frame,
+                # Последний кадр = первый (03.11): лицо закреплено с двух концов и не уплывает,
+                # а ролик замыкается в бесшовную петлю — раскрытие играет его по кругу.
+                "end_image": frame,
                 "duration": 5,
                 "resolution": "720p",
                 "prompt": MOTION_PROMPT,
