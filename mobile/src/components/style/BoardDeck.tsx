@@ -10,7 +10,7 @@
  * доски дёргались на каждом свайпе (владелец 21.10).
  */
 import { Ionicons } from '@expo/vector-icons';
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -37,6 +37,8 @@ const SPRING = {
 };
 const FLING_MS = 230;
 export const BOARD_ACCENT = '#9b3a57';
+/** Пропорции досок (1024×1536, `backend/assets/style/img`): карточка принимает их, а не наоборот. */
+const BOARD_RATIO = 2 / 3;
 
 export interface BoardDeckHandle {
   decide: (verdict: BoardVerdict) => void;
@@ -57,28 +59,44 @@ export const BoardDeck = forwardRef<BoardDeckHandle, Props>(function BoardDeck(
   const drag = useSharedValue(0);
   const topRef = useRef<CardHandle>(null);
   const shown = boards.slice(0, 2);
+  // Карточка по пропорциям доски, вписанная в свободное место: растянутая на всё место, она была уже
+  // доски, и `cover` срезал края с заголовком и подписями (владелец 04.11).
+  const [area, setArea] = useState<{ w: number; h: number } | null>(null);
+  const fit =
+    area == null
+      ? null
+      : area.w / area.h > BOARD_RATIO
+        ? { width: area.h * BOARD_RATIO, height: area.h }
+        : { width: area.w, height: area.w / BOARD_RATIO };
 
   useImperativeHandle(ref, () => ({ decide: (v) => topRef.current?.fling(v) }), []);
   const fling = (v: BoardVerdict) => topRef.current?.fling(v);
 
   return (
     <View style={styles.root}>
-      <View style={styles.stack}>
-        {/* Верхняя — последней: она поверх. Ключ — номер доски, экземпляр переживает повышение. */}
-        {shown
-          .map((board, i) => (
-            <DeckCard
-              key={board.n}
-              ref={i === 0 ? topRef : undefined}
-              board={board}
-              isTop={i === 0}
-              drag={drag}
-              width={width}
-              onDecide={onDecide}
-              onZoom={onZoom}
-            />
-          ))
-          .reverse()}
+      <View
+        style={styles.stack}
+        onLayout={(e) => setArea({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
+      >
+        {fit ? (
+          <View style={fit}>
+            {/* Верхняя — последней: она поверх. Ключ — номер доски, экземпляр переживает повышение. */}
+            {shown
+              .map((board, i) => (
+                <DeckCard
+                  key={board.n}
+                  ref={i === 0 ? topRef : undefined}
+                  board={board}
+                  isTop={i === 0}
+                  drag={drag}
+                  width={width}
+                  onDecide={onDecide}
+                  onZoom={onZoom}
+                />
+              ))
+              .reverse()}
+          </View>
+        ) : null}
       </View>
       <View style={styles.buttons}>
         <Pressable
@@ -263,14 +281,7 @@ const DeckCard = memo(
             else fling(a as BoardVerdict);
           }}
         >
-          {/* Как на холсте: картинка прижата к верху — заголовок доски не срезается. */}
-          <Img
-            uri={apiUrl(board.img)}
-            style={styles.img}
-            contentFit="cover"
-            contentPosition="top"
-            recyclingKey={`board-${board.n}`}
-          />
+          <Img uri={apiUrl(board.img)} style={styles.img} contentFit="contain" recyclingKey={`board-${board.n}`} />
           <Animated.View style={[styles.stamp, stampStyle]} pointerEvents="none">
             <Text style={styles.stampText}>МОЁ</Text>
           </Animated.View>
@@ -282,7 +293,7 @@ const DeckCard = memo(
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  stack: { flex: 1 },
+  stack: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   card: {
     ...StyleSheet.absoluteFill,
     borderRadius: 24,
