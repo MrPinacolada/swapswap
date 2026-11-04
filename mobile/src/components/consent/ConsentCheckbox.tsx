@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -61,13 +62,9 @@ export function ConsentLine({
 }
 
 /** Drawn checkmark — no icon-font dependency (matches src/components/ui/icons.tsx). */
+// Цельный значок: галка из двух палочек расходилась на стыке (владелец 04.11).
 function Check() {
-  return (
-    <View style={styles.check}>
-      <View style={styles.checkShort} />
-      <View style={styles.checkLong} />
-    </View>
-  );
+  return <Ionicons name="checkmark" size={18} color={color.white} />;
 }
 
 /**
@@ -152,28 +149,6 @@ const styles = StyleSheet.create({
   },
   boxChecked: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
   boxInvalid: { borderColor: color.accentDeep },
-  check: { width: 14, height: 12, alignItems: 'center', justifyContent: 'center' },
-  // A tick built from two bars meeting at the heel — short up-left, long up-right.
-  checkShort: {
-    position: 'absolute',
-    width: 6,
-    height: 2.5,
-    borderRadius: 2,
-    backgroundColor: color.white,
-    left: 0,
-    bottom: 3,
-    transform: [{ rotate: '45deg' }],
-  },
-  checkLong: {
-    position: 'absolute',
-    width: 11,
-    height: 2.5,
-    borderRadius: 2,
-    backgroundColor: color.white,
-    right: -1,
-    bottom: 5,
-    transform: [{ rotate: '-50deg' }],
-  },
   text: { flex: 1, gap: 3, paddingTop: 1 },
   labelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   label: { fontFamily: font.semibold, fontSize: 16, lineHeight: 21, color: color.ink },

@@ -14,39 +14,41 @@ body{margin:0}
 a{color:#9b3a57}a:hover{color:#7d2c45}
 </style>
 </helmet>
-<div style="width: 390px; height: 844px; box-sizing: border-box; padding: 54px 24px 34px; display: flex; flex-direction: column; background: #f4ebef; color: #272128; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
+<div style="width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; background: #f4ebef; color: #272128; font-family: 'Golos Text', system-ui, sans-serif; overflow: hidden">
 
-<div aria-label="SWAP" style="margin-top: 36px; display: flex; flex-direction: column; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; font-size: 54px; line-height: 0.84; letter-spacing: -0.045em; text-transform: uppercase">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; box-sizing: border-box; padding: 54px 24px 16px; background: #9b3a57">
+<div aria-label="SWAP" style="display: flex; flex-direction: column; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; font-size: 40px; line-height: 0.84; letter-spacing: -0.045em; text-transform: uppercase; color: #f4efe4">
 <span>Swap</span>
-<span style="margin-left: 0.16em; color: #a8425f">Swap</span>
+<span style="margin-left: 0.16em; color: #f5c6a6">Swap</span>
+</div>
 </div>
 
-<h1 style="margin: 40px 0 0; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; letter-spacing: -0.02em; font-size: 26px; line-height: 30px">Вход по телефону</h1>
+<div style="flex: none; display: flex; flex-direction: column; box-sizing: border-box; padding: 20px 24px 34px">
+<h1 style="margin: 0; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; letter-spacing: -0.02em; font-size: 24px; line-height: 28px">Вход по телефону</h1>
 <p style="margin: 8px 0 0; font-size: 15px; line-height: 21px; color: #6b5e64">Позвоним или пришлём код. Паролей нет.</p>
 
-<label for="login-phone" style="margin-top: 24px; font-size: 13px; line-height: 18px; font-weight: 600; color: #6b5e64">Номер телефона</label>
+<label for="login-phone" style="margin-top: 20px; font-size: 13px; line-height: 18px; font-weight: 600; color: #6b5e64">Номер телефона</label>
 <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; height: 56px; box-sizing: border-box; padding: 0 16px; background: #fdf7f9; border: 1.5px solid #272128; border-radius: 14px">
 <span style="font-size: 18px; font-weight: 600">+7</span>
-<input id="login-phone" type="tel" value="917 000-00-00" style="flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 18px; font-weight: 500; color: #272128; outline: none">
+<input id="login-phone" type="tel" value="917 000-00" style="flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 18px; font-weight: 500; color: #272128; outline: none">
 </div>
+<p style="margin: 6px 0 8px; font-size: 13px; line-height: 18px; color: #6b5e64">Ещё 2 цифры</p>
 
-<label for="pd-consent" style="display: flex; align-items: flex-start; gap: 12px; margin-top: 16px; min-height: 44px">
+<label for="pd-consent" style="display: flex; align-items: flex-start; gap: 12px; min-height: 44px">
 <input id="pd-consent" type="checkbox" checked="{{ agreed }}" onChange="{{ toggle }}" style="flex: none; width: 22px; height: 22px; margin: 0; accent-color: #9b3a57">
-<span style="font-size: 14px; line-height: 20px; color: #272128">Согласна на <a href="https://swapswap.ru/legal/pd-consent">обработку персональных данных</a></span>
+<span style="font-size: 14px; line-height: 20px; color: #272128">Согласна на <a href="https://swapswap.ru/legal/pd-consent">обработку персональных данных</a>, принимаю <a href="https://swapswap.ru/legal/tos">условия</a> и <a href="https://swapswap.ru/legal/privacy">политику</a>. Мне есть 18</span>
 </label>
-<label for="tos-consent" style="display: flex; align-items: flex-start; gap: 12px; margin-top: 4px; min-height: 44px">
-<input id="tos-consent" type="checkbox" checked="{{ agreed }}" onChange="{{ toggle }}" style="flex: none; width: 22px; height: 22px; margin: 0; accent-color: #9b3a57">
-<span style="font-size: 14px; line-height: 20px; color: #272128">Принимаю <a href="https://swapswap.ru/legal/tos">условия</a> и <a href="https://swapswap.ru/legal/privacy">политику</a>, мне есть 18</span>
-</label>
-
-<div style="flex: 1"></div>
+<sc-if value="{{ warn }}" hint-placeholder-val="{{ false }}">
+<p style="margin: 4px 0 0 34px; font-size: 13px; line-height: 18px; font-weight: 500; color: #a8425f">Отметь, что согласна, чтобы продолжить</p>
+</sc-if>
 
 <sc-if value="{{ agreed }}" hint-placeholder-val="{{ false }}">
-<a href="QuizSwipe.dc.html" style="width: 100%; height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; color: #ffffff; text-decoration: none; font-size: 16px; font-weight: 600; box-shadow: 0 2px 6px rgba(44,42,38,.06), 0 24px 50px -20px rgba(124,51,80,.28)">Получить код</a>
+<a href="QuizSwipe.dc.html" style="margin-top: 12px; width: 100%; height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; color: #ffffff; text-decoration: none; font-size: 16px; font-weight: 600; box-shadow: 0 2px 6px rgba(44,42,38,.06), 0 24px 50px -20px rgba(124,51,80,.28)">Получить код</a>
 </sc-if>
 <sc-if value="{{ notAgreed }}" hint-placeholder-val="{{ true }}">
-<span aria-disabled="true" style="width: 100%; height: 56px; display: flex; align-items: center; justify-content: center; border-radius: 13px; background: #232323; opacity: .35; color: #ffffff; font-size: 16px; font-weight: 600">Получить код</span>
+<button type="button" onClick="{{ nudge }}" style="margin-top: 12px; width: 100%; height: 56px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 13px; background: #232323; color: #ffffff; font-family: inherit; font-size: 16px; font-weight: 600; cursor: pointer; box-shadow: 0 2px 6px rgba(44,42,38,.06), 0 24px 50px -20px rgba(124,51,80,.28)">Получить код</button>
 </sc-if>
+</div>
 
 </div>
 </x-dc>
@@ -54,7 +56,14 @@ a{color:#9b3a57}a:hover{color:#7d2c45}
 class Component extends DCLogic {
   renderVals() {
     const agreed = !!(this.state && this.state.agreed);
-    return { agreed: agreed, notAgreed: !agreed, toggle: () => this.setState({ agreed: !agreed }) };
+    const nudged = !!(this.state && this.state.nudged);
+    return {
+      agreed: agreed,
+      notAgreed: !agreed,
+      warn: nudged && !agreed,
+      toggle: () => this.setState({ agreed: !agreed }),
+      nudge: () => this.setState({ nudged: true }),
+    };
   }
 }
 </script>

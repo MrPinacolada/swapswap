@@ -185,36 +185,39 @@ export function PhoneScreen({ navigation }: Props) {
           Вход по телефону
         </Text>
         {kbOpen ? null : <Text style={styles.sub}>Позвоним или пришлём код. Паролей нет.</Text>}
-        <Text style={[styles.label, kbOpen && styles.labelTight]}>Номер телефона</Text>
-        <TextInput
-          ref={input}
-          autoFocus
-          style={[styles.input, focused && styles.inputFocus]}
-          value={formatPhone(digits)}
-          onChangeText={(t) => setDigits(localDigits(t))}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          keyboardType="phone-pad"
-          textContentType="telephoneNumber"
-          maxLength={18}
-          accessibilityLabel="Номер телефона"
-        />
-        {/* Строка держит место всегда: иначе при первой цифре поле прыгало бы под пальцем. */}
-        <Text style={styles.hint} accessibilityLiveRegion="polite">
-          {showHint ? `Ещё ${left} ${pluralRu(left, 'цифра', 'цифры', 'цифр')}` : ' '}
-        </Text>
-        <ConsentLine
-          checked={boxesOk}
-          onToggle={(v) => {
-            setBox('pd', v);
-            setBox('terms', v);
-          }}
-          invalid={nudge}
-          label="Согласна на обработку персональных данных, принимаю условия и политику. Мне есть 18"
-        >
-          Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />, принимаю{' '}
-          <LegalInline slug="tos" label="условия" /> и <LegalInline slug="privacy" label="политику" />. Мне есть 18
-        </ConsentLine>
+        <View style={[styles.field, kbOpen && styles.fieldTight]}>
+          <TextInput
+            ref={input}
+            autoFocus
+            style={[styles.input, focused && styles.inputFocus]}
+            value={formatPhone(digits)}
+            onChangeText={(t) => setDigits(localDigits(t))}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            keyboardType="phone-pad"
+            textContentType="telephoneNumber"
+            maxLength={18}
+            accessibilityLabel="Номер телефона"
+          />
+          {/* Подсказка внутри поля (подпись над полем убрана, 04.11): форма не двигается при вводе. */}
+          <Text style={styles.hint} pointerEvents="none" accessibilityLiveRegion="polite">
+            {showHint ? `Ещё ${left} ${pluralRu(left, 'цифра', 'цифры', 'цифр')}` : ''}
+          </Text>
+        </View>
+        <View style={styles.consent}>
+          <ConsentLine
+            checked={boxesOk}
+            onToggle={(v) => {
+              setBox('pd', v);
+              setBox('terms', v);
+            }}
+            invalid={nudge}
+            label="Согласна на обработку персональных данных, принимаю условия и политику. Мне есть 18"
+          >
+            Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />, принимаю{' '}
+            <LegalInline slug="tos" label="условия" /> и <LegalInline slug="privacy" label="политику" />. Мне есть 18
+          </ConsentLine>
+        </View>
         {nudge && !boxesOk ? (
           <Text style={styles.warn} accessibilityLiveRegion="polite">
             Отметь, что согласна, чтобы продолжить
@@ -237,10 +240,9 @@ const styles = StyleSheet.create({
   form: { paddingHorizontal: space.gutter, paddingTop: 20 },
   h1: { fontFamily: font.display, fontSize: 24, lineHeight: 28, letterSpacing: -0.48, color: color.ink },
   sub: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
-  label: { marginTop: 20, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
-  labelTight: { marginTop: 12 },
+  field: { marginTop: 20, justifyContent: 'center' },
+  fieldTight: { marginTop: 12 },
   input: {
-    marginTop: 6,
     height: 56,
     paddingHorizontal: 16,
     backgroundColor: color.surface,
@@ -253,7 +255,8 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   inputFocus: { borderColor: color.ink },
-  hint: { marginTop: 6, marginBottom: 8, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  hint: { position: 'absolute', right: 16, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  consent: { marginTop: 16 },
   // 34 = галка 22 + зазор 12: строка встаёт под текстом согласия, а не под галкой.
   warn: { marginTop: 4, marginLeft: 34, fontFamily: font.medium, fontSize: 13, lineHeight: 18, color: color.accentDeep },
   error: { marginTop: 12, fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
