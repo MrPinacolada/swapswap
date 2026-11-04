@@ -6,7 +6,7 @@
  * от сборки.
  */
 import { useEffect } from 'react';
-import { StyleSheet } from 'react-native';
+import { AppState, StyleSheet } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
 import { nativeVideo } from '../../lib/nativeVideo';
@@ -22,6 +22,12 @@ export function RevealVideo({ url }: { url: string }) {
   useEffect(() => {
     if (reduce) return;
     player.play();
+    // Уход приложения в фон ставит плеер на паузу, а обратно сам он не стартует: после «Поделиться»
+    // или выхода в другое приложение видео оставалось стоять (владелец 04.11).
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') player.play();
+    });
+    return () => sub.remove();
   }, [player, reduce]);
   return (
     <video.VideoView
