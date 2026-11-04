@@ -31,11 +31,12 @@ _log = logging.getLogger("swap.tryon_video")
 #: Потолок размера mp4: 5 с 720p — единицы мегабайт; больше — не то, что заказывали.
 MAX_VIDEO_BYTES = 25 * 1024 * 1024
 #: Подсказка движения — константа (license 19.10), без текста человека. 03.11 (владелец: «лицо
-#: превратилось в фильм ужасов»): шаг и полуоборот убраны — на повороте головы видеомодель
-#: перерисовывает лицо. Теперь почти статика: дыхание и лёгкий перенос веса, голова на месте.
+#: превратилось в фильм ужасов»): шаг и поворот головы убраны — на повороте видеомодель
+#: перерисовывает лицо. 04.11 («побольше движений»): двигается тело и одежда, голова на месте.
 MOTION_PROMPT = (
-    "Subtle natural movement in place: gentle breathing and a slight shift of weight. The head "
-    "and face stay still and unchanged, facing the camera. Hands away from the face, camera still."
+    "The person shifts her weight from one leg to the other, sways her hips and shoulders gently "
+    "and moves one arm slightly at her side, so the clothes move naturally. The head stays facing "
+    "the camera and the face stays still and unchanged. Hands away from the face, camera still."
 )
 
 

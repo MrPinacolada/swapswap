@@ -3,7 +3,7 @@
    (тот же дисклеймер, что у `feed/SwipeDeck`). */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactNode } from 'react';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -423,39 +423,31 @@ const Card = forwardRef<
       runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
     });
 
+  // У всех состояний один набор свойств и один порядок трансформаций, а поза идёт пружиной: задняя
+  // карточка, став верхней, продолжает движение с того места, где была, а не прыгает (владелец
+  // 04.11). Набор важен: Reanimated не сбрасывает пропавшее свойство (29.10: верхняя оставалась
+  // полупрозрачной), а трансформации сопоставляет по индексу.
   const cardStyle = useAnimatedStyle(() => {
-    if (!active && anonymous) {
-      // Колода входа (холст `QuizSwipe`): следующая карточка выглядывает стопкой — повёрнута на 3°,
-      // полупрозрачная и чуть меньше; пока верхнюю тянут, выпрямляется и проявляется.
-      return {
-        opacity: withSpring(interpolate(dragProgress.value, [0, 1], [0.5, 1]), SPRING),
-        transform: [
-          // Выше передней (холст: задняя от 0, передняя от 10) — иначе стопку не видно.
-          { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [-26, 2]), SPRING) },
-          { rotate: `${interpolate(dragProgress.value, [0, 1], [3, 0])}deg` },
-          { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.95, 0.99]), SPRING) },
-        ],
-      };
-    }
-    // `opacity: 1` в остальных ветках обязателен: Reanimated не сбрасывает свойство, которое пропало
-    // из анимированного стиля, и задняя карточка колоды входа, став верхней, оставалась
-    // полупрозрачной — сквозь неё просвечивала следующая (Android, владелец 29.10).
-    if (!active) {
-      return {
-        opacity: 1,
-        transform: [
-          { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
-          { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
-        ],
-      };
-    }
+    const p = dragProgress.value;
+    // Колода входа (холст `QuizSwipe`): следующая карточка выглядывает стопкой — выше передней,
+    // повёрнута на 3°, полупрозрачная и чуть меньше; пока верхнюю тянут, выпрямляется и проявляется.
+    const peek = !active && anonymous;
+    const lift = active ? 0 : interpolate(p, [0, 1], peek ? [-26, 0] : [8, 0]);
+    const scale = active ? 1 : interpolate(p, [0, 1], peek ? [0.95, 1] : [0.96, 1]);
+    const opacity = peek ? interpolate(p, [0, 1], [0.5, 1]) : 1;
+    const tilt = active
+      ? interpolate(tx.value, [-width, 0, width], [-10, 0, 10])
+      : peek
+        ? interpolate(p, [0, 1], [3, 0])
+        : 0;
     return {
-      opacity: 1,
+      opacity: withSpring(opacity, SPRING),
       transform: [
-        { translateX: tx.value },
-        { translateY: ty.value },
-        { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
-        { scale: withSpring(1, SPRING) },
+        { translateX: active ? tx.value : 0 },
+        { translateY: active ? ty.value : 0 },
+        { translateY: withSpring(lift, SPRING) },
+        { rotate: `${tilt}deg` },
+        { scale: withSpring(scale, SPRING) },
       ],
     };
   }, [active, anonymous, width]);
@@ -648,11 +640,16 @@ export function ShopSwipeDeck({
         const signals = rec != null && rec.id === product.id ? rec.snapshot() : null;
         onSwipe?.(product, dir, signals);
       }
-      dragProgress.value = 0;
       setCursor((c) => c + 1);
     },
-    [products, cursor, onSwipe, dragProgress],
+    [products, cursor, onSwipe],
   );
+
+  // Сброс — после смены верхней карточки, а не до: иначе задняя на пару кадров откатывалась в позу
+  // стопки (наклон, съезд, прозрачность) и её дёргало обратно (владелец 04.11).
+  useLayoutEffect(() => {
+    dragProgress.value = 0;
+  }, [cursor, dragProgress]);
 
   const onInsertGone = useCallback(
     (dir: ShopSwipeDirection) => {

@@ -6,7 +6,6 @@
  * рисует. Офлайн — последний ответ из кэша (9е). Готовность примерки — сокет, опрос — страховка.
  */
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
@@ -76,8 +75,8 @@ import { openAccess as openAccessFor } from '../../lib/accessOpen';
 const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 const POLL_MS = 8000;
 const POLL_FOR_MS = 3 * 60_000;
-/** Образ недели, чьё видео уже сыграло: видео играет один раз за образ (холст 9и). */
-const WEEK_VIDEO_SEEN_KEY = 'today:week_video_seen';
+/** Свой presign видео живёт 10 минут: адрес держим не дольше, потом берём новый из перечитки. */
+const HERO_VIDEO_URL_MS = 8 * 60_000;
 
 const WEEKDAYS = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
 const MONTHS = [
@@ -309,31 +308,26 @@ export function TodayScreen() {
   const lookId = look?.look.id ?? null;
   const pending = look?.tryon === 'pending';
 
-  // Видео образа недели (владелец 26.10: «так же, как видео на онбординге»): поверх кадра, без
-  // звука, один раз за образ. Адрес фиксируется на первом показе: presign меняется на каждой
-  // перечитке, и новый адрес пересоздал бы плеер — видео играло бы заново.
-  const weekVideoLive =
-    look?.kind === 'week' && look.tryon === 'ready' && nativeVideo != null ? look.video_url : null;
-  const [weekVideo, setWeekVideo] = useState<{ id: number; url: string } | null>(null);
+  // Есть готовое видео у образа — играет всегда и по кругу, у любого образа (владелец 04.11; было:
+  // только образ недели и один раз). Адрес держим между перечитками: presign новый на каждой, и
+  // новый адрес пересоздавал бы плеер на каждом заходе на вкладку. Меняем, только когда сменился
+  // образ или подпись вот-вот протухнет.
+  const heroVideoLive = look?.tryon === 'ready' && nativeVideo != null ? look.video_url : null;
+  const [heroVideo, setHeroVideo] = useState<{ id: number; url: string } | null>(null);
+  const [heroUrlStale, setHeroUrlStale] = useState(false);
+  if (
+    lookId != null &&
+    heroVideoLive != null &&
+    (heroVideo?.id !== lookId || (heroUrlStale && heroVideo.url !== heroVideoLive))
+  ) {
+    setHeroVideo({ id: lookId, url: heroVideoLive });
+    setHeroUrlStale(false);
+  }
   useEffect(() => {
-    if (lookId == null || weekVideoLive == null || weekVideo?.id === lookId) return undefined;
-    let alive = true;
-    void (async () => {
-      let seen: string | null = null;
-      try {
-        seen = await AsyncStorage.getItem(WEEK_VIDEO_SEEN_KEY);
-      } catch {
-        // Памяти нет — покажем: лишний раз сыгранное видео лучше пропавшего.
-      }
-      if (alive && seen !== String(lookId)) setWeekVideo({ id: lookId, url: weekVideoLive });
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [lookId, weekVideoLive, weekVideo?.id]);
-  const onWeekVideoPlay = useCallback(() => {
-    if (lookId != null) void AsyncStorage.setItem(WEEK_VIDEO_SEEN_KEY, String(lookId)).catch(() => undefined);
-  }, [lookId]);
+    if (heroVideo == null) return undefined;
+    const t = setTimeout(() => setHeroUrlStale(true), HERO_VIDEO_URL_MS);
+    return () => clearTimeout(t);
+  }, [heroVideo]);
 
   // Показ образа — один раз на образ (знаменатель доли образов дня с вещью магазина, §5.4).
   useEffect(() => {
@@ -648,8 +642,8 @@ export function TodayScreen() {
         {heroUrl ? (
           <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale: zoom }] }]}>
             <Img uri={heroUrl} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={{ top: '18%' }} />
-            {weekVideo != null && !wallHero && weekVideo.id === lookId ? (
-              <RevealVideo url={weekVideo.url} onPlay={onWeekVideoPlay} />
+            {heroVideo != null && heroVideoLive != null && !wallHero && heroVideo.id === lookId ? (
+              <RevealVideo url={heroVideo.url} />
             ) : null}
           </Animated.View>
         ) : (

@@ -27,14 +27,13 @@ a{color:#9b3a57}a:hover{color:#7d2c45}
 <h1 style="margin: 0; font-family: Unbounded, 'Golos Text', system-ui, sans-serif; font-weight: 800; letter-spacing: -0.02em; font-size: 24px; line-height: 28px">Вход по телефону</h1>
 <p style="margin: 8px 0 0; font-size: 15px; line-height: 21px; color: #6b5e64">Позвоним или пришлём код. Паролей нет.</p>
 
-<label for="login-phone" style="margin-top: 20px; font-size: 13px; line-height: 18px; font-weight: 600; color: #6b5e64">Номер телефона</label>
-<div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; height: 56px; box-sizing: border-box; padding: 0 16px; background: #fdf7f9; border: 1.5px solid #272128; border-radius: 14px">
+<div style="display: flex; align-items: center; gap: 8px; margin-top: 20px; height: 56px; box-sizing: border-box; padding: 0 16px; background: #fdf7f9; border: 1.5px solid #272128; border-radius: 14px">
 <span style="font-size: 18px; font-weight: 600">+7</span>
-<input id="login-phone" type="tel" value="917 000-00" style="flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 18px; font-weight: 500; color: #272128; outline: none">
+<input id="login-phone" type="tel" value="917 000-00" aria-label="Номер телефона" style="flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 18px; font-weight: 500; color: #272128; outline: none">
+<span style="flex: none; font-size: 13px; line-height: 18px; color: #6b5e64">Ещё 2 цифры</span>
 </div>
-<p style="margin: 6px 0 8px; font-size: 13px; line-height: 18px; color: #6b5e64">Ещё 2 цифры</p>
 
-<label for="pd-consent" style="display: flex; align-items: flex-start; gap: 12px; min-height: 44px">
+<label for="pd-consent" style="display: flex; align-items: flex-start; gap: 12px; margin-top: 16px; min-height: 44px">
 <input id="pd-consent" type="checkbox" checked="{{ agreed }}" onChange="{{ toggle }}" style="flex: none; width: 22px; height: 22px; margin: 0; accent-color: #9b3a57">
 <span style="font-size: 14px; line-height: 20px; color: #272128">Согласна на <a href="https://swapswap.ru/legal/pd-consent">обработку персональных данных</a>, принимаю <a href="https://swapswap.ru/legal/tos">условия</a> и <a href="https://swapswap.ru/legal/privacy">политику</a>. Мне есть 18</span>
 </label>

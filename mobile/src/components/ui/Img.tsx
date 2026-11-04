@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import type { ComponentProps } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { noteMediaFailure, noteMediaRetry } from '../../lib/mediaErrors';
 
@@ -60,7 +60,19 @@ export function Img({
   // выводится из пропа, поэтому смена адреса чинит себя сама, а таймер, доживший от прошлой
   // карточки, запишет чужой адрес и просто ни на что не сойдётся.
   const [retryOf, setRetryOf] = useState<string | null>(null);
-  const attempt = uri != null && retryOf === uri ? 1 : 0;
+  // Объектные ключи S3 неизменяемые (opaque UUID), поэтому кадр определяет путь без подписи.
+  const key = uri ? (uri.split('?')[0] ?? uri) : null;
+  const attempt = key != null && retryOf === key ? 1 : 0;
+  // Presigned-ссылка меняет подпись при каждой выдаче, а экраны перечитывают данные на каждом заходе
+  // на вкладку. Новая подпись для expo-image — новый источник: перезагрузка с плавным появлением,
+  // и под кадром моргал фон (владелец 04.11). Пока кадр тот же, держим ссылку, с которой он открыт.
+  const [held, setHeld] = useState({ key, uri });
+  if (held.key !== key) setHeld({ key, uri });
+  const shownUri = held.key === key ? held.uri : uri;
+  const source = useMemo(
+    () => (shownUri && key ? { uri: shownUri, cacheKey: key } : null),
+    [shownUri, key],
+  );
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -73,7 +85,11 @@ export function Img({
     if (!uri) return;
     if (attempt === 0) {
       noteMediaRetry();
-      retryTimer.current = setTimeout(() => setRetryOf(uri), _RETRY_MS);
+      // Повтор — по свежей ссылке: удержанная подпись могла протухнуть, пока кадр был на экране.
+      retryTimer.current = setTimeout(() => {
+        setHeld({ key, uri });
+        setRetryOf(key);
+      }, _RETRY_MS);
       return;
     }
     // Повтор тоже не взялся — человек этот кадр не увидел. Третьей попытки нет намеренно: на
@@ -81,14 +97,12 @@ export function Img({
     noteMediaFailure(uri, event?.error ?? 'unknown');
   }
 
-  // Presigned-ссылки (аватары/чат/примерка) меняют query-подпись при каждой выдаче — без
-  // стабильного cacheKey диск-кэш считает их «новыми» и перекачивает. Ключ = URL без query:
-  // объектные ключи S3 неизменяемые (opaque UUID), так что кэшировать по пути безопасно.
-  // Для публичных URL без query поведение не меняется (ключ совпадает с uri).
+  // cacheKey = URL без query: без него диск-кэш считал бы каждую новую подпись новым файлом и
+  // перекачивал. Для публичных URL без query поведение не меняется (ключ совпадает с uri).
   return (
     <Image
       key={attempt}
-      source={uri ? { uri, cacheKey: uri.split('?')[0] } : null}
+      source={source}
       style={style}
       contentFit={contentFit}
       contentPosition={contentPosition}
