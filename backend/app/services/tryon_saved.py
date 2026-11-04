@@ -177,6 +177,51 @@ async def _fund(
     )
 
 
+async def look_fundable(
+    session: AsyncSession,
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    user: User,
+) -> bool:
+    """Хватит ли на примерку образа (предпроверка без списания, авторитетно `fund_look`)."""
+    cpc = fashn_credits.credits_for(None, settings)
+    if await _budget_ctx(session, redis, sm, user, "tryon", cpc, datetime.now(UTC)) is not None:
+        return True
+    for wallet in (CreditWallet.TRYON, CreditWallet.LOOK):
+        if await billing_service.get_balance(sm, settings, user.id, wallet) > 0:
+            return True
+    return False
+
+
+async def fund_look(
+    session: AsyncSession,
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    user: User,
+) -> Funding:
+    """Оплата примерки образа (владелец 04.11, D-189): одна фотография = одна примерка, сколько бы
+    вещей в образе ни было и сколько бы вызовов fashn это ни стоило. Порядок: тариф, пакет примерок,
+    старый остаток пакета образов. `per_run` — воркер берёт из бюджета один раз за цепочку."""
+    cpc = fashn_credits.credits_for(None, settings)
+    got = await _budget_ctx(session, redis, sm, user, "tryon", cpc, datetime.now(UTC))
+    if got is not None:
+        return Funding(chain.BUDGET_CHARGE, "budget", {**got[0], "per_run": True}, got[1])
+    for wallet in (CreditWallet.TRYON, CreditWallet.LOOK):
+        if await billing_service.get_balance(sm, settings, user.id, wallet) > 0:
+            key = uuid.uuid4().hex
+            left = await billing_service.spend(sm, settings, user.id, key, wallet)
+            return Funding(
+                chain.spend_token(wallet, key), "d55", None, TryonCounterRead(left=left, total=left)
+            )
+    raise billing_service.NoCredits(CreditWallet.TRYON, user_id=user.id)
+
+
+async def undo_look_spend(sm: async_sessionmaker[AsyncSession], user_id: int, charge: str) -> None:
+    await _undo_spend(sm, user_id, charge)
+
+
 async def _undo_spend(sm: async_sessionmaker[AsyncSession], user_id: int, charge: str) -> None:
     if charge.startswith("spend:"):
         wallet, key = chain._spent_from(charge)
@@ -439,6 +484,9 @@ async def start(
             "Чтобы примерить на своём фото, включи согласие на обработку фото за рубежом.",
             403,
         )
+    # Примерка образа тратит тот же бюджет: одна цепочка на человека (D-189).
+    if await redis.exists(look_tryon.inflight_key(user.id)):
+        raise AppError("tryon_in_progress", "Примерка уже идёт, покажу, как будет готово.", 429)
     lock = chain.saved_lock_key(user.id)
     if not await redis.set(lock, "starting", nx=True, ex=chain.SAVED_LOCK_TTL):
         busy = await redis.get(lock)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends, Header, Request
@@ -48,7 +48,9 @@ _weather: WeatherProvider = make_weather_provider(get_settings())
 IdEnqueuer = Callable[[int], Awaitable[None]]
 # §4.1: (user_id, look_id, body_key, plan, charge-токен "" | "quota" | "spend:<key>") →
 # постановка цепочки примерки образа (D-55: лук может списываться из кошелька LOOK).
-LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+LookTryOnEnqueuer = Callable[
+    [int, int, str, list[dict[str, object]], str, dict[str, Any] | None], Awaitable[None]
+]
 #: Волна 3 (5.2): (user, look, тело, план, charge, бюджет, surface, товар, режим).
 TryonSavedEnqueuer = Callable[..., Awaitable[None]]
 # §3.3: (user_id, look_id, model_key, plan, generation_mode) → отрисовка образа дня.

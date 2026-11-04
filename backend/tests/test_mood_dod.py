@@ -778,7 +778,7 @@ async def test_face_collage_without_check_is_not_shown(
     assert (got["collage"]["status"], got["collage"]["error"], got["gen_left"]) == (
         "failed",
         "check",
-        3,
+        2,
     )
     assert not [k for k in mem_storage.store if k.startswith("mood/")]
 

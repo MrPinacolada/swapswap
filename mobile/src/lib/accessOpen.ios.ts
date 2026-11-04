@@ -6,7 +6,7 @@ import type { RootStackParamList } from '../navigation/types';
 import { accessStamp, useAccess } from '../store/access';
 import { useProfile } from '../store/profile';
 import { useToast } from '../store/toast';
-import { accessLine, statusLine, type AccessParams } from './access';
+import { accessLine, ceilingLine, statusLine, type AccessParams } from './access';
 import { haptics } from './haptics';
 import { botOffer } from './payments';
 import { track } from './telemetry';
@@ -41,16 +41,15 @@ export async function openAccess(
     out = await botOffer(params.trigger).catch(() => null);
   }
   if (out?.outcome === 'nothing_to_offer') {
-    toast.show(statusLine(useAccess.getState().features));
+    toast.show(ceilingLine(params.trigger, params.until) ?? statusLine(useAccess.getState().features));
     return;
   }
   if (!out || out.outcome === 'unavailable' || !out.deep_link) {
     toast.show('Бот сейчас недоступен. Загляни позже.');
     return;
   }
-  if (out.outcome === 'sent' || out.outcome === 'already_sent') {
-    toast.show('Сообщение уже в Telegram');
-  }
+  // Владелец 04.11 (D-189): сразу в Telegram, но не молча, иначе уход читается как сбой.
+  toast.show('Открываю Telegram, там выберешь доступ');
   const before = accessStamp(useAccess.getState().features);
   useAccess.getState().awaitPayment();
   const sub = AppState.addEventListener('change', (next) => {

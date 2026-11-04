@@ -13,11 +13,10 @@ import { AppState } from 'react-native';
 
 import { ApiClientError } from '../api/client';
 import { getTryonSaved, startTryonSaved } from '../api/style';
-import { useAccess } from '../store/access';
 import { useToast } from '../store/toast';
 import type { TryonSaved, TryonSavedState, TryonSurface } from '../types/style';
 import { onWsMessage } from '../ws/socket';
-import { ACCESS_COPY, fetchBillingConfig, nudgeBot, paymentsAvailable, startPurchase } from './payments';
+import { fetchBillingConfig, nudgeBot, paymentsAvailable, startPurchase } from './payments';
 import { track } from './telemetry';
 
 const WATCH_MS = 5 * 60_000;
@@ -63,18 +62,11 @@ export async function startSaved(
   }
 }
 
-/** Примерки кончились: касса 1.x на Android, бот на iOS. Волна 6 (C1): если доступ продаётся —
- *  тост с действием на экран доступа (`openAccess`): на Android «Pro и пакеты», на iOS «Telegram-бот». */
-export async function showNoCredits(openAccess?: () => void): Promise<void> {
+/** Примерки кончились (D-189): если доступ продаётся, `paywall` сразу открывает экран доступа, без
+ *  тоста. Тосты ниже — только когда вести некуда: касса выключена или демо-логин. */
+export async function showNoCredits(paywall?: () => Promise<boolean>): Promise<void> {
+  if (paywall && (await paywall())) return;
   const toast = useToast.getState();
-  if (openAccess && useAccess.getState().features?.access_on) {
-    toast.show(`Примерки кончились. ${ACCESS_COPY.tryonOut} ›`, {
-      variant: 'action',
-      durationMs: 6000,
-      onPress: openAccess,
-    });
-    return;
-  }
   if (!paymentsAvailable) {
     void nudgeBot('tryon');
     toast.show('Примерки кончились. Подробности пришлём в Telegram.');

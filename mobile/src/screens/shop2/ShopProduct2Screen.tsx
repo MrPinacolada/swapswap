@@ -39,6 +39,7 @@ import { OnceLatch, openKey, productOpenProps } from '../../lib/funnelEvents';
 import { haptics } from '../../lib/haptics';
 import { priceLabel } from '../../lib/shopCard';
 import { formatRub, SHOP_COPY } from '../../lib/shopScreen';
+import { openPaywall } from '../../lib/paywall';
 import { shopWardrobeAddError } from '../../lib/shopWardrobe';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
@@ -156,10 +157,14 @@ export function ShopProduct2Screen() {
       })
       .catch((e: unknown) => {
         setInWardrobe(false);
+        if (e instanceof ApiClientError && e.code === 'wardrobe_limit') {
+          void openPaywall(nav, { trigger: 'wardrobe' });
+          return;
+        }
         showToast(shopWardrobeAddError(e instanceof ApiClientError ? e : null));
       })
       .finally(() => setBusy(false));
-  }, [product, busy, inWardrobe, entry, saved, noteWardrobe, showToast]);
+  }, [product, busy, inWardrobe, entry, saved, noteWardrobe, showToast, nav]);
 
   const openSimilar = useCallback(() => {
     if (!product) return;

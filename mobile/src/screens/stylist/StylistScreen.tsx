@@ -95,6 +95,7 @@ import {
   setStylistSendErrorHandler,
   useStylist,
 } from '../../store/stylist';
+import { openPaywall } from '../../lib/paywall';
 import { useToast } from '../../store/toast';
 import { sendWs } from '../../ws/socket';
 import { color, font } from '../../theme';
@@ -155,9 +156,20 @@ export function StylistScreen() {
   }, [entry]);
 
   useEffect(() => {
-    setStylistSendErrorHandler((e) => showToast(e.message));
+    setStylistSendErrorHandler((e) => {
+      if (e.code !== 'stylist_limit') {
+        showToast(e.message);
+        return;
+      }
+      // D-189: ответов нет — экран доступа поверх чата, текст возвращается в поле ввода.
+      const back = e.text;
+      if (back) setText((cur) => cur || back);
+      void openPaywall(nav, { trigger: 'stylist' }).then((opened) => {
+        if (!opened) showToast(e.message);
+      });
+    });
     return () => setStylistSendErrorHandler(null);
-  }, [showToast]);
+  }, [showToast, nav]);
 
   // Экран Нити на переднем плане: признак для сервера, догрузка, точка на розе гаснет.
   useFocusEffect(

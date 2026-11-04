@@ -8,7 +8,7 @@
 export type Plan = 'free' | 'basic' | 'pro';
 
 /** Волна 6 (2.4): откуда открыт экран доступа — зеркало `access.OFFER_TRIGGERS`. */
-export type OfferTrigger = 'wall' | 'tryon_out' | 'video' | 'ending' | 'profile';
+export type OfferTrigger = 'wall' | 'tryon_out' | 'video' | 'ending' | 'profile' | 'mood' | 'stylist' | 'wardrobe';
 
 export interface Features {
   plan: Plan;
@@ -45,8 +45,12 @@ export interface Features {
   can_buy_ahead: boolean;
   /** Остаток пакетов примерок D-55: остаток на экране = бюджет + пакеты. */
   tryon_wallet: number;
+  /** Старый остаток пакетов образов (D-189). */
+  look_wallet?: number;
   /** Доступ сейчас продаётся (флаг и касса): показывать ли кнопки доступа. */
   access_on: boolean;
+  /** Бесплатный Шкаф заполнен (D-189): новая вещь сразу открывает экран доступа. */
+  wardrobe_full?: boolean;
   /** Срок кончился за последние сутки, нового нет — «Доступ Basic закончился». */
   ended_plan: 'basic' | 'pro' | null;
   /** Волна 1 (§2.1): пройти онбординг 2.0 (отдельно от `onboarding_required` старого клиента). */

@@ -63,6 +63,7 @@ from app.schemas.shop import (
     ShopWardrobeResponse,
 )
 from app.services import (
+    access,
     analytics,
     geo,
     look_service,
@@ -523,6 +524,17 @@ async def wardrobe_add(
     require_wardrobe_enabled()
     await _limit(redis, user.id, "wardrobe")
     product = await shop_service.load_addable(session, product_id=product_id)
+    if body is not None and body.mine:
+        # D-189: «В шкаф» кладёт вещь в «Мои». Повторное нажатие по уже её вещи не отказ.
+        already_mine = await session.scalar(
+            select(WardrobeItem.id).where(
+                WardrobeItem.user_id == user.id,
+                WardrobeItem.shop_product_id == product_id,
+                WardrobeItem.source_type == WardrobeSourceType.OWN,
+            )
+        )
+        if already_mine is None:
+            await access.ensure_wardrobe_room(session, get_settings(), user)
     wi, created = await wardrobe_service.add_shop_product(
         session,
         storage,

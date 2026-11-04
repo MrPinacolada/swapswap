@@ -21,12 +21,13 @@
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from PIL import Image, ImageStat
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -42,6 +43,7 @@ from app.models.enums import (
     WardrobeWarmth,
 )
 from app.models.feature_usage import FeatureUsage
+from app.models.new_accent import AccessPeriod
 from app.models.shop import ShopOutClick, ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -1358,3 +1360,115 @@ async def test_add_writes_the_sonnet_block_and_warmth(
     assert wi.warmth is WardrobeWarmth.LIGHT
     async with sm() as s:
         assert (await s.get(ShopProductFeatures, pid)) is not None
+
+
+# ── Лимит бесплатного Шкафа (D-189) ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def selling_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "access_periods_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+    monkeypatch.setattr(s, "yookassa_secret_key", "sk-test")
+
+
+async def _upload(api: httpx.AsyncClient, uid: int) -> httpx.Response:
+    return await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg((10, 20, 30)), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+
+
+async def _entitlement(api: httpx.AsyncClient, uid: int) -> bool:
+    r = await api.get("/me/entitlements", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    return bool(r.json()["wardrobe_full"])
+
+
+async def test_free_wardrobe_stops_at_five_and_delete_frees_a_place(
+    api: httpx.AsyncClient, sm: SM, wardrobe_on: None, selling_on: None
+) -> None:
+    uid = await _user(sm, "+79995559701")
+    ids = []
+    for _ in range(5):
+        r = await _upload(api, uid)
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+    assert await _entitlement(api, uid) is True
+    sixth = await _upload(api, uid)
+    assert sixth.status_code == 402 and sixth.json()["error"] == "wardrobe_limit"
+    assert len(await _rows(sm, uid)) == 5
+
+    assert (await api.delete(f"/wardrobe/items/{ids[0]}", headers=_auth(uid))).status_code == 204
+    assert await _entitlement(api, uid) is False
+    assert (await _upload(api, uid)).status_code == 201
+
+
+async def test_paid_plan_and_closed_cassa_have_no_wardrobe_limit(
+    api: httpx.AsyncClient,
+    sm: SM,
+    wardrobe_on: None,
+    selling_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    paid = await _user(sm, "+79995559702")
+    async with sm() as s, s.begin():
+        s.add(
+            AccessPeriod(
+                user_id=paid,
+                plan="basic",
+                starts_at=now - timedelta(days=1),
+                ends_at=now + timedelta(days=29),
+                source="comp",
+                ticket="t",
+            )
+        )
+    for _ in range(6):
+        assert (await _upload(api, paid)).status_code == 201
+    assert await _entitlement(api, paid) is False
+
+    # Срок кончился: вещи на месте, новую добавить нельзя.
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(AccessPeriod).where(AccessPeriod.user_id == paid).values(ends_at=now)
+        )
+    assert len(await _rows(sm, paid)) == 6
+    assert (await _upload(api, paid)).status_code == 402
+
+    # Доступ не продаётся: вести некуда, лимита нет.
+    monkeypatch.setattr(get_settings(), "access_periods_enabled", False)
+    assert (await _upload(api, paid)).status_code == 201
+
+
+async def test_in_wardrobe_button_counts_and_repeat_is_not_refused(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+    selling_on: None,
+) -> None:
+    uid = await _user(sm, "+79995559703")
+    await _category(sm)
+    store_id = await _store(sm)
+    first = await _product(sm, mem_storage, store_id)
+    second = await _product(sm, mem_storage, store_id, key="p2")
+    for _ in range(4):
+        assert (await _upload(api, uid)).status_code == 201
+
+    url = f"/shop/products/{first}/wardrobe"
+    assert (await api.post(url, headers=_auth(uid), json={"mine": True})).status_code == 200
+    # Пятая вещь её, повтор того же нажатия идемпотентен, а шестая упирается.
+    again = await api.post(url, headers=_auth(uid), json={"mine": True})
+    assert again.status_code == 200 and again.json()["in_wardrobe"] is True
+    other = f"/shop/products/{second}/wardrobe"
+    blocked = await api.post(other, headers=_auth(uid), json={"mine": True})
+    assert blocked.status_code == 402 and blocked.json()["error"] == "wardrobe_limit"
+    # Строка для образа без `mine` не считается и не упирается: образы без лимита.
+    system = await api.post(other, headers=_auth(uid))
+    assert system.status_code == 200 and system.json()["in_wardrobe"] is False

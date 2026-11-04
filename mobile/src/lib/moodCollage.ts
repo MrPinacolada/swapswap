@@ -87,14 +87,6 @@ export function nextDate(iso: string | null | undefined): string | null {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
-/** Строка под «Нарисовать иначе» и над «Пересобрать»: сколько осталось или когда следующая. */
-export function rebuildsLine(left: number | null | undefined, nextAt: string | null | undefined): string | null {
-  if (left == null) return null;
-  if (left > 0) return `Осталось ${left} ${pluralRu(left, 'пересборка', 'пересборки', 'пересборок')}`;
-  const when = nextDate(nextAt);
-  return when ? `Следующая пересборка ${when}` : 'Пересборки на этот период закончились';
-}
-
 /** Почему коллаж нарисован без её фото, хотя согласие было (2.5). */
 export function faceSkipText(skip: string | null | undefined): string | null {
   switch (skip) {

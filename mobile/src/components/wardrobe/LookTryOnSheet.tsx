@@ -86,8 +86,8 @@ const LAST_RUN_TTL_MS = 50 * 60 * 1000;
  * не потратилась». Шторку можно закрыть — на финальном ивенте она откроется сама (present()).
  * Consent-паттерн как в одиночном TryOnSheet: 403/429 бэка показываем инлайном, не своим флоу.
  */
-export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
-  function LookTryOnSheet(_props, ref) {
+export const LookTryOnSheet = forwardRef<LookTryOnHandle, { onNoCredits?: () => Promise<boolean> }>(
+  function LookTryOnSheet({ onNoCredits }, ref) {
     const insets = useSafeAreaInsets();
     const sheet = useRef<BottomSheetModal>(null);
     const [lookId, setLookId] = useState<number | null>(null);
@@ -101,7 +101,6 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     );
     const [resultUri, setResultUri] = useState<string | null>(null);
     const [failedSlot, setFailedSlot] = useState<string | null>(null);
-    const [remaining, setRemaining] = useState<number | null>(null);
     // D-55: zero-состояние кошелька LOOK (бесплатный лук истрачен, баланс образов пуст).
     // Android — пакеты ОБРАЗОВ + оплата (внешний браузер ЮKassa); iOS — payments-стаб → текст.
     const [noCredits, setNoCredits] = useState(false);
@@ -175,13 +174,11 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
             );
             setResultUri(restore.resultUri);
             setFailedSlot(restore.failedSlot);
-            setRemaining(fresh?.remaining ?? null);
           } else {
             setStage('idle');
             setAccepted(null);
             setResultUri(null);
             setFailedSlot(null);
-            setRemaining(null);
           }
           sheet.current?.present();
         },
@@ -232,7 +229,6 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           });
           setResultUri(resultUrl);
           setFailedSlot(failed);
-          setRemaining(left);
           setError(null);
           setStage('done');
           haptics.arrive();
@@ -273,8 +269,20 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           const acc = await tryOnLook(lookId, file);
           setAccepted(acc);
         } catch (e) {
+          // D-189: примерка образа в подписке. Нечем платить — сразу экран доступа. Шторку закрываем:
+          // она рисуется поверх всех экранов и накрыла бы его.
+          if (
+            e instanceof ApiClientError &&
+            (e.code === 'tryon_no_credits' || e.code === 'look_no_credits') &&
+            onNoCredits &&
+            (await onNoCredits())
+          ) {
+            sheet.current?.dismiss();
+            setStage(resultUri ? 'done' : 'idle');
+            return;
+          }
           // D-55: пустой кошелёк ОБРАЗОВ — не ошибка, а zero-состояние с кассой луков.
-          if (e instanceof ApiClientError && e.code === 'look_no_credits') {
+          if (e instanceof ApiClientError && (e.code === 'look_no_credits' || e.code === 'tryon_no_credits')) {
             setNoCredits(true);
             if (!paymentsAvailable) {
               void nudgeBot('look');
@@ -301,7 +309,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           setStage(resultUri ? 'done' : 'idle');
         }
       },
-      [lookId, resultUri, paywall],
+      [lookId, resultUri, paywall, onNoCredits],
     );
 
     const buy = useCallback(async () => {
@@ -548,8 +556,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
             <>
               {stage === 'idle' ? (
                 <Text style={styles.costNote}>
-                  Спишется 1 примерка образа — только если образ соберётся целиком. Первая —
-                  бесплатная.
+                  Спишется 1 примерка, только если образ соберётся целиком.
                 </Text>
               ) : null}
 
@@ -566,12 +573,6 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
               label={body != null ? 'Попробовать ещё раз' : 'Выбрать фото'}
               onPress={() => void retry()}
             />
-          ) : null}
-
-          {stage === 'done' && accepted?.promo ? (
-            <Text style={styles.note}>Промо: примерка не потратила бесплатную попытку.</Text>
-          ) : stage === 'done' && remaining != null ? (
-            <Text style={styles.note}>Осталось примерок образа: {remaining}.</Text>
           ) : null}
         </BottomSheetScrollView>
       </BottomSheetModal>

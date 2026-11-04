@@ -116,7 +116,6 @@ export function botOffer(
 export const ACCESS_COPY = {
   wallCta: 'Каждое утро на тебе: Basic',
   renew: 'Продлить',
-  tryonOut: 'Pro и пакеты',
   hintTail: ' На тебе каждое утро: Basic ›',
   profileFree: 'Каждое утро на тебе: Basic',
   /** Волна 7: шторка удаления аккаунта — срок сгорает, возврат по запросу (решение владельца 2). */

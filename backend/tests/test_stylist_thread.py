@@ -20,7 +20,7 @@ from app.models.look import Look
 from app.models.new_accent import StylistMemory, StylistMessage
 from app.models.user import User
 from app.services import entitlements_view
-from app.services.stylist import quota, thread
+from app.services.stylist import quota
 
 SM = async_sessionmaker[AsyncSession]
 
@@ -88,9 +88,7 @@ async def test_send_creates_pair_and_enqueues_once(
     assert other.status_code == 409 and other.json()["error"] == "stylist_conflict"
 
 
-async def test_one_answer_in_flight(
-    api: httpx.AsyncClient, sm: SM, queued: list[int]
-) -> None:
+async def test_one_answer_in_flight(api: httpx.AsyncClient, sm: SM, queued: list[int]) -> None:
     uid = await _user(sm, "+79990400003")
     first = await _send(api, uid, text="Что надеть завтра?")
     assert first.status_code == 202
@@ -114,9 +112,7 @@ async def test_consent_off_is_403_without_rows(
     assert t.status_code == 200 and t.json()["consent"] is False
 
 
-async def test_bad_questions(
-    api: httpx.AsyncClient, sm: SM, queued: list[int]
-) -> None:
+async def test_bad_questions(api: httpx.AsyncClient, sm: SM, queued: list[int]) -> None:
     uid = await _user(sm, "+79990400005")
     assert (await _send(api, uid)).status_code == 422
     both = await _send(api, uid, text="привет", chip_id="ask_tomorrow")
@@ -128,9 +124,7 @@ async def test_bad_questions(
     assert refine.status_code == 422
 
 
-async def test_context_must_be_hers(
-    api: httpx.AsyncClient, sm: SM, queued: list[int]
-) -> None:
+async def test_context_must_be_hers(api: httpx.AsyncClient, sm: SM, queued: list[int]) -> None:
     owner = await _user(sm, "+79990400006")
     stranger = await _user(sm, "+79990400007")
     async with sm() as s, s.begin():
@@ -145,7 +139,7 @@ async def test_context_must_be_hers(
     assert ok.json()["question"]["context"]["label"] == "Про образ на сегодня"
 
 
-async def test_free_limit_gives_template_without_model(
+async def test_free_limit_refuses_without_writing_or_model(
     api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     uid = await _user(sm, "+79990400008")
@@ -157,11 +151,13 @@ async def test_free_limit_gives_template_without_model(
         for n in range(5):
             await quota.count_answer(s, user_id=uid, answer_id=10_000 + n, q=q)
     r = await _send(api, uid, text="Что надеть?")
-    assert r.status_code == 202
-    answer = r.json()["answer"]
-    assert answer["status"] == "done" and answer["kind"] == "system"
-    assert answer["text"] == thread.LIMIT_TEXT and answer["chips"]
-    assert queued == []  # модель не зовётся
+    # D-189: без пузыря и модели, код ошибки открывает экран доступа, текст остаётся в поле.
+    assert r.status_code == 429 and r.json()["error"] == "stylist_limit"
+    assert queued == []
+    async with sm() as s:
+        assert not (
+            await s.scalars(select(StylistMessage).where(StylistMessage.user_id == uid))
+        ).all()
     # Кризисный текст и без остатка получает свой ответ, а не «ответы закончились» (гейт 26.10).
     from app.services.stylist import texts
 
@@ -172,6 +168,35 @@ async def test_free_limit_gives_template_without_model(
     # Быстрые вопросы работают и после лимита.
     chip = await _send(api, uid, chip_id="ask_tomorrow")
     assert chip.status_code == 202 and chip.json()["answer"]["status"] == "queued"
+
+
+async def test_basic_without_answers_goes_to_paywall(sm: SM, api: httpx.AsyncClient) -> None:
+    """D-189: 61-го короткого ответа больше нет, Basic без остатка получает тот же отказ."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.new_accent import AccessPeriod
+
+    uid = await _user(sm, "+79990400030")
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        s.add(
+            AccessPeriod(
+                user_id=uid,
+                plan="basic",
+                starts_at=now - timedelta(days=1),
+                ends_at=now + timedelta(days=29),
+                source="payment",
+            )
+        )
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        assert q.plan == "basic" and q.left == 60
+        for n in range(60):
+            await quota.count_answer(s, user_id=uid, answer_id=20_000 + n, q=q)
+    r = await _send(api, uid, text="Что надеть?")
+    assert r.status_code == 429 and r.json()["error"] == "stylist_limit"
 
 
 async def test_count_answer_once_and_clear_keeps_quota(
@@ -229,9 +254,7 @@ async def test_entitlements_stylist_left_reads_feature_usage(sm: SM) -> None:
     assert features.stylist_left == 4
 
 
-async def test_retry_only_failed(
-    api: httpx.AsyncClient, sm: SM, queued: list[int]
-) -> None:
+async def test_retry_only_failed(api: httpx.AsyncClient, sm: SM, queued: list[int]) -> None:
     uid = await _user(sm, "+79990400011")
     r = await _send(api, uid, text="Что надеть?")
     answer_id = r.json()["answer"]["id"]
@@ -252,9 +275,7 @@ async def test_retry_only_failed(
     ).status_code == 404
 
 
-async def test_thread_pages(
-    api: httpx.AsyncClient, sm: SM, queued: list[int]
-) -> None:
+async def test_thread_pages(api: httpx.AsyncClient, sm: SM, queued: list[int]) -> None:
     uid = await _user(sm, "+79990400013")
     async with sm() as s, s.begin():
         for n in range(7):

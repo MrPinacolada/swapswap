@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import json
 import uuid
@@ -37,6 +38,7 @@ from app.models.user_consent import UserConsent
 from app.services import (
     account_service,
     analytics,
+    entitlements,
     money_monthly,
     presence,
     push_copy,
@@ -647,7 +649,7 @@ async def test_start_is_idempotent_and_one_live_build(
     assert busy.json()["details"]["build_id"] == first["build_id"]
     # Живая сборка занимает место в лимите: два устройства его не пробьют (5.3).
     state = (await api.get("/style/collage", headers=_auth(uid))).json()
-    assert state["gen_left"] == 2 and state["face_consent"] is None
+    assert state["gen_left"] == 1 and state["face_consent"] is None
 
 
 async def test_enqueue_failure_fails_build_without_spending(api: httpx.AsyncClient, sm: SM) -> None:
@@ -662,7 +664,7 @@ async def test_enqueue_failure_fails_build_without_spending(api: httpx.AsyncClie
     assert r.status_code == 202
     assert (r.json()["status"], r.json()["error"]) == ("failed", "enqueue")
     state = (await api.get("/style/collage", headers=_auth(uid))).json()
-    assert state["gen_left"] == 3 and state["collage"]["status"] == "failed"
+    assert state["gen_left"] == 2 and state["collage"]["status"] == "failed"
 
 
 async def test_free_limit_counts_only_done_builds(
@@ -676,9 +678,9 @@ async def test_free_limit_counts_only_done_builds(
     await _profile(sm, uid)
     # Сбой у провайдера лимит не тратит (5.4).
     failed = await _build(api, sm, redis, mem_storage, uid, Recording([ImageError("failed")]))
-    assert failed["collage"]["status"] == "failed" and failed["gen_left"] == 3
+    assert failed["collage"]["status"] == "failed" and failed["gen_left"] == 2
 
-    for trigger in ("first", "rebuild", "meh"):
+    for trigger in ("first", "meh"):  # первый коллаж и одна перерисовка (D-189)
         extra = {"reason": "colors"} if trigger == "meh" else {}
         got = await _build(api, sm, redis, mem_storage, uid, trigger=trigger, **extra)
         assert got["collage"]["status"] == "done"
@@ -701,7 +703,7 @@ async def test_free_limit_counts_only_done_builds(
                 )
             )
         )
-    assert counted == 3 and keys == {"r90-0"}
+    assert counted == 2 and keys == {"r90-0"}
 
     # Новое окно открывается через 90 дней от регистрации.
     async with sm() as s, s.begin():
@@ -765,6 +767,12 @@ async def test_worker_builds_collage_and_keeps_two(
 ) -> None:
     # Референсы владельца в репозитории занимают места первыми — здесь проверяем выбор досок.
     monkeypatch.setattr(mood_worker, "_owner_refs", lambda: [])
+    # Тут важна чистка старых файлов, а не лимит тарифа: нужны три сборки подряд.
+    monkeypatch.setitem(
+        entitlements.LIMITS,
+        "free",
+        dataclasses.replace(entitlements.LIMITS["free"], mood_builds_per_window=3),
+    )
     uid = await _user(sm, "+79000005010")
     await _profile(sm, uid)
     rec = Recording()
@@ -889,7 +897,7 @@ async def test_worker_quality_retry_then_fail_does_not_count(
     got = await _build(api, sm, redis, mem_storage, uid, rec)
     assert (got["collage"]["status"], got["collage"]["error"]) == ("failed", "quality")
     assert len(rec.calls) == 2 and "any lettering" in rec.calls[1].negative
-    assert got["gen_left"] == 3
+    assert got["gen_left"] == 2
     async with sm() as s:
         gens = await s.scalar(
             select(func.count()).where(
@@ -915,7 +923,7 @@ async def test_worker_charged_timeout_is_recorded_but_not_counted(
     assert (got["collage"]["status"], got["collage"]["error"], got["gen_left"]) == (
         "failed",
         "timeout",
-        3,
+        2,
     )
     assert int(await redis.get(mood_builds.usd_day_key())) == 50_000
 
@@ -992,7 +1000,7 @@ async def test_failed_rebuild_keeps_last_collage(
     )
     state = (await api.get("/style/collage", headers=_auth(uid))).json()
     assert state["collage"]["build_id"] == first["collage"]["build_id"]
-    assert state["collage"]["status"] == "done" and state["gen_left"] == 2
+    assert state["collage"]["status"] == "done" and state["gen_left"] == 1
 
 
 async def test_board_refs_fall_back_when_nothing_is_me() -> None:
@@ -1026,7 +1034,7 @@ async def test_sweeps_stale_builds_and_face_orphans(
     assert (state["collage"]["status"], state["collage"]["error"], state["gen_left"]) == (
         "failed",
         "timeout",
-        3,
+        2,
     )
 
     await mem_storage.put("mood-face/orphan.jpg", b"x", "image/jpeg")
@@ -1056,7 +1064,7 @@ async def test_restore_prev_is_free(
     assert r.status_code == 404
     first = await _build(api, sm, redis, mem_storage, uid)
     second = await _build(api, sm, redis, mem_storage, uid, trigger="meh", reason="mood")
-    assert second["gen_left"] == 1
+    assert second["gen_left"] == 0
     r = await api.post(
         "/style/collage/restore",
         json={"req_id": "restore-0002", "trigger": "refine"},
@@ -1064,7 +1072,7 @@ async def test_restore_prev_is_free(
     )
     assert r.status_code == 200, r.text
     back = r.json()
-    assert back["image_url"] == first["collage"]["image_url"] and back["gen_left"] == 1
+    assert back["image_url"] == first["collage"]["image_url"] and back["gen_left"] == 0
     again = await api.post(
         "/style/collage/restore",
         json={"req_id": "restore-0002", "trigger": "refine"},
@@ -1105,9 +1113,15 @@ async def test_reset_and_account_deletion_leave_no_collages(
     # «Сбросить → Собрать» лимит не обходит: две сборки уже потрачены.
     await _profile(sm, uid)
     state = (await api.get("/style/collage", headers=_auth(uid))).json()
-    assert state["collage"] is None and state["gen_left"] == 1
+    assert state["collage"] is None and state["gen_left"] == 0
 
     await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
+    # Дальше проверяем удаление аккаунта, а не лимит: нужна ещё одна сборка.
+    monkeypatch.setitem(
+        entitlements.LIMITS,
+        "free",
+        dataclasses.replace(entitlements.LIMITS["free"], mood_builds_per_window=3),
+    )
     await _build(api, sm, redis, mem_storage, uid, Recording())
     assert [k for k in mem_storage.store if k.startswith("mood/")]
     import app.core.redis as core_redis

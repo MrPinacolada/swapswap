@@ -33,6 +33,7 @@ import {
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
 import { confirmDialog, notifyDialog } from '../../store/dialog';
+import { useAccess } from '../../store/access';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type {
@@ -79,6 +80,8 @@ export interface BatchStub {
 }
 
 interface Props {
+  /** Бесплатный Шкаф заполнен (D-189): родитель открывает экран доступа, шторка закрыта. */
+  onLimit?: () => void;
   /** Called with each freshly-added garment so the grid can prepend it (batch-friendly). */
   onAdded: (item: WardrobeItem) => void;
   /** Батч §3.1: партия стартовала — сетка НЕМЕДЛЕННО показывает заглушки с локальными фото.
@@ -113,6 +116,7 @@ const BATCH_CAP = 10;
 const BATCH_STOP_CODES: ReadonlySet<string> = new Set([
   // D-142: `wardrobe_full` убран — потолка размера шкафа больше нет, сервер этот код не шлёт.
   // Единственный стоп-код размера теперь дневная квота ниже.
+  'wardrobe_limit', // D-189: шестая вещь на бесплатном, дальше экран доступа
   'account_banned', // D-22: временный бан закрывает ручку загрузки целиком (403)
   'wardrobe_upload_quota_exceeded', // дневной кап загрузок в гардероб исчерпан (429)
   // Аккаунт удалён (403). Клиент на этом коде и так разлогинивает глобально (api/client.ts), но
@@ -133,7 +137,7 @@ const BATCH_STOP_CODES: ReadonlySet<string> = new Set([
  * пытается угадать детект; промах падает в «Другое», поправить можно чипом в карточке вещи.
  */
 export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function AddWardrobeSheet(
-  { onAdded, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, onImportPress, onCategoryCreated },
+  { onLimit, onAdded, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, onImportPress, onCategoryCreated },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -438,6 +442,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     ref,
     () => ({
       open: (arg?: WardrobePickerBucket | AddWardrobeOpenOpts) => {
+        // Не снимать зря: сразу на экран доступа. Сервер всё равно проверит сам.
+        if (useAccess.getState().features?.wardrobe_full && onLimit) {
+          onLimit();
+          return;
+        }
         const opts: AddWardrobeOpenOpts = typeof arg === 'string' ? { bucket: arg } : (arg ?? {});
         // D-115: знаменатель воронки заведения. Без него «сняли камерой N раз» не с чем
         // сравнить: непонятно, это N из N открывших шторку или N из тысячи.
@@ -477,7 +486,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         else if (opts.source === 'camera') void shoot({ auto: true });
       },
     }),
-    [reset, pick, shoot, onImportPress, runDetect],
+    [reset, pick, shoot, onImportPress, runDetect, onLimit],
   );
 
   /** Поворот кадра на 90°. В ленте он есть с августа («снятое боком нечем было поправить»), в
@@ -520,6 +529,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     // не понимал ни что случилось, ни что делать — ждать завтра, чистить шкаф или писать в
     // поддержку. Причина в тосте и есть ответ на этот вопрос.
     let stopReason: string | null = null;
+    let limited = false;
     for (let i = 0; i < photos.length; i++) {
       const p = photos[i];
       const stub = stubs[i];
@@ -550,6 +560,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         onBatchFail(stub.key); // одна сорвавшаяся вещь не роняет партию — итог скажет тост
         if (e instanceof ApiClientError && BATCH_STOP_CODES.has(e.code)) {
           stopReason = e.message;
+          if (e.code === 'wardrobe_limit') limited = true;
           for (const rest of stubs.slice(i + 1)) onBatchFail(rest.key);
           break;
         }
@@ -558,6 +569,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     onBatchEnd();
     setBusy(false);
     reset();
+    if (limited && onLimit) {
+      if (ok > 0) showToast(`Добавлено вещей: ${ok}`);
+      onLimit();
+      return;
+    }
     // Формулировка обрыва нейтральная: причин теперь три (полный шкаф, бан, дневной кап), и
     // прежнее «дальше не поместилось» верно только для первой. Что успело загрузиться — уже на
     // сетке и никуда не откатывается (onBatchEnd переливает готовые слоты), поэтому счётчик
@@ -571,7 +587,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           ? `Добавлено вещей: ${ok}`
           : `Добавлено ${ok} из ${photos.length} — остальные не получилось`,
     );
-  }, [batch, busy, dismiss, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, reset, showToast]);
+  }, [batch, busy, dismiss, onLimit, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, reset, showToast]);
 
   const submit = useCallback(
     async (keepOpen: boolean) => {
@@ -611,6 +627,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           showToast('Разглаживаем, подожди чуть-чуть');
         }
       } catch (e) {
+        if (e instanceof ApiClientError && e.code === 'wardrobe_limit' && onLimit) {
+          dismiss();
+          onLimit();
+          return;
+        }
         showToast(
           e instanceof ApiClientError ? e.message : 'Не получилось добавить. Попробуй ещё раз.',
         );
@@ -619,6 +640,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       }
     },
     [
+      onLimit,
       photo,
       photoSource,
       selCustomId,

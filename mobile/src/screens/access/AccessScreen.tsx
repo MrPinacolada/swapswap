@@ -29,7 +29,7 @@ import { ApiClientError } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
-import { accessLine, planName } from '../../lib/access';
+import { accessLine, ceilingLine, planName } from '../../lib/access';
 import { formatDayMonth, pluralRu } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
 import {
@@ -76,8 +76,9 @@ function optionsOf(f: Features, cat: AccessCatalog, trigger: string): Option[] {
     ? 'Оставшиеся дни Basic, и оплаченные вперёд тоже, пересчитаю в дни Pro'
     : 'Оставшиеся дни Basic пересчитаю в дни Pro';
 
-  const wantBasic =
-    f.plan === 'free' || (f.plan === 'basic' && trigger !== 'video' && trigger !== 'tryon_out');
+  // Упёрлась в потолок Basic: продлевать тот же тариф незачем, остатка он не вернёт (D-189).
+  const atCeiling = ['video', 'tryon_out', 'mood', 'stylist', 'wardrobe'].includes(trigger);
+  const wantBasic = f.plan === 'free' || (f.plan === 'basic' && !atCeiling);
   const wantPro = f.plan !== 'pro' || trigger === 'wall' || trigger === 'profile' || trigger === 'ending';
 
   if (basic && wantBasic) {
@@ -121,17 +122,32 @@ function optionsOf(f: Features, cat: AccessCatalog, trigger: string): Option[] {
   return out;
 }
 
-function intro(f: Features, trigger: string): { head: string; title: string; text: string } {
-  const until = f.period_end ? formatDayMonth(f.period_end) : '';
+/** Заголовок говорит, что откроется, а не что кончилось (владелец 04.11, D-189). */
+function intro(f: Features, trigger: string, until?: string | null): { head: string; title: string; text: string } {
+  const end = f.period_end ? formatDayMonth(f.period_end) : '';
   if (trigger === 'tryon_out') {
-    if (f.plan === 'free') {
-      return { head: 'Ещё примерки', title: 'Бесплатная примерка использована', text: 'Примерки есть в Basic и Pro, или возьми пакет.' };
+    const head = 'Ещё примерки';
+    if (f.plan === 'free') return { head, title: 'Примеряй дальше с Basic или Pro', text: 'Или возьми одну примерку.' };
+    if (f.plan === 'basic') return { head, title: 'В Pro примерок больше', text: 'Или возьми пакет.' };
+    return { head, title: 'Ещё примерки пакетом', text: `Pro идёт до ${end}.` };
+  }
+  if (trigger === 'mood') {
+    const head = 'Твой мудборд';
+    if (f.plan === 'free') return { head, title: 'Новые версии мудборда с Basic или Pro', text: 'Перерисовывай каждую неделю.' };
+    if (f.plan === 'basic') {
+      return { head, title: 'В Pro три пересборки в неделю', text: until ? `В Basic следующая ${formatDayMonth(until)}.` : '' };
     }
-    return {
-      head: 'Ещё примерки',
-      title: `Примерки до ${until} кончились`,
-      text: f.plan === 'basic' ? 'Сейчас Basic. В Pro примерок больше, или возьми пакет.' : 'Возьми пакет примерок.',
-    };
+    return { head, title: ceilingLine('mood', until) ?? '', text: 'На этой неделе все три уже нарисованы.' };
+  }
+  if (trigger === 'stylist') {
+    const head = 'Нить';
+    const text = 'Твоё сообщение осталось в чате.';
+    if (f.plan === 'free') return { head, title: 'Нить продолжит с Basic или Pro', text };
+    if (f.plan === 'basic') return { head, title: 'В Pro до 60 ответов в день', text };
+    return { head, title: ceilingLine('stylist') ?? '', text };
+  }
+  if (trigger === 'wardrobe') {
+    return { head: 'Шкаф', title: 'Больше вещей в Шкафу с Basic или Pro', text: 'Твои вещи на месте. Сохранять из магазинов можно и дальше.' };
   }
   if (f.plan === 'free') {
     return { head: 'Доступ на 30 дней', title: 'Сейчас бесплатный доступ', text: 'Образ на тебе каждое утро есть в Basic и Pro.' };
@@ -139,14 +155,14 @@ function intro(f: Features, trigger: string): { head: string; title: string; tex
   if (f.plan === 'basic' && f.next_period_end) {
     return {
       head: 'Доступ на 30 дней',
-      title: `Basic до ${until}, потом до ${formatDayMonth(f.next_period_end)}`,
+      title: `Basic до ${end}, потом до ${formatDayMonth(f.next_period_end)}`,
       text: 'Следующий срок уже оплачен. Перейти на Pro можно.',
     };
   }
   if (f.plan === 'basic') {
-    return { head: 'Доступ на 30 дней', title: `Сейчас Basic до ${until}`, text: 'Можно продлить вперёд или перейти на Pro.' };
+    return { head: 'Доступ на 30 дней', title: `Сейчас Basic до ${end}`, text: 'Можно продлить вперёд или перейти на Pro.' };
   }
-  return { head: 'Доступ на 30 дней', title: `Сейчас Pro до ${until}`, text: 'Продлишь сейчас, и новый срок начнётся после этого.' };
+  return { head: 'Доступ на 30 дней', title: `Сейчас Pro до ${end}`, text: 'Продлишь сейчас, и новый срок начнётся после этого.' };
 }
 
 function payLabel(o: Option | undefined, f: Features): string {
@@ -168,7 +184,7 @@ function preselect(options: Option[], f: Features, trigger: string): string | nu
 export function AccessScreen() {
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
-  const { trigger, photo } = useRoute<RouteProp<RootStackParamList, 'Access'>>().params;
+  const { trigger, photo, until } = useRoute<RouteProp<RootStackParamList, 'Access'>>().params;
   const showToast = useToast((s) => s.show);
   const features = useAccess((s) => s.features);
   const [catalog, setCatalog] = useState<AccessCatalog | null | undefined>(undefined);
@@ -265,11 +281,13 @@ export function AccessScreen() {
   };
 
   const loading = features == null || catalog === undefined;
-  const head = features ? intro(features, trigger) : null;
+  const head = features ? intro(features, trigger, until) : null;
   const periods = options.filter((o) => o.kind !== 'pack');
   const packs = options.filter((o): o is Extract<Option, { kind: 'pack' }> => o.kind === 'pack');
   const busy = stage === 'checking' || stage === 'opening';
-  const unavailable = !loading && (!catalog?.enabled || options.length === 0);
+  // Pro на потолке мудборда или Нити (D-189): продавать нечего, экран только объясняет.
+  const nothingToSell = features?.plan === 'pro' && (trigger === 'mood' || trigger === 'stylist');
+  const unavailable = !loading && !nothingToSell && (!catalog?.enabled || options.length === 0);
   const onlyPacks = choice?.kind === 'pack';
 
   return (
@@ -296,7 +314,7 @@ export function AccessScreen() {
 
           {unavailable ? (
             <Text style={styles.empty}>Сейчас оплатить нельзя. Загляни позже.</Text>
-          ) : (
+          ) : nothingToSell ? null : (
             <View
               accessibilityRole="radiogroup"
               style={[styles.options, stage === 'checking' || stage === 'late' ? styles.dim : null]}
@@ -375,7 +393,9 @@ export function AccessScreen() {
                 <Text style={styles.textBtnLabel}>Написать нам</Text>
               </Pressable>
             </>
-          ) : unavailable ? null : (
+          ) : unavailable ? null : nothingToSell ? (
+            <Button label={trigger === 'stylist' ? 'Вернуться в чат' : 'Понятно'} onPress={() => nav.goBack()} />
+          ) : (
             <>
               <Button
                 label={stage === 'checking' ? 'Проверяю оплату' : features ? payLabel(choice, features) : 'Оплатить'}

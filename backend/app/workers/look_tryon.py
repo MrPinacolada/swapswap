@@ -597,6 +597,9 @@ async def _process_look_tryon(
     # 2026-08-25) не теряют строку. `recorded` — сколько вызовов уже легло в журнал; остаток
     # (запись упала) досверяется в `finally` одной строкой.
     recorded = 0
+    # D-189: образ = одна примерка, бюджет берётся один раз. Остальные вызовы цепочки честно в
+    # журнале расхода, но с `funding='incl'`: бюджет считает только `budget` (`spent_in_db`).
+    run_charged = False
     credits_per_call = fashn_credits.credits_for(generation_mode, settings)
     funding = "budget" if budget_ctx else _funding(charge)
     usage_part = "look"
@@ -715,7 +718,7 @@ async def _process_look_tryon(
                 failed_slot = str(step["slot"])
                 garment_gone = True
                 break
-            if budget_ctx is not None:
+            if budget_ctx is not None and not run_charged:
                 # Списание из бюджета — после того как вещь прочитана и перед провайдером: шаг,
                 # не дошедший до провайдера, бюджет не тратит. Не влезло — цепочка стоп, кадр
                 # частичный; API до постановки проверяет «хватит ли на вызов», так что это гонка.
@@ -733,6 +736,7 @@ async def _process_look_tryon(
                 except budget.BudgetExceeded:
                     failed_slot = str(step["slot"])
                     break
+            run_charged = budget_ctx is not None and bool(budget_ctx.get("per_run"))
             calls_made += 1
             if await _record_usage(
                 sm,
@@ -748,6 +752,8 @@ async def _process_look_tryon(
                 period_key=str(budget_ctx["period_key"]) if budget_ctx else None,
             ):
                 recorded += 1
+            if run_charged:
+                funding = "incl"
             try:
                 output = await provider.run(
                     garment=garment,
@@ -951,8 +957,6 @@ async def _process_look_tryon(
                     render_state="ready" if full else "partial",
                 )
             )
-            if user is not None:
-                remaining = max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used)
             analytics.emit(
                 session,
                 "look_tryon_succeeded" if full else "look_tryon_partial",
@@ -1050,6 +1054,7 @@ async def run_look_tryon(
     body_key: str,
     plan: list[dict[str, Any]],
     charge: str | bool,
+    budget_ctx: dict[str, Any] | None = None,  # D-189: тариф, `per_run` — один раз за цепочку
 ) -> None:
     await process_look_tryon(
         SessionFactory,
@@ -1059,6 +1064,7 @@ async def run_look_tryon(
         body_key=body_key,
         plan=plan,
         charge=charge,
+        budget_ctx=budget_ctx,
         redis=ctx.get("redis"),  # arq-коннект — им же снимаем in-flight-лок
     )
 

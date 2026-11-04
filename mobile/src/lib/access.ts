@@ -38,7 +38,19 @@ export function tryonsLeft(f: Features | null): number | null {
   return f.tryon_left + f.tryon_wallet;
 }
 
-export type AccessParams = { trigger: OfferTrigger; photo?: string | null };
+export type AccessParams = {
+  trigger: OfferTrigger;
+  photo?: string | null;
+  /** Когда откроется следующая пересборка мудборда: покажем на экране, а не на кнопке. */
+  until?: string | null;
+};
+
+/** Pro на потолке, продавать нечего (D-189): что сказать. iOS — тостом, Android — заголовком. */
+export function ceilingLine(trigger: OfferTrigger, until?: string | null): string | null {
+  if (trigger === 'stylist') return 'Нить ответит завтра';
+  if (trigger === 'mood') return until ? `Следующая пересборка ${formatDayMonth(until)}` : 'Пересборки этой недели уже нарисованы';
+  return null;
+}
 
 const ENDING_HIDDEN_KEY = 'access:ending:hidden';
 

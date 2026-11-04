@@ -267,7 +267,7 @@ export function outgoingMessage(o: Outgoing, chipLabel?: string): StylistMessage
   };
 }
 
-export type SendError = { code: string; message: string };
+export type SendError = { code: string; message: string; text?: string };
 let onSendError: ((e: SendError) => void) | null = null;
 
 /** Экран подписывается на отказы сервера (409, 429, 503…): тост с понятным текстом. */
@@ -314,7 +314,7 @@ export async function flushStylist(): Promise<void> {
       patch({ outbox: now.outbox.filter((o) => o.localId !== next.localId) }, gen);
       if (e instanceof ApiClientError) {
         if (e.code === 'stylist_consent') patch({ consent: false }, gen);
-        onSendError?.({ code: e.code, message: e.message });
+        onSendError?.({ code: e.code, message: e.message, text: next.body.text ?? undefined });
       }
     }
   } finally {

@@ -1,7 +1,7 @@
 /**
  * Коллаж мудборда (волна 5): куда ведёт «нарисовать», ключ повтора и тексты лимита и фото.
  */
-import { collageRoute, faceSkipText, failureCopy, newReqId, nextDate, rebuildsLine } from '../moodCollage';
+import { collageRoute, faceSkipText, failureCopy, newReqId, nextDate } from '../moodCollage';
 import type { StyleCollage, StyleCollageState } from '../../types/style';
 
 jest.mock('../../api/style', () => ({ getCollage: jest.fn() }));
@@ -64,15 +64,6 @@ describe('ключ повтора', () => {
 });
 
 describe('тексты', () => {
-  it('остаток пересборок и дата следующей', () => {
-    expect(rebuildsLine(2, null)).toBe('Осталось 2 пересборки');
-    expect(rebuildsLine(5, null)).toBe('Осталось 5 пересборок');
-    expect(rebuildsLine(1, null)).toBe('Осталось 1 пересборка');
-    expect(rebuildsLine(0, '2027-01-14T09:00:00Z')).toBe(`Следующая пересборка ${nextDate('2027-01-14T09:00:00Z')}`);
-    expect(rebuildsLine(0, null)).toBe('Пересборки на этот период закончились');
-    expect(rebuildsLine(null, null)).toBeNull();
-  });
-
   it('дата — день и месяц словом', () => {
     expect(nextDate('2027-01-14T12:00:00Z')).toMatch(/^1[34] января$/);
     expect(nextDate('мусор')).toBeNull();
@@ -97,8 +88,6 @@ describe('тексты', () => {
 
   it('в текстах нет длинного тире', () => {
     const all = [
-      rebuildsLine(2, null),
-      rebuildsLine(0, null),
       faceSkipText('child'),
       faceSkipText('many'),
       failureCopy('unavailable').body,

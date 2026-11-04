@@ -124,7 +124,7 @@ import type {
 import { FeedCard2, type FeedStatus, type FeedTryon } from './FeedCard2';
 import { FeedTryOnFailInsert } from './FeedTryOnFailInsert';
 import { FeedLookInsert, FeedPushAskInsert } from './FeedInserts';
-import { openAccess } from '../../lib/accessOpen';
+import { openPaywall } from '../../lib/paywall';
 
 const PAGE = 10;
 const FIRST_VISIT_KEY = 'feed2_first_visit_v1';
@@ -133,6 +133,8 @@ const FIRST_DISMISS_KEY = 'feed2_first_dismiss_v1';
 /** Крестик: через сколько лента сама листает дальше (первый раз — после подписи). */
 const ADVANCE_MS = 350;
 const ADVANCE_FIRST_MS = 1200;
+/** Сколько после касания лента не двигается сама: палец только что мог начать жест. */
+const TRYON_JUMP_AFTER_TOUCH_MS = 500;
 const CAPTION_MS = 2000;
 /** Видимость считается с 80 % (architect): одна вещь на экран, соседние не текущие. */
 const VIEWABILITY = { itemVisiblePercentThreshold: 80 };
@@ -666,6 +668,13 @@ export function ShopFeed2Screen() {
     markTryonSavedSeen(lookId).catch(() => undefined);
   }, []);
 
+  /** Вставка примерки, на которую перелистнуть, как только она появится в строках. */
+  const jumpTo = useRef<string | null>(null);
+  /** Палец на экране и момент, когда его убрали: под пальцем лента сама не двигается. */
+  const touching = useRef(false);
+  const touchEndAt = useRef(0);
+  const goOpen = useRef(false);
+
   const runUpdate = useCallback((p: ShopProductCard, run: TryonSaved) => {
     setRuns((m) => new Map(m).set(p.id, run));
     if (!isDone(run.state)) return;
@@ -682,6 +691,9 @@ export function ShopFeed2Screen() {
           ? list
           : [...list, { kind: 'tryon', key, at: currentPi.current + 1, product: p, run }],
       );
+      // Всё ещё смотрит на эту вещь: сама перелистну на результат (владелец 04.11, D-189).
+      const onIt = rowsRef.current[currentRef.current];
+      if (onIt?.kind === 'product' && onIt.product.id === p.id) jumpTo.current = key;
       return;
     }
     // Сбой: вещь ещё на экране — «Не получилось» прямо на карточке; уже пролистнута — вставкой.
@@ -737,7 +749,7 @@ export function ShopFeed2Screen() {
         nav.navigate('LookCard2', { lookId: out.run.look_id });
       } else if (out.kind === 'started') follow(p, out.run);
       else if (out.kind === 'no_credits')
-        void showNoCredits(() => void openAccess(nav, { trigger: 'tryon_out' }));
+        void showNoCredits(() => openPaywall(nav, { trigger: 'tryon_out' }));
       else if (out.kind === 'busy') showToast('Примерка уже идёт, покажу, как будет готово.');
       else if (out.code === 'model_required')
         showToast('Добавь фото или размер, и примерю на тебе ›', {
@@ -983,6 +995,10 @@ export function ShopFeed2Screen() {
             s.delete(p.id);
             return s;
           });
+          if (e instanceof ApiClientError && e.code === 'wardrobe_limit') {
+            void openPaywall(nav, { trigger: 'wardrobe' });
+            return;
+          }
           // Тот же текст, что на экране товара: «раскупили» и отказ сервера своими словами.
           showToast(shopWardrobeAddError(e instanceof ApiClientError ? e : null));
         });
@@ -1046,6 +1062,7 @@ export function ShopFeed2Screen() {
     (p: ShopProductCard) => {
       tracker.current.markPlus(p.id, 'other');
       tracker.current.setPaused(true, Date.now());
+      goOpen.current = true;
       go.current?.open({
         card: p,
         entry: goEntry,
@@ -1190,6 +1207,24 @@ export function ShopFeed2Screen() {
   // Аппаратная «Назад» на Android закрывает поиск, а не уводит с экрана (гейты 04.10) — только
   // пока лента в фокусе.
   const focused = useIsFocused();
+
+  useEffect(() => {
+    const key = jumpTo.current;
+    if (key == null) return;
+    const index = rows.findIndex((r) => r.kind === 'insert' && r.insert.key === key);
+    if (index < 0) return;
+    jumpTo.current = null;
+    if (index !== currentRef.current + 1) return;
+    const free =
+      focused &&
+      !searchOpen &&
+      !goOpen.current &&
+      !touching.current &&
+      Date.now() - touchEndAt.current > TRYON_JUMP_AFTER_TOUCH_MS &&
+      AppState.currentState === 'active';
+    if (free) list.current?.scrollToIndex({ index, animated: !reduce });
+    else showToast('Примерка готова, листай дальше');
+  }, [rows, focused, searchOpen, reduce, showToast]);
   useEffect(() => {
     if (!searchOpen || !focused) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -1591,6 +1626,17 @@ export function ShopFeed2Screen() {
       {height > 0 ? (
         <FlatList
           ref={list}
+          onTouchStart={() => {
+            touching.current = true;
+          }}
+          onTouchEnd={() => {
+            touching.current = false;
+            touchEndAt.current = Date.now();
+          }}
+          onTouchCancel={() => {
+            touching.current = false;
+            touchEndAt.current = Date.now();
+          }}
           data={rows}
           keyExtractor={(r, i) =>
             r.kind === 'product' ? `p${r.product.id}` : r.kind === 'insert' ? r.insert.key : `${r.kind}${i}`
@@ -1713,7 +1759,10 @@ export function ShopFeed2Screen() {
       <ShopGoSheet
         ref={go}
         onOut={onOut}
-        onClose={() => tracker.current.setPaused(false, Date.now())}
+        onClose={() => {
+          goOpen.current = false;
+          tracker.current.setPaused(false, Date.now());
+        }}
       />
     </View>
   );

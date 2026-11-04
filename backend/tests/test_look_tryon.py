@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,6 +11,9 @@ from typing import Any
 import httpx
 import pytest
 from PIL import Image
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api.deps import get_look_tryon_enqueuer
@@ -20,17 +24,37 @@ from app.models.enums import (
     BgStatus,
     CreditWallet,
     LookSlot,
+    TryonCreditType,
     WardrobeDisplayMode,
     WardrobeSourceType,
 )
+from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.tryon_credit import TryonCredit
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import look_tryon, model_presets, tg_bot_service
+from app.services import (
+    billing_service,
+    budget,
+    entitlements,
+    fashn_credits,
+    look_tryon,
+    model_presets,
+    tg_bot_service,
+)
 from app.services.storage import MemoryStorageProvider
 from app.workers import look_tryon as look_tryon_worker
 from app.ws.manager import manager
+
+
+def _no_tariff_tryons(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Примерки тарифа кончились: дальше пакеты или экран оплаты (D-189)."""
+    monkeypatch.setitem(
+        entitlements.LIMITS,
+        "free",
+        dataclasses.replace(entitlements.LIMITS["free"], tryon_credits=0),
+    )
 
 
 def _auth(user_id: int) -> dict[str, str]:
@@ -53,9 +77,14 @@ def tryon_enqueued(api: httpx.AsyncClient) -> list[tuple[Any, ...]]:
     calls: list[tuple[Any, ...]] = []
 
     async def _capture(
-        user_id: int, look_id: int, body_key: str, plan: list[dict[str, object]], charge: bool
+        user_id: int,
+        look_id: int,
+        body_key: str,
+        plan: list[dict[str, Any]],
+        charge: str,
+        budget_ctx: dict[str, Any] | None = None,
     ) -> None:
-        calls.append((user_id, look_id, body_key, plan, charge))
+        calls.append((user_id, look_id, body_key, plan, charge, budget_ctx))
 
     app.dependency_overrides[get_look_tryon_enqueuer] = lambda: _capture
     return calls
@@ -221,20 +250,18 @@ async def test_tryon_quota_preflight(
     sm: async_sessionmaker,
     enable_wardrobe: None,
     tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _no_tariff_tryons(monkeypatch)
     uid = await _user(sm, "+79990001002")
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.wardrobe_tryon_used = get_settings().wardrobe_tryon_free_looks
     look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
     r = await api.post(
         f"/wardrobe/looks/{look_id}/tryon",
         headers=_auth(uid),
         files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
     )
-    # D-55: бесплатный лук исчерпан И кошелёк LOOK пуст → 402 (paywall), не 429.
-    assert r.status_code == 402 and r.json()["error"] == "look_no_credits"
+    # D-189: нечем платить → 402 до фото, клиент открывает экран доступа.
+    assert r.status_code == 402 and r.json()["error"] == "tryon_no_credits"
     assert tryon_enqueued == []  # pre-flight: ноль foreign-вызовов
 
 
@@ -258,20 +285,17 @@ async def test_look_paywall_nudges_bot_with_look_wallet(
         return True
 
     monkeypatch.setattr(tg_bot_service, "notify_no_credits", fake_notify)
+    _no_tariff_tryons(monkeypatch)
 
     uid = await _user(sm, "+79990001012")
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.wardrobe_tryon_used = get_settings().wardrobe_tryon_free_looks
     look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
     r = await api.post(
         f"/wardrobe/looks/{look_id}/tryon",
         headers=_auth(uid),
         files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
     )
-    assert r.status_code == 402 and r.json()["error"] == "look_no_credits"
-    assert calls == [CreditWallet.LOOK]
+    assert r.status_code == 402 and r.json()["error"] == "tryon_no_credits"
+    assert calls == [CreditWallet.TRYON]
 
 
 @pytest.mark.asyncio
@@ -351,17 +375,13 @@ async def test_tryon_accepted_enqueues_chain(
     assert body["steps"] == ["BOTTOM", "TOP"]  # от тела наружу
     assert body["total"] == 2
     assert body["promo"] is False
-    assert body["free_looks_left"] == 1  # «до этого запуска» — резерв в счёт не входит
     assert len(tryon_enqueued) == 1
-    (e_uid, e_look, e_body_key, e_plan, e_charge) = tryon_enqueued[0]
-    assert (e_uid, e_look, e_charge) == (uid, look_id, "quota")
+    (e_uid, e_look, e_body_key, e_plan, e_charge, e_ctx) = tryon_enqueued[0]
+    # D-189: образ из двух вещей идёт из тарифа одной примеркой.
+    assert (e_uid, e_look, e_charge) == (uid, look_id, "budget")
+    assert e_ctx is not None and e_ctx["part"] == "tryon" and e_ctx["per_run"] is True
     assert [p["slot"] for p in e_plan] == ["BOTTOM", "TOP"]
     assert e_body_key in mem_storage.store  # фото тела записано RF-first до постановки
-    async with sm() as s:
-        u = await s.get(User, uid)
-        # Security HIGH: квота зарезервирована АТОМАРНО уже на 202 — конкурентный второй POST
-        # не прочитает used=0; возврат при неполном успехе делает воркер.
-        assert u is not None and u.wardrobe_tryon_used == 1
 
 
 @pytest.mark.asyncio
@@ -398,32 +418,6 @@ async def test_tryon_lock_released_on_plan_error(
         r = await api.post(f"/wardrobe/looks/{look_id}/tryon", headers=_auth(uid), files=files)
         assert r.status_code == 422
         assert r.json()["error"] == "look_tryon_nothing_wearable"
-
-
-@pytest.mark.asyncio
-async def test_tryon_promo_endpoint_no_reserve(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    tryon_enqueued: list[tuple[Any, ...]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Промо-сквозняк через эндпоинт (tester coverage-gap #2): 202 несёт promo=true, воркеру
-    уходит charge="", счётчик не резервируется."""
-    _promo_settings(monkeypatch, enabled=True, after="2020-01-01", days=3650)
-    uid = await _user(sm, "+79990001008")
-    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
-    r = await api.post(
-        f"/wardrobe/looks/{look_id}/tryon",
-        headers=_auth(uid),
-        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
-    )
-    assert r.status_code == 202
-    assert r.json()["promo"] is True
-    assert tryon_enqueued[-1][4] == ""  # промо: charge пуст — воркер ничего не вернёт
-    async with sm() as s:
-        u = await s.get(User, uid)
-        assert u is not None and u.wardrobe_tryon_used == 0
 
 
 @pytest.mark.asyncio
@@ -689,6 +683,7 @@ async def test_tryon_paid_from_look_wallet_and_refund_on_failure(
     mem_storage: MemoryStorageProvider,
     enable_wardrobe: None,
     tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """D-55: бесплатный лук исчерпан, в кошельке LOOK есть кредит → 202 с charge="spend:<key>";
     полный провал цепочки в воркере возвращает LOOK-кредит (SPEND_REVERT). Кошелёк TRYON
@@ -697,12 +692,9 @@ async def test_tryon_paid_from_look_wallet_and_refund_on_failure(
     from app.services import billing_service
     from app.workers.look_tryon import process_look_tryon
 
+    _no_tariff_tryons(monkeypatch)
     s = get_settings()
     uid = await _user(sm, "+79990001042")
-    async with sm() as db, db.begin():
-        u = await db.get(User, uid)
-        assert u is not None
-        u.wardrobe_tryon_used = s.wardrobe_tryon_free_looks  # бесплатный лук потрачен
     # зачисляем 1 LOOK-кредит напрямую через ledger (как PURCHASE)
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -1303,3 +1295,82 @@ async def test_morning_push_is_dropped_when_the_frame_changed_overnight(
     await look_tryon_worker.push_look_later(ctx, uid, "look:tryon_failed", look_id)
     await look_tryon_worker.push_look_later(ctx, uid, "look:tryon_done", look_id)
     assert sent == ["look:tryon_done"]
+
+
+# ---------- D-189: образ = одна примерка ----------
+
+
+async def test_look_costs_one_tryon_however_many_garments(
+    sm: async_sessionmaker,
+    ws_events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Три вещи, три вызова fashn: из бюджета одна примерка, расход в журнале весь."""
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    monkeypatch.setattr(look_tryon_worker, "_budget_redis", r)
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body-bytes"
+    for slot in ("BOTTOM", "TOP", "OUTERWEAR"):
+        storage.store[f"garment-{slot}"] = slot.encode()
+    period = f"t-{uid}"
+    cpc = fashn_credits.credits_for(None, get_settings())
+    ctx = {
+        "part": "tryon",
+        "period_key": period,
+        "plan": "free",
+        "allowance": cpc,  # хватает ровно на одну примерку
+        "expire_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "per_run": True,
+    }
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP", "OUTERWEAR"),
+        charge=look_tryon_worker.BUDGET_CHARGE,
+        budget_ctx=ctx,
+    )
+    assert [e["type"] for e in ws_events][-1] == "look:tryon_done"
+    async with sm() as s:
+        assert await budget.spent_in_db(s, user_id=uid, period_key=period, part="tryon") == cpc
+        rows = (await s.scalars(select(FeatureUsage).where(FeatureUsage.ref_id == look_id))).all()
+    assert sorted(u.funding or "" for u in rows) == ["budget", "incl", "incl"]
+    await r.delete(budget.budget_key(uid, period, "tryon"))
+    await r.aclose()
+
+
+async def test_pack_is_spent_when_tariff_is_out_and_before_old_look_pack(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _no_tariff_tryons(monkeypatch)
+    s = get_settings()
+    uid = await _user(sm, "+79990001077")
+    async with sm() as db, db.begin():
+        for wallet, amount in ((CreditWallet.TRYON, 1), (CreditWallet.LOOK, 1)):
+            await db.execute(
+                pg_insert(TryonCredit).values(
+                    user_id=uid,
+                    wallet=wallet,
+                    type=TryonCreditType.PURCHASE,
+                    amount=amount,
+                    idempotency_key=f"test:pack:{uid}:{wallet.value}",
+                )
+            )
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP, LookSlot.BOTTOM])
+    r = await api.post(
+        f"/wardrobe/looks/{look_id}/tryon",
+        headers=_auth(uid),
+        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert r.status_code == 202, r.text
+    assert str(tryon_enqueued[-1][4]).startswith("spend:tryon:")
+    assert await billing_service.get_balance(sm, s, uid, CreditWallet.TRYON) == 0  # одна, не две
+    assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 1

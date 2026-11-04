@@ -30,7 +30,7 @@ import { Img } from '../../components/ui/Img';
 import { PhotoViewer } from '../../components/ui/PhotoViewer';
 import { haptics } from '../../lib/haptics';
 import { sendAnswers, settleAnswers } from '../../lib/moodAnswers';
-import { openCollage, rebuildsLine, type CollageGo } from '../../lib/moodCollage';
+import { openCollage, type CollageGo } from '../../lib/moodCollage';
 import { moodProgress } from '../../lib/moodProgress';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
@@ -640,10 +640,8 @@ function RebuildCta({
   disabled?: boolean;
 }) {
   const can = gen?.left != null && gen.left > 0;
-  const line = gen?.left != null ? rebuildsLine(gen.left, gen.next) : null;
   return (
     <View style={styles.rebuild}>
-      {line ? <Text style={styles.rebuildLine}>{line}</Text> : null}
       <Pressable
         onPress={onPress}
         disabled={disabled}
@@ -843,7 +841,6 @@ const styles = StyleSheet.create({
   ctaOff: { opacity: 0.45 },
   // «Уточнить» коллажа (волна 5, холст `MoodPhrase`): остаток над кнопкой, фраза до 60 знаков.
   rebuild: { marginTop: 12 },
-  rebuildLine: { marginBottom: 8, textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MUTED },
   phrase: {
     marginTop: 16,
     minHeight: 120,

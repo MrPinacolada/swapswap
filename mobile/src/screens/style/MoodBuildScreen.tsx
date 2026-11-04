@@ -22,7 +22,9 @@ import { getCollage, startCollage } from '../../api/style';
 import { getTryOnModel } from '../../api/wardrobe';
 import { MOOD, PaletteFrame, PaletteMist, Recipe, recipeCards, STEP_LABEL } from '../../components/style/MoodParts';
 import { haptics } from '../../lib/haptics';
-import { failureCopy, isCollageOff, isLive, newReqId, nextDate } from '../../lib/moodCollage';
+import { failureCopy, isCollageOff, isLive, newReqId } from '../../lib/moodCollage';
+import { openPaywall } from '../../lib/paywall';
+import { useToast } from '../../store/toast';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
@@ -36,7 +38,7 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Phase =
   | { kind: 'building' }
   | { kind: 'failed'; error: string | null }
-  | { kind: 'limit'; nextAt: string | null };
+;
 
 const POLL_MS = 3000;
 const LONG_MS = 30_000;
@@ -135,7 +137,11 @@ export function MoodBuildScreen() {
           }
           if (e.code === 'mood_gen_limit') {
             track('client:mood_rebuild_blocked', { why: 'limit' });
-            setPhase({ kind: 'limit', nextAt: typeof e.details?.gen_next_at === 'string' ? e.details.gen_next_at : null });
+            const until = typeof e.details?.gen_next_at === 'string' ? e.details.gen_next_at : null;
+            // Экран сборки ни к чему: на экран доступа с того места, откуда нажала (D-189).
+            nav.goBack();
+            const opened = await openPaywall(nav, { trigger: 'mood', until });
+            if (!opened) useToast.getState().show('Перерисовать пока нельзя. Ответы сохранены.');
             return;
           }
           if (e.code === 'mood_unavailable') {
@@ -229,16 +235,7 @@ export function MoodBuildScreen() {
   const frameW = Math.min(288, width - 48 - 54);
 
   if (phase.kind !== 'building') {
-    const copy =
-      phase.kind === 'limit'
-        ? {
-            title: 'Пересборки закончились',
-            body: nextDate(phase.nextAt)
-              ? `Следующая пересборка ${nextDate(phase.nextAt)}. Ответы сохранены.`
-              : 'На этот период пересборок больше нет. Ответы сохранены.',
-            retry: false,
-          }
-        : failureCopy(phase.error);
+    const copy = failureCopy(phase.error);
     return (
       <View style={[styles.root, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
         <StatusBar style="dark" />

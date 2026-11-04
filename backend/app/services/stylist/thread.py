@@ -305,6 +305,13 @@ async def send(
     mode: quota.Mode = (
         await quota.decide_mode(redis, settings, user, q, chip=chip is not None) if live else "full"
     )
+    # Отказ по тексту (кризис, здоровье и вес) отвечается шаблоном без модели — раньше лимита и
+    # недоступности: кризисный текст не должен упираться в оплату (гейт 26.10, M-3).
+    pre = check.pre_scope(body.text) if body.text and body.chip_id is None else None
+    if mode == "limit" and pre is None:
+        # Без остатка (D-189): вопрос не пишем, клиент открывает экран доступа и оставляет текст в
+        # поле ввода. Ни пузыря, ни платного вызова; фото в слоте ниже тоже не сгорает.
+        raise AppError("stylist_limit", LIMIT_TEXT, 429)
 
     photo_key: str | None = None
     if body.photo_id:
@@ -343,9 +350,6 @@ async def send(
         user_id=user.id, author_kind="nit", kind="text", status="queued", payload=payload
     )
     enqueue = True
-    # Отказ по тексту (кризис, здоровье и вес) отвечается шаблоном без модели — раньше лимита и
-    # недоступности: кризисный текст не должен получать «ответы закончились» (гейт 26.10, M-3).
-    pre = check.pre_scope(body.text) if body.text and body.chip_id is None else None
     if pre is not None:
         answer.status = "done"
         answer.kind = "system"
@@ -355,13 +359,6 @@ async def send(
     elif not live:
         answer.status = "failed"
         answer.payload = {**payload, "failure": "unavailable"}
-        enqueue = False
-    elif mode == "limit":
-        # Free без остатка: готовый текст и быстрые вопросы, модели нет (решение 21.10).
-        answer.status = "done"
-        answer.kind = "system"
-        answer.text = LIMIT_TEXT
-        answer.payload = {**payload, "chips": [c.id for c in chips.for_surface("start")]}
         enqueue = False
     session.add(answer)
     await session.flush()

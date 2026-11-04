@@ -31,11 +31,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import PaymentStatus
+from app.models.enums import PaymentStatus, WardrobeSourceType
 from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
 from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
+from app.services import consent_gate
 
 AccessPlan = Literal["basic", "pro"]
 
@@ -66,8 +68,20 @@ PLAN_INCLUDES: Final[dict[str, tuple[str, ...]]] = {
     ),
 }
 #: Поводы, по которым бот присылает тарифы (2.4): стена, кончились примерки, видео недели,
-#: плашка конца срока, профиль.
-OFFER_TRIGGERS: Final = ("wall", "tryon_out", "video", "ending", "profile")
+#: плашка конца срока, профиль; мудборд, Нить и Шкаф без остатка (D-189).
+OFFER_TRIGGERS: Final = (
+    "wall",
+    "tryon_out",
+    "video",
+    "ending",
+    "profile",
+    "mood",
+    "stylist",
+    "wardrobe",
+)
+#: Своих вещей («Мои») на бесплатном тарифе (владелец 04.11, D-189). Сердечки и вещи внутри образов
+#: не считаются; у кого больше, ничего не удаляем, только нельзя добавить.
+FREE_OWN_ITEMS_MAX: Final = 5
 PERIOD: Final = timedelta(days=30)
 #: Сколько сроков можно оплатить вперёд, кроме текущего (решение 23.10).
 AHEAD_MAX: Final = 1
@@ -287,6 +301,29 @@ def selling(s: Settings) -> bool:
     return bool(s.access_periods_enabled and s.billing_enabled and s.yookassa_shop_id)
 
 
+async def wardrobe_full(session: AsyncSession, s: Settings, user: User) -> bool:
+    """Шкаф заполнен: бесплатный тариф и уже `FREE_OWN_ITEMS_MAX` своих вещей. Когда доступ не
+    продаётся (касса выключена, демо-логин сторов), вести некуда, и лимита нет: иначе тупик."""
+    if not selling(s) or consent_gate.is_demo_2_0(user):
+        return False
+    if await live(session, user.id) is not None:
+        return False
+    own = await session.scalar(
+        select(func.count())
+        .select_from(WardrobeItem)
+        .where(WardrobeItem.user_id == user.id, WardrobeItem.source_type == WardrobeSourceType.OWN)
+    )
+    return int(own or 0) >= FREE_OWN_ITEMS_MAX
+
+
+async def ensure_wardrobe_room(session: AsyncSession, s: Settings, user: User) -> None:
+    """402 `wardrobe_limit`, клиент открывает экран доступа. Зовётся ДО заливки фото и платной
+    работы. Без лока: партия фото идёт по одному, а лишняя вещь от параллельных запросов дешевле,
+    чем держать лок пользователя на время заливки."""
+    if await wardrobe_full(session, s, user):
+        raise AppError("wardrobe_limit", "Больше вещей в Шкафу с Basic или Pro.", 402)
+
+
 async def ensure_can_buy(
     session: AsyncSession, user_id: int, product_key: str, now: datetime | None = None
 ) -> None:
@@ -306,9 +343,7 @@ async def offer_keys(
     cur = await live(session, user_id, now)
     ahead = await upcoming(session, user_id, now)
     plan = cur.plan if cur else "free"
-    if trigger == "video":
-        wanted = {"free": ["basic_30", "pro_30"], "basic": ["pro_30"], "pro": []}[plan]
-    elif trigger == "tryon_out":
+    if trigger in ("video", "tryon_out", "mood", "stylist", "wardrobe"):
         wanted = {"free": ["basic_30", "pro_30"], "basic": ["pro_30"], "pro": []}[plan]
     else:  # wall, ending, profile
         wanted = {

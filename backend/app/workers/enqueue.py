@@ -90,13 +90,20 @@ async def enqueue_shop_photos(product_id: int) -> bool:
 
 
 async def enqueue_look_tryon(
-    user_id: int, look_id: int, body_key: str, plan: list[dict[str, object]], charge: str
+    user_id: int,
+    look_id: int,
+    body_key: str,
+    plan: list[dict[str, object]],
+    charge: str,
+    budget_ctx: dict[str, object] | None = None,
 ) -> None:
     """§4.1: цепочка примерки образа — до ~180с, поэтому воркер + WS, не синхронный HTTP.
     charge — эндпоинт уже атомарно списал ("" промо | "quota" бесплатный счётчик |
     "spend:<key>" кошелёк LOOK); воркер вернёт списание при неполном успехе."""
     pool = await _get_pool()
-    await pool.enqueue_job("run_look_tryon", user_id, look_id, body_key, plan, charge)
+    await pool.enqueue_job(
+        "run_look_tryon", user_id, look_id, body_key, plan, charge, budget_ctx=budget_ctx
+    )
 
 
 async def enqueue_daily_render(

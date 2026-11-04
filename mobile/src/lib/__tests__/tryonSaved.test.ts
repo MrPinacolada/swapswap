@@ -142,6 +142,18 @@ describe('startSaved', () => {
 });
 
 describe('showNoCredits', () => {
+  it('экран доступа открылся — никакого тоста', async () => {
+    await showNoCredits(() => Promise.resolve(true));
+    expect(show).not.toHaveBeenCalled();
+    expect(fetchBillingConfig).not.toHaveBeenCalled();
+  });
+
+  it('вести некуда — запасной тост', async () => {
+    fetchBillingConfig.mockResolvedValueOnce({ enabled: false, products: [] });
+    await showNoCredits(() => Promise.resolve(false));
+    expect(show).toHaveBeenCalledWith('Примерки кончились.');
+  });
+
   it('касса есть — тост с покупкой пакета кошелька примерок', async () => {
     fetchBillingConfig.mockResolvedValueOnce({
       enabled: true,

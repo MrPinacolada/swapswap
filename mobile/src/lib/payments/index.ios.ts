@@ -106,7 +106,6 @@ export function botOffer(
 export const ACCESS_COPY = {
   wallCta: 'Образы на тебе в Telegram',
   renew: 'Telegram-бот',
-  tryonOut: 'Telegram-бот',
   hintTail: '',
   profileFree: 'Образы на тебе в Telegram',
   /** Волна 7: шторка удаления аккаунта — без слов про оплату (холст `ProfileDeleteIos`). */

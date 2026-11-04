@@ -977,7 +977,9 @@ _SURFACES = frozenset(
 )
 _WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
 #: Волна 6: поводы экрана доступа (зеркало `access.OFFER_TRIGGERS`).
-_OFFER_TRIGGERS = frozenset({"wall", "tryon_out", "video", "ending", "profile"})
+_OFFER_TRIGGERS = frozenset(
+    {"wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"}
+)
 #: Входы ухода в магазин (`schemas.shop.SHOP_OUT_ENTRIES`) — словарь шторки «В магазин».
 _OUT_SURFACES = SHOP_OUT_ENTRIES
 #: Волна 1 (PM 19.10): время шага и до ответа — бакетом, без миллисекунд (как `feed_view`).

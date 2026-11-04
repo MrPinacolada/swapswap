@@ -11,8 +11,9 @@
 Режим ответа решается при отправке, под блокировкой человека (один ответ в работе):
 - `chip` — быстрый вопрос: модель зовётся, лимит не тратится, свой суточный потолок;
 - `full` — живой ответ в лимите;
-- `short` — Basic сверх 60 или Pro сверх fair-use в сутки: коротко текстом без образов;
-- `limit` — Free без остатка: готовый текст «живые ответы закончились», модели нет (решение 21.10).
+- `short` — Pro сверх fair-use в сутки: коротко текстом без образов;
+- `limit` — Free и Basic без остатка, Pro сверх технического потолка: отказ кодом, клиент открывает
+  экран доступа (D-189). Кризисный текст проходит раньше.
 """
 
 from __future__ import annotations
@@ -120,15 +121,16 @@ async def decide_mode(
             if await _bump(redis, _day_key("chips", user.id)) > settings.stylist_chips_per_day:
                 raise RateLimited(3600)
             return "chip"
-        if q.left == 0 and q.plan == "free":
+        # Free и Basic без остатка (у Pro `left` нет): вызывающий открывает экран доступа (D-189).
+        if q.left == 0:
             return "limit"
         live = await _bump(redis, _day_key("live", user.id))
     except RedisError as exc:
         raise StylistUnavailable() from exc
     if live > settings.stylist_tech_per_day:
+        if q.plan == "pro":  # Pro продавать нечего: экран «Нить ответит завтра»
+            return "limit"
         raise RateLimited(3600)
-    if q.left == 0:  # basic сверх периода
-        return "short"
     if q.plan == "pro" and live > settings.stylist_pro_soft_per_day:
         return "short"
     return "full"

@@ -48,6 +48,8 @@ import {
 import { chipDrawerKeys, drawerKeyOf, groupLookItems } from '../../lib/wardrobeLooks';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, showDialog } from '../../store/dialog';
+import { openPaywall } from '../../lib/paywall';
+import { useAccess } from '../../store/access';
 import { useToast } from '../../store/toast';
 import { color, font, radius, shadow, space } from '../../theme';
 import type {
@@ -698,6 +700,11 @@ export function LookComposerScreen() {
   const tryOnRef = useRef<LookTryOnHandle>(null);
   const openTryOn = useCallback(async () => {
     track('client:tap', { target: 'look_tryon_open' });
+    // D-189: примерять нечем — сразу экран доступа, без шторки и выбора фото. Сервер проверит сам.
+    const f = useAccess.getState().features;
+    if (f && f.tryon_left + f.tryon_wallet + (f.look_wallet ?? 0) <= 0) {
+      if (await openPaywall(nav, { trigger: 'tryon_out' })) return;
+    }
     if (dirtyRef.current || lookIdRef.current == null) {
       // Тихий сейв перед примеркой — бэк строит план по серверному луку, не по локальным рулеткам.
       //
@@ -711,7 +718,7 @@ export function LookComposerScreen() {
     }
     const id = lookIdRef.current;
     if (id != null) tryOnRef.current?.open(id, previewSlots, shownTryOn);
-  }, [save, previewSlots, shownTryOn]);
+  }, [save, previewSlots, shownTryOn, nav]);
 
   // «Примерить в гардеробе» с карточки образа в ленте Shop (05.10): образ уже сохранён сервером,
   // товары только что легли в шкаф, и у них ещё сырой кадр магазина — вырезку или пэкшот делает
@@ -1303,13 +1310,14 @@ export function LookComposerScreen() {
 
       <AddWardrobeSheet
         ref={addRef}
+        onLimit={() => void openPaywall(nav, { trigger: 'wardrobe' })}
         onAdded={onAddedFromSheet}
         onBatchStart={onBatchStartNoop}
         onBatchProgress={onBatchProgressFromSheet}
         onBatchFail={onBatchFailNoop}
         onBatchEnd={onBatchStartNoop}
       />
-      <LookTryOnSheet ref={tryOnRef} />
+      <LookTryOnSheet ref={tryOnRef} onNoCredits={() => openPaywall(nav, { trigger: 'tryon_out' })} />
     </Screen>
   );
 }

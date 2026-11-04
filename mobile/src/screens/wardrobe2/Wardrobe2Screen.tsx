@@ -42,6 +42,7 @@ import { priceDropLabel } from '../../lib/favoriteEntries';
 import { haptics } from '../../lib/haptics';
 import { cardPhotoFit } from '../../lib/glassBand';
 import { priceLabel, productPicture, wardrobePictureIndex } from '../../lib/shopCard';
+import { openPaywall } from '../../lib/paywall';
 import { track } from '../../lib/telemetry';
 import { bucketOf, collapseToBucket, type WardrobeBucket, type WardrobePickerBucket } from '../../lib/wardrobe';
 import {
@@ -53,6 +54,7 @@ import {
   type ShopGroup,
 } from '../../lib/wardrobe2';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { useAccess } from '../../store/access';
 import { color, font } from '../../theme';
 import type { FavoriteProduct } from '../../types/favorite';
 import type { Look, WardrobeHome, WardrobeItem } from '../../types/wardrobe';
@@ -126,6 +128,7 @@ export function Wardrobe2Screen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
+    void useAccess.getState().refresh(); // `wardrobe_full`: вещь могли удалить или добавить
     const [h, ls, page, fav] = await Promise.allSettled([
       getWardrobeHome(),
       getLooksPage({ limit: SHELF_LIMIT }),
@@ -589,6 +592,7 @@ export function Wardrobe2Screen() {
       />
       <AddWardrobeSheet
         ref={addRef}
+        onLimit={() => void openPaywall(nav, { trigger: 'wardrobe' })}
         onAdded={(it) => {
           setOwn((prev) => (it.source_type === 'OWN' ? [it, ...prev.filter((x) => x.id !== it.id)] : prev));
           // Ступень, лесенка и «Мои N» живут в `/wardrobe/home`: без перечитки первая своя вещь

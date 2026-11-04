@@ -47,8 +47,8 @@ import {
   isLive,
   newReqId,
   openCollage,
-  rebuildsLine,
 } from '../../lib/moodCollage';
+import { openPaywall } from '../../lib/paywall';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog } from '../../store/dialog';
@@ -154,7 +154,13 @@ export function MoodResultScreen() {
   );
 
   const draw = async (trigger: CollageTrigger, reason: CollageReason | null = null) => {
-    if (!canDraw) return;
+    // Кнопка всегда активна (владелец 04.11, D-189): остатка нет — экран доступа, а не серая кнопка.
+    if (!canDraw) {
+      track('client:mood_rebuild_blocked', { why: 'limit' });
+      const opened = await openPaywall(nav, { trigger: 'mood', photo: image, until: nextAt });
+      if (!opened) showToast('Перерисовать пока нельзя. Ответы сохранены.');
+      return;
+    }
     try {
       const res = await openCollage(
         (next) => (next.route === 'MoodBuild' ? nav.navigate('MoodBuild', next.params) : nav.navigate('MoodConsent', next.params)),
@@ -297,7 +303,6 @@ export function MoodResultScreen() {
   const current = profile.words[slot - 1] ?? '';
   const alts = profile.alternatives?.[String(slot) as '1' | '2' | '3'] ?? [];
   const refineLeft = state.refine_deck.filter((b) => state.answers.boards?.[String(b.n)] == null).length;
-  const line = rebuildsLine(left, nextAt);
   const skip = faceSkipText(c?.face_skip);
   const liked = profile.reaction === 'like';
 
@@ -398,21 +403,13 @@ export function MoodResultScreen() {
             ) : null}
             <Pressable
               onPress={() => void draw(image ? 'rebuild' : 'first')}
-              disabled={!canDraw}
               accessibilityRole="button"
-              accessibilityState={{ disabled: !canDraw }}
-              style={({ pressed }) => [
-                image ? styles.again : styles.share,
-                !canDraw && (image ? styles.againOff : styles.shareOff),
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [image ? styles.again : styles.share, pressed && styles.pressed]}
             >
-              <Text style={image ? [styles.againText, !canDraw && styles.offText] : styles.shareText}>
+              <Text style={image ? styles.againText : styles.shareText}>
                 {image ? 'Нарисовать иначе' : 'Нарисовать коллаж'}
               </Text>
-              {canDraw && left != null && image ? <Text style={styles.againNote}>· ещё {left}</Text> : null}
             </Pressable>
-            {!canDraw && line ? <Text style={styles.next}>{line}</Text> : null}
 
             <View style={styles.segment} accessibilityRole="radiogroup" accessibilityLabel="Рисовать с моим фото">
               {([true, false] as const).map((want) => {
@@ -485,9 +482,8 @@ export function MoodResultScreen() {
         </View>
         {on && image ? (
           <View style={styles.rebuildRow}>
-            <Text style={styles.rebuildNote}>{line ?? ''}</Text>
-            <Pressable onPress={() => void draw('refine')} disabled={!canDraw} accessibilityRole="button" style={styles.quietBtn}>
-              <Text style={[styles.link, styles.linkBig, !canDraw && styles.offText]}>Пересобрать</Text>
+            <Pressable onPress={() => void draw('refine')} accessibilityRole="button" style={styles.quietBtn}>
+              <Text style={[styles.link, styles.linkBig]}>Пересобрать</Text>
             </Pressable>
           </View>
         ) : null}
@@ -528,15 +524,13 @@ export function MoodResultScreen() {
           {on && image ? (
             <Pressable
               onPress={() => void sendMeh(true)}
-              disabled={!canDraw}
               accessibilityRole="button"
-              style={[styles.cta, !canDraw && styles.shareOff]}
+              style={styles.cta}
             >
               <Text style={styles.ctaText}>Пересобрать с учётом</Text>
             </Pressable>
           ) : null}
           <View style={styles.sheetRow}>
-            <Text style={styles.rebuildNote}>{on && image ? (line ?? '') : ''}</Text>
             <Pressable onPress={() => void sendMeh(false)} accessibilityRole="button" style={styles.quietBtn}>
               <Text style={[styles.link, styles.linkBig]}>Только отметить</Text>
             </Pressable>
@@ -745,8 +739,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  shareOff: { opacity: 0.45 },
   shareText: { fontFamily: font.semibold, fontSize: 16, color: '#ffffff' },
+  shareOff: { opacity: 0.45 },
   again: {
     marginTop: 10,
     height: 48,
@@ -758,11 +752,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  againOff: { borderColor: '#ece0e5' },
   againText: { fontFamily: font.semibold, fontSize: 16, color: MOOD.ink },
-  againNote: { fontFamily: font.medium, fontSize: 13, color: MOOD.muted },
-  offText: { color: MOOD.dim },
-  next: { marginTop: 6, textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MOOD.muted },
   segment: {
     marginTop: 10,
     height: 44,
@@ -813,15 +803,14 @@ const styles = StyleSheet.create({
   refineLine: { borderBottomWidth: 1, borderBottomColor: MOOD.line },
   refineRowTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: MOOD.ink },
   refineRowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 17, color: MOOD.muted },
-  rebuildRow: { marginTop: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  rebuildNote: { flex: 1, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: MOOD.muted },
+  rebuildRow: { marginTop: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
   resetBtn: { marginTop: 8, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   resetText: { fontFamily: font.regular, fontSize: 13, color: MOOD.muted },
   sheetBg: { backgroundColor: MOOD.surface },
   sheet: { paddingHorizontal: 24, paddingTop: 6 },
   sheetTitle: { fontFamily: font.bold, fontSize: 20, lineHeight: 26, color: MOOD.ink },
   sheetBody: { marginTop: 6, marginBottom: 6, fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: MOOD.muted },
-  sheetRow: { marginTop: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sheetRow: { marginTop: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
   chips: { marginTop: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 13, borderWidth: 1, borderColor: MOOD.line, backgroundColor: MOOD.surface, justifyContent: 'center' },
   chipOn: { backgroundColor: MOOD.dark, borderColor: MOOD.dark },

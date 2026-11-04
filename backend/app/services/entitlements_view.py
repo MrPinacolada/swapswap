@@ -21,6 +21,7 @@ from app.services import (
     access,
     billing_service,
     budget,
+    consent_gate,
     entitlements,
     fashn_credits,
     free_grants,
@@ -119,6 +120,7 @@ async def build(
     _mood_left, rebuild_at = await mood_builds.left(session, user, now)
     view = await access.view(session, user.id, now)
     wallet = await billing_service.get_balance(sm, settings, user.id, CreditWallet.TRYON)
+    look_wallet = await billing_service.get_balance(sm, settings, user.id, CreditWallet.LOOK)
     return Features(
         plan=state.plan,
         period_end=state.period_end,
@@ -140,7 +142,10 @@ async def build(
         access_ends_soon=view.ends_soon,
         can_buy_ahead=view.can_buy_ahead,
         tryon_wallet=max(0, wallet),
-        access_on=access.selling(settings),
+        look_wallet=max(0, look_wallet),
+        # Демо-логин сторов: ни кнопок доступа, ни перехода в кассу или бота на ревью (D-189).
+        access_on=access.selling(settings) and not consent_gate.is_demo_2_0(user),
+        wardrobe_full=await access.wardrobe_full(session, settings, user),
         ended_plan=view.ended_plan,
         onboarding2_required=onboarding2_service.required(user, settings),
     )

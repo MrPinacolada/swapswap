@@ -69,7 +69,8 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         stylist_answers=5,
         video_per_period=0,
         mood_rebuild_days=90,
-        mood_builds_per_window=3,
+        # Первый коллаж и одна перерисовка за 90 дней (владелец 04.11, D-189), было 3.
+        mood_builds_per_window=2,
         daily_look_cap=3,
         queue_priority=False,
     ),

@@ -58,13 +58,17 @@ class PaymentCreateIn(BaseModel):
     channel: Literal["app", "landing", "bot"] = "app"  # аналитика воронки
     #: Повод экрана оплаты в приложении (волна 6, 2.4) — в `access_payment_created` (сверка 26.10,
     #: раздел E). Сайт и старые клиенты его не шлют.
-    trigger: Literal["wall", "tryon_out", "video", "ending", "profile"] | None = None
+    trigger: (
+        Literal["wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"]
+        | None
+    ) = None
 
     @field_validator("trigger", mode="before")
     @classmethod
     def _known_trigger(cls, v: object) -> object:
         # Повод из будущей сборки — «не знаем», а не 422 на оплате (как `ShopOutIn.entry`).
-        return v if v in ("wall", "tryon_out", "video", "ending", "profile") else None
+        known = ("wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe")
+        return v if v in known else None
 
 
 class PaymentCreateOut(BaseModel):
@@ -77,7 +81,9 @@ class BalanceOut(BaseModel):
     look_balance: int
 
 
-OfferTrigger = Literal["wall", "tryon_out", "video", "ending", "profile"]
+OfferTrigger = Literal[
+    "wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"
+]
 
 
 class BotOfferIn(BaseModel):
