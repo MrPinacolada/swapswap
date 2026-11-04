@@ -246,9 +246,12 @@ async def refresh(
     body: RefreshIn, request: Request, sm: SessionmakerDep, redis: RedisDep
 ) -> RefreshOut:
     """B-07: redeem a refresh token for a new access (+ rotated refresh). Per-IP rate-limited
-    (DoS / secret brute-force). Reuse of a rotated token revokes the family (401 token_reuse)."""
+    (DoS / secret brute-force). Reuse of a rotated token revokes the family (401 token_reuse),
+    кроме короткого окна повтора из той же сети (D-188)."""
     await enforce(redis, [_refresh_window(request)])
-    access, new_refresh = await auth_service.rotate_refresh(sm, redis, body.refresh_token)
+    access, new_refresh = await auth_service.rotate_refresh(
+        sm, redis, body.refresh_token, client_net=ip_bucket(client_ip(request, _settings))
+    )
     return RefreshOut(access_token=access, refresh_token=new_refresh)
 
 

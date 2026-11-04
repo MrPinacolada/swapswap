@@ -9,6 +9,7 @@ all inside one atomic transaction.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import time
 from dataclasses import dataclass
@@ -154,12 +155,28 @@ async def bump_token_version(
     return bool(getattr(res, "rowcount", 0))
 
 
+#: D-188: окно, в которое повтор только что отработанного refresh считается потерянным ответом, а
+#: не кражей. Ответ на ротацию не дошёл до хранилища устройства (перезапуск OTA, обрыв связи),
+#: и следующий запуск предъявляет прежний токен. Живёт от ПЕРВОГО обмена, повторы его не продлевают.
+_REPLAY_GRACE_SEC = 30
+_REPLAY_GRACE = "rt:grace:{jti}"
+
+
+def _net_tag(client_net: str) -> str:
+    """Метка сети для окна повтора: сам адрес в Valkey не кладём."""
+    return hashlib.sha256(client_net.encode()).hexdigest()[:16]
+
+
 async def rotate_refresh(
-    sm: async_sessionmaker[AsyncSession], redis: Redis, refresh_token: str
+    sm: async_sessionmaker[AsyncSession], redis: Redis, refresh_token: str, *, client_net: str
 ) -> tuple[str, str]:
     """Validate a refresh token, detect reuse, rotate (B-07). Returns (access, new_refresh) or
     raises AppError (401/403). Single-use: the old `jti` is spent in a Valkey set; a replay of a
-    spent jti is treated as theft → the whole family is revoked via token_version."""
+    spent jti is treated as theft → the whole family is revoked via token_version.
+
+    Исключение одно (D-188): повтор из той же подсети (`ip_bucket`) в первые `_REPLAY_GRACE_SEC`
+    получает новую пару без отзыва. Дальше по этому пути идут те же проверки, что и у первого
+    обмена: вышедший токен, удалённый аккаунт и отозванная семья пары не получат."""
     try:
         claims = decode_refresh_token(refresh_token)
     except jwt.InvalidTokenError as e:
@@ -175,7 +192,15 @@ async def rotate_refresh(
     spent_key = f"rt:spent:{claims.jti}"
     ttl = max(1, claims.exp - int(time.time()))  # spend the old jti for its remaining life
     claimed = await redis.set(spent_key, "1", nx=True, ex=ttl)
-    if not claimed:
+    grace_key = _REPLAY_GRACE.format(jti=claims.jti)
+    net_tag = _net_tag(client_net)
+    if claimed:
+        # Не записалось — окна нет, и повтор пойдёт строгим путём ниже: ошибаемся в сторону отзыва.
+        with contextlib.suppress(Exception):
+            await redis.set(grace_key, net_tag, ex=_REPLAY_GRACE_SEC)
+    elif await redis.get(grace_key) == net_tag:
+        _log.info("auth: refresh replay within grace window")
+    else:
         # Повтор отработанного токена = кража, отзываем семью. Но только ЖИВУЮ (HR5 2026-10-19,
         # M-1): токен из уже отозванной семьи (прежняя кража, «выйти везде») иначе бампал бы
         # версию при каждом повторе — постоянный принудительный выход по одному старому токену

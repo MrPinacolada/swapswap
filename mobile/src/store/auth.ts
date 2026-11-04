@@ -213,8 +213,46 @@ const isSessionDead = (e: unknown): boolean =>
  */
 let inflight: Promise<string | null> | null = null;
 
+/** Пока не `null`, новый рефреш ждёт: приложение вот-вот перезапустится (`holdRefreshForReload`). */
+let reloadGate: Promise<void> | null = null;
+
+/**
+ * D-188: перезапуск OTA не должен рвать обмен токена. Сервер помечает старый refresh отработанным,
+ * едва получив запрос, а новый попадает в хранилище только после ответа. Перезапуск между ними
+ * оставляет на устройстве отработанный токен, и следующий запуск предъявляет его как кражу (прод:
+ * 30.10, 03.11, 04.11, второй рефреш через секунду после первого).
+ *
+ * Новые рефреши встают на паузу, начатый дожидается записи, но не дольше `maxWaitMs`: дальше
+ * перезапуск важнее, а повтор на сервере прикрывает окно. Возвращает снятие паузы на случай, если
+ * перезапуск не состоялся.
+ */
+export async function holdRefreshForReload(maxWaitMs: number): Promise<() => void> {
+  const started = inflight;
+  let open: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  reloadGate = gate;
+  const release = (): void => {
+    if (reloadGate === gate) reloadGate = null;
+    open();
+  };
+  if (started != null) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      started.catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, maxWaitMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+  return release;
+}
+
 function refreshOnce(): Promise<string | null> {
   inflight ??= (async (): Promise<string | null> => {
+    if (reloadGate != null) await reloadGate;
     const gen = sessionGen;
     const rt = useAuth.getState().refreshToken ?? (await loadRefresh());
     if (!rt) return null;

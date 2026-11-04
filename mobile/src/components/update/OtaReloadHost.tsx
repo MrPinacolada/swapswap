@@ -25,6 +25,7 @@ import {
   OTA_HOLD_MS,
   OTA_HOLD_REDUCED_MS,
   OTA_OVERLAY_TEXT,
+  OTA_REFRESH_WAIT_MS,
   OTA_WARM_LIMIT_MS,
   OTA_WATCHDOG_MS,
   isOpening,
@@ -42,6 +43,7 @@ import {
 } from '../../lib/otaReload';
 import { trackWithId } from '../../lib/telemetry';
 import { isNewer } from '../../lib/version';
+import { holdRefreshForReload } from '../../store/auth';
 import { holdReloadOverlay, reloadBusy } from '../../store/fullScreen';
 import { color, dur, easeOut, font, space } from '../../theme';
 
@@ -236,8 +238,14 @@ export function OtaReloadHost() {
     async (kind: OtaOpenKind, startedAt: number, updateId: string | null) => {
       if (cancelled.current) return hide('cancelled');
       const cold = kind === 'cold';
+      // D-188: сначала дать дописаться начатому обмену токена, иначе перезапуск выбрасывает на вход.
+      // До сторожа: у ожидания свой потолок, а сторож мерит только сам перезапуск.
+      const resumeRefresh = await holdRefreshForReload(OTA_REFRESH_WAIT_MS);
       // Перезапуска не было — отметка соврала бы следующему старту (`applied` с чужим временем).
-      const forgetMark = () => void AsyncStorage.removeItem(OTA_APPLIED_KEY).catch(() => undefined);
+      const forgetMark = () => {
+        resumeRefresh();
+        void AsyncStorage.removeItem(OTA_APPLIED_KEY).catch(() => undefined);
+      };
       // ПРЕДОХРАНИТЕЛЬ №1 — сторож, независимый от промиса. При УСПЕХЕ `reloadAsync()` не
       // резолвится никогда: рантайм умирает вместе с промисом. «Мы всё ещё живы через три
       // секунды» — единственный надёжный признак проигрыша. Взводится ДО записи отметки

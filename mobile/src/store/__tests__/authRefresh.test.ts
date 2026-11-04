@@ -116,4 +116,61 @@ describe('одиночный полёт рефреша', () => {
     expect(secure.get('swap.refresh_token')).toBe('RT-1');
     jest.runOnlyPendingTimers();
   });
+
+  it('D-188: перезапуск ждёт начатый обмен, пока он не запишет новый токен', async () => {
+    const { holdRefreshForReload } = await import('../auth');
+    const callsBefore = refreshCalls;
+    const started = capturedHandler!();
+    await flush();
+    expect(refreshCalls).toBe(callsBefore + 1);
+
+    let resumed: (() => void) | null = null;
+    void holdRefreshForReload(3_000).then((release) => {
+      resumed = release;
+    });
+    await flush();
+    expect(resumed).toBeNull(); // ответа нет: перезапускать рано
+
+    releaseRefresh!();
+    await started;
+    await flush();
+    expect(secure.get('swap.refresh_token')).toBe('RT-1'); // сначала запись
+    expect(resumed).not.toBeNull(); // потом перезапуск
+    resumed!();
+  });
+
+  it('D-188: на паузе новый обмен не уходит в сеть, а снятие паузы его отпускает', async () => {
+    const { holdRefreshForReload } = await import('../auth');
+    const callsBefore = refreshCalls;
+    const release = await holdRefreshForReload(3_000);
+
+    const blocked = capturedHandler!();
+    await flush();
+    expect(refreshCalls).toBe(callsBefore); // в сеть не пошёл: токен не потратится зря
+
+    release(); // перезапуск не состоялся
+    await flush();
+    expect(refreshCalls).toBe(callsBefore + 1);
+    releaseRefresh!();
+    await blocked;
+  });
+
+  it('D-188: зависший обмен не держит перезапуск дольше потолка', async () => {
+    const { holdRefreshForReload } = await import('../auth');
+    const stuck = capturedHandler!();
+    await flush();
+
+    let resumed: (() => void) | null = null;
+    void holdRefreshForReload(3_000).then((release) => {
+      resumed = release;
+    });
+    await flush();
+    expect(resumed).toBeNull();
+    jest.advanceTimersByTime(3_000);
+    await flush();
+    expect(resumed).not.toBeNull();
+    resumed!();
+    releaseRefresh!();
+    await stuck;
+  });
 });

@@ -264,6 +264,14 @@ describe('экран: предохранители перезапуска', () =
     expect(OTA_WATCHDOG_MS).toBe(3_000);
   });
 
+  it('D-188: перезапуск ждёт обмен токена до сторожа, отказ перезапуска снимает паузу', () => {
+    const text = host();
+    const hold = text.indexOf('await holdRefreshForReload(OTA_REFRESH_WAIT_MS)');
+    expect(hold).toBeGreaterThan(-1);
+    expect(hold).toBeLessThan(text.indexOf('const watchdog = setTimeout('));
+    expect(text).toMatch(/const forgetMark = \(\) => \{\s*resumeRefresh\(\);/);
+  });
+
   it('сторож сдался, пока писалась отметка, — перезапуска поверх живого приложения нет', () => {
     const text = host();
     const write = text.indexOf('await AsyncStorage.setItem(OTA_APPLIED_KEY');
