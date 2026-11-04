@@ -1,11 +1,21 @@
 import {
   headerLine,
+  isPackshotPending,
   originLine,
   ownChips,
   shelfLabel,
   shopChips,
   twoLineLabel,
 } from '../wardrobe2';
+
+describe('Шкаф 2.0: лоадер вместо сырого снимка', () => {
+  it('лоадер только пока пэкшот готовится и фото не выбрано вручную', () => {
+    expect(isPackshotPending({ bg_status: 'PENDING', display_mode: 'AUTO' })).toBe(true);
+    expect(isPackshotPending({ bg_status: 'DONE', display_mode: 'AUTO' })).toBe(false);
+    expect(isPackshotPending({ bg_status: 'FAILED', display_mode: 'AUTO' })).toBe(false);
+    expect(isPackshotPending({ bg_status: 'PENDING', display_mode: 'ORIGINAL' })).toBe(false);
+  });
+});
 
 describe('Шкаф 2.0: подписи', () => {
   it('шапка считает только свои вещи и склоняет', () => {

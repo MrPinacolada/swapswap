@@ -38,6 +38,7 @@ import { pluralRu } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
 import { track } from '../../lib/telemetry';
 import { BUCKET_LABEL, bucketOf, collapseToBucket, type WardrobePickerBucket } from '../../lib/wardrobe';
+import { isPackshotPending } from '../../lib/wardrobe2';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog } from '../../store/dialog';
 import { anchoredMenu } from '../../store/menu';
@@ -87,7 +88,7 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
 
   // Пэкшот ещё делается (владелец 29.10): оригинал на плите выглядит криво — вместо него лоадер,
   // а вещь переспрашивается, пока шторка открыта. FAILED и «Оригинал» показывают снимок как есть.
-  const packing = item?.bg_status === 'PENDING' && item.display_mode === 'AUTO' && pollsLeft > 0;
+  const packing = item != null && isPackshotPending(item) && pollsLeft > 0;
   const itemId = item?.id;
   useEffect(() => {
     if (!isOpen || !packing || itemId == null) return;

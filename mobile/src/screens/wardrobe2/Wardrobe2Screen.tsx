@@ -13,10 +13,11 @@
  * «+ Вещь» в баре приходит параметром `addSeq` (как у 1.x) и открывает ту же шторку добавления.
  */
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   Pressable,
   RefreshControl,
@@ -45,6 +46,7 @@ import { track } from '../../lib/telemetry';
 import { bucketOf, collapseToBucket, type WardrobeBucket, type WardrobePickerBucket } from '../../lib/wardrobe';
 import {
   headerLine,
+  isPackshotPending,
   ownChips,
   shopChips,
   twoLineLabel,
@@ -61,6 +63,7 @@ const PAD = 24;
 const GAP = 8;
 const SHELF_LIMIT = 12;
 const OWN_PAGE = 60;
+const PACKSHOT_POLL_MS = 4000;
 
 type Half = 'mine' | 'shop';
 type Cell =
@@ -73,6 +76,28 @@ type Cell =
 function pickerBucket(group: string | null | undefined): WardrobePickerBucket | null {
   const b = collapseToBucket(group);
   return b && b !== 'OTHER' ? b : null;
+}
+
+/** Плитка вместо сырого снимка, пока делается пэкшот (владелец 29.10, 04.11). */
+function PackingTile() {
+  return (
+    <View style={styles.packing} accessible accessibilityRole="progressbar" accessibilityLabel="Готовлю фото вещи">
+      <ActivityIndicator color={color.primaryDeep} />
+      <Text style={styles.packingText}>Готовлю фото</Text>
+    </View>
+  );
+}
+
+/** Своя вещь миниатюрой в строке: подпись там не помещается, остаётся только индикатор. */
+function OwnThumb({ item }: { item: WardrobeItem }) {
+  if (isPackshotPending(item)) {
+    return (
+      <View style={styles.packing} accessible accessibilityRole="progressbar" accessibilityLabel="Готовлю фото вещи">
+        <ActivityIndicator size="small" color={color.primaryDeep} />
+      </View>
+    );
+  }
+  return <Img uri={item.photo} style={styles.fill} contentFit="contain" />;
 }
 
 export function Wardrobe2Screen() {
@@ -135,6 +160,30 @@ export function Wardrobe2Screen() {
       void load();
     }, [load]),
   );
+
+  // Пэкшот ещё делается: переспрашиваем, пока экран на виду. Зависнуть опрос не может: воркер сам
+  // переводит застрявшие PENDING в FAILED. Только статус и фото у уже показанных вещей, подгруженные
+  // страницы списка не трогаем. Плашка «лесенки» живёт в `/wardrobe/home`, поэтому и его.
+  const focused = useIsFocused();
+  const [pollTick, setPollTick] = useState(0);
+  const anyPacking =
+    own.some(isPackshotPending) ||
+    (home?.ladder?.items.some(isPackshotPending) ?? false) ||
+    (home?.missing != null && isPackshotPending(home.missing.anchor));
+  useEffect(() => {
+    if (!focused || !anyPacking) return;
+    const t = setTimeout(() => {
+      void Promise.allSettled([getWardrobeHome(), getOwnWardrobePage({ limit: OWN_PAGE })]).then(([h, page]) => {
+        if (h.status === 'fulfilled') setHome(h.value);
+        if (page.status === 'fulfilled') {
+          const fresh = new Map(page.value.items.map((it) => [it.id, it]));
+          setOwn((prev) => prev.map((it) => fresh.get(it.id) ?? it));
+        }
+        setPollTick((n) => n + 1);
+      });
+    }, PACKSHOT_POLL_MS);
+    return () => clearTimeout(t);
+  }, [focused, anyPacking, pollTick]);
 
   // «+ Вещь» в баре — параметр роута (`TabNavigator2.navigateAdd`), как у 1.x.
   const addSeq = route.params?.addSeq;
@@ -248,18 +297,22 @@ export function Wardrobe2Screen() {
               accessibilityLabel={cell.item.title ?? 'Вещь'}
               style={({ pressed }) => [styles.ownTile, { width: tileW }, pressed && styles.pressed]}
             >
-              <Img
-                uri={cell.item.photo}
-                style={styles.fill}
-                contentFit="contain"
-                recyclingKey={`w2-${cell.item.id}`}
-              />
+              {isPackshotPending(cell.item) ? (
+                <PackingTile />
+              ) : (
+                <Img
+                  uri={cell.item.photo}
+                  style={styles.fill}
+                  contentFit="contain"
+                  recyclingKey={`w2-${cell.item.id}`}
+                />
+              )}
             </Pressable>
           );
         case 'stub':
           return (
             <View style={[styles.ownTile, { width: tileW }]}>
-              <Img uri={cell.stub.uri} style={[styles.fill, styles.stubImg]} contentFit="contain" />
+              <PackingTile />
             </View>
           );
         case 'shoot':
@@ -398,7 +451,7 @@ export function Wardrobe2Screen() {
         >
           <View style={styles.thumbs}>
             <View style={[styles.thumb, styles.thumbOwn]}>
-              <Img uri={home.missing.anchor.photo} style={styles.fill} contentFit="contain" />
+              <OwnThumb item={home.missing.anchor} />
             </View>
             <View style={[styles.thumb, styles.thumbDashed]}>
               <Img
@@ -445,7 +498,7 @@ export function Wardrobe2Screen() {
           <View style={styles.thumbs}>
             {home.ladder.items.map((it) => (
               <View key={it.id} style={[styles.thumb, styles.thumbOwn]}>
-                <Img uri={it.photo} style={styles.fill} contentFit="contain" />
+                <OwnThumb item={it} />
               </View>
             ))}
             {Array.from({ length: home.ladder.need }, (_, i) => (
@@ -638,7 +691,8 @@ const styles = StyleSheet.create({
   cols: { gap: GAP, marginTop: GAP },
   colsShop: { gap: GAP, marginTop: 12 },
   ownTile: { height: 136, padding: 10, borderRadius: 12, backgroundColor: color.surface },
-  stubImg: { opacity: 0.5 },
+  packing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  packingText: { fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: color.muted, textAlign: 'center' },
   shootTile: {
     height: 136,
     borderRadius: 12,

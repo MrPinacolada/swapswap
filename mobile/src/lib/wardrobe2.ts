@@ -130,3 +130,9 @@ export function twoLineLabel(label: string): string {
   const i = label.lastIndexOf(' ');
   return i > 0 ? `${label.slice(0, i)}\n${label.slice(i + 1)}` : label;
 }
+
+/** Пэкшот ещё делается, и показывать надо лоадер, а не сырой снимок (владелец 29.10, 04.11). Сбой
+ *  (FAILED) и выбранный вручную «Оригинал» показывают снимок как есть. */
+export function isPackshotPending(item: Pick<WardrobeItem, 'bg_status' | 'display_mode'>): boolean {
+  return item.bg_status === 'PENDING' && item.display_mode === 'AUTO';
+}
