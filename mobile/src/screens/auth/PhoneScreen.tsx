@@ -1,20 +1,37 @@
+import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { requestCode } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
 import { ConsentLine } from '../../components/consent/ConsentCheckbox';
 import { LegalInline } from '../../components/consent/LegalLink';
 import { grantAppMetricaConsent } from '../../lib/appMetrica';
+import { pluralRu } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
+import { useAndroidKeyboardHeight } from '../../lib/useAndroidKeyboardHeight';
 import { Button } from '../../components/ui/Button';
-import { Screen } from '../../components/ui/Screen';
 import { SwapLogo } from '../../components/ui/SwapLogo';
 import type { RootStackParamList } from '../../navigation/types';
 import { useConsent } from '../../store/consent';
 import { useEntryConsent } from '../../store/entryConsent';
 import { color, font, space } from '../../theme';
+
+/** Высота розы, с которой вордмарк крупный; ниже — мельче, а совсем без места его нет. */
+const ROSE_ROOMY = 200;
+const ROSE_MIN_LOGO = 64;
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Phone'>;
 
@@ -47,23 +64,52 @@ export function PhoneScreen({ navigation }: Props) {
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const input = useRef<TextInput>(null);
+  const insets = useSafeAreaInsets();
+  const focusedScreen = useIsFocused();
+  const androidKb = useAndroidKeyboardHeight();
+  const [iosKb, setIosKb] = useState(false);
+  const kbOpen = iosKb || androidKb > 0;
+  const [roseH, setRoseH] = useState(0);
   const phone = `+7${digits}`; // E.164, backend contract
   const valid = digits.length === LOCAL_LEN;
-  // SWAP 2.0, волна 1 (§1.1): две неотмеченные галки, «Получить код» — когда отмечены обе.
+  // Одна галка на всё (владелец 04.11, юр-риск принят им; было две, §1.1 волны 1). На сервер
+  // по-прежнему уходят обе отметки: контракт `/auth/verify` не меняется.
   const pd = useEntryConsent((st) => st.pd);
   const terms = useEntryConsent((st) => st.terms);
   const setBox = useEntryConsent((st) => st.set);
   const boxesOk = pd && terms;
   const [nudge, setNudge] = useState(false);
+  const left = LOCAL_LEN - digits.length;
+  const [askedDigits, setAskedDigits] = useState(false);
+  const showHint = !valid && (digits.length > 0 || askedDigits);
+
+  // Android считает `useAndroidKeyboardHeight`; на iOS поднимает KeyboardAvoidingView, здесь только
+  // признак: при открытой клавиатуре нижний отступ под жест не нужен и подпись убирается.
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const show = Keyboard.addListener('keyboardWillShow', () => setIosKb(true));
+    const hide = Keyboard.addListener('keyboardWillHide', () => setIosKb(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
   // Версия согласий нужна уже на экране кода (галки уходят в verify) — тянем заранее.
   useEffect(() => {
     void useConsent.getState().loadVersion();
   }, []);
 
   const submit = async () => {
-    if (!valid) return;
+    // Кнопка всегда тёмная (ux-гейт 04.11): серая не объясняла, чего не хватает. Тап отвечает сам.
+    if (!valid) {
+      haptics.oops();
+      setAskedDigits(true);
+      input.current?.focus();
+      return;
+    }
     if (!boxesOk) {
-      // ux 19.10: тап по неактивной кнопке не молчит — подсвечиваем неотмеченную галку.
       haptics.oops();
       setNudge(true);
       return;
@@ -111,27 +157,39 @@ export function PhoneScreen({ navigation }: Props) {
     }
   };
 
-  // Вход 2.0 по холсту `Login` (владелец 19.10: «проверять все против холста»): вордмарк 54 слева,
-  // заголовок Unbounded, подпись над полем, две строки согласия со ссылками внутри фразы,
-  // «Получить код» прижата книзу.
+  // Раскладка C (макет 04.11): свободную высоту занимает роза с вордмарком, поэтому пустоты нет на
+  // любом экране; форма одной колонкой ниже, кнопка сразу под галкой.
   return (
-    <Screen>
+    <KeyboardAvoidingView
+      style={[styles.root, androidKb > 0 && { paddingBottom: androidKb }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      {focusedScreen ? <StatusBar style="light" /> : null}
+      <View
+        style={[styles.rose, { paddingTop: insets.top, minHeight: insets.top + 8 }]}
+        onLayout={(e) => setRoseH(e.nativeEvent.layout.height - insets.top)}
+      >
+        {roseH >= ROSE_MIN_LOGO ? (
+          <View style={styles.logo}>
+            <SwapLogo size={roseH >= ROSE_ROOMY ? 40 : 30} onDeep />
+          </View>
+        ) : null}
+      </View>
       <ScrollView
-        contentContainerStyle={styles.body2}
+        style={styles.formScroll}
+        contentContainerStyle={[styles.form, { paddingBottom: kbOpen ? 10 : insets.bottom + 12 }]}
         keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.logo2}>
-          <SwapLogo size={54} />
-        </View>
-        <Text style={styles.h1v2} accessibilityRole="header">
+        <Text style={styles.h1} accessibilityRole="header">
           Вход по телефону
         </Text>
-        <Text style={styles.sub2}>Позвоним или пришлём код. Паролей нет.</Text>
-        <Text style={styles.label2}>Номер телефона</Text>
+        {kbOpen ? null : <Text style={styles.sub}>Позвоним или пришлём код. Паролей нет.</Text>}
+        <Text style={[styles.label, kbOpen && styles.labelTight]}>Номер телефона</Text>
         <TextInput
-          style={[styles.input2, focused && styles.input2Focus]}
+          ref={input}
+          autoFocus
+          style={[styles.input, focused && styles.inputFocus]}
           value={formatPhone(digits)}
           onChangeText={(t) => setDigits(localDigits(t))}
           onFocus={() => setFocused(true)}
@@ -141,55 +199,47 @@ export function PhoneScreen({ navigation }: Props) {
           maxLength={18}
           accessibilityLabel="Номер телефона"
         />
-        <View style={styles.lines}>
-          <ConsentLine
-            checked={pd}
-            onToggle={(v) => setBox('pd', v)}
-            invalid={nudge}
-            label="Согласна на обработку персональных данных"
-          >
-            Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />
-          </ConsentLine>
-          <ConsentLine
-            checked={terms}
-            onToggle={(v) => setBox('terms', v)}
-            invalid={nudge}
-            label="Принимаю условия и политику, мне есть 18"
-          >
-            Принимаю <LegalInline slug="tos" label="условия" /> и{' '}
-            <LegalInline slug="privacy" label="политику" />, мне есть 18
-          </ConsentLine>
+        {/* Строка держит место всегда: иначе при первой цифре поле прыгало бы под пальцем. */}
+        <Text style={styles.hint} accessibilityLiveRegion="polite">
+          {showHint ? `Ещё ${left} ${pluralRu(left, 'цифра', 'цифры', 'цифр')}` : ' '}
+        </Text>
+        <ConsentLine
+          checked={boxesOk}
+          onToggle={(v) => {
+            setBox('pd', v);
+            setBox('terms', v);
+          }}
+          invalid={nudge}
+          label="Согласна на обработку персональных данных, принимаю условия и политику. Мне есть 18"
+        >
+          Согласна на <LegalInline slug="pd-consent" label="обработку персональных данных" />, принимаю{' '}
+          <LegalInline slug="tos" label="условия" /> и <LegalInline slug="privacy" label="политику" />. Мне есть 18
+        </ConsentLine>
+        {nudge && !boxesOk ? (
+          <Text style={styles.warn} accessibilityLiveRegion="polite">
+            Отметь, что согласна, чтобы продолжить
+          </Text>
+        ) : null}
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+        <View style={styles.cta}>
+          <Button label="Получить код" onPress={submit} loading={busy} />
         </View>
-        <View style={styles.spacer} />
-        {error ? <Text style={[styles.error, styles.error2]}>{error}</Text> : null}
-        <Button
-          label="Получить код"
-          onPress={submit}
-          loading={busy}
-          disabled={!valid}
-          looksDisabled={!boxesOk}
-        />
       </ScrollView>
-    </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  // ── Вход 2.0 (холст `Login`) ──
-  body2: { flexGrow: 1, paddingHorizontal: space.gutter, paddingTop: 40, paddingBottom: 16 },
-  logo2: { alignSelf: 'flex-start' },
-  h1v2: {
-    // 40 на холсте от глифов; у вордмарка строка выше глифов на ~10 — отсюда 30.
-    marginTop: 30,
-    fontFamily: font.display,
-    fontSize: 26,
-    lineHeight: 30,
-    letterSpacing: -0.52,
-    color: color.ink,
-  },
-  sub2: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
-  label2: { marginTop: 24, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
-  input2: {
+  root: { flex: 1, backgroundColor: color.bg },
+  rose: { flexGrow: 1, flexBasis: 0, backgroundColor: color.primaryDeep, justifyContent: 'flex-end', overflow: 'hidden' },
+  logo: { paddingHorizontal: space.gutter, paddingBottom: 16 },
+  formScroll: { flexGrow: 0, flexShrink: 1 },
+  form: { paddingHorizontal: space.gutter, paddingTop: 20 },
+  h1: { fontFamily: font.display, fontSize: 24, lineHeight: 28, letterSpacing: -0.48, color: color.ink },
+  sub: { marginTop: 8, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
+  label: { marginTop: 20, fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.muted },
+  labelTight: { marginTop: 12 },
+  input: {
     marginTop: 6,
     height: 56,
     paddingHorizontal: 16,
@@ -202,9 +252,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     color: color.ink,
   },
-  input2Focus: { borderColor: color.ink },
-  lines: { marginTop: 16, gap: 4 },
-  spacer: { flex: 1, minHeight: 24 },
-  error2: { marginBottom: 12 },
-  error: { color: color.accentDeep, fontFamily: font.medium, fontSize: 14 },
+  inputFocus: { borderColor: color.ink },
+  hint: { marginTop: 6, marginBottom: 8, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  // 34 = галка 22 + зазор 12: строка встаёт под текстом согласия, а не под галкой.
+  warn: { marginTop: 4, marginLeft: 34, fontFamily: font.medium, fontSize: 13, lineHeight: 18, color: color.accentDeep },
+  error: { marginTop: 12, fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
+  cta: { marginTop: 12 },
 });

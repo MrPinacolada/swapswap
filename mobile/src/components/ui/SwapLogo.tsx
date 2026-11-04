@@ -16,8 +16,8 @@ const TRACKING_RATIO = -2.7 / 60;
 // однажды обрезала букву на баннере.
 const WORD_RATIO = 3.75
 
-/** `size` — кегль вордмарка явно (вход 2.0 по холсту `Login`: 54); без него — по ширине экрана. */
-export function SwapLogo({ size: fixed }: { size?: number } = {}) {
+/** `size` — кегль вордмарка явно; без него — по ширине экрана. `onDeep` — на глубокой розе (вход). */
+export function SwapLogo({ size: fixed, onDeep }: { size?: number; onDeep?: boolean } = {}) {
   const { width } = useWindowDimensions();
   // Кегль СЧИТАЕМ, а не отдаём `adjustsFontSizeToFit`. Тот API на iOS схлопывал вордмарк до
   // нечитаемых пикселей — воспроизведено на экране кода 2026-08-18, снимок с симулятора: с ним
@@ -32,7 +32,7 @@ export function SwapLogo({ size: fixed }: { size?: number } = {}) {
   };
   return (
     <View style={styles.wrap} accessibilityRole="image" accessibilityLabel="SWAP">
-      <Text numberOfLines={1} style={[styles.word, styles.a, word]}>
+      <Text numberOfLines={1} style={[styles.word, styles.a, onDeep && styles.aDeep, word]}>
         SWAP
       </Text>
       <Text
@@ -40,6 +40,7 @@ export function SwapLogo({ size: fixed }: { size?: number } = {}) {
         style={[
           styles.word,
           styles.b,
+          onDeep && styles.bDeep,
           word,
           { marginTop: Math.round(size * OVERLAP_RATIO), marginLeft: Math.round(size * STAGGER_RATIO) },
         ]}
@@ -55,4 +56,6 @@ const styles = StyleSheet.create({
   word: { fontFamily: font.display, textTransform: 'uppercase' },
   a: { color: color.ink },
   b: { color: color.accentDeep },
+  aDeep: { color: color.onDeep },
+  bDeep: { color: color.onDeepAccent },
 });
