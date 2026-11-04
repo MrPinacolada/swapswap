@@ -199,7 +199,8 @@ async def rotate_refresh(
         with contextlib.suppress(Exception):
             await redis.set(grace_key, net_tag, ex=_REPLAY_GRACE_SEC)
     elif await redis.get(grace_key) == net_tag:
-        _log.info("auth: refresh replay within grace window")
+        # Только здесь видно, разовый ли повтор и у кого: кражу из той же подсети иначе не найти.
+        _log.warning("auth: refresh replay in grace user=%s jti=%s", claims.user_id, claims.jti[:8])
     else:
         # Повтор отработанного токена = кража, отзываем семью. Но только ЖИВУЮ (HR5 2026-10-19,
         # M-1): токен из уже отозванной семьи (прежняя кража, «выйти везде») иначе бампал бы
