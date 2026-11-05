@@ -61,6 +61,7 @@ import {
 } from '../../components/stylist/StylistParts';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
+import { Skeleton } from '../../components/ui/Skeleton';
 import { haptics } from '../../lib/haptics';
 import { pickChatPhotos } from '../../lib/pickChatPhoto';
 import { useAndroidKeyboardHeight } from '../../lib/useAndroidKeyboardHeight';
@@ -123,6 +124,8 @@ export function StylistScreen() {
   const showToast = useToast((s) => s.show);
 
   const messages = useStylist((s) => s.messages);
+  const loaded = useStylist((s) => s.loaded);
+  const loadFailed = useStylist((s) => s.loadFailed);
   const outbox = useStylist((s) => s.outbox);
   const hasMore = useStylist((s) => s.hasMore);
   const startChips = useStylist((s) => s.chips);
@@ -517,7 +520,15 @@ export function StylistScreen() {
   const renderRow = ({ item }: { item: Row }) => {
     switch (item.kind) {
       case 'intro':
-        return <Intro />;
+        // Приветствие только когда известно, что истории нет (владелец 05.11), а не пока она грузится.
+        return loaded || loadFailed ? (
+          <Intro />
+        ) : (
+          <View style={styles.skeletonChat} accessibilityLabel="Загружаю переписку">
+            <Skeleton width="72%" height={56} rounded={16} />
+            <Skeleton width="48%" height={40} rounded={16} />
+          </View>
+        );
       case 'day':
         return <DaySeparator label={item.label} />;
       case 'user':
@@ -754,6 +765,7 @@ const styles = StyleSheet.create({
   },
   list: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 },
   listEmpty: { flexGrow: 1, justifyContent: 'center' },
+  skeletonChat: { gap: 10, paddingHorizontal: 16 },
   looks: { marginTop: 8, marginRight: -16 },
   looksContent: { gap: 10, paddingRight: 16 },
   reported: {

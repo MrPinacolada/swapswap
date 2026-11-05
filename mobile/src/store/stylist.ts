@@ -60,6 +60,8 @@ interface StylistState {
   contextChips: StylistThread['context_chips'];
   /** Сервер ответил хоть раз за сессию (иначе — кэш или пусто). */
   loaded: boolean;
+  /** Первая загрузка не удалась: скелетон ждать больше нечего, чат всё равно работает. */
+  loadFailed: boolean;
   /** Шаг ответа из сокета (`stylist:status`), по id ответа. */
   steps: Record<number, StylistStep>;
   outbox: Outgoing[];
@@ -77,6 +79,7 @@ const EMPTY: StylistState = {
   chips: [],
   contextChips: {},
   loaded: false,
+  loadFailed: false,
   steps: {},
   outbox: [],
   lastSeenId: 0,
@@ -156,12 +159,15 @@ export function loadStylist(): Promise<void> {
           chips: t.chips,
           contextChips: t.context_chips ?? {},
           loaded: true,
+          loadFailed: false,
         },
         gen,
       );
       void flushStylist();
     })
-    .catch(() => undefined)
+    .catch(() => {
+      patch({ loadFailed: true }, gen);
+    })
     .finally(() => {
       inflight = null;
     });

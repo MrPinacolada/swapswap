@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getFavoriteEntries } from '../../api/favorites';
 import { getLooksPage, getOwnWardrobePage, getWardrobeHome } from '../../api/wardrobe';
 import { Img } from '../../components/ui/Img';
+import { Skeleton } from '../../components/ui/Skeleton';
 import {
   AddWardrobeSheet,
   type AddWardrobeHandle,
@@ -66,6 +67,8 @@ const GAP = 8;
 const SHELF_LIMIT = 12;
 const OWN_PAGE = 60;
 const PACKSHOT_POLL_MS = 4000;
+const OWN_TILE_H = 136;
+const PRODUCT_IMG_H = 140;
 
 type Half = 'mine' | 'shop';
 type Cell =
@@ -73,7 +76,13 @@ type Cell =
   | { kind: 'stub'; stub: BatchStub }
   | { kind: 'shoot' }
   | { kind: 'slot'; label: string; uri: string | null; bucket: WardrobePickerBucket | null; key: string }
-  | { kind: 'product'; product: FavoriteProduct };
+  | { kind: 'product'; product: FavoriteProduct }
+  | { kind: 'skeleton'; shape: 'own' | 'product'; key: string };
+
+/** Сколько плиток рисует скелетон: столько помещается на экране, а не сколько вещей у человека. */
+const SKELETON_TILES = 6;
+const skeletonCells = (shape: 'own' | 'product'): Cell[] =>
+  Array.from({ length: SKELETON_TILES }, (_, i) => ({ kind: 'skeleton', shape, key: `${shape}${i}` }));
 
 function pickerBucket(group: string | null | undefined): WardrobePickerBucket | null {
   const b = collapseToBucket(group);
@@ -117,6 +126,11 @@ export function Wardrobe2Screen() {
   const [saved, setSaved] = useState<FavoriteProduct[]>([]);
   const [stubs, setStubs] = useState<BatchStub[]>([]);
   const [failed, setFailed] = useState(false);
+  // Ноль — только если его отдал сервер (владелец 05.11): пока ответа нет, рисуем скелетоны, а не
+  // «своих вещей пока нет». Свой флаг у каждой части: на плохой связи они приходят по отдельности.
+  const [looksLoaded, setLooksLoaded] = useState(false);
+  const [ownLoaded, setOwnLoaded] = useState(false);
+  const [savedLoaded, setSavedLoaded] = useState(false);
   const [half, setHalf] = useState<Half>('mine');
   const [ownChip, setOwnChip] = useState<'ALL' | WardrobeBucket>('ALL');
   const [shopChip, setShopChip] = useState<'ALL' | ShopGroup>('ALL');
@@ -129,6 +143,7 @@ export function Wardrobe2Screen() {
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
     void useAccess.getState().refresh(); // `wardrobe_full`: вещь могли удалить или добавить
+    setFailed(false);
     const [h, ls, page, fav] = await Promise.allSettled([
       getWardrobeHome(),
       getLooksPage({ limit: SHELF_LIMIT }),
@@ -137,15 +152,22 @@ export function Wardrobe2Screen() {
     ]);
     setNow(new Date());
     if (h.status === 'fulfilled') setHome(h.value);
-    if (ls.status === 'fulfilled') setLooks(ls.value);
+    if (ls.status === 'fulfilled') {
+      setLooks(ls.value);
+      setLooksLoaded(true);
+    }
     if (page.status === 'fulfilled') {
       setOwn(page.value.items);
       setOwnCursor(page.value.next_cursor ?? null);
+      setOwnLoaded(true);
     }
     if (fav.status === 'fulfilled') {
       setSaved(fav.value.flatMap((e) => (e.kind === 'product' && e.product ? [e.product] : [])));
+      setSavedLoaded(true);
     }
-    setFailed(h.status === 'rejected');
+    setFailed(
+      h.status === 'rejected' || ls.status === 'rejected' || page.status === 'rejected' || fav.status === 'rejected',
+    );
     if (h.status === 'fulfilled' && !openedOnce.current) {
       openedOnce.current = true;
       track('client:wardrobe_open', {
@@ -213,6 +235,9 @@ export function Wardrobe2Screen() {
   }, [ownCursor, half]);
 
   const stage = home?.stage ?? 'empty';
+  const mineReady = home != null && ownLoaded;
+  // Первый заход без ответа: вместо нулей плитки-заглушки или, если запрос упал, кнопка повтора.
+  const firstFailed = failed && !(mineReady && looksLoaded);
   const tileW = Math.floor((winW - PAD * 2 - GAP * 2) / 3);
 
   const openShoot = useCallback((bucket?: WardrobePickerBucket | null) => {
@@ -267,10 +292,12 @@ export function Wardrobe2Screen() {
 
   const cells = useMemo<Cell[]>(() => {
     if (half === 'shop') {
+      if (!savedLoaded) return failed ? [] : skeletonCells('product');
       const rows: Cell[] = savedFiltered.map((product) => ({ kind: 'product', product }));
       if (soldOpen) rows.push(...savedSold.map((product) => ({ kind: 'product' as const, product })));
       return rows;
     }
+    if (!mineReady) return failed ? [] : skeletonCells('own');
     if (stage === 'empty') {
       const slots = home?.first_slots ?? [];
       if (slots.length === 0) return [{ kind: 'shoot' }];
@@ -287,11 +314,21 @@ export function Wardrobe2Screen() {
       ...ownFiltered.map((item) => ({ kind: 'own' as const, item })),
       { kind: 'shoot' as const },
     ];
-  }, [half, savedFiltered, savedSold, soldOpen, stage, home, stubs, ownFiltered]);
+  }, [half, savedLoaded, savedFiltered, savedSold, soldOpen, mineReady, failed, stage, home, stubs, ownFiltered]);
 
   const renderCell: ListRenderItem<Cell> = useCallback(
     ({ item: cell }) => {
       switch (cell.kind) {
+        case 'skeleton':
+          return cell.shape === 'own' ? (
+            <Skeleton width={tileW} height={OWN_TILE_H} rounded={12} />
+          ) : (
+            <View style={{ width: tileW }}>
+              <Skeleton height={PRODUCT_IMG_H} rounded={12} />
+              <Skeleton width="60%" height={11} style={styles.skeletonLine} />
+              <Skeleton width="40%" height={13} style={styles.skeletonLine} />
+            </View>
+          );
         case 'own':
           return (
             <Pressable
@@ -387,10 +424,14 @@ export function Wardrobe2Screen() {
         <Text style={styles.title} accessibilityRole="header">
           Шкаф
         </Text>
-        <Text style={styles.subtitle}>{headerLine(home?.looks_total ?? looks.length, home?.own_count ?? 0)}</Text>
+        {home != null ? (
+          <Text style={styles.subtitle}>{headerLine(home.looks_total, home.own_count)}</Text>
+        ) : firstFailed ? null : (
+          <Skeleton width={130} height={14} style={styles.skeletonSub} />
+        )}
       </View>
 
-      {stage === 'empty' ? (
+      {home != null && stage === 'empty' ? (
         <Pressable
           onPress={() => openShoot()}
           accessibilityRole="button"
@@ -420,9 +461,13 @@ export function Wardrobe2Screen() {
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.shelf} contentContainerStyle={styles.shelfRow}>
         {composeFirst ? <ComposeTile width={shelfW} height={shelfH} onPress={openCompose} /> : null}
-        {looks.map((lk) => (
-          <LookShelfCard key={lk.id} look={lk} width={shelfW} height={shelfH} now={now} onPress={openLook} />
-        ))}
+        {looksLoaded
+          ? looks.map((lk) => (
+              <LookShelfCard key={lk.id} look={lk} width={shelfW} height={shelfH} now={now} onPress={openLook} />
+            ))
+          : failed
+            ? null
+            : [0, 1].map((i) => <Skeleton key={i} width={shelfW} height={shelfH} rounded={20} />)}
         {composeFirst ? null : <ComposeTile width={shelfW} height={shelfH} onPress={openCompose} />}
       </ScrollView>
 
@@ -484,7 +529,9 @@ export function Wardrobe2Screen() {
             <Text style={[styles.tabText, half === h && styles.tabTextOn]}>
               {h === 'mine' ? 'Мои' : 'Из магазинов'}
             </Text>
-            <Text style={styles.tabCount}>{h === 'mine' ? (home?.own_count ?? own.length) : (home?.shop_count ?? saved.length)}</Text>
+            {home != null ? (
+              <Text style={styles.tabCount}>{h === 'mine' ? home.own_count : home.shop_count}</Text>
+            ) : null}
           </Pressable>
         ))}
       </View>
@@ -515,11 +562,11 @@ export function Wardrobe2Screen() {
         </Pressable>
       ) : null}
 
-      {half === 'mine' && stage === 'empty' && (home?.first_slots?.length ?? 0) > 0 ? (
+      {half === 'mine' && mineReady && stage === 'empty' && (home?.first_slots?.length ?? 0) > 0 ? (
         <Text style={styles.hint}>Есть похожие? Сними их, и образ станет твоим.</Text>
       ) : null}
 
-      {(half === 'mine' && stage === 'full') || (half === 'shop' && saved.length > 0) ? (
+      {(half === 'mine' && mineReady && stage === 'full') || (half === 'shop' && saved.length > 0) ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsRow}>
           {chips.map((c) => {
             const on = half === 'mine' ? ownChip === c.key : shopChip === c.key;
@@ -542,10 +589,18 @@ export function Wardrobe2Screen() {
         </ScrollView>
       ) : null}
 
-      {half === 'shop' && saved.length === 0 ? (
+      {half === 'shop' && savedLoaded && saved.length === 0 ? (
         <Text style={styles.hint}>Здесь будет то, что ты сохранишь в ленте магазинов.</Text>
       ) : null}
-      {failed ? <Text style={styles.hint}>Не загрузилось. Потяни вниз или зайди ещё раз.</Text> : null}
+      {failed ? (
+        <Pressable
+          onPress={() => void load()}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.retry, pressed && styles.pressed]}
+        >
+          <Text style={styles.retryText}>Не загрузилось · Повторить</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 
@@ -569,7 +624,9 @@ export function Wardrobe2Screen() {
         key={half}
         numColumns={3}
         keyExtractor={(c, i) =>
-          c.kind === 'own'
+          c.kind === 'skeleton'
+            ? c.key
+            : c.kind === 'own'
             ? `o${c.item.id}`
             : c.kind === 'product'
               ? `p${c.product.id}`
@@ -694,7 +751,11 @@ const styles = StyleSheet.create({
   chipTextOn: { color: color.surface },
   cols: { gap: GAP, marginTop: GAP },
   colsShop: { gap: GAP, marginTop: 12 },
-  ownTile: { height: 136, padding: 10, borderRadius: 12, backgroundColor: color.surface },
+  skeletonSub: { marginTop: 4 },
+  skeletonLine: { marginTop: 6 },
+  retry: { marginTop: 10, minHeight: 44, justifyContent: 'center' },
+  retryText: { fontFamily: font.semibold, fontSize: 14, lineHeight: 20, color: color.primaryDeep },
+  ownTile: { height: OWN_TILE_H, padding: 10, borderRadius: 12, backgroundColor: color.surface },
   packing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 },
   packingText: { fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: color.muted, textAlign: 'center' },
   shootTile: {
@@ -721,7 +782,7 @@ const styles = StyleSheet.create({
   },
   slotImg: { opacity: 0.35, margin: 8, marginBottom: 36 },
   slotText: { fontFamily: font.bold, fontSize: 12, lineHeight: 15, color: color.ink, textAlign: 'center' },
-  productImg: { height: 140, borderRadius: 12, overflow: 'hidden', backgroundColor: color.surface },
+  productImg: { height: PRODUCT_IMG_H, borderRadius: 12, overflow: 'hidden', backgroundColor: color.surface },
   brand: {
     marginTop: 6,
     fontFamily: font.bold,

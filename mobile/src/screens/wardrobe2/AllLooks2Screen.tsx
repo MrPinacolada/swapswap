@@ -11,6 +11,7 @@ import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getLooksPage, getWardrobeHome } from '../../api/wardrobe';
+import { Skeleton } from '../../components/ui/Skeleton';
 import { haptics } from '../../lib/haptics';
 import { pluralRu } from '../../lib/format';
 import { track } from '../../lib/telemetry';
@@ -23,7 +24,7 @@ const PAGE = 20;
 const PAD = 24;
 const GAP = 12;
 
-type Cell = { kind: 'compose' } | { kind: 'look'; look: Look };
+type Cell = { kind: 'compose' } | { kind: 'look'; look: Look } | { kind: 'skeleton'; key: string };
 
 export function AllLooks2Screen() {
   const insets = useSafeAreaInsets();
@@ -32,19 +33,24 @@ export function AllLooks2Screen() {
   const [looks, setLooks] = useState<Look[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [done, setDone] = useState(false);
+  // Число и образы — только с ответа сервера (владелец 05.11), до него скелетоны, а не «0 образов».
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
   const loading = useRef(false);
   const [now, setNow] = useState(() => new Date());
 
   const loadFirst = useCallback(() => {
     loading.current = true;
+    setFailed(false);
     Promise.all([getLooksPage({ limit: PAGE }), getWardrobeHome().catch(() => null)])
       .then(([page, home]) => {
         setNow(new Date());
+        setLoaded(true);
         setLooks(page);
         setDone(page.length < PAGE);
         setTotal(home?.looks_total ?? null);
       })
-      .catch(() => undefined)
+      .catch(() => setFailed(true))
       .finally(() => {
         loading.current = false;
       });
@@ -67,7 +73,14 @@ export function AllLooks2Screen() {
 
   const cardW = Math.floor((winW - PAD * 2 - GAP) / 2);
   const cardH = Math.round(cardW * (220 / 165));
-  const cells: Cell[] = [{ kind: 'compose' }, ...looks.map((look) => ({ kind: 'look' as const, look }))];
+  const cells: Cell[] = [
+    { kind: 'compose' },
+    ...(loaded
+      ? looks.map((look) => ({ kind: 'look' as const, look }))
+      : failed
+        ? []
+        : [0, 1, 2].map((i) => ({ kind: 'skeleton' as const, key: `s${i}` }))),
+  ];
   const n = total ?? looks.length;
 
   return (
@@ -75,9 +88,11 @@ export function AllLooks2Screen() {
       <FlatList
         data={cells}
         numColumns={2}
-        keyExtractor={(c) => (c.kind === 'look' ? `l${c.look.id}` : 'compose')}
+        keyExtractor={(c) => (c.kind === 'look' ? `l${c.look.id}` : c.kind === 'skeleton' ? c.key : 'compose')}
         renderItem={({ item }) =>
-          item.kind === 'compose' ? (
+          item.kind === 'skeleton' ? (
+            <Skeleton width={cardW} height={cardH} rounded={20} />
+          ) : item.kind === 'compose' ? (
             <ComposeTile
               width={cardW}
               height={cardH}
@@ -113,7 +128,15 @@ export function AllLooks2Screen() {
               <Text style={styles.title} accessibilityRole="header">
                 Образы
               </Text>
-              <Text style={styles.sub}>{`${n} ${pluralRu(n, 'образ', 'образа', 'образов')} · новые сверху`}</Text>
+              {loaded ? (
+                <Text style={styles.sub}>{`${n} ${pluralRu(n, 'образ', 'образа', 'образов')} · новые сверху`}</Text>
+              ) : failed ? (
+                <Pressable onPress={loadFirst} accessibilityRole="button" hitSlop={12}>
+                  <Text style={styles.retryText}>Не загрузилось · Повторить</Text>
+                </Pressable>
+              ) : (
+                <Skeleton width={130} height={13} style={styles.skeletonSub} />
+              )}
             </View>
           </View>
         }
@@ -133,4 +156,6 @@ const styles = StyleSheet.create({
   title: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.44, color: color.ink },
   sub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   cols: { gap: GAP, marginTop: GAP },
+  skeletonSub: { marginTop: 4 },
+  retryText: { fontFamily: font.semibold, fontSize: 13, lineHeight: 18, color: color.primaryDeep },
 });
