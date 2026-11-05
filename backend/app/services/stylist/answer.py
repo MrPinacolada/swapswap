@@ -397,7 +397,8 @@ async def produce(
         ask = _ask_from_chip(chip, anchor_ids=anchors, whole_look=whole)
         day_kind = chip.intent.day
     else:
-        await status("look_wardrobe")
+        # Статуса здесь нет (владелец 05.11): пока вопрос не разобран, неизвестно, нужен ли Шкаф
+        # вообще. На «как дела» экран не должен показывать сборку образов.
         cond_now, lines_now = await _weather(ctx, weather_provider, today, "today")
         context = prompt.context_block(
             today=today,
@@ -447,10 +448,12 @@ async def produce(
         )
         day_kind = str(route.get("day") or "unspecified")
 
-    await status("build_looks")
+    chitchat = ask.task == "chitchat"
+    if not chitchat:
+        await status("build_looks")
     cond, lines = await _weather(ctx, weather_provider, today, day_kind)
     composed: compose.Composed | None = None
-    if mode != "short":
+    if mode != "short" and not chitchat:
         composed = await compose.compose(
             session,
             user,
@@ -574,7 +577,7 @@ async def produce(
         looks=compose.to_payload(composed) if composed else [],
         shop_line=shop_line,
         chips=chip_ids,
-        counted=mode == "full" and written is not None and chip is None,
+        counted=mode == "full" and written is not None and chip is None and not chitchat,
         model=model_used,
         fallback=fallback,
         scope=scope,

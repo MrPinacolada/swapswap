@@ -302,8 +302,18 @@ async def send(
 
     q = await quota.quota(session, user)
     live = available(settings)
+    # Приветствие и «спасибо» (05.11): как быстрый вопрос, живой ответ не тратит, лимит не трогает.
+    small = (
+        check.small_talk(body.text)
+        if body.text and chip is None and not body.photo_id and ctx is None
+        else None
+    )
     mode: quota.Mode = (
-        await quota.decide_mode(redis, settings, user, q, chip=chip is not None) if live else "full"
+        await quota.decide_mode(
+            redis, settings, user, q, chip=chip is not None or small is not None
+        )
+        if live
+        else "full"
     )
     # Отказ по тексту (кризис, здоровье и вес) отвечается шаблоном без модели — раньше лимита и
     # недоступности: кризисный текст не должен упираться в оплату (гейт 26.10, M-3).
@@ -355,6 +365,16 @@ async def send(
         answer.kind = "system"
         answer.text = texts.REFUSALS[pre]
         answer.payload = {**payload, "scope": pre}
+        enqueue = False
+    elif small is not None:
+        answer.status = "done"
+        answer.kind = "text"
+        answer.text = texts.SMALL_TALK[small]
+        answer.payload = {
+            **payload,
+            "scope": "style",
+            "chips": [c.id for c in chips.for_surface("start")],
+        }
         enqueue = False
     elif not live:
         answer.status = "failed"

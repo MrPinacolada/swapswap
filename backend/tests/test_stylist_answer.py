@@ -179,6 +179,23 @@ async def _run(sm: SM, redis: Any, answer_id: int, provider: Any) -> StylistMess
         return row
 
 
+async def test_chitchat_writes_text_without_looks_or_counting(sm: SM, redis: Any) -> None:
+    """Владелец 05.11: на «как дела» разговор, а не сборка образов и не списание ответа."""
+    await _catalog(sm)
+    uid = await _user(sm, "+79990410099")
+    prov = FakeProvider(route_question={**ROUTE_OK, "task": "chitchat"}, write_answer=WRITE_OK)
+    row = await _run(sm, redis, await _ask(sm, redis, uid, text="Как дела?"), prov)
+    assert row.status == "done" and row.kind == "text"
+    assert not (row.payload or {}).get("looks")
+    async with sm() as s:
+        live = await s.scalar(
+            select(func.count()).where(
+                FeatureUsage.user_id == uid, FeatureUsage.feature == quota.LIVE
+            )
+        )
+    assert live == 0
+
+
 async def test_answer_has_shop_item_in_every_look_and_counts(sm: SM, redis: Any) -> None:
     await _catalog(sm)
     uid = await _user(sm, "+79990410001")

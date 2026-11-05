@@ -104,21 +104,25 @@ function usePulse() {
   return useAnimatedStyle(() => ({ opacity: v.get() }));
 }
 
-/** 12а / 12а′: шаг из сокета и скелеты плиток; через 20 с — «Дольше обычного». */
+/** 12а / 12а′: шаг из сокета; через 20 с — «Дольше обычного». Плитки — только когда образы правда
+ *  собираются (владелец 05.11): пока вопрос не разобран, это обычное «думаю», а не разбор Шкафа. */
 export function Thinking({ step, long }: { step: StylistStep | null; long: boolean }) {
   const pulse = usePulse();
+  const building = step === 'build_looks' || step === 'pick_shop' || step === 'look_wardrobe';
   return (
     <View accessibilityLiveRegion="polite">
       <View style={styles.nit}>
         <Animated.Text style={[styles.text, styles.mutedText, pulse]}>
-          {step ? STEP_TEXT[step] : 'Смотрю Шкаф'}
+          {step ? STEP_TEXT[step] : 'Думаю'}
         </Animated.Text>
       </View>
-      <View style={styles.row}>
-        {[0, 1, 2].map((i) => (
-          <Animated.View key={i} style={[styles.skeleton, pulse]} />
-        ))}
-      </View>
+      {building ? (
+        <View style={styles.row}>
+          {[0, 1, 2].map((i) => (
+            <Animated.View key={i} style={[styles.skeleton, pulse]} />
+          ))}
+        </View>
+      ) : null}
       {long ? <Text style={styles.longWait}>Дольше обычного. Ответ придёт сюда, можно уйти с экрана</Text> : null}
     </View>
   );

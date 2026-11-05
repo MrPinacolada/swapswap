@@ -20,7 +20,7 @@ from app.models.look import Look
 from app.models.new_accent import StylistMemory, StylistMessage
 from app.models.user import User
 from app.services import entitlements_view
-from app.services.stylist import quota
+from app.services.stylist import check, quota, texts
 
 SM = async_sessionmaker[AsyncSession]
 
@@ -159,8 +159,6 @@ async def test_free_limit_refuses_without_writing_or_model(
             await s.scalars(select(StylistMessage).where(StylistMessage.user_id == uid))
         ).all()
     # Кризисный текст и без остатка получает свой ответ, а не «ответы закончились» (гейт 26.10).
-    from app.services.stylist import texts
-
     sent = await _send(api, uid, text="Не хочу жить")
     assert sent.status_code == 202, sent.text
     crisis = sent.json()["answer"]
@@ -310,4 +308,41 @@ async def test_prod_without_live_provider_answers_unavailable(
     assert r.status_code == 202
     assert r.json()["answer"]["status"] == "failed"
     assert r.json()["answer"]["failure"] == "unavailable"
+    assert queued == []
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("Привет", "greeting"),
+        ("привет!", "greeting"),
+        ("Привет, Нить)", "greeting"),
+        ("Добрый вечер", "greeting"),
+        ("Спасибо большое!", "thanks"),
+        ("спс", "thanks"),
+        ("Привет, что надеть на свадьбу?", None),
+        ("Спасибо, а ещё варианты?", None),
+        ("Что надеть?", None),
+    ],
+)
+def test_small_talk_is_only_a_whole_message(text: str, kind: str | None) -> None:
+    assert check.small_talk(text) == kind
+
+
+async def test_greeting_answers_at_once_without_model_or_quota(
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
+) -> None:
+    """Владелец 05.11: на «Привет» обычный ответ без модели, и даже когда ответы кончились."""
+    uid = await _user(sm, "+79990400031")
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        for n in range(5):
+            await quota.count_answer(s, user_id=uid, answer_id=30_000 + n, q=q)
+    r = await _send(api, uid, text="Привет!")
+    assert r.status_code == 202, r.text
+    answer = r.json()["answer"]
+    assert answer["status"] == "done" and answer["text"] == texts.SMALL_TALK["greeting"]
+    assert answer["chips"]
     assert queued == []
