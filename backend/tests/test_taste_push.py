@@ -59,11 +59,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 async def _world(sm: SM, redis: Redis, phone: str, *, mood: bool = True) -> tuple[int, int]:
     async with sm() as s, s.begin():
         if (await s.scalar(select(Category).where(Category.key == "BOTTOMS_SKIRTS"))) is None:
-            s.add(
-                Category(
-                    key="BOTTOMS_SKIRTS", name="Юбки", group_key="BOTTOMS"
-                )
-            )
+            s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", group_key="BOTTOMS"))
         u = User(
             phone=phone,
             city="Москва",
@@ -151,7 +147,10 @@ async def test_drop_picks_her_style_and_skips_avoid_swiped_saved(
     await _product(sm, st, "no-packshot", packshot=False)
     await _product(sm, st, "small-drop", price=4500)  # −10 % — мало
     async with sm() as s, s.begin():
-        s.add(ShopSwipeLeft(user_id=uid, product_id=swiped, until=TUESDAY + timedelta(days=30)))
+        # Срок от настоящих часов: пуш сверяет его с ними, а не с замороженным вторником (05.11 тест
+        # просрочился ровно через 30 дней после этого вторника).
+        until = datetime.now(UTC) + timedelta(days=30)
+        s.add(ShopSwipeLeft(user_id=uid, product_id=swiped, until=until))
         s.add(ShopFavorite(user_id=uid, product_id=saved, saved_price=4000))
 
     stats = await shop_saved_push.run(sm, redis, now=TUESDAY)
@@ -216,4 +215,3 @@ async def test_switch_turns_it_off(
     await _product(sm, st, "x")
     await shop_saved_push.run(sm, redis, now=TUESDAY)
     assert sent == []
-
