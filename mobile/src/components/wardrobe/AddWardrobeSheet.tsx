@@ -570,7 +570,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setBusy(false);
     reset();
     if (limited && onLimit) {
-      if (ok > 0) showToast(`Добавлено вещей: ${ok}`);
+      // Без тоста (владелец 05.11): добавленное и так на сетке, а поверх экрана доступа чип лишний.
       onLimit();
       return;
     }
