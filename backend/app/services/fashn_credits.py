@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from app.core.config import FASHN_CREDITS_1K, Settings
+from app.core.config import FASHN_AGENT_CREDITS_1K, FASHN_CREDITS_1K, Settings
 
 _log = logging.getLogger(__name__)
 _warned: set[str] = set()
@@ -30,6 +30,25 @@ def credits_for(mode: str | None, settings: Settings) -> int:
             settings.tryon_resolution,
         )
     return FASHN_CREDITS_1K.get(key, max(FASHN_CREDITS_1K.values()))
+
+
+def agent_credits(mode: str | None, settings: Settings) -> int | None:
+    """Кредиты образа одним запросом (`/v1/agent/images`) в режиме `mode`; `None` — этим путём в
+    таком режиме не ходим: цена не снята, а учёт денег не имеет права гадать. Так же при
+    разрешении выше 1k."""
+    if settings.tryon_resolution != "1k":
+        return None
+    return FASHN_AGENT_CREDITS_1K.get((mode or settings.tryon_generation_mode).strip().lower())
+
+
+def look_credits(calls: int, mode: str | None, settings: Settings) -> int:
+    """Сколько кредитов нужно на образ из `calls` новых вещей — для проверки бюджета ДО постановки
+    (`today_service._look_budget`). Новый путь берёт образ целиком за одну цену; одна вещь и
+    режимы без снятой цены идут цепочкой."""
+    one = agent_credits(mode, settings)
+    if settings.tryon_look_mode == "agent" and calls >= 2 and one is not None:
+        return one
+    return credits_for(mode, settings) * max(1, calls)
 
 
 def cost_usd_micro(credits: int, settings: Settings) -> int:

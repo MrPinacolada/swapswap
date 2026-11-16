@@ -9,7 +9,17 @@ import type { CollageReason, CollageTrigger } from '../types/style';
 import type { StylistContext } from '../types/stylist';
 
 /** Откуда открыта Нить — `client:stylist_open{entry}` (волна 4, 6.6). */
-export type StylistEntry = 'style' | 'today' | 'item' | 'push' | 'profile';
+export type StylistEntry =
+  | 'style'
+  | 'today'
+  | 'item'
+  | 'push'
+  | 'profile'
+  // SPEC-0-1, 1.1: входы «с чем носить» — поле и кнопка на «Сегодня», магазины, новая вещь.
+  | 'today_ask'
+  | 'shop_card'
+  | 'product'
+  | 'wardrobe_added';
 
 export type RootStackParamList = {
   // B-07: shown while the session is restored from the persisted refresh token on cold start.
@@ -71,7 +81,18 @@ export type RootStackParamList = {
   // 10г «Что учитываю в образах».
   StyleExplain: undefined;
   // Волна 4: Нить. `context` — вопрос про образ дня или свою вещь (полоса над полем, 12з / 12ж).
-  Stylist: { entry: StylistEntry; context?: StylistContext } | undefined;
+  // `ask` — быстрый вопрос с «Сегодня»: уходит сразу при открытии.
+  // `pick` — открыть выбор вещи «С чем носить?» (кнопка на кадре образа, Д2б).
+  Stylist:
+    | {
+        entry: StylistEntry;
+        context?: StylistContext;
+        ask?: { chip: { id: string; label: string } };
+        pick?: boolean;
+        /** Открыть сразу с клавиатурой (поле на «Сегодня», Д2а). */
+        focus?: boolean;
+      }
+    | undefined;
   // Образ Нити крупно (тап по плитке ответа).
   StylistLook: { answerId: number; n: number };
   // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =

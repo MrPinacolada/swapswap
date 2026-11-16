@@ -241,7 +241,11 @@ async def _look(sm: async_sessionmaker, uid: int) -> int:
 
 
 @pytest.mark.asyncio
-async def test_воркер_пишет_полную_цепочку_по_виду(sm: async_sessionmaker) -> None:
+async def test_воркер_пишет_полную_цепочку_по_виду(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Тест про цепочку `tryon-max`: путь по умолчанию теперь образ одним запросом (SPEC-2, шаг 11).
+    monkeypatch.setattr(get_settings(), "tryon_look_mode", "chain")
     uid = await _user(sm, "+79997770107", trans_border_consent=True)
     look_id = await _look(sm, uid)
     storage = MemoryStorageProvider()
@@ -307,7 +311,11 @@ async def test_воркер_считает_вызовы_а_не_удачные_�
 
 
 @pytest.mark.asyncio
-async def test_воркер_пишет_и_при_отозванном_согласии(sm: async_sessionmaker) -> None:
+async def test_воркер_пишет_и_при_отозванном_согласии(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Тест про цепочку `tryon-max`: путь по умолчанию теперь образ одним запросом (SPEC-2, шаг 11).
+    monkeypatch.setattr(get_settings(), "tryon_look_mode", "chain")
     # stale: согласие сняли между шагами — кадр выброшен, но вызов провайдеру уже был.
     uid = await _user(sm, "+79997770109", trans_border_consent=True)
     look_id = await _look(sm, uid)

@@ -532,7 +532,7 @@ async def test_deleted_account_gets_no_period(sm: SM, monkeypatch: pytest.Monkey
 # ── тариф по времени, бесплатное после оплаты, касса ─────────────────────────────────────────
 
 
-async def test_free_one_time_tryon_does_not_return_after_paying(sm: SM) -> None:
+async def test_former_payer_gets_free_tryons_back_but_not_the_sign_look(sm: SM) -> None:
     uid = await _user(sm, "+79996660010")
     assert (await _plan(sm, uid)).paid_ever is False
     now = datetime.now(UTC)
@@ -548,7 +548,9 @@ async def test_free_one_time_tryon_does_not_return_after_paying(sm: SM) -> None:
         )
     state = await _plan(sm, uid)
     assert state.plan == "free" and state.paid_ever is True  # срок кончился — `free` сам
-    assert entitlements.total_credits(state, "tryon", own_items_added=5) == 0
+    # SPEC-2, шаг 5 (D7): после конца срока она на бесплатном тарифе целиком — две примерки за
+    # 30 дней (и ещё одна с третьей своей вещи); разовым остался только образ под знак.
+    assert entitlements.total_credits(state, "tryon", own_items_added=5) == 6
     assert entitlements.total_credits(state, "tryon_sign", own_items_added=0) == 0
 
 

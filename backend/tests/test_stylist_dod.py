@@ -188,36 +188,83 @@ async def test_retry_is_capped_and_goes_through_minute_window(
 # ── tester M-2: «С чем носить <её верхняя вещь>» — падеж и якорь ───────────────────────────
 
 
-async def test_pair_outer_chip_names_and_anchors_her_item(
+async def test_first_chip_is_pick_item_and_it_is_a_client_route(
     api: httpx.AsyncClient, sm: SM, queued: list[int], redis: Any
 ) -> None:
-    await _catalog(sm)
+    """Шаг 3 SPEC-0-1 (B4, макет Д4): первой на входе стоит «С чем носить…» — выбор вещи на
+    клиенте; серверу такой вопрос не шлют. Угаданного «С чем носить пальто» на входе больше нет."""
     uid = await _user(sm, "+79990491005")
-    async with sm() as s, s.begin():
-        wi = WardrobeItem(
-            user_id=uid,
-            source_type=WardrobeSourceType.OWN,
-            original_photo_key=f"w/{uid}/j.jpg",
-            group_key="OUTERWEAR",
-            category_key="OUTERWEAR_JACKETS",
-            title="Моя куртка",
-        )
-        s.add(wi)
-        await s.flush()
-        jacket = wi.id
+    # Шкаф пуст (макет Д6): выбора вещи среди подсказок нет, вместо него кнопка на экране.
     t = (await api.get("/stylist/thread", headers=_auth(uid))).json()
-    label = next(c["label"] for c in t["chips"] if c["id"] == "ask_pair_outer")
-    assert label == "С чем носить куртку"
+    assert t["wardrobe_empty"] is True
+    assert [c["id"] for c in t["chips"]] == ["ask_tomorrow", "ask_weekend", "ask_base"]
+    assert t["chips"][2]["label"].startswith("База на ")
+    async with sm() as s, s.begin():
+        s.add(
+            WardrobeItem(
+                user_id=uid,
+                source_type=WardrobeSourceType.OWN,
+                original_photo_key=f"w/{uid}/top.jpg",
+                group_key="TOPS",
+                category_key="TOPS_TOPS",
+            )
+        )
+    t = (await api.get("/stylist/thread", headers=_auth(uid))).json()
+    assert t["wardrobe_empty"] is False
+    ids = [c["id"] for c in t["chips"]]
+    assert ids[0] == "pick_item" and t["chips"][0]["label"] == "С чем носить…"
+    assert "ask_pair_outer" not in ids
     r = await api.post(
         "/stylist/messages",
-        json={"client_msg_id": uuid.uuid4().hex, "chip_id": "ask_pair_outer"},
+        json={"client_msg_id": uuid.uuid4().hex, "chip_id": "pick_item"},
         headers=_auth(uid),
     )
-    assert r.json()["question"]["text"] == label
+    assert r.status_code == 422
+
+
+async def test_product_context_anchors_a_shop_item_without_wardrobe(sm: SM, redis: Any) -> None:
+    """B3: вопрос «с чем носить» про товар магазина. Шкаф пуст, товар в Шкаф не кладётся, но
+    образ собран вокруг него; подпись и подсказка модели — слово категории, не название из фида."""
+    await _catalog(sm)
+    uid = await _user(sm, "+79990491006")
     async with sm() as s:
-        question = await s.get(StylistMessage, r.json()["question"]["id"])
-        assert question is not None
-        assert (question.payload or {}).get("context", {}).get("id") == jacket
+        prod = await s.scalar(select(ShopProduct).where(ShopProduct.category_key == "TOPS_TOPS"))
+        assert prod is not None
+        pid, feed_title = prod.id, prod.title
+    prov = FakeProvider(write_answer=WRITE_OK)
+    answer_id = await _ask(
+        sm, redis, uid, chip_id="ask_item_pair", context={"kind": "product", "id": pid}
+    )
+    row = await _run(sm, redis, answer_id, prov)
+    assert row.status == "done", row.payload
+    looks = (row.payload or {}).get("looks") or []
+    assert looks, row.payload
+    for look in looks:
+        assert pid in [m.get("pid") for m in look["members"]], look
+    # Строка магазина не про вещь, о которой спросили («Не хватает: платье» про её же платье).
+    assert ((row.payload or {}).get("shop_line") or {}).get("pid") != pid
+    async with sm() as s:
+        question = (
+            await s.scalars(
+                select(StylistMessage).where(
+                    StylistMessage.user_id == uid, StylistMessage.author_kind == "user"
+                )
+            )
+        ).one()
+        ctx = (question.payload or {}).get("context") or {}
+        assert ctx.get("kind") == "product" and ctx.get("id") == pid
+        assert ctx.get("label") and ctx["label"].lower() not in (feed_title or "").lower()
+        items = await s.scalar(
+            select(func.count()).select_from(WardrobeItem).where(WardrobeItem.user_id == uid)
+        )
+        assert items == 0
+    sent = " ".join(str(b) for b in prov.bodies)
+    assert (feed_title or "__none__") not in sent
+    other = await _user(sm, "+79990491007")
+    with pytest.raises(Exception, match="уже нет"):
+        await _ask(
+            sm, redis, other, chip_id="ask_item_pair", context={"kind": "product", "id": 10**9}
+        )
 
 
 # ── security M-1: названия товаров магазинов в запрос не уходят ─────────────────────────────

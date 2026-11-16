@@ -187,15 +187,26 @@ def _wants_week(
     return False
 
 
+#: Сколько вещей надевается на фото бесплатной, когда образ собирается цепочкой.
+FREE_CHAIN_GARMENTS = 2
+
+
 async def _free_openings(
-    session: AsyncSession, settings: Settings, user: User
+    session: AsyncSession, settings: Settings, user: User, day: date
 ) -> tuple[int, int] | None:
-    """(потрачено, положено) утр «образ на ней» у бесплатного тарифа; `None` — тариф платный."""
+    """(потрачено, положено) образов на своём фото у бесплатного тарифа на этой местной неделе;
+    `None` — тариф платный. SPEC-2, шаг 5: один в неделю и награда за новую свою вещь; до 16.11
+    здесь были «утра на всю жизнь»."""
     state = await entitlements.plan_of(session, user.id)
     if state.plan != "free":
         return None
-    used = await free_grants.counter(session, settings, phone=user.phone, name="openings_used")
-    return used, entitlements.free_openings(user.own_items_added)
+    # Неделя — по дню образа (`today_of`), тому же, которым воркер её потом засчитает.
+    used, bonus = await free_grants.week_look(
+        session, settings, phone=user.phone, week=entitlements.week_of(day)
+    )
+    return used, entitlements.FREE_LOOKS_PER_WEEK + min(
+        bonus, entitlements.FREE_LOOK_BONUS_PER_WEEK
+    )
 
 
 async def _hero(session: AsyncSession, user: User, seen: list[int]) -> Look | None:
@@ -229,10 +240,11 @@ async def on_her_budget_ok(
     now: datetime,
     look: Look | None = None,
 ) -> bool:
-    """Будет ли сегодня свежий образ на ней по деньгам: бесплатным решают утра (стена), платным —
+    """Будет ли сегодня свежий образ на ней по деньгам: бесплатным решает недельный счёт, платным —
     бюджет недели. Для утреннего пуша: при выбранном бюджете он не обещает примерку."""
-    if (await entitlements.plan_of(session, user.id, now)).plan == "free":
-        return True
+    openings = await _free_openings(session, settings, user, today_of(user, settings, now))
+    if openings is not None:
+        return openings[0] < openings[1]
     source = tryon_model.resolve(user, settings)
     if source is None or source.is_preset:
         return True
@@ -297,7 +309,9 @@ async def _look_budget(
             total, part="look", state=state, now=now, credits_per_call=cpc
         )
     used = await budget.spent_in_db(session, user_id=user.id, period_key=key, part="look")
-    if allow - used >= cpc * max(1, calls):
+    # Цена образа — по способу сборки (SPEC-2, шаг 11): одним запросом он стоит одинаково при любом
+    # числе вещей, цепочкой — по вызову на вещь.
+    if allow - used >= fashn_credits.look_credits(calls, source.generation_mode, settings):
         expire = (state.period_end or now) + _BUDGET_TAIL
         ctx = {
             "part": "look",
@@ -717,7 +731,7 @@ async def open_today(
         if not allow_render or not render_allowed(user):
             tryon = "none"
         else:
-            openings = await _free_openings(session, settings, user)
+            openings = await _free_openings(session, settings, user, day)
             # Только что оплатившая стену не видит, пока вебхук в пути (2.2): тот же признак, что у
             # `features.wall`, — стену рисует этот ответ, а не DTO.
             if (
@@ -727,9 +741,13 @@ async def open_today(
             ):
                 tryon = "none"
             elif openings is not None and openings[0] >= openings[1]:
-                tryon = "wall"
-                screen = "wall"
+                # Образ на фото на этой неделе уже был (SPEC-2, шаг 5): стены нет. Как у платной
+                # с выбранным бюджетом недели — кадр из любимых, если есть, иначе образ вещами, и
+                # день, когда образы на ней вернутся (местный понедельник).
+                tryon = "none"
+                screen = "liked"
                 hero = await _wall_hero(session, user, day)
+                budget_next_at = day + timedelta(days=7 - day.weekday())
             else:
                 source = tryon_model.resolve(user, settings)
                 budget_ctx: dict[str, Any] | None = None
@@ -755,11 +773,19 @@ async def open_today(
                     hero = await _wall_hero(session, user, day)
                 elif source is not None and not source.is_preset:
                     outcome = await look_render.enqueue_renders(
-                        session, redis, [look], source, render, budget_ctx=budget_ctx
+                        session,
+                        redis,
+                        [look],
+                        source,
+                        render,
+                        budget_ctx=budget_ctx,
+                        # Откат на цепочку (`TRYON_LOOK_MODE=chain`): бесплатной на фото надеваются
+                        # две вещи, иначе её образ стоил бы шесть кредитов (SPEC-2, шаг 5).
+                        max_garments=FREE_CHAIN_GARMENTS
+                        if openings is not None and settings.tryon_look_mode == "chain"
+                        else None,
                     )
                     tryon = "pending" if look.id in outcome.pending else "none"
-                if openings is not None and openings[0] + 1 >= openings[1]:
-                    wall_hint = True  # это последнее бесплатное утро
 
     reveal = tryon == "ready" and user.daily_look_revealed_on != day
     if reveal and allow_render:

@@ -220,3 +220,84 @@ async def release_capped(
     granted[counter_key] = used + 1
     row.granted = granted
     return True
+
+
+# ── Неделя образа на своём фото (SPEC-2, шаг 5; владелец 16.11.2026) ─────────────────────────
+#
+# Вместо «двух утр на всю жизнь»: один образ на своём фото в местную ISO-неделю и одна награда
+# (+1 образ) за новую свою вещь на той же неделе. Счёт по номеру, как и прежние утра: удаление
+# аккаунта и повторный вход неделю не обнуляют. В маркере три поля: `look_week` (метка недели,
+# `2026-W47`), `look_week_days` (дни, когда образ на фото засчитан) и `look_week_bonus` (0 или 1).
+
+
+def _week_fields(granted: dict[str, object], week: str) -> tuple[list[str], int]:
+    """(засчитанные дни, награда) этой недели; запись о другой неделе — пустая неделя."""
+    if granted.get("look_week") != week:
+        return [], 0
+    days = granted.get("look_week_days")
+    return (
+        [str(d) for d in days] if isinstance(days, list) else [],
+        1 if granted.get("look_week_bonus") else 0,
+    )
+
+
+async def _locked(session: AsyncSession, marker: str) -> FreeGrant | None:
+    await session.execute(
+        pg_insert(FreeGrant)
+        .values(phone_hmac=marker, granted={})
+        .on_conflict_do_nothing(index_elements=["phone_hmac"])
+    )
+    row: FreeGrant | None = await session.scalar(
+        select(FreeGrant).where(FreeGrant.phone_hmac == marker).with_for_update()
+    )
+    return row
+
+
+async def week_look(
+    session: AsyncSession, settings: Settings, *, phone: str, week: str
+) -> tuple[int, int]:
+    """(образов на фото засчитано на неделе `week`, наград на ней). Без соли (дев) — (0, 0)."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return 0, 0
+    granted = await session.scalar(select(FreeGrant.granted).where(FreeGrant.phone_hmac == marker))
+    days, bonus = _week_fields(dict(granted or {}), week)
+    return len(days), bonus
+
+
+async def bump_week_look(
+    session: AsyncSession, settings: Settings, *, phone: str, week: str, day: str
+) -> int:
+    """Засчитать образ на своём фото за день `day` на неделе `week` — один раз на день. Засчитывает
+    воркер по ГОТОВОМУ кадру: упавший рендер неделю не тратит. Возвращает, сколько засчитано."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return 0
+    row = await _locked(session, marker)
+    if row is None:  # недостижимо после upsert
+        return 0
+    granted = dict(row.granted or {})
+    days, bonus = _week_fields(granted, week)
+    if day not in days:
+        days = [*days, day]
+    row.granted = {**granted, "look_week": week, "look_week_days": days, "look_week_bonus": bonus}
+    return len(days)
+
+
+async def grant_week_bonus(
+    session: AsyncSession, settings: Settings, *, phone: str, week: str
+) -> bool:
+    """Награда за новую свою вещь: ещё один образ на фото на этой неделе, не больше одной в
+    неделю (владелец 16.11). `True` — выдана сейчас."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return False
+    row = await _locked(session, marker)
+    if row is None:
+        return False
+    granted = dict(row.granted or {})
+    days, bonus = _week_fields(granted, week)
+    if bonus:
+        return False
+    row.granted = {**granted, "look_week": week, "look_week_days": days, "look_week_bonus": 1}
+    return True

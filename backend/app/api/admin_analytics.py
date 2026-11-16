@@ -18,6 +18,7 @@ D-183: строки с человеком (`actor_id`, `episode_id`, `client_at`
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -75,7 +76,12 @@ from app.schemas.admin_analytics import (
     PaidWallet,
     PaybackFactsOut,
     PaybackPack,
+    PayerRowOut,
+    PayerSourceOut,
+    PayersOut,
     PlatformRow,
+    RetentionOut,
+    RetentionRowOut,
     SummaryOut,
     TelegramConnectedOut,
     TimeseriesRow,
@@ -84,6 +90,7 @@ from app.services import (
     acquisition_service,
     activity,
     audit_service,
+    cohort_analytics,
     fx,
     money,
     money_tables,
@@ -632,6 +639,36 @@ async def paid(_mod: ModeratorUser, session: SessionDep) -> PaidAnalyticsOut:
         ),
         wallets=[PaidWallet.model_validate(w) for w in wallets],
         bot_nudges=[await _nudge_window(session, d) for d in (7, 30, None)],
+    )
+
+
+@router.get("/retention", response_model=RetentionOut)
+async def retention(_mod: ModeratorUser, session: SessionDep, weeks: int = 8) -> RetentionOut:
+    """Возврат по действию (SPEC-0-1, 1.3): когорты по неделе регистрации, D1, D7 и окно 6–8.
+
+    Расчёт и правила — `services/cohort_analytics.py`. Наружу только агрегаты."""
+    rows = await cohort_analytics.retention(session, weeks=weeks)
+    return RetentionOut(
+        tz=_TZ,
+        note=(
+            "Вернулась — значит что-то сделала в этот день (список действий тот же, что у "
+            "активных; состав действий изменён 16.11.2026), а не открыла приложение. День "
+            "местный, когорта — неделя регистрации по Москве. Пустая ячейка: когорта не созрела."
+        ),
+        rows=[RetentionRowOut.model_validate(asdict(r)) for r in rows],
+    )
+
+
+@router.get("/payers", response_model=PayersOut)
+async def payers(_mod: ModeratorUser, session: SessionDep, days: int = 30) -> PayersOut:
+    """Платящие и выручка по источнику, кампании и поводу оплаты (SPEC-0-1, 1.2)."""
+    days = max(1, min(days, 365))
+    res = await cohort_analytics.payers(session, days=days)
+    return PayersOut(
+        tz=_TZ,
+        days=days,
+        rows=[PayerRowOut.model_validate(asdict(r)) for r in res.rows],
+        sources=[PayerSourceOut.model_validate(asdict(r)) for r in res.sources],
     )
 
 

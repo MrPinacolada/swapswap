@@ -2,6 +2,7 @@
  * Нить (волна 4, `18-wave4-spec.md` шаг 6): чистые правила экрана — без React, сети и стора,
  * поэтому покрыты тестами целиком.
  */
+import type { RootStackParamList } from '../navigation/types';
 import { formatDayMonth } from './format';
 import type { LookItem, LookSlot, WardrobeItem } from '../types/wardrobe';
 import type {
@@ -134,7 +135,17 @@ export const PATH_CHIPS: Record<string, { sub: string; icon: 'sparkles-outline' 
 };
 
 /** Чипы-переходы на клиенте (12д, 12в): у них нет вопроса к Нити. */
-export const ROUTE_CHIPS = new Set(['shoot_item', 'build_mood', 'browse_shops', 'add_photo_item']);
+export const ROUTE_CHIPS = new Set(['shoot_item', 'build_mood', 'browse_shops', 'add_photo_item', 'pick_item']);
+
+/** Сколько часов до нового суточного счёта Нити; строка состояния лимита (SPEC-0-1, 2.4). */
+export function limitTitle(resetAt: string | null, now: number): string {
+  const left = resetAt ? new Date(resetAt).getTime() - now : NaN;
+  if (left > 0 && left < 6 * 3_600_000) {
+    const h = Math.max(1, Math.ceil(left / 3_600_000));
+    return `Нить снова ответит через ${h} ч`;
+  }
+  return 'Нить снова ответит завтра';
+}
 
 /** Уточнения под ответом (2.7): собирает код по прошлому ответу, контекст им не нужен — сервер
  *  отвечает 422 на уточнение с контекстом (tester, 22.10). Зеркало `chips.Kind.REFINE`. */
@@ -207,4 +218,16 @@ export function dayLabel(iso: string, now: Date = new Date()): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return dayKey(d) === dayKey(now) ? 'Сегодня' : formatDayMonth(iso, now);
+}
+
+/** Вход в Нить из карточки своей вещи: `show` (кнопка Д7) сразу просит образы с ней. */
+export function askItemParams(
+  it: { id: number; title: string | null; category_word?: string | null },
+  how?: { show: boolean; added: boolean },
+): NonNullable<RootStackParamList['Stylist']> {
+  return {
+    entry: how?.added ? 'wardrobe_added' : 'item',
+    context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' },
+    ...(how?.show ? { ask: { chip: { id: 'ask_item_pair', label: 'С чем носить' } } } : {}),
+  };
 }

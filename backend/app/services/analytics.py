@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.user import User, is_admin_phone
+from app.schemas.billing import OFFER_TRIGGERS
 from app.schemas.shop import SHOP_OUT_ENTRIES
 from app.services import push_copy
 
@@ -653,6 +654,8 @@ SERVER_ACTOR_EVENTS = frozenset(
         # Мягкий лимит (SPEC-0-1, 1.1): серверный факт отказа по бесплатному лимиту, раз в сутки
         # на человека и часть; props {part, plan}. Клиентским `limit_shown` одним не доверяем.
         "limit_hit",
+        # SPEC-2, шаг 12: образ Нити на её фигуре; props {source: button|auto, steps_total}.
+        "stylist_look_on_me",
         # Волна 7 (1.4): выключатель «Образ на мне» — её действие, без значения мерок.
         "daily_on_me_toggled",
     }
@@ -819,6 +822,8 @@ _PUSH_TRIGGERS = frozenset(
         "today_row",
         # Волна 5: шторка П2 на ожидании коллажа мудборда.
         "mood_build",
+        # SPEC-0-1, 4.7: шторка после «Нравится» на образе дня.
+        "today_first_like",
     }
 )
 # `scroll` — вертикальная лента 2.0 (волна 2): просьбу пролистнули дальше, это её «не сейчас».
@@ -979,10 +984,8 @@ _SURFACES = frozenset(
     }
 )
 _WALL_TRIGGERS = frozenset({"openings", "new_item", "tryon", "video"})
-#: Волна 6: поводы экрана доступа (зеркало `access.OFFER_TRIGGERS`).
-_OFFER_TRIGGERS = frozenset(
-    {"wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"}
-)
+#: Волна 6: поводы экрана доступа — тот же список, что у кассы и бота (`schemas/billing.py`).
+_OFFER_TRIGGERS = frozenset(OFFER_TRIGGERS)
 #: Входы ухода в магазин (`schemas.shop.SHOP_OUT_ENTRIES`) — словарь шторки «В магазин».
 _OUT_SURFACES = SHOP_OUT_ENTRIES
 #: Волна 1 (PM 19.10): время шага и до ответа — бакетом, без миллисекунд (как `feed_view`).
@@ -1068,6 +1071,8 @@ EVENTS_2_0: dict[str, PropSchema] = {
             "platform": frozenset({"android", "ios"}),
         }
     ),
+    # SPEC-0-1, 4.7: «Не сейчас» в шторке пушей — исход, без которого доли по поводу не сходятся.
+    "client:push_primer_later": _closed({"trigger": _PUSH_TRIGGERS}),
     "client:limit_choice": _closed(
         {"part": _LIMIT_PARTS, "choice": frozenset({"wait", "open_now", "close"})}
     ),
@@ -1081,6 +1086,8 @@ EVENTS_2_0: dict[str, PropSchema] = {
     ),
     "client:stylist_shop_open": _closed({"role": frozenset({"fill", "complement", "saved"})}),
     "client:stylist_scope_view": _closed({}),
+    # SPEC-2, шаг 12: «На мне» на плитке образа (автоотрисовку у Pro пишет сервер).
+    "client:stylist_look_on_me": _closed({"source": frozenset({"button"})}),
     "client:stylist_look_reaction": _closed(
         {"reaction": frozenset({"like", "meh"})},
         {

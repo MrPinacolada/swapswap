@@ -47,7 +47,14 @@ import { color, font } from '../../theme';
 import type { Look, WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
 
 export interface ItemCard2Handle {
-  open: (item: WardrobeItem) => void;
+  /** `added` — карточка открыта сразу после добавления вещи (Д7): вход в Нить считается отдельно. */
+  open: (item: WardrobeItem, opts?: { added?: boolean }) => void;
+}
+
+/** `show` — сразу показать образы с вещью (кнопка Д7), иначе Нить открывается с вещью в контексте. */
+export interface AskNitHow {
+  show: boolean;
+  added: boolean;
 }
 
 interface Props {
@@ -55,7 +62,7 @@ interface Props {
   onDeleted: (id: number) => void;
   /** Волна 4 (6.4): «Спросить Нить, с чем носить» — у своей вещи. Переход делает экран колбэком:
    *  шторка живёт вне навигатора. Нет колбэка — строки нет. */
-  onAskNit?: (item: WardrobeItem) => void;
+  onAskNit?: (item: WardrobeItem, how: AskNitHow) => void;
 }
 
 /** Пока пэкшот готовится, вещь переспрашивается раз в столько; дольше потолка — показываем что есть. */
@@ -77,6 +84,8 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
   const insets = useSafeAreaInsets();
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const sheet = useRef<BottomSheetModal>(null);
+  const added = useRef(false);
+  const [looksLoaded, setLooksLoaded] = useState(false);
   const moreRef = useRef<View>(null);
   const showToast = useToast((s) => s.show);
   const [item, setItem] = useState<WardrobeItem | null>(null);
@@ -105,7 +114,9 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
   }, [isOpen, packing, itemId, pollsLeft, onChanged]);
 
   useImperativeHandle(ref, () => ({
-    open: (next) => {
+    open: (next, opts) => {
+      added.current = opts?.added === true;
+      setLooksLoaded(false);
       setItem(next);
       setIsOpen(true);
       setPollsLeft(PACKSHOT_POLL_MAX);
@@ -114,7 +125,8 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
       // «С чем носить» — образы полки с этой вещью (полка до 100 образов — одним запросом).
       getLooksPage()
         .then((all) => setLooks(all.filter((l) => l.items.some((li) => li.item.id === next.id))))
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => setLooksLoaded(true));
       getWardrobeCategories()
         .then(setCustoms)
         .catch(() => undefined);
@@ -122,6 +134,8 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
   }));
 
   const dismiss = useCallback(() => sheet.current?.dismiss(), []);
+  // Д7: вещь ещё ни в одном образе — вместо пустого ряда главная кнопка «Показать, с чем носить».
+  const askFirst = onAskNit != null && item?.source_type === 'OWN' && looksLoaded && looks.length === 0;
 
   const run = useCallback(
     async (optimistic: WardrobeItem, call: () => Promise<WardrobeItem>) => {
@@ -281,8 +295,24 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
           <Text style={styles.h3}>С чем носить</Text>
           {looks.length > 0 ? (
             <Text style={styles.sub}>{`Была в ${looks.length} ${pluralRu(looks.length, 'образе', 'образах', 'образах')}`}</Text>
+          ) : askFirst ? (
+            <Text style={styles.sub}>Пока ни в одном образе</Text>
           ) : null}
-          <View style={styles.looks}>
+          {askFirst ? (
+            <Pressable
+              onPress={() => {
+                const it = item;
+                dismiss();
+                onAskNit(it, { show: true, added: added.current });
+              }}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.askBtn, pressed && styles.pressed]}
+            >
+              <NitAvatar size={28} />
+              <Text style={styles.askBtnText}>Показать, с чем носить</Text>
+            </Pressable>
+          ) : null}
+          <View style={[styles.looks, askFirst && styles.hidden]}>
             {shown.map((l) => (
               <Pressable
                 key={l.id}
@@ -321,12 +351,12 @@ export const ItemCard2Sheet = forwardRef<ItemCard2Handle, Props>(function ItemCa
               <Ionicons name="chevron-forward" size={18} color={color.muted} />
             </Pressable>
           ) : null}
-          {onAskNit && item?.source_type === 'OWN' ? (
+          {onAskNit && item?.source_type === 'OWN' && !askFirst ? (
             <Pressable
               onPress={() => {
                 const it = item;
                 dismiss();
-                onAskNit(it);
+                onAskNit(it, { show: false, added: added.current });
               }}
               accessibilityRole="button"
               style={({ pressed }) => [styles.pairRow, pressed && styles.pressed]}
@@ -382,6 +412,18 @@ const styles = StyleSheet.create({
   catLabel: { fontFamily: font.regular, fontSize: 15, lineHeight: 20, color: color.ink },
   catValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   catText: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+  hidden: { display: 'none' },
+  askBtn: {
+    marginTop: 12,
+    height: 56,
+    borderRadius: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: color.btnBg,
+  },
+  askBtnText: { fontFamily: font.semibold, fontSize: 16, color: color.white },
   h3: { marginTop: 16, fontFamily: font.bold, fontSize: 16, lineHeight: 21, color: color.ink },
   sub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   looks: { flexDirection: 'row', gap: 8, marginTop: 10 },

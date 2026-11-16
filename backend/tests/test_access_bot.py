@@ -299,13 +299,20 @@ async def test_features_carry_access_without_money_and_wall_waits_for_payment(
             )
         )
     s = get_settings()
-    from app.services import free_grants
+    from app.services import entitlements, free_grants
 
+    now = entitlements.now_utc()
     async with sm() as session, session.begin():
-        for _ in range(4):
-            await free_grants.bump(session, s, phone="+79996670042", name="openings_used")
+        await free_grants.bump_week_look(
+            session,
+            s,
+            phone="+79996670042",
+            week=entitlements.look_week(None, now),
+            day=now.date().isoformat(),
+        )
     body = (await api.get("/me/entitlements", headers=_auth(free))).json()
-    assert body["on_me_openings_left"] == 0 and body["wall"] is False  # платёж в пути — тихо
+    # Образ на фото на этой неделе был; стены у бесплатных нет вовсе (SPEC-2, шаг 5).
+    assert body["on_me_openings_left"] == 0 and body["wall"] is False
 
 
 async def test_access_ends_soon_without_next_term(api: httpx.AsyncClient, sm: SM) -> None:

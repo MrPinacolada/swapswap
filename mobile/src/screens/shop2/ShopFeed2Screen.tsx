@@ -124,7 +124,7 @@ import type {
 import { FeedCard2, type FeedStatus, type FeedTryon } from './FeedCard2';
 import { FeedTryOnFailInsert } from './FeedTryOnFailInsert';
 import { FeedLookInsert, FeedPushAskInsert } from './FeedInserts';
-import { openPaywall } from '../../lib/paywall';
+import { openLimit, openPaywall } from '../../lib/paywall';
 
 const PAGE = 10;
 const FIRST_VISIT_KEY = 'feed2_first_visit_v1';
@@ -749,7 +749,8 @@ export function ShopFeed2Screen() {
         nav.navigate('LookCard2', { lookId: out.run.look_id });
       } else if (out.kind === 'started') follow(p, out.run);
       else if (out.kind === 'no_credits')
-        void showNoCredits(() => openPaywall(nav, { trigger: 'tryon_out' }));
+        // SPEC-2, шаг 6: шторка «когда будет снова»; даты нет — прежний экран доступа.
+        void showNoCredits(() => openLimit(nav, 'tryon', { unsavedItem: !saved.has(p.id) }));
       else if (out.kind === 'busy') showToast('Примерка уже идёт, покажу, как будет готово.');
       else if (out.code === 'model_required')
         showToast('Добавь фото или размер, и примерю на тебе ›', {
@@ -758,7 +759,7 @@ export function ShopFeed2Screen() {
         });
       else showToast(out.message);
     },
-    [starting, runs, follow, showToast, nav],
+    [starting, runs, follow, showToast, nav, saved],
   );
 
   // Ушла из ленты посреди примерки — при возврате готовая встаёт первой, идущая продолжает

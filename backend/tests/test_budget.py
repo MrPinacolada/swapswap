@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fakeredis.aioredis import FakeRedis
@@ -45,9 +45,22 @@ def test_limits_match_05_v5_3() -> None:
 
 
 def test_free_tier_grows_with_own_items() -> None:
-    assert [entitlements.free_openings(n) for n in (0, 1, 2, 5)] == [2, 3, 4, 4]
-    assert entitlements.free_allowance("tryon", own_items_added=2) == 2
-    assert entitlements.free_allowance("tryon", own_items_added=3) == 4
+    # SPEC-2, шаг 5: образ на фото считается неделями (штуками), примерки — окном 30 дней.
+    assert (entitlements.FREE_LOOKS_PER_WEEK, entitlements.FREE_LOOK_BONUS_PER_WEEK) == (1, 1)
+    assert entitlements.free_allowance("tryon", own_items_added=2) == 4  # две примерки
+    assert entitlements.free_allowance("tryon", own_items_added=3) == 6  # третья вещь: +1
+    # Бывшая платящая получает примерки снова; образ под знак остаётся разовым.
+    assert entitlements.free_allowance("tryon", own_items_added=0, paid_ever=True) == 4
+    assert entitlements.free_allowance("tryon_sign", own_items_added=0, paid_ever=True) == 0
+    # Неделя — ISO, по местному дню: у 2026 года есть 53-я, она тянется до 3 января.
+    assert entitlements.week_of(date(2026, 12, 28)) == entitlements.week_of(date(2027, 1, 3))
+    assert entitlements.week_of(date(2026, 12, 28)) == "2026-W53"
+    assert entitlements.week_of(date(2027, 1, 4)) == "2027-W01"
+    late = datetime(2026, 11, 22, 21, 30, tzinfo=UTC)  # воскресенье 00:30 МСК → понедельник
+    assert entitlements.look_week("Москва", late) == "2026-W48"
+    assert entitlements.look_week("Калининград", late) == "2026-W47"
+    assert entitlements.look_week_next("Москва", late) == date(2026, 11, 30)
+    assert entitlements.look_week_next("Калининград", late) == date(2026, 11, 23)
     assert entitlements.free_allowance("tryon_sign", own_items_added=0) == 2
 
 

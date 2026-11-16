@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import io
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -27,7 +27,7 @@ from app.models.look import Look
 from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
 from app.models.user import User
-from app.services import free_grants, today_service
+from app.services import entitlements, free_grants, today_service
 from app.services.storage import MemoryStorageProvider
 
 SM = async_sessionmaker[AsyncSession]
@@ -106,6 +106,22 @@ async def _shift(monkeypatch: pytest.MonkeyPatch, days: int) -> None:
     monkeypatch.setattr(get_settings(), "dev_today_offset_days", days)
 
 
+def _monday() -> int:
+    """Сдвиг до ближайшего местного понедельника: дни `_monday()` … `+6` лежат в одной
+    ISO-неделе, и тест недельного счёта не зависит от того, в какой день его запустили."""
+    today = datetime.now(UTC).date()
+    return 7 - today.weekday()
+
+
+async def _week_look(sm: SM, phone: str, day: str) -> None:
+    """Воркер засчитывает образ на своём фото по готовому кадру — за день образа."""
+    d = date.fromisoformat(day)
+    async with sm() as s, s.begin():
+        await free_grants.bump_week_look(
+            s, get_settings(), phone=phone, week=entitlements.week_of(d), day=day
+        )
+
+
 async def _age_looks(sm: SM, uid: int) -> None:
     """Прошлые образы дня созданы «давно»: иначе сработает защита от смены пояса (12 ч)."""
     async with sm() as s, s.begin():
@@ -135,48 +151,67 @@ async def test_day_one_is_the_onboarding_look(
     assert renders.jobs == []  # второго рендера в день входа нет
 
 
-async def test_two_free_mornings_then_the_wall(
+async def test_one_free_look_on_photo_a_week_and_no_wall(
     api: httpx.AsyncClient,
     sm: SM,
     accent_on: None,
     renders: _Renders,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    uid = await _user(sm, "+79990110003", tryon_model_key="tryon-model/me.jpg")
+    """SPEC-2, шаг 5: образ на своём фото у бесплатной один в местную неделю; в остальные дни —
+    образ вещами без стены и с днём возврата; новая своя вещь даёт ещё один, раз в неделю."""
+    phone = "+79990110003"
+    uid = await _user(sm, phone, tryon_model_key="tryon-model/me.jpg")
     await _wardrobe(api, uid)
-    async with sm() as s, s.begin():
-        await s.execute(update(User).where(User.id == uid).values(own_items_added=0))
     h = _auth(uid)
-    for day in (1, 2):
-        await _shift(monkeypatch, day)
-        body = (await api.post("/today", headers=h)).json()
-        assert body["screen"] in ("day", "week") and body["look"]["tryon"] == "pending"
-        # Воркер засчитывает утро по готовому кадру.
-        async with sm() as s, s.begin():
-            await free_grants.bump_opening(
-                s, get_settings(), phone="+79990110003", day=body["date"]
-            )
-        await _age_looks(sm, uid)
-    assert body["wall_hint"] is True  # второе утро — последнее бесплатное
-    await _shift(monkeypatch, 3)
+    mon = _monday()
+
+    await _shift(monkeypatch, mon)
     body = (await api.post("/today", headers=h)).json()
-    assert body["screen"] == "wall" and body["look"]["tryon"] == "wall"
-    assert len(renders.jobs) == 2  # стена — без вызова fashn
-    # Своих вещей ещё не было: новая своя вещь даст утро — стена может это сказать.
-    assert body["wall"]["can_earn"] is True
+    assert body["screen"] in ("day", "week") and body["look"]["tryon"] == "pending"
+    monday = date.fromisoformat(body["date"])
+    assert monday.weekday() == 0
+    await _week_look(sm, phone, body["date"])
+    await _age_looks(sm, uid)
+
+    await _shift(monkeypatch, mon + 1)
+    body = (await api.post("/today", headers=h)).json()
+    assert body["screen"] == "liked" and body["look"]["tryon"] == "none"
+    assert body["wall_hint"] is False
+    assert len(renders.jobs) == 1  # неделя потрачена — fashn не зовём
+    assert body["wall"]["next_at"] == (monday + timedelta(days=7)).isoformat()
+    assert body["wall"]["can_earn"] is True  # новая своя вещь даст ещё один образ на этой неделе
+    await _age_looks(sm, uid)
+
+    async with sm() as s, s.begin():
+        assert await free_grants.grant_week_bonus(
+            s, get_settings(), phone=phone, week=entitlements.week_of(monday)
+        )
+    await _shift(monkeypatch, mon + 2)
+    body = (await api.post("/today", headers=h)).json()
+    assert body["look"]["tryon"] == "pending" and len(renders.jobs) == 2
+    await _week_look(sm, phone, body["date"])
+    await _age_looks(sm, uid)
+
+    await _shift(monkeypatch, mon + 3)
+    body = (await api.post("/today", headers=h)).json()
+    assert body["screen"] == "liked" and len(renders.jobs) == 2  # и награда потрачена
+    await _age_looks(sm, uid)
+
+    await _shift(monkeypatch, mon + 7)  # новая неделя — счёт с нуля
+    body = (await api.post("/today", headers=h)).json()
+    assert body["look"]["tryon"] == "pending" and len(renders.jobs) == 3
 
 
-async def test_no_wall_while_period_payment_is_in_flight(
+async def test_spent_week_never_walls_even_with_a_payment_in_flight(
     api: httpx.AsyncClient, sm: SM, accent_on: None, renders: _Renders
 ) -> None:
-    """Сверка 25.10: подавление стены на время платежа было только в `features`, а стену рисует
-    `/today` — только что оплатившая снова видела «Каждое утро на тебе: Basic»."""
-    uid = await _user(sm, "+79990110013", tryon_model_key="tryon-model/me.jpg")
+    """Сверка 25.10 держала «платёж в пути — стены нет». Стены у бесплатных больше нет вовсе
+    (SPEC-2, шаг 5); платёж в пути образ на фото сам не возвращает."""
+    phone = "+79990110013"
+    uid = await _user(sm, phone, tryon_model_key="tryon-model/me.jpg")
     await _wardrobe(api, uid)
     async with sm() as s, s.begin():
-        await s.execute(update(User).where(User.id == uid).values(own_items_added=0))
-        for _ in range(4):
-            await free_grants.bump(s, get_settings(), phone="+79990110013", name="openings_used")
         s.add(
             Payment(
                 id="pay-today-wall-1",
@@ -188,9 +223,19 @@ async def test_no_wall_while_period_payment_is_in_flight(
                 status=PaymentStatus.PENDING,
             )
         )
+    first = (await api.post("/today", headers=_auth(uid))).json()
+    # И образ недели, и награда за новую вещь (её дал `_wardrobe`) потрачены: два дня той же недели.
+    d = date.fromisoformat(first["date"])
+    other = d - timedelta(days=1) if d.weekday() else d + timedelta(days=1)
+    await _week_look(sm, phone, d.isoformat())
+    async with sm() as s, s.begin():
+        await free_grants.bump_week_look(
+            s, get_settings(), phone=phone, week=entitlements.week_of(d), day=other.isoformat()
+        )
+    async with sm() as s, s.begin():  # сегодняшний образ остался без кадра: открываем заново
+        await s.execute(update(Look).where(Look.user_id == uid).values(render_state=None))
     body = (await api.post("/today", headers=_auth(uid))).json()
     assert body["screen"] != "wall" and body["look"]["tryon"] == "none"
-    assert renders.jobs == []  # и fashn не зовём: бесплатные утра кончились
 
 
 async def test_wall_hero_is_pinned_for_the_day(
@@ -219,21 +264,18 @@ async def test_wall_hero_is_pinned_for_the_day(
                 )
             )
     h = _auth(uid)
-    for day in (1, 2):
-        await _shift(monkeypatch, day)
-        body = (await api.post("/today", headers=h)).json()
-        async with sm() as s, s.begin():
-            await free_grants.bump_opening(
-                s, get_settings(), phone="+79990110023", day=body["date"]
-            )
-        await _age_looks(sm, uid)
-    await _shift(monkeypatch, 3)
+    mon = _monday()
+    await _shift(monkeypatch, mon)
+    body = (await api.post("/today", headers=h)).json()
+    await _week_look(sm, "+79990110023", body["date"])  # образ на фото на этой неделе был
+    await _age_looks(sm, uid)
+    await _shift(monkeypatch, mon + 1)
     first = (await api.post("/today", headers=h)).json()["wall"]
     again = (await api.post("/today", headers=h)).json()["wall"]
     assert first["hero_look_id"] is not None and first["hero_kind"] == "liked"
     assert again["hero_look_id"] == first["hero_look_id"]
     await _age_looks(sm, uid)
-    await _shift(monkeypatch, 4)
+    await _shift(monkeypatch, mon + 2)
     nxt = (await api.post("/today", headers=h)).json()["wall"]
     assert nxt["hero_look_id"] not in (None, first["hero_look_id"])
 
@@ -917,10 +959,12 @@ async def test_paid_render_goes_with_plan_budget_then_falls_back_to_liked(
 
 
 async def test_budget_covers_whole_chain_and_pro_saturday_uses_the_period(
-    sm: SM, accent_on: None
+    sm: SM, accent_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Гейт 26.10: допуск проверяется на всю цепочку (иначе образ без последней вещи), а субботний
     образ Pro берёт из бюджета срока без недельного темпа (иначе видео недели не случалось)."""
+    # Тест про цепочку `tryon-max`: путь по умолчанию теперь образ одним запросом (SPEC-2, шаг 11).
+    monkeypatch.setattr(get_settings(), "tryon_look_mode", "chain")
     from fakeredis.aioredis import FakeRedis
 
     from app.services import fashn_credits, tryon_model

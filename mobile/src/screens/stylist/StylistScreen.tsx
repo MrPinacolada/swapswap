@@ -7,6 +7,10 @@
  * ответить · Повторить» (12к); без связи — вопрос в очереди (12л); «Сервисы за рубежом» выключены —
  * вместо поля «Включить» (12н). Долгое нажатие на ответ — «Скопировать · Плохой ответ» (12м′).
  *
+ * Суточные ответы закончились (Д1; SPEC-0-1, 2.4, D-191): поле закрыто, набранное остаётся, над
+ * ним «Нить снова ответит завтра · Открыть сейчас»; быстрые вопросы работают. Экран доступа сам не
+ * открывается. Первая подсказка «С чем носить…» открывает выбор вещи (Д4, Д5).
+ *
  * Пока экран открыт и приложение на переднем плане, раз в 30 с по сокету уходит «я на экране Нити»
  * (1.6): готовый ответ тогда не шлёт пуш.
  */
@@ -35,6 +39,7 @@ import { getShopProduct } from '../../api/shop';
 import {
   likeStylistLook,
   mehStylistLook,
+  onMeStylistLook,
   unlikeStylistLook,
   unmehStylistLook,
   uploadStylistPhoto,
@@ -43,6 +48,7 @@ import { ChatComposer } from '../../components/chat/ChatComposer';
 import { ShopGoSheet, type ShopGoHandle } from '../../components/shop/ShopGoSheet';
 import { AboutSheet } from '../../components/stylist/AboutSheet';
 import { AttachSheet } from '../../components/stylist/AttachSheet';
+import { PickItemSheet } from '../../components/stylist/PickItemSheet';
 import { ReportSheet, type ReportSheetHandle } from '../../components/stylist/ReportSheet';
 import {
   AnswerMenu,
@@ -50,6 +56,7 @@ import {
   DaySeparator,
   Failed,
   Intro,
+  LimitBar,
   LookTile,
   NitAvatar,
   NitBubble,
@@ -76,12 +83,14 @@ import {
   bubbles,
   chipLabel,
   dayLabel,
+  limitTitle,
   pendingAnswer,
   questionOf,
   timeLabel,
 } from '../../lib/stylist';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
+import { useAccess } from '../../store/access';
 import { useConnectivity } from '../../store/connectivity';
 import {
   catchUpStylist,
@@ -96,7 +105,7 @@ import {
   setStylistSendErrorHandler,
   useStylist,
 } from '../../store/stylist';
-import { openPaywall } from '../../lib/paywall';
+import { openLimit, openPaywall } from '../../lib/paywall';
 import { useToast } from '../../store/toast';
 import { sendWs } from '../../ws/socket';
 import { color, font } from '../../theme';
@@ -133,10 +142,17 @@ export function StylistScreen() {
   const consent = useStylist((s) => s.consent);
   const available = useStylist((s) => s.available);
   const steps = useStylist((s) => s.steps);
+  const quota = useStylist((s) => s.quota);
+  const wardrobeEmpty = useStylist((s) => s.wardrobeEmpty);
+  const plan = useAccess((s) => s.features?.plan ?? 'free');
+  const accessOn = useAccess((s) => s.features?.access_on ?? false);
   const offline = useConnectivity((s) => s.offline);
 
   const [text, setText] = useState('');
-  const [context, setContext] = useState<StylistContext | null>(route.params?.context ?? null);
+  // Готовый вопрос входа (`ask`) уходит вместе с вещью сам: полоса контекста тогда не нужна.
+  const [context, setContext] = useState<StylistContext | null>(
+    route.params?.ask ? null : (route.params?.context ?? null),
+  );
   const [photo, setPhoto] = useState<{ uri: string; id: string } | null>(null);
   // Кадр последнего вопроса с фото — для чипа «Добавить вещь в Шкаф» под ответом.
   const pickedFile = useRef<PhotoFile | null>(null);
@@ -150,6 +166,10 @@ export function StylistScreen() {
   const aboutRef = useRef<BottomSheetModal>(null);
   const clearRef = useRef<BottomSheetModal>(null);
   const attachRef = useRef<BottomSheetModal>(null);
+  const pickRef = useRef<BottomSheetModal>(null);
+  // Сервер отказал по потолку, которого в `quota` нет (Pro на техническом). Помним сутки отказа
+  // (`period_end`): со сменой суток отказ перестаёт действовать сам.
+  const [ceilingDay, setCeilingDay] = useState<string | null>(null);
   const goRef = useRef<ShopGoHandle>(null);
   const [clearing, setClearing] = useState(false);
 
@@ -164,15 +184,37 @@ export function StylistScreen() {
         showToast(e.message);
         return;
       }
-      // D-189: ответов нет — экран доступа поверх чата, текст возвращается в поле ввода.
+      // D-191 вместо части D-189: экран доступа сам не открывается. Вопрос возвращается в поле,
+      // состояние лимита рисуется над ним по свежему остатку.
       const back = e.text;
       if (back) setText((cur) => cur || back);
-      void openPaywall(nav, { trigger: 'stylist' }).then((opened) => {
-        if (!opened) showToast(e.message);
-      });
+      setCeilingDay(useStylist.getState().quota?.period_end ?? '');
+      void catchUpStylist();
     });
     return () => setStylistSendErrorHandler(null);
-  }, [showToast, nav]);
+  }, [showToast]);
+
+  const limited = quota?.left === 0 || (ceilingDay != null && ceilingDay === (quota?.period_end ?? ''));
+  useEffect(() => {
+    if (limited) track('client:limit_shown', { part: 'stylist', trigger: 'stylist', platform: Platform.OS });
+  }, [limited]);
+
+  // Вход с «Сегодня»: готовый вопрос уходит сразу, кнопка на кадре открывает выбор вещи.
+  const entryDone = useRef(false);
+  useEffect(() => {
+    if (entryDone.current || !(loaded || loadFailed)) return;
+    entryDone.current = true;
+    const ask = route.params?.ask;
+    if (route.params?.pick) {
+      pickRef.current?.present();
+      return;
+    }
+    if (!ask) return;
+    track('client:stylist_send', { kind: 'chip' });
+    // Вопрос про вещь (карточка товара, новая вещь Шкафа) уходит с ней.
+    const ctx = route.params?.context ?? null;
+    sendStylist({ chipId: ask.chip.id, chipLabel: ask.chip.label, context: ctx });
+  }, [loaded, loadFailed, route.params]);
 
   // Экран Нити на переднем плане: признак для сервера, догрузка, точка на розе гаснет.
   useFocusEffect(
@@ -329,6 +371,31 @@ export function StylistScreen() {
     [mehFor, updateLook, showToast],
   );
 
+  // «На мне» (SPEC-2, шаг 12): плитка сразу «Примеряю», готовый кадр приходит событием сокета
+  // `stylist:answer` и встаёт на место сам. Образов на фото нет — экран доступа; нет фигуры или
+  // идёт другая примерка — слова сервера тостом.
+  const onOnMe = useCallback(
+    (msg: StylistMessage, n: number) => {
+      const look = msg.looks[n]!;
+      haptics.tick();
+      track('client:stylist_look_on_me', { source: 'button' });
+      updateLook(msg, n, { ...look, on_me: 'pending' });
+      void onMeStylistLook(msg.id, n)
+        .then((r) => updateLook(msg, n, r.look))
+        .catch((e: unknown) => {
+          updateLook(msg, n, look);
+          if (e instanceof ApiClientError && e.code === 'stylist_on_me_limit') {
+            void openLimit(nav, 'look').then((opened) => {
+              if (!opened) showToast(e.message);
+            });
+            return;
+          }
+          showToast(e instanceof ApiClientError ? e.message : 'Не получилось примерить. Попробуй ещё раз.');
+        });
+    },
+    [updateLook, showToast, nav],
+  );
+
   const openShop = useCallback(
     (msg: StylistMessage) => {
       const line = msg.shop_line;
@@ -358,7 +425,7 @@ export function StylistScreen() {
 
   const send = useCallback(async () => {
     const body = text.trim();
-    if ((!body && !photo) || pending || uploading) return;
+    if ((!body && !photo) || pending || uploading || limited) return;
     Keyboard.dismiss();
     const kind = photo ? 'photo' : context ? 'context' : 'text';
     track('client:stylist_send', { kind });
@@ -372,13 +439,16 @@ export function StylistScreen() {
     setText('');
     setPhoto(null);
     setContext(null);
-  }, [text, photo, pending, uploading, context]);
+  }, [text, photo, pending, uploading, context, limited]);
 
   const onChip = useCallback(
     (chip: StylistChip) => {
       haptics.tick();
       if (ROUTE_CHIPS.has(chip.id)) {
-        if (chip.id === 'build_mood') nav.navigate('Mood');
+        if (chip.id === 'pick_item') {
+          Keyboard.dismiss();
+          pickRef.current?.present();
+        } else if (chip.id === 'build_mood') nav.navigate('Mood');
         else if (chip.id === 'browse_shops') nav.navigate('Tabs', { screen: 'Shops' });
         else
           nav.navigate('Tabs', {
@@ -404,6 +474,7 @@ export function StylistScreen() {
   const pickPhoto = useCallback(
     async (source: 'camera' | 'gallery') => {
       attachRef.current?.dismiss();
+      pickRef.current?.dismiss();
       const res = await pickChatPhotos(source);
       const file = res.photos[0];
       if (!file) {
@@ -506,6 +577,7 @@ export function StylistScreen() {
                 onOpen={() => nav.navigate('StylistLook', { answerId: msg.id, n: index })}
                 onMeh={() => onMeh(msg, index)}
                 onLike={() => onLike(msg, index)}
+                onOnMe={() => onOnMe(msg, index)}
               />
             )}
           />
@@ -522,7 +594,13 @@ export function StylistScreen() {
       case 'intro':
         // Приветствие только когда известно, что истории нет (владелец 05.11), а не пока она грузится.
         return loaded || loadFailed ? (
-          <Intro />
+          <Intro
+            empty={wardrobeEmpty}
+            onPhoto={() => {
+              Keyboard.dismiss();
+              attachRef.current?.present();
+            }}
+          />
         ) : (
           <View style={styles.skeletonChat} accessibilityLabel="Загружаю переписку">
             <Skeleton width="72%" height={56} rounded={16} />
@@ -543,10 +621,6 @@ export function StylistScreen() {
   // ── быстрые вопросы над полем ──────────────────────────────────────────────────────────────
 
   const chipSet: { id: string; label: string }[] = useMemo(() => {
-    if (context && !messages.length) {
-      const surface = context.kind === 'look' ? 'today' : 'item';
-      return contextChips[surface] ?? [];
-    }
     if (context) {
       const surface = context.kind === 'look' ? 'today' : 'item';
       return contextChips[surface] ?? [];
@@ -560,6 +634,11 @@ export function StylistScreen() {
       }));
     return messages.length ? [] : startChips;
   }, [context, contextChips, lastDone, messages.length, startChips]);
+
+  const openNow = useCallback(() => {
+    track('client:limit_choice', { part: 'stylist', choice: 'open_now' });
+    void openPaywall(nav, { trigger: 'stylist' });
+  }, [nav]);
 
   const placeholder = context
     ? context.kind === 'look'
@@ -653,20 +732,33 @@ export function StylistScreen() {
             value={text}
             onChangeText={setText}
             onSend={() => void send()}
-            sendDisabled={(!text.trim() && !photo) || pending != null || uploading || !available}
+            sendDisabled={(!text.trim() && !photo) || pending != null || uploading || !available || limited}
+            locked={limited}
+            autoFocus={route.params?.focus === true && !limited}
             placeholder={available ? placeholder : 'Нить сейчас недоступна'}
             maxLength={500}
             bottomInset={kbHeight > 0 ? 0 : insets.bottom}
-            onAttach={() => {
-              Keyboard.dismiss();
-              attachRef.current?.present();
-            }}
+            onAttach={
+              limited
+                ? undefined
+                : () => {
+                    Keyboard.dismiss();
+                    attachRef.current?.present();
+                  }
+            }
             attachLabel="Фото вещи"
             top={
               <>
+                {limited ? (
+                  <LimitBar
+                    title={limitTitle(quota?.period_end ?? null, now)}
+                    // Pro продавать нечего; касса выключена или демо-логин — вести некуда.
+                    onOpen={plan !== 'pro' && accessOn ? openNow : undefined}
+                  />
+                ) : null}
                 {mehFor ? (
                   <ReasonChips reasons={MEH_REASONS} onPress={onReason} />
-                ) : text.trim() ? null : (
+                ) : text.trim() && !limited ? null : (
                   <ChipRow chips={chipSet} onPress={onChip} disabled={pending != null || !available} />
                 )}
                 {strip}
@@ -687,6 +779,16 @@ export function StylistScreen() {
             id: it.id,
             label: it.title ?? it.category_word ?? 'Вещь из Шкафа',
           });
+        }}
+      />
+      <PickItemSheet
+        ref={pickRef}
+        onCamera={() => void pickPhoto('camera')}
+        onGallery={() => void pickPhoto('gallery')}
+        onPick={(ctx) => {
+          pickRef.current?.dismiss();
+          setPhoto(null);
+          setContext(ctx);
         }}
       />
       <ReportSheet

@@ -196,6 +196,8 @@ async def run_stylist_answer(ctx: dict[str, Any], answer_id: int) -> None:
     if prefs_changed:
         await style_service.forget(redis, user_id)
     await _shown_products(sm, redis, settings, user_id, outcome.looks, outcome.shop_line)
+    if outcome.looks:
+        await _auto_on_me(sm, redis, storage, settings, user_id, answer_id)
     await _after_answer(sm, redis, user_id, answer_id)
 
 
@@ -260,6 +262,45 @@ def _answer_props(outcome: answer.Outcome, created_at: datetime) -> dict[str, An
         "shop_items": shop,
         "kind": outcome.kind,
     }
+
+
+async def _auto_on_me(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Any,
+    storage: StorageProvider,
+    settings: Settings,
+    user_id: int,
+    answer_id: int,
+) -> None:
+    """Pro (SPEC-2, шаг 12): первый образ ответа рисуется на ней сам, до трёх в сутки. Любой отказ
+    (нет фигуры, бюджет выбран, идёт другая примерка, сбой) молчит: в чате остаётся кнопка."""
+    from app.services.stylist import on_me
+    from app.workers.enqueue import enqueue_bg_removal, enqueue_tryon_saved
+
+    if redis is None:
+        return
+    try:
+        async with sm() as s:
+            user = await s.get(User, user_id)
+            if user is None or not await on_me.auto_allowed(s, redis, settings, user):
+                return
+            added = await on_me.start(
+                s,
+                redis,
+                sm,
+                storage,
+                settings,
+                enqueue_tryon_saved,
+                user=user,
+                answer_id=answer_id,
+                n=0,
+                auto=True,
+            )
+        for wid in added:
+            with contextlib.suppress(Exception):
+                await enqueue_bg_removal(wid)
+    except Exception as exc:  # noqa: BLE001
+        _log.info("stylist auto on-me skipped user=%s answer=%s: %s", user_id, answer_id, exc)
 
 
 async def _after_answer(

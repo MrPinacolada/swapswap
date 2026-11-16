@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -22,6 +22,15 @@ class Features(BaseModel):
     look_next_at: datetime | None = None
     #: Бесплатные утра «образ на ней» (стена — на нуле); у платных — `None`.
     on_me_openings_left: int | None = None
+    #: Когда у бесплатной снова будет образ на своём фото (местный понедельник); есть, только
+    #: когда на этой неделе он уже был (SPEC-2, шаг 5).
+    look_on_me_next_at: date | None = None
+    #: Бесплатная ещё не взяла награду недели: новая своя вещь даст образ на фото на этой неделе
+    #: (ссылка «Снять вещь» на шторке исчерпания, SPEC-2, шаг 6). У платных всегда `false`.
+    look_bonus_open: bool = False
+    #: Когда у бесплатной снова будут примерки (конец 30-дневного окна, UTC); есть, только когда
+    #: в окне их не осталось (SPEC-2, шаг 6).
+    tryon_next_at: datetime | None = None
     #: Пора показать стену: бесплатные утра кончились.
     wall: bool = False
     #: Последнее бесплатное утро — вечером накануне закрываемое предупреждение.

@@ -40,6 +40,7 @@ import { shareImageFile } from '../../lib/nativeSharing';
 import { track } from '../../lib/telemetry';
 import { reportLookImage } from '../../lib/reportImage';
 import { originLine } from '../../lib/wardrobe2';
+import { askItemParams } from '../../lib/stylist';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog } from '../../store/dialog';
 import { anchoredMenu } from '../../store/menu';
@@ -284,7 +285,7 @@ export function LookCard2Screen() {
         ref={itemSheet}
         onChanged={load}
         onDeleted={load}
-        onAskNit={(it) => nav.navigate('Stylist', { entry: 'item', context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' } })}
+        onAskNit={(it, how) => nav.navigate('Stylist', askItemParams(it, how))}
       />
       <BottomSheetModal
         ref={nameSheet}

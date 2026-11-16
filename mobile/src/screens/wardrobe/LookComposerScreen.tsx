@@ -48,7 +48,7 @@ import {
 import { chipDrawerKeys, drawerKeyOf, groupLookItems } from '../../lib/wardrobeLooks';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, showDialog } from '../../store/dialog';
-import { openPaywall } from '../../lib/paywall';
+import { openLimit, openPaywall } from '../../lib/paywall';
 import { useAccess } from '../../store/access';
 import { useToast } from '../../store/toast';
 import { color, font, radius, shadow, space } from '../../theme';
@@ -700,10 +700,11 @@ export function LookComposerScreen() {
   const tryOnRef = useRef<LookTryOnHandle>(null);
   const openTryOn = useCallback(async () => {
     track('client:tap', { target: 'look_tryon_open' });
-    // D-189: примерять нечем — сразу экран доступа, без шторки и выбора фото. Сервер проверит сам.
+    // Примерять нечем — до выбора фото: у бесплатной шторка «когда будет снова» (SPEC-2, шаг 6),
+    // у платной прежний экран доступа (D-189). Сервер проверит сам.
     const f = useAccess.getState().features;
     if (f && f.tryon_left + f.tryon_wallet + (f.look_wallet ?? 0) <= 0) {
-      if (await openPaywall(nav, { trigger: 'tryon_out' })) return;
+      if (await openLimit(nav, 'tryon')) return;
     }
     if (dirtyRef.current || lookIdRef.current == null) {
       // Тихий сейв перед примеркой — бэк строит план по серверному луку, не по локальным рулеткам.
@@ -1317,7 +1318,7 @@ export function LookComposerScreen() {
         onBatchFail={onBatchFailNoop}
         onBatchEnd={onBatchStartNoop}
       />
-      <LookTryOnSheet ref={tryOnRef} onNoCredits={() => openPaywall(nav, { trigger: 'tryon_out' })} />
+      <LookTryOnSheet ref={tryOnRef} onNoCredits={() => openLimit(nav, 'tryon')} />
     </Screen>
   );
 }

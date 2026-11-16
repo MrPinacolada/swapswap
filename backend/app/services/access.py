@@ -37,6 +37,7 @@ from app.models.new_accent import AccessPeriod
 from app.models.payment import Payment
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
+from app.schemas import billing as billing_schemas
 from app.services import consent_gate
 
 AccessPlan = Literal["basic", "pro"]
@@ -67,18 +68,8 @@ PLAN_INCLUDES: Final[dict[str, tuple[str, ...]]] = {
         "3 пересборки мудборда в неделю",
     ),
 }
-#: Поводы, по которым бот присылает тарифы (2.4): стена, кончились примерки, видео недели,
-#: плашка конца срока, профиль; мудборд, Нить и Шкаф без остатка (D-189).
-OFFER_TRIGGERS: Final = (
-    "wall",
-    "tryon_out",
-    "video",
-    "ending",
-    "profile",
-    "mood",
-    "stylist",
-    "wardrobe",
-)
+#: Поводы, по которым бот присылает тарифы (2.4). Список один, в `schemas/billing.py`.
+OFFER_TRIGGERS: Final = billing_schemas.OFFER_TRIGGERS
 #: Своих вещей («Мои») на бесплатном тарифе (владелец 04.11, D-189). Сердечки и вещи внутри образов
 #: не считаются; у кого больше, ничего не удаляем, только нельзя добавить.
 FREE_OWN_ITEMS_MAX: Final = 5

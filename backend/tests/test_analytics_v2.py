@@ -1419,6 +1419,9 @@ MOBILE_PAYLOADS += [
     # Мягкий лимит (SPEC-0-1, 1.1): состояние «закончилось на сегодня» и выбор человека.
     ("client:limit_shown", {"part": "stylist", "trigger": "stylist", "platform": "android"}),
     ("client:limit_choice", {"part": "stylist", "choice": "open_now"}),
+    ("client:push_primer_later", {"trigger": "today_first_like"}),
+    ("client:stylist_look_on_me", {"source": "button"}),
+    ("client:push_primer_shown", {"trigger": "today_first_like"}),
 ]
 
 

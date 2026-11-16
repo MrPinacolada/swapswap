@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
 from typing import Final
 
@@ -49,23 +50,30 @@ class Chip:
 
 
 _CHIPS: Final[tuple[Chip, ...]] = (
-    # Первый заход (холст 12): над полем, тап сразу отправляет.
-    Chip("ask_tomorrow", "Что надеть завтра", Kind.ASK, Intent(day="tomorrow"), ("start",)),
+    # Первый заход (холст 12, макет Д4 16.11): над полем. Первая — «С чем носить…»: переход на
+    # клиенте к выбору вещи (шторка Д5), сервер такой вопрос не принимает. Остальные тап сразу
+    # отправляет. «С чем носить пальто» (`ask_pair_outer`) со входа снята: главный спрос —
+    # «с чем носить МОЮ вещь», а не угаданное пальто (SPEC-0-1, шаг 3, B4).
+    Chip("pick_item", "С чем носить…", Kind.ROUTE, Intent(), ("start",)),
     Chip(
-        "ask_pair_outer",
-        "С чем носить пальто",
+        "ask_tomorrow",
+        "Что надеть завтра",
         Kind.ASK,
-        Intent(task="pair_with"),
-        ("start",),
+        Intent(day="tomorrow"),
+        ("start", "start_empty"),
     ),
+    Chip("ask_pair_outer", "С чем носить пальто", Kind.ASK, Intent(task="pair_with")),
     Chip("ask_missing", "Чего не хватает в Шкафу", Kind.ASK, Intent(task="missing"), ("start",)),
     Chip(
         "ask_weekend",
         "Образ на выходные",
         Kind.ASK,
         Intent(occasion="everyday", day="weekend"),
-        ("start",),
+        ("start", "start_empty"),
     ),
+    # Шкаф пуст (макет Д6): вместо «С чем носить…» на экране кнопка «Прислать фото вещи», а про
+    # «чего не хватает» спрашивать нечего. Подпись — по сезону, см. `base_label`.
+    Chip("ask_base", "База из магазинов", Kind.ASK, Intent(task="shop"), ("start_empty",)),
     # Вход из «Сегодня» (12з).
     Chip("ask_today_dressier", "Наряднее", Kind.ASK, Intent(shift="dressier"), ("today",)),
     Chip(
@@ -113,6 +121,14 @@ CHIPS: Final[dict[str, Chip]] = {c.id: c for c in (*_CHIPS, *_ROUTES)}
 
 def get(chip_id: str) -> Chip | None:
     return CHIPS.get(chip_id)
+
+
+_SEASON_WORD: Final[tuple[str, ...]] = ("зиму", "весну", "лето", "осень")
+
+
+def base_label(day: date) -> str:
+    """Подпись `ask_base`: «База на осень». Сезон — по местной дате человека."""
+    return f"База на {_SEASON_WORD[(day.month % 12) // 3]}"
 
 
 def for_surface(surface: str) -> list[Chip]:

@@ -23,8 +23,6 @@ from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.models.user import User
 from app.services import (
-    entitlements,
-    free_grants,
     geo,
     push_service,
     today_service,
@@ -92,12 +90,8 @@ async def _push_one(
         # Бан: собранный слейт и пуш забаненной не нужны (§5.7, security 19.10 L-7).
         if user.banned_until is not None and user.banned_until > now:
             return False
-        if (await entitlements.plan_of(session, user.id)).plan == "free":
-            used = await free_grants.counter(
-                session, settings, phone=user.phone, name="openings_used"
-            )
-            if used >= entitlements.free_openings(user.own_items_added):
-                return False  # на стене утренний пуш не шлём
+        # Стены у бесплатных больше нет (SPEC-2, шаг 5): пуш идёт каждое утро, а обещает ли он
+        # примерку, решает `on_her_budget_ok` ниже (образ на фото — раз в неделю).
         if redis is not None and not await redis.set(
             _MARK.format(user_id=user.id, day=day.isoformat()), "1", nx=True, ex=2 * 86400
         ):

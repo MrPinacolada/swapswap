@@ -39,6 +39,11 @@ export function fetchBillingConfig(): Promise<BillingConfig | null> {
   return Promise.resolve(null);
 }
 
+/** На iOS цены на шторке исчерпания нет (Apple 3.1.1): под кнопкой «Откроется Telegram». */
+export function fetchOpenNowFrom(_part: 'tryon' | 'look'): Promise<number | null> {
+  return Promise.resolve(null);
+}
+
 /** Остатки обоих кошельков — только числа, ни продуктов, ни сумм. */
 export function fetchBalances(): Promise<Balances | null> {
   return api<Balances>('/billing/balance').catch(() => null);

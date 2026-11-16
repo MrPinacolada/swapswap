@@ -33,6 +33,9 @@ interface Props {
   bottomInset: number;
   /** Над полем внутри той же плашки (полоса контекста Нити). */
   top?: ReactNode;
+  /** Поле закрыто для ввода, набранный текст остаётся виден (лимит Нити, Д1). */
+  locked?: boolean;
+  autoFocus?: boolean;
 }
 
 export function ChatComposer({
@@ -46,6 +49,8 @@ export function ChatComposer({
   attachLabel = 'Отправить фото',
   bottomInset,
   top,
+  locked = false,
+  autoFocus = false,
 }: Props) {
   return (
     <View style={[styles.wrap, { paddingBottom: bottomInset + 8 }]}>
@@ -63,9 +68,11 @@ export function ChatComposer({
             что новое значение приходило равным старому и рост вставал на первой строке
             (owner на живом устройстве 2026-08-21: «он не растёт»).
             Теперь поле не ограничено ничем и растёт само, а границы держит обёртка. */}
-        <View style={styles.inputWrap}>
+        <View style={[styles.inputWrap, locked ? styles.inputLocked : null]}>
           <TextInput
-            style={styles.input}
+            style={[styles.input, locked ? styles.inputLockedText : null]}
+            editable={!locked}
+            autoFocus={autoFocus}
             value={value}
             onChangeText={onChangeText}
             placeholder={placeholder}
@@ -117,6 +124,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: INPUT_PAD_V,
   },
+  inputLocked: { opacity: 0.8 },
+  inputLockedText: { color: color.muted },
   input: {
     // Никаких ограничений высоты ЗДЕСЬ: поле растёт вслед за текстом само, а min/max держит
     // обёртка (см. её комментарий — оба способа задать высоту на самом TextInput ломаются на iOS

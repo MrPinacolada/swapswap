@@ -30,6 +30,7 @@ import { addProductToWardrobe, favoriteProduct, getShopProduct, unfavoriteProduc
 import { swipeQueue } from '../../api/swipeQueue';
 import { getLooksPage } from '../../api/wardrobe';
 import { ShopGoSheet, type ShopGoHandle } from '../../components/shop/ShopGoSheet';
+import { NitAvatar } from '../../components/stylist/StylistParts';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Img } from '../../components/ui/Img';
@@ -213,7 +214,8 @@ export function ShopProduct2Screen() {
 
   const sold = product != null && product.status !== 'ACTIVE';
   const photoW = winW - 48;
-  const photoH = Math.round(winH * (456 / 844));
+  // Д3 (SPEC-0-1, шаг 3): фото ниже на 36 точек — под строку «С чем носить ›».
+  const photoH = Math.round(winH * (420 / 844));
   const pictures = product?.pictures ?? [];
   // «На сколько подешевело с сохранения» знает «Из магазинов» (`price_drop`), ручка товара — нет.
   const drop = route.params.drop ?? null;
@@ -261,16 +263,31 @@ export function ShopProduct2Screen() {
               <Text style={styles.price}>{priceLabel(product)}</Text>
             )}
             {!sold && drop ? <Text style={styles.drop}>{dropLine(drop)}</Text> : null}
-            {sold ? null : (
+            {!sold && product.my_size ? (
               <View style={styles.sizeRow}>
-                {product.my_size ? (
-                  <View style={styles.sizeLeft}>
-                    <Ionicons name="checkmark" size={18} color={color.ink} />
-                    <Text style={styles.size}>{`Твой размер ${product.my_size.label} есть`}</Text>
-                  </View>
-                ) : (
-                  <View />
-                )}
+                <View style={styles.sizeLeft}>
+                  <Ionicons name="checkmark" size={18} color={color.ink} />
+                  <Text style={styles.size}>{`Твой размер ${product.my_size.label} есть`}</Text>
+                </View>
+              </View>
+            ) : null}
+            {sold ? null : (
+              <View style={styles.askRow}>
+                <Pressable
+                  onPress={() =>
+                    nav.navigate('Stylist', {
+                      entry: 'product',
+                      context: { kind: 'product', id: product.id, label: 'Вещь из магазина' },
+                      ask: { chip: { id: 'ask_item_pair', label: 'С чем носить' } },
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Спросить Нить, с чем носить"
+                  style={({ pressed }) => [styles.askLink, pressed && styles.pressed]}
+                >
+                  <NitAvatar size={28} />
+                  <Text style={styles.askText}>С чем носить ›</Text>
+                </Pressable>
                 <Pressable onPress={openSimilar} accessibilityRole="link" style={styles.similarLink}>
                   <Text style={styles.similarText}>Похожие ›</Text>
                 </Pressable>
@@ -381,6 +398,17 @@ const styles = StyleSheet.create({
   sizeRow: { marginTop: 2, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   sizeLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   size: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.ink },
+  askRow: {
+    marginTop: 10,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: color.line,
+  },
+  askLink: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  askText: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   similarLink: { minHeight: 44, justifyContent: 'center', paddingLeft: 12 },
   similarText: { fontFamily: font.semibold, fontSize: 14, color: color.primaryDeep },
   ctas: { marginTop: 12, flexDirection: 'row', gap: 8 },

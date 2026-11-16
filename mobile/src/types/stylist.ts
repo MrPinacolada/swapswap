@@ -14,7 +14,8 @@ export type StylistFailure = 'consent' | 'timeout' | 'provider' | 'unavailable';
 export type StylistMemberRole = 'own' | 'saved' | 'fill' | 'complement' | 'photo';
 export type StylistMehReason = 'not_my_style' | 'not_weather' | 'too_bold' | 'other' | 'too_much_shop';
 export type StylistReportReason = 'body_health' | 'offensive' | 'wrong' | 'ads' | 'other';
-export type StylistContextKind = 'look' | 'item';
+/** `product` — товар магазина: вопрос «с чем носить» из карточки и из сохранённого (SPEC-0-1, B3). */
+export type StylistContextKind = 'look' | 'item' | 'product';
 export type StylistStep = 'look_photo' | 'look_wardrobe' | 'build_looks' | 'pick_shop';
 
 export interface StylistContextIn {
@@ -59,6 +60,10 @@ export interface StylistLook {
   reaction: 'like' | 'meh' | null;
   reasons: StylistMehReason[];
   off_weather: boolean;
+  /** Образ «На мне» (SPEC-2, шаг 12): `pending` — рисуется, `ready` — кадр в `on_me_url`;
+   *  пусто — раскладка и кнопка. Необязательные: бэк может быть старше бандла. */
+  on_me?: 'pending' | 'ready' | null;
+  on_me_url?: string | null;
 }
 
 export interface StylistShopLine {
@@ -101,6 +106,8 @@ export interface StylistThread {
   /** Быстрые вопросы входа с контекстом (12з «Сегодня», 12ж своя вещь). */
   context_chips: Partial<Record<StylistContextKindSurface, StylistChip[]>>;
   memory: boolean;
+  /** Своих вещей в Шкафу нет: приветствие зовёт прислать фото вещи (макет Д6). */
+  wardrobe_empty?: boolean;
 }
 
 export type StylistContextKindSurface = 'today' | 'item';

@@ -97,6 +97,16 @@ export function fetchAccessCatalog(): Promise<AccessCatalog | null> {
     .catch(() => null);
 }
 
+/** «Открыть сейчас · от N ₽» на шторке исчерпания (SPEC-2, шаг 6): самое дешёвое, что откроет
+ *  часть. Примерку открывают и пакет, и срок; образ на фото — только срок. `null` — цены нет. */
+export function fetchOpenNowFrom(part: 'tryon' | 'look'): Promise<number | null> {
+  return fetchAccessCatalog().then((c) => {
+    if (!c?.enabled) return null;
+    const prices = [...c.periods, ...(part === 'tryon' ? c.packs : [])].map((p) => p.price_rub);
+    return prices.length ? Math.min(...prices) : null;
+  });
+}
+
 export type BotOfferOutcome =
   | 'sent'
   | 'link_required'

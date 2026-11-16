@@ -243,13 +243,33 @@ async def compose(
     extra_anchors: Sequence[WardrobeItem] = (),
     recently_shown: frozenset[int] = frozenset(),
     fewer_shop: bool = False,
+    anchor_products: Sequence[ShopProduct] = (),
 ) -> Composed:
+    """`anchor_products` — товары магазина как якоря («С чем носить» из ленты и карточки, B3):
+    вещь становится временной вещью Шкафа и попадает в образ плиткой магазина; в Шкаф не пишется."""
     items = await wardrobe_service.list_items(session, user_id=user.id)
     own = [wi for wi in items if wi.source_type != WardrobeSourceType.SHOP_PRODUCT]
     saved = [wi for wi in items if wi.source_type == WardrobeSourceType.SHOP_PRODUCT]
     by_id = {wi.id: wi for wi in items}
     found = [by_id[i] for i in ask.anchor_ids if i in by_id]
-    anchors = found + list(extra_anchors)
+    products: dict[int, ShopProduct] = {}
+    anchor_pids = frozenset(p.id for p in anchor_products)
+    shop_anchors: list[WardrobeItem] = []
+    if anchor_products:
+        feats = await _features(session, [p.id for p in anchor_products])
+        for prod in anchor_products:
+            # Товар уже лежит в её Шкафу (сердце, «В шкаф»): якорем идёт эта вещь — у неё вырезанное
+            # фото, а у товара без пэкшота в плитке был бы кадр каталога с моделью (16.11).
+            mine = next((wi for wi in saved if wi.shop_product_id == prod.id), None)
+            if mine is not None:
+                shop_anchors.append(mine)
+                continue
+            group = await _group_of(session, prod)
+            if group is None:
+                continue
+            shop_anchors.append(transient(prod, group, user.id, feats.get(prod.id)))
+            products[prod.id] = prod
+    anchors = found + list(extra_anchors) + shop_anchors
     anchor_missing = len(found) < len(ask.anchor_ids)
     exclude_slots = frozenset(LookSlot(s) for s in ask.exclude_slots if s in LookSlot.__members__)
     # «Наряднее» / «Попроще» или повод к целому образу со «Сегодня» (или уточнение после него):
@@ -258,7 +278,7 @@ async def compose(
     # брюки в офис»), остаются якорями (гейт 26.10, tester M-2).
     formality = formality_of(ask)
     if formality and ask.whole_look:
-        anchors = list(extra_anchors)
+        anchors = list(extra_anchors) + shop_anchors
     cc = _shifted(c, ask.shift)
 
     rank: dict[int, int] = {}
@@ -272,7 +292,6 @@ async def compose(
             rank[wi.id] = 1
             pool.append(wi)
 
-    products: dict[int, ShopProduct] = {}
     if not ask.own_only:
         # Пустые места — каталогом: скелет, обувь, по погоде верх. «Много вещей из магазинов» —
         # только скелет. «Подбери базу» — каталог на все основные места, даже если своё есть.
@@ -294,7 +313,7 @@ async def compose(
             ):
                 need.append(LookSlot.OUTERWEAR)
         groups = [wi.group_key for wi in pool if wi.group_key]
-        taken: set[int] = set()
+        taken: set[int] = set(products)  # товар-якорь вторым разом в образ не идёт
         for slot in need:
             if slot in exclude_slots:
                 continue
@@ -355,7 +374,7 @@ async def compose(
     return Composed(
         looks=looks,
         basis=basis,
-        shop_line=_shop_line(looks),
+        shop_line=_shop_line(looks, skip=anchor_pids),
         anchor_missing=anchor_missing,
         products=products,
     )
@@ -411,11 +430,16 @@ async def _group_of(session: AsyncSession, prod: ShopProduct) -> str | None:
     return await group_of(session, prod)
 
 
-def _shop_line(looks: list[ComposedLook]) -> dict[str, Any] | None:
+def _shop_line(
+    looks: list[ComposedLook], *, skip: frozenset[int] = frozenset()
+) -> dict[str, Any] | None:
     """Строка магазина по первой вещи каталога: закрывает место — «не хватает», иначе «к этому
-    образу». Модель может переписать словами (шаг Б), товар остаётся тот же."""
+    образу». Модель может переписать словами (шаг Б), товар остаётся тот же. `skip` — товары, о
+    которых она сама спросила: «Не хватает: платье» про её же платье — бессмыслица."""
     for look in looks:
         for m in look.members:
+            if m.pid in skip:
+                continue
             if m.role == "fill" and m.pid is not None:
                 return {"text": f"Не хватает: {m.word}", "pid": m.pid, "look_n": look.n}
             if m.role == "complement" and m.pid is not None:

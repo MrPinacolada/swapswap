@@ -9,14 +9,18 @@ const state = {
 jest.mock('../accessOpen', () => ({ openAccess: (...a: unknown[]) => openAccess(...a) }));
 jest.mock('../../store/access', () => ({ useAccess: { getState: () => state } }));
 jest.mock('../../store/toast', () => ({ useToast: { getState: () => ({ show }) } }));
+const sheet = jest.fn();
+jest.mock('../../store/limitSheet', () => ({ useLimitSheet: { getState: () => ({ show: sheet }) } }));
+jest.mock('../payments', () => ({ fetchOpenNowFrom: () => Promise.resolve(49) }));
 
-import { openPaywall } from '../paywall';
+import { openLimit, openPaywall } from '../paywall';
 
 const nav = {} as never;
 
 beforeEach(() => {
   openAccess.mockClear();
   show.mockClear();
+  sheet.mockClear();
   state.features = { access_on: true };
   state.awaitingSince = null;
   state.refresh.mockReset();
@@ -53,5 +57,28 @@ describe('openPaywall', () => {
     state.refresh.mockResolvedValueOnce({ access_on: true });
     await expect(openPaywall(nav, { trigger: 'stylist' })).resolves.toBe(true);
     expect(openAccess).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openLimit (SPEC-2, шаг 6)', () => {
+  it('есть дата возврата — шторка с ценой вместо экрана доступа', async () => {
+    const f = { plan: 'free', access_on: true, tryon_next_at: new Date(Date.now() + 3 * 86_400_000).toISOString() };
+    state.refresh.mockResolvedValue(f);
+    await expect(openLimit(nav, 'tryon', { unsavedItem: true })).resolves.toBe(true);
+    expect(openAccess).not.toHaveBeenCalled();
+    expect(sheet).toHaveBeenCalledTimes(1);
+    const shown = sheet.mock.calls[0][0];
+    expect(shown.title).toMatch(/^Примерки снова будут /);
+    expect(shown.priceFrom).toBe(49);
+    shown.openNow();
+    await Promise.resolve();
+    expect(openAccess).toHaveBeenCalledWith(nav, { trigger: 'tryon_out' });
+  });
+
+  it('даты нет — прежний экран доступа', async () => {
+    state.refresh.mockResolvedValue({ plan: 'basic', access_on: true, tryon_next_at: null });
+    await expect(openLimit(nav, 'tryon')).resolves.toBe(true);
+    expect(sheet).not.toHaveBeenCalled();
+    expect(openAccess).toHaveBeenCalledWith(nav, { trigger: 'tryon_out' });
   });
 });

@@ -74,7 +74,7 @@ describe('appMetrica', () => {
   it('до согласия не активируется, события до активации теряются', async () => {
     const { mod, sdk } = load({ native: true });
     await mod.startAppMetricaOnLaunch(); // флага нет
-    mod.reportAppMetricaEvent('shop_opened');
+    mod.reportAppMetricaEvent('shop_out');
     expect(sdk.activate).not.toHaveBeenCalled();
     expect(sdk.reportEvent).not.toHaveBeenCalled();
   });

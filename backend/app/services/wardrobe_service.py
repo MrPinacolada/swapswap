@@ -34,7 +34,14 @@ from app.models.user import User
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics, shop_features, shop_frames, shop_media
+from app.services import (
+    analytics,
+    entitlements,
+    free_grants,
+    shop_features,
+    shop_frames,
+    shop_media,
+)
 from app.services.images import FEED_EXTRA_FORMATS, process_image_async, process_image_full_async
 from app.services.moderation import parse_visual_attrs
 from app.services.storage import StorageProvider, storage_key
@@ -489,6 +496,16 @@ async def add_own_item(
         await session.execute(
             update(User).where(User.id == user_id).values(own_items_added=User.own_items_added + 1)
         )
+        # SPEC-2, шаг 5 (владелец 16.11): новая своя вещь — ещё один образ на своём фото на этой
+        # местной неделе, не больше одной награды в неделю. Счёт по номеру (`free_grants`).
+        owner = await session.get(User, user_id)
+        if owner is not None:
+            await free_grants.grant_week_bonus(
+                session,
+                get_settings(),
+                phone=owner.phone,
+                week=entitlements.look_week(owner.city, entitlements.now_utc()),
+            )
     # D-115: до этого гардероб не эмитил НИ ОДНОГО события — ни на бэке, ни на клиенте. То есть
     # нельзя было ответить даже на «сколько вещей реально завели» иначе как прямым SQL по
     # таблице, и уж точно нельзя было отличить источник. Пишем ФАКТ создания, а не намерение:

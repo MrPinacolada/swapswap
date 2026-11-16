@@ -2,6 +2,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect } from 'react';
 
+import { reportAppMetricaEvent } from '../lib/appMetrica';
 import { formatDayMonth } from '../lib/format';
 import { haptics } from '../lib/haptics';
 import type { RootStackParamList } from '../navigation/types';
@@ -63,6 +64,7 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
           const start = typeof msg.starts_at === 'string' ? formatDayMonth(msg.starts_at) : '';
           useAccess.getState().clearAwait();
           void useAccess.getState().refresh();
+          reportAppMetricaEvent('access_paid'); // SPEC-0-1, 1.6; без параметров и суммы
           showToast(
             // Без «оплачен»: файл общий и едет в iOS-бандл, где слов про оплату нет (security L-6).
             msg.stacked === true && start

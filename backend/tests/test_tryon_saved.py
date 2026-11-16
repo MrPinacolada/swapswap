@@ -238,6 +238,11 @@ async def test_ladder_sign_then_budget_then_d55_then_402(
     assert second.status_code == 202 and second.json()["funding"] == "budget"
     await _run(sm, mem_storage, vk, jobs[-1])
 
+    # SPEC-2, шаг 5: у бесплатной две примерки за 30 дней — вторая тоже из бюджета.
+    more = await _post(api, uid, await _product(sm, mem_storage), "feed")
+    assert more.status_code == 202 and more.json()["funding"] == "budget"
+    await _run(sm, mem_storage, vk, jobs[-1])
+
     third = await _product(sm, mem_storage)
     broke = await _post(api, uid, third, "feed")
     assert broke.status_code == 402  # приветственного гранта нет, кошелёк пуст
@@ -786,3 +791,169 @@ async def test_enqueue_failure_refunds_and_does_not_come_back_from_pending(
             .where(Look.user_id == uid, Look.render_state == "failed")
         )
     assert failed == 1
+
+
+# ── SPEC-2, шаг 12: образ Нити «На мне» ───────────────────────────────────────────────────────
+
+
+async def _nit_answer(sm: SM, storage: MemoryStorageProvider, uid: int, looks: int = 2) -> int:
+    """Готовый ответ Нити с образами из её вещей (верх и низ в каждом)."""
+    from app.models.new_accent import StylistMessage
+
+    async with sm() as s, s.begin():
+        payload_looks = []
+        for n in range(looks):
+            members = []
+            for slot, group in (("TOP", "TOPS"), ("BOTTOM", "BOTTOMS")):
+                key = f"wardrobe/{uid}/{n}-{slot}.jpg"
+                await storage.put(key, _jpeg(), "image/jpeg")
+                wi = WardrobeItem(
+                    user_id=uid,
+                    source_type=WardrobeSourceType.OWN,
+                    original_photo_key=key,
+                    group_key=group,
+                    category_key=f"{group}_{group}",
+                )
+                s.add(wi)
+                await s.flush()
+                members.append({"slot": slot, "role": "own", "wid": wi.id, "word": "вещь"})
+            payload_looks.append({"n": n, "members": members})
+        row = StylistMessage(
+            user_id=uid,
+            author_kind="nit",
+            kind="look",
+            status="done",
+            text="Вот пара вариантов.",
+            payload={"looks": payload_looks},
+        )
+        s.add(row)
+        await s.flush()
+        return row.id
+
+
+async def _on_me(api: httpx.AsyncClient, uid: int, answer_id: int, n: int) -> httpx.Response:
+    return await api.post(f"/stylist/messages/{answer_id}/looks/{n}/on-me", headers=_auth(uid))
+
+
+async def _nit_look(api: httpx.AsyncClient, uid: int, n: int) -> dict[str, Any]:
+    thread = (await api.get("/stylist/thread", headers=_auth(uid))).json()
+    return dict(thread["messages"][-1]["looks"][n])
+
+
+async def test_nit_look_on_me_spends_the_free_week_once(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Ok())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    phone = "+79990096101"
+    uid = await _user(sm, phone)
+    answer = await _nit_answer(sm, mem_storage, uid)
+    assert (await _nit_look(api, uid, 0))["on_me"] is None
+
+    first = await _on_me(api, uid, answer, 0)
+    assert first.status_code == 202, first.text
+    assert first.json()["look"]["on_me"] == "pending"
+    again = await _on_me(api, uid, answer, 0)  # второй тап вторую отрисовку не ставит
+    assert again.status_code == 202 and len(jobs) == 1
+    assert jobs[0][6] == "stylist" and len(jobs[0][3]) == 2  # верх и низ одним образом
+
+    # Образ не на полке, пока его не отметили: Шкаф его не показывает.
+    home = (await api.get("/wardrobe/home", headers=_auth(uid))).json()
+    assert _looks_total(home) == 0
+
+    await _run(sm, mem_storage, vk, jobs[0])
+    look = await _nit_look(api, uid, 0)
+    assert look["on_me"] == "ready" and look["on_me_url"]
+    # Готовый кадр потратил образ недели: второй образ ответа уже не примерить.
+    more = await _on_me(api, uid, answer, 1)
+    assert more.status_code == 402 and more.json()["error"] == "stylist_on_me_limit"
+    assert more.json()["details"]["next_at"] is not None
+    assert len(jobs) == 1
+
+    # ♥ кладёт на полку тот же образ, уже с кадром.
+    liked = await api.post(f"/stylist/messages/{answer}/looks/0/like", headers=_auth(uid))
+    assert liked.status_code == 200, liked.text
+    async with sm() as s:
+        shelf = await s.get(Look, liked.json()["look"]["look_id"])
+        assert shelf is not None and shelf.hidden_at is None and shelf.tryon_result_key
+        assert shelf.reaction == "like"
+
+
+async def test_nit_look_on_me_failure_costs_nothing_and_returns_the_tile(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Down())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    uid = await _user(sm, "+79990096102")
+    answer = await _nit_answer(sm, mem_storage, uid)
+    assert (await _on_me(api, uid, answer, 0)).status_code == 202
+    await _run(sm, mem_storage, vk, jobs[-1])
+    assert (await _nit_look(api, uid, 0))["on_me"] is None  # плитка снова раскладкой
+
+    # Сбой неделю не потратил: можно ещё раз, и другой образ тоже.
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Ok())
+    retry = await _on_me(api, uid, answer, 0)
+    assert retry.status_code == 202 and len(jobs) == 2
+    await _run(sm, mem_storage, vk, jobs[-1])
+    assert (await _nit_look(api, uid, 0))["on_me"] == "ready"
+
+
+async def test_nit_look_on_me_paid_takes_the_look_budget_and_pro_auto_is_capped(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.stylist import on_me
+
+    class _OkLook(_Ok):
+        async def run_look(self, **_: Any) -> bytes:  # образ одним запросом, как в бою
+            return _jpeg()
+
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _OkLook())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    uid = await _user(sm, "+79990096103")
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        s.add(
+            AccessPeriod(
+                user_id=uid,
+                plan="pro",
+                starts_at=now - timedelta(days=1),
+                ends_at=now + timedelta(days=29),
+                source="payment",
+            )
+        )
+    answer = await _nit_answer(sm, mem_storage, uid, looks=3)
+    for n in range(2):  # у платной недельного счёта нет: второй образ тоже можно
+        r = await _on_me(api, uid, answer, n)
+        assert r.status_code == 202, r.text
+        assert jobs[-1][4] == chain.BUDGET_CHARGE and jobs[-1][5]["part"] == "look"
+        await _run(sm, mem_storage, vk, jobs[-1])
+    async with sm() as s:
+        spent = await s.scalar(
+            select(func.coalesce(func.sum(FeatureUsage.credits), 0)).where(
+                FeatureUsage.user_id == uid,
+                FeatureUsage.part == "look",
+                FeatureUsage.funding == "budget",
+            )
+        )
+        # Образ одним запросом: по кредиту за образ, а не по два за вещь.
+        assert int(spent or 0) == 2
+        user = await s.get(User, uid)
+        assert user is not None
+        allowed = [await on_me.auto_allowed(s, vk, get_settings(), user) for _ in range(4)]
+    assert allowed == [True, True, True, False]  # сам — не больше трёх в сутки
+    await vk.delete(on_me._auto_key(user, get_settings(), now))

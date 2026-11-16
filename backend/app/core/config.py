@@ -19,6 +19,10 @@ _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 
 # дальше +1; подтверждено 19.10). Одна таблица на всё: пэкшот (`Settings.packshot_credits`),
 # шаг цепочки примерки и примерка из ленты (`services/fashn_credits.credits_for`).
 FASHN_CREDITS_1K: dict[str, int] = {"fast": 1, "balanced": 2, "quality": 3}
+# Образ одним запросом, `POST /v1/agent/images` (SPEC-2, шаг 11): 1 кредит за картинку в balanced
+# 1k — снято прогоном 16.11.2026 (`fashn-agent-test/report.json`). Других режимов в таблице нет
+# намеренно: их цена не снята, и новый путь в них не ходит (`fashn_credits.agent_credits`).
+FASHN_AGENT_CREDITS_1K: dict[str, int] = {"balanced": 1}
 _PACKSHOT_CREDITS = FASHN_CREDITS_1K
 # Видео fashn `image-to-video`, 5 с 720p без звука = 3 кредита (README §11; звук удваивает цену и
 # не берётся). SWAP 2.0, волна 1 §2.5.
@@ -533,6 +537,12 @@ class Settings(BaseSettings):
     # Модель fashn. "tryon-max" (owner, 2026-07-15) — новее и заметно лучше сидит низ; откат =
     # TRYON_MODEL_ID=tryon-v1.6 (старая схема тела запроса поддерживается в провайдере).
     tryon_model_id: str = "tryon-max"
+    # Как собирается образ из нескольких вещей (SPEC-2, шаг 11, владелец 16.11): `chain` — по вещи
+    # за вызов `tryon-max`; `agent` — все вещи одним запросом `/v1/agent/images` (экспериментальный
+    # у fashn), цепочка остаётся запасным ходом. Это выключатель пути провайдера, поэтому env.
+    # По умолчанию `agent` (владелец 16.11: «должен быть по умолчанию»); откат — `chain` в env
+    # backend И worker.
+    tryon_look_mode: Literal["chain", "agent"] = "agent"
     # Только для tryon-max. КРЕДИТЫ/вызов: fast/1k=1 (~6 ₽, паритет v1.6), balanced=2 (~12 ₽),
     # quality=3. Owner выбрал balanced → COGS примерки ~12 ₽: прайс пакетов D-55 считался от 6 ₽,
     # перед включением продаж пересчитать маржу (или вернуть fast).

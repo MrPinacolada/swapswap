@@ -31,7 +31,9 @@ export type PrimerTrigger =
   // `08-wave1-spec.md` §3, П1: ожидание примерки входа, «пришлю, когда образ готов».
   | 'onboarding_wait'
   // Волна 5 (П2): ожидание коллажа мудборда — на M10′ или по «Потом».
-  | 'mood_build';
+  | 'mood_build'
+  // SPEC-0-1, 4.7 (G1): после «Нравится» на образе дня, «к утру соберу следующий».
+  | 'today_first_like';
 
 /**
  * ⚠️ `PrimerNeed` / `primerNeed()` УДАЛЕНЫ 31.08.2026 (владелец, D-129), и это не уборка мёртвого
@@ -56,6 +58,8 @@ export interface PrimerRecord {
   shownCount: number;
   /** epoch ms последнего показа; 0 — не показывали. */
   lastShownAt: number;
+  /** Шторка после «Нравится» уже выходила (SPEC-0-1, 4.7): у неё свой единственный показ. */
+  likeShown?: boolean;
 }
 
 export const EMPTY_RECORD: PrimerRecord = { outcome: null, shownCount: 0, lastShownAt: 0 };
@@ -82,10 +86,18 @@ export interface PrimerContext {
  * регистрации у всех. Появится вторая вещь, которую надо собрать в шторке, — это условие обязано
  * снова стать составным, иначе баг вернётся тем же путём.
  */
-export function decidePrimer(record: PrimerRecord, ctx: PrimerContext): boolean {
+export function decidePrimer(
+  record: PrimerRecord,
+  ctx: PrimerContext,
+  trigger?: PrimerTrigger,
+): boolean {
   if (ctx.permission === 'granted') return false;
   if (ctx.permission === 'denied') return false;
   if (record.outcome === 'granted' || record.outcome === 'denied_os') return false;
+  // 5. Исключение из «один раз» (SPEC-0-1, 4.7, гейт удержания 16.11): «Не сейчас» на ожидании
+  //    примерки не закрывает шторку после «Нравится». Там просили пуш о примерке, здесь утренний
+  //    возврат, и обещание другое. У неё свой единственный показ; всего шторок не больше двух.
+  if (trigger === 'today_first_like') return !record.likeShown;
   return record.shownCount === 0;
 }
 
@@ -103,6 +115,7 @@ async function load(): Promise<PrimerRecord> {
           : null,
       shownCount: typeof r.shownCount === 'number' ? r.shownCount : 0,
       lastShownAt: typeof r.lastShownAt === 'number' ? r.lastShownAt : 0,
+      likeShown: r.likeShown === true,
     };
   } catch {
     return EMPTY_RECORD; // повреждённая запись = «ещё не показывали», это безопасная сторона
@@ -149,7 +162,7 @@ export const usePushPrimer = create<PushPrimerState>((set, get) => ({
     // единственную попытку у того, кто уже отказал.
     if (!record) return false;
     if (get().pending) return false;
-    if (!decidePrimer(record, ctx)) return false;
+    if (!decidePrimer(record, ctx, trigger)) return false;
     set({ pending: { trigger } });
     return true;
   },
@@ -160,6 +173,7 @@ export const usePushPrimer = create<PushPrimerState>((set, get) => ({
       ...record,
       shownCount: record.shownCount + 1,
       lastShownAt: Date.now(),
+      likeShown: record.likeShown || get().pending?.trigger === 'today_first_like',
     };
     set({ record: next });
     save(next);
@@ -171,6 +185,10 @@ export const usePushPrimer = create<PushPrimerState>((set, get) => ({
   markOutcome: (outcome) => {
     const record = get().record ?? EMPTY_RECORD;
     const next: PrimerRecord = { ...record, outcome };
+    // «Не сейчас» — тоже исход: без него доли по поводу не сходятся к показам (гейт удержания).
+    if (outcome === 'postponed') {
+      track('client:push_primer_later', { trigger: get().pending?.trigger ?? 'unknown' });
+    }
     set({ record: next, pending: null });
     save(next);
   },

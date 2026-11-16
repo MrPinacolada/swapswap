@@ -1,3 +1,4 @@
+import { notePushRow } from '../../api/today';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -74,6 +75,11 @@ export function PushPrimerHost() {
       settled.current = true;
       markOutcome(outcome);
       track('client:push_permission', { granted: outcome === 'granted', trigger });
+      // Шторка после «Нравится» обещает утренний образ: согласие ставит тот же флаг, что строка
+      // «Утренний образ пушем?» на «Сегодня» (SPEC-0-1, 4.7).
+      if (outcome === 'granted' && trigger === 'today_first_like') {
+        void notePushRow('enabled').catch(() => undefined);
+      }
       setBusy(false);
       sheetRef.current?.dismiss();
     })();

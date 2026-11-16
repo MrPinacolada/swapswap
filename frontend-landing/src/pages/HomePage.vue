@@ -36,10 +36,10 @@ const GET = { path: '/get', query: { from: 'home' } }
 
 const sections = [
   { id: 'c1', label: 'Образ на сегодня' },
+  { id: 'c5', label: 'ИИ-стилист Нить' },
   { id: 'c2', label: 'Лента магазинов' },
   { id: 'c3', label: 'Примерка' },
   { id: 'c4', label: 'Шкаф' },
-  { id: 'c5', label: 'ИИ-стилист Нить' },
   { id: 'c6', label: 'Коллаж стиля' },
   { id: 'c7', label: 'Фото, покупка, цена' },
   { id: 'download', label: 'Скачать' },
@@ -171,10 +171,10 @@ onBeforeUnmount(() => {
     <aside class="side" aria-label="Установка">
       <RouterLink class="mark" to="/" aria-label="SWAPSWAP" @click.prevent="go('c1')"><span>SWAP</span><span>SWAP</span></RouterLink>
       <div>
-        <h1 class="mega">Образ на&nbsp;сегодня. <em>На&nbsp;тебе.</em></h1>
+        <h1 class="mega">Что надеть сегодня. <em>Образ на&nbsp;тебе.</em></h1>
         <p class="side__lead">
-          Приложение для гардероба: к утру ждёт образ под погоду твоего города, из твоих вещей и из магазинов. Справа
-          то, что внутри, листай.
+          Спроси, с чем носить вещь, или открой утром готовый образ под погоду твоего города: из твоих вещей и
+          из магазинов. Что внутри, видно в карточках.
         </p>
         <QrGetCode placement="cta" class="side__qr">Наведи камеру телефона, откроется страница загрузки</QrGetCode>
       </div>
@@ -220,8 +220,8 @@ onBeforeUnmount(() => {
         <span class="toast" :class="{ on: toast?.card === 'c1' }" role="status" aria-live="polite">{{ toast?.card === 'c1' ? toast.text : '' }}</span>
         <div class="card__body">
           <span class="tag">Сегодня · +10°, облачно</span>
-          <h2 class="mega c1-title">Образ на&nbsp;сегодня. <em>На&nbsp;тебе.</em></h2>
-          <p class="card__line c1-line">Приложение для гардероба. К утру ждёт образ под погоду, из твоих вещей и из магазинов.</p>
+          <h2 class="mega c1-title">Что надеть сегодня. <em>Образ на&nbsp;тебе.</em></h2>
+          <p class="card__line c1-line">Спроси, с чем носить вещь, или открой утром готовый образ под погоду: из твоих вещей и из магазинов.</p>
         </div>
         <div class="rail">
           <button type="button" class="heart" :aria-pressed="liked" aria-label="Нравится" @click="toggleLike">
@@ -230,6 +230,26 @@ onBeforeUnmount(() => {
           <button type="button" aria-label="Не очень, показать другой образ" @click="nextLook">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18" /></svg>Не очень
           </button>
+        </div>
+      </section>
+
+      <!-- Нить — вторая карточка (SPEC-0-1, 4.2: главный вопрос спроса «с чем носить»); id прежний.
+           Нить: чат и подпись одной стопкой, на низком экране старые сообщения уходят вверх под край -->
+      <section id="c5" class="card card--chat" :class="{ play: chatPlayed }" aria-label="ИИ-стилист Нить">
+        <div class="stack">
+          <div class="chat">
+            <p class="bubble bubble--me">Что надеть на свидание в пятницу? Обещают +8</p>
+            <div class="who"><b aria-hidden="true">Н</b>Нить</div>
+            <p class="bubble bubble--nit">
+              Спокойный образ из твоих вещей: белые брюки, свитер и пуховик, на кроссовках. Если хочется аккуратнее, возьми
+              лоферы и сумку.
+            </p>
+            <div class="chips" aria-hidden="true"><span>Наряднее</span><span>Теплее</span><span>Только из моего</span></div>
+          </div>
+          <div class="card__body">
+            <h2 class="mega">С чем это носить? <em>Спроси Нить.</em></h2>
+            <p class="card__line">Пришли фото вещи или выбери её в шкафу. ИИ-стилист соберёт с ней образы из твоих вещей и из магазинов.</p>
+          </div>
         </div>
       </section>
 
@@ -273,25 +293,6 @@ onBeforeUnmount(() => {
         <div class="card__body">
           <h2 class="mega">Шкаф <em>в&nbsp;телефоне</em></h2>
           <p class="card__line">Сфотографируй вещь, фон уберём сами. Из вещей собираются образы, а чего не хватает, SWAP подскажет из магазинов.</p>
-        </div>
-      </section>
-
-      <!-- 5. Нить: чат и подпись одной стопкой, на низком экране старые сообщения уходят вверх под край -->
-      <section id="c5" class="card card--chat" :class="{ play: chatPlayed }" aria-label="ИИ-стилист Нить">
-        <div class="stack">
-          <div class="chat">
-            <p class="bubble bubble--me">Что надеть на свидание в пятницу? Обещают +8</p>
-            <div class="who"><b aria-hidden="true">Н</b>Нить</div>
-            <p class="bubble bubble--nit">
-              Спокойный образ из твоих вещей: белые брюки, свитер и пуховик, на кроссовках. Если хочется аккуратнее, возьми
-              лоферы и сумку.
-            </p>
-            <div class="chips" aria-hidden="true"><span>Наряднее</span><span>Теплее</span><span>Только из моего</span></div>
-          </div>
-          <div class="card__body">
-            <h2 class="mega">ИИ-стилист <em>в&nbsp;чате</em></h2>
-            <p class="card__line">Видит твой шкаф и отвечает сразу. Пришли фото из примерочной, спроси, с чем носить.</p>
-          </div>
         </div>
       </section>
 

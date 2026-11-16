@@ -24,7 +24,8 @@ StylistMemberRole = Literal["own", "saved", "fill", "complement", "photo"]
 StylistMehReason = Literal["not_my_style", "not_weather", "too_bold", "other", "too_much_shop"]
 #: Причины жалобы на ответ (шаг 5).
 StylistReportReason = Literal["body_health", "offensive", "wrong", "ads", "other"]
-StylistContextKind = Literal["look", "item"]
+#: `product` — товар магазина из ленты или карточки (SPEC-0-1, шаг 3, B3): якорь образа без Шкафа.
+StylistContextKind = Literal["look", "item", "product"]
 #: Шаг ответа в `stylist:status` (12а): «Смотрю фото», «Смотрю Шкаф», «Собираю образы», «Подбираю в
 #: магазинах».
 StylistStep = Literal["look_photo", "look_wardrobe", "build_looks", "pick_shop"]
@@ -87,6 +88,10 @@ class StylistLookRead(BaseModel):
     reaction: Literal["like", "meh"] | None = None
     reasons: list[StylistMehReason] = []
     off_weather: bool = False
+    #: Образ «На мне» (SPEC-2, шаг 12): `pending` — рисуется, `ready` — кадр в `on_me_url`;
+    #: `None` — раскладка и кнопка.
+    on_me: Literal["pending", "ready"] | None = None
+    on_me_url: str | None = None
 
 
 class StylistShopLineRead(BaseModel):
@@ -140,6 +145,8 @@ class StylistThreadRead(BaseModel):
     context_chips: dict[Literal["today", "item"], list[StylistChipRead]] = {}
     #: Нить что-то помнит — строка в шторке «Про Нить».
     memory: bool
+    #: Своих вещей в Шкафу нет — приветствие зовёт прислать фото вещи (макет Д6).
+    wardrobe_empty: bool = False
 
 
 class StylistSendRead(BaseModel):

@@ -6,7 +6,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useEffect } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
   useReducedMotion,
@@ -31,17 +31,50 @@ export function NitAvatar({ size }: { size: number }) {
   return <Image source={AVATAR} style={{ width: size, height: size }} accessibilityIgnoresInvertColors />;
 }
 
-/** Знакомство в начале переписки (12). */
-export function Intro() {
+/** Знакомство в начале переписки (12). Шкаф пуст (Д6) — зовём прислать фото вещи. */
+export function Intro({ empty, onPhoto }: { empty?: boolean; onPhoto?: () => void }) {
   return (
     <View style={styles.intro}>
       <NitAvatar size={64} />
       <Text style={styles.introName}>Нить</Text>
       <Text style={styles.introText}>
-        ИИ-стилист. Вижу твой Шкаф, сохранённое в магазинах и мерки из профиля. Подскажу, что надеть, с чем
-        носить и чего не хватает.
+        {empty
+          ? 'ИИ-стилист. Пришли фото вещи, и я покажу, с чем её носить. Шкаф пока пуст, поэтому собираю образы из магазинов.'
+          : 'ИИ-стилист. Вижу твой Шкаф, сохранённое в магазинах и мерки из профиля. Подскажу, что надеть, с чем носить и чего не хватает.'}
       </Text>
-      <Text style={styles.introNote}>Про фигуру, питание и здоровье не советую.</Text>
+      {empty && onPhoto ? (
+        <Pressable
+          onPress={onPhoto}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.introBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.introBtnText}>Прислать фото вещи</Text>
+        </Pressable>
+      ) : null}
+      <Text style={[styles.introNote, empty && styles.introNoteEmpty]}>Про фигуру, питание и здоровье не советую.</Text>
+    </View>
+  );
+}
+
+/** Суточные ответы закончились (Д1; SPEC-0-1, 2.4): говорим, когда Нить вернётся, и даём открыть
+ *  сейчас. Экран доступа сам не открывается. Без `onOpen` (Pro на потолке, касса выключена) —
+ *  только строка. */
+export function LimitBar({ title, onOpen }: { title: string; onOpen?: () => void }) {
+  return (
+    <View style={styles.limit} accessibilityRole="summary">
+      <View style={styles.limitText}>
+        <Text style={styles.limitTitle}>{title}</Text>
+        <Text style={styles.limitSub}>Быстрые вопросы работают и сейчас</Text>
+      </View>
+      {onOpen ? (
+        <Pressable
+          onPress={onOpen}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.limitBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.limitBtnText}>Открыть сейчас</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -152,16 +185,21 @@ export function LookTile({
   onOpen,
   onMeh,
   onLike,
+  onOnMe,
 }: {
   look: StylistLook;
   photoUrl: string | null;
   onOpen: () => void;
   onMeh: () => void;
   onLike: () => void;
+  /** «На мне» (SPEC-2, шаг 12; макеты Д10–Д12). Нет обработчика — кнопки нет. */
+  onOnMe?: () => void;
 }) {
   const meh = look.reaction === 'meh';
   const liked = look.reaction === 'like';
   const photo = look.members.some((m) => m.role === 'photo') && photoUrl != null;
+  const onMe = look.on_me ?? null;
+  const worn = onMe === 'ready' && look.on_me_url != null;
   return (
     <View style={styles.tileWrap}>
       <Pressable
@@ -170,10 +208,20 @@ export function LookTile({
         accessibilityLabel={`Образ: ${look.members.map((m) => m.word).join(', ')}`}
         style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
       >
-        <View style={[styles.stage, meh && styles.dim]} pointerEvents="none">
-          <LookStage items={stageItems(look)} compact width={TILE_W - 16} mannequin={false} />
-        </View>
-        {photo ? (
+        {worn ? (
+          <Img
+            uri={look.on_me_url}
+            style={[styles.fill, meh && styles.dim]}
+            contentFit="cover"
+            contentPosition="top"
+            accessibilityLabel="Образ на тебе"
+          />
+        ) : (
+          <View style={[styles.stage, (meh || onMe === 'pending') && styles.dim]} pointerEvents="none">
+            <LookStage items={stageItems(look)} compact width={TILE_W - 16} mannequin={false} />
+          </View>
+        )}
+        {photo && !worn ? (
           <Img
             uri={photoUrl}
             style={[styles.photoThumb, meh && styles.dim]}
@@ -182,6 +230,27 @@ export function LookTile({
           />
         ) : null}
       </Pressable>
+      {/* Действие над образом — пилюлей внизу; реакции остаются круглыми значками в углу. */}
+      {worn ? (
+        <View style={[styles.onMe, styles.onMeDone]} pointerEvents="none">
+          <Text style={[styles.onMeText, styles.onMeDoneText]}>На тебе</Text>
+        </View>
+      ) : onMe === 'pending' ? (
+        <View style={[styles.onMe, styles.onMeWait]} accessibilityRole="progressbar" accessibilityLabel="Примеряю образ на тебе">
+          <ActivityIndicator size="small" color={color.white} />
+          <Text style={styles.onMeText}>Примеряю</Text>
+        </View>
+      ) : onOnMe && !meh ? (
+        <Pressable
+          onPress={onOnMe}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel="Примерить образ на себе"
+          style={({ pressed }) => [styles.onMe, pressed && styles.pressed]}
+        >
+          <Text style={styles.onMeText}>На мне</Text>
+        </Pressable>
+      ) : null}
       <View style={styles.corner}>
         <Pressable
           onPress={onLike}
@@ -354,6 +423,43 @@ const styles = StyleSheet.create({
   introName: { marginTop: 10, fontFamily: font.bold, fontSize: 20, lineHeight: 26, color: color.ink },
   introText: { marginTop: 8, textAlign: 'center', fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: BODY },
   introNote: { marginTop: 8, textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  introNoteEmpty: { marginTop: 12 },
+  introBtn: {
+    marginTop: 18,
+    alignSelf: 'stretch',
+    height: 56,
+    borderRadius: 13,
+    backgroundColor: color.btnBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  introBtnText: { fontFamily: font.semibold, fontSize: 16, color: color.white },
+  limit: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingVertical: 12,
+    paddingLeft: 16,
+    paddingRight: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: color.line,
+    backgroundColor: color.surface,
+  },
+  limitText: { flex: 1, minWidth: 0, gap: 1 },
+  limitTitle: { fontFamily: font.semibold, fontSize: 15, lineHeight: 20, color: color.ink },
+  limitSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  limitBtn: {
+    height: 44,
+    paddingHorizontal: 16,
+    borderRadius: 13,
+    backgroundColor: color.btnBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  limitBtnText: { fontFamily: font.semibold, fontSize: 15, color: color.white },
   day: {
     alignSelf: 'center',
     marginTop: 16,
@@ -421,6 +527,22 @@ const styles = StyleSheet.create({
     backgroundColor: color.surface,
   },
   stage: { flex: 1, padding: 8, alignItems: 'center', justifyContent: 'center' },
+  onMe: {
+    position: 'absolute',
+    left: 8,
+    bottom: 8,
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: color.btnBg,
+  },
+  onMeWait: { backgroundColor: 'rgba(39,33,40,0.72)' },
+  onMeDone: { backgroundColor: 'rgba(253,247,249,0.92)' },
+  onMeText: { fontFamily: font.semibold, fontSize: 14, color: color.white },
+  onMeDoneText: { color: color.ink },
   photoThumb: {
     position: 'absolute',
     left: 10,

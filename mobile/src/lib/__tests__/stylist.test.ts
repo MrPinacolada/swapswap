@@ -3,11 +3,14 @@
  * реплики, чип вещи с фото, раскладка образа.
  */
 import {
+  ROUTE_CHIPS,
   accusative,
+  askItemParams,
   bubbles,
   chipLabel,
   dayLabel,
   hasUnread,
+  limitTitle,
   mergeMessages,
   pendingAnswer,
   roseQuote,
@@ -99,4 +102,40 @@ it('разделитель дня: «Сегодня» или число меся
   const now = new Date('2026-10-22T12:00:00');
   expect(dayLabel(new Date('2026-10-22T09:00:00').toISOString(), now)).toBe('Сегодня');
   expect(dayLabel(new Date('2026-10-08T09:00:00').toISOString(), now)).toBe('8 октября');
+});
+
+// ── SPEC-0-1: мягкий лимит (2.4) и входы «с чем носить» (шаг 3) ─────────────────────────────
+
+describe('limitTitle', () => {
+  const now = Date.parse('2026-11-16T15:00:00Z');
+  it('далеко до полуночи — «завтра»', () => {
+    expect(limitTitle('2026-11-16T21:00:00Z', now)).toBe('Нить снова ответит завтра');
+  });
+  it('меньше шести часов — часы, округление вверх и не меньше одного', () => {
+    expect(limitTitle('2026-11-16T20:30:00Z', now)).toBe('Нить снова ответит через 6 ч');
+    expect(limitTitle('2026-11-16T15:10:00Z', now)).toBe('Нить снова ответит через 1 ч');
+  });
+  it('времени нет или оно прошло — «завтра», без отрицательных часов', () => {
+    expect(limitTitle(null, now)).toBe('Нить снова ответит завтра');
+    expect(limitTitle('2026-11-16T14:00:00Z', now)).toBe('Нить снова ответит завтра');
+  });
+});
+
+describe('askItemParams', () => {
+  const item = { id: 7, title: null, category_word: 'свитер' };
+  it('из карточки вещи — вещь контекстом, вопрос не уходит сам', () => {
+    expect(askItemParams(item, { show: false, added: false })).toEqual({
+      entry: 'item',
+      context: { kind: 'item', id: 7, label: 'свитер' },
+    });
+  });
+  it('кнопка после добавления — свой вход и готовый вопрос', () => {
+    const p = askItemParams({ ...item, title: 'Серый свитер' }, { show: true, added: true });
+    expect(p.entry).toBe('wardrobe_added');
+    expect(p.context?.label).toBe('Серый свитер');
+    expect(p.ask?.chip.id).toBe('ask_item_pair');
+  });
+  it('«С чем носить…» — переход на клиенте, серверу не шлётся', () => {
+    expect(ROUTE_CHIPS.has('pick_item')).toBe(true);
+  });
 });

@@ -42,9 +42,10 @@ export const APPMETRICA_ENABLED = APPMETRICA_API_KEY.length > 0 && NATIVE_AVAILA
 /** Закрытый список: новое событие = правка политики ПД (п. 3.14) и этого типа вместе. */
 export type AppMetricaEvent =
   | 'registration_completed'
-  | 'shop_opened'
   | 'shop_out'
-  | 'item_uploaded';
+  // SPEC-0-1, 1.6: активация и оплата — чтобы трекеры видели не только регистрацию.
+  | 'first_ask'
+  | 'access_paid';
 
 /** Согласие дано на этом устройстве: дальше SDK включается на каждом холодном старте. */
 export const APPMETRICA_CONSENT_KEY = 'swap.appmetrica.consent';
@@ -173,6 +174,21 @@ export function requestDeferredDeeplinkOnce(os: string): Promise<string | null> 
 /** Результат запроса из этого процесса или `null`, если его не было (не регистрация). */
 export function deferredDeeplinkResult(): Promise<string | null> | null {
   return deferredPromise;
+}
+
+const ONCE_KEY = 'swap.appmetrica.once.';
+
+/** Событие, которое на этом устройстве уходит один раз (`first_ask`). Отметка ставится только
+ *  когда SDK активен: до согласия событие не теряется навсегда. */
+export function reportAppMetricaOnce(event: AppMetricaEvent): void {
+  if (!sdk) return;
+  void AsyncStorage.getItem(ONCE_KEY + event)
+    .then((seen) => {
+      if (seen) return;
+      reportAppMetricaEvent(event);
+      return AsyncStorage.setItem(ONCE_KEY + event, '1');
+    })
+    .catch(() => undefined);
 }
 
 /** Событие из закрытого списка. До активации ничего не копим: такие события просто теряются. */

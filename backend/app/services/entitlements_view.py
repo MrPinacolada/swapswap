@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -75,15 +75,30 @@ async def build(
     tryon_left, tryon_total, _ = await left("tryon")
 
     openings_left = tryon_sign_left = None
+    look_on_me_next_at: date | None = None
+    tryon_next_at: datetime | None = None
+    look_bonus_open = False
     wall = wall_tomorrow = False
     if state.plan == "free":
-        used_openings = await free_grants.counter(
-            session, settings, phone=user.phone, name="openings_used"
+        # SPEC-2, шаг 5: образ на своём фото — один в местную неделю и награда за новую вещь.
+        # Стены больше нет: `wall` и `wall_tomorrow` у бесплатных всегда `false`.
+        week_used, week_bonus = await free_grants.week_look(
+            session,
+            settings,
+            phone=user.phone,
+            week=entitlements.look_week(user.city, now),
         )
-        openings_left = max(0, entitlements.free_openings(own) - used_openings)
-        wall, wall_tomorrow = openings_left == 0, openings_left == 1
-        if wall and await access.period_payment_pending(session, user.id, now):
-            wall = False
+        openings_left = max(
+            0,
+            entitlements.FREE_LOOKS_PER_WEEK
+            + min(week_bonus, entitlements.FREE_LOOK_BONUS_PER_WEEK)
+            - week_used,
+        )
+        if openings_left == 0:
+            look_on_me_next_at = entitlements.look_week_next(user.city, now)
+        look_bonus_open = week_bonus < entitlements.FREE_LOOK_BONUS_PER_WEEK
+        if tryon_left == 0:
+            tryon_next_at = entitlements.tryon_window_end(reg, now)
         sign_left, _, _ = await left("tryon_sign")
         # Волна 3 (5.3): бесплатная под знак — раз на НОМЕР; после перерегистрации бюджет новый,
         # а маркер тот же, и кнопка не должна обещать то, что `claim` не отдаст.
@@ -129,6 +144,9 @@ async def build(
         look_left=look_left,
         look_next_at=look_next_at,
         on_me_openings_left=openings_left,
+        look_on_me_next_at=look_on_me_next_at,
+        look_bonus_open=look_bonus_open,
+        tryon_next_at=tryon_next_at,
         wall=wall,
         wall_tomorrow=wall_tomorrow,
         tryon_left=tryon_left,

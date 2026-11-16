@@ -53,6 +53,18 @@ describe('decidePrimer', () => {
     expect(decidePrimer(afterFirst, ASK)).toBe(false);
   });
 
+  it('после «Нравится» шторка приходит и тому, кто отложил её на ожидании примерки, но один раз', () => {
+    // SPEC-0-1, 4.7: там просили пуш о примерке, здесь утренний возврат.
+    const postponed: PrimerRecord = { outcome: 'postponed', shownCount: 1, lastShownAt: NOW };
+    expect(decidePrimer(postponed, ASK, 'today_first_like')).toBe(true);
+    expect(decidePrimer({ ...postponed, shownCount: 2, likeShown: true }, ASK, 'today_first_like')).toBe(false);
+    // Согласие или отказ в системном диалоге закрывают и её.
+    expect(decidePrimer({ ...postponed, outcome: 'denied_os' }, ASK, 'today_first_like')).toBe(false);
+    expect(decidePrimer({ ...postponed, outcome: 'granted' }, ASK, 'today_first_like')).toBe(false);
+    // Остальные поводы после неё по-прежнему молчат.
+    expect(decidePrimer({ ...postponed, likeShown: true }, ASK, 'mood_build')).toBe(false);
+  });
+
   it('не показывается тому, у кого разрешение ОС уже есть', () => {
     // Иначе шторка обещает спросить у того, кто уже разрешил, и выглядит поломкой.
     //

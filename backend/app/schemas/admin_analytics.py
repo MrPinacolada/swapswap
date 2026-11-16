@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -435,3 +435,59 @@ class MoneyOut(BaseModel):
     avg_per_user_rub: float
     median_per_user_rub: float
     rows: list[MoneyUserRow]
+
+
+# ── SPEC-0-1, 1.2 и 1.3: возврат по действию и платящие по источнику ────────────────────────
+
+
+class ShareOut(BaseModel):
+    """Доля с «k из n» и 95 % интервалом Уилсона. `small` — срез мал, долю не читать."""
+
+    k: int
+    n: int
+    low: float
+    high: float
+    small: bool
+
+
+class RetentionRowOut(BaseModel):
+    #: Понедельник недели регистрации (Москва).
+    cohort: date
+    #: `all` | `source` | `platform`.
+    segment: str
+    value: str
+    n: int
+    #: `None` — когорта ещё не созрела до этого дня.
+    d1: ShareOut | None
+    d7: ShareOut | None
+    window: ShareOut | None
+    #: Из вернувшихся в окне 6–8: в день возврата открывала пуш.
+    window_push: ShareOut | None
+
+
+class RetentionOut(BaseModel):
+    tz: str
+    note: str
+    rows: list[RetentionRowOut]
+
+
+class PayerRowOut(BaseModel):
+    source: str
+    campaign: str
+    trigger: str
+    payers: int
+    payments: int
+    revenue_rub: int
+
+
+class PayerSourceOut(BaseModel):
+    source: str
+    share: ShareOut
+    revenue_rub: int
+
+
+class PayersOut(BaseModel):
+    tz: str
+    days: int
+    rows: list[PayerRowOut]
+    sources: list[PayerSourceOut]

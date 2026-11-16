@@ -15,7 +15,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,9 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import WardrobeSourceType
+from app.models.enums import ShopProductStatus, WardrobeSourceType
 from app.models.look import Look
 from app.models.new_accent import StylistMemory, StylistMessage
+from app.models.shop import ShopProduct
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.stylist import (
@@ -41,10 +42,10 @@ from app.schemas.stylist import (
     StylistShopLineRead,
     StylistThreadRead,
 )
-from app.services import consent_gate, daily_look_service, shop_service, wardrobe_service
+from app.services import consent_gate, daily_look_service, geo, shop_service, wardrobe_service
 from app.services.autopost import wording
 from app.services.storage import StorageProvider
-from app.services.stylist import check, chips, quota, texts
+from app.services.stylist import check, chips, compose, quota, texts
 
 LIMIT_TEXT = "Живые ответы на сегодня закончились. Быстрые вопросы работают."
 
@@ -235,6 +236,17 @@ async def _context(session: AsyncSession, user: User, kind: str, ref: int) -> di
             raise AppError("not_found", "Образ не найден.", 404)
         label = "Про образ недели" if look.kind == "week" else "Про образ на сегодня"
         return {"kind": "look", "id": look.id, "label": label}
+    if kind == "product":
+        # Товар магазина (B3): в подписи — слово категории, не название из фида (правило 2.5:
+        # подпись становится текстом вопроса и уходит в историю для модели).
+        prod = await session.scalar(
+            select(ShopProduct).where(
+                ShopProduct.id == ref, ShopProduct.status == ShopProductStatus.ACTIVE
+            )
+        )
+        if prod is None:
+            raise AppError("not_found", "Вещи уже нет в магазине.", 404)
+        return {"kind": "product", "id": prod.id, "label": compose.product_word(prod).capitalize()}
     wi = await session.scalar(
         select(WardrobeItem).where(
             WardrobeItem.id == ref,
@@ -296,7 +308,7 @@ async def send(
     ctx = (
         await _context(session, user, body.context.kind, body.context.id) if body.context else None
     )
-    label = chip.label if chip else None
+    label = _chip_label(chip, user) if chip else None
     if chip is not None and chip.id == "ask_pair_outer" and ctx is None:
         # Вопрос про её вещь — вещь и якорь, и в тексте пузыря (tester M-2, 22.10): раньше пузырь
         # всегда говорил «пальто», а образ собирался без этой вещи.
@@ -478,6 +490,8 @@ class _Media:
     wardrobe: dict[int, WardrobeItem]
     product_images: dict[int, str | None]
     storage: StorageProvider
+    #: Образы, которые рисовались «На мне» (SPEC-2, шаг 12), по id строки образа.
+    renders: dict[int, Look] = field(default_factory=dict)
 
 
 async def _media(
@@ -485,9 +499,12 @@ async def _media(
 ) -> _Media:
     wids: set[int] = set()
     pids: set[int] = set()
+    lids: set[int] = set()
     for row in rows:
         p = row.payload or {}
         for look in p.get("looks") or ():
+            if look.get("render_look_id"):
+                lids.add(int(look["render_look_id"]))
             for m in look.get("members") or ():
                 if m.get("wid"):
                     wids.add(int(m["wid"]))
@@ -510,7 +527,13 @@ async def _media(
         )
         for card in cards:
             images[card.id] = card.pictures[0] if card.pictures else None
-    return _Media(wardrobe, images, storage)
+    renders: dict[int, Look] = {}
+    if lids:
+        for lk in await session.scalars(
+            select(Look).where(Look.id.in_(lids), Look.user_id == user_id)
+        ):
+            renders[lk.id] = lk
+    return _Media(wardrobe, images, storage, renders)
 
 
 def _member(m: dict[str, Any], media: _Media) -> StylistLookMemberRead:
@@ -538,22 +561,33 @@ def _member(m: dict[str, Any], media: _Media) -> StylistLookMemberRead:
     )
 
 
+def _look_read(look: dict[str, Any], i: int, media: _Media) -> StylistLookRead:
+    # Состояние «На мне» читается со строки образа, а не из ответа: зависшая отрисовка сама
+    # возвращает плитку к раскладке (`on_me.state_of`).
+    from app.services.stylist import on_me
+
+    rendered = media.renders.get(int(look.get("render_look_id") or 0))
+    state = on_me.state_of(rendered, datetime.now(UTC))
+    return StylistLookRead(
+        n=int(look.get("n") or i),
+        members=[_member(m, media) for m in look.get("members") or ()],
+        look_id=look.get("look_id"),
+        reaction=look.get("reaction"),
+        reasons=list(look.get("reasons") or ()),
+        off_weather=bool(look.get("off_weather")),
+        on_me="ready" if state == "ready" else "pending" if state == "pending" else None,
+        on_me_url=media.storage.url(rendered.tryon_result_key)
+        if state == "ready" and rendered is not None and rendered.tryon_result_key
+        else None,
+    )
+
+
 def message_read(
     row: StylistMessage, media: _Media, *, reported: frozenset[int] = frozenset()
 ) -> StylistMessageRead:
     p = row.payload or {}
     ctx = p.get("context")
-    looks = [
-        StylistLookRead(
-            n=int(look.get("n") or i),
-            members=[_member(m, media) for m in look.get("members") or ()],
-            look_id=look.get("look_id"),
-            reaction=look.get("reaction"),
-            reasons=list(look.get("reasons") or ()),
-            off_weather=bool(look.get("off_weather")),
-        )
-        for i, look in enumerate(p.get("looks") or ())
-    ]
+    looks = [_look_read(look, i, media) for i, look in enumerate(p.get("looks") or ())]
     line = p.get("shop_line")
     photo_key = p.get("photo_key")
     chip_rows = [chips.get(c) for c in p.get("chips") or ()]
@@ -599,19 +633,31 @@ async def read_messages(
     return [message_read(r, media, reported=reported) for r in rows]
 
 
-async def entry_chips(session: AsyncSession, user_id: int) -> list[StylistChipRead]:
-    """Быстрые вопросы первого захода. «С чем носить пальто» — по её верхней вещи; своих вещей
-    нет — этого вопроса нет."""
-    out: list[StylistChipRead] = []
-    outer = await _pair_outer(session, user_id)
-    for c in chips.for_surface("start"):
-        if c.id == "ask_pair_outer":
-            if outer is None:
-                continue
-            out.append(StylistChipRead(id=c.id, label=_pair_label(outer)))
-            continue
-        out.append(StylistChipRead(id=c.id, label=c.label))
-    return out
+async def has_own_items(session: AsyncSession, user_id: int) -> bool:
+    found = await session.scalar(
+        select(WardrobeItem.id)
+        .where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.source_type == WardrobeSourceType.OWN,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+def _chip_label(chip: chips.Chip, user: User) -> str:
+    if chip.id == "ask_base":
+        return chips.base_label(geo.local_day(user.city, datetime.now(UTC)))
+    return chip.label
+
+
+def entry_chips(user: User, *, own: bool) -> list[StylistChipRead]:
+    """Быстрые вопросы первого захода. Шкаф пуст (Д6) — свой набор: без «С чем носить…» (на
+    экране кнопка «Прислать фото вещи») и без «Чего не хватает в Шкафу»."""
+    surface = "start" if own else "start_empty"
+    return [
+        StylistChipRead(id=c.id, label=_chip_label(c, user)) for c in chips.for_surface(surface)
+    ]
 
 
 async def thread(
@@ -642,6 +688,7 @@ async def thread(
         more = len(page) > limit
         rows = list(reversed(page[:limit]))
     q = await quota.quota(session, user)
+    own = await has_own_items(session, user.id)
     memory = await session.scalar(
         select(StylistMemory.user_id).where(StylistMemory.user_id == user.id)
     )
@@ -651,7 +698,8 @@ async def thread(
         quota=StylistQuotaRead(left=q.left, period_end=q.period_end),
         consent=consent_gate.foreign_allowed(user, "stylist"),
         available=available(settings),
-        chips=await entry_chips(session, user.id),
+        chips=entry_chips(user, own=own),
+        wardrobe_empty=not own,
         context_chips={
             surface: [StylistChipRead(id=c.id, label=c.label) for c in chips.for_surface(surface)]
             for surface in ("today", "item")

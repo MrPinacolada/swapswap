@@ -109,21 +109,19 @@ async def _taste(
     )
 
 
-async def like(
+async def materialize(
     session: AsyncSession,
     storage: StorageProvider,
     settings: Settings,
     *,
     user_id: int,
-    answer_id: int,
-    n: int,
-) -> Reacted:
-    await thread.lock(session, user_id)
-    row, looks, look = await _answer_look(session, user_id, answer_id, n)
-    if look.get("reaction") == "like" and look.get("look_id"):
-        return Reacted(look=look, product_ids=_products_of(look))
-    prev = look.get("reaction")
-
+    look: dict[str, Any],
+    favorite: bool,
+) -> tuple[list[dict[str, Any]], list[tuple[str, int]], list[int], list[int]]:
+    """Вещи образа из ответа — строками Шкафа: свои как есть, товары магазина переносятся
+    («В шкаф»). `favorite` — ещё и в сохранённые (♥); примерка «На мне» сердец не ставит, и вещь
+    остаётся в Шкафу невидимой, пока образ не отметят. Возвращает (состав с `wid`, слоты, новые
+    вещи Шкафа, товары, которые перенести не вышло)."""
     slots: list[tuple[str, int]] = []
     added: list[int] = []
     not_added: list[int] = []
@@ -158,26 +156,58 @@ async def like(
         except AppError:
             not_added.append(int(pid))
             continue
-        # «Как „В шкаф“» (решение 21.10): вещь ещё и сохранённая. Без сердца она лежала в Шкафу
-        # невидимой — «Из магазинов» строится из сердец, «Мои» — только свои (сверка 25.10).
-        with contextlib.suppress(AppError):
-            await shop_service.favorite_add(session, user_id=user_id, product_id=prod.id)
+        if favorite:
+            # «Как „В шкаф“» (решение 21.10): вещь ещё и сохранённая. Без сердца она лежала в
+            # Шкафу невидимой — «Из магазинов» строится из сердец (сверка 25.10).
+            with contextlib.suppress(AppError):
+                await shop_service.favorite_add(session, user_id=user_id, product_id=prod.id)
         m["wid"] = wi.id
         if created:
             added.append(wi.id)
         slots.append((str(m["slot"]), wi.id))
+    return members, slots, added, not_added
+
+
+async def like(
+    session: AsyncSession,
+    storage: StorageProvider,
+    settings: Settings,
+    *,
+    user_id: int,
+    answer_id: int,
+    n: int,
+) -> Reacted:
+    await thread.lock(session, user_id)
+    row, looks, look = await _answer_look(session, user_id, answer_id, n)
+    if look.get("reaction") == "like" and look.get("look_id"):
+        return Reacted(look=look, product_ids=_products_of(look))
+    prev = look.get("reaction")
+
+    members, slots, added, not_added = await materialize(
+        session, storage, settings, user_id=user_id, look=look, favorite=True
+    )
     if not slots:
         raise AppError("stylist_look_gone", "Вещей этого образа уже нет.", 409)
 
     ask = (row.payload or {}).get("ask") or {}
     title = _OCCASION_TITLES.get(str(ask.get("occasion") or ""), "Образ от Нити")
-    saved = Look(user_id=user_id, kind="stylist", title=title)
+    # Образ уже примеряли «На мне» (SPEC-2, шаг 12): на полку идёт он же, с кадром.
+    saved: Look | None = None
+    if look.get("render_look_id"):
+        saved = await session.scalar(
+            select(Look).where(Look.id == int(look["render_look_id"]), Look.user_id == user_id)
+        )
+    if saved is not None:
+        saved.hidden_at = None
+        saved.title = title
+    else:
+        saved = Look(user_id=user_id, kind="stylist", title=title)
+        session.add(saved)
+        await session.flush()
+        for slot, wid in slots:
+            session.add(LookItem(look_id=saved.id, wardrobe_item_id=wid, slot=LookSlot(slot)))
     saved.reaction = "like"
     saved.reacted_at = datetime.now(UTC)
-    session.add(saved)
-    await session.flush()
-    for slot, wid in slots:
-        session.add(LookItem(look_id=saved.id, wardrobe_item_id=wid, slot=LookSlot(slot)))
     look = {**look, "members": members, "look_id": saved.id, "reaction": "like", "reasons": []}
     looks[n] = look
     _save(row, looks)

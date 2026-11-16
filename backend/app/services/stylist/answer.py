@@ -25,10 +25,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.models.enums import WardrobeSourceType
+from app.models.enums import ShopProductStatus, WardrobeSourceType
 from app.models.feature_usage import FeatureUsage
 from app.models.look_item import LookItem
 from app.models.new_accent import StylistMemory, StylistMessage
+from app.models.shop import ShopProduct
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import consent_gate, geo, style_service, taste_context, wardrobe_service, weather
@@ -242,10 +243,24 @@ async def _context_anchors(ctx: _Ctx, context: Mapping[str, Any] | None) -> tupl
         return ()
     if context.get("kind") == "item":
         return (int(context["id"]),)
+    if context.get("kind") == "product":
+        return ()  # товар магазина — не вещь Шкафа: якорем идёт отдельно (`_product_anchor`)
     ids = await ctx.session.scalars(
         select(LookItem.wardrobe_item_id).where(LookItem.look_id == int(context["id"]))
     )
     return tuple(int(i) for i in ids)
+
+
+async def _product_anchor(ctx: _Ctx, context: Mapping[str, Any] | None) -> ShopProduct | None:
+    """Товар из контекста вопроса (B3). Сняли с продажи, пока ответ шёл, — отвечаем без якоря."""
+    if not context or context.get("kind") != "product":
+        return None
+    prod: ShopProduct | None = await ctx.session.scalar(
+        select(ShopProduct).where(
+            ShopProduct.id == int(context["id"]), ShopProduct.status == ShopProductStatus.ACTIVE
+        )
+    )
+    return prod
 
 
 _MEDIA = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
@@ -370,6 +385,10 @@ async def produce(
     scope = "style"
     prefs: list[dict[str, str]] = []
     photo: list[WardrobeItem] = []
+    shop_anchor = await _product_anchor(ctx, qp.get("context"))
+    if shop_anchor is not None:
+        # В подсказку модели идёт только слово категории (правило 2.5), не название из фида.
+        taste = [*taste, "вещь из магазина: " + compose.product_word(shop_anchor)]
     # Отказ по тексту (кризис, тело, вне стиля) — до платного разбора фото (сверка 25.10): вопрос
     # с фото и кризисным текстом раньше всё равно шёл в Sonnet.
     if chip is None:
@@ -463,6 +482,7 @@ async def produce(
             seed=answer.id,
             fewer_shop=await _fewer_shop(ctx),
             extra_anchors=photo,
+            anchor_products=[shop_anchor] if shop_anchor is not None else (),
         )
         if composed.anchor_missing and not composed.looks:
             return Outcome(

@@ -54,6 +54,7 @@ import {
   twoLineLabel,
   type ShopGroup,
 } from '../../lib/wardrobe2';
+import { askItemParams } from '../../lib/stylist';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useAccess } from '../../store/access';
 import { color, font } from '../../theme';
@@ -655,6 +656,8 @@ export function Wardrobe2Screen() {
           // Ступень, лесенка и «Мои N» живут в `/wardrobe/home`: без перечитки первая своя вещь
           // висела под плитой «Теперь одну свою вещь» до ухода с вкладки (сверка 25.10).
           void load();
+          // Д7 (SPEC-0-1, B7): новая своя вещь сразу открывается карточкой с «Показать, с чем носить».
+          if (it.source_type === 'OWN') detailRef.current?.open(it, { added: true });
         }}
         onBatchStart={(s) => setStubs(s)}
         onBatchProgress={(key, it) => {
@@ -669,7 +672,7 @@ export function Wardrobe2Screen() {
       />
       <ItemCard2Sheet
         ref={detailRef}
-        onAskNit={(it) => nav.navigate('Stylist', { entry: 'item', context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' } })}
+        onAskNit={(it, how) => nav.navigate('Stylist', askItemParams(it, how))}
         onChanged={(it) => setOwn((prev) => prev.map((x) => (x.id === it.id ? it : x)))}
         onDeleted={(id) => {
           setOwn((prev) => prev.filter((x) => x.id !== id));

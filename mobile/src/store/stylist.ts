@@ -19,6 +19,7 @@ import {
   retryStylistAnswer,
   sendStylistMessage,
 } from '../api/stylist';
+import { reportAppMetricaOnce } from '../lib/appMetrica';
 import { newInteractionId } from '../lib/feedSignals';
 import { lastAnswer, mergeMessages } from '../lib/stylist';
 import type {
@@ -55,6 +56,8 @@ interface StylistState {
   consent: boolean;
   available: boolean;
   memory: boolean;
+  /** Своих вещей в Шкафу нет (макет Д6). */
+  wardrobeEmpty: boolean;
   chips: StylistChip[];
   /** Быстрые вопросы входа с «Сегодня» и из своей вещи. */
   contextChips: StylistThread['context_chips'];
@@ -76,6 +79,7 @@ const EMPTY: StylistState = {
   consent: true,
   available: true,
   memory: false,
+  wardrobeEmpty: false,
   chips: [],
   contextChips: {},
   loaded: false,
@@ -156,6 +160,7 @@ export function loadStylist(): Promise<void> {
           consent: t.consent,
           available: t.available,
           memory: t.memory,
+          wardrobeEmpty: t.wardrobe_empty ?? false,
           chips: t.chips,
           contextChips: t.context_chips ?? {},
           loaded: true,
@@ -194,6 +199,7 @@ export async function catchUpStylist(): Promise<void> {
         consent: t.consent,
         available: t.available,
         memory: t.memory,
+        wardrobeEmpty: t.wardrobe_empty ?? false,
         chips: t.chips,
         contextChips: t.context_chips ?? {},
       },
@@ -300,6 +306,8 @@ export async function flushStylist(): Promise<void> {
     const res = await sendStylistMessage(next.body);
     if (gen !== generation) return;
     const now = useStylist.getState();
+    // Быстрый вопрос отвечается сразу, без сокета.
+    if (res.answer.status === 'done') reportAppMetricaOnce('first_ask');
     patch(
       {
         messages: mergeMessages(now.messages, [res.question, res.answer]),
@@ -352,6 +360,8 @@ export function applyStylistAnswer(msg: StylistMessage): void {
   const st = useStylist.getState();
   const steps = { ...st.steps };
   delete steps[msg.id];
+  // SPEC-0-1, 1.6: первый вопрос Нити получил ответ — активация для трекеров, раз на устройство.
+  if (msg.status === 'done') reportAppMetricaOnce('first_ask');
   if (patch({ messages: mergeMessages(st.messages, [msg]), steps }, gen)) {
     // Лимит мог измениться — тихо перечитаем, и следующий из очереди уходит.
     void catchUpStylist();

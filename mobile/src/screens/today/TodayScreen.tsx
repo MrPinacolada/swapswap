@@ -64,6 +64,7 @@ import { onWsMessage } from '../../ws/socket';
 import { RevealVideo } from '../../components/onboarding2/RevealVideo';
 import { nativeVideo } from '../../lib/nativeVideo';
 import { ItemsGrid } from './ItemsGrid';
+import { NitAvatar } from '../../components/stylist/StylistParts';
 import { TodayLookSection } from './TodayLookSection';
 import { TodayNotQuiteSheet, type TodayMehReason } from './TodayNotQuiteSheet';
 import { TodayReactions } from './TodayReactions';
@@ -71,6 +72,8 @@ import { STRIP_H, TodayStrip2 } from './TodayStrip2';
 import { getOnboardingAlternatives } from '../../api/onboarding';
 import type { OnboardingAlternative } from '../../types/onboarding';
 import { openAccess as openAccessFor } from '../../lib/accessOpen';
+import { askPushPrimer } from '../../lib/pushPrimer';
+import { askItemParams } from '../../lib/stylist';
 
 const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 const POLL_MS = 8000;
@@ -131,6 +134,9 @@ export function placeLine(out: Pick<TodayOut, 'city' | 'weather'>): string {
   const cond = conditionLabel(out.weather.condition);
   return `${out.city} · ${cond ? `${temp}, ${cond}` : temp}`;
 }
+
+/** Пауза между «Нравится» и вопросом про утренний пуш: образ успевает проявиться. */
+const PRIMER_AFTER_LIKE_MS = 1800;
 
 export function TodayScreen() {
   // «Сегодня» всегда тёмное: светлые часы, пока вкладка на экране (компонент стековый, на уходе
@@ -375,6 +381,8 @@ export function TodayScreen() {
   }, [lookId, look?.kind, load]);
 
   const surfaceKind = look?.kind ?? 'daily';
+  const primerTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(primerTimer.current), []);
 
   const onLike = useCallback(async () => {
     if (lookId == null) return;
@@ -383,6 +391,15 @@ export function TodayScreen() {
     track('client:look_reaction', { kind: surfaceKind, reaction: 'like', surface: 'today' });
     try {
       await reactToLook(lookId, 'like');
+      // SPEC-0-1, 4.7 (G1): первая ценность получена — спрашиваем про утренний пуш. С задержкой,
+      // чтобы не перебить сам момент; после «Не очень» не спрашиваем. Шторка одна на всё время
+      // (`decidePrimer`); в этот заход строка «Утренний образ пушем?» молчит — два вопроса об одном.
+      clearTimeout(primerTimer.current);
+      primerTimer.current = setTimeout(() => {
+        void askPushPrimer('today_first_like').then((shown) => {
+          if (shown) setPushRowOn(false);
+        });
+      }, PRIMER_AFTER_LIKE_MS);
     } catch (e) {
       setReaction(null);
       showToast(
@@ -485,7 +502,8 @@ export function TodayScreen() {
   const heroLookId = wallHero ? data.wall?.hero_look_id ?? null : lookId;
   const heroDate = wallHero && data.wall?.hero_date ? dayMonth(data.wall.hero_date) : null;
   const heroLiked = data.wall?.hero_kind !== 'onboarding';
-  const canEarn = screen === 'wall' && data.wall?.can_earn === true;
+  // SPEC-2, шаг 5: стены у бесплатных нет; награда за новую свою вещь — на экране «из любимых».
+  const canEarn = (screen === 'wall' || screen === 'liked') && data.wall?.can_earn === true;
   // Розовый каркас 8а / 8в (холст `TodayMeh`, `TodayNoPhoto`; README: «8а, 8б, 8в — один каркас: розовая
   // заливка 0–720»): образ вещами, кремовый текст, без кадра на ней.
   const rose = !offline && (screen === 'no_photo' || screen === 'first_day_meh');
@@ -538,11 +556,13 @@ export function TodayScreen() {
     const back = data.wall?.next_at
       ? `Новые образы на тебе снова с ${dayMonth(data.wall.next_at)}.`
       : 'Новые образы на тебе в этом сроке закончились.';
+    // Бесплатной (образ на её фото раз в неделю): новая своя вещь даёт ещё один на этой неделе.
+    const earn = canEarn ? ' Сними свою вещь, и я примерю образ с ней на тебе уже на этой неделе.' : '';
     if (wallHero) {
       title = heroLiked ? 'Из любимых' : 'Твой первый образ';
-      body = `Образ на сегодня собран вещами, он внизу. ${back}`;
+      body = `Образ на сегодня собран вещами, он внизу. ${back}${earn}`;
     } else {
-      body = `Образ вещами. ${back}`;
+      body = `Образ вещами. ${back}${earn}`;
     }
   } else if (screen === 'wall' && wallHero) {
     // ux + impeccable 19.10: прошлый кадр под «Сегодня» без пояснения читается как сбой; первая
@@ -687,6 +707,20 @@ export function TodayScreen() {
       <View style={[styles.head, { top: insets.top + 6 }]} pointerEvents="box-none">
         {/* Дата и погода — в нижнем блоке (владелец 26.10): сверху на фото они ложились на лицо. */}
         <View style={styles.headText} />
+
+        {/* Д2б (SPEC-0-1, шаг 3): главный вопрос спроса — на кадре, в одну строку с профилем
+            (владелец 16.11). Без связи Нить не ответит. */}
+        {offline ? null : (
+          <Pressable
+            onPress={() => nav.navigate('Stylist', { entry: 'today_ask', pick: true })}
+            accessibilityRole="button"
+            accessibilityLabel="Спросить Нить, с чем носить"
+            style={({ pressed }) => [styles.askPill, pressed && styles.askPillPressed]}
+          >
+            <NitAvatar size={36} />
+            <Text style={styles.askPillText}>С чем носить?</Text>
+          </Pressable>
+        )}
 
         {screen === 'first_day' && heroUrl && !offline ? (
           <Pressable
@@ -962,6 +996,16 @@ export function TodayScreen() {
               ? () => nav.navigate('Stylist', { entry: 'today', context: { kind: 'look', id: lookId, label: 'Про образ на сегодня' } })
               : undefined
           }
+          onAsk={(how) =>
+            nav.navigate(
+              'Stylist',
+              how === 'pick'
+                ? { entry: 'today_ask', pick: true }
+                : how === 'tomorrow'
+                  ? { entry: 'today_ask', ask: { chip: { id: 'ask_tomorrow', label: 'Что надеть завтра' } } }
+                  : { entry: 'today_ask', focus: true },
+            )
+          }
           bottomInset={0}
         />
       ) : null}
@@ -1008,7 +1052,7 @@ export function TodayScreen() {
         ref={itemSheet}
         onChanged={() => void load()}
         onDeleted={() => void load()}
-        onAskNit={(it) => nav.navigate('Stylist', { entry: 'item', context: { kind: 'item', id: it.id, label: it.title ?? it.category_word ?? 'Твоя вещь' } })}
+        onAskNit={(it, how) => nav.navigate('Stylist', askItemParams(it, how))}
       />
       <ModelPhotoSheet ref={photoSheet} onSaved={() => void load()} onBack={() => undefined} />
       <CitySheet ref={citySheet} onDone={(picked) => (picked ? void load() : undefined)} />
@@ -1081,6 +1125,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Д2б: «С чем носить?» слева от профиля, зазор 8, как у «Поделиться».
+  askPill: {
+    marginRight: 8,
+    height: 44,
+    paddingLeft: 4,
+    paddingRight: 14,
+    borderRadius: 22,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(20,17,19,0.5)',
+  },
+  askPillPressed: { opacity: 0.8 },
+  askPillText: { fontFamily: font.semibold, fontSize: 14, lineHeight: 18, color: color.white },
   // Холст `TodayOffline`: тёмная пилюля по ширине текста под шапкой, а не полоса во всю ширину.
   banner: {
     position: 'absolute',

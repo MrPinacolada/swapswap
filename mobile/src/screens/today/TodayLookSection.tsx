@@ -9,8 +9,9 @@
  * «Из отмеченного» «вываливается из контекста»): строка над кнопкой связывает её с вещами выше.
  */
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { NitAvatar } from '../../components/stylist/StylistParts';
 import { Button } from '../../components/ui/Button';
 import { Img } from '../../components/ui/Img';
 import { formatEventDayTime } from '../../lib/eventTime';
@@ -35,7 +36,22 @@ interface Props {
   onAddOwn: () => void;
   /** Волна 4: «Спросить стилиста про образ» — Нить с этим образом контекстом. Нет — кнопки нет. */
   onAskNit?: () => void;
+  /** Д2а (SPEC-0-1, шаг 3): поле «Спроси, с чем носить…» и быстрые вопросы под образом. */
+  onAsk?: (how: 'field' | 'pick' | 'tomorrow') => void;
   bottomInset: number;
+}
+
+function AskChip({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      hitSlop={{ top: 2, bottom: 2 }}
+      style={({ pressed }) => [styles.askChip, pressed && styles.pressed]}
+    >
+      <Text style={styles.askChipText}>{label}</Text>
+    </Pressable>
+  );
 }
 
 export function TodayLookSection({
@@ -47,6 +63,7 @@ export function TodayLookSection({
   onShopProduct,
   onAddOwn,
   onAskNit,
+  onAsk,
   bottomInset,
 }: Props) {
   const items = (look?.look.items ?? []).map((li) => li.item);
@@ -143,8 +160,36 @@ export function TodayLookSection({
             style={styles.cta}
           />
         </View>
-      ) : onAskNit ? (
-        <Button label="Спросить стилиста про образ" icon="sparkles-outline" onPress={onAskNit} style={styles.ask} />
+      ) : null}
+      {onAsk ? (
+        <>
+          {/* Выглядит полем, работает кнопкой: печатают уже в Нити, где есть клавиатура и ответ. */}
+          <Pressable
+            onPress={() => onAsk('field')}
+            accessibilityRole="button"
+            accessibilityLabel="Спросить Нить"
+            style={({ pressed }) => [styles.askField, pressed && styles.pressed]}
+          >
+            <NitAvatar size={36} />
+            <Text style={styles.askFieldText} numberOfLines={1}>
+              Спроси, с чем носить…
+            </Text>
+            <View style={styles.askSend}>
+              <Text style={styles.askSendGlyph}>↑</Text>
+            </View>
+          </Pressable>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            accessibilityLabel="Быстрые вопросы"
+            style={styles.askChips}
+            contentContainerStyle={styles.askChipsContent}
+          >
+            {onAskNit ? <AskChip label="Про этот образ" onPress={onAskNit} /> : null}
+            <AskChip label="С чем носить вещь" onPress={() => onAsk('pick')} />
+            <AskChip label="Что надеть завтра" onPress={() => onAsk('tomorrow')} />
+          </ScrollView>
+        </>
       ) : null}
     </View>
   );
@@ -199,7 +244,41 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, minWidth: 0, gap: 1 },
   rowTitle: { fontFamily: font.semibold, fontSize: 16, lineHeight: 21, color: color.ink },
   rowSub: { fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
-  ask: { marginTop: 16 },
+  askField: {
+    marginTop: 16,
+    height: 56,
+    paddingLeft: 10,
+    paddingRight: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 28,
+    borderWidth: 1.5,
+    borderColor: color.line,
+    backgroundColor: color.surface,
+  },
+  askFieldText: { flex: 1, minWidth: 0, fontFamily: font.regular, fontSize: 16, lineHeight: 21, color: color.muted },
+  askSend: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: color.btnBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  askSendGlyph: { fontFamily: font.bold, fontSize: 19, lineHeight: 22, color: color.white },
+  // Ряд уходит под правый край панели (поле панели 24), как ряд подсказок в Нити.
+  askChips: { marginTop: 10, marginRight: -24 },
+  askChipsContent: { gap: 8, paddingRight: 24 },
+  askChip: {
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    backgroundColor: color.surfaceSunk,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  askChipText: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
   // Следующий шаг отделён от «почему так»: его строка про вещи выше, а не про погоду.
   // Своей линии нет: у последней строки вещи она уже снизу (без строки «почему» их было две, 23.10).
   next: { marginTop: 20 },

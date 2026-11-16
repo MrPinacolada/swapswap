@@ -61,13 +61,15 @@ class PlanLimits:
 
 
 LIMITS: Final[dict[str, PlanLimits]] = {
-    # 05 v5.3: 2 утра на ней (+1 за новую свою вещь, до 2), 1 примерка из магазина на всю жизнь
-    # (+1 за третью свою вещь), первый образ под знак отдельно, Нить 5 за 30 дней от регистрации.
-    # 12 кредитов — предохранитель на 4 утра при холодном кэше и запас на 2–3 вызова (BA 19.10).
+    # SPEC-2, шаг 5 (владелец 15–16.11.2026): образ на своём фото — один в местную неделю (+1 за
+    # новую свою вещь, раз в неделю; счёт штуками в `free_grants`, а не кредитами), две примерки из
+    # магазина за 30 дней (+1 с третьей своей вещи), образ под знак — разовая попытка, Нить 5 в
+    # сутки. До 16.11: 2 утра и 1 примерка на всю жизнь (05 v5.3).
+    # `look_credits` у бесплатных — только предохранитель расхода: стену ведёт недельный счёт.
     "free": PlanLimits(
         look_credits=12,
         new_item_credits=0,
-        tryon_credits=2,
+        tryon_credits=4,
         tryon_sign_credits=2,
         stylist_answers=5,
         video_per_period=0,
@@ -114,7 +116,9 @@ LIMITS: Final[dict[str, PlanLimits]] = {
 #: резерв новой вещи и примерки иначе врали бы на кнопке «осталось 2» в первую неделю).
 PACED_PARTS: Final = frozenset({"look"})
 #: Бесплатные разовые части, которые после первой оплаты не возвращаются (волна 6, 1.4; PM M9).
-ONE_TIME_FREE_PARTS: Final = frozenset({"tryon", "tryon_sign"})
+#: С 16.11.2026 только образ под знак: примерки бесплатных стали окном 30 дней, и бывшая платящая
+#: после конца срока возвращается на бесплатный тариф целиком (SPEC-2, шаг 5, D7).
+ONE_TIME_FREE_PARTS: Final = frozenset({"tryon_sign"})
 
 
 @dataclass(frozen=True)
@@ -176,6 +180,9 @@ def period_key(
         return f"d{stylist_day(city, now):%Y%m%d}"
     if part == "mood":
         return f"r90-{_window_index(registered_at, now, 90)}"
+    if part == "tryon":
+        # Две примерки за 30 дней от регистрации (SPEC-2, шаг 5); до 16.11 — `life`.
+        return f"r30-{_window_index(registered_at, now, 30)}"
     return LIFE
 
 
@@ -186,7 +193,7 @@ def _window_index(registered_at: datetime, now: datetime, days: int) -> int:
 def free_allowance(part: str, *, own_items_added: int, paid_ever: bool = False) -> int:
     """Потолки бесплатного тарифа с ростом от своих вещей (05 §4; BA 19.10). После первой оплаты
     разовые части (примерка, образ под знак) — 0: срок кончился, а бесплатная примерка не
-    возвращается (волна 6, 1.4)."""
+    возвращается (волна 6, 1.4). С 16.11.2026 разовым остался только образ под знак."""
     base = LIMITS["free"]
     if paid_ever and part in ONE_TIME_FREE_PARTS:
         return 0
@@ -199,13 +206,33 @@ def free_allowance(part: str, *, own_items_added: int, paid_ever: bool = False) 
     return 0
 
 
-#: Сколько утр сверху дают новые свои вещи у бесплатных (+1 за вещь).
-OWN_ITEM_OPENINGS_MAX = 2
+#: Образов на своём фото у бесплатных в местную неделю и наград за новую свою вещь сверху
+#: (SPEC-2, шаг 5; владелец 16.11.2026: «делаем один образ»). Счёт — `free_grants.week_look`.
+FREE_LOOKS_PER_WEEK: Final = 1
+FREE_LOOK_BONUS_PER_WEEK: Final = 1
 
 
-def free_openings(own_items_added: int) -> int:
-    """Утра «образ на ней» у бесплатных: 2 + 1 за каждую новую свою вещь, до 2 сверху."""
-    return 2 + min(own_items_added, OWN_ITEM_OPENINGS_MAX)
+def look_week(city: str | None, now: datetime) -> str:
+    """Метка местной ISO-недели (`2026-W47`): понедельник–воскресенье по городу профиля, без
+    города — по Москве. Через `isocalendar`: у 2026 года есть 53-я неделя."""
+    return week_of(geo.local_day(city, now))
+
+
+def week_of(day: date) -> str:
+    iso = day.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def look_week_next(city: str | None, now: datetime) -> date:
+    """Ближайший местный понедельник: когда у бесплатной снова будет образ на своём фото."""
+    today = geo.local_day(city, now)
+    return today + timedelta(days=7 - today.weekday())
+
+
+def tryon_window_end(registered_at: datetime, now: datetime) -> datetime:
+    """Конец текущего 30-дневного окна бесплатных примерок (`r30-<n>`): с этого момента они снова
+    есть (SPEC-2, шаг 6 — дата на шторке исчерпания)."""
+    return registered_at + timedelta(days=30 * (_window_index(registered_at, now, 30) + 1))
 
 
 def total_credits(state: PlanState, part: str, *, own_items_added: int) -> int:

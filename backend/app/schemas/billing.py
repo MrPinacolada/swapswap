@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -53,22 +53,27 @@ class BillingCatalogOut(BaseModel):
     periods: list[PeriodProductOut] = []
 
 
+#: Поводы экрана доступа и оплаты — ЕДИНСТВЕННЫЙ список (SPEC-0-1, 1.2): стена, кончились
+#: примерки, видео недели, плашка конца срока, профиль; мудборд, Нить и Шкаф без остатка (D-189).
+#: `access.OFFER_TRIGGERS` и схемы событий в `analytics` берут его отсюда, своих копий нет.
+OfferTrigger = Literal[
+    "wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"
+]
+OFFER_TRIGGERS: Final[tuple[str, ...]] = get_args(OfferTrigger)
+
+
 class PaymentCreateIn(BaseModel):
     product_key: str
     channel: Literal["app", "landing", "bot"] = "app"  # аналитика воронки
     #: Повод экрана оплаты в приложении (волна 6, 2.4) — в `access_payment_created` (сверка 26.10,
     #: раздел E). Сайт и старые клиенты его не шлют.
-    trigger: (
-        Literal["wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"]
-        | None
-    ) = None
+    trigger: OfferTrigger | None = None
 
     @field_validator("trigger", mode="before")
     @classmethod
     def _known_trigger(cls, v: object) -> object:
         # Повод из будущей сборки — «не знаем», а не 422 на оплате (как `ShopOutIn.entry`).
-        known = ("wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe")
-        return v if v in known else None
+        return v if v in OFFER_TRIGGERS else None
 
 
 class PaymentCreateOut(BaseModel):
@@ -79,11 +84,6 @@ class PaymentCreateOut(BaseModel):
 class BalanceOut(BaseModel):
     balance: int  # TRYON
     look_balance: int
-
-
-OfferTrigger = Literal[
-    "wall", "tryon_out", "video", "ending", "profile", "mood", "stylist", "wardrobe"
-]
 
 
 class BotOfferIn(BaseModel):

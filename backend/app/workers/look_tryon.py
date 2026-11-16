@@ -21,14 +21,15 @@ import contextlib
 import json
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db import SessionFactory
 from app.core.redis import redis as _budget_redis
 from app.models.enums import CreditWallet
@@ -50,7 +51,7 @@ from app.services import (
 )
 from app.services.look_tryon import inflight_key
 from app.services.storage import StorageProvider, storage_key
-from app.services.tryon import make_tryon_provider
+from app.services.tryon import AGENT_MAX_GARMENTS, make_tryon_provider
 from app.ws.manager import manager
 
 _log = logging.getLogger("swap.look_tryon")
@@ -540,8 +541,13 @@ async def _count_opening(user_id: int, look_id: int) -> None:
                 return
             if (await entitlements.plan_of(session, user.id)).plan != "free":
                 return
-            await free_grants.bump_opening(
-                session, settings, phone=user.phone, day=look.daily_on.isoformat()
+            # SPEC-2, шаг 5: образ на своём фото — один в местную неделю; неделя — по дню образа.
+            await free_grants.bump_week_look(
+                session,
+                settings,
+                phone=user.phone,
+                week=entitlements.week_of(look.daily_on),
+                day=look.daily_on.isoformat(),
             )
     except Exception:  # noqa: BLE001
         _log.warning("daily look opening not counted user=%s look=%s", user_id, look_id)
@@ -560,6 +566,127 @@ async def _set_render_state(
             .where(Look.id == look_id, Look.user_id == user_id)
             .values(render_state=state)
         )
+
+
+@dataclass(frozen=True)
+class _AgentOutcome:
+    """Чем кончилась попытка собрать образ одним запросом (SPEC-2, шаг 11)."""
+
+    #: Готовый кадр; `None` — не пробовали или не вышло.
+    frame: bytes | None = None
+    #: Бюджет тарифа за этот образ уже взят.
+    charged: bool = False
+    #: Согласие отозвано или фото удалено: дальше не идём вовсе.
+    stale: bool = False
+    body_gone: bool = False
+    #: На новый способ не хватило бюджета — на цепочку не хватит тем более.
+    out_of_budget: bool = False
+
+    @property
+    def stop(self) -> bool:
+        return self.frame is not None or self.stale or self.out_of_budget
+
+
+_AGENT_MODEL = "agent-images"
+
+
+async def _agent_look(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    provider: Any,
+    settings: Settings,
+    *,
+    user_id: int,
+    look_id: int,
+    body_key: str,
+    steps: list[dict[str, Any]],
+    base: bytes,
+    base_mime: str,
+    dressed: bool,
+    generation_mode: str | None,
+    kind: str,
+    funding: str,
+    usage_part: str,
+    budget_ctx: dict[str, Any] | None,
+) -> _AgentOutcome:
+    """Образ одним запросом `/v1/agent/images` вместо цепочки. Пробуем, когда путь включён
+    (`TRYON_LOOK_MODE=agent`), вещей осталось хотя бы две (одну `tryon-max` надевает надёжнее) и
+    цена режима известна. Порядок тот же, что у шага цепочки: согласие → вещи → бюджет → строка
+    расхода → провайдер. Любой сбой провайдера — пустой исход, образ уходит в цепочку."""
+    credits = fashn_credits.agent_credits(generation_mode, settings)
+    run_look = getattr(provider, "run_look", None)
+    if (
+        settings.tryon_look_mode != "agent"
+        or credits is None
+        or run_look is None
+        or not 2 <= len(steps) <= AGENT_MAX_GARMENTS
+    ):
+        return _AgentOutcome()
+    if not await _render_still_permitted(sm, user_id, body_key):
+        return _AgentOutcome(stale=True)
+    if await _body_forgotten(body_key):
+        return _AgentOutcome(stale=True, body_gone=True)
+    garments: list[tuple[bytes, str, str]] = []
+    for step in steps:
+        try:
+            data = await storage.get(str(step["garment_key"]))
+        except Exception:  # noqa: BLE001 — вещь удалили: цепочка разберётся сама, как раньше
+            return _AgentOutcome()
+        garments.append((data, _mime_for_key(str(step["garment_key"])), str(step["slot"])))
+    charged = False
+    if budget_ctx is not None:
+        try:
+            await budget.take(
+                _budget_redis,
+                sm,
+                user_id=user_id,
+                period_key=str(budget_ctx["period_key"]),
+                part=str(budget_ctx["part"]),
+                credits=credits,
+                allowance=int(budget_ctx["allowance"]),
+                expire_at=datetime.fromisoformat(str(budget_ctx["expire_at"])),
+            )
+        except budget.BudgetExceeded:
+            return _AgentOutcome(out_of_budget=True)
+        charged = True
+    with contextlib.suppress(Exception):
+        await manager.send_to_user(
+            user_id,
+            {
+                "type": "look:tryon_step",
+                "look_id": look_id,
+                "step": 1,
+                "total": 1,
+                "slot": str(steps[-1]["slot"]),
+            },
+        )
+    await _record_usage(
+        sm,
+        kind=kind,
+        user_id=user_id,
+        look_id=look_id,
+        calls=1,
+        credits_per_call=credits,
+        model=_AGENT_MODEL,
+        funding="budget" if budget_ctx else funding,
+        part=str(budget_ctx["part"]) if budget_ctx else usage_part,
+        plan=str(budget_ctx["plan"]) if budget_ctx else None,
+        period_key=str(budget_ctx["period_key"]) if budget_ctx else None,
+    )
+    try:
+        frame = await run_look(
+            model=base,
+            model_mime=base_mime,
+            garments=garments,
+            dressed=dressed,
+            generation_mode=generation_mode,
+        )
+    except Exception:  # noqa: BLE001 — экспериментальный способ отказал: запасной ход, цепочка
+        _log.warning("look_tryon agent failed user=%s look=%s → chain", user_id, look_id)
+        await _breaker_note(ok=False, user_id=user_id)
+        return _AgentOutcome(charged=charged)
+    await _breaker_note(ok=True, user_id=user_id)
+    return _AgentOutcome(frame=frame, charged=charged)
 
 
 async def _process_look_tryon(
@@ -673,9 +800,58 @@ async def _process_look_tryon(
             cache_hit_steps, frame = hit
             model_bytes, model_mime = frame, _result_meta(frame)[1]
             done_steps = cache_hit_steps
+        # Образ одним запросом (SPEC-2, шаг 11): все недостающие вещи сразу, одна цена за образ.
+        # Не вышло — тот же образ идёт цепочкой ниже, как раньше.
+        agent = await _agent_look(
+            sm,
+            storage,
+            provider,
+            settings,
+            user_id=user_id,
+            look_id=look_id,
+            body_key=body_key,
+            steps=plan[cache_hit_steps:],
+            base=model_bytes,
+            base_mime=model_mime,
+            dressed=cache_hit_steps > 0,
+            generation_mode=generation_mode,
+            kind=kind,
+            funding=funding,
+            usage_part=usage_part,
+            budget_ctx=budget_ctx,
+        )
+        if agent.frame is not None:
+            model_bytes, model_mime = agent.frame, _result_meta(agent.frame)[1]
+            done_steps = total
+            if cache_write:
+                ext, ctype = _result_meta(agent.frame)
+                await render_cache.store(
+                    sm,
+                    storage,
+                    user_id=user_id,
+                    body=body_sha,
+                    model_id=settings.tryon_model_id,
+                    mode=mode,
+                    prefix=prefixes[total - 1],
+                    item_ids=[sid[0] for sid in step_ids],
+                    frame=agent.frame,
+                    ext=ext,
+                    content_type=ctype,
+                    own_photo=own_photo,
+                    body_key=body_key,
+                )
+        if agent.charged:
+            # Бюджет за этот образ уже взят новым способом: запасная цепочка его второй раз не
+            # берёт, её вызовы идут в журнал как `incl` — отчёт о деньгах их видит.
+            run_charged = True
+            funding = "incl"
+        stale = agent.stale
+        body_gone = agent.body_gone
+        if agent.out_of_budget:
+            failed_slot = str(plan[cache_hit_steps]["slot"])
         for i, step in enumerate(plan):
-            if i < cache_hit_steps:
-                continue  # шаг уже нарисован и лежит в кэше — в fashn не ходим, не платим
+            if i < cache_hit_steps or agent.stop:
+                continue  # шаг уже нарисован (кэш, образ одним запросом) или цепочке идти нельзя
             # Согласие под СВОИМ фото отозвали, пока цепочка шла — дальше платить и передавать
             # за границу не за что (§3.3, D-122). Проверка перед КАЖДЫМ шагом, включая первый:
             # задача могла пролежать в отложенной очереди минуты (`run_daily_look_render`,
@@ -718,7 +894,7 @@ async def _process_look_tryon(
                 failed_slot = str(step["slot"])
                 garment_gone = True
                 break
-            if budget_ctx is not None and not run_charged:
+            if budget_ctx is not None and not run_charged and not agent.charged:
                 # Списание из бюджета — после того как вещь прочитана и перед провайдером: шаг,
                 # не дошедший до провайдера, бюджет не тратит. Не влезло — цепочка стоп, кадр
                 # частичный; API до постановки проверяет «хватит ли на вызов», так что это гонка.
@@ -736,7 +912,9 @@ async def _process_look_tryon(
                 except budget.BudgetExceeded:
                     failed_slot = str(step["slot"])
                     break
-            run_charged = budget_ctx is not None and bool(budget_ctx.get("per_run"))
+            run_charged = agent.charged or (
+                budget_ctx is not None and bool(budget_ctx.get("per_run"))
+            )
             calls_made += 1
             if await _record_usage(
                 sm,
@@ -1233,7 +1411,9 @@ async def run_tryon_saved(
             # когда вернётся (`pending`; ux-гейт волны 3, п. 4; гейт tester 21.10, M-9).
             fail_push=False,
         )
-        await _after_tryon_saved(sm, user_id, look_id, surface, product_id, bool(charge))
+        await _after_tryon_saved(
+            sm, ctx["storage"], user_id, look_id, surface, product_id, bool(charge)
+        )
     finally:
         if redis is not None:
             with contextlib.suppress(Exception):
@@ -1250,6 +1430,7 @@ async def run_tryon_saved(
 
 async def _after_tryon_saved(
     sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
     user_id: int,
     look_id: int,
     surface: str,
@@ -1282,6 +1463,59 @@ async def _after_tryon_saved(
             )
     except Exception:  # noqa: BLE001
         _log.warning("tryon_saved: after-hook failed user=%s look=%s", user_id, look_id)
+    if surface == "stylist":
+        await _after_stylist_look(sm, storage, user_id, look_id)
+
+
+async def _after_stylist_look(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, user_id: int, look_id: int
+) -> None:
+    """Образ Нити «На мне» (SPEC-2, шаг 12): готовый кадр тратит бесплатной образ недели (тот же
+    счёт, что у образа дня), а ответ с новым состоянием плитки уходит в сокет тем же событием, что
+    сам ответ, — клиент просто заменяет сообщение. Сбой здесь готовый кадр не роняет."""
+    from app.models.new_accent import StylistMessage
+    from app.services.stylist import thread as stylist_thread
+
+    settings = get_settings()
+    try:
+        async with sm() as session, session.begin():
+            user = await session.get(User, user_id)
+            look = await session.get(Look, look_id)
+            if user is None or look is None or look.user_id != user_id:
+                return
+            ready = look.tryon_result_key is not None
+            if ready and (await entitlements.plan_of(session, user.id)).plan == "free":
+                day = today_service_day(user, settings)
+                await free_grants.bump_week_look(
+                    session,
+                    settings,
+                    phone=user.phone,
+                    week=entitlements.week_of(day),
+                    day=f"{day.isoformat()}:nit:{look_id}",
+                )
+            parts = (look.client_req_id or "").split(":")
+            if len(parts) != 3 or parts[0] != "nit":
+                return
+            row = await session.scalar(
+                select(StylistMessage).where(
+                    StylistMessage.id == int(parts[1]), StylistMessage.user_id == user_id
+                )
+            )
+            if row is None:
+                return
+            read = (await stylist_thread.read_messages(session, storage, user_id, [row]))[0]
+        with contextlib.suppress(Exception):
+            await manager.send_to_user(
+                user_id, {"type": "stylist:answer", "message": read.model_dump(mode="json")}
+            )
+    except Exception:  # noqa: BLE001
+        _log.warning("stylist look on-me: after-hook failed user=%s look=%s", user_id, look_id)
+
+
+def today_service_day(user: User, settings: Settings) -> date:
+    from app.services import today_service
+
+    return today_service.today_of(user, settings, datetime.now(UTC))
 
 
 #: Чем оплачен запуск — для свипа зависших (у `Look` колонки под это нет): `{charge, budget_ctx}`.

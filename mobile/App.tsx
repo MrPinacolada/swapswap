@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { PHOSPHOR_FONT } from './src/lib/phosphor';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
+import { LimitSheetHost } from './src/components/limit/LimitSheetHost';
 import { PushPrimerHost } from './src/components/push/PushPrimerHost';
 import { ReferralConfirmHost } from './src/components/referral/ReferralConfirmHost';
 import { OtaReloadHost } from './src/components/update/OtaReloadHost';
@@ -161,6 +162,9 @@ export default function App() {
                   разных экранах: публикация первой вещи уводит в «Мои вещи», первая заявка живёт в
                   «Избранном». Внутри экрана его было не достать из чужого флоу. */}
               <PushPrimerHost />
+              {/* SPEC-2, шаг 6: шторка исчерпания примерки и образа на фото. Сосед навигатора: её
+                  зовут лента, конструктор и Нить (`openLimit` в `lib/paywall.ts`). */}
+              <LimitSheetHost />
               {/* D-132: «Тебя пригласила N» при первом запуске после верификации. Сосед
                   навигатора по той же причине, что и праймер: вопрос догоняет человека там, где
                   он оказался после входа. Молчание ответом не считается — см. сам хост. */}

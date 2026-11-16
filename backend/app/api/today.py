@@ -12,6 +12,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import wardrobe as wardrobe_api
 from app.api.deps import (
@@ -23,11 +24,12 @@ from app.api.deps import (
     StorageDep,
     get_weather_provider,
 )
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.ratelimit import Window, enforce
 from app.models.enums import LookSlot
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.user import User
 from app.schemas.today import (
     PushRowIn,
     TodayAlternative,
@@ -39,6 +41,7 @@ from app.schemas.today import (
 )
 from app.services import (
     entitlements,
+    free_grants,
     geo,
     look_render,
     look_service,
@@ -54,6 +57,14 @@ from app.services.tryon_video import MEDIA_TTL_SEC
 from app.services.weather import WeatherProvider
 
 router = APIRouter(prefix="/today", tags=["today"])
+
+
+async def _can_earn_look(session: AsyncSession, settings: Settings, user: User) -> bool:
+    if (await entitlements.plan_of(session, user.id)).plan != "free":
+        return False
+    week = entitlements.look_week(user.city, entitlements.now_utc())
+    _used, bonus = await free_grants.week_look(session, settings, phone=user.phone, week=week)
+    return bonus < entitlements.FREE_LOOK_BONUS_PER_WEEK
 
 
 @router.post("", response_model=TodayOut)
@@ -135,9 +146,9 @@ async def open_today(
             hero_kind=None
             if hero is None
             else ("onboarding" if hero.kind == "onboarding" else "liked"),
-            # Своя вещь даёт утро только бесплатным; у платной упор — в бюджет недели.
-            can_earn=st.screen == "wall"
-            and (user.own_items_added or 0) < entitlements.OWN_ITEM_OPENINGS_MAX,
+            # Новая своя вещь даёт бесплатной ещё один образ на фото на этой неделе, раз в неделю
+            # (SPEC-2, шаг 5); у платной упор — в бюджет недели.
+            can_earn=await _can_earn_look(session, settings, user),
             next_at=st.budget_next_at,
         )
     return TodayOut(

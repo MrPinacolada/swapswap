@@ -21,6 +21,7 @@ import ipaddress
 import logging
 import socket
 import time
+from collections.abc import Sequence
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -116,6 +117,42 @@ class TryOnProvider(Protocol):
     ) -> bytes: ...
 
 
+#: Образ одним запросом (SPEC-2, шаг 11). Запрос синхронный и идёт 45–60 с (прогон 16.11), поэтому
+#: свой запас времени, а не `tryon_timeout_sec` цепочки. Константа, а не env: это свойство способа.
+AGENT_TIMEOUT_SEC = 150
+#: Сколько вещей берём за раз: у fashn до шести картинок на запрос, одна из них — человек.
+AGENT_MAX_GARMENTS = 5
+_AGENT_ORDINALS = ("second", "third", "fourth", "fifth", "sixth")
+#: Слово вещи в задании — только из закрытого списка по слоту: ни названий из фида, ни текста
+#: человека в запрос не попадает.
+AGENT_SLOT_WORD = {
+    "TOP": "top",
+    "BOTTOM": "bottoms",
+    "DRESS": "dress",
+    "OUTERWEAR": "outerwear",
+}
+
+
+def agent_prompt(slots: Sequence[str], *, dressed: bool) -> str:
+    """Задание для `/v1/agent/images`: человек на первой картинке, вещи на следующих. `dressed` —
+    на первой картинке она уже в части образа (кадр из кэша цепочки): эти вещи не трогать."""
+    parts = [
+        f"the {AGENT_SLOT_WORD.get(slot, 'garment')} from the {_AGENT_ORDINALS[i]} image"
+        for i, slot in enumerate(slots)
+    ]
+    keep = (
+        "Keep everything she is already wearing and add these garments on top. " if dressed else ""
+    )
+    return (
+        "Virtual try-on. Dress the woman in the first image in: "
+        + ", ".join(parts)
+        + ". All listed garments must be worn together in one final image. "
+        + keep
+        + "Keep her face, hair, body shape, pose, framing and background exactly as in the first "
+        "image. Do not add other clothes or accessories. Return exactly one final image."
+    )
+
+
 class StubTryOnProvider:
     """Echo the garment image (dev/test default + prod kill-switch). No foreign call, no spend —
     the mobile flow renders SOMETHING so the loop is testable without fashn credits."""
@@ -131,6 +168,17 @@ class StubTryOnProvider:
         generation_mode: str | None = None,
     ) -> bytes:
         return garment
+
+    async def run_look(
+        self,
+        *,
+        model: bytes,
+        model_mime: str,
+        garments: Sequence[tuple[bytes, str, str]],
+        dressed: bool = False,
+        generation_mode: str | None = None,
+    ) -> bytes:
+        return garments[-1][0]
 
 
 class FashnTryOnProvider:
@@ -267,6 +315,64 @@ class FashnTryOnProvider:
                 _log.warning("tryon: fashn output fetch failed: %s", exc)
                 raise TryOnError() from exc
 
+    async def run_look(
+        self,
+        *,
+        model: bytes,
+        model_mime: str,
+        garments: Sequence[tuple[bytes, str, str]],
+        dressed: bool = False,
+        generation_mode: str | None = None,
+    ) -> bytes:
+        """Образ целиком одним запросом `/v1/agent/images` (SPEC-2, шаг 11): человек и до
+        `AGENT_MAX_GARMENTS` вещей, каждая — `(байты, mime, слот)`. Любой отказ, пустой ответ или
+        тайм-аут — `TryOnError`: вызывающий уходит в цепочку `run`. Способ у fashn помечен
+        экспериментальным, поэтому форма ответа проверяется строго, а не «как получится»."""
+        if not garments or len(garments) > AGENT_MAX_GARMENTS:
+            raise TryOnError()
+        body = {
+            "prompt": agent_prompt([slot for _b, _m, slot in garments], dressed=dressed),
+            "images": [self._data_url(model, model_mime)]
+            + [self._data_url(data, mime) for data, mime, _slot in garments],
+            "generation_mode": generation_mode or self._generation_mode,
+            "resolution": self._resolution,
+        }
+        async with foreign_client(AGENT_TIMEOUT_SEC, follow_redirects=False) as client:
+            try:
+                resp = await client.post(
+                    f"{self._endpoint}/v1/agent/images", headers=self._headers(), json=body
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except httpx.HTTPStatusError as exc:
+                _log.warning(
+                    "tryon: fashn agent failed: HTTP %s body=%.200s",
+                    exc.response.status_code,
+                    exc.response.text,
+                )
+                raise TryOnError() from exc
+            except Exception as exc:  # noqa: BLE001 — транспорт или не JSON → запасной ход
+                _log.warning("tryon: fashn agent failed: %s", exc)
+                raise TryOnError() from exc
+            output_url = _agent_output(data)
+            if output_url is None:
+                _log.warning(
+                    "tryon: fashn agent returned no image: status=%s error=%.200s",
+                    data.get("status") if isinstance(data, dict) else None,
+                    data.get("error") if isinstance(data, dict) else None,
+                )
+                raise TryOnError()
+            used = data.get("credits_used")
+            _log.info("tryon: fashn agent ok garments=%s credits_used=%s", len(garments), used)
+            await _assert_safe_output_url(output_url)
+            try:
+                img = await client.get(output_url)
+                img.raise_for_status()
+                return img.content
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("tryon: fashn agent output fetch failed: %s", exc)
+                raise TryOnError() from exc
+
     async def _poll_until_done(self, client: httpx.AsyncClient, job_id: str) -> str:
         """Poll /v1/status/{id} until completed (return the first output URL) or a terminal
         failure / our own deadline (raise). The httpx client timeout bounds each request; this
@@ -310,6 +416,23 @@ class FashnTryOnProvider:
             last_status,
         )
         raise TryOnError("Примерка заняла слишком долго. Попробуй ещё раз.")
+
+
+def _agent_output(data: object) -> str | None:
+    """Ссылка на готовую картинку из ответа `/v1/agent/images`: последняя завершённая операция с
+    результатом. Ответ не завершён или картинки нет — `None`."""
+    if not isinstance(data, dict) or data.get("status") != "completed":
+        return None
+    preds = data.get("predictions")
+    if not isinstance(preds, list):
+        return None
+    for pred in reversed(preds):
+        if not isinstance(pred, dict) or pred.get("status") != "completed":
+            continue
+        results = pred.get("results")
+        if isinstance(results, list) and results and isinstance(results[-1], str):
+            return results[-1]
+    return None
 
 
 def make_tryon_provider(settings: Settings) -> TryOnProvider:

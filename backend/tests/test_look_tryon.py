@@ -511,8 +511,10 @@ async def _set_used(sm: async_sessionmaker, uid: int, used: int) -> None:
 
 @pytest.mark.asyncio
 async def test_worker_full_chain_charges(
-    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Тест про цепочку `tryon-max`: путь по умолчанию теперь образ одним запросом (SPEC-2, шаг 11).
+    monkeypatch.setattr(get_settings(), "tryon_look_mode", "chain")
     uid = await _seed_worker_user(sm)
     look_id = await _bare_look(sm, uid)
     await _set_used(sm, uid, 1)  # эндпоинт уже зарезервировал
@@ -1306,6 +1308,8 @@ async def test_look_costs_one_tryon_however_many_garments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Три вещи, три вызова fashn: из бюджета одна примерка, расход в журнале весь."""
+    # Тест про цепочку `tryon-max`: путь по умолчанию теперь образ одним запросом (SPEC-2, шаг 11).
+    monkeypatch.setattr(get_settings(), "tryon_look_mode", "chain")
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
     monkeypatch.setattr(look_tryon_worker, "_budget_redis", r)
     uid = await _seed_worker_user(sm)
@@ -1339,6 +1343,53 @@ async def test_look_costs_one_tryon_however_many_garments(
         assert await budget.spent_in_db(s, user_id=uid, period_key=period, part="tryon") == cpc
         rows = (await s.scalars(select(FeatureUsage).where(FeatureUsage.ref_id == look_id))).all()
     assert sorted(u.funding or "" for u in rows) == ["budget", "incl", "incl"]
+    await r.delete(budget.budget_key(uid, period, "tryon"))
+    await r.aclose()
+
+
+async def test_look_in_one_request_takes_its_real_price_from_the_budget(
+    sm: async_sessionmaker,
+    ws_events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Образ одним запросом (SPEC-2, шаг 11): один вызов, из бюджета берётся его настоящая цена,
+    а не цена шага цепочки; второй раз за образ бюджет не трогается."""
+    assert get_settings().tryon_look_mode == "agent"
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    monkeypatch.setattr(look_tryon_worker, "_budget_redis", r)
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body-bytes"
+    for slot in ("BOTTOM", "TOP", "OUTERWEAR"):
+        storage.store[f"garment-{slot}"] = slot.encode()
+    period = f"t-{uid}"
+    cpc = fashn_credits.credits_for(None, get_settings())
+    ctx = {
+        "part": "tryon",
+        "period_key": period,
+        "plan": "free",
+        "allowance": cpc,  # хватает ровно на одну примерку
+        "expire_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "per_run": True,
+    }
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP", "OUTERWEAR"),
+        charge=look_tryon_worker.BUDGET_CHARGE,
+        budget_ctx=ctx,
+    )
+    assert [e["type"] for e in ws_events][-1] == "look:tryon_done"
+    async with sm() as s:
+        assert await budget.spent_in_db(s, user_id=uid, period_key=period, part="tryon") == 1
+        rows = (await s.scalars(select(FeatureUsage).where(FeatureUsage.ref_id == look_id))).all()
+    assert [(u.funding, u.model, u.calls, u.credits) for u in rows] == [
+        ("budget", "agent-images", 1, 1)
+    ]
     await r.delete(budget.budget_key(uid, period, "tryon"))
     await r.aclose()
 

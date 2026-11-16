@@ -19,6 +19,7 @@ from app.api.deps import (
     SessionmakerDep,
     StorageDep,
     StylistAnswerEnqueueDep,
+    TryonSavedEnqueueDep,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -37,7 +38,7 @@ from app.schemas.stylist import (
 )
 from app.services import consent_gate, ops_notify, style_service
 from app.services.images import process_image_full_async, read_upload_capped
-from app.services.stylist import reactions, reports, thread
+from app.services.stylist import on_me, reactions, reports, thread
 
 _log = logging.getLogger(__name__)
 
@@ -239,6 +240,48 @@ async def unmeh_look(
     look = await _look_read(session, storage, user.id, answer_id, n)
     await session.commit()
     return StylistReactionRead(look=look)
+
+
+#: Сколько запусков «На мне» в минуту: кнопок на экране несколько, а отрисовка одна за раз.
+ON_ME_PER_MIN = 6
+
+
+@router.post(
+    "/messages/{answer_id}/looks/{n}/on-me",
+    response_model=StylistReactionRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def look_on_me(
+    answer_id: int,
+    n: int,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    enqueue: TryonSavedEnqueueDep,
+    enqueue_bg: BgRemovalEnqueueDep,
+) -> StylistReactionRead:
+    """«На мне» (SPEC-2, шаг 12): образ из ответа рисуется на её фигуре; готовый кадр приходит
+    тем же событием сокета, что ответ. 402 `stylist_on_me_limit` — образов на фото сейчас нет,
+    409 `model_required` — нет ни фото, ни фигуры. Повтор по тому же образу ничего не ставит."""
+    await enforce(redis, [Window(f"rl:stylist:on_me:{user.id}", ON_ME_PER_MIN, 60)])
+    added = await on_me.start(
+        session,
+        redis,
+        sm,
+        storage,
+        get_settings(),
+        enqueue,
+        user=user,
+        answer_id=answer_id,
+        n=n,
+    )
+    look = await _look_read(session, storage, user.id, answer_id, n)
+    for wid in added:
+        with contextlib.suppress(Exception):
+            await enqueue_bg(wid)
+    return StylistReactionRead(look=look, not_added=[])
 
 
 @router.post(

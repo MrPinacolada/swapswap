@@ -53,6 +53,12 @@ export const AboutSheet = forwardRef<BottomSheetModal, Props>(function AboutShee
           Не оцениваю фигуру и не советую про питание и здоровье. Вещи из магазинов показываю только как
           недостающие к твоим.
         </Text>
+        {/* SPEC-0-1, 4.6 (A8): короткая справка «почему закончилось и когда снова»; чисел нет. */}
+        <Text style={[styles.h, styles.h2]}>Сколько ответов в день</Text>
+        <Text style={styles.p}>
+          Живые ответы считаются за сутки по времени твоего города, без города по Москве, и возвращаются в
+          полночь. Быстрые вопросы работают всегда. С доступом ответов больше.
+        </Text>
         <View style={styles.links}>
           <Pressable onPress={onHowItWorks} accessibilityRole="link" style={styles.link}>
             <Text style={styles.linkText}>Как работают подборки</Text>

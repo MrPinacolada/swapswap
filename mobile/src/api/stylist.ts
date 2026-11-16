@@ -48,6 +48,11 @@ export function likeStylistLook(answerId: number, n: number): Promise<StylistRea
   return api<StylistReactionResult>(`/stylist/messages/${answerId}/looks/${n}/like`, { method: 'POST' });
 }
 
+/** «На мне»: образ ответа рисуется на её фигуре; готовый кадр приходит событием `stylist:answer`. */
+export function onMeStylistLook(answerId: number, n: number): Promise<StylistReactionResult> {
+  return api<StylistReactionResult>(`/stylist/messages/${answerId}/looks/${n}/on-me`, { method: 'POST' });
+}
+
 export function unlikeStylistLook(answerId: number, n: number): Promise<StylistReactionResult> {
   return api<StylistReactionResult>(`/stylist/messages/${answerId}/looks/${n}/like`, { method: 'DELETE' });
 }

@@ -20,6 +20,14 @@ export interface Features {
   look_next_at: string | null;
   /** Бесплатные утра «образ на ней»; у платных — `null`. */
   on_me_openings_left: number | null;
+  /** Когда у бесплатной снова будет образ на своём фото (местный понедельник, `YYYY-MM-DD`);
+   *  есть, только когда на этой неделе он уже был (SPEC-2, шаг 5). */
+  look_on_me_next_at?: string | null;
+  /** Бесплатная ещё не взяла награду недели: новая своя вещь даст образ на фото на этой неделе
+   *  (ссылка «Снять вещь» на шторке исчерпания, SPEC-2, шаг 6). */
+  look_bonus_open?: boolean;
+  /** Когда у бесплатной снова будут примерки (ISO, UTC); есть, только когда их не осталось. */
+  tryon_next_at?: string | null;
   /** Пора показать стену. */
   wall: boolean;
   /** Последнее бесплатное утро — вечером накануне предупреждение. */
@@ -31,6 +39,9 @@ export interface Features {
   tryon_sign_left: number | null;
   /** Ответы Нити; `null` — без потолка. */
   stylist_left: number | null;
+  /** Суточный потолок ответов Нити и момент обнуления (местная полночь); `null` — без потолка. */
+  stylist_total?: number | null;
+  stylist_reset_at?: string | null;
   video_left: number;
   /** Когда можно пересобрать мудборд. */
   mood_rebuild_at: string | null;

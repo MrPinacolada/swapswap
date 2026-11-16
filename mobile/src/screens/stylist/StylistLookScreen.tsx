@@ -133,12 +133,25 @@ export function StylistLookScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}
       >
-        <View style={[styles.plate, { height: stageW * 1.2 }, isMeh && styles.dim]}>
-          <LookStage items={stageItems(look)} compact width={stageW - 32} mannequin={false} />
-          {photoUrl && look.members.some((m) => m.role === 'photo') ? (
-            <Img uri={photoUrl} style={styles.photo} contentFit="cover" accessibilityLabel="Вещь с твоего фото" />
-          ) : null}
-        </View>
+        {look.on_me === 'ready' && look.on_me_url ? (
+          // Образ примеряли «На мне» (SPEC-2, шаг 12): крупно — кадр на ней, состав ниже.
+          <View style={[styles.plate, styles.plateWorn, { height: stageW * 1.33 }, isMeh && styles.dim]}>
+            <Img
+              uri={look.on_me_url}
+              style={styles.fill}
+              contentFit="cover"
+              contentPosition="top"
+              accessibilityLabel="Образ на тебе"
+            />
+          </View>
+        ) : (
+          <View style={[styles.plate, { height: stageW * 1.2 }, isMeh && styles.dim]}>
+            <LookStage items={stageItems(look)} compact width={stageW - 32} mannequin={false} />
+            {photoUrl && look.members.some((m) => m.role === 'photo') ? (
+              <Img uri={photoUrl} style={styles.photo} contentFit="cover" accessibilityLabel="Вещь с твоего фото" />
+            ) : null}
+          </View>
+        )}
         {/* Пара как на «Сегодня» и «Твоём профиле»: «Не очень» контуром, «♥ Нравится» залитой и шире
             (1 : 1,6). Выбранное — галочкой, а не заливкой: «Не очень» не перетягивает акцент. */}
         <View style={styles.actions}>
@@ -219,6 +232,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   dim: { opacity: 0.45 },
+  plateWorn: { padding: 0, overflow: 'hidden' },
   photo: {
     position: 'absolute',
     left: 16,
