@@ -12,8 +12,13 @@
 - `chip` — быстрый вопрос: модель зовётся, лимит не тратится, свой суточный потолок;
 - `full` — живой ответ в лимите;
 - `short` — Pro сверх fair-use в сутки: коротко текстом без образов;
-- `limit` — Free и Basic без остатка, Pro сверх технического потолка: отказ кодом, клиент открывает
-  экран доступа (D-189). Кризисный текст проходит раньше.
+- `limit` — Free и Basic без остатка на сегодня, Pro сверх технического потолка: отказ кодом с
+  `details.reset_at`; клиент показывает «Нить снова ответит завтра» и кнопку «Открыть сейчас»
+  (мягкий лимит, SPEC-0-1 шаг 2; до 16.11 сразу открывался экран доступа, D-189). Кризисный
+  текст проходит раньше.
+
+Лимит суточный (владелец 15.11.2026): free 5, basic 15 живых ответов за местные сутки
+(`entitlements.stylist_day`), Pro без потолка.
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ from app.core.errors import AppError
 from app.core.ratelimit import RateLimited, Window, enforce_fixed
 from app.models.feature_usage import FeatureUsage
 from app.models.user import User
-from app.services import consent_gate, entitlements
+from app.services import analytics, consent_gate, entitlements
 from app.services.entitlements import LIMITS, Plan, PlanState
 
 #: Живой ответ в лимите тарифа.
@@ -67,16 +72,28 @@ class Quota:
 
 
 def _period_end(state: PlanState, user: User, now: datetime) -> datetime | None:
-    if state.plan != "free":
+    """Когда вернутся живые ответы: у суточного лимита (free, basic) — следующая местная полночь,
+    у Pro (лимита нет) — конец оплаченного срока."""
+    if LIMITS[state.plan].stylist_answers is None:
         return state.period_end
-    n = max(0, (now - user.created_at).days // 30)
-    return user.created_at + timedelta(days=30 * (n + 1))
+    return entitlements.stylist_reset_at(user.city, now)
+
+
+#: Смена города сдвигает местные сутки. Чтобы переездом туда-сюда не набрать лишнего, за любые
+#: 24 часа человек получает не больше двух суточных лимитов (SPEC-0-1, 2.2).
+ROLLING_WINDOW = timedelta(hours=24)
+ROLLING_FACTOR = 2
 
 
 async def quota(session: AsyncSession, user: User, *, now: datetime | None = None) -> Quota:
     now = now or entitlements.now_utc()
     state = await entitlements.plan_of(session, user.id)
-    key = entitlements.period_key(state, PART, registered_at=user.created_at, now=now)
+    key = entitlements.period_key(
+        state, PART, registered_at=user.created_at, now=now, city=user.city
+    )
+    limit = LIMITS[state.plan].stylist_answers
+    if limit is None:
+        return Quota(state.plan, key, None, _period_end(state, user, now))
     used = await session.scalar(
         select(func.count()).where(
             FeatureUsage.user_id == user.id,
@@ -84,9 +101,30 @@ async def quota(session: AsyncSession, user: User, *, now: datetime | None = Non
             FeatureUsage.period_key == key,
         )
     )
-    limit = LIMITS[state.plan].stylist_answers
-    left = None if limit is None else max(0, limit - int(used or 0))
+    left = max(0, limit - int(used or 0))
+    if left:
+        recent = await session.scalar(
+            select(func.count()).where(
+                FeatureUsage.user_id == user.id,
+                FeatureUsage.feature == LIVE,
+                FeatureUsage.created_at > now - ROLLING_WINDOW,
+            )
+        )
+        if int(recent or 0) >= limit * ROLLING_FACTOR:
+            left = 0
     return Quota(state.plan, key, left, _period_end(state, user, now))
+
+
+async def note_limit_hit(session: AsyncSession, redis: Redis, user: User, q: Quota) -> None:
+    """Серверный факт «упёрлась в лимит Нити»: раз в сутки на человека (`limit_hit`). Ключ в
+    Valkey живёт до конца местных суток; Valkey лежит — событие не пишем, отказ важнее."""
+    try:
+        key = f"rl:limit_hit:stylist:{user.id}:{q.period_key}"
+        first = await redis.set(key, "1", nx=True, ex=172_800)
+    except RedisError:
+        return
+    if first:
+        analytics.emit(session, "limit_hit", props={"part": PART, "plan": q.plan}, actor=user.id)
 
 
 def _day() -> int:

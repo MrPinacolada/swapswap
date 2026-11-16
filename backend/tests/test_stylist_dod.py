@@ -305,21 +305,22 @@ async def test_parallel_sends_one_wins(api: httpx.AsyncClient, sm: SM, queued: l
 
 
 async def test_free_period_boundary(sm: SM) -> None:
-    reg = datetime.now(UTC) - timedelta(days=40)
-    uid = await _user(sm, "+79990491011", created=reg)
+    """Лимит суточный (SPEC-0-1, шаг 2): граница — местная полночь, без города московская."""
+    uid = await _user(sm, "+79990491011")
+    day = datetime.now(UTC).replace(hour=20, minute=30, second=0, microsecond=0)  # 23:30 МСК
     async with sm() as s, s.begin():
         user = await s.get(User, uid)
         assert user is not None
-        q1 = await quota.quota(s, user, now=reg + timedelta(days=29, hours=23))
+        q1 = await quota.quota(s, user, now=day)
         assert q1.left == 5
         for n in range(5):
             await quota.count_answer(s, user_id=uid, answer_id=900_000 + n, q=q1)
     async with sm() as s:
         user = await s.get(User, uid)
         assert user is not None
-        end1 = await quota.quota(s, user, now=reg + timedelta(days=29, hours=23, minutes=59))
-        next1 = await quota.quota(s, user, now=reg + timedelta(days=30, minutes=1))
-    assert end1.left == 0
+        end1 = await quota.quota(s, user, now=day + timedelta(minutes=29))
+        next1 = await quota.quota(s, user, now=day + timedelta(minutes=31))
+    assert end1.left == 0 and end1.period_end == day + timedelta(minutes=30)
     assert next1.left == 5 and next1.period_key != q1.period_key
 
 

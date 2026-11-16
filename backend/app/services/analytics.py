@@ -650,6 +650,9 @@ SERVER_ACTOR_EVENTS = frozenset(
         "access_period_granted",
         # Платная упёрлась в бюджет «образа на ней» недели (05 §7, KPI Basic): раз за срок.
         "budget_soft_hit",
+        # Мягкий лимит (SPEC-0-1, 1.1): серверный факт отказа по бесплатному лимиту, раз в сутки
+        # на человека и часть; props {part, plan}. Клиентским `limit_shown` одним не доверяем.
+        "limit_hit",
         # Волна 7 (1.4): выключатель «Образ на мне» — её действие, без значения мерок.
         "daily_on_me_toggled",
     }
@@ -984,6 +987,24 @@ _OFFER_TRIGGERS = frozenset(
 _OUT_SURFACES = SHOP_OUT_ENTRIES
 #: Волна 1 (PM 19.10): время шага и до ответа — бакетом, без миллисекунд (как `feed_view`).
 _T_BUCKET = frozenset({"lt5", "5_15", "15_30", "30_60", "gt60"})
+#: Откуда открыта Нить (спека `audience-demand-2026-11-15/SPEC-0-1.md`, 1.1). Старые значения
+#: (`style`, `today`, `item`, `push`, `profile`) остаются: их шлют живые сборки. Новые — входы
+#: «с чем носить»: строка на «Сегодня», лента и карточка товара, кнопка после добавления вещи.
+_ASK_ENTRIES = frozenset(
+    {
+        "style",
+        "today",
+        "item",
+        "push",
+        "profile",
+        "today_ask",
+        "shop_card",
+        "product",
+        "wardrobe_added",
+    }
+)
+#: Части с бесплатным лимитом, который возвращается по расписанию (1.1; экран исчерпания — фаза 2).
+_LIMIT_PARTS = frozenset({"stylist", "look", "tryon"})
 EVENTS_2_0: dict[str, PropSchema] = {
     "client:onboarding_step": _closed({"step": _SMALL}, {"t": _T_BUCKET}),
     "client:onboarding_photo": _closed(
@@ -1036,10 +1057,20 @@ EVENTS_2_0: dict[str, PropSchema] = {
             "source": _SURFACES,
         }
     ),
-    "client:stylist_open": _closed(
-        {"entry": frozenset({"style", "today", "item", "push", "profile"})}
-    ),
+    "client:stylist_open": _closed({"entry": _ASK_ENTRIES}),
     "client:stylist_send": _closed({"kind": frozenset({"text", "chip", "photo", "context"})}),
+    # Мягкий лимит (D-191): состояние «закончилось на сегодня» показано и что человек выбрал.
+    # Без цен и чисел; `trigger` — тот же закрытый список поводов экрана доступа.
+    "client:limit_shown": _closed(
+        {
+            "part": _LIMIT_PARTS,
+            "trigger": _OFFER_TRIGGERS,
+            "platform": frozenset({"android", "ios"}),
+        }
+    ),
+    "client:limit_choice": _closed(
+        {"part": _LIMIT_PARTS, "choice": frozenset({"wait", "open_now", "close"})}
+    ),
     "client:stylist_answer": _closed({"model": frozenset({"haiku", "sonnet", "human"})}),
     "client:stylist_report": _closed(
         {"reason": frozenset({"body_health", "offensive", "wrong", "ads", "other"})}

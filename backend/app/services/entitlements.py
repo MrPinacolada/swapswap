@@ -10,20 +10,21 @@
 
 Периоды (`period_key`): у платных — оплаченный срок из `access_periods`, ключ `p{id}` (волна 6,
 `24-wave6-spec.md` 1.4), все части; у бесплатных периода нет — разовые счётчики на всю жизнь
-(`life`), кроме Нити (5 ответов на каждые 30 дней от регистрации, `r30-<n>`) и пересборки
-мудборда (раз в 90 дней, `r90-<n>`).
+(`life`), кроме Нити (живые ответы за местные сутки, `d<YYYYMMDD>`; до 16.11.2026 — окно 30 дней,
+`r30-<n>`) и пересборки мудборда (раз в 90 дней, `r90-<n>`).
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
+from app.services import geo
 
 Plan = Literal["free", "basic", "pro"]
 Part = Literal["look", "new_item", "tryon", "tryon_sign", "video", "stylist", "mood"]
@@ -44,7 +45,9 @@ class PlanLimits:
     tryon_credits: int
     #: Первый образ под знак на себе — отдельная разовая попытка у бесплатных.
     tryon_sign_credits: int
-    #: Ответы Нити за период (чипы бесплатно); `None` — без потолка, техн. 60 в сутки.
+    #: Живые ответы Нити В СУТКИ (чипы бесплатно); `None` — без потолка, техн. 60 в сутки.
+    #: Сутки местные (`stylist_day`): по городу, без города — по Москве (владелец 15.11.2026,
+    #: спека `audience-demand-2026-11-15/SPEC-0-1.md`, шаг 2). До 16.11 поле значило «за период».
     stylist_answers: int | None
     #: Видео образа недели за период.
     video_per_period: int
@@ -82,7 +85,8 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         new_item_credits=4,
         tryon_credits=8,
         tryon_sign_credits=0,
-        stylist_answers=60,
+        # 15 в сутки (владелец 15.11.2026): бесплатно 5, и платный не должен получать меньше.
+        stylist_answers=15,
         video_per_period=0,
         mood_rebuild_days=7,
         mood_builds_per_window=1,
@@ -141,13 +145,35 @@ async def plan_of(session: AsyncSession, user_id: int, now: datetime | None = No
     )
 
 
-def period_key(state: PlanState, part: str, *, registered_at: datetime, now: datetime) -> str:
+def stylist_day(city: str | None, now: datetime) -> date:
+    """Местные сутки лимита Нити: по городу профиля, без города — по Москве (`geo.local_day`)."""
+    return geo.local_day(city, now)
+
+
+def stylist_reset_at(city: str | None, now: datetime) -> datetime:
+    """Начало следующих местных суток в UTC: «когда Нить снова ответит»."""
+    local = geo.local_now(city, now)
+    nxt = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return nxt.astimezone(UTC)
+
+
+def period_key(
+    state: PlanState,
+    part: str,
+    *,
+    registered_at: datetime,
+    now: datetime,
+    city: str | None = None,
+) -> str:
     """Ключ периода бюджета части: у платных — период подписки, у бесплатных — `life` или
-    скользящее окно от регистрации для Нити (`r30-<n>`) и мудборда (`r90-<n>`)."""
+    скользящее окно от регистрации для мудборда (`r90-<n>`). Нить у free и basic — местные сутки
+    (`d<YYYYMMDD>`, шаг 2 SPEC-0-1): лимит суточный. У Pro лимита нет, строки идут в период."""
+    if part == "stylist" and LIMITS[state.plan].stylist_answers is not None:
+        return f"d{stylist_day(city, now):%Y%m%d}"
     if state.plan != "free" and state.budget_period_key:
         return state.budget_period_key
     if part == "stylist":
-        return f"r30-{_window_index(registered_at, now, 30)}"
+        return f"d{stylist_day(city, now):%Y%m%d}"
     if part == "mood":
         return f"r90-{_window_index(registered_at, now, 90)}"
     return LIFE

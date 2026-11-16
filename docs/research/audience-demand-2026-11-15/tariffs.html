@@ -1,0 +1,240 @@
+<title>Платно и бесплатно в SWAP</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=Unbounded:wght@500;600&display=swap">
+<style>
+/* Раскладка: три корзины сверху как ответ одним взглядом, ниже одна таблица «функция × тариф», где в каждой клетке новое значение крупно и старое мелко. */
+:root {
+  --bg: oklch(98.5% 0.004 350); --surface: oklch(96% 0.008 350); --ink: oklch(22% 0.03 340);
+  --muted: oklch(46% 0.03 340); --line: oklch(88% 0.012 345); --accent: oklch(50% 0.19 352);
+  --free: oklch(46% 0.11 160); --free-bg: oklch(94% 0.04 160);
+  --slow: oklch(48% 0.12 255); --slow-bg: oklch(94% 0.035 255);
+  --paid: oklch(50% 0.19 352); --paid-bg: oklch(94% 0.04 352);
+  --warn: oklch(50% 0.15 28); --warn-bg: oklch(94% 0.045 40);
+  --display: "Unbounded", "Golos Text", system-ui, sans-serif; --body: "Golos Text", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: oklch(18% 0.018 340); --surface: oklch(23% 0.022 340); --ink: oklch(94% 0.01 350);
+  --muted: oklch(72% 0.025 345); --line: oklch(33% 0.025 340); --accent: oklch(74% 0.15 352);
+  --free: oklch(78% 0.12 160); --free-bg: oklch(28% 0.05 160);
+  --slow: oklch(78% 0.1 255); --slow-bg: oklch(28% 0.05 255);
+  --paid: oklch(76% 0.14 352); --paid-bg: oklch(29% 0.06 352);
+  --warn: oklch(76% 0.13 40); --warn-bg: oklch(29% 0.06 40); color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: oklch(18% 0.018 340); --surface: oklch(23% 0.022 340); --ink: oklch(94% 0.01 350);
+  --muted: oklch(72% 0.025 345); --line: oklch(33% 0.025 340); --accent: oklch(74% 0.15 352);
+  --free: oklch(78% 0.12 160); --free-bg: oklch(28% 0.05 160);
+  --slow: oklch(78% 0.1 255); --slow-bg: oklch(28% 0.05 255);
+  --paid: oklch(76% 0.14 352); --paid-bg: oklch(29% 0.06 352);
+  --warn: oklch(76% 0.13 40); --warn-bg: oklch(29% 0.06 40); color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font: 400 15.5px/1.55 var(--body); }
+.wrap { max-width: 1080px; margin: 0 auto; padding-block: 36px 72px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 48px; }
+h1 { font: 600 clamp(25px, 4.6vw, 38px)/1.15 var(--display); letter-spacing: -0.02em; margin: 0 0 14px; text-wrap: balance; }
+h2 { font: 600 clamp(18px, 2.8vw, 23px)/1.25 var(--display); letter-spacing: -0.015em; margin: 0 0 12px; text-wrap: balance; }
+h3 { font: 600 16px/1.3 var(--body); margin: 0 0 4px; }
+p { margin: 0 0 10px; max-width: 70ch; text-wrap: pretty; }
+.kicker { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+.lead { font-size: 18px; line-height: 1.5; max-width: 64ch; }
+.note { color: var(--muted); font-size: 13.5px; }
+section { min-width: 0; }
+.buckets { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+.bucket { border-radius: 14px; padding: 18px 20px 20px; min-width: 0; }
+.bucket h3 { font: 600 18px/1.2 var(--display); letter-spacing: -0.01em; margin-bottom: 4px; }
+.bucket > p { font-size: 13.5px; margin-bottom: 12px; }
+.bucket ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 15px; }
+.bucket li { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; border-top: 1px solid color-mix(in oklch, currentColor 18%, transparent); padding-top: 8px; }
+.bucket li b { font-weight: 600; white-space: nowrap; }
+.b-free { background: var(--free-bg); } .b-free h3 { color: var(--free); }
+.b-slow { background: var(--slow-bg); } .b-slow h3 { color: var(--slow); }
+.b-paid { background: var(--paid-bg); } .b-paid h3 { color: var(--paid); }
+.scroll { overflow-x: auto; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 760px; }
+th, td { text-align: left; vertical-align: top; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+thead th { font: 600 15px/1.2 var(--display); letter-spacing: -0.01em; padding-bottom: 14px; }
+thead th span { display: block; font: 400 13px var(--body); color: var(--muted); letter-spacing: 0; margin-top: 3px; }
+thead th.c-free { color: var(--free); } thead th.c-basic, thead th.c-pro { color: var(--paid); }
+tbody th { font-weight: 600; width: 24%; padding-left: 0; }
+tbody th span { display: block; font-weight: 400; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+tr.group th { font: 600 12.5px var(--body); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 22px 0 8px; border-bottom: 1px solid var(--ink); }
+td .v { font-weight: 600; font-size: 16px; line-height: 1.25; display: block; }
+td .was { display: block; font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+td .was s { text-decoration-thickness: 1px; }
+td.free .v { color: var(--free); } td.slow .v { color: var(--slow); } td.paid .v { color: var(--paid); }
+td.none .v { color: var(--muted); font-weight: 400; }
+td.warn { background: var(--warn-bg); }
+td.warn .flag { display: block; font-size: 12.5px; font-weight: 600; color: var(--warn); margin-top: 4px; }
+td.cost { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); font-size: 14px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13.5px; color: var(--muted); margin-top: 12px; }
+.legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 7px; vertical-align: -1px; }
+.duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 22px 34px; }
+.step { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.step div { background: var(--surface); border-radius: 10px; padding: 12px 14px; font-size: 14.5px; min-width: 0; }
+.step b { display: block; font-size: 12.5px; color: var(--accent); margin-bottom: 2px; }
+.open { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; max-width: 74ch; }
+.open li { border-left: 0; padding: 12px 16px; background: var(--warn-bg); border-radius: 10px; }
+.open b { display: block; }
+footer { border-top: 1px solid var(--line); padding-top: 16px; color: var(--muted); font-size: 13.5px; }
+</style>
+<div class="wrap">
+<header>
+  <p class="kicker">SWAP 2.0 · что бесплатно, что платно · после решений 15.11.2026</p>
+  <h1>Бесплатно всё, что отвечает на вопрос. Платно то, что показывает на тебе</h1>
+  <p class="lead">Правило одно: совет и подбор человек получает даром каждый день, а за картинку себя в одежде платит, потому что каждая такая картинка стоит нам 12 ₽. Тупиков «навсегда» больше нет: всё бесплатное возвращается по расписанию.</p>
+</header>
+
+<section>
+  <div class="buckets">
+    <div class="bucket b-free">
+      <h3>Бесплатно всегда</h3>
+      <p>Нам это почти ничего не стоит.</p>
+      <ul>
+        <li><span>Образ на сегодня вещами</span><b>каждый день</b></li>
+        <li><span>Лента магазинов и сохранённое</span><b>без лимита</b></li>
+        <li><span>Быстрые подсказки Нити</span><b>без счёта</b></li>
+        <li><span>Свои вещи в Шкафу</span><b>до 5</b></li>
+      </ul>
+    </div>
+    <div class="bucket b-slow">
+      <h3>Бесплатно понемногу</h3>
+      <p>Возвращается само, экран говорит когда.</p>
+      <ul>
+        <li><span>Ответы Нити</span><b>5 в сутки</b></li>
+        <li><span>Образ на своём фото</span><b>раз в неделю</b></li>
+        <li><span>Примерка вещи из магазина</span><b>2 за 30 дней</b></li>
+        <li><span>Перерисовка мудборда</span><b>раз в 90 дней</b></li>
+      </ul>
+    </div>
+    <div class="bucket b-paid">
+      <h3>Только платно</h3>
+      <p>Basic 399 ₽ или Pro 699 ₽ на 30 дней, без автопродления.</p>
+      <ul>
+        <li><span>Образ на своём фото чаще</span><b>Basic, Pro</b></li>
+        <li><span>Больше примерок</span><b>Basic, Pro</b></li>
+        <li><span>Шкаф без потолка</span><b>Basic, Pro</b></li>
+        <li><span>Видео образа недели</span><b>Pro</b></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>По функциям: что станет и что было</h2>
+  <p>Крупно новое значение, мелко под ним нынешнее. По каждой строке бесплатный получает меньше Basic, Basic меньше Pro.</p>
+  <div class="scroll"><table>
+    <thead><tr>
+      <th>Функция</th>
+      <th class="c-free">Бесплатно<span>0 ₽</span></th>
+      <th class="c-basic">Basic<span>399 ₽ за 30 дней</span></th>
+      <th class="c-pro">Pro<span>699 ₽ за 30 дней</span></th>
+      <th>Нам стоит</th>
+    </tr></thead>
+    <tbody>
+      <tr class="group"><th colspan="5">Совет и подбор</th></tr>
+      <tr><th scope="row">Ответы Нити<span>«с чем носить», «что надеть»</span></th>
+        <td class="slow"><span class="v">5 в сутки</span><span class="was">было: <s>5 за первые 30 дней</s></span></td>
+        <td class="paid"><span class="v">15 в сутки</span><span class="was">было: <s>60 за 30 дней</s></span></td>
+        <td class="paid"><span class="v">до 60 в сутки</span><span class="was">без изменений</span></td>
+        <td class="cost">до 0,75 ₽ за ответ</td></tr>
+      <tr><th scope="row">Быстрые подсказки Нити<span>«попроще», «теплее», «в офис»</span></th>
+        <td class="free"><span class="v">без счёта</span><span class="was">нужен технический потолок, сейчас до 30 в сутки</span></td>
+        <td class="free"><span class="v">без счёта</span></td>
+        <td class="free"><span class="v">без счёта</span></td>
+        <td class="cost">около 0,25 ₽</td></tr>
+      <tr><th scope="row">Образ на сегодня вещами<span>раскладка без примерки</span></th>
+        <td class="free"><span class="v">каждый день</span><span class="was">было: только когда образ на фото недоступен</span></td>
+        <td class="free"><span class="v">каждый день</span></td>
+        <td class="free"><span class="v">каждый день</span></td>
+        <td class="cost">почти 0</td></tr>
+
+      <tr class="group"><th colspan="5">На себе</th></tr>
+      <tr><th scope="row">Образ на своём фото<span>экран «Сегодня»</span></th>
+        <td class="slow"><span class="v">раз в неделю</span><span class="was">до двух новых вещей на фото; было: <s>2 утра на всю жизнь</s>, потом экран оплаты</span></td>
+        <td class="paid"><span class="v">10 новых вещей на фото</span><span class="was">20 кредитов, без изменений; в тарифе названо «около 10 образов»</span></td>
+        <td class="paid"><span class="v">16 новых вещей на фото</span><span class="was">32 кредита, без изменений; в тарифе названо «около 16 образов»</span></td>
+        <td class="cost">12,4 ₽ за вещь</td></tr>
+      <tr><th scope="row">Примерка вещи из магазина<span>лента и карточка товара</span></th>
+        <td class="slow"><span class="v">2 за 30 дней</span><span class="was">раз в 15 дней; было: <s>1 на всю жизнь</s></span></td>
+        <td class="paid"><span class="v">4 за 30 дней</span><span class="was">без изменений</span></td>
+        <td class="paid"><span class="v">10 за 30 дней</span><span class="was">без изменений</span></td>
+        <td class="cost">12,4 ₽</td></tr>
+      <tr><th scope="row">Первый образ под знак на себе</th>
+        <td class="slow"><span class="v">один раз</span><span class="was">без изменений</span></td>
+        <td class="paid"><span class="v">из примерок тарифа</span></td>
+        <td class="paid"><span class="v">из примерок тарифа</span></td>
+        <td class="cost">12,4 ₽</td></tr>
+      <tr><th scope="row">Видео образа недели</th>
+        <td class="none"><span class="v">нет</span><span class="was">видео на входе убираем</span></td>
+        <td class="none"><span class="v">нет</span></td>
+        <td class="paid"><span class="v">по субботам</span><span class="was">без изменений</span></td>
+        <td class="cost">18,5 ₽</td></tr>
+
+      <tr class="group"><th colspan="5">Стиль</th></tr>
+      <tr><th scope="row">Мудборд<span>коллаж стиля</span></th>
+        <td class="slow"><span class="v">первый при входе + 1 перерисовка за 90 дней</span><span class="was">без изменений; с новым мудбордом сборка даст 4 коллажа</span></td>
+        <td class="paid"><span class="v">1 пересборка в неделю</span><span class="was">без изменений</span></td>
+        <td class="paid"><span class="v">3 пересборки в неделю</span><span class="was">без изменений</span></td>
+        <td class="cost">6,6 ₽ за коллаж</td></tr>
+      <tr><th scope="row">Карта знака и образ по знаку вещами</th>
+        <td class="free"><span class="v">без лимита</span></td>
+        <td class="free"><span class="v">без лимита</span></td>
+        <td class="free"><span class="v">без лимита</span></td>
+        <td class="cost">почти 0</td></tr>
+
+      <tr class="group"><th colspan="5">Шкаф и магазины</th></tr>
+      <tr><th scope="row">Свои вещи в Шкафу</th>
+        <td class="slow"><span class="v">до 5 вещей</span><span class="was">без изменений; вопрос Нити по фото вещи место не занимает</span></td>
+        <td class="paid"><span class="v">без потолка</span></td>
+        <td class="paid"><span class="v">без потолка</span></td>
+        <td class="cost">12,4 ₽ за вещь</td></tr>
+      <tr><th scope="row">Лента магазинов, сохранённое, образы из вещей</th>
+        <td class="free"><span class="v">без лимита</span></td>
+        <td class="free"><span class="v">без лимита</span></td>
+        <td class="free"><span class="v">без лимита</span></td>
+        <td class="cost">почти 0</td></tr>
+    </tbody>
+  </table></div>
+  <div class="legend">
+    <span><i style="background:var(--free)"></i>бесплатно всегда</span>
+    <span><i style="background:var(--slow)"></i>бесплатно, возвращается по расписанию</span>
+    <span><i style="background:var(--paid)"></i>входит в платный тариф</span>
+  </div>
+</section>
+
+<section>
+  <h2>Что видит человек, когда бесплатное закончилось</h2>
+  <div class="step">
+    <div><b>Нить, 6-й вопрос за день</b>«Завтра Нить снова ответит» и вторая кнопка «Открыть сейчас» с ценой. Набранный вопрос остаётся в поле.</div>
+    <div><b>Образ на фото, второй раз за неделю</b>Сегодня образ вещами, на себе вернётся через N дней. Вторая кнопка «Открыть сейчас».</div>
+    <div><b>Примерка, вторая за 15 дней</b>Когда вернётся бесплатная и сколько стоит открыть сейчас.</div>
+    <div><b>На iPhone</b>Цены и слова «оплата» нет. Вторая кнопка ведёт в бот, как сейчас.</div>
+  </div>
+  <p class="note" style="margin-top:12px">Сутки считаются по Москве, пока человек не выбрал город, дальше по его городу. На следующее утро приходит один пуш: «Нить снова отвечает».</p>
+</section>
+
+<section>
+  <h2>Во что это обходится</h2>
+  <div class="duo">
+    <div><h3>Самый упорный бесплатный</h3>
+      <p>Выбирает всё до конца каждый день: до 250 ₽ в месяц. Нить до 110, образ раз в неделю до 110 (две новые вещи), примерки 25. Подписка Basic стоит 399 ₽, так что бесплатный дешевле платного при любом поведении.</p></div>
+    <div><h3>Обычный бесплатный</h3>
+      <p>Заходит пару раз в неделю и задаёт два-три вопроса: единицы и десятки рублей в месяц. Сейчас по админке бесплатный стоит в среднем 16 ₽ в месяц, но это четыре человека из команды.</p></div>
+    <div><h3>Докупка пакетами</h3>
+      <p>Пакеты примерок (49, 249, 599, 890 ₽) остаются для тех, у кого кончилось внутри тарифа. Порядок списания: бесплатное на сегодня, потом тариф, потом пакет.</p></div>
+    <div><h3>Цены сняты на малой выборке</h3>
+      <p>35 вызовов Нити и 9 коллажей, прогоны команды. На первой сотне людей пересчитаю.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Сколько стоит нам платный</h2>
+  <p>Тариф ограничен кредитами, а не числом образов: одна вещь на фото это один вызов и 2 кредита. Поэтому потолок расхода известен точно.</p>
+  <div class="duo">
+    <div><h3>Basic, 399 ₽</h3><p>32 кредита на образы и примерки, это 16 вызовов и около 200 ₽ у человека, который выбрал всё. Плюс Нить.</p></div>
+    <div><h3>Pro, 699 ₽</h3><p>56 кредитов, это 28 вызовов и около 350 ₽, плюс видео недели около 90 ₽. Плюс Нить.</p></div>
+  </div>
+  <ul class="open" style="margin-top:16px">
+    <li><b>Одно несоответствие в текстах.</b>Тариф обещает «около 10 новых образов», а даёт 10 новых вещей на фото. Если в образе три новые вещи, полных образов выйдет три-четыре; десять получается, когда вещи повторяются. Формулировку стоит сверить с тем, что человек увидит.</li>
+  </ul>
+</section>
+
+<footer>Источники: <code>backend/app/services/entitlements.py</code> (нынешние лимиты), <code>access.py</code> (состав тарифов), админка «Деньги» на 15.11.2026 (цены). Решения владельца: <code>docs/research/audience-demand-2026-11-15/README.md</code>. Числа бесплатного в сторах и рекламе не называем.</footer>
+</div>

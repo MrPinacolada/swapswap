@@ -83,4 +83,6 @@ async def test_paid_plan_paces_look_and_reports_next_step(
     assert body["next_plan"] is None and body["access_ends_soon"] is False
     assert body["can_buy_ahead"] is True and body["tryon_wallet"] == 0
     assert body["tryon_total"] == 4 and body["tryon_left"] == 4  # примерки — сразу целиком
-    assert body["stylist_left"] == 60 and body["video_left"] == 0  # видео недели только у Pro
+    assert body["stylist_left"] == 15 and body["stylist_total"] == 15
+    assert body["stylist_reset_at"] is not None
+    assert body["video_left"] == 0  # видео недели только у Pro

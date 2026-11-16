@@ -230,7 +230,7 @@ export function ShopLine({ line, look, onPress }: { line: StylistShopLine; look:
       </View>
       <View style={styles.shopText}>
         <Text style={styles.shopTitle}>{line.text}</Text>
-        <Text style={styles.shopSub}>Есть в магазинах-партнёрах</Text>
+        <Text style={styles.shopSub}>Есть в магазинах</Text>
       </View>
       <Ionicons name="chevron-forward" size={18} color={color.muted} />
     </Pressable>

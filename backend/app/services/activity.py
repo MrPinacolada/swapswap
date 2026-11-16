@@ -97,6 +97,32 @@ ACTIONS: tuple[tuple[str, str, str], ...] = (
         "Примерка",
         "SELECT user_id, created_at FROM tryon_credits WHERE type::text = 'SPEND'",
     ),
+    # ── SWAP 2.0 (SPEC-0-1, 1.4; 16.11.2026) ───────────────────────────────────────────────
+    # Действия нового ядра. Открытие «Сегодня» сюда не входит: это показ, а не решение человека.
+    # Примерка по тарифу или бесплатному лимиту не пишет `tryon_credits` (кошелёк D-55), поэтому
+    # считается отдельной строкой по журналу расхода; покупные (`funding='d55'`) остаются выше.
+    (
+        "tryon_plan",
+        "Примерка по тарифу",
+        "SELECT user_id, created_at FROM feature_usage "
+        "WHERE feature IN ('tryon_look', 'tryon_feed') "
+        "AND funding IN ('budget', 'free', 'incl') AND user_id IS NOT NULL",
+    ),
+    (
+        "stylist_ask",
+        "Нить: свой вопрос",
+        "SELECT user_id, created_at FROM stylist_messages WHERE author_kind = 'user'",
+    ),
+    (
+        "look_reaction",
+        "Реакция на образ",
+        "SELECT user_id, reacted_at FROM looks WHERE reacted_at IS NOT NULL",
+    ),
+    (
+        "mood_build",
+        "Мудборд собран",
+        "SELECT user_id, created_at FROM mood_builds WHERE status = 'done'",
+    ),
 )
 #: Свайпы (решение по карточке): для отчётов «сколько свайпают».
 SWIPE_KEYS: tuple[str, ...] = ("shop_heart", "shop_skip")
@@ -107,6 +133,7 @@ ACTION_GROUP: dict[str, str] = {
         "Shop",
     ),
     **dict.fromkeys(("wardrobe_add", "look_create", "tryon"), "Гардероб и образы"),
+    **dict.fromkeys(("tryon_plan", "stylist_ask", "look_reaction", "mood_build"), "SWAP 2.0"),
 }
 
 #: Что значит каждое действие — словами, прямо в выгрузках (владелец 12.10: второй аналитик путал
@@ -124,6 +151,12 @@ ACTION_WHAT: dict[str, str] = {
     "считаются).",
     "tryon": "Списана примерка (товар или целый образ): фото отправлено в примерку. "
     "Неудачные возвращаются отдельной строкой, см. воронку примерки.",
+    "tryon_plan": "Примерка товара или образа за счёт тарифа или бесплатного лимита (без списания "
+    "из кошелька примерок). Состав действий расширен 16.11.2026: ряды до этой даты ниже.",
+    "stylist_ask": "Человек сам написал Нити: вопрос текстом, фото или быстрый вопрос. Ответы "
+    "Нити и её сообщения на входе не считаются.",
+    "look_reaction": "Реакция на образ: «нравится» или «не очень» на «Сегодня», во входе, в Нити.",
+    "mood_build": "Коллаж мудборда собран (сборка дошла до готового коллажа).",
 }
 
 

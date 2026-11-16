@@ -1,0 +1,95 @@
+[
+ {
+  "outfit": "1_sweater_jeans_coat",
+  "chain": {
+   "ok": true,
+   "sec": [
+    31.9,
+    38.2,
+    38.6
+   ],
+   "sec_total": 108.7,
+   "credits": 6
+  },
+  "agent": {
+   "http": 200,
+   "status": "completed",
+   "error": null,
+   "sec": 55.5,
+   "credits_reported": 1,
+   "credits_header": "1",
+   "credits_balance_delta": 1,
+   "operations": [
+    [
+     "generate-image",
+     "completed",
+     1
+    ]
+   ],
+   "images_saved": 1,
+   "raw": null
+  }
+ },
+ {
+  "outfit": "2_shirt_skirt_blazer",
+  "chain": {
+   "ok": true,
+   "sec": [
+    30.5,
+    27.6,
+    37.2
+   ],
+   "sec_total": 95.3,
+   "credits": 6
+  },
+  "agent": {
+   "http": 200,
+   "status": "completed",
+   "error": null,
+   "sec": 52.3,
+   "credits_reported": 1,
+   "credits_header": "1",
+   "credits_balance_delta": 1,
+   "operations": [
+    [
+     "generate-image",
+     "completed",
+     1
+    ]
+   ],
+   "images_saved": 1,
+   "raw": null
+  }
+ },
+ {
+  "outfit": "3_tshirt_pants_jacket",
+  "chain": {
+   "ok": true,
+   "sec": [
+    34.9,
+    29.9,
+    35.7
+   ],
+   "sec_total": 100.5,
+   "credits": 6
+  },
+  "agent": {
+   "http": 200,
+   "status": "completed",
+   "error": null,
+   "sec": 45.9,
+   "credits_reported": 1,
+   "credits_header": "1",
+   "credits_balance_delta": 1,
+   "operations": [
+    [
+     "generate-image",
+     "completed",
+     1
+    ]
+   ],
+   "images_saved": 1,
+   "raw": null
+  }
+ }
+]

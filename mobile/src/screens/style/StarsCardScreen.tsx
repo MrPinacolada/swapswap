@@ -255,7 +255,7 @@ export function StarsCardScreen() {
               accessibilityRole="button"
               style={styles.inlineLink}
             >
-              <Text style={styles.inlineLinkText}>Что подойдёт из магазинов-партнёров ›</Text>
+              <Text style={styles.inlineLinkText}>Что подойдёт из магазинов ›</Text>
             </Pressable>
           </>
         )}
@@ -285,7 +285,7 @@ export function StarsCardScreen() {
             )}
             <View style={styles.flex}>
               <Text style={styles.rowTitle}>{card.missing.caption}</Text>
-              <Text style={styles.rowSub}>Есть в магазинах-партнёрах</Text>
+              <Text style={styles.rowSub}>Есть в магазинах</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={NIGHT.muted} />
           </Pressable>

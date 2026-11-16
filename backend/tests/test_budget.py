@@ -34,7 +34,7 @@ def test_limits_match_05_v5_3() -> None:
     basic, pro, free = (entitlements.LIMITS[p] for p in ("basic", "pro", "free"))
     assert (basic.look_credits, basic.new_item_credits, basic.tryon_credits) == (20, 4, 8)
     assert (pro.look_credits, pro.new_item_credits, pro.tryon_credits) == (32, 4, 20)
-    assert (basic.stylist_answers, pro.stylist_answers, free.stylist_answers) == (60, None, 5)
+    assert (basic.stylist_answers, pro.stylist_answers, free.stylist_answers) == (15, None, 5)
     assert (basic.mood_rebuild_days, pro.mood_rebuild_days, free.mood_rebuild_days) == (7, 7, 90)
     # Владелец 23.10: мудборд Basic 1, Pro 3 в неделю, бесплатный 3 за 90 дней.
     assert (basic.mood_builds_per_window, pro.mood_builds_per_window) == (1, 3)
@@ -89,7 +89,21 @@ def test_period_keys() -> None:
         == basic.budget_period_key
     )
     assert entitlements.period_key(FREE, "look", registered_at=reg, now=NOW) == "life"
-    assert entitlements.period_key(FREE, "stylist", registered_at=reg, now=NOW) == "r30-2"
+    # Нить — местные сутки (SPEC-0-1, шаг 2): без города по Москве, с городом по его поясу;
+    # у Basic тоже сутки (лимит суточный), у Pro — период (лимита нет).
+    assert entitlements.period_key(FREE, "stylist", registered_at=reg, now=NOW) == "d20261110"
+    late = datetime(2026, 11, 10, 20, 30, tzinfo=UTC)  # 23:30 Москва, 06:30 завтра Владивосток
+    assert entitlements.period_key(FREE, "stylist", registered_at=reg, now=late) == "d20261110"
+    assert (
+        entitlements.period_key(FREE, "stylist", registered_at=reg, now=late, city="Владивосток")
+        == "d20261111"
+    )
+    assert entitlements.period_key(basic, "stylist", registered_at=reg, now=NOW) == "d20261110"
+    pro = _paid("pro", NOW - timedelta(days=3))
+    assert (
+        entitlements.period_key(pro, "stylist", registered_at=reg, now=NOW) == pro.budget_period_key
+    )
+    assert entitlements.stylist_reset_at(None, late) == datetime(2026, 11, 10, 21, 0, tzinfo=UTC)
     assert entitlements.period_key(FREE, "mood", registered_at=reg, now=NOW) == "r90-0"
 
 

@@ -1,0 +1,4230 @@
+{
+ "google": {
+  "whering": [
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": 28338,
+     "rating_max": 5
+    },
+    "reviews_count": 28338,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.wardling.app",
+    "title": "Wardling: Personal Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "colorwise.me",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "store.evsi.ingrefit",
+    "title": "IngreFit: AI Food Scanner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "evsi.store",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.welling.Welling",
+    "title": "Welling: AI Nutrition Coach",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.2,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Welling",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "acloset": [
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": 31778,
+     "rating_max": 5
+    },
+    "reviews_count": 31778,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.rkk.closet",
+    "title": "Smart Closet - Your Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 2.2,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Rabbit Tech Inc",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.maxiteer.closete",
+    "title": "Closeté: AI Closet Organizer",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Maxiteer",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.alta",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Alta Daily",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "indyx": [
+   {
+    "app_id": "com.indyx.android",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": 1328,
+     "rating_max": 5
+    },
+    "reviews_count": 1328,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Indyx Inc.",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "de.lhenne.fits",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "L. & J. Henne UG",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.ThreeBoots",
+    "title": "GetWardrobe AI Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Outfit Makers",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "alta daily ai stylist": [
+   {
+    "app_id": "com.alta",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Alta Daily",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "world.dressly.fashion",
+    "title": "Dressly: AI Outfit Maker",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Dressly World",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "style.dna.app",
+    "title": "Style DNA: Fashion AI Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.6,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Style DNA",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "cladwell": [
+   {
+    "app_id": "com.cladwell",
+    "title": "Cladwell: AI Stylist & Outfits",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": 521,
+     "rating_max": 5
+    },
+    "reviews_count": 521,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Cladwell",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.cider",
+    "title": "CIDER - Clothing & Fashion",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Cider Global",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.inditex.ecommerce.bershka",
+    "title": "BERSHKA: Fashion & trends",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.6,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Inditex",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "combyne": [
+   {
+    "app_id": "com.combyne.app",
+    "title": "Combyne - Outfit creation",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": 231947,
+     "rating_max": 5
+    },
+    "reviews_count": 231947,
+    "installs": null,
+    "installs_count": null,
+    "developer": "combyne GmbH",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.farmlead.combyne",
+    "title": "Combyne",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Combyne Ag",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.ThreeBoots",
+    "title": "GetWardrobe AI Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Outfit Makers",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "style dna": [
+   {
+    "app_id": "style.dna.app",
+    "title": "Style DNA: Fashion AI Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.6,
+     "votes_count": 18697,
+     "rating_max": 5
+    },
+    "reviews_count": 18697,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Style DNA",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "world.dressly.fashion",
+    "title": "Dressly: AI Outfit Maker",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Dressly World",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.paperlit.android.stylist",
+    "title": "Stylist: Fashion, Beauty, News",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "The Stylist Group Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.flutter_use_redux.StyleweFashion",
+    "title": "STYLEWE",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.8,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Beijing Xike Network Technology Co., Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "pureple": [
+   {
+    "app_id": "com.app.pureple",
+    "title": "Pureple: AI Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 2.5,
+     "votes_count": 4004,
+     "rating_max": 5
+    },
+    "reviews_count": 4004,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Iceclip LLC",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.manash.purplle",
+    "title": "Purplle Online Beauty Shopping",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.6,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Purplle.com",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.alibaba.aliexpresshd",
+    "title": "AliExpress - Shopping App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.2,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Alibaba Mobile",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "de.lhenne.fits",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "L. & J. Henne UG",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "smart closet": [
+   {
+    "app_id": "com.rkk.closet",
+    "title": "Smart Closet - Your Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 2.2,
+     "votes_count": 6187,
+     "rating_max": 5
+    },
+    "reviews_count": 6187,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Rabbit Tech Inc",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.loanbeloeil.wardrobe",
+    "title": "Wardrobe - Smart Closet IA",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Cornfiber",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.despia.closetdj",
+    "title": "Closet DJ: Smart Wardrobe",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "LC Development",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.looko.acloset",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Acloset",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.saveyourwardrobe.syw",
+    "title": "Save Your Wardrobe: Organiser",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.8,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Save Your Wardrobe",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "getwardrobe": [
+   {
+    "app_id": "com.ThreeBoots",
+    "title": "GetWardrobe AI Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": 5063,
+     "rating_max": 5
+    },
+    "reviews_count": 5063,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Outfit Makers",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.saveyourwardrobe.syw",
+    "title": "Save Your Wardrobe: Organiser",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.8,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Save Your Wardrobe",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.combyne.app",
+    "title": "Combyne - Outfit creation",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "combyne GmbH",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.aaratiniraj.wardrobe",
+    "title": "Wardrobe-Closet,Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Aarati Mahato",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "stylebook": [
+   {
+    "app_id": "com.StyleBookMiniconf",
+    "title": "StyleBook Miniconf",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Miniconf S.p.A.",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.whering.app",
+    "title": "Whering:Digital Closet Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Whering Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.indyx.android",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Indyx Inc.",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "de.lhenne.fits",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "L. & J. Henne UG",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "stylebook.live.customer",
+    "title": "StyleBook - Online Seat Book",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "StyleBook",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "dressika": [
+   {
+    "app_id": "com.standysoftware.colorstyle",
+    "title": "Color Analysis - Dressika",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.1,
+     "votes_count": 45680,
+     "rating_max": 5
+    },
+    "reviews_count": 45680,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Seasonal Color Analysis AI",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.colorwise.me.allseasons",
+    "title": "My Best Colors",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.1,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "colorwise.me",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.bs.brilliantseasons2",
+    "title": "Show My Colors: Color Palettes",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.2,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "BrilliantSeasons",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.commsource.beautyplus",
+    "title": "BeautyPlus-Selfie Photo Editor",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "PIXOCIAL TECHNOLOGY (SINGAPORE) PTE. LTD.",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "color.analysis.face.beauty.scanner.hair.stylist.fashion.style.best.app.free.ai.slsolutions.colors",
+    "title": "Color Analysis: Beauty & Style",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "SL-Solutions",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "lamoda": [
+   {
+    "app_id": "com.lamoda.lite",
+    "title": "Lamoda: мода, красота, дом",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": 576357,
+     "rating_max": 5
+    },
+    "reviews_count": 576357,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Lamoda Group",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.adidas.app",
+    "title": "adidas: Shop Shoes & Clothing",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "adidas",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "de.zalando.mobile",
+    "title": "Zalando – online fashion store",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Zalando SE",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "ru.ozon.app.android",
+    "title": "OZON: товары, одежда, билеты",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.5,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Internet Solutions LLC",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.inditex.zara",
+    "title": "Zara",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Inditex",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "daydream shopping": [
+   {
+    "app_id": "com.CSdaydreamboutique618.android",
+    "title": "Daydream Boutique 618",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "CommentSold Apps III",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "in.sellonapp.dreamshopee",
+    "title": "Dream Shopee : Online Shopping",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "SellOn App",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.fsn.nds",
+    "title": "Nykaa Fashion – Shopping App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "NYKAA",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.daynightonlineshopping",
+    "title": "Day Night Online Shopping",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Libromi",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.adidas.app",
+    "title": "adidas: Shop Shoes & Clothing",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.7,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "adidas",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "openwardrobe": [
+   {
+    "app_id": "com.open_wardrobe_mobile",
+    "title": "OpenWardrobe Outfit Planner ++",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.6,
+     "votes_count": 670,
+     "rating_max": 5
+    },
+    "reviews_count": 670,
+    "installs": null,
+    "installs_count": null,
+    "developer": "OpenWardrobe, Inc.",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.saveyourwardrobe.syw",
+    "title": "Save Your Wardrobe: Organiser",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.8,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Save Your Wardrobe",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.ThreeBoots",
+    "title": "GetWardrobe AI Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Outfit Makers",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.aaratiniraj.wardrobe",
+    "title": "Wardrobe-Closet,Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Aarati Mahato",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.wdrbe.app",
+    "title": "Wdrbe - Wardrobe & AI Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Wdrbe Ltd",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "doji try on": [
+   {
+    "app_id": "com.trydrobe.app",
+    "title": "TryDrobe: AI Virtual Try-On",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Intuico Digital LLC",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.app.eofficedoji",
+    "title": "DOJI Office",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "FANXIPAN VIET NAM TECHNOLOGY SOLUTIONS JSC",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "com.easy.doji",
+    "title": "Easy Doji",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.3,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "EasyIndicators",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "app.tryshop.android",
+    "title": "TryShop: AI Try-On & Outfits",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "Astur Labs",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "now.tryiton.app",
+    "title": "TryItOn: AI Virtual Try-On",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": "TryItOn Now",
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ]
+ },
+ "apple": {
+  "whering": [
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6481705400",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8932,
+     "votes_count": 19523,
+     "rating_max": 5
+    },
+    "reviews_count": 19523,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1542311809",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.45817,
+     "votes_count": 5596,
+     "rating_max": 5
+    },
+    "reviews_count": 5596,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1599179405",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.77011,
+     "votes_count": 1666,
+     "rating_max": 5
+    },
+    "reviews_count": 1666,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "acloset": [
+   {
+    "app_id": "1542311809",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.45817,
+     "votes_count": 5596,
+     "rating_max": 5
+    },
+    "reviews_count": 5596,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6481705400",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8932,
+     "votes_count": 19523,
+     "rating_max": 5
+    },
+    "reviews_count": 19523,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6761632007",
+    "title": "Acloset: Outfit Creator",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 5,
+     "votes_count": 1,
+     "rating_max": 5
+    },
+    "reviews_count": 1,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "indyx": [
+   {
+    "app_id": "1599179405",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.77011,
+     "votes_count": 1666,
+     "rating_max": 5
+    },
+    "reviews_count": 1666,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6481705400",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8932,
+     "votes_count": 19523,
+     "rating_max": 5
+    },
+    "reviews_count": 19523,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1542311809",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.45817,
+     "votes_count": 5596,
+     "rating_max": 5
+    },
+    "reviews_count": 5596,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "alta daily ai stylist": [
+   {
+    "app_id": "6481705400",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8932,
+     "votes_count": 19523,
+     "rating_max": 5
+    },
+    "reviews_count": 19523,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6744486409",
+    "title": "AI Stylist Outfit Clothes Gen",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 5,
+     "votes_count": 7,
+     "rating_max": 5
+    },
+    "reviews_count": 7,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6751030906",
+    "title": "AI Stylist - Outfit Maker Book",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1560004583",
+    "title": "Outfit Maker - Pronti AI",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.22222,
+     "votes_count": 243,
+     "rating_max": 5
+    },
+    "reviews_count": 243,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6741045309",
+    "title": "AI Clothes Changer: Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.83333,
+     "votes_count": 6,
+     "rating_max": 5
+    },
+    "reviews_count": 6,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "cladwell": [
+   {
+    "app_id": "1140550878",
+    "title": "Cladwell: AI Stylist & Outfits",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.24254,
+     "votes_count": 1039,
+     "rating_max": 5
+    },
+    "reviews_count": 1039,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1599179405",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.77011,
+     "votes_count": 1666,
+     "rating_max": 5
+    },
+    "reviews_count": 1666,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "989727742",
+    "title": "Combyne - your perfect Outfit",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.75793,
+     "votes_count": 87852,
+     "rating_max": 5
+    },
+    "reviews_count": 87852,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "335709058",
+    "title": "Stylebook",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.67863,
+     "votes_count": 8887,
+     "rating_max": 5
+    },
+    "reviews_count": 8887,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 4.99,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": false,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "combyne": [
+   {
+    "app_id": "989727742",
+    "title": "Combyne - your perfect Outfit",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.75793,
+     "votes_count": 87852,
+     "rating_max": 5
+    },
+    "reviews_count": 87852,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1408832096",
+    "title": "ShopLook - Outfit Maker",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.75361,
+     "votes_count": 7208,
+     "rating_max": 5
+    },
+    "reviews_count": 7208,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1442264594",
+    "title": "Combyne",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 5,
+     "votes_count": 3,
+     "rating_max": 5
+    },
+    "reviews_count": 3,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "style dna": [
+   {
+    "app_id": "1358319821",
+    "title": "Style DNA: AI Stylist & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.29311,
+     "votes_count": 7550,
+     "rating_max": 5
+    },
+    "reviews_count": 7550,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6738174180",
+    "title": "Dressly: AI Outfit Maker",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.39623,
+     "votes_count": 33508,
+     "rating_max": 5
+    },
+    "reviews_count": 33508,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1536745174",
+    "title": "Color Analysis - Dressika",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.33553,
+     "votes_count": 5770,
+     "rating_max": 5
+    },
+    "reviews_count": 5770,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1459421275",
+    "title": "My Best Colors",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.6516,
+     "votes_count": 2787,
+     "rating_max": 5
+    },
+    "reviews_count": 2787,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "pureple": [
+   {
+    "app_id": "628106373",
+    "title": "Pureple: AI Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.9395,
+     "votes_count": 6116,
+     "rating_max": 5
+    },
+    "reviews_count": 6116,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "989727742",
+    "title": "Combyne - your perfect Outfit",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.75793,
+     "votes_count": 87852,
+     "rating_max": 5
+    },
+    "reviews_count": 87852,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1542311809",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.45817,
+     "votes_count": 5596,
+     "rating_max": 5
+    },
+    "reviews_count": 5596,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "smart closet": [
+   {
+    "app_id": "1263105601",
+    "title": "Smart Closet: Your AI Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3,
+     "votes_count": 3,
+     "rating_max": 5
+    },
+    "reviews_count": 3,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1198057728",
+    "title": "Smart Closet - Your Stylist",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.41463,
+     "votes_count": 4346,
+     "rating_max": 5
+    },
+    "reviews_count": 4346,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 2.99,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": false,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6803153333",
+    "title": "Smart Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": null,
+     "votes_count": null,
+     "rating_max": 5
+    },
+    "reviews_count": null,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "getwardrobe": [
+   {
+    "app_id": "656212466",
+    "title": "GetWardrobe Outfit Planner",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.30353,
+     "votes_count": 794,
+     "rating_max": 5
+    },
+    "reviews_count": 794,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1542311809",
+    "title": "Acloset - AI Fashion Assistant",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.45817,
+     "votes_count": 5596,
+     "rating_max": 5
+    },
+    "reviews_count": 5596,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6481705400",
+    "title": "Alta Daily: Digital AI Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8932,
+     "votes_count": 19523,
+     "rating_max": 5
+    },
+    "reviews_count": 19523,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "stylebook": [
+   {
+    "app_id": "335709058",
+    "title": "Stylebook",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.67863,
+     "votes_count": 8887,
+     "rating_max": 5
+    },
+    "reviews_count": 8887,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 4.99,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": false,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1599179405",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.77011,
+     "votes_count": 1666,
+     "rating_max": 5
+    },
+    "reviews_count": 1666,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "989727742",
+    "title": "Combyne - your perfect Outfit",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.75793,
+     "votes_count": 87852,
+     "rating_max": 5
+    },
+    "reviews_count": 87852,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "dressika": [
+   {
+    "app_id": "1536745174",
+    "title": "Color Analysis - Dressika",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.33553,
+     "votes_count": 5770,
+     "rating_max": 5
+    },
+    "reviews_count": 5770,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1459421275",
+    "title": "My Best Colors",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.6516,
+     "votes_count": 2787,
+     "rating_max": 5
+    },
+    "reviews_count": 2787,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1358319821",
+    "title": "Style DNA: AI Stylist & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.29311,
+     "votes_count": 7550,
+     "rating_max": 5
+    },
+    "reviews_count": 7550,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6503909053",
+    "title": "Color Analysis - AI Palette",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.58621,
+     "votes_count": 29,
+     "rating_max": 5
+    },
+    "reviews_count": 29,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6478835459",
+    "title": "WhatColors: AI Face Try On",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.14762,
+     "votes_count": 1050,
+     "rating_max": 5
+    },
+    "reviews_count": 1050,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "lamoda": [
+   {
+    "app_id": "777645417",
+    "title": "Lamoda: мода, красота, дом",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.81426,
+     "votes_count": 10230,
+     "rating_max": 5
+    },
+    "reviews_count": 10230,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1154436683",
+    "title": "Gold Apple: beauty store",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8903,
+     "votes_count": 17593,
+     "rating_max": 5
+    },
+    "reviews_count": 17593,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6745216294",
+    "title": "Ozon Select: брендовые товары",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.78604,
+     "votes_count": 1776,
+     "rating_max": 5
+    },
+    "reviews_count": 1776,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "407804998",
+    "title": "OZON: товары, одежда и обувь",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.81131,
+     "votes_count": 61550,
+     "rating_max": 5
+    },
+    "reviews_count": 61550,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "597880187",
+    "title": "WILDBERRIES",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.8818,
+     "votes_count": 111155,
+     "rating_max": 5
+    },
+    "reviews_count": 111155,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "daydream shopping": [
+   {
+    "app_id": "6692634357",
+    "title": "Daydream: AI for Fashion",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.18987,
+     "votes_count": 79,
+     "rating_max": 5
+    },
+    "reviews_count": 79,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1154027990",
+    "title": "LTK: Shop Trusted Recs",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.91249,
+     "votes_count": 460369,
+     "rating_max": 5
+    },
+    "reviews_count": 460369,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "530621395",
+    "title": "Wish: Shop and Save",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.65951,
+     "votes_count": 2333560,
+     "rating_max": 5
+    },
+    "reviews_count": 2333560,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6755986009",
+    "title": "Polly.com: Magical Shopping",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.84584,
+     "votes_count": 4171,
+     "rating_max": 5
+    },
+    "reviews_count": 4171,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1641486558",
+    "title": "Temu: Shop Like a Billionaire",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.65665,
+     "votes_count": 2259509,
+     "rating_max": 5
+    },
+    "reviews_count": 2259509,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "openwardrobe": [
+   {
+    "app_id": "1549029468",
+    "title": "OpenWardrobe",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.02339,
+     "votes_count": 171,
+     "rating_max": 5
+    },
+    "reviews_count": 171,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1519461680",
+    "title": "Whering: Your Digital Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.66704,
+     "votes_count": 12131,
+     "rating_max": 5
+    },
+    "reviews_count": 12131,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "1599179405",
+    "title": "Indyx: Wardrobe & Outfit App",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.77011,
+     "votes_count": 1666,
+     "rating_max": 5
+    },
+    "reviews_count": 1666,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6447482321",
+    "title": "Fits – Outfit Planner & Closet",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.59317,
+     "votes_count": 5828,
+     "rating_max": 5
+    },
+    "reviews_count": 5828,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "335709058",
+    "title": "Stylebook",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.67863,
+     "votes_count": 8887,
+     "rating_max": 5
+    },
+    "reviews_count": 8887,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 4.99,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": false,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ],
+  "doji try on": [
+   {
+    "app_id": "6737292650",
+    "title": "Doji: Try On Designer Fashion",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.1092,
+     "votes_count": 174,
+     "rating_max": 5
+    },
+    "reviews_count": 174,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6746919108",
+    "title": "Retrodrip: Try-on screenshots",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4,
+     "votes_count": 4,
+     "rating_max": 5
+    },
+    "reviews_count": 4,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6738843543",
+    "title": "Try On Clothes with TryThisOn",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.4,
+     "votes_count": 5,
+     "rating_max": 5
+    },
+    "reviews_count": 5,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6753327738",
+    "title": "ButtonUp",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 4.76628,
+     "votes_count": 783,
+     "rating_max": 5
+    },
+    "reviews_count": 783,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   },
+   {
+    "app_id": "6740005902",
+    "title": "Try On Cloths & AI Headshot",
+    "rating": {
+     "rating_type": "Max5",
+     "value": 3.66667,
+     "votes_count": 3,
+     "rating_max": 5
+    },
+    "reviews_count": 3,
+    "installs": null,
+    "installs_count": null,
+    "developer": null,
+    "price": {
+     "current": 0,
+     "regular": null,
+     "max_value": null,
+     "currency": "USD",
+     "is_price_range": false,
+     "displayed_price": null
+    },
+    "is_free": true,
+    "released_date": null,
+    "last_update_date": null,
+    "genre": null
+   }
+  ]
+ }
+}

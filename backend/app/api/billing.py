@@ -123,6 +123,7 @@ async def create_payment(
         user_phone=user.phone,
         product_key=body.product_key,
         channel=body.channel,
+        trigger=body.trigger,
     )
     analytics.emit(
         session,

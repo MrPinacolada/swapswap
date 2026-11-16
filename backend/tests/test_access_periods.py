@@ -595,6 +595,66 @@ async def test_flag_off_hides_periods_and_refuses_them(
     assert not any(p["key"].startswith("look_") for p in body["products"])  # 1.2
 
 
+async def test_payment_trigger_reaches_the_granted_event(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """m22 (SPEC-0-1, 1.2): повод оплаты лежит в платеже и доезжает до `access_period_granted`;
+    неизвестный повод в колонку не попадает, платёж без повода оплачивается как раньше."""
+    from app.models.analytics_event import AnalyticsEvent
+
+    uid = await _user(sm, "+79996660090")
+    p = await _payment(sm, uid, "basic_30")
+    async with sm() as s, s.begin():
+        row = await s.get(Payment, p.id)
+        assert row is not None and row.trigger is None
+        row.trigger = "stylist"
+    _api_ok(monkeypatch)
+    assert await _settle(sm, p) is not None
+    async with sm() as s:
+        events = (
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "access_period_granted")
+            )
+        ).all()
+    assert [e.props.get("trigger") for e in events] == ["stylist"]
+
+    async def fake_create(_s: Any, idem: str, _body: dict[str, Any]) -> dict[str, Any]:
+        return {"id": f"yk-{idem[:8]}", "confirmation": {"confirmation_url": "https://y/x"}}
+
+    monkeypatch.setattr(billing_service, "_yk_create", fake_create)
+    uid2 = await _user(sm, "+79996660091")
+    for trigger, stored in (("wardrobe", "wardrobe"), ("made_up", None), (None, None)):
+        async with sm() as s, s.begin():
+            await s.execute(Payment.__table__.delete().where(Payment.user_id == uid2))
+        await billing_service.create_payment(
+            sm,
+            get_settings(),
+            user_id=uid2,
+            user_phone="+79996660091",
+            product_key="tryon_1",
+            channel="app",
+            trigger=trigger,
+        )
+        async with sm() as s:
+            row = await s.scalar(select(Payment).where(Payment.user_id == uid2))
+        assert row is not None and row.trigger == stored, trigger
+
+
+def test_ladder_free_is_below_basic_is_below_pro() -> None:
+    """Инвариант лестницы (гейт PM 15.11): по каждой части бесплатный получает не больше Basic,
+    Basic не больше Pro; `None` — без потолка. Ловит «подняли бесплатное, забыли платное»."""
+    free, basic, pro = (entitlements.LIMITS[k] for k in ("free", "basic", "pro"))
+    inf = float("inf")
+
+    def n(v: int | None) -> float:
+        return inf if v is None else v
+
+    assert n(free.stylist_answers) < n(basic.stylist_answers) < n(pro.stylist_answers)
+    assert free.tryon_credits <= basic.tryon_credits <= pro.tryon_credits
+    assert free.look_credits <= basic.look_credits <= pro.look_credits
+    assert free.video_per_period <= basic.video_per_period <= pro.video_per_period
+
+
 def test_includes_match_the_plan_limits() -> None:
     """3.1: «что входит» — реальные числа из LIMITS; оферта и экраны берут эти же строки."""
     basic, pro = entitlements.LIMITS["basic"], entitlements.LIMITS["pro"]

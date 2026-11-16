@@ -46,7 +46,18 @@ from app.services.autopost import wording
 from app.services.storage import StorageProvider
 from app.services.stylist import check, chips, quota, texts
 
-LIMIT_TEXT = "Живые ответы на этот период закончились. Быстрые вопросы работают."
+LIMIT_TEXT = "Живые ответы на сегодня закончились. Быстрые вопросы работают."
+
+
+def limit_details(q: quota.Quota) -> dict[str, str | None]:
+    """Что клиенту нужно для состояния «лимит в чате»: часть, тариф и когда вернётся (UTC)."""
+    return {
+        "part": quota.PART,
+        "plan": q.plan,
+        "reset_at": q.period_end.isoformat() if q.period_end else None,
+    }
+
+
 PAGE_DEFAULT = 30
 PAGE_MAX = 50
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
@@ -321,7 +332,9 @@ async def send(
     if mode == "limit" and pre is None:
         # Без остатка (D-189): вопрос не пишем, клиент открывает экран доступа и оставляет текст в
         # поле ввода. Ни пузыря, ни платного вызова; фото в слоте ниже тоже не сгорает.
-        raise AppError("stylist_limit", LIMIT_TEXT, 429)
+        await quota.note_limit_hit(session, redis, user, q)
+        await session.commit()  # событие переживает отказ; до этого места в сессию ничего не писали
+        raise AppError("stylist_limit", LIMIT_TEXT, 429, details=limit_details(q))
 
     photo_key: str | None = None
     if body.photo_id:
@@ -423,7 +436,7 @@ async def retry(
     q = await quota.quota(session, user)
     mode = await quota.decide_mode(redis, settings, user, q, chip=payload.get("mode") == "chip")
     if mode == "limit":
-        raise AppError("stylist_limit", LIMIT_TEXT, 429)
+        raise AppError("stylist_limit", LIMIT_TEXT, 429, details=limit_details(q))
     payload.pop("failure", None)
     # Период — нынешний: удачный повтор после смены периода засчитывается в новый (security
     # LOW-1, 22.10).

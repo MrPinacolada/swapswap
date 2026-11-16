@@ -475,6 +475,7 @@ async def create_payment(
     user_phone: str,
     product_key: str,
     channel: str,
+    trigger: str | None = None,
 ) -> Payment:
     """PENDING-платёж у нас → платёж в ЮKassa (Idempotence-Key = наш id) → confirmation_url.
 
@@ -526,6 +527,8 @@ async def create_payment(
             amount_rub=price_rub,
             credits=credits,
             channel=channel,
+            # Только известный повод: колонка читается отчётами, мусор туда не пускаем.
+            trigger=trigger if trigger in access.OFFER_TRIGGERS else None,
         )
         session.add(payment)
         payment_id, amount_rub, credits = payment.id, payment.amount_rub, payment.credits
@@ -710,6 +713,7 @@ async def _settle_period(
                 "plan": result.plan,
                 "source": "upgrade" if result.upgrade else "payment",
                 "stacked": result.stacked,
+                **({"trigger": payment.trigger} if payment.trigger else {}),
             },
             actor=payment.user_id,  # D-183: оплата — действие человека, хоть и доезжает вебхуком
         )
@@ -808,7 +812,11 @@ async def _settle_payment(
         analytics.emit(
             session,
             "tryon_purchase_completed",
-            props={"channel": payment.channel, "product_key": payment.product_key},
+            props={
+                "channel": payment.channel,
+                "product_key": payment.product_key,
+                **({"trigger": payment.trigger} if payment.trigger else {}),
+            },
             # D-183: покупка — действие человека, хоть и доезжает вебхуком/сверкой. Возврат
             # (`tryon_purchase_refunded`) делает оператор в кабинете — он без человека.
             actor=payment.user_id,

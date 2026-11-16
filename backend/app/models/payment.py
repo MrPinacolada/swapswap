@@ -46,6 +46,9 @@ class Payment(Base):
     )
     # app (direct APK / RuStore) | landing | bot — аналитика воронки, не бизнес-логика.
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Повод экрана оплаты (`access.OFFER_TRIGGERS`), m22: чтобы воронка «повод → оплата» читалась
+    # из самого платежа, а не только из события создания. NULL — сайт и платежи до m22.
+    trigger: Mapped[str | None] = mapped_column(String(16))
     # id платежа на стороне ЮKassa; NULL до успешного создания там. Unique — один их платёж
     # не может зачислиться в два наших (guard идемпотентности webhook'а).
     yookassa_id: Mapped[str | None] = mapped_column(String(64), unique=True)

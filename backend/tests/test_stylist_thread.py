@@ -169,7 +169,7 @@ async def test_free_limit_refuses_without_writing_or_model(
 
 
 async def test_basic_without_answers_goes_to_paywall(sm: SM, api: httpx.AsyncClient) -> None:
-    """D-189: 61-го короткого ответа больше нет, Basic без остатка получает тот же отказ."""
+    """Basic: 15 живых ответов в сутки (владелец 15.11), без остатка — тот же отказ с `details`."""
     from datetime import UTC, datetime, timedelta
 
     from app.models.new_accent import AccessPeriod
@@ -190,11 +190,75 @@ async def test_basic_without_answers_goes_to_paywall(sm: SM, api: httpx.AsyncCli
         user = await s.get(User, uid)
         assert user is not None
         q = await quota.quota(s, user)
-        assert q.plan == "basic" and q.left == 60
-        for n in range(60):
+        assert q.plan == "basic" and q.left == 15
+        assert q.period_key.startswith("d") and q.period_end is not None
+        for n in range(15):
             await quota.count_answer(s, user_id=uid, answer_id=20_000 + n, q=q)
     r = await _send(api, uid, text="Что надеть?")
     assert r.status_code == 429 and r.json()["error"] == "stylist_limit"
+    details = r.json()["details"]
+    assert details["part"] == "stylist" and details["plan"] == "basic"
+    assert datetime.fromisoformat(details["reset_at"]) > now
+    assert datetime.fromisoformat(details["reset_at"]) <= now + timedelta(hours=24)
+
+
+async def test_free_limit_is_daily_and_hit_is_logged_once(sm: SM, api: httpx.AsyncClient) -> None:
+    """Шаг 2 SPEC-0-1: 5 в местные сутки, вчерашние не считаются; `limit_hit` — раз в сутки."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.analytics_event import AnalyticsEvent
+    from app.services import entitlements
+
+    uid = await _user(sm, "+79990400031")
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        assert q.plan == "free" and q.left == 5
+        # Вчерашние сутки исчерпаны: на сегодня это не влияет.
+        old_day = entitlements.stylist_day(None, now - timedelta(days=2))
+        yday = quota.Quota("free", f"d{old_day:%Y%m%d}", 0, None)
+        for n in range(5):
+            await quota.count_answer(s, user_id=uid, answer_id=30_000 + n, q=yday)
+    async with sm() as s, s.begin():
+        await s.execute(
+            FeatureUsage.__table__.update()
+            .where(FeatureUsage.user_id == uid)
+            .values(created_at=now - timedelta(days=2))
+        )
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        q = await quota.quota(s, user)
+        assert q.left == 5
+        for n in range(5):
+            await quota.count_answer(s, user_id=uid, answer_id=31_000 + n, q=q)
+    for _ in range(2):
+        r = await _send(api, uid, text="Что надеть?")
+        assert r.status_code == 429 and r.json()["error"] == "stylist_limit"
+    async with sm() as s:
+        hits = await s.scalar(select(func.count()).where(AnalyticsEvent.event_type == "limit_hit"))
+    assert hits == 1
+
+
+async def test_city_switch_cannot_double_the_day(sm: SM) -> None:
+    """Смена города сдвигает сутки, но за 24 часа не больше двух суточных лимитов."""
+    uid = await _user(sm, "+79990400032")
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        today = await quota.quota(s, user)
+        for n in range(10):  # 5 «сегодня» и 5 в другом ключе суток, все за последние часы
+            key = today.period_key if n < 5 else "d19990101"
+            await quota.count_answer(
+                s, user_id=uid, answer_id=32_000 + n, q=quota.Quota("free", key, 5, None)
+            )
+        user.city = "Владивосток"
+    async with sm() as s:
+        user = await s.get(User, uid)
+        assert user is not None
+        assert (await quota.quota(s, user)).left == 0
 
 
 async def test_count_answer_once_and_clear_keeps_quota(

@@ -1416,6 +1416,9 @@ MOBILE_PAYLOADS += [
     ("client:access_screen_view", {"trigger": "wall", "platform": "android"}),
     ("client:access_cta_tap", {"trigger": "tryon_out", "product_key": "pro_30"}),
     ("client:bot_offer_tap", {"trigger": "ending"}),
+    # Мягкий лимит (SPEC-0-1, 1.1): состояние «закончилось на сегодня» и выбор человека.
+    ("client:limit_shown", {"part": "stylist", "trigger": "stylist", "platform": "android"}),
+    ("client:limit_choice", {"part": "stylist", "choice": "open_now"}),
 ]
 
 

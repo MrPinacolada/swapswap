@@ -1231,6 +1231,7 @@ async def _handle_callback(
             user_phone=user_phone,
             product_key=product_key,
             channel="bot",
+            trigger=trigger,
         )
     except AppError as exc:
         await _send(s, chat_id, exc.message)

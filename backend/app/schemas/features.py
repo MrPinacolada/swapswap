@@ -31,8 +31,12 @@ class Features(BaseModel):
     tryon_total: int
     #: Первая бесплатная попытка «образ под знак на себе»; у платных — `None` (входит в примерки).
     tryon_sign_left: int | None = None
-    #: Ответы Нити: осталось за период; `None` — без потолка (Pro).
+    #: Живые ответы Нити: осталось на сегодня (местные сутки); `None` — без потолка (Pro).
     stylist_left: int | None = None
+    #: Сколько живых ответов даётся в сутки; `None` — без потолка (Pro).
+    stylist_total: int | None = None
+    #: Когда лимит Нити обновится (UTC); `None` — лимита нет.
+    stylist_reset_at: datetime | None = None
     video_left: int = 0
     #: Когда можно пересобрать мудборд; `None` — ещё не собран или уже можно.
     mood_rebuild_at: datetime | None = None

@@ -95,7 +95,9 @@ async def build(
 
     limits = LIMITS[state.plan]
     stylist_left = None
+    stylist_reset_at = None
     if limits.stylist_answers is not None:
+        stylist_reset_at = entitlements.stylist_reset_at(user.city, now)
         # Волна 4 (1.4, блокер 1): по `feature_usage`, а не по треду — «Очистить переписку»
         # стирает тред, но не возвращает потраченные ответы; отказы и чипы лимит не тратят.
         stylist_left = (await stylist_quota.quota(session, user, now=now)).left
@@ -133,6 +135,8 @@ async def build(
         tryon_total=tryon_total,
         tryon_sign_left=tryon_sign_left,
         stylist_left=stylist_left,
+        stylist_total=limits.stylist_answers,
+        stylist_reset_at=stylist_reset_at,
         video_left=video_left,
         mood_rebuild_at=rebuild_at if rebuild_at and rebuild_at > now else None,
         queue_priority=limits.queue_priority,
