@@ -65,6 +65,10 @@ from app.schemas.admin_analytics import (
     DailyLookRow,
     DayCount,
     EventRow,
+    ExperimentLimitOut,
+    ExperimentOut,
+    ExperimentRowOut,
+    ExperimentStopDayOut,
     FunnelsOut,
     FunnelStage,
     LoginCodesWindow,
@@ -91,6 +95,7 @@ from app.services import (
     activity,
     audit_service,
     cohort_analytics,
+    experiment_analytics,
     fx,
     money,
     money_tables,
@@ -656,6 +661,41 @@ async def retention(_mod: ModeratorUser, session: SessionDep, weeks: int = 8) ->
             "местный, когорта — неделя регистрации по Москве. Пустая ячейка: когорта не созрела."
         ),
         rows=[RetentionRowOut.model_validate(asdict(r)) for r in rows],
+    )
+
+
+@router.get("/experiment", response_model=ExperimentOut)
+async def experiment(
+    _mod: ModeratorUser, session: SessionDep, redis: RedisDep, weeks: int = 8
+) -> ExperimentOut:
+    """Страница эксперимента (SPEC-2, шаг 10; E6): семь чисел по недельным когортам.
+
+    Определения — `services/experiment_analytics.py`. Наружу только агрегаты."""
+    s = get_settings()
+    rate = await fx.usd_rub(redis, s)
+    rep = await experiment_analytics.report(session, s, rate.rate, weeks=weeks)
+    return ExperimentOut(
+        tz=_TZ,
+        note=(
+            "Когорта — неделя регистрации по Москве, дни местные. Пустая ячейка: не созрело. "
+            "«Вернулась» и «привычка» — по действиям, а не по заходам. Свой вопрос Нити сервер "
+            "от быстрого не отличает. Расход — первые 7 суток, по прайсу и курсу на сегодня."
+        ),
+        usd_rub=rate.rate,
+        actor_bound=rep.actor_bound,
+        stop_rub=rep.stop_rub,
+        rows=[ExperimentRowOut.model_validate(asdict(r)) for r in rep.rows],
+        limits=[ExperimentLimitOut.model_validate(asdict(r)) for r in rep.limits],
+        stop_days=[
+            ExperimentStopDayOut(
+                day=d.day,
+                credits=d.credits,
+                rub=d.rub,
+                actives=d.actives,
+                per_active=round(d.per_active, 2),
+            )
+            for d in rep.stop_days
+        ],
     )
 
 

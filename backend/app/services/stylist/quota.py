@@ -125,6 +125,11 @@ async def note_limit_hit(session: AsyncSession, redis: Redis, user: User, q: Quo
         return
     if first:
         analytics.emit(session, "limit_hit", props={"part": PART, "plan": q.plan}, actor=user.id)
+        if q.period_end is not None:
+            # SPEC-2, шаг 9 (G2): утром, когда Нить снова отвечает, — пуш.
+            from app.services import nudge
+
+            await nudge.mark_back(redis, "stylist", user.id, q.period_end)
 
 
 def _day() -> int:

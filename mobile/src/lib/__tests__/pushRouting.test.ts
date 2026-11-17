@@ -64,6 +64,16 @@ describe('пуши по сохранённому в Shop (05.10)', () => {
   });
 });
 
+describe('SPEC-2, шаг 9 — «снова доступно» и молчащим', () => {
+  it('Нить — в чат, примерки — в ленту, образ недели — на «Сегодня»', () => {
+    expect(routeForPush('stylist:back', 5)).toEqual({ kind: 'stylist' });
+    expect(routeForPush('stylist:nudge', 5)).toEqual({ kind: 'stylist' });
+    expect(routeForPush('stylist:nudge_item', 5)).toEqual({ kind: 'stylist' });
+    expect(routeForPush('tryon:back', 5)).toEqual({ kind: 'shops' });
+    expect(routeForPush('today:nudge', 5)).toEqual({ kind: 'today' });
+  });
+});
+
 describe('волна 3 — фоновая примерка и пуши о вкусе', () => {
   it('готовая фоновая примерка ведёт в ленту магазинов, а не на «Сегодня»', () => {
     expect(routeForPush('look:tryon_saved_ready', 12)).toEqual({ kind: 'shops' });

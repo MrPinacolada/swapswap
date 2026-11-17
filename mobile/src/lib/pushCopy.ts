@@ -81,7 +81,13 @@ export type PushEventType =
   | 'tg:linked'
   // День релиза 2.0: разовый пуш о закрытии Даром (вещи в Шкафу / заявки закрыты)
   | 'release:darom_items'
-  | 'release:darom_closed';
+  | 'release:darom_closed'
+  // SPEC-2, шаг 9: вернулось то, во что упёрлась (G2), и молчащим (G3)
+  | 'stylist:back'
+  | 'tryon:back'
+  | 'stylist:nudge'
+  | 'today:nudge'
+  | 'stylist:nudge_item';
 
 export interface PushCopy {
   title: string;
@@ -240,6 +246,34 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   'release:darom_closed': {
     title: 'Даром закрыт',
     body: 'Заявки на вещи закрыты. Образы и магазины на месте.',
+    channel: PUSH_CHANNEL.items,
+  },
+
+  // ── SPEC-2, шаг 9: «снова доступно» и молчащим (зеркало `push_copy_2_0.NUDGE`) ─────────────────
+  // Канал `items` (события), не `chat`: это не ответ в переписке.
+  'stylist:back': {
+    title: 'Нить снова отвечает',
+    body: 'Спроси, что надеть сегодня или с чем носить.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'tryon:back': {
+    title: 'Примерки снова есть',
+    body: 'Примерь сохранённое на себе.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'stylist:nudge': {
+    title: 'Что надеть сегодня?',
+    body: 'Спроси Нить: подберёт из твоих вещей по погоде.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'today:nudge': {
+    title: 'С чем носить на этой неделе?',
+    body: 'Открой, соберу образ из твоих вещей.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'stylist:nudge_item': {
+    title: 'С чем носить новую вещь?',
+    body: 'Покажи её Нити, соберу образы.',
     channel: PUSH_CHANNEL.items,
   },
 };

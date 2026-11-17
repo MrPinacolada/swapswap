@@ -58,6 +58,40 @@ def periods_from_oferta() -> set[tuple[str, int, int]] | None:
     return found
 
 
+#: Слова приложения, которые оферта пишет по-юридически (SPEC-2, шаг 7): иначе строки одинаковые.
+INCLUDES_WORDING = {
+    "на твоём фото": "на фотографии Пользователя",
+    "твоих вещей": "вещей Пользователя",
+}
+
+
+def includes_from_code() -> dict[str, list[str]]:
+    """`PLAN_INCLUDES` из services/access.py: состав тарифа на экране, на сайте и в боте."""
+    tree = ast.parse(ACCESS.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "PLAN_INCLUDES":
+            raw: dict[str, tuple[str, ...]] = ast.literal_eval(node.value)  # type: ignore[arg-type]
+            return {plan: [_norm_include(x) for x in lines] for plan, lines in raw.items()}
+    raise SystemExit("не нашёл PLAN_INCLUDES в access.py — сверка состава сломана, почини её")
+
+
+def _norm_include(line: str) -> str:
+    for app_word, legal_word in INCLUDES_WORDING.items():
+        line = line.replace(app_word, legal_word)
+    line = line.strip().rstrip(".")
+    return line[:1].lower() + line[1:]
+
+
+def includes_from_oferta() -> dict[str, list[str]]:
+    """Строки п. 2.2 вида `**Basic:** до 20 новых образов …; 4 примерки; …`."""
+    found: dict[str, list[str]] = {}
+    for line in OFERTA.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^\*\*(Basic|Pro):\*\*\s*(.+)$", line.strip())
+        if m:
+            found[m.group(1).lower()] = [_norm_include(x) for x in m.group(2).split(";")]
+    return found
+
+
 def prices_from_oferta() -> set[tuple[str, int, int]]:
     """Строки таблиц §2.2 вида `| Малый | 10 | 249 ₽ |`, привязанные к заголовку кошелька."""
     wallet = ""
@@ -103,6 +137,14 @@ def main() -> int:
         for plan, days, price in sorted(period_oferta - period_code):
             errors.append(f"есть в оферте, нет в коде: {plan} {days} дней — {price} ₽")
 
+    # Состав тарифа (SPEC-2, шаг 7): оферта = экран доступа = сайт = бот. Все, кроме оферты, берут
+    # `PLAN_INCLUDES` с сервера; оферта пишется руками и расходилась (2.1: «около 10» при 20).
+    inc_code, inc_oferta = includes_from_code(), includes_from_oferta()
+    for plan in sorted(set(inc_code) | set(inc_oferta)):
+        a, b = inc_code.get(plan, []), inc_oferta.get(plan, [])
+        if a != b:
+            errors.append(f"состав {plan} в оферте ≠ в приложении: оферта {b}, приложение {a}")
+
     # Лендинг обязан брать каталог с бэка. Хардкод цифры = второй источник правды.
     price_values = {str(v["price_rub"]) for v in products.values()}
     price_values |= {str(v["price_rub"]) for v in periods.values()}
@@ -127,7 +169,10 @@ def main() -> int:
         for e in errors:
             print(f"  {e}")
         return 1
-    print(f"  цены сходятся: {len(from_code)} пакетов, код = оферта, на лендинге хардкода нет")
+    print(
+        f"  цены сходятся: {len(from_code)} пакетов, код = оферта, на лендинге хардкода нет; "
+        "состав тарифов в оферте = в приложении"
+    )
     return 0
 
 

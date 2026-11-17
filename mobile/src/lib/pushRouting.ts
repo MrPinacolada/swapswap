@@ -37,6 +37,8 @@ export type PushRoute =
 export function routeForPush(eventType: string, entityId: number | null): PushRoute {
   // Готовая фоновая примерка вещи — в ленту, где она ждёт первой карточкой.
   if (eventType === 'look:tryon_saved_ready') return { kind: 'shops' };
+  // «Примерки снова есть» (SPEC-2, шаг 9) — в ленту, где примеряют сохранённое и новое.
+  if (eventType === 'tryon:back') return { kind: 'shops' };
   // Утренний образ и готовая примерка — «Сегодня»: вид образа конверт не несёт.
   if (eventType.startsWith('today:') || eventType.startsWith('look:')) return { kind: 'today' };
   if (eventType.startsWith('stylist:')) return { kind: 'stylist' };

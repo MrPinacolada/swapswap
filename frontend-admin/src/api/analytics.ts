@@ -7,9 +7,11 @@ import type {
   AnalyticsSummary,
   AnalyticsTimeseriesRow,
   DailyLookRow,
+  ExperimentOut,
   MoneyOut,
   PaidAnalytics,
   PaybackFacts,
+  PayersOut,
 } from '../types'
 
 /** Платные функции (D-160): люди по журналу, касса и оплата по окнам, пакеты, нуджи бота. */
@@ -63,4 +65,14 @@ export function getMoney(page: number, limit = 50, excludePhones = ''): Promise<
 /** Окупаемость (owner 2026-10-02): факт за окно — стартовые значения калькулятора. */
 export function getPaybackFacts(days = 30): Promise<PaybackFacts> {
   return api<PaybackFacts>(`/admin/analytics/payback?days=${days}`)
+}
+
+/** Страница эксперимента (SPEC-2, шаг 10): семь чисел по недельным когортам. */
+export function getExperiment(weeks: number): Promise<ExperimentOut> {
+  return api<ExperimentOut>(`/admin/analytics/experiment?weeks=${weeks}`)
+}
+
+/** Платящие и выручка по источнику, кампании и поводу оплаты (SPEC-0-1, 1.2). */
+export function getPayers(days = 30): Promise<PayersOut> {
+  return api<PayersOut>(`/admin/analytics/payers?days=${days}`)
 }

@@ -72,6 +72,19 @@ export function limitCopy(
 ): LimitCopy | null {
   if (!f) return null;
   const free = f.plan === 'free';
+  if (free && f.free_paused) {
+    // Суточный предохранитель (SPEC-2, шаг 8): у всех бесплатных до полуночи по Москве.
+    return {
+      part,
+      title:
+        part === 'tryon'
+          ? 'На сегодня примерки закончились у\u00a0всех'
+          : 'На сегодня образы на тебе закончились у\u00a0всех',
+      sub: 'Завтра снова будут.',
+      takeItem: false,
+      canOpen: f.access_on,
+    };
+  }
   const iso = part === 'tryon' ? (free ? f.tryon_next_at : null) : free ? f.look_on_me_next_at : f.look_next_at;
   const when = iso ? whenWords(iso, now) : null;
   if (!when) return null;

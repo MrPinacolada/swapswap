@@ -46,6 +46,7 @@ from app.services import (
     entitlements,
     fashn_credits,
     free_grants,
+    free_guard,
     look_render,
     look_service,
     look_tryon,
@@ -244,7 +245,7 @@ async def on_her_budget_ok(
     бюджет недели. Для утреннего пуша: при выбранном бюджете он не обещает примерку."""
     openings = await _free_openings(session, settings, user, today_of(user, settings, now))
     if openings is not None:
-        return openings[0] < openings[1]
+        return openings[0] < openings[1] and not await free_guard.paused(redis, settings, now)
     source = tryon_model.resolve(user, settings)
     if source is None or source.is_preset:
         return True
@@ -286,6 +287,7 @@ async def _look_budget(
     *,
     calls: int = 1,
     week: bool = False,
+    reserve: int = 0,
 ) -> tuple[dict[str, Any] | None, date | None]:
     """Бюджет «образа на ней» у платных (волна 0, `07-wave0-spec.md` §2.3): контекст для воркера,
     если допуска хватает на всю цепочку образа (`calls` вызовов), иначе `(None, день возврата)`.
@@ -295,6 +297,9 @@ async def _look_budget(
     Субботний образ Pro (`week`) берёт из бюджета всего срока, без недельного темпа: иначе к субботе
     допуск выбран, и обещанное «Видео образа недели по субботам» не случалось (гейт 26.10, HIGH-1,
     решение владельца).
+
+    `reserve` — сколько кредитов допуска должно остаться ПОСЛЕ этого образа (автообраз Нити у Pro
+    не съедает утренние образы недели, SPEC-2, шаг 7, юр-гейт 16.11).
 
     Остаток — по журналу расхода в Postgres (источник правды); жёсткое списание по шагу делает
     воркер в Valkey (`budget.take`), так что гонка двух открытий не уводит в минус."""
@@ -311,7 +316,8 @@ async def _look_budget(
     used = await budget.spent_in_db(session, user_id=user.id, period_key=key, part="look")
     # Цена образа — по способу сборки (SPEC-2, шаг 11): одним запросом он стоит одинаково при любом
     # числе вещей, цепочкой — по вызову на вещь.
-    if allow - used >= fashn_credits.look_credits(calls, source.generation_mode, settings):
+    cost = fashn_credits.look_credits(calls, source.generation_mode, settings)
+    if allow - used >= cost + reserve:
         expire = (state.period_end or now) + _BUDGET_TAIL
         ctx = {
             "part": "look",
@@ -748,6 +754,13 @@ async def open_today(
                 screen = "liked"
                 hero = await _wall_hero(session, user, day)
                 budget_next_at = day + timedelta(days=7 - day.weekday())
+            elif openings is not None and await free_guard.paused(redis, settings, now):
+                # Предохранитель суток (SPEC-2, шаг 8): образ недели не тратится, сегодня он
+                # вещами, завтра снова на ней.
+                tryon = "none"
+                screen = "liked"
+                hero = await _wall_hero(session, user, day)
+                budget_next_at = day + timedelta(days=1)
             else:
                 source = tryon_model.resolve(user, settings)
                 budget_ctx: dict[str, Any] | None = None

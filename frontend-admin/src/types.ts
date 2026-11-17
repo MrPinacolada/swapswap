@@ -1153,3 +1153,83 @@ export interface AdminConsentRow {
   mood_face: boolean
   tryon: boolean
 }
+
+// ── SPEC-2, шаг 10 (E6): страница эксперимента (зеркало `schemas/admin_analytics.py`) ─────────
+
+/** Доля с «k из n» и 95 % интервалом Уилсона (доли 0..1). `small` — срез мал, долю не читать. */
+export interface ShareOut {
+  k: number
+  n: number
+  low: number
+  high: number
+  small: boolean
+}
+
+export interface ExperimentRow {
+  cohort: string
+  segment: 'all' | 'source' | 'platform'
+  value: string
+  n: number
+  first_value: ShareOut | null
+  activated: ShareOut | null
+  d1: ShareOut | null
+  d7: ShareOut | null
+  window: ShareOut | null
+  window_push: ShareOut | null
+  habit: ShareOut | null
+  limit_back: ShareOut | null
+  limit_paid: ShareOut | null
+  paid_14: ShareOut | null
+  paid_30: ShareOut | null
+  spend_free_rub: number | null
+  spend_paid_rub: number | null
+  revenue_rub: number | null
+  free_n: number
+  paid_n: number
+}
+
+export interface ExperimentLimit {
+  part: 'stylist' | 'look' | 'tryon'
+  hit: number
+  back: ShareOut | null
+  paid: ShareOut | null
+  shown: number
+  wait: number
+  open_now: number
+  close: number
+}
+
+export interface ExperimentStopDay {
+  day: string
+  credits: number
+  rub: number
+  actives: number
+  per_active: number
+}
+
+export interface ExperimentOut {
+  tz: string
+  note: string
+  usd_rub: number
+  actor_bound: boolean
+  stop_rub: number
+  rows: ExperimentRow[]
+  limits: ExperimentLimit[]
+  stop_days: ExperimentStopDay[]
+}
+
+export interface PayerRow {
+  source: string
+  campaign: string
+  trigger: string
+  payers: number
+  payments: number
+  revenue_rub: number
+}
+
+export interface PayersOut {
+  tz: string
+  days: number
+  rows: PayerRow[]
+  sources: { source: string; share: ShareOut; revenue_rub: number }[]
+}

@@ -54,6 +54,12 @@ const RELEASE_1: PushEventType[] = [
   // День релиза 2.0: разовый пуш о закрытии Даром.
   'release:darom_items',
   'release:darom_closed',
+  // SPEC-2, шаг 9: «снова доступно» и молчащим (зеркало `push_copy_2_0.NUDGE`).
+  'stylist:back',
+  'tryon:back',
+  'stylist:nudge',
+  'today:nudge',
+  'stylist:nudge_item',
 ];
 
 describe('реестр текстов', () => {

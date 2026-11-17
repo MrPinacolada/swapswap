@@ -36,7 +36,11 @@ export function LimitSheetHost() {
         chosen.current = false;
         setData(s.shown);
         ref.current?.present();
-        track('client:limit_shown', { part: s.shown.part, trigger: 'tryon_out', platform: Platform.OS });
+        track('client:limit_shown', {
+          part: s.shown.part,
+          trigger: 'tryon_out',
+          platform: Platform.OS,
+        });
       }),
     [],
   );
@@ -111,20 +115,56 @@ export function LimitSheetHost() {
 }
 
 const styles = StyleSheet.create({
-  bg: { backgroundColor: color.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24 },
+  bg: {
+    backgroundColor: color.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+  },
   handle: { width: 36, height: 4, backgroundColor: '#d8c9cf' },
   body: { paddingHorizontal: 24, paddingTop: 10 },
-  title: { fontFamily: font.bold, fontSize: 22, lineHeight: 28, color: color.ink },
-  sub: { marginTop: 6, fontFamily: font.regular, fontSize: 15, lineHeight: 21, color: color.muted },
-  take: { alignSelf: 'flex-start', minHeight: 44, marginTop: 4, justifyContent: 'center' },
-  takeText: { fontFamily: font.semibold, fontSize: 15, color: color.accentDeep },
+  title: {
+    fontFamily: font.bold,
+    fontSize: 22,
+    lineHeight: 28,
+    color: color.ink,
+  },
+  sub: {
+    marginTop: 6,
+    fontFamily: font.regular,
+    fontSize: 15,
+    lineHeight: 21,
+    color: color.muted,
+  },
+  take: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    marginTop: 4,
+    justifyContent: 'center',
+  },
+  takeText: {
+    fontFamily: font.semibold,
+    fontSize: 15,
+    color: color.accentDeep,
+  },
   actions: { marginTop: 20, gap: 8 },
-  btn: { height: 56, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  btn: {
+    height: 56,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   btnMain: { backgroundColor: color.btnBg },
   btnLine: { borderWidth: 1.5, borderColor: color.line },
   btnText: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   btnMainText: { color: color.white },
   price: { fontFamily: font.medium, color: color.muted },
-  note: { marginTop: 2, textAlign: 'center', fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
+  note: {
+    marginTop: 2,
+    textAlign: 'center',
+    fontFamily: font.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: color.muted,
+  },
   pressed: { opacity: 0.8 },
 });

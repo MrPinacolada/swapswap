@@ -301,3 +301,71 @@ async def grant_week_bonus(
         return False
     row.granted = {**granted, "look_week": week, "look_week_days": days, "look_week_bonus": 1}
     return True
+
+
+# ── SPEC-2, шаг 8 (D8): примерки бесплатной по номеру ─────────────────────────────────────────
+# Две за 30 дней считались по аккаунту: удалила аккаунт, вошла тем же номером — примерки заново.
+# Теперь окно и расход живут и в маркере номера: `tryon_anchor` — начало первого окна (регистрация
+# аккаунта, на котором номер впервые потратил примерку), `tryon_window` — номер текущего окна,
+# `tryon_spent` — кредитов в нём. Бюджет аккаунта остаётся; решает больший из двух.
+
+_TRYON_WINDOW_DAYS = 30
+
+
+def _tryon_fields(
+    granted: dict[str, object], fallback_anchor: datetime, now: datetime
+) -> tuple[datetime, int, int]:
+    raw = granted.get("tryon_anchor")
+    anchor = fallback_anchor
+    if isinstance(raw, str):
+        try:
+            anchor = datetime.fromisoformat(raw)
+        except ValueError:
+            anchor = fallback_anchor
+    n = max(0, (now - anchor).days // _TRYON_WINDOW_DAYS)
+    spent = granted.get("tryon_spent")
+    same = granted.get("tryon_window") == n
+    return anchor, n, int(spent) if same and isinstance(spent, int) else 0
+
+
+async def tryon_window(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    fallback_anchor: datetime,
+    now: datetime,
+) -> tuple[datetime, int]:
+    """(начало первого окна номера, кредитов примерок в текущем окне). Без соли — (запасное, 0)."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return fallback_anchor, 0
+    granted = await session.scalar(select(FreeGrant.granted).where(FreeGrant.phone_hmac == marker))
+    anchor, _n, spent = _tryon_fields(dict(granted or {}), fallback_anchor, now)
+    return anchor, spent
+
+
+async def add_tryon_spent(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    fallback_anchor: datetime,
+    credits: int,
+    now: datetime,
+) -> None:
+    """Учесть кредиты примерки бесплатной в окне номера (возврат при сбое — отрицательные)."""
+    marker = phone_marker(phone, settings)
+    if marker is None or credits == 0:
+        return
+    row = await _locked(session, marker)
+    if row is None:
+        return
+    granted = dict(row.granted or {})
+    anchor, n, spent = _tryon_fields(granted, fallback_anchor, now)
+    row.granted = {
+        **granted,
+        "tryon_anchor": anchor.isoformat(),
+        "tryon_window": n,
+        "tryon_spent": max(0, spent + credits),
+    }

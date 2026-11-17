@@ -52,6 +52,7 @@ export const router = createRouter({
     { path: '/analytics/looks', component: () => import('./pages/AnalyticsLooksPage.vue') },
     { path: '/analytics/money', component: () => import('./pages/AnalyticsMoneyPage.vue') },
     { path: '/analytics/paid', component: () => import('./pages/AnalyticsPaidPage.vue') },
+    { path: '/analytics/experiment', component: () => import('./pages/AnalyticsExperimentPage.vue') },
     { path: '/analytics/payback', component: () => import('./pages/AnalyticsPaybackPage.vue') },
     // D-175: автопостинг в Telegram-канал (спек tg-autopost-2026-10-07 §7). Очередь — всем
     // модераторам; шаблоны текста правит супер-админ (бэк 403), креативы — только просмотр.

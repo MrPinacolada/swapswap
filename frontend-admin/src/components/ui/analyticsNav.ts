@@ -5,6 +5,8 @@ import type { SubNavItem } from './contracts'
 
 const ALL: SubNavItem[] = [
   { key: 'overview', label: 'Обзор', to: '/analytics' },
+  // SPEC-2, шаг 10: семь чисел эксперимента по неделям регистрации.
+  { key: 'experiment', label: 'Эксперимент', to: '/analytics/experiment' },
   // D-160: всё про платное в одном месте — бесплатное, касса, оплата, пакеты, нуджи бота.
   { key: 'paid', label: 'Платные функции', to: '/analytics/paid' },
   { key: 'money', label: 'Себестоимость', to: '/analytics/money' },

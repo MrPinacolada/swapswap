@@ -29,7 +29,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import ratelimit
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.enums import CreditWallet, LookSlot, WardrobeSourceType
@@ -52,6 +52,8 @@ from app.services import (
     entitlements,
     fashn_credits,
     free_grants,
+    free_guard,
+    limit_hits,
     look_tryon,
     model_presets,
     shop_service,
@@ -119,11 +121,19 @@ async def _budget_ctx(
     total = entitlements.total_credits(state, part, own_items_added=user.own_items_added)
     if total <= 0:
         return None
+    if state.plan == "free" and await free_guard.paused(redis, get_settings(), now):
+        return None  # предохранитель суток (SPEC-2, шаг 8): дальше пакеты или шторка паузы
     key = entitlements.period_key(state, part, registered_at=user.created_at, now=now)
     allow = entitlements.allowance(
         total, part=part, state=state, now=now, credits_per_call=credits_per_call
     )
     used = await budget.spent(redis, sm, user_id=user.id, period_key=key, part=part)
+    if state.plan == "free" and part == "tryon":
+        # Примерки по номеру (шаг 8, D8): перерегистрация тем же номером их не возвращает.
+        _anchor, by_phone = await free_grants.tryon_window(
+            session, get_settings(), phone=user.phone, fallback_anchor=user.created_at, now=now
+        )
+        used = max(used, by_phone)
     if allow - used < credits_per_call:
         return None
     expire = (
@@ -168,7 +178,11 @@ async def _fund(
     if got is not None:
         return Funding(chain.BUDGET_CHARGE, "budget", got[0], got[1])
     key = uuid.uuid4().hex
-    left = await billing_service.spend(sm, settings, user.id, key, CreditWallet.TRYON)
+    try:
+        left = await billing_service.spend(sm, settings, user.id, key, CreditWallet.TRYON)
+    except billing_service.NoCredits:
+        await _note_tryon_limit(session, redis, sm, user, now)
+        raise
     return Funding(
         chain.spend_token(CreditWallet.TRYON, key),
         "d55",
@@ -215,7 +229,20 @@ async def fund_look(
             return Funding(
                 chain.spend_token(wallet, key), "d55", None, TryonCounterRead(left=left, total=left)
             )
+    await _note_tryon_limit(session, redis, sm, user, datetime.now(UTC))
     raise billing_service.NoCredits(CreditWallet.TRYON, user_id=user.id)
+
+
+async def _note_tryon_limit(
+    session: AsyncSession,
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    user: User,
+    now: datetime,
+) -> None:
+    """Примерки кончились: серверный `limit_hit` (SPEC-2, шаг 10), раз в местные сутки."""
+    state = await entitlements.plan_of(session, user.id, now)
+    await limit_hits.note(sm, redis, user, "tryon", state.plan, now)
 
 
 async def undo_look_spend(sm: async_sessionmaker[AsyncSession], user_id: int, charge: str) -> None:

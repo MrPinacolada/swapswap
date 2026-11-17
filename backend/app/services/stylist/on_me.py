@@ -36,6 +36,8 @@ from app.services import (
     analytics,
     consent_gate,
     entitlements,
+    free_guard,
+    limit_hits,
     look_service,
     look_tryon,
     today_service,
@@ -78,20 +80,45 @@ def limit_error(next_at: Any = None) -> AppError:
     )
 
 
+async def _morning_reserve(session: AsyncSession, user: User, now: datetime) -> int:
+    """Сколько единиц объёма держим под утренние образы «Сегодня» до конца недельной части срока:
+    по одной на каждое оставшееся утро (образ одним запросом стоит одну). Автообраз Pro их не
+    трогает: иначе он расходовал бы утренние образы без её нажатия, а это ухудшение условий
+    оферты (SPEC-2, шаг 7, юр-гейт 16.11)."""
+    state = await entitlements.plan_of(session, user.id, now)
+    if state.period_start is None:
+        return 0
+    weeks = (now - state.period_start).days // 7
+    week_end = state.period_start + timedelta(days=7 * (weeks + 1))
+    if state.period_end is not None:
+        week_end = min(week_end, state.period_end)
+    return max(0, (week_end - now).days)
+
+
 async def _funding(
-    session: AsyncSession, redis: Redis, settings: Settings, user: User, calls: int, now: datetime
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    calls: int,
+    now: datetime,
+    *,
+    auto: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     """(токен списания, контекст бюджета). Бесплатная — недельный счёт, списывает воркер по
-    готовому кадру; платная — бюджет образа тарифа."""
+    готовому кадру; платная — бюджет образа тарифа. Автообраз Pro оставляет запас на утра."""
     day = today_service.today_of(user, settings, now)
     week = await today_service._free_openings(session, settings, user, day)
     if week is not None:
         if week[0] >= week[1]:
             raise limit_error(day + timedelta(days=7 - day.weekday()))
+        if await free_guard.paused(redis, settings, now):
+            raise limit_error(free_guard.resumes_at(now))  # предохранитель суток (шаг 8)
         return "", None
     source = tryon_saved.figure(user, settings)
+    reserve = await _morning_reserve(session, user, now) if auto else 0
     ctx, next_at = await today_service._look_budget(
-        session, redis, settings, user, source, now, calls=calls
+        session, redis, settings, user, source, now, calls=calls, reserve=reserve
     )
     if ctx is None:
         raise limit_error(next_at)
@@ -160,7 +187,15 @@ async def start(
             raise AppError(
                 "look_tryon_nothing_wearable", "В образе нет вещей, которые можно примерить.", 422
             )
-        charge, budget_ctx = await _funding(session, redis, settings, user, len(plan), now)
+        try:
+            charge, budget_ctx = await _funding(
+                session, redis, settings, user, len(plan), now, auto=auto
+            )
+        except AppError as exc:
+            if exc.error == "stylist_on_me_limit" and not auto:
+                state = await entitlements.plan_of(session, user.id, now)
+                await limit_hits.note(sm, redis, user, "look", state.plan, now)
+            raise
         await session.execute(
             update(Look)
             .where(Look.id == render.id)
@@ -226,7 +261,11 @@ def _auto_key(user: User, settings: Settings, now: datetime) -> str:
 
 async def auto_allowed(session: AsyncSession, redis: Redis, settings: Settings, user: User) -> bool:
     """Pro: первый образ ответа рисуется сам, но не больше `PRO_AUTO_PER_DAY` в сутки. Счёт в
-    Valkey; недоступен — не рисуем: без счёта авторасход не делаем."""
+    Valkey; недоступен — не рисуем: без счёта авторасход не делаем. Выключила «Образ на мне
+    каждое утро» — сам не рисуем и в чате: тот же выбор «на моём фото без нажатия» (оферта 2.2,
+    п. 7.8)."""
+    if not user.daily_on_me_enabled:
+        return False
     if (await entitlements.plan_of(session, user.id)).plan != "pro":
         return False
     key = _auto_key(user, settings, datetime.now(UTC))

@@ -78,25 +78,60 @@ class RetentionRow:
 
 
 @dataclass
-class _Person:
+class Person:
+    uid: int
+    created: datetime
+    city: str | None
     reg: date
     today: date
     source: str
     platform: str
+    #: Местные дни с действием, номером от дня регистрации (0 — день регистрации).
     days: set[int] = field(default_factory=set)
     push_days: set[int] = field(default_factory=set)
 
+    def day_of(self, at: datetime) -> int:
+        """Номер местного дня момента `at` от дня регистрации."""
+        return (geo.local_day(self.city, at) - self.reg).days
 
-def _week_start(day: date) -> date:
+    def lived(self, n_day: int) -> bool:
+        """День `n_day` у неё уже закончился."""
+        return (self.today - self.reg).days > n_day
+
+
+@dataclass
+class Cohorts:
+    since: datetime
+    people: dict[int, Person]
+    #: `actor_id` → человек; пусто, если ключ привязки событий не задан.
+    by_actor: dict[str, int]
+
+    def groups(self) -> list[tuple[tuple[date, str, str], list[Person]]]:
+        """Когорта (неделя регистрации) × разрез: все, источник, платформа."""
+        out: dict[tuple[date, str, str], list[Person]] = defaultdict(list)
+        for p in self.people.values():
+            cohort = week_start(p.reg)
+            for segment, value in (("all", "all"), ("source", p.source), ("platform", p.platform)):
+                out[(cohort, segment, value)].append(p)
+        return sorted(out.items())
+
+
+def week_start(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
-async def retention(
-    session: AsyncSession, *, weeks: int, now: datetime | None = None
-) -> list[RetentionRow]:
-    now = now or datetime.now(UTC)
+def matured_share(members: list[Person], n_day: int, hit: set[int]) -> Share | None:
+    """Доля с действием в днях `hit`; созрела, когда день `n_day` закончился у каждого, включая
+    пришедшую последней."""
+    if not all(m.lived(n_day) for m in members):
+        return None
+    return wilson(sum(1 for m in members if m.days & hit), len(members))
+
+
+async def load(session: AsyncSession, *, weeks: int, now: datetime) -> Cohorts:
+    """Люди когорт за `weeks` недель с их днями действий и днями открытого пуша."""
     weeks = max(1, min(weeks, WEEKS_MAX))
-    first = _week_start(now.astimezone(MSK).date()) - timedelta(weeks=weeks - 1)
+    first = week_start(now.astimezone(MSK).date()) - timedelta(weeks=weeks - 1)
     since = datetime.combine(first, datetime.min.time(), tzinfo=MSK)
 
     users = (
@@ -108,18 +143,20 @@ async def retention(
             {"since": since},
         )
     ).all()
-    people: dict[int, _Person] = {}
-    cities: dict[int, str | None] = {}
-    for uid, created, city, source, platform in users:
-        cities[uid] = city
-        people[uid] = _Person(
+    people = {
+        uid: Person(
+            uid=uid,
+            created=created,
+            city=city,
             reg=geo.local_day(city, created),
             today=geo.local_day(city, now),
             source=source or "organic",
             platform=platform or "unknown",
         )
+        for uid, created, city, source, platform in users
+    }
     if not people:
-        return []
+        return Cohorts(since, {}, {})
 
     # Действия свёрнуты до часа: пояса городов РФ целые, местный день из часа считается точно,
     # а строк на человека в день не больше 24 (пропусков ленты бывают сотни).
@@ -132,7 +169,7 @@ async def retention(
     )
     for uid, at in acts:
         p = people[uid]
-        p.days.add((geo.local_day(cities[uid], at) - p.reg).days)
+        p.days.add(p.day_of(at))
 
     by_actor = {a: uid for uid in people if (a := analytics.actor_id_for(uid)) is not None}
     if by_actor:
@@ -144,41 +181,37 @@ async def retention(
             )
         )
         for actor, at in pushes:
-            uid = by_actor[actor]
-            p = people[uid]
-            p.push_days.add((geo.local_day(cities[uid], at) - p.reg).days)
+            p = people[by_actor[actor]]
+            p.push_days.add(p.day_of(at))
+    return Cohorts(since, people, by_actor)
 
-    groups: dict[tuple[date, str, str], list[_Person]] = defaultdict(list)
-    for p in people.values():
-        cohort = _week_start(p.reg)
-        for segment, value in (("all", "all"), ("source", p.source), ("platform", p.platform)):
-            groups[(cohort, segment, value)].append(p)
 
-    def share(members: list[_Person], n_day: int, hit: set[int]) -> Share | None:
-        # Созрела, когда день `n_day` закончился у каждого, включая пришедшего последним.
-        if any((m.today - m.reg).days <= n_day for m in members):
-            return None
-        return wilson(sum(1 for m in members if m.days & hit), len(members))
+def window_push_share(members: list[Person]) -> Share:
+    """Из вернувшихся в окне 6–8: в день возврата до этого открыла пуш."""
+    back = [m for m in members if m.days & set(WINDOW)]
+    return wilson(sum(1 for m in back if m.days & m.push_days & set(WINDOW)), len(back))
 
+
+async def retention(
+    session: AsyncSession, *, weeks: int, now: datetime | None = None
+) -> list[RetentionRow]:
+    now = now or datetime.now(UTC)
+    data = await load(session, weeks=weeks, now=now)
     rows: list[RetentionRow] = []
-    for (cohort, segment, value), members in sorted(groups.items()):
-        window = share(members, max(WINDOW), set(WINDOW))
-        window_push: Share | None = None
-        if window is not None and by_actor:
-            back = [m for m in members if m.days & set(WINDOW)]
-            window_push = wilson(
-                sum(1 for m in back if m.days & m.push_days & set(WINDOW)), len(back)
-            )
+    for (cohort, segment, value), members in data.groups():
+        window = matured_share(members, max(WINDOW), set(WINDOW))
         rows.append(
             RetentionRow(
                 cohort=cohort,
                 segment=segment,
                 value=value,
                 n=len(members),
-                d1=share(members, 1, {1}),
-                d7=share(members, 7, {7}),
+                d1=matured_share(members, 1, {1}),
+                d7=matured_share(members, 7, {7}),
                 window=window,
-                window_push=window_push,
+                window_push=window_push_share(members)
+                if window is not None and data.by_actor
+                else None,
             )
         )
     return rows

@@ -34,6 +34,7 @@ from app.workers.fashion import JOB_TIMEOUT_SEC as FASHION_JOB_TIMEOUT_SEC
 from app.workers.fashion import fashion_trends_tick
 from app.workers.feed_signals import recompute_coec_baseline, recompute_taste_profiles
 from app.workers.feed_stats import feed_stats_daily
+from app.workers.free_guard_daily import free_spend_daily
 from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import (
     push_look_later,
@@ -50,6 +51,7 @@ from app.workers.mood import (
     sweep_mood_share,
     sweep_mood_stale,
 )
+from app.workers.nudge_push import nudge_push
 from app.workers.onboarding import run_onboarding_tryon
 from app.workers.retention import run_retention
 from app.workers.shop import (
@@ -235,6 +237,8 @@ class WorkerSettings:
         cron(run_retention, hour=3, minute=0),
         # SWAP 2.0, волна 1 (§5.7): утренний пуш «Сегодня», 9:00 по поясу города каждого.
         cron(today_morning_push, minute={0, 15, 30, 45}),
+        # SPEC-2, шаг 9 (G2, G3): «снова доступно» и молчащим, 10-й час по городу.
+        cron(nudge_push, minute={5, 20, 35, 50}),
         # SWAP 2.0, волна 1 (§2.3): отклонённые снимки тела — не дольше 15 минут.
         cron(run_check_photo_sweep, minute={7, 22, 37, 52}),
         # SWAP 2.0, волна 3 (5.5): зависшие фоновые примерки — «не вышло» и возврат списанного.
@@ -269,6 +273,8 @@ class WorkerSettings:
         cron(access_reminders, minute=5),
         # Волна 6 (5.5): доход года против лимита НПД — раз в сутки, 09:15 по Москве.
         cron(access_npd_check, hour=6, minute=15),
+        # SPEC-2, шаг 8 (F4): вчерашний расход на бесплатного активного, 10:25 по Москве.
+        cron(free_spend_daily, hour=7, minute=25),
         # SWAP Shop (08-ui-final §1.4): ежесуточное снятие фидов в `shop_sync_hour_utc` (2:00 UTC =
         # 5:00 МСК, ночь у всех трёх городов). Минута 10 — мимо слотов :00/:15/:20 ретеншна и
         # ранжирования. Сам крон только раскладывает `shop_sync_store` по коннекторам; спит,

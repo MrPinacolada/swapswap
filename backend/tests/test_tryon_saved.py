@@ -957,3 +957,56 @@ async def test_nit_look_on_me_paid_takes_the_look_budget_and_pro_auto_is_capped(
         allowed = [await on_me.auto_allowed(s, vk, get_settings(), user) for _ in range(4)]
     assert allowed == [True, True, True, False]  # сам — не больше трёх в сутки
     await vk.delete(on_me._auto_key(user, get_settings(), now))
+
+
+async def test_pro_auto_look_keeps_the_mornings_of_the_week(sm: SM, vk: Redis) -> None:
+    """Юр-гейт шага 7 (16.11): автообраз Нити у Pro не съедает утренние образы «Сегодня» до конца
+    недельной части; кнопка «На мне» тратит объём как раньше."""
+    from app.core.errors import AppError
+    from app.services import entitlements
+    from app.services.stylist import on_me
+
+    uid = await _user(sm, "+79990096104")
+    now = datetime.now(UTC)
+    start = now - timedelta(days=1, hours=1)
+    async with sm() as s, s.begin():
+        s.add(
+            AccessPeriod(
+                user_id=uid,
+                plan="pro",
+                starts_at=start,
+                ends_at=start + timedelta(days=30),
+                source="payment",
+            )
+        )
+    async with sm() as s:
+        user = await s.get(User, uid)
+        assert user is not None
+        state = await entitlements.plan_of(s, uid, now)
+        key = entitlements.period_key(state, "look", registered_at=user.created_at, now=now)
+    reserve = 5  # до конца первой недели срока осталось 5 полных суток
+    async with sm() as s:
+        assert await on_me._morning_reserve(s, user, now) == reserve
+    # Первая неделя открывает половину объёма Pro (16). Тратим так, чтобы осталось 5: на автообраз
+    # с запасом в 5 утр не хватает, на кнопку хватает.
+    async with sm() as s, s.begin():
+        s.add(
+            FeatureUsage(
+                feature="daily_look",
+                user_id=uid,
+                calls=1,
+                credits=16 - reserve,
+                part="look",
+                period_key=key,
+                funding="budget",
+            )
+        )
+    settings = get_settings()
+    async with sm() as s:
+        user = await s.get(User, uid)
+        assert user is not None
+        _charge, ctx = await on_me._funding(s, vk, settings, user, 3, now)
+        assert ctx is not None and ctx["part"] == "look"
+        with pytest.raises(AppError) as err:
+            await on_me._funding(s, vk, settings, user, 3, now, auto=True)
+        assert err.value.status_code == 402

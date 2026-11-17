@@ -491,3 +491,61 @@ class PayersOut(BaseModel):
     days: int
     rows: list[PayerRowOut]
     sources: list[PayerSourceOut]
+
+
+# ── SPEC-2, шаг 10 (E6): страница эксперимента ───────────────────────────────────────────────
+
+
+class ExperimentRowOut(BaseModel):
+    """Семь чисел когорты. `None` у доли — не созрело (или нет тех, из кого считать)."""
+
+    cohort: date
+    segment: str
+    value: str
+    n: int
+    first_value: ShareOut | None
+    activated: ShareOut | None
+    d1: ShareOut | None
+    d7: ShareOut | None
+    window: ShareOut | None
+    window_push: ShareOut | None
+    habit: ShareOut | None
+    limit_back: ShareOut | None
+    limit_paid: ShareOut | None
+    paid_14: ShareOut | None
+    paid_30: ShareOut | None
+    spend_free_rub: float | None
+    spend_paid_rub: float | None
+    revenue_rub: float | None
+    free_n: int
+    paid_n: int
+
+
+class ExperimentLimitOut(BaseModel):
+    part: str
+    hit: int
+    back: ShareOut | None
+    paid: ShareOut | None
+    shown: int
+    wait: int
+    open_now: int
+    close: int
+
+
+class ExperimentStopDayOut(BaseModel):
+    day: date
+    credits: int
+    rub: float
+    actives: int
+    per_active: float
+
+
+class ExperimentOut(BaseModel):
+    tz: str
+    note: str
+    usd_rub: float
+    actor_bound: bool
+    stop_rub: float
+    rows: list[ExperimentRowOut]
+    limits: list[ExperimentLimitOut]
+    stop_days: list[ExperimentStopDayOut]

@@ -661,19 +661,21 @@ def test_includes_match_the_plan_limits() -> None:
     """3.1: «что входит» — реальные числа из LIMITS; оферта и экраны берут эти же строки."""
     basic, pro = entitlements.LIMITS["basic"], entitlements.LIMITS["pro"]
     b, p = access.PLAN_INCLUDES["basic"], access.PLAN_INCLUDES["pro"]
-    assert f"Около {basic.look_credits // 2} новых" in b[0]
+    # Оферта 2.2: образ одним запросом стоит одну единицу объёма — «до» числа единиц.
+    assert b[0] == f"До {basic.look_credits} новых образов на твоём фото"
     assert b[1].startswith(f"{basic.tryon_credits // 2} примерки")
     assert b[2].startswith(f"{basic.stylist_answers} ответов")
     assert b[3] == f"{basic.mood_builds_per_window} пересборка мудборда в неделю"
     assert basic.mood_rebuild_days == 7
     # Видео недели — только у Pro (владелец 26.10); то, чего нет в коде, не продаём.
     assert basic.video_per_period == 0 and not any("видео" in line.lower() for line in b)
-    assert f"Около {pro.look_credits // 2} новых" in p[0]
+    assert p[0] == f"До {pro.look_credits} новых образов на твоём фото"
     assert p[1].startswith(f"{pro.tryon_credits // 2} примерок")
     assert pro.stylist_answers is None and p[2] == "До 60 ответов Нити в день"
     assert pro.video_per_period and p[3] == "Видео образа недели по субботам"
     assert p[4] == f"{pro.mood_builds_per_window} пересборки мудборда в неделю"
     assert pro.mood_rebuild_days == 7
+    assert b[-1] == p[-1] and p[-1].startswith("Шкаф без ограничения числа вещей")
     assert not pro.queue_priority
     for line in (*b, *p):
         assert "очеред" not in line and "целого образа" not in line

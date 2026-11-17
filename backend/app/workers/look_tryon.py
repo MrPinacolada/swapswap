@@ -45,6 +45,7 @@ from app.services import (
     entitlements,
     fashn_credits,
     free_grants,
+    free_guard,
     model_presets,
     push_service,
     render_cache,
@@ -201,6 +202,17 @@ async def _refund_budget(
                         period_key=str(ctx["period_key"]),
                         funding="budget",
                     )
+                )
+        if ctx is not None and taken > 0 and ctx.get("plan") == "free" and ctx["part"] == "tryon":
+            owner = await session.get(User, user_id)
+            if owner is not None:
+                await free_grants.add_tryon_spent(
+                    session,
+                    get_settings(),
+                    phone=owner.phone,
+                    fallback_anchor=owner.created_at,
+                    credits=-taken,
+                    now=datetime.now(UTC),
                 )
         if charge == SIGN_GRANT_CHARGE:
             user = await session.get(User, user_id)
@@ -372,7 +384,53 @@ async def _record_usage(
             "look_tryon: учёт расхода не записан kind=%s look=%s calls=%s", kind, look_id, calls
         )
         return False
+    if credits > 0:
+        await _count_free_spend(sm, user_id, plan, funding, credits)
+        if plan == "free" and part == "tryon" and funding == "budget":
+            await _phone_tryon(sm, user_id, credits)
     return True
+
+
+async def _phone_tryon(sm: async_sessionmaker[AsyncSession], user_id: int, credits: int) -> None:
+    """Примерки бесплатной по номеру (SPEC-2, шаг 8, D8): расход ложится и в окно номера; возврат
+    при сбое вычитает его (`_refund_budget`). Ошибка учёта цепочку не роняет."""
+    try:
+        async with sm() as session, session.begin():
+            user = await session.get(User, user_id)
+            if user is None:
+                return
+            await free_grants.add_tryon_spent(
+                session,
+                get_settings(),
+                phone=user.phone,
+                fallback_anchor=user.created_at,
+                credits=credits,
+                now=datetime.now(UTC),
+            )
+    except Exception:  # noqa: BLE001
+        _log.warning("look_tryon: примерка не учтена по номеру user=%s", user_id)
+
+
+async def _count_free_spend(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: int,
+    plan: str | None,
+    funding: str | None,
+    credits: int,
+) -> None:
+    """Суточный предохранитель бесплатных (SPEC-2, шаг 8). Прогон без бюджета на `free` бывает и у
+    платной на готовой фигуре — тариф тогда уточняем по базе. Ошибка учёта цепочку не роняет."""
+    if not free_guard.is_free_spend(plan, funding):
+        return
+    try:
+        if plan is None:
+            async with sm() as session:
+                plan = (await entitlements.plan_of(session, user_id)).plan
+            if plan != "free":
+                return
+        await free_guard.add(_budget_redis, get_settings(), credits)
+    except Exception:  # noqa: BLE001
+        _log.warning("look_tryon: предохранитель не учёл расход user=%s", user_id)
 
 
 async def process_look_tryon(

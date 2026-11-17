@@ -25,6 +25,8 @@ from app.services import (
     entitlements,
     fashn_credits,
     free_grants,
+    free_guard,
+    nudge,
     onboarding2_service,
 )
 from app.services.entitlements import LIMITS, PlanState
@@ -72,12 +74,12 @@ async def build(
         if look_used < total:
             weeks = (now - state.period_start).days // 7
             look_next_at = state.period_start + timedelta(days=7 * (weeks + 1))
-    tryon_left, tryon_total, _ = await left("tryon")
+    tryon_left, tryon_total, tryon_used = await left("tryon")
 
     openings_left = tryon_sign_left = None
     look_on_me_next_at: date | None = None
     tryon_next_at: datetime | None = None
-    look_bonus_open = False
+    look_bonus_open = free_paused = False
     wall = wall_tomorrow = False
     if state.plan == "free":
         # SPEC-2, шаг 5: образ на своём фото — один в местную неделю и награда за новую вещь.
@@ -97,8 +99,21 @@ async def build(
         if openings_left == 0:
             look_on_me_next_at = entitlements.look_week_next(user.city, now)
         look_bonus_open = week_bonus < entitlements.FREE_LOOK_BONUS_PER_WEEK
+        # Примерки по номеру (шаг 8, D8): решает больший расход — аккаунта или номера, а окно
+        # номера идёт от первой регистрации, на которой он тратил примерки.
+        anchor, by_phone = await free_grants.tryon_window(
+            session, settings, phone=user.phone, fallback_anchor=reg, now=now
+        )
+        if by_phone > tryon_used:
+            total = entitlements.total_credits(state, "tryon", own_items_added=own)
+            tryon_left = max(0, (total - by_phone) // cpc)
         if tryon_left == 0:
-            tryon_next_at = entitlements.tryon_window_end(reg, now)
+            tryon_next_at = entitlements.tryon_window_end(
+                anchor if by_phone > tryon_used else reg, now
+            )
+            # SPEC-2, шаг 9 (G2): в день, когда примерки вернутся, — пуш.
+            await nudge.mark_back(redis, "tryon", user.id, tryon_next_at)
+        free_paused = await free_guard.paused(redis, settings, now)
         sign_left, _, _ = await left("tryon_sign")
         # Волна 3 (5.3): бесплатная под знак — раз на НОМЕР; после перерегистрации бюджет новый,
         # а маркер тот же, и кнопка не должна обещать то, что `claim` не отдаст.
@@ -146,6 +161,7 @@ async def build(
         on_me_openings_left=openings_left,
         look_on_me_next_at=look_on_me_next_at,
         look_bonus_open=look_bonus_open,
+        free_paused=free_paused,
         tryon_next_at=tryon_next_at,
         wall=wall,
         wall_tomorrow=wall_tomorrow,

@@ -47,7 +47,9 @@ describe('whenWords', () => {
 
 describe('limitCopy', () => {
   it('free try-ons: date from the 30-day window, ask to save an unsaved item', () => {
-    const f = features({ tryon_next_at: new Date(2026, 11, 3, 9).toISOString() });
+    const f = features({
+      tryon_next_at: new Date(2026, 11, 3, 9).toISOString(),
+    });
     const c = limitCopy('tryon', f, { unsavedItem: true }, NOW);
     expect(c?.title).toBe('Примерки снова будут 3 декабря');
     expect(c?.sub).toBe('Сохрани вещь сердцем, чтобы примерить её тогда.');
@@ -61,7 +63,10 @@ describe('limitCopy', () => {
   });
 
   it('free look on photo: next Monday, the take-item link only while the weekly reward is open', () => {
-    const f = features({ look_on_me_next_at: '2026-11-23', look_bonus_open: true });
+    const f = features({
+      look_on_me_next_at: '2026-11-23',
+      look_bonus_open: true,
+    });
     const c = limitCopy('look', f, {}, NOW);
     expect(c?.title).toBe('Новый образ на тебе в следующий понедельник');
     expect(c?.takeItem).toBe(true);
@@ -85,6 +90,22 @@ describe('limitCopy', () => {
     expect(limitCopy('tryon', features({ plan: 'basic', tryon_next_at: '2026-12-03' }), {}, NOW)).toBeNull();
     expect(limitCopy('tryon', features({}), {}, NOW)).toBeNull();
     expect(limitCopy('look', null, {}, NOW)).toBeNull();
+  });
+
+  it('daily guard: everyone free waits till tomorrow, even with own allowance left', () => {
+    const f = features({
+      free_paused: true,
+      tryon_left: 2,
+      look_on_me_next_at: null,
+    });
+    expect(limitCopy('tryon', f, {}, NOW)).toMatchObject({
+      title: 'На сегодня примерки закончились у всех',
+      sub: 'Завтра снова будут.',
+      takeItem: false,
+      canOpen: true,
+    });
+    expect(limitCopy('look', f, {}, NOW)?.title).toBe('На сегодня образы на тебе закончились у всех');
+    expect(limitCopy('tryon', { ...f, plan: 'basic' }, {}, NOW)).toBeNull();
   });
 
   it('cash register off: no second exit', () => {
