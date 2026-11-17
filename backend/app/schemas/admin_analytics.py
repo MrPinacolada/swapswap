@@ -463,6 +463,8 @@ class RetentionRowOut(BaseModel):
     window: ShareOut | None
     #: Из вернувшихся в окне 6–8: в день возврата открывала пуш.
     window_push: ShareOut | None
+    #: Срез по источнику или платформе меньше 5 человек: доли скрыты.
+    hidden: bool = False
 
 
 class RetentionOut(BaseModel):
@@ -519,6 +521,7 @@ class ExperimentRowOut(BaseModel):
     revenue_rub: float | None
     free_n: int
     paid_n: int
+    hidden: bool = False
 
 
 class ExperimentLimitOut(BaseModel):

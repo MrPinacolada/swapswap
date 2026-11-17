@@ -17,6 +17,7 @@ from app.services.body_photo import run_check_photo_sweep
 from app.services.mood import consts as mood_consts
 from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
+from app.services.tryon import AGENT_TIMEOUT_SEC
 from app.workers.access_reminders import access_npd_check, access_reminders
 from app.workers.autopost import (
     autopost_generate_daily,
@@ -325,7 +326,13 @@ class WorkerSettings:
     # лестницу модерации вещей Даром (2 × (1 + 6 вызовов) × таймаут нейро = 420 с при 30 с); её
     # больше нет, но на этот потолок без своего `timeout` опираются примерка, Нить и онбординг —
     # число оставлено прежним.
-    job_timeout = 2 * 7 * _settings.neuro_timeout_sec
+    # SPEC-2, шаг 11: образ одним запросом (до 2 × `AGENT_TIMEOUT_SEC`: запрос и скачивание) плюс
+    # запасная цепочка (до 4 шагов по `tryon_timeout_sec`) не помещались в 420 с: задача снималась,
+    # образ оставался «рисуется» на весь день (security 17.11, M-3).
+    job_timeout = max(
+        2 * 7 * _settings.neuro_timeout_sec,
+        2 * AGENT_TIMEOUT_SEC + 4 * _settings.tryon_timeout_sec + 60,
+    )
     max_tries = 2
     on_startup = _startup
     on_shutdown = _shutdown

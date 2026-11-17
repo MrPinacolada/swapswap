@@ -332,7 +332,16 @@ def _store(row: StyleProfile, p: style_profile.Profile) -> None:
 async def complete(session: AsyncSession, redis: Redis | None, user_id: int) -> StyleRead:
     row = await _row(session, user_id, lock=True)
     if row is None or not (row.answers or {}).get("boards"):
-        raise AppError("style_nothing_to_build", "Сначала посмотри доски.", 409)
+        # Вход 3 (SPEC-3, шаг 13; гейт пути 17.11): «Пропустить» на всех вопросах — коллаж по
+        # умолчанию, а не тупик. Вне входа доски по-прежнему нужны.
+        user = await session.get(User, user_id)
+        st = (user.onboarding_state or {}) if user is not None else {}
+        entry = st.get("flow") == 3 and st.get("step") != "done"  # только пока идёт вход (L-7)
+        if not entry:
+            raise AppError("style_nothing_to_build", "Сначала посмотри доски.", 409)
+        if row is None:
+            row = StyleProfile(user_id=user_id, answers={})
+            session.add(row)
     now = datetime.now(UTC)
     if row.completed_at is None:
         row.completed_at = now

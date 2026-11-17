@@ -230,3 +230,16 @@ async def test_route_for_moderators_only(api: httpx.AsyncClient, sm: SM) -> None
     assert res.status_code == 200
     body = res.json()
     assert {"rows", "limits", "stop_days", "actor_bound", "stop_rub"} <= set(body)
+
+
+async def test_small_source_slice_is_hidden(sm: SM) -> None:
+    async with sm() as s, s.begin():
+        for i in range(2):
+            s.add(User(phone=f"+7999060004{i}", city="Казань", acq_source="vk", created_at=REG))
+    async with sm() as session:
+        rep = await experiment_analytics.report(session, get_settings(), USD_RUB, weeks=8, now=NOW)
+    vk = next(r for r in rep.rows if r.segment == "source" and r.value == "vk")
+    assert vk.hidden and vk.n == 2
+    assert vk.first_value is None and vk.paid_30 is None and vk.spend_free_rub is None
+    everyone = next(r for r in rep.rows if r.segment == "all")
+    assert not everyone.hidden and everyone.first_value is not None

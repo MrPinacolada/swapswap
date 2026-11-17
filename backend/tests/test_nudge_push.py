@@ -99,3 +99,26 @@ async def test_silent_activated_only_and_not_on_a_morning_day(
     assert sent == [(active, "stylist:nudge")]
     # Тот же день второй раз — ничего: один пуш шага в сутки.
     assert await nudge_push.nudge_push({"redis": redis}, now=NOW + timedelta(minutes=15)) == 0
+
+
+async def test_back_skips_banned(sm: SM, sent: list[tuple[int, str]]) -> None:
+    redis = FakeRedis(decode_responses=True)
+    uid = await _user(sm, "+79990900011")
+    async with sm() as s, s.begin():
+        user = await s.get(User, uid)
+        assert user is not None
+        user.banned_until = NOW + timedelta(days=1)
+    await nudge.mark_back(redis, "stylist", uid, NOW - timedelta(hours=10))
+    assert await nudge_push.nudge_push({"redis": redis}, now=NOW) == 0
+    assert sent == []
+
+
+async def test_back_waits_out_a_morning_push_day(sm: SM, sent: list[tuple[int, str]]) -> None:
+    redis = FakeRedis(decode_responses=True)
+    uid = await _user(sm, "+79990900021")
+    await nudge.mark_back(redis, "stylist", uid, NOW - timedelta(hours=10))
+    await redis.set(MORNING_MARK.format(user_id=uid, day=TODAY.isoformat()), "1")
+    assert await nudge_push.nudge_push({"redis": redis}, now=NOW) == 0
+    # Назавтра утреннего нет — «снова доступно» уходит, метка не потерялась.
+    assert await nudge_push.nudge_push({"redis": redis}, now=NOW + timedelta(days=1)) == 1
+    assert sent == [(uid, "stylist:back")]

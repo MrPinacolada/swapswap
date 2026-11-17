@@ -25,6 +25,7 @@ from app.core.config import get_settings
 from app.core.db import atomic
 from app.core.errors import AppError
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
+from app.models.new_accent import MoodBuild
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services import analytics, consent_gate, consents, render_cache
@@ -366,6 +367,40 @@ async def grant_tryon_consent(
         analytics.emit(session, "tryon_consent_granted", props={"platform": platform})
 
 
+async def revoke_tryon_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    platform: str | None = None,
+    doc_hash_pp: str | None = None,
+) -> None:
+    """Снятая отметка «Примерять образы на моём фото» (вход 3; security 17.11, M-2): флаг гаснет,
+    строка журнала с `tryon=False`. Фото не удаляется: оно может служить лицу на коллаже, а
+    без обеих отметок его удаляет вызывающий."""
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id, with_for_update=True)
+        if user is None or not user.tryon_consent:
+            return
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,
+                geo_pd=user.geo_consent,
+                trans_border=user.trans_border_consent,
+                age18=True,
+                tos=True,
+                tryon=False,
+                telegram=user.telegram_consent,
+                push_transborder=user.trans_border_consent,
+                mood_face=user.mood_face_consent,
+                doc_hash_pp=doc_hash_pp,
+                platform=platform,
+            )
+        )
+        user.tryon_consent = False
+
+
 async def set_mood_face_consent(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -412,6 +447,12 @@ async def set_mood_face_consent(
         was = user.mood_face_consent
         user.mood_face_consent = granted
         if was is True and not granted:
+            # Разбор коллажа с её лицом уходит вместе с согласием (SPEC-3, шаг 14; юр-гейт 17.11).
+            await session.execute(
+                update(MoodBuild)
+                .where(MoodBuild.user_id == user_id, MoodBuild.face_used.is_(True))
+                .values(collage_read=None)
+            )
             return await mood_builds.face_request_ids(session, user_id)
         return []
 

@@ -41,6 +41,7 @@ from app.services import (
     look_service,
     look_tryon,
     today_service,
+    tryon_model,
     tryon_saved,
 )
 from app.services.storage import StorageProvider
@@ -137,6 +138,7 @@ async def start(
     answer_id: int,
     n: int,
     auto: bool = False,
+    entry: bool = False,
 ) -> list[int]:
     """Поставить отрисовку образа `n` ответа `answer_id` на её фигуре. Возвращает вещи Шкафа,
     которым нужна вырезка фона. Повтор по тому же образу ничего не ставит и не списывает."""
@@ -149,7 +151,13 @@ async def start(
     if state_of(existing, now) is not None:
         return []
 
-    src = tryon_saved.figure(user, settings)  # нет ни фото, ни размера — 409 `model_required`
+    try:
+        src = tryon_saved.figure(user, settings)  # нет ни фото, ни размера — 409 `model_required`
+    except AppError:
+        if not entry:
+            raise
+        # Первый образ входа: размера ещё может не быть — средняя готовая фигура, как у образа дня.
+        src = tryon_model.resolve_or_default(user, settings)
     if not consent_gate.foreign_allowed(user, "tryon_body", body_key=src.key):
         raise AppError(
             "trans_border_consent_required",
@@ -188,8 +196,12 @@ async def start(
                 "look_tryon_nothing_wearable", "В образе нет вещей, которые можно примерить.", 422
             )
         try:
-            charge, budget_ctx = await _funding(
-                session, redis, settings, user, len(plan), now, auto=auto
+            # Первый образ входа (SPEC-3, шаг 14): грант входа по номеру берёт вызывающий
+            # (`onboarding3`), неделю и бюджет не трогаем, расход — частью `onboarding`.
+            charge, budget_ctx = (
+                ("", None)
+                if entry
+                else await _funding(session, redis, settings, user, len(plan), now, auto=auto)
             )
         except AppError as exc:
             if exc.error == "stylist_on_me_limit" and not auto:
@@ -211,7 +223,10 @@ async def start(
         analytics.emit(
             session,
             "stylist_look_on_me",
-            props={"source": "auto" if auto else "button", "steps_total": len(plan)},
+            props={
+                "source": "entry" if entry else "auto" if auto else "button",
+                "steps_total": len(plan),
+            },
             actor=user.id,
         )
         await session.commit()
@@ -224,6 +239,16 @@ async def start(
         await redis.set(lock, str(render.id), xx=True, ex=chain.SAVED_LOCK_TTL)
     with contextlib.suppress(Exception):
         await chain.park_charge(redis, render.id, charge, budget_ctx)
+    if not charge and budget_ctx is None and not entry:
+        # Бесплатная: засчитать образ в ту неделю, которую проверили сейчас, а не в неделю города
+        # на момент готового кадра — иначе смена города во время отрисовки снова открывала бы
+        # неделю (security 17.11, остаток H-1).
+        with contextlib.suppress(Exception):
+            await redis.set(
+                chain.on_me_day_key(render.id),
+                today_service.today_of(user, settings, now).isoformat(),
+                ex=chain.ON_ME_DAY_TTL,
+            )
     try:
         await enqueue(
             user.id,
@@ -240,7 +265,7 @@ async def start(
             ],
             charge,
             budget_ctx,
-            SURFACE,
+            chain.ENTRY_SURFACE if entry else SURFACE,
             None,
             src.generation_mode,
         )

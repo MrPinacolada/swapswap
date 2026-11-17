@@ -16,6 +16,8 @@ export type StylistMehReason = 'not_my_style' | 'not_weather' | 'too_bold' | 'ot
 export type StylistReportReason = 'body_health' | 'offensive' | 'wrong' | 'ads' | 'other';
 /** `product` — товар магазина: вопрос «с чем носить» из карточки и из сохранённого (SPEC-0-1, B3). */
 export type StylistContextKind = 'look' | 'item' | 'product';
+/** В ответе ещё и `collage`: первый ответ входа по мудборду, вопрос задаёт сервер (SPEC-3, шаг 14). */
+export type StylistContextReadKind = StylistContextKind | 'collage';
 export type StylistStep = 'look_photo' | 'look_wardrobe' | 'build_looks' | 'pick_shop';
 
 export interface StylistContextIn {
@@ -38,7 +40,7 @@ export interface StylistChip {
 }
 
 export interface StylistContext {
-  kind: StylistContextKind;
+  kind: StylistContextReadKind;
   id: number;
   label: string;
 }

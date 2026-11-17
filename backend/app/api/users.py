@@ -45,6 +45,7 @@ from app.services import (
     account_service,
     analytics,
     auth_service,
+    consent_gate,
     consents,
     entitlements_view,
     feed_log,
@@ -255,7 +256,7 @@ async def submit_mood_face_consent(
         sm,
         user_id=user.id,
         granted=body.granted,
-        version=mood_consts.FACE_CONSENT_V,
+        version=mood_consts.FACE_CONSENT_V_STYLE,
         platform=body.platform,
         doc_hash_pp=legal_service.document_hash("privacy"),
     )
@@ -310,8 +311,34 @@ def _consents_out(user: User) -> ConsentsOut:
         geo=bool(user.geo_consent),
         telegram=bool(user.telegram_consent),
         mood_face=user.mood_face_consent is True,
-        tryon_photo=onboarding2_service.has_body_photo(user),
+        # Во входе 3 фото только для лица — примерка на нём выключена (tester 17.11, находка 6).
+        tryon_photo=onboarding2_service.has_body_photo(user)
+        and consent_gate.own_photo_for_tryon(user),
     )
+
+
+@router.post("/users/me/tryon-consent", response_model=ConsentsOut)
+async def grant_tryon_consent(
+    body: ConsentChangeIn,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    redis: RedisDep,
+) -> ConsentsOut:
+    """«Примерять образы на моём фото» — явно, с экрана, где назван получатель (fashn.ai, США):
+    шторка фото «для примерки» и переключатель в «Данных и приватности» (security 17.11, H-1).
+    Строка журнала — как у отметки входа."""
+    await _consent_rate(redis, user.id)
+    await auth_service.grant_tryon_consent(
+        sm,
+        user_id=user.id,
+        platform=normalize_consent_platform(body.platform),
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    async with sm() as session:
+        fresh = await session.get(User, user.id)
+        if fresh is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        return _consents_out(fresh)
 
 
 @router.get("/users/me/consents", response_model=ConsentsOut)

@@ -1186,6 +1186,8 @@ export interface ExperimentRow {
   revenue_rub: number | null
   free_n: number
   paid_n: number
+  /** Срез по источнику или платформе меньше 5 человек: числа скрыты. */
+  hidden?: boolean
 }
 
 export interface ExperimentLimit {

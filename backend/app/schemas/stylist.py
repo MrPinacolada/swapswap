@@ -26,6 +26,8 @@ StylistMehReason = Literal["not_my_style", "not_weather", "too_bold", "other", "
 StylistReportReason = Literal["body_health", "offensive", "wrong", "ads", "other"]
 #: `product` — товар магазина из ленты или карточки (SPEC-0-1, шаг 3, B3): якорь образа без Шкафа.
 StylistContextKind = Literal["look", "item", "product"]
+#: В ответе ещё и `collage` — первый ответ входа по мудборду (SPEC-3, шаг 14); клиент его не шлёт.
+StylistContextReadKind = Literal["look", "item", "product", "collage"]
 #: Шаг ответа в `stylist:status` (12а): «Смотрю фото», «Смотрю Шкаф», «Собираю образы», «Подбираю в
 #: магазинах».
 StylistStep = Literal["look_photo", "look_wardrobe", "build_looks", "pick_shop"]
@@ -62,7 +64,7 @@ class StylistChipRead(BaseModel):
 
 
 class StylistContextRead(BaseModel):
-    kind: StylistContextKind
+    kind: StylistContextReadKind
     id: int
     #: «Пальто с поясом», «Про образ на сегодня» — подпись полосы над вопросом.
     label: str

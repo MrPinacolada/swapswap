@@ -40,6 +40,7 @@ from app.schemas.today import (
     TodayWeather,
 )
 from app.services import (
+    access,
     entitlements,
     free_grants,
     geo,
@@ -64,7 +65,10 @@ async def _can_earn_look(session: AsyncSession, settings: Settings, user: User) 
         return False
     week = entitlements.look_week(user.city, entitlements.now_utc())
     _used, bonus = await free_grants.week_look(session, settings, phone=user.phone, week=week)
-    return bonus < entitlements.FREE_LOOK_BONUS_PER_WEEK
+    if bonus >= entitlements.FREE_LOOK_BONUS_PER_WEEK:
+        return False
+    # Шкаф полон — новую вещь не добавить, звать за наградой некуда (tester 17.11).
+    return not await access.wardrobe_full(session, settings, user)
 
 
 @router.post("", response_model=TodayOut)

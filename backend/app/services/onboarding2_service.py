@@ -34,10 +34,20 @@ from app.services.weather_score import default_warmth
 #: Версия онбординга 2.0. Старый проход писал 2 (`onboarding_service.ONBOARDING_VERSION`).
 ONBOARDING_VERSION_2_0 = 3
 
-Step = Literal["deck", "photo", "wait", "reveal", "done"]
+Step = Literal["deck", "photo", "wait", "reveal", "done", "mood", "collage", "nit"]
 STEPS: tuple[Step, ...] = ("deck", "photo", "wait", "reveal", "done")
 #: Переходы, которые вправе сделать клиент (`PUT /onboarding/state`); остальные ставит сервер.
 CLIENT_TRANSITIONS: frozenset[tuple[str, str]] = frozenset({("deck", "photo"), ("photo", "done")})
+
+# ── Вход 3: через мудборд (SPEC-3, шаг 13) ── вопросы анкеты → «Твоё фото» → коллаж (Нить уже
+# подбирает) → Нить с первым образом на ней → «Сегодня». Новые шаги отдаются только клиенту,
+# который попросил версию 3 (`GET /onboarding/state?flow=3`): у сборок без обновления вход упал бы
+# на незнакомом шаге. Прежний вход доживает у тех, кто его начал.
+FLOW_V3 = 3
+STEPS_V3: tuple[Step, ...] = ("mood", "photo", "collage", "nit", "done")
+CLIENT_TRANSITIONS_V3: frozenset[tuple[str, str]] = frozenset(
+    {("mood", "photo"), ("photo", "collage"), ("collage", "nit")}
+)
 
 DECK_SIZE = 10
 #: Порядок групп колоды по кругу: одетые группы первыми, чтобы из 3 сердец собрался образ.
@@ -83,7 +93,7 @@ def state_of(user: User) -> dict[str, Any]:
     raw = dict(user.onboarding_state or {})
     return {
         **raw,
-        "step": raw.get("step", "deck"),
+        "step": raw.get("step", "mood" if raw.get("flow") == FLOW_V3 else "deck"),
         "deck_done": bool(raw.get("deck_done", False)),
         "photo_skipped": bool(raw.get("photo_skipped", False)),
         "photo_rejects": int(raw.get("photo_rejects", 0)),
@@ -136,11 +146,35 @@ async def merge_state(session: AsyncSession, user: User, patch: dict[str, Any]) 
 
 
 async def advance(session: AsyncSession, user: User, *, to: str, patch: dict[str, Any]) -> bool:
-    """Переход клиента (`PUT`): только из таблицы `CLIENT_TRANSITIONS`."""
-    frm = state_of(user)["step"]
-    if (frm, to) not in CLIENT_TRANSITIONS:
+    """Переход клиента (`PUT`): только из таблицы переходов своей версии входа."""
+    st = state_of(user)
+    frm = st["step"]
+    allowed = CLIENT_TRANSITIONS_V3 if st.get("flow") == FLOW_V3 else CLIENT_TRANSITIONS
+    if (frm, to) not in allowed:
         return False
-    return await write_state(session, user, expected_step=frm, patch={**patch, "step": to})
+    step_at = datetime.now(UTC).isoformat()
+    return await write_state(
+        session, user, expected_step=frm, patch={**patch, "step": to, "step_at": step_at}
+    )
+
+
+def flow_of(user: User) -> int:
+    return FLOW_V3 if state_of(user).get("flow") == FLOW_V3 else 2
+
+
+async def begin_v3(session: AsyncSession, user: User) -> bool:
+    """Клиент входа 3 пришёл: свежий вход переводится на новые шаги. Начатый прежний вход
+    (колода пройдена, образ входа заказан) остаётся прежним. → идёт ли вход 3."""
+    st = state_of(user)
+    if st.get("flow") == FLOW_V3:
+        return True
+    fresh = st["step"] == "deck" and not st["deck_done"] and st["look_id"] is None
+    if not fresh or user.onboarding_version >= ONBOARDING_VERSION_2_0:
+        return False
+    now = datetime.now(UTC).isoformat()
+    patch = {"flow": FLOW_V3, "step": "mood", "started_at": st["started_at"] or now, "step_at": now}
+    await merge_state(session, user, patch)
+    return True
 
 
 def _seed(user_id: int) -> str:
@@ -452,7 +486,9 @@ async def complete(session: AsyncSession, *, user: User) -> None:
     )
     st = state_of(user)
     if st["step"] != "done":
-        await write_state(session, user, expected_step=st["step"], patch={"step": "done"})
+        # Дописать шаг, а не переписать состояние целиком: воркеры входа 3 держат там `answer_id`,
+        # `first_look` (security 17.11, L-1).
+        await merge_state(session, user, {"step": "done"})
     if flipped is not None:
         analytics.emit(
             session,

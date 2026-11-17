@@ -11,6 +11,8 @@ import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/n
 import { StatusBar } from 'expo-status-bar';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { forgetEntryNit, readEntryNit, type EntryNit } from '../../lib/entryNit';
 import {
   ActivityIndicator,
   Animated,
@@ -148,6 +150,7 @@ export function TodayScreen() {
   const insets = useSafeAreaInsets();
   const { height: winH } = useWindowDimensions();
   const reduce = useReducedMotion();
+  const [entryNit, setEntryNit] = useState<EntryNit | null>(null);
   const showToast = useToast((s) => s.show);
   const [data, setData] = useState<TodayOut | null>(null);
   const [offline, setOffline] = useState(false);
@@ -290,6 +293,8 @@ export function TodayScreen() {
       // 9з: «Сегодня» — главная вкладка 2.0, ленты Даром с её `EventBanner` больше нет. Отсюда же
       // встаёт в очередь первый полноэкранный анонс (`EventAnnouncementHost`), как раньше с ленты.
       void refreshEvents(true);
+      // Вход 3 (холст В8): первый ответ Нити по мудборду строкой у поля, до первого нажатия.
+      void readEntryNit().then(setEntryNit);
     }, [load, refreshEvents]),
   );
 
@@ -1006,6 +1011,18 @@ export function TodayScreen() {
                   : { entry: 'today_ask', focus: true },
             )
           }
+          entryNit={
+            entryNit
+              ? {
+                  worn: entryNit.worn,
+                  onOpen: () => {
+                    void forgetEntryNit();
+                    setEntryNit(null);
+                    nav.navigate('Stylist', { entry: 'today_ask' });
+                  },
+                }
+              : null
+          }
           bottomInset={0}
         />
       ) : null}
@@ -1054,7 +1071,7 @@ export function TodayScreen() {
         onDeleted={() => void load()}
         onAskNit={(it, how) => nav.navigate('Stylist', askItemParams(it, how))}
       />
-      <ModelPhotoSheet ref={photoSheet} onSaved={() => void load()} onBack={() => undefined} />
+      <ModelPhotoSheet ref={photoSheet} forTryon onSaved={() => void load()} onBack={() => undefined} />
       <CitySheet ref={citySheet} onDone={(picked) => (picked ? void load() : undefined)} />
       <PhotoViewer
         uri={viewerUrl}

@@ -102,8 +102,17 @@ async def add(redis: Redis, settings: Settings, credits: int, now: datetime | No
             _log.warning("free_guard: сигнал владельцу не ушёл")
 
 
-def is_free_spend(plan: str | None, funding: str | None) -> bool:
-    """Строка журнала — бесплатный вызов: тариф бесплатный или прогон без бюджета на `free`."""
+#: Части расхода вне предохранителя: их не выключает `FREE_FASHN_ENABLED` — вход (свой журнал,
+#: D-194), видео входа и пэкшоты вещей. Иначе ~33 регистрации за сутки выбирали бы потолок и
+#: ставили паузу всем бесплатным (security и tester 17.11).
+UNGUARDED_PARTS: Final = ("onboarding", "video", "packshot")
+
+
+def is_free_spend(plan: str | None, funding: str | None, part: str | None = None) -> bool:
+    """Строка журнала — бесплатный вызов под предохранителем: тариф бесплатный или прогон без
+    бюджета на `free`, и часть не из `UNGUARDED_PARTS`."""
+    if part in UNGUARDED_PARTS:
+        return False
     return plan == "free" or (plan is None and funding == "free")
 
 
@@ -146,6 +155,7 @@ async def day_spend(
             "WHERE f.provider = 'fashn' AND f.credits > 0 "
             "AND f.created_at >= :start AND f.created_at < :end "
             "AND (f.plan = 'free' OR (f.plan IS NULL AND f.funding = 'free')) "
+            "AND coalesce(f.part, '') NOT IN ('onboarding', 'video', 'packshot') "
             f"AND {activity.counted_where()} "
             f"AND {no_period_at.format(uid='f.user_id', at='f.created_at')}"
         ),

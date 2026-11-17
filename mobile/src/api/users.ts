@@ -83,3 +83,8 @@ export function revokeConsent(purpose: ConsentPurpose, platform: string): Promis
 export function setPrefs(body: { daily_on_me_enabled: boolean }): Promise<User> {
   return api<User>('/users/me/prefs', { method: 'PATCH', body: JSON.stringify(body) });
 }
+
+/** «Примерять образы на моём фото» явно, с экрана, где назван fashn.ai (США) (security 17.11, H-1). */
+export function grantTryonConsent(platform: string): Promise<Consents> {
+  return api<Consents>('/users/me/tryon-consent', { method: 'POST', body: JSON.stringify({ platform }) });
+}

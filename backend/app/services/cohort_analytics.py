@@ -34,6 +34,10 @@ from app.services import activity, analytics, geo
 MSK = ZoneInfo(activity.TZ)
 #: Срез меньше этого — «мало»: долю читать нельзя, только «k из n».
 SMALL_N = 50
+#: Срез по источнику или платформе меньше этого — числа скрыты, видно только «сколько людей»: по
+#: дате регистрации и источнику модератор узнаёт человека в карточке, а путь человека по D-183
+#: доступен только супер-админу (security 17.11, M-1).
+MIN_CELL = 5
 WEEKS_MAX = 26
 #: Окно вокруг 7-го дня: люди возвращаются не ровно через неделю.
 WINDOW = (6, 7, 8)
@@ -75,6 +79,8 @@ class RetentionRow:
     #: Из вернувшихся в окне 6–8: в день возврата до этого открыла пуш. `None` — привязки
     #: событий к человеку нет (ключ не задан) или когорта не созрела.
     window_push: Share | None
+    #: Срез меньше `MIN_CELL`: доли скрыты.
+    hidden: bool = False
 
 
 @dataclass
@@ -114,6 +120,11 @@ class Cohorts:
             for segment, value in (("all", "all"), ("source", p.source), ("platform", p.platform)):
                 out[(cohort, segment, value)].append(p)
         return sorted(out.items())
+
+
+def hidden(segment: str, members: list[Person]) -> bool:
+    """Срез по источнику или платформе слишком мал, чтобы показывать доли."""
+    return segment != "all" and len(members) < MIN_CELL
 
 
 def week_start(day: date) -> date:
@@ -199,6 +210,11 @@ async def retention(
     data = await load(session, weeks=weeks, now=now)
     rows: list[RetentionRow] = []
     for (cohort, segment, value), members in data.groups():
+        if hidden(segment, members):
+            rows.append(
+                RetentionRow(cohort, segment, value, len(members), None, None, None, None, True)
+            )
+            continue
         window = matured_share(members, max(WINDOW), set(WINDOW))
         rows.append(
             RetentionRow(

@@ -108,6 +108,11 @@ describe('limitCopy', () => {
     expect(limitCopy('tryon', { ...f, plan: 'basic' }, {}, NOW)).toBeNull();
   });
 
+  it('daily guard does not hide her own later date', () => {
+    const f = features({ free_paused: true, look_on_me_next_at: '2026-11-20T00:00:00+03:00' });
+    expect(limitCopy('look', f, {}, NOW)?.title).toBe('Новый образ на тебе в пятницу');
+  });
+
   it('cash register off: no second exit', () => {
     const f = features({ tryon_next_at: '2026-12-03', access_on: false });
     expect(limitCopy('tryon', f, {}, NOW)?.canOpen).toBe(false);

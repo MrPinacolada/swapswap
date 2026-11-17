@@ -151,6 +151,23 @@ WRITE_SCHEMA: Final[dict[str, Any]] = {
     "required": ["scene", "motifs"],
     "additionalProperties": False,
 }
+# ── Разбор коллажа (SPEC-3, шаг 14, C3) ── в том же вызове, что проверка: коллаж уходит за
+# рубеж один раз. Только закрытые списки каталога: группа вещи, семья цвета, посадка, силуэт; о
+# человеке на коллаже ни одного поля (оферта п. 7.5, юр-гейт 17.11). Сервер ещё раз отбрасывает
+# всё, чего нет в списках (`collage_read`).
+READ_GROUPS: Final = ("TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "FOOTWEAR", "BAGS", "ACCESSORIES")
+READ_COLORS: Final = (
+    "BLACK", "WHITE", "GREY", "BEIGE", "BROWN", "RED", "PINK", "ORANGE", "YELLOW", "GREEN",
+    "BLUE", "LIGHT_BLUE", "PURPLE", "DENIM", "METALLIC", "MULTI",
+)  # fmt: skip
+READ_FITS: Final = ("NONE", "SLIM", "REGULAR", "LOOSE", "OVERSIZE")
+READ_SILHOUETTES: Final = (
+    "NONE", "SKINNY", "STRAIGHT", "WIDE", "FLARE", "MOM", "A_LINE", "PENCIL", "PUFFY",
+)  # fmt: skip
+#: Сколько вещей и цветов коллажа держим.
+READ_ITEMS_MAX: Final = 8
+READ_PALETTE_MAX: Final = 5
+
 CHECK_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",
     "properties": {
@@ -159,17 +176,74 @@ CHECK_SCHEMA: Final[dict[str, Any]] = {
         "child": {"type": "boolean"},
         "nudity": {"type": "boolean"},
         "screenshot": {"type": "boolean"},
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "group": {"type": "string", "enum": list(READ_GROUPS)},
+                    "color": {"type": "string", "enum": list(READ_COLORS)},
+                    "fit": {"type": "string", "enum": list(READ_FITS)},
+                    "silhouette": {"type": "string", "enum": list(READ_SILHOUETTES)},
+                },
+                "required": ["group", "color", "fit", "silhouette"],
+                "additionalProperties": False,
+            },
+        },
+        "palette": {"type": "array", "items": {"type": "string", "enum": list(READ_COLORS)}},
+    },
+    "required": ["text", "logo", "child", "nudity", "screenshot", "items", "palette"],
+    "additionalProperties": False,
+}
+#: Прежняя проверка без разбора: коллаж с лицом по согласию `mf-1` (Anthropic там не назван).
+CHECK_SCHEMA_PLAIN: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        k: v
+        for k, v in CHECK_SCHEMA["properties"].items()
+        if k in ("text", "logo", "child", "nudity", "screenshot")
     },
     "required": ["text", "logo", "child", "nudity", "screenshot"],
     "additionalProperties": False,
 }
-CHECK_SYSTEM: Final = (
+CHECK_SYSTEM_PLAIN: Final = (
     "You inspect one generated moodboard collage before a woman sees it. Report: visible text "
     "(none / tiny unreadable / clear readable letters or words), logos or brand marks, a child, "
     "nudity, and whether it looks like a screenshot or UI grid. People and faces of adult women "
     "are expected and fine. If unsure about text or logos, answer as if present. Call "
     "check_collage."
 )
+CHECK_SYSTEM: Final = (
+    "You inspect one generated moodboard collage before a woman sees it. Report: visible text "
+    "(none / tiny unreadable / clear readable letters or words), logos or brand marks, a child, "
+    "nudity, and whether it looks like a screenshot or UI grid. People and faces of adult women "
+    "are expected and fine. If unsure about text or logos, answer as if present. Then list the "
+    "clothing, shoes and bags shown on the collage (up to 8, most prominent first) with their "
+    "group, colour, fit and silhouette (NONE when it does not apply), and up to 5 main colours "
+    "of the collage. Describe only clothes and colours, never the person: no age, body, face, "
+    "skin, hair or anything about who she is. Call check_collage."
+)
+
+
+def collage_read(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Разбор коллажа из ответа модели: только значения из закрытых списков, без лишних полей.
+    Пусто — `None` (тогда опора — ответы анкеты)."""
+    items: list[dict[str, str]] = []
+    for it in raw.get("items") or []:
+        if not isinstance(it, Mapping):
+            continue
+        group, color = it.get("group"), it.get("color")
+        if group not in READ_GROUPS or color not in READ_COLORS:
+            continue
+        fit = str(it.get("fit")) if it.get("fit") in READ_FITS else "NONE"
+        sil = str(it.get("silhouette")) if it.get("silhouette") in READ_SILHOUETTES else "NONE"
+        items.append({"group": str(group), "color": str(color), "fit": fit, "silhouette": sil})
+        if len(items) >= READ_ITEMS_MAX:
+            break
+    palette = [c for c in dict.fromkeys(raw.get("palette") or []) if c in READ_COLORS]
+    if not items and not palette:
+        return None
+    return {"items": items, "palette": palette[:READ_PALETTE_MAX]}
 
 
 @dataclass(frozen=True)
@@ -415,6 +489,8 @@ class Verdict:
     nudity: bool
     screenshot: bool
     checked: bool = True
+    #: Разбор коллажа (`collage_read`); `None` — проверки не было или вещей не нашлось.
+    read: dict[str, Any] | None = None
 
     @property
     def hard(self) -> bool:
@@ -434,19 +510,22 @@ def _jpeg_b64(image: bytes, side: int = 1024) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
-async def check(settings: Settings, image: bytes) -> tuple[Verdict, Spent | None]:
-    """Haiku смотрит картинку (2.4). Нет ключа или заглушка — проверки нет (`checked=False`)."""
+async def check(
+    settings: Settings, image: bytes, *, read: bool = True
+) -> tuple[Verdict, Spent | None]:
+    """Haiku смотрит картинку (2.4), с `read` — ещё и разбирает вещи (SPEC-3, C3). Нет ключа или
+    заглушка — проверки нет (`checked=False`)."""
     if settings.stylist_provider != "anthropic" or not settings.neuro_api_key:
         return SKIPPED, None
     body = {
         "model": settings.stylist_model_fast,
-        "max_tokens": 200,
-        "system": CHECK_SYSTEM,
+        "max_tokens": 700 if read else 200,
+        "system": CHECK_SYSTEM if read else CHECK_SYSTEM_PLAIN,
         "tools": [
             {
                 "name": CHECK_TOOL,
                 "description": "Defects of the collage.",
-                "input_schema": CHECK_SCHEMA,
+                "input_schema": CHECK_SCHEMA if read else CHECK_SCHEMA_PLAIN,
                 "strict": True,
             }
         ],
@@ -479,6 +558,7 @@ async def check(settings: Settings, image: bytes) -> tuple[Verdict, Spent | None
         child=bool(raw.get("child")),
         nudity=bool(raw.get("nudity")),
         screenshot=bool(raw.get("screenshot")),
+        read=collage_read(raw) if read else None,
     )
     return v, Spent(settings.stylist_model_fast, tin, tout)
 

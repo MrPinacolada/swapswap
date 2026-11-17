@@ -38,6 +38,8 @@ interface Props {
   onAskNit?: () => void;
   /** Д2а (SPEC-0-1, шаг 3): поле «Спроси, с чем носить…» и быстрые вопросы под образом. */
   onAsk?: (how: 'field' | 'pick' | 'tomorrow') => void;
+  /** Вход 3 (холст В8): первый ответ Нити по мудборду строкой над полем, до первого нажатия. */
+  entryNit?: { worn: boolean; onOpen: () => void } | null;
   bottomInset: number;
 }
 
@@ -64,6 +66,7 @@ export function TodayLookSection({
   onAddOwn,
   onAskNit,
   onAsk,
+  entryNit,
   bottomInset,
 }: Props) {
   const items = (look?.look.items ?? []).map((li) => li.item);
@@ -163,6 +166,18 @@ export function TodayLookSection({
       ) : null}
       {onAsk ? (
         <>
+          {entryNit ? (
+            <Pressable
+              onPress={entryNit.onOpen}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.entryNit, pressed && styles.pressed]}
+            >
+              <View style={styles.flex}>
+                <Text style={styles.entryTitle}>Нить: 3 образа по мудборду ›</Text>
+                <Text style={styles.entrySub}>{entryNit.worn ? 'первый уже на тебе' : 'образы из магазинов'}</Text>
+              </View>
+            </Pressable>
+          ) : null}
           {/* Выглядит полем, работает кнопкой: печатают уже в Нити, где есть клавиатура и ответ. */}
           <Pressable
             onPress={() => onAsk('field')}
@@ -196,6 +211,20 @@ export function TodayLookSection({
 }
 
 const styles = StyleSheet.create({
+  entryNit: {
+    marginTop: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    backgroundColor: color.surface,
+    borderWidth: 1,
+    borderColor: color.line,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  flex: { flex: 1 },
+  entryTitle: { fontFamily: font.semibold, fontSize: 14, lineHeight: 19, color: color.ink },
+  entrySub: { fontFamily: font.regular, fontSize: 12, lineHeight: 16, color: color.muted },
   panel: { backgroundColor: color.bg, paddingHorizontal: 24, paddingTop: 4 },
   head: { marginTop: 8, fontFamily: font.bold, fontSize: 16, lineHeight: 21, color: color.ink },
   row: {

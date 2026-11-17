@@ -89,7 +89,7 @@ def _collage_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверка коллажа по умолчанию ответила «чисто»: без ответа коллаж с её лицом не показывается
     (владелец 23.10), а в тестах Anthropic нет. Тесты брака и сбоя проверки подменяют её сами."""
 
-    async def _clean(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+    async def _clean(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
         return mood_prompt.Verdict("none", False, False, False, False), None
 
     monkeypatch.setattr(mood_prompt, "check", _clean)
@@ -855,7 +855,8 @@ async def test_worker_sends_her_photo_only_with_consent(
     assert checked == ["tryon/her.jpg"]
     async with sm() as s:
         b = await s.scalar(select(MoodBuild).where(MoodBuild.user_id == yes))
-    assert b is not None and b.consent_v == mood_consts.FACE_CONSENT_V
+    # Флаг без строки журнала: версии текста нет — разбор коллажа с лицом не пишется.
+    assert b is not None and b.consent_v is None and b.collage_read is None
 
 
 async def test_worker_skips_photo_with_child(
@@ -887,7 +888,7 @@ async def test_worker_quality_retry_then_fail_does_not_count(
     queued: list[int],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _bad(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+    async def _bad(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
         return mood_prompt.Verdict("clear", False, False, False, False), None
 
     monkeypatch.setattr(mood_prompt, "check", _bad)
@@ -1174,8 +1175,8 @@ async def test_face_consent_grant_and_revoke(
             )
         )
     assert [(c.mood_face, c.mood_face_v) for c in rows[-2:]] == [
-        (True, mood_consts.FACE_CONSENT_V),
-        (False, mood_consts.FACE_CONSENT_V),
+        (True, mood_consts.FACE_CONSENT_V_STYLE),
+        (False, mood_consts.FACE_CONSENT_V_STYLE),
     ]
     rec = Recording()
     got = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")

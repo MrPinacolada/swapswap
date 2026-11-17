@@ -33,6 +33,7 @@ from app.core.db import atomic
 from app.core.errors import AppError
 from app.models.device_token import DeviceToken
 from app.models.enums import TelegramLinkState
+from app.models.new_accent import MoodBuild
 from app.models.telegram_link import TelegramLink
 from app.models.user import User
 from app.models.user_consent import UserConsent
@@ -143,6 +144,7 @@ async def set_purpose(
                 await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
                 if had_face:
                     effects.face_request_ids = await mood_builds.face_request_ids(session, user_id)
+                await _forget_face_reads(session, user_id)
             elif purpose == "geo":
                 user.lat = None
                 user.lon = None
@@ -157,7 +159,18 @@ async def set_purpose(
                 )
             elif purpose == "mood_face" and had_face:
                 effects.face_request_ids = await mood_builds.face_request_ids(session, user_id)
+                await _forget_face_reads(session, user_id)
         analytics.emit(
             session, "consent_changed", props={"purpose": purpose, "on": on, "platform": platform}
         )
     return effects
+
+
+async def _forget_face_reads(session: AsyncSession, user_id: int) -> None:
+    """Разбор коллажей с её лицом уходит вместе с согласием на лицо или на передачу за рубеж
+    (политика, Цель 15; tester 17.11). Разбор коллажей без лица остаётся."""
+    await session.execute(
+        update(MoodBuild)
+        .where(MoodBuild.user_id == user_id, MoodBuild.face_used.is_(True))
+        .values(collage_read=None)
+    )

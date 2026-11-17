@@ -1817,6 +1817,125 @@
    "w": 390,
    "h": 844,
    "title": "Д15 · То же на iPhone: без цены"
+  },
+  "Onb3Deck.dc.html": {
+   "x": 0,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В1 · Вопрос 1 из 3: доски, назад и «Пропустить»"
+  },
+  "Onb3Words.dc.html": {
+   "x": 470,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В2 · Вопрос 2 из 3: какая ты"
+  },
+  "Onb3Colors.dc.html": {
+   "x": 940,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В3 · Вопрос 3 из 3: цвета рулеткой, как в приложении"
+  },
+  "Onb3Photo.dc.html": {
+   "x": 1410,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В4 · Твоё фото: фото, две пустые отметки"
+  },
+  "Onb3PhotoFigure.dc.html": {
+   "x": 1880,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В4′ · Готовая фигура: отметка лица неактивна"
+  },
+  "Onb3PhotoRetry.dc.html": {
+   "x": 2350,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В4″ · Фото не подошло: другое или фигура"
+  },
+  "Onb3WaitCity.dc.html": {
+   "x": 2820,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В5 · Ожидание коллажа: город"
+  },
+  "Onb3WaitPush.dc.html": {
+   "x": 3290,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В5′ · Ожидание коллажа: пуш"
+  },
+  "Onb3WaitLong.dc.html": {
+   "x": 3760,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В5″ · 60 секунд: дальше без коллажа"
+  },
+  "Onb3Offline.dc.html": {
+   "x": 4230,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В5‴ · Обрыв связи на ожидании"
+  },
+  "Onb3Collage.dc.html": {
+   "x": 4700,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В6 · Коллаж: вперёд, «Не то» ссылкой"
+  },
+  "Onb3NitFill.dc.html": {
+   "x": 5170,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В7 · Нить собирает: скелет, образы вещами"
+  },
+  "Onb3NitTrying.dc.html": {
+   "x": 5640,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В7′ · Текст и образы готовы, кадр дорисовывается"
+  },
+  "Onb3NitReady.dc.html": {
+   "x": 6110,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В7″ · Кадр на ней: «Нравится / Не очень»"
+  },
+  "Onb3NitLate.dc.html": {
+   "x": 6580,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В7‴ · 90 секунд без кадра: образы вещами, кадр пушем"
+  },
+  "Onb3NoPhoto.dc.html": {
+   "x": 7050,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В7⁗ · Без фото: образы вещами, без примерки"
+  },
+  "Onb3Today.dc.html": {
+   "x": 7520,
+   "y": 57238,
+   "w": 390,
+   "h": 844,
+   "title": "В8 · «Сегодня»: финал входа, Нить у поля"
   }
  },
  "createdOnFiles": {
@@ -1918,6 +2037,12 @@
    "x": 0,
    "y": 55954,
    "text": "Фаза 2: бесплатное по неделям",
+   "kind": "title1"
+  },
+  "p3_title": {
+   "x": 0,
+   "y": 57048,
+   "text": "Фаза 3: вход через мудборд (после гейтов 17.11)",
    "kind": "title1"
   }
  },
@@ -2153,7 +2278,24 @@
   "NitOnMeDone.dc.html",
   "SoftTryonOut.dc.html",
   "SoftLookOut.dc.html",
-  "SoftTryonOutIos.dc.html"
+  "SoftTryonOutIos.dc.html",
+  "Onb3Deck.dc.html",
+  "Onb3Words.dc.html",
+  "Onb3Colors.dc.html",
+  "Onb3Photo.dc.html",
+  "Onb3PhotoFigure.dc.html",
+  "Onb3PhotoRetry.dc.html",
+  "Onb3WaitCity.dc.html",
+  "Onb3WaitPush.dc.html",
+  "Onb3WaitLong.dc.html",
+  "Onb3Offline.dc.html",
+  "Onb3Collage.dc.html",
+  "Onb3NitFill.dc.html",
+  "Onb3NitTrying.dc.html",
+  "Onb3NitReady.dc.html",
+  "Onb3NitLate.dc.html",
+  "Onb3NoPhoto.dc.html",
+  "Onb3Today.dc.html"
  ],
  "pages": [],
  "title": "SWAP: новый акцент"

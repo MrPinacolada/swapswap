@@ -42,7 +42,8 @@ class OnboardingStatePatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    step: Literal["photo", "done"]
+    #: Вход 3 (SPEC-3, шаг 13): ещё `collage` (после «Твоё фото») и `nit` (после коллажа).
+    step: Literal["photo", "done", "collage", "nit"]
     deck_done: bool | None = None
     photo_skipped: bool | None = None
 
@@ -65,7 +66,14 @@ class OnboardingTryonOut(BaseModel):
 
 class OnboardingStateOut(BaseModel):
     required: bool
-    step: Literal["deck", "photo", "wait", "reveal", "done"]
+    step: Literal["deck", "photo", "wait", "reveal", "done", "mood", "collage", "nit"]
+    #: Версия входа: 3 — через мудборд (SPEC-3), только клиенту, который о ней спросил.
+    flow: int = 2
+    #: Вход 3: ответ Нити по мудборду (читается из треда), сборка коллажа и исход первого образа
+    #: (`started` | `grant_used` | `daily_cap` | `no_figure` | `failed`).
+    answer_id: int | None = None
+    build_id: int | None = None
+    first_look: str | None = None
     deck_done: bool
     photo_skipped: bool
     #: Сколько карточек колоды отмечено сердцем.
@@ -95,3 +103,15 @@ class PhotoAcceptIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     check_id: str = Field(min_length=8, max_length=64)
+
+
+class PhotoMarksIn(BaseModel):
+    """Отметки экрана «Твоё фото» (SPEC-3, шаг 13; юр-гейт 17.11): раздельные согласия, обе
+    необязательны. `tryon` — примерять образы на её фото (fashn), `face` — её лицо на коллаже
+    (Higgsfield, коллаж смотрит Anthropic)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tryon: bool
+    face: bool
+    platform: Literal["android", "ios"] | None = None

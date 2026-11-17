@@ -95,6 +95,9 @@ def test_free_spend_rule() -> None:
     assert free_guard.is_free_spend(None, "free")  # образ недели без бюджета
     assert not free_guard.is_free_spend("basic", "budget")
     assert not free_guard.is_free_spend(None, "d55")  # пакет примерок оплачен
+    # Вход, видео входа и пэкшоты выключателем не управляются — потолок не выбирают.
+    for part in ("onboarding", "video", "packshot"):
+        assert not free_guard.is_free_spend(None, "free", part)
 
 
 async def test_paused_free_gets_nothing_paid_still_does(sm: SM, r: Redis, ops: list[str]) -> None:
@@ -221,3 +224,23 @@ async def test_stop_rule_counts_only_free_actives(sm: SM) -> None:
     )
     assert free_guard.stop_text(free_guard.DaySpend(day, 1, 5.0, 2)) is None
     assert free_guard.stop_text(free_guard.DaySpend(day, 0, 0.0, 0)) is None
+
+
+async def test_city_hop_back_does_not_reopen_an_earlier_week(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Воскресенье: Владивосток уже в W48, Калининград ещё в W47. Образ за W48, потом снова W47:
+    прошлая неделя закрыта и маркер не затирает (security 17.11, H-1)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "phone_hash_salt", "salt-for-week-hop")
+    phone = "+79990800010"
+    async with sm() as session, session.begin():
+        await free_grants.bump_week_look(session, s, phone=phone, week="2026-W47", day="2026-11-22")
+        await free_grants.bump_week_look(session, s, phone=phone, week="2026-W48", day="2026-11-23")
+    async with sm() as session, session.begin():
+        used, _ = await free_grants.week_look(session, s, phone=phone, week="2026-W47")
+        assert used >= 99
+        await free_grants.bump_week_look(session, s, phone=phone, week="2026-W47", day="2026-11-22")
+        assert not await free_grants.grant_week_bonus(session, s, phone=phone, week="2026-W47")
+    async with sm() as session:
+        assert await free_grants.week_look(session, s, phone=phone, week="2026-W48") == (1, 0)

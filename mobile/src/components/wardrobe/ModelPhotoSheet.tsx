@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Image, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -9,6 +9,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { ApiClientError } from '../../api/client';
 import { deleteModelPhoto } from '../../api/style';
+import { grantTryonConsent } from '../../api/users';
 import { setTryOnModelPhoto } from '../../api/wardrobe';
 import { track } from '../../lib/telemetry';
 import { pickItemPhotos, shootItemPhoto } from '../../lib/pickItemPhotos';
@@ -58,10 +59,13 @@ interface Props {
    *  крестик обязан вернуть к фигурам, а не высадить в гардероб: иначе передумать стоит двух
    *  тапов и догадки, что приглашение в ленте откроет тот же экран. */
   onBack: () => void;
+  /** Фото для примерки (не для лица на коллаже): на шторке строка о получателе, после загрузки —
+   *  явное согласие «Примерять образы на моём фото» (security 17.11, H-1). */
+  forTryon?: boolean;
 }
 
 export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function ModelPhotoSheet(
-  { exampleGoodUri, exampleBadUri, onSaved, onBack, canDelete = false, onDeleted },
+  { exampleGoodUri, exampleBadUri, onSaved, onBack, canDelete = false, onDeleted, forTryon = false },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -138,6 +142,11 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
     setBusy(true);
     try {
       const model = await setTryOnModelPhoto(pending.photo);
+      if (forTryon) {
+        // Фото уже сохранено: сбой согласия не повод показывать ошибку и грузить фото повторно с
+        // новой платной проверкой — включить примерку можно в «Данных и приватности» (tester 17.11).
+        await grantTryonConsent(Platform.OS).catch(() => undefined);
+      }
       onSaved(model);
       setPending(null);
       setVisible(false);
@@ -154,7 +163,7 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
     } finally {
       setBusy(false);
     }
-  }, [pending, onSaved, showToast]);
+  }, [pending, onSaved, showToast, forTryon]);
 
   const onShoot = useCallback(async () => {
     const shot = await shootItemPhoto();
@@ -252,6 +261,11 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
               ) : null}
             </View>
             <View style={[styles.previewBar, { paddingBottom: insets.bottom + space.md }]}>
+              {forTryon ? (
+                <Text style={styles.recipient}>
+                  Фото уходит в fashn.ai (США) только для примерки, просим не учить на нём модели.
+                </Text>
+              ) : null}
               <Button
                 label="Подходит"
                 onPress={() => void confirm()}
@@ -347,6 +361,7 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
 });
 
 const styles = StyleSheet.create({
+  recipient: { marginBottom: 10, fontFamily: font.regular, fontSize: 13, lineHeight: 18, color: color.muted },
   gestureRoot: { flex: 1 },
   root: { flex: 1, backgroundColor: color.bg },
   topBar: {

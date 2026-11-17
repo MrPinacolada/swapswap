@@ -82,6 +82,8 @@ def _run_source(charge: str) -> str:
 #: Волна 3 (5.3): бюджет тарифа (`budget`) и разовая бесплатная под знак (`grant:tryon_sign`) —
 #: оба «бесплатно для неё», оба списываются пошагово из бюджета в воркере.
 BUDGET_CHARGE = "budget"
+#: Поверхность фоновой примерки для первого образа входа (SPEC-3, шаг 14).
+ENTRY_SURFACE = "onboarding"
 SIGN_GRANT_CHARGE = "grant:tryon_sign"
 _FREE_TOKENS = frozenset({BUDGET_CHARGE, SIGN_GRANT_CHARGE})
 #: Сколько раз за жизнь номера бесплатная под знак возвращается после сбоя провайдера (5.3): иначе
@@ -107,6 +109,11 @@ def _actor(user_id: int, charge: str) -> int | None:
     """D-183: человек в строке события — только у прогона, который он нажал сам (`paid`/`free`).
     Образ дня и промо — автоматика системы, не действие человека (§3 спеки аналитики v2)."""
     return None if _run_source(charge) == "daily" else user_id
+
+
+def _refund_token(charge: str, budget_ctx: dict[str, Any] | None) -> str:
+    """Токен возврата: списание запроса, а без него — бюджет тарифа, если он есть."""
+    return charge or (BUDGET_CHARGE if budget_ctx is not None else "")
 
 
 def _charge_token(charge: str | bool) -> str:
@@ -261,6 +268,50 @@ async def _breaker_note(ok: bool, user_id: int) -> None:
             await pipe.execute()
 
 
+#: Свой предохранитель образа одним запросом (security 17.11, M-1). Общий выше его не держит:
+#: отказ способа уходит в цепочку, удачная цепочка сбрасывает общий счётчик, а платить приходится
+#: и за попытку, и за цепочку. Серия отказов за окно — способ пропускаем полчаса, пишем владельцу.
+AGENT_FAILS_KEY = "tryon:agent:fails"
+AGENT_OFF_KEY = "tryon:agent:off"
+AGENT_FAILS = 5
+AGENT_FAILS_WINDOW_SEC = 600
+AGENT_OFF_SEC = 1800
+
+
+async def _agent_off() -> bool:
+    try:
+        return bool(await _budget_redis.exists(AGENT_OFF_KEY))
+    except Exception:  # noqa: BLE001 — Valkey лежит: пробуем способ, цепочка подстрахует
+        return False
+
+
+async def _agent_fail_note() -> None:
+    try:
+        pipe = _budget_redis.pipeline(transaction=True)
+        pipe.incr(AGENT_FAILS_KEY)
+        pipe.expire(AGENT_FAILS_KEY, AGENT_FAILS_WINDOW_SEC, nx=True)
+        fails, _ = await pipe.execute()
+        if int(fails) < AGENT_FAILS:
+            return
+        if not await _budget_redis.set(AGENT_OFF_KEY, "1", nx=True, ex=AGENT_OFF_SEC):
+            return
+        await _budget_redis.delete(AGENT_FAILS_KEY)
+    except Exception:  # noqa: BLE001
+        return
+    _log.warning(
+        "look_tryon: образ одним запросом отключён на %s с после серии отказов", AGENT_OFF_SEC
+    )
+    with contextlib.suppress(Exception):
+        from app.services import tg_bot_service
+
+        await tg_bot_service.notify_ops(
+            get_settings(),
+            f"fashn: образ одним запросом отказал {AGENT_FAILS} раз за "
+            f"{AGENT_FAILS_WINDOW_SEC // 60} мин, на {AGENT_OFF_SEC // 60} мин идём цепочкой. "
+            "Если повторяется — TRYON_LOOK_MODE=chain в backend и worker.",
+        )
+
+
 async def breaker_open(redis: Redis) -> bool:
     """Провайдер сейчас лежит: серия сбоев у нескольких разных людей. Valkey недоступен — не
     открыт: бюджет и так fail-closed, второй замок на том же Valkey ничего не добавит."""
@@ -385,7 +436,7 @@ async def _record_usage(
         )
         return False
     if credits > 0:
-        await _count_free_spend(sm, user_id, plan, funding, credits)
+        await _count_free_spend(sm, user_id, plan, funding, credits, part)
         if plan == "free" and part == "tryon" and funding == "budget":
             await _phone_tryon(sm, user_id, credits)
     return True
@@ -417,10 +468,11 @@ async def _count_free_spend(
     plan: str | None,
     funding: str | None,
     credits: int,
+    part: str | None = None,
 ) -> None:
     """Суточный предохранитель бесплатных (SPEC-2, шаг 8). Прогон без бюджета на `free` бывает и у
     платной на готовой фигуре — тариф тогда уточняем по базе. Ошибка учёта цепочку не роняет."""
-    if not free_guard.is_free_spend(plan, funding):
+    if not free_guard.is_free_spend(plan, funding, part):
         return
     try:
         if plan is None:
@@ -499,9 +551,10 @@ async def process_look_tryon(
             )
             with contextlib.suppress(Exception):
                 await _set_render_state(sm, user_id, look_id, "failed")
-            if token:
+            refund = _refund_token(token, budget_ctx)
+            if refund:
                 try:
-                    await _refund(sm, user_id, look_id, token, budget_ctx)
+                    await _refund(sm, user_id, look_id, refund, budget_ctx)
                 except Exception:
                     # Возврат не прошёл — вот ЭТО надо ретраить: иначе списание потеряно молча.
                     # Пробрасываем, ARQ попробует ещё раз (возврат идемпотентен).
@@ -678,6 +731,7 @@ async def _agent_look(
         or credits is None
         or run_look is None
         or not 2 <= len(steps) <= AGENT_MAX_GARMENTS
+        or await _agent_off()
     ):
         return _AgentOutcome()
     if not await _render_still_permitted(sm, user_id, body_key):
@@ -742,6 +796,7 @@ async def _agent_look(
     except Exception:  # noqa: BLE001 — экспериментальный способ отказал: запасной ход, цепочка
         _log.warning("look_tryon agent failed user=%s look=%s → chain", user_id, look_id)
         await _breaker_note(ok=False, user_id=user_id)
+        await _agent_fail_note()
         return _AgentOutcome(charged=charged)
     await _breaker_note(ok=True, user_id=user_id)
     return _AgentOutcome(frame=frame, charged=charged)
@@ -787,6 +842,10 @@ async def _process_look_tryon(
     run_charged = False
     credits_per_call = fashn_credits.credits_for(generation_mode, settings)
     funding = "budget" if budget_ctx else _funding(charge)
+    # Чем возвращать при сбое. Образ дня платной идёт с `charge=""`, но объём списывается из
+    # бюджета: без этого токена упавший утренний образ тратил объём, а оферта 2.2 п. 2.3 обещает
+    # обратное (security 17.11, H-2). `charge` для кэша кадров и аналитики не трогаем.
+    refund = _refund_token(charge, budget_ctx)
     usage_part = "look"
     if usage is not None and budget_ctx is None:
         funding = usage.get("funding", funding)
@@ -1093,8 +1152,8 @@ async def _process_look_tryon(
         # платить тут было нечем; теперь проверка стоит на общем пути, и ручная примерка приходит
         # сюда со списанной квотой или потраченным LOOK-кредитом. Кадра человек не получил —
         # значит по §4.1 это бесплатно, как и любой другой неполный успех. Возврат идемпотентен.
-        if charge:
-            await _refund(sm, user_id, look_id, charge, budget_ctx)
+        if refund:
+            await _refund(sm, user_id, look_id, refund, budget_ctx)
         with contextlib.suppress(Exception):
             await _set_render_state(
                 sm, user_id, look_id, "failed" if body_gone else "consent_missing"
@@ -1113,8 +1172,8 @@ async def _process_look_tryon(
         _log.warning(
             "look_tryon failed user=%s look=%s at first step (%s)", user_id, look_id, failed_slot
         )
-        if charge:
-            await _refund(sm, user_id, look_id, charge, budget_ctx)  # полный провал (§4.1)
+        if refund:
+            await _refund(sm, user_id, look_id, refund, budget_ctx)  # полный провал (§4.1)
         with contextlib.suppress(Exception):
             await _set_render_state(sm, user_id, look_id, "failed")
         async with sm() as session, session.begin():
@@ -1152,6 +1211,8 @@ async def _process_look_tryon(
         # Частичный успех по вине провайдера — бесплатный кадр (§4.1): возвращаем списание
         # (квоту или LOOK-кредит). Полный успех оставляет списание. Вещь удалили посреди цепочки
         # — списание тоже остаётся: кадр отдан, и вызовы fashn до удаления оплачены (HR5 M-2).
+        # Образ дня (`charge=""`) частичный кадр не возвращает: кадр сформирован, а оферта 2.2
+        # обещает возврат только несформированного (H-2 закрыт полным провалом выше).
         await _refund(sm, user_id, look_id, charge, budget_ctx)
 
     remaining: int | None = None
@@ -1229,8 +1290,8 @@ async def _process_look_tryon(
             await storage.delete(result_key)
         # Кадра нет — значит бесплатно (§4.1). При `full` возврат выше не отрабатывал, а полная
         # цепочка как раз и есть тот случай, когда сюда можно попасть с живым списанием.
-        if charge:
-            await _refund(sm, user_id, look_id, charge, budget_ctx)
+        if refund:
+            await _refund(sm, user_id, look_id, refund, budget_ctx)
         with contextlib.suppress(Exception):
             await _set_render_state(
                 sm, user_id, look_id, "failed" if body_gone else "consent_missing"
@@ -1426,8 +1487,15 @@ async def run_tryon_saved(
     redis = ctx.get("redis")
     sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
     usage = None
+    entry = surface == ENTRY_SURFACE
     if budget_ctx is None:
-        usage = {"part": "tryon", "funding": _funding(charge)}
+        # Первый образ входа (SPEC-3, шаг 14) — расход входа: вне предохранителя бесплатных и
+        # вне «активности» (её действия, а не наш показ).
+        usage = (
+            {"part": "onboarding", "funding": "free"}
+            if entry
+            else {"part": "tryon", "funding": _funding(charge)}
+        )
     # Захват запуска (гейты 21.10, security M-1 / tester M-8): в работу — только образ «в очереди».
     # Проваленное с возвратом (свип зависших, отмена при редеплое — ARQ потом повторит задачу,
     # сбой постановки) не оживляем: иначе кадр рисовался бы после возврата денег — примерка
@@ -1460,7 +1528,7 @@ async def run_tryon_saved(
             charge=charge,
             persist_model=True,
             generation_mode=mode,
-            kind="tryon_look",
+            kind="onboarding_look" if entry else "tryon_look",
             usage=usage,
             budget_ctx=budget_ctx,
             ready_push="look:tryon_saved_ready",
@@ -1521,12 +1589,17 @@ async def _after_tryon_saved(
             )
     except Exception:  # noqa: BLE001
         _log.warning("tryon_saved: after-hook failed user=%s look=%s", user_id, look_id)
-    if surface == "stylist":
-        await _after_stylist_look(sm, storage, user_id, look_id)
+    if surface in ("stylist", ENTRY_SURFACE):
+        await _after_stylist_look(sm, storage, user_id, look_id, entry=surface == ENTRY_SURFACE)
 
 
 async def _after_stylist_look(
-    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, user_id: int, look_id: int
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    user_id: int,
+    look_id: int,
+    *,
+    entry: bool = False,
 ) -> None:
     """Образ Нити «На мне» (SPEC-2, шаг 12): готовый кадр тратит бесплатной образ недели (тот же
     счёт, что у образа дня), а ответ с новым состоянием плитки уходит в сокет тем же событием, что
@@ -1542,8 +1615,13 @@ async def _after_stylist_look(
             if user is None or look is None or look.user_id != user_id:
                 return
             ready = look.tryon_result_key is not None
-            if ready and (await entitlements.plan_of(session, user.id)).plan == "free":
-                day = today_service_day(user, settings)
+            if entry:
+                # Образ входа неделю не тратит; время «коллаж → первый образ» — в событие шага.
+                from app.services import onboarding3
+
+                onboarding3.first_look_done(session, user, ok=ready)
+            elif ready and (await entitlements.plan_of(session, user.id)).plan == "free":
+                day = await _on_me_day(look_id) or today_service_day(user, settings)
                 await free_grants.bump_week_look(
                     session,
                     settings,
@@ -1568,6 +1646,23 @@ async def _after_stylist_look(
             )
     except Exception:  # noqa: BLE001
         _log.warning("stylist look on-me: after-hook failed user=%s look=%s", user_id, look_id)
+
+
+#: День, по которому бесплатной разрешили «На мне» (ставит `on_me.start`): засчитывается в его
+#: неделю, а не в неделю города на момент готового кадра (security 17.11, остаток H-1).
+ON_ME_DAY_TTL = 2 * 86_400
+
+
+def on_me_day_key(look_id: int) -> str:
+    return f"stylist:on_me:day:{look_id}"
+
+
+async def _on_me_day(look_id: int) -> date | None:
+    try:
+        raw = await _budget_redis.get(on_me_day_key(look_id))
+        return date.fromisoformat(str(raw)) if raw else None
+    except Exception:  # noqa: BLE001 — нет метки или Valkey лежит: неделя по сегодняшнему городу
+        return None
 
 
 def today_service_day(user: User, settings: Settings) -> date:

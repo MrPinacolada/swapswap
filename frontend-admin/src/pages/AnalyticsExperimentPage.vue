@@ -182,6 +182,7 @@ const stopRows = computed(() =>
             <template #cell="{ row, value, column }">
               <template v-if="column.key === 'cohort'">
                 {{ fmtDay(row.cohort) }}<span v-if="row.segment !== 'all'" class="seg">{{ row.value }}</span>
+                <span v-if="row.hidden" class="seg" title="Меньше 5 человек: по дате и источнику человека можно узнать, поэтому числа скрыты.">· скрыто</span>
               </template>
               <span v-else-if="isShare(column.key, value)" :class="{ small: value.small }" :title="shareTitle(value)">
                 <b>{{ shareText(value) }}</b>

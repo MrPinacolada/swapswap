@@ -70,7 +70,7 @@ def _collage_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверка коллажа по умолчанию ответила «чисто»: без ответа коллаж с её лицом не показывается
     (владелец 23.10), а в тестах Anthropic нет. Тесты брака и сбоя проверки подменяют её сами."""
 
-    async def _clean(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+    async def _clean(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
         return mood_prompt.Verdict("none", False, False, False, False), None
 
     monkeypatch.setattr(mood_prompt, "check", _clean)
@@ -230,7 +230,7 @@ async def test_revoke_between_attempts_keeps_photo_out_of_second(
     uid = await _her(sm, mem_storage, "+79000006002", "tryon/dod-2.jpg")
     verdicts = [BAD, GOOD]
 
-    async def _check(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+    async def _check(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
         v = verdicts.pop(0)
         if v is BAD:
             # Выключает фото, пока проверяется первая картинка, — через ручку, как в профиле.
@@ -309,7 +309,7 @@ async def test_every_task_with_her_photo_is_journaled(
 
     verdicts = [BAD, GOOD]
 
-    async def _check(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+    async def _check(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
         return verdicts.pop(0), None
 
     monkeypatch.setattr(mood_prompt, "check", _check)
@@ -769,7 +769,7 @@ async def test_face_collage_without_check_is_not_shown(
 ) -> None:
     """Проверка коллажа не ответила: с её лицом — «не собрался» без счёта, без лица — показываем."""
 
-    async def _down(_s: Any, _img: bytes) -> tuple[mood_prompt.Verdict, None]:
+    async def _down(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
         return mood_prompt.SKIPPED, None
 
     monkeypatch.setattr(mood_prompt, "check", _down)

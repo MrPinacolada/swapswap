@@ -1010,3 +1010,35 @@ async def test_pro_auto_look_keeps_the_mornings_of_the_week(sm: SM, vk: Redis) -
         with pytest.raises(AppError) as err:
             await on_me._funding(s, vk, settings, user, 3, now, auto=True)
         assert err.value.status_code == 402
+
+
+async def test_nit_look_on_me_counts_the_week_checked_at_start(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    jobs: list[tuple[Any, ...]],
+    vk: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Город сменили, пока кадр рисуется: образ засчитывается в неделю, проверенную при запуске,
+    а не в неделю нового города (security 17.11, остаток H-1)."""
+    from datetime import date
+
+    from app.services import entitlements
+
+    monkeypatch.setattr(chain, "make_tryon_provider", lambda _s: _Ok())
+    await mem_storage.put(PRESET_S, _jpeg(), "image/jpeg")
+    phone = "+79990096104"
+    uid = await _user(sm, phone)
+    answer = await _nit_answer(sm, mem_storage, uid)
+    assert (await _on_me(api, uid, answer, 0)).status_code == 202
+    pinned = date.fromisoformat(str(await vk.get(chain.on_me_day_key(jobs[0][1]))))
+    # Кадр готов, а «сегодня» по новому городу — уже следующая неделя.
+    monkeypatch.setattr(chain, "today_service_day", lambda _u, _s: pinned + timedelta(days=7))
+    await _run(sm, mem_storage, vk, jobs[0])
+    s = get_settings()
+    async with sm() as session:
+        week = entitlements.week_of(pinned)
+        later = entitlements.week_of(pinned + timedelta(days=7))
+        assert (await free_grants.week_look(session, s, phone=phone, week=week))[0] == 1
+        assert (await free_grants.week_look(session, s, phone=phone, week=later))[0] == 0

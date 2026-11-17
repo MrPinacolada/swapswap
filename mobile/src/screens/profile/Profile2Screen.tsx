@@ -561,6 +561,7 @@ export function Profile2Screen() {
         onPicked={(c) => setDistrict(c)}
       />
       <ModelPhotoSheet
+        forTryon
         ref={photoRef}
         exampleGoodUri={model?.photo_guide?.good_url}
         exampleBadUri={model?.photo_guide?.bad_url}

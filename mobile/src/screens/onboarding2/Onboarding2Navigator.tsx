@@ -11,15 +11,15 @@ import { Button } from '../../components/ui/Button';
 import type { Onboarding2ParamList } from '../../navigation/types';
 import { useOnboarding2 } from '../../store/onboarding2';
 import { color, font } from '../../theme';
-import type { OnboardingStep } from '../../types/onboarding';
 import { OnbDeckScreen } from './OnbDeckScreen';
 import { OnbPhotoScreen } from './OnbPhotoScreen';
 import { OnbRevealScreen } from './OnbRevealScreen';
 import { OnbWaitScreen } from './OnbWaitScreen';
+import { Onboarding3Stack } from '../onboarding3/Onboarding3Stack';
 
 const Stack = createNativeStackNavigator<Onboarding2ParamList>();
 
-const ROUTE_OF: Record<Exclude<OnboardingStep, 'done'>, keyof Onboarding2ParamList> = {
+const ROUTE_OF: Record<'deck' | 'photo' | 'wait' | 'reveal', keyof Onboarding2ParamList> = {
   deck: 'OnbDeck',
   photo: 'OnbPhoto',
   wait: 'OnbWait',
@@ -69,9 +69,12 @@ export function Onboarding2Navigator() {
     );
   }
 
+  // Вход 3 через мудборд (SPEC-3): свой стек; начатый прежний вход доживает здесь.
+  if (state.flow === 3) return <Onboarding3Stack step={state.step} />;
+
   return (
     <Stack.Navigator
-      initialRouteName={ROUTE_OF[state.step as Exclude<OnboardingStep, 'done'>]}
+      initialRouteName={ROUTE_OF[state.step as 'deck' | 'photo' | 'wait' | 'reveal'] ?? 'OnbDeck'}
       screenOptions={{ headerShown: false, gestureEnabled: false, animation: 'fade' }}
     >
       <Stack.Screen name="OnbDeck" component={OnbDeckScreen} />

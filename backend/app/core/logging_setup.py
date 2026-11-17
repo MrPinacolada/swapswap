@@ -276,6 +276,13 @@ def _log_flags() -> None:
     )
     for problem in s.update_wall_problems:
         log.error("flags: %s", problem)
+    # SPEC-2, шаги 8 и 11: у одного worker выключатель бесплатных не действует (отказы ставит
+    # API), а режим образа расходится с урезкой вещей в API (security 17.11, M-4).
+    log.info(
+        "fashn: free_enabled=%s look_mode=%s",
+        _onoff(s.free_fashn_enabled),
+        s.tryon_look_mode,
+    )
     # Волна 4 (1.7): Нить — у backend И worker одной строкой; ключ — только отпечатком.
     log.info(
         "stylist: enabled=%s provider=%s live=%s fast=%s deep=%s uid_key=%s",

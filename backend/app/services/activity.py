@@ -111,7 +111,8 @@ ACTIONS: tuple[tuple[str, str, str], ...] = (
     (
         "stylist_ask",
         "Нить: свой вопрос",
-        "SELECT user_id, created_at FROM stylist_messages WHERE author_kind = 'user'",
+        "SELECT user_id, created_at FROM stylist_messages WHERE author_kind = 'user' "
+        "AND coalesce(payload->>'auto', '') = ''",
     ),
     (
         "look_reaction",

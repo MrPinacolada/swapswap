@@ -139,5 +139,8 @@ async def enqueue_renders(
         # SWAP 2.0, волна 1 (§2.4 п. 6): статус в базе, а не только метка в Valkey — из него
         # выводятся экраны «Сегодня» 9д / 9л. Дальше его ведёт воркер цепочки.
         lk.render_state = "queued"
+        # Новая постановка — новое списание: возврат прошлой упавшей попытки не должен закрыть
+        # возврат этой (tester 17.11; как в `on_me.start`).
+        lk.tryon_charge_refunded = False
         enqueued.add(lk.id)
     return RenderOutcome(enqueued, False)

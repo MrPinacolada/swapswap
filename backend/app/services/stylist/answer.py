@@ -28,7 +28,7 @@ from app.core.config import Settings
 from app.models.enums import ShopProductStatus, WardrobeSourceType
 from app.models.feature_usage import FeatureUsage
 from app.models.look_item import LookItem
-from app.models.new_accent import StylistMemory, StylistMessage
+from app.models.new_accent import MoodBuild, StylistMemory, StylistMessage
 from app.models.shop import ShopProduct
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -320,6 +320,18 @@ def _photo_items(got: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _collage_words(read: Mapping[str, Any]) -> str:
+    """Вещи коллажа словами для подсказки модели: «верхняя одежда · бежевый | …»."""
+    out: list[str] = []
+    for it in read.get("items") or ():
+        words = [_GROUP_WORD.get(str(it.get("group")), "вещь")]
+        color = stylist_prefs.WORDS["color"].get(str(it.get("color")))
+        if color:
+            words.append(color)
+        out.append(" · ".join(words))
+    return " | ".join(out) or "без вещей"
+
+
 def _photo_words(item: Mapping[str, Any]) -> str:
     words = [str(item["word"])]
     if item.get("color"):
@@ -386,6 +398,20 @@ async def produce(
     prefs: list[dict[str, str]] = []
     photo: list[WardrobeItem] = []
     shop_anchor = await _product_anchor(ctx, qp.get("context"))
+    # Первый ответ входа по коллажу (SPEC-3, шаг 14, C4): вопрос задал сервер, разбора вопроса
+    # нет — опоры дают вещи коллажа, лимит не тратится.
+    collage_ctx = qp.get("context") if (qp.get("context") or {}).get("kind") == "collage" else None
+    collage_read: Mapping[str, Any] | None = None
+    if collage_ctx is not None:
+        build = await session.scalar(
+            select(MoodBuild).where(
+                MoodBuild.id == int(collage_ctx["id"]), MoodBuild.user_id == user.id
+            )
+        )
+        collage_read = build.collage_read if build is not None else None
+        text = texts.COLLAGE_ASK
+        if collage_read:
+            taste = [*taste, "на мудборде: " + _collage_words(collage_read)]
     if shop_anchor is not None:
         # В подсказку модели идёт только слово категории (правило 2.5), не название из фида.
         taste = [*taste, "вещь из магазина: " + compose.product_word(shop_anchor)]
@@ -412,7 +438,10 @@ async def produce(
         photo = [compose.photo_anchor(user.id, seen[0])]
         photo_item = dict(seen[0])
         taste = [*taste, "на фото: " + " | ".join(_photo_words(x) for x in seen)]
-    if chip is not None:
+    if collage_ctx is not None:
+        ask = compose.Ask(looks_wanted=compose.COLLAGE_LOOKS)
+        day_kind = "today"
+    elif chip is not None:
         ask = _ask_from_chip(chip, anchor_ids=anchors, whole_look=whole)
         day_kind = chip.intent.day
     else:
@@ -473,16 +502,22 @@ async def produce(
     cond, lines = await _weather(ctx, weather_provider, today, day_kind)
     composed: compose.Composed | None = None
     if mode != "short" and not chitchat:
-        composed = await compose.compose(
-            session,
-            user,
-            ask,
-            c=cond,
-            lens=lens,
-            seed=answer.id,
-            fewer_shop=await _fewer_shop(ctx),
-            extra_anchors=photo,
-            anchor_products=[shop_anchor] if shop_anchor is not None else (),
+        composed = (
+            await compose.collage_compose(
+                session, user, collage_read, c=cond, lens=lens, seed=answer.id
+            )
+            if collage_ctx is not None
+            else await compose.compose(
+                session,
+                user,
+                ask,
+                c=cond,
+                lens=lens,
+                seed=answer.id,
+                fewer_shop=await _fewer_shop(ctx),
+                extra_anchors=photo,
+                anchor_products=[shop_anchor] if shop_anchor is not None else (),
+            )
         )
         if composed.anchor_missing and not composed.looks:
             return Outcome(
@@ -498,7 +533,12 @@ async def produce(
     prefix_parts: list[str] = []
     if scope == "style_with_body":
         prefix_parts.append(texts.BODY_PREFIX)
-    if composed is not None and composed.basis in ("saved", "shop") and not ask.own_only:
+    if (
+        composed is not None
+        and composed.basis in ("saved", "shop")
+        and not ask.own_only
+        and collage_ctx is None
+    ):
         prefix_parts.append(texts.SAVED_PREFIX)
     context = prompt.context_block(
         today=today,
@@ -597,7 +637,11 @@ async def produce(
         looks=compose.to_payload(composed) if composed else [],
         shop_line=shop_line,
         chips=chip_ids,
-        counted=mode == "full" and written is not None and chip is None and not chitchat,
+        counted=mode == "full"
+        and written is not None
+        and chip is None
+        and not chitchat
+        and collage_ctx is None,
         model=model_used,
         fallback=fallback,
         scope=scope,

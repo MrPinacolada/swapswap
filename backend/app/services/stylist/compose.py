@@ -466,3 +466,110 @@ def to_payload(composed: Composed) -> list[dict[str, Any]]:
         }
         for look in composed.looks
     ]
+
+
+# ── Первый ответ по коллажу (SPEC-3, шаг 14, C4) ──────────────────────────────────────────────
+#
+# Три образа из магазинов, каждый вокруг своей вещи коллажа (владелец 17.11): для вещи берём
+# похожий товар каталога (группа, семья цвета, посадка, силуэт — та же лупа, что у ленты) и
+# собираем образ вокруг него обычным `compose`. Разбора нет — опора на ответы анкеты: группы по
+# умолчанию и цвета профиля.
+
+#: Порядок опор: сначала вещи, вокруг которых строится образ.
+COLLAGE_ORDER: tuple[str, ...] = (
+    "OUTERWEAR",
+    "DRESSES",
+    "TOPS",
+    "BOTTOMS",
+    "FOOTWEAR",
+    "BAGS",
+    "ACCESSORIES",
+)
+COLLAGE_LOOKS = 3
+_COLLAGE_DEFAULT_GROUPS: tuple[str, ...] = ("OUTERWEAR", "DRESSES", "TOPS")
+_SLOT_OF_GROUP: dict[str, LookSlot] = {g: s for s, g in catalog_fill.SLOT_GROUP.items()}
+
+
+def collage_picks(
+    read: Mapping[str, Any] | None, lens: Mapping[str, Any] | None
+) -> list[dict[str, str]]:
+    """Опоры образов: по одной вещи коллажа на группу, в порядке `COLLAGE_ORDER`."""
+    by_group: dict[str, dict[str, str]] = {}
+    for it in (read or {}).get("items") or ():
+        if isinstance(it, Mapping) and it.get("group") in _SLOT_OF_GROUP:
+            by_group.setdefault(str(it["group"]), {k: str(v) for k, v in it.items()})
+    picks = [by_group[g] for g in COLLAGE_ORDER if g in by_group][:COLLAGE_LOOKS]
+    if picks:
+        return picks
+    fams = [str(f) for f in (lens or {}).get("families") or ()]
+    return [
+        {"group": g, "color": fams[i] if i < len(fams) else "", "fit": "NONE", "silhouette": "NONE"}
+        for i, g in enumerate(_COLLAGE_DEFAULT_GROUPS)
+    ]
+
+
+def _collage_lens(
+    pick: Mapping[str, str], palette: Sequence[str], lens: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    style = dict(lens or {})
+    fams = [pick.get("color") or "", *palette, *[str(f) for f in style.get("families") or ()]]
+    style["families"] = [f for f in dict.fromkeys(fams) if f]
+    axes = {k: dict(v) for k, v in (style.get("axes") or {}).items()}
+    for axis in ("fit", "silhouette"):
+        value = pick.get(axis)
+        if value and value != "NONE":
+            axes[axis] = {value: 1.0}
+    style["axes"] = axes
+    return style
+
+
+async def collage_compose(
+    session: AsyncSession,
+    user: User,
+    read: Mapping[str, Any] | None,
+    *,
+    c: Conditions | None,
+    lens: Mapping[str, Any] | None,
+    seed: int,
+) -> Composed:
+    palette = [str(p) for p in (read or {}).get("palette") or ()]
+    looks: list[ComposedLook] = []
+    products: dict[int, ShopProduct] = {}
+    taken: set[int] = set()
+    shop_line: dict[str, Any] | None = None
+    for i, pick in enumerate(collage_picks(read, lens)):
+        slot = _SLOT_OF_GROUP.get(pick["group"])
+        if slot is None:
+            continue
+        style = _collage_lens(pick, palette, lens)
+        found = await catalog_fill.fill(
+            session,
+            user,
+            (),
+            missing_slot=slot,
+            limit=1,
+            exclude_ids=taken,
+            packshot_only=True,
+            style=style,
+        )
+        if not found.products:
+            continue
+        prod = found.products[0]
+        taken.add(prod.id)
+        part = await compose(
+            session,
+            user,
+            Ask(looks_wanted=1),
+            c=c,
+            lens=style,
+            seed=seed + i,
+            anchor_products=[prod],
+        )
+        if not part.looks:
+            continue
+        looks.append(dataclasses.replace(part.looks[0], n=len(looks)))
+        products.update(part.products)
+        shop_line = shop_line or part.shop_line
+    return Composed(
+        looks=looks, basis="shop" if looks else "nothing", shop_line=shop_line, products=products
+    )

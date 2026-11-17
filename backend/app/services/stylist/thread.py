@@ -27,7 +27,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.enums import ShopProductStatus, WardrobeSourceType
 from app.models.look import Look
-from app.models.new_accent import StylistMemory, StylistMessage
+from app.models.new_accent import MoodBuild, StylistMemory, StylistMessage
 from app.models.shop import ShopProduct
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -222,8 +222,24 @@ def _pair_label(wi: WardrobeItem) -> str:
     return f"С чем носить {_accusative(_item_word(wi))}"
 
 
+#: Подпись вопроса, который сервер задаёт сам по готовому коллажу входа (SPEC-3, шаг 14).
+COLLAGE_LABEL = "По твоему мудборду"
+
+
 async def _context(session: AsyncSession, user: User, kind: str, ref: int) -> dict[str, Any]:
     """Контекст вопроса (2.8): образ дня или недели, своя вещь. Чужое и прочее — 404."""
+    if kind == "collage" and ref == 0:
+        # Вход без коллажа («Продолжить без коллажа»): Нить отвечает по ответам анкеты.
+        return {"kind": "collage", "id": 0, "label": COLLAGE_LABEL}
+    if kind == "collage":
+        build = await session.scalar(
+            select(MoodBuild).where(
+                MoodBuild.id == ref, MoodBuild.user_id == user.id, MoodBuild.status == "done"
+            )
+        )
+        if build is None:
+            raise AppError("not_found", "Мудборд не найден.", 404)
+        return {"kind": "collage", "id": build.id, "label": COLLAGE_LABEL}
     if kind == "look":
         look = await session.scalar(
             select(Look).where(
@@ -408,6 +424,52 @@ async def send(
     session.add(answer)
     await session.flush()
     return Sent(question, answer, enqueue)
+
+
+async def ask_by_collage(
+    session: AsyncSession, settings: Settings, user: User, build_id: int
+) -> Sent | None:
+    """Первый ответ Нити во входе (SPEC-3, шаг 14, C4): вопрос задаёт сервер, как только коллаж
+    готов. Суточный лимит не тратит (`payload.auto`, ответ не засчитывается), повтор по той же
+    сборке второй пары не ставит. Без согласия на передачу за рубеж или без живой Нити — `None`:
+    вход тогда показывает образы каталога без текста. Коммит и очередь — у вызывающего."""
+    if not consent_gate.foreign_allowed(user, "stylist") or not available(settings):
+        return None
+    await lock(session, user.id)
+    client_id = f"collage:{build_id}"
+    existing = await _question_by_client_id(session, user.id, client_id)
+    if existing is not None:
+        answer = await answer_for(session, user.id, existing.id)
+        return Sent(existing, answer, enqueue=False, created=False) if answer else None
+    ctx = await _context(session, user, "collage", build_id)
+    q = await quota.quota(session, user)
+    question = StylistMessage(
+        user_id=user.id,
+        author_kind="user",
+        kind="text",
+        text=COLLAGE_LABEL,
+        status="done",
+        client_msg_id=client_id,
+        payload={"sig": "collage", "context": ctx, "auto": "collage"},
+    )
+    session.add(question)
+    await session.flush()
+    answer = StylistMessage(
+        user_id=user.id,
+        author_kind="nit",
+        kind="text",
+        status="queued",
+        payload={
+            "reply_to": question.id,
+            "mode": "full",
+            "plan": q.plan,
+            "period_key": q.period_key,
+            "auto": "collage",
+        },
+    )
+    session.add(answer)
+    await session.flush()
+    return Sent(question, answer, enqueue=True)
 
 
 #: Повторов на один упавший ответ. Каждый — снова платные вызовы, поэтому их мало и каждый идёт

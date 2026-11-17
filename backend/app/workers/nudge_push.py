@@ -28,9 +28,12 @@ _MSK = ZoneInfo(activity.TZ)
 #: Активировалась — хоть одно действие ядра (SPEC-2, шаг 9). EXISTS по индексам `user_id`, а не
 #: весь `activity.ACTIONS`: запрос идёт каждые 15 минут.
 _ACTIVATED = (
-    "(EXISTS (SELECT 1 FROM stylist_messages m WHERE m.user_id = u.id AND m.author_kind = 'user') "
+    "(EXISTS (SELECT 1 FROM stylist_messages m WHERE m.user_id = u.id AND m.author_kind = 'user' "
+    "AND coalesce(m.payload->>'auto', '') = '') "
     "OR EXISTS (SELECT 1 FROM looks l WHERE l.user_id = u.id AND l.reacted_at IS NOT NULL) "
-    "OR EXISTS (SELECT 1 FROM wardrobe_items w WHERE w.user_id = u.id) "
+    # Только свои вещи: вещи магазина переносит в Шкаф и сервер (первый образ входа, «На мне»).
+    "OR EXISTS (SELECT 1 FROM wardrobe_items w WHERE w.user_id = u.id "
+    "AND w.source_type::text = 'OWN') "
     "OR EXISTS (SELECT 1 FROM shop_interactions i WHERE i.user_id = u.id))"
 )
 
@@ -53,7 +56,9 @@ async def _send(user_id: int, event: str, now: datetime) -> None:
         SessionFactory,
         user_ids=[user_id],
         event_type=event,
-        entity_id=user_id,
+        # Id аккаунта в конверт FCM/APNs не кладём: клиенту он не нужен, а дедуп и так по
+        # человеку (security 17.11, L-2).
+        entity_id=0,
         dedup=f"{event}:{now.date().isoformat()}",
         window_checked=True,  # окно по городу проверено здесь
     )
@@ -75,15 +80,19 @@ async def _back(redis: Redis, now: datetime) -> int:
                 if user is None or user.deleted_at is not None:
                     await redis.zrem(key, raw)
                     continue
+                if user.banned_until is not None and user.banned_until > now:
+                    continue  # бан: метка ждёт, после бана пуш ещё может уйти в своё окно
                 if not _in_window(user, now):
                     continue  # ждёт своего 10-го часа
-                await redis.zrem(key, raw)
-                if not await redis.set(
-                    nudge.back_rate_key(uid), "1", nx=True, ex=nudge.BACK_EVERY_DAYS * 86_400
-                ):
+                if await redis.exists(nudge.back_rate_key(uid)):
+                    await redis.zrem(key, raw)  # «снова доступно» уже было за 3 дня
                     continue
                 if not await _claim_day(redis, user, now):
+                    # Сегодня ушёл утренний или пуш молчащей: метка ждёт следующего утра (пока не
+                    # устарела), частоту не тратим (tester и security 17.11).
                     continue
+                await redis.zrem(key, raw)
+                await redis.set(nudge.back_rate_key(uid), "1", ex=nudge.BACK_EVERY_DAYS * 86_400)
                 await _send(uid, event, now)
                 sent += 1
             except Exception:  # noqa: BLE001

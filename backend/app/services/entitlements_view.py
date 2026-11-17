@@ -98,7 +98,10 @@ async def build(
         )
         if openings_left == 0:
             look_on_me_next_at = entitlements.look_week_next(user.city, now)
-        look_bonus_open = week_bonus < entitlements.FREE_LOOK_BONUS_PER_WEEK
+        # Награда за новую свою вещь — только если вещь ещё есть куда добавить (tester 17.11).
+        look_bonus_open = week_bonus < entitlements.FREE_LOOK_BONUS_PER_WEEK and not (
+            await access.wardrobe_full(session, settings, user)
+        )
         # Примерки по номеру (шаг 8, D8): решает больший расход — аккаунта или номера, а окно
         # номера идёт от первой регистрации, на которой он тратил примерки.
         anchor, by_phone = await free_grants.tryon_window(

@@ -36,6 +36,10 @@ def foreign_allowed(user: User | None, purpose: str, *, body_key: str | None = N
         return False
     if purpose == "tryon_body" and body_key and model_presets.is_preset_key(body_key):
         return True
+    if purpose == "tryon_body" and body_key and not own_photo_for_tryon(user):
+        # Вход 3 без отметки «Примерять образы на моём фото»: своё фото только для лица на коллаже
+        # (security 17.11, M-1 — защита в глубину для воркеров и старых ручек).
+        return False
     if purpose in ("tryon_body", "body_check", "mood_face") and _is_demo_2_0(user):
         # Условие 19.10 (security L-7): демо-логин сторов в 2.0 — только на готовой фигуре.
         # Код у него фиксированный и выдан ревьюерам: своё фото тела под общим аккаунтом —
@@ -47,6 +51,14 @@ def foreign_allowed(user: User | None, purpose: str, *, body_key: str | None = N
         # отметкой; без трансграничного согласия не бывает тоже (ответы анкеты уходят в Claude).
         return bool(user.trans_border_consent) and user.mood_face_consent is True
     return bool(user.trans_border_consent)
+
+
+def own_photo_for_tryon(user: User) -> bool:
+    """Можно ли примерять на её СВОЁМ фото. Во входе 3 (SPEC-3, шаг 13; юр-гейт 17.11) это
+    отдельная отметка «Примерять образы на моём фото» (`tryon_consent`): без неё фото служит только
+    лицу на коллаже, а примерки идут на готовой фигуре. У прошедших прежний вход правило прежнее."""
+    flow = (user.onboarding_state or {}).get("flow")
+    return flow != 3 or bool(user.tryon_consent)
 
 
 def is_demo_2_0(user: User) -> bool:

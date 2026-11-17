@@ -72,7 +72,9 @@ export function limitCopy(
 ): LimitCopy | null {
   if (!f) return null;
   const free = f.plan === 'free';
-  if (free && f.free_paused) {
+  const iso = part === 'tryon' ? (free ? f.tryon_next_at : null) : free ? f.look_on_me_next_at : f.look_next_at;
+  // Своя дата важнее паузы: свой лимит выбран — «завтра у всех» было бы неправдой (tester 17.11).
+  if (free && f.free_paused && !iso) {
     // Суточный предохранитель (SPEC-2, шаг 8): у всех бесплатных до полуночи по Москве.
     return {
       part,
@@ -85,7 +87,6 @@ export function limitCopy(
       canOpen: f.access_on,
     };
   }
-  const iso = part === 'tryon' ? (free ? f.tryon_next_at : null) : free ? f.look_on_me_next_at : f.look_next_at;
   const when = iso ? whenWords(iso, now) : null;
   if (!when) return null;
   const canOpen = f.access_on && !(part === 'look' && f.plan === 'pro');

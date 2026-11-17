@@ -198,6 +198,7 @@ async def run_stylist_answer(ctx: dict[str, Any], answer_id: int) -> None:
     await _shown_products(sm, redis, settings, user_id, outcome.looks, outcome.shop_line)
     if outcome.looks:
         await _auto_on_me(sm, redis, storage, settings, user_id, answer_id)
+        await _entry_first_look(sm, redis, storage, settings, user_id)
     await _after_answer(sm, redis, user_id, answer_id)
 
 
@@ -301,6 +302,28 @@ async def _auto_on_me(
                 await enqueue_bg_removal(wid)
     except Exception as exc:  # noqa: BLE001
         _log.info("stylist auto on-me skipped user=%s answer=%s: %s", user_id, answer_id, exc)
+
+
+async def _entry_first_look(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Any,
+    storage: StorageProvider,
+    settings: Settings,
+    user_id: int,
+) -> None:
+    """Вход 3 (SPEC-3, шаг 14): ответ по мудборду готов, а она уже нажала «Смотреть образы» —
+    первый образ рисуется на ней. Не вход или рано — ничего."""
+    from app.services import onboarding3
+    from app.workers.enqueue import enqueue_tryon_saved
+
+    if redis is None:
+        return
+    try:
+        await onboarding3.start_first_look(
+            sm, redis, storage, settings, enqueue_tryon_saved, user_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log.info("stylist entry first look skipped user=%s: %s", user_id, exc)
 
 
 async def _after_answer(

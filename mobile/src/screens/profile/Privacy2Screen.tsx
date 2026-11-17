@@ -6,7 +6,7 @@ import { AppState, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, Vi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { deleteModelPhoto } from '../../api/style';
-import { getConsents, grantConsent, revokeConsent } from '../../api/users';
+import { getConsents, grantConsent, grantTryonConsent, revokeConsent } from '../../api/users';
 import type { ConsentPurpose, Consents } from '../../api/users';
 import { getTryOnModel } from '../../api/wardrobe';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
@@ -99,10 +99,26 @@ export function Privacy2Screen() {
     [refreshTg, showToast],
   );
 
-  const onPhoto = useCallback((on: boolean) => {
-    if (on) photoRef.current?.open();
-    else photoOffRef.current?.present();
-  }, []);
+  const onPhoto = useCallback(
+    (on: boolean) => {
+      if (!on) {
+        photoOffRef.current?.present();
+        return;
+      }
+      // Своё фото уже есть (например, для лица на коллаже) — включаем примерку на нём явно, с
+      // текстом о получателе в подсказке; фото нет — шторка «для примерки» (security 17.11, H-1).
+      if (model?.chosen_url && model.chosen_preset_id == null) {
+        setBusy('photo');
+        grantTryonConsent(Platform.OS)
+          .then(setConsents)
+          .catch(() => showToast('Не получилось. Попробуй ещё раз.'))
+          .finally(() => setBusy(null));
+        return;
+      }
+      photoRef.current?.open();
+    },
+    [model, showToast],
+  );
 
   const confirmPhotoOff = useCallback(() => {
     setBusy('photo');
@@ -174,8 +190,8 @@ export function Privacy2Screen() {
             title="Примерка на моём фото"
             hint={
               hasPhoto
-                ? 'Есть твоё фото: образы примеряю на тебе. Выключишь, и фото, кадры и видео на нём удалю.'
-                : 'Фото нет: образы на готовой фигуре. Включишь, и попрошу фото в полный рост.'
+                ? 'Образы примеряю на твоём фото: оно уходит в fashn.ai (США) только для примерки. Выключишь, и фото, кадры и видео на нём удалю.'
+                : 'Образы на готовой фигуре. Включишь, и фото для примерки будет уходить в fashn.ai (США), просим не учить на нём модели.'
             }
             value={hasPhoto}
             disabled={c == null || busy != null}
@@ -191,7 +207,7 @@ export function Privacy2Screen() {
           {!collageOff || c?.mood_face === true ? (
             <Toggle
               title="Моё фото в коллаже"
-              hint="Коллаж с твоим лицом рисует Higgsfield (США). Выключишь, и коллажи будут без тебя."
+              hint="Коллаж с твоим лицом рисует Higgsfield (США), готовый коллаж смотрит Anthropic (США). Higgsfield может учить на изображениях свои модели и не удаляет их по запросу. Выключишь, и коллажи будут без тебя."
               value={c?.mood_face === true}
               disabled={c == null || busy != null}
               onChange={onMoodFace}
@@ -275,6 +291,7 @@ export function Privacy2Screen() {
       />
       <ModelPhotoSheet
         ref={photoRef}
+        forTryon
         exampleGoodUri={model?.photo_guide?.good_url}
         exampleBadUri={model?.photo_guide?.bad_url}
         onSaved={(m) => {

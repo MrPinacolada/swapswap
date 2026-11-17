@@ -20,6 +20,7 @@ import { useEntryConsent } from './entryConsent';
 import { clearCachedToday } from '../lib/todayCache';
 import { clearStyleTab } from './styleTab';
 import { clearStylist } from './stylist';
+import { forgetEntryNit } from '../lib/entryNit';
 
 const RT_KEY = 'swap.refresh_token';
 // License gate (B-07): THIS_DEVICE_ONLY disables iCloud Keychain sync, so a РФ user's session
@@ -133,6 +134,9 @@ export const useAuth = create<AuthState>((set, get) => ({
     // И галки согласий: они живут в памяти приложения, а не в аккаунте. Без сброса гейт
     // открывался бы следующему уже отмеченным — согласие за него дал бы предыдущий владелец.
     useConsent.getState().reset();
+    // Подсказка «Нить: 3 образа по мудборду» на «Сегодня» — чужому аккаунту на этом устройстве не
+    // показываем (security 17.11, L-9).
+    void forgetEntryNit();
     useEntryConsent.getState().reset();
     // L9: ждущие повторы свайпов — решения ЭТОГО человека; с токеном следующего им не место.
     swipeQueue.clear();

@@ -4,7 +4,11 @@
  */
 import type { ShopProductCard } from './shop';
 
-export type OnboardingStep = 'deck' | 'photo' | 'wait' | 'reveal' | 'done';
+/** `mood` · `collage` · `nit` — вход 3 через мудборд (SPEC-3, шаг 13): только с `flow: 3`. */
+export type OnboardingStep = 'deck' | 'photo' | 'wait' | 'reveal' | 'done' | 'mood' | 'collage' | 'nit';
+
+/** Исход первого образа входа 3 на сервере. */
+export type FirstLookOutcome = 'started' | 'grant_used' | 'daily_cap' | 'no_figure' | 'failed';
 
 export type TryonStatus =
   | 'none'
@@ -59,10 +63,15 @@ export interface OnboardingState {
   tryon: OnboardingTryon | null;
   /** Через сколько опросить снова; `null` — статус конечный. */
   poll_after_ms: number | null;
+  /** Версия входа: 3 — через мудборд. Поля ниже — только у неё. */
+  flow?: number;
+  answer_id?: number | null;
+  build_id?: number | null;
+  first_look?: FirstLookOutcome | null;
 }
 
 export interface OnboardingStatePatch {
-  step: 'photo' | 'done';
+  step: 'photo' | 'done' | 'collage' | 'nit';
   deck_done?: boolean;
   photo_skipped?: boolean;
 }
@@ -109,4 +118,11 @@ export interface Birth {
   venus_candidates?: string[] | null;
   /** `date` — по дате, `sign` — знак выбран руками. */
   source?: 'date' | 'sign' | null;
+}
+
+/** Отметки экрана «Твоё фото» входа 3 (юр-гейт 17.11): раздельные согласия. */
+export interface PhotoMarks {
+  tryon: boolean;
+  face: boolean;
+  platform?: 'android' | 'ios' | null;
 }

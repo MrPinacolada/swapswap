@@ -8,6 +8,8 @@
 (macOS чистит его раз в три дня; 19.10 так пропали `build_wvar.py`, `flow4.py`, `build_wait1.py`,
 `build_onb.py`, восстановлены заглушками первые два).
 
+- v121 (17.11): ряд «Фаза 3: вход через мудборд», 17 артбордов `Onb3*` (сборщик `docs/research/audience-demand-2026-11-15/build_mockups5.py`, раскладка до правки `tools/canvas.before-p3.json`).
+
 - `swapnew/project/` — артборды (`*.dc.html`), `canvas.json` (позиции и порядок досок), картинки
   (`img/` магазины, `mood/` доски и карточки анкеты).
 - `tools/` — сборщики. Живые цепочки: `build_stylist.py` → `build_style.py` → `build_push.py` (каждому

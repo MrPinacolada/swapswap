@@ -178,6 +178,14 @@ export interface ShopsQuery {
   origin?: 'wardrobe_missing' | 'look_card';
 }
 
+/** Вход 3 через мудборд (SPEC-3, шаг 13): вопросы → «Твоё фото» → коллаж → Нить. */
+export type Onboarding3ParamList = {
+  Onb3Mood: undefined;
+  Onb3Photo: undefined;
+  Onb3Collage: undefined;
+  Onb3Nit: undefined;
+};
+
 export type Onboarding2ParamList = {
   OnbDeck: undefined;
   // `retake` — «Переснять фото» с раскрытия (7г): новое фото рендерится завтра, примерки сейчас нет.

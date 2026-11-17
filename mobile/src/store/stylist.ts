@@ -244,7 +244,9 @@ export function sendStylist(input: SendInput): void {
       client_msg_id: newInteractionId(),
       text: input.text ?? null,
       chip_id: input.chipId ?? null,
-      context: input.context ? { kind: input.context.kind, id: input.context.id } : null,
+      // `collage` ставит только сервер (вход по мудборду): клиент его не шлёт.
+      context:
+        input.context && input.context.kind !== 'collage' ? { kind: input.context.kind, id: input.context.id } : null,
       photo_id: input.photoId ?? null,
     },
     context: input.context ?? null,

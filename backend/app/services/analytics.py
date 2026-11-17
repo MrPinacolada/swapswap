@@ -658,6 +658,8 @@ SERVER_ACTOR_EVENTS = frozenset(
         "stylist_look_on_me",
         # Волна 7 (1.4): выключатель «Образ на мне» — её действие, без значения мерок.
         "daily_on_me_toggled",
+        # SPEC-3, шаг 13 (E7): шаг входа 3 и время до исхода; props {step, outcome, ms}.
+        "onboarding_step",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────

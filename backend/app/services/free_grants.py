@@ -230,8 +230,20 @@ async def release_capped(
 # `2026-W47`), `look_week_days` (дни, когда образ на фото засчитан) и `look_week_bonus` (0 или 1).
 
 
+#: Сколько «засчитано» у недели раньше записанной: заведомо больше любого лимита недели.
+_CLOSED_WEEK = 99
+
+
+def _later_week(granted: dict[str, object], week: str) -> bool:
+    """В маркере неделя позже `week`. Так бывает при смене города туда-обратно в воскресенье: у
+    восточного города уже новая неделя, у западного ещё прошлая. Прошлая неделя тогда закрыта и
+    маркер не перезаписывает (security 17.11, H-1). Метки `YYYY-Www` сравниваются строкой."""
+    stored = granted.get("look_week")
+    return isinstance(stored, str) and stored > week
+
+
 def _week_fields(granted: dict[str, object], week: str) -> tuple[list[str], int]:
-    """(засчитанные дни, награда) этой недели; запись о другой неделе — пустая неделя."""
+    """(засчитанные дни, награда) этой недели; запись о более ранней неделе — пустая неделя."""
     if granted.get("look_week") != week:
         return [], 0
     days = granted.get("look_week_days")
@@ -260,8 +272,12 @@ async def week_look(
     marker = phone_marker(phone, settings)
     if marker is None:
         return 0, 0
-    granted = await session.scalar(select(FreeGrant.granted).where(FreeGrant.phone_hmac == marker))
-    days, bonus = _week_fields(dict(granted or {}), week)
+    granted = dict(
+        await session.scalar(select(FreeGrant.granted).where(FreeGrant.phone_hmac == marker)) or {}
+    )
+    if _later_week(granted, week):
+        return _CLOSED_WEEK, 0
+    days, bonus = _week_fields(granted, week)
     return len(days), bonus
 
 
@@ -277,6 +293,8 @@ async def bump_week_look(
     if row is None:  # недостижимо после upsert
         return 0
     granted = dict(row.granted or {})
+    if _later_week(granted, week):
+        return _CLOSED_WEEK
     days, bonus = _week_fields(granted, week)
     if day not in days:
         days = [*days, day]
@@ -296,6 +314,8 @@ async def grant_week_bonus(
     if row is None:
         return False
     granted = dict(row.granted or {})
+    if _later_week(granted, week):
+        return False
     days, bonus = _week_fields(granted, week)
     if bonus:
         return False

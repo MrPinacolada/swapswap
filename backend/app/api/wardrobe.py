@@ -732,6 +732,9 @@ async def set_tryon_model_photo(
     await session.commit()
     # Сегодняшние кадры не сбрасываем — та же причина, что у выбора готовой фигуры (D-123).
     await body_photo.after_switch(storage, old, stale_frames)
+    # Согласие на примерку здесь НЕ выдаётся (security 17.11, H-1): ту же шторку открывает и
+    # экран лица на коллаже. Выдача — только явно, `POST /users/me/tryon-consent`, с экрана, где
+    # назван получатель.
     return _model_read(user, storage)
 
 

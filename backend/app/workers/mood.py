@@ -513,6 +513,13 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         refs += _board_refs(answers, max(0, slots - len(refs)), need_one=not refs)
         face_used = bool(face_copy)
         face_skip = None if face_used or not want_face else (face_reason or "no_photo")
+        # Версия текста согласия на лицо — до проверки: по `mf-1` (Anthropic не назван) коллаж с
+        # лицом проверяется прежней схемой, без разбора (security 17.11, L-2).
+        face_v: str | None = None
+        if face_used:
+            async with sm() as s:
+                face_v = await _face_consent_v(s, user_id)
+        read_ok = not face_used or face_v == consts.FACE_CONSENT_V
         seed = secrets.randbelow(2_147_483_647)
 
         await step("draw")
@@ -568,7 +575,9 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                     sm, redis, settings, user_id, build_id, provider, result.cost_usd_micro, w, plan
                 )
                 await step("check")
-                verdict, chk = await mood_prompt.check(settings, result.image)
+                if face_used and read_ok and not await _face_allowed(sm, user_id):
+                    read_ok = False  # отозвала лицо посреди сборки (security 17.11, L-10)
+                verdict, chk = await mood_prompt.check(settings, result.image, read=read_ok)
                 if chk is not None:
                     c = stylist_quota.cost_usd_micro(
                         settings, chk.model, chk.input_tokens or 0, chk.output_tokens or 0
@@ -610,6 +619,8 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         # аккаунта, обрыв), её не найдёт ни один свип — удаляем в обработчике (tester M-5).
         orphan = key
 
+        if face_used and read_ok and not await _face_allowed(sm, user_id):
+            read_ok = False  # отзыв между проверкой и записью (security 17.11, L-10)
         async with sm() as s, s.begin():
             await mood_builds.lock(s, user_id)
             row = await s.get(MoodBuild, build_id, with_for_update=True)
@@ -630,7 +641,14 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             row.provider_request_id = result.request_id
             row.face_used = face_used
             row.face_skip = face_skip
-            row.consent_v = consts.FACE_CONSENT_V if face_used else None
+            row.consent_v = face_v if face_used else None
+            # SPEC-3, шаг 14 (C3): вещи и палитра коллажа. Коллаж с её лицом разбирается, только
+            # если согласие дано по тексту, где назван Anthropic (`mf-2`; повторный юр-гейт 17.11).
+            row.collage_read = (
+                verdict.read
+                if read_ok or not face_used
+                else None
+            )
             row.gen_paid = paid
             row.finished_at = datetime.now(UTC)
             await mood_builds.count(s, row, w, plan)
@@ -654,6 +672,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             )
         orphan = None
         await _notify_ready(sm, redis, user_id, build_id)
+        await _entry_nit(sm, settings, user_id, build_id)
     except ImageError as exc:
         reason = exc.reason
         if reason in ("auth", "credits"):
@@ -678,6 +697,39 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             await _notify_failed(sm, user_id, build_id, "crash")
     finally:
         await _drop_face(storage, redis, face_copy)
+
+
+async def _face_consent_v(session: AsyncSession, user_id: int) -> str | None:
+    """Версия текста, по которой она последней дала согласие на лицо в коллаже."""
+    from app.models.user_consent import UserConsent
+
+    return await session.scalar(
+        select(UserConsent.mood_face_v)
+        .where(
+            UserConsent.user_id == user_id,
+            UserConsent.mood_face.is_(True),
+            # Строки других переключателей несут флаг без версии (security 17.11, L-3).
+            UserConsent.mood_face_v.is_not(None),
+        )
+        .order_by(UserConsent.id.desc())
+        .limit(1)
+    )
+
+
+async def _entry_nit(
+    sm: async_sessionmaker[AsyncSession], settings: Settings, user_id: int, build_id: int
+) -> None:
+    """Вход 3 (SPEC-3, шаг 14): коллаж готов — Нить начинает отвечать, пока она его смотрит.
+    Сбой здесь коллаж не роняет: вопрос задаст переход к Нити."""
+    from app.services import onboarding3
+    from app.workers.enqueue import enqueue_stylist_answer
+
+    try:
+        answer_id = await onboarding3.on_collage_ready(sm, settings, user_id, build_id)
+        if answer_id is not None:
+            await enqueue_stylist_answer(answer_id)
+    except Exception:  # noqa: BLE001
+        _log.warning("mood build=%s: entry Nit not started", build_id, exc_info=True)
 
 
 async def _record_gen(

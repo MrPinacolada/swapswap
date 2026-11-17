@@ -384,6 +384,7 @@ async def prune(session: AsyncSession, storage: StorageProvider, user_id: int) -
             continue
         key = r.collage_key
         r.collage_key = None
+        r.collage_read = None  # разбор не живёт дольше картинки (security 17.11, L-8)
         # Коллаж из жалобы живёт срок жалобы — превью в CRM (9.4); объект снимет `sweep_reports`.
         if key and key not in keep and key not in reported:
             try:

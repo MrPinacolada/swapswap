@@ -540,6 +540,10 @@ class MoodBuild(Base, IdCreatedMixin):
     #: (проверки не было) или `no_photo`. Экран говорит почему (2.5).
     face_skip: Mapped[str | None] = mapped_column(String(12))
     consent_v: Mapped[str | None] = mapped_column(String(16))
+    #: m23 (SPEC-3, шаг 14, C3): вещи и палитра коллажа из той же проверки Haiku — закрытые
+    #: списки каталога, о человеке ни поля (`mood.prompt.collage_read`). Живёт и удаляется со
+    #: сборкой; при отзыве «Моё лицо на коллаже» стирается у сборок с её лицом.
+    collage_read: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     #: Оплаченных вызовов генерации, включая брак (деньги — в `feature_usage`).
     gen_paid: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
     error: Mapped[str | None] = mapped_column(String(32))

@@ -34,6 +34,7 @@ from app.services.cohort_analytics import (
     WINDOW,
     Person,
     Share,
+    hidden,
     load,
     matured_share,
     wilson,
@@ -97,6 +98,8 @@ class ExperimentRow:
     revenue_rub: float | None
     free_n: int
     paid_n: int
+    #: Срез меньше `MIN_CELL`: числа скрыты (security 17.11, M-1).
+    hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,25 @@ class Experiment:
     stop_rub: float
     #: Ключ привязки событий к человеку задан: без него лимит и «с пуша» не считаются.
     actor_bound: bool
+
+
+#: Поля строки, которые прячет малый срез.
+_SHARE_FIELDS: Final = (
+    "first_value",
+    "activated",
+    "d1",
+    "d7",
+    "window",
+    "window_push",
+    "habit",
+    "limit_back",
+    "limit_paid",
+    "paid_14",
+    "paid_30",
+    "spend_free_rub",
+    "spend_paid_rub",
+    "revenue_rub",
+)
 
 
 def _paid_by(p: Person, x: _Extra, last_day: int) -> bool:
@@ -154,6 +176,18 @@ def _row(
     key: tuple[date, str, str], members: list[Person], extra: dict[int, _Extra], bound: bool
 ) -> ExperimentRow:
     cohort, segment, value = key
+    if hidden(segment, members):
+        blank = dict.fromkeys(_SHARE_FIELDS)
+        return ExperimentRow(
+            cohort=cohort,
+            segment=segment,
+            value=value,
+            n=len(members),
+            **blank,
+            free_n=0,
+            paid_n=0,
+            hidden=True,
+        )
     pairs = [(p, extra[p.uid]) for p in members]
     now_ok = all(p.lived(0) for p in members)  # сутки с регистрации прошли у всех
 
@@ -244,7 +278,8 @@ async def report(
         asks = await session.execute(
             text(
                 "SELECT DISTINCT user_id, date_trunc('hour', created_at) FROM stylist_messages "
-                "WHERE author_kind = 'user' AND user_id = ANY(:ids) AND created_at >= :since"
+                "WHERE author_kind = 'user' AND coalesce(payload->>'auto', '') = '' "
+                "AND user_id = ANY(:ids) AND created_at >= :since"
             ),
             params,
         )

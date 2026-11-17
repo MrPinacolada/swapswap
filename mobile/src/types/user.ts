@@ -12,6 +12,8 @@ export interface User {
   consent_version: string | null;
   /** Волна 5 (2.5): её фото с лицом → коллаж мудборда. null — ещё не решала. */
   mood_face_consent?: boolean | null;
+  /** Согласие «Примерять образы на моём фото» (вход 3, юр-гейт 17.11). */
+  tryon_consent?: boolean;
   /** Волна 7: выключатель «Образ на мне каждое утро». */
   daily_on_me_enabled?: boolean;
   /** D-55 PR-B2 (Цель 9): согласие на Telegram-канал (трансграничная передача). false → перед

@@ -1425,3 +1425,78 @@ async def test_pack_is_spent_when_tariff_is_out_and_before_old_look_pack(
     assert str(tryon_enqueued[-1][4]).startswith("spend:tryon:")
     assert await billing_service.get_balance(sm, s, uid, CreditWallet.TRYON) == 0  # одна, не две
     assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 1
+
+
+class _DownProvider:
+    async def run(self, **_: Any) -> bytes:
+        raise RuntimeError("fashn down")
+
+
+async def test_paid_daily_look_failure_returns_the_volume(
+    sm: async_sessionmaker,
+    ws_events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Образ дня платной идёт с `charge=""` и бюджетом: упал — объём вернулся (оферта 2.2, п. 2.3;
+    security 17.11, H-2)."""
+    del ws_events
+    monkeypatch.setattr(get_settings(), "tryon_look_mode", "chain")
+    monkeypatch.setattr(look_tryon_worker, "make_tryon_provider", lambda _s: _DownProvider())
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    monkeypatch.setattr(look_tryon_worker, "_budget_redis", r)
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body-bytes"
+    storage.store["garment-TOP"] = b"g"
+    period = f"d-{uid}"
+    ctx = {
+        "part": "look",
+        "period_key": period,
+        "plan": "basic",
+        "allowance": 20,
+        "expire_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    }
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="",
+        persist_model=True,
+        kind="daily_look",
+        budget_ctx=ctx,
+    )
+    async with sm() as s:
+        assert await budget.spent_in_db(s, user_id=uid, period_key=period, part="look") == 0
+        look = await s.get(Look, look_id)
+        assert look is not None and look.tryon_charge_refunded
+    await r.delete(budget.budget_key(uid, period, "look"))
+    await r.aclose()
+
+
+async def test_agent_switches_off_after_a_series_of_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Пять отказов образа одним запросом за окно — способ пропускаем, владельцу одно сообщение
+    (security 17.11, M-1)."""
+    from fakeredis.aioredis import FakeRedis
+
+    from app.services import tg_bot_service
+
+    told: list[str] = []
+
+    async def notify(_s: object, text: str) -> None:
+        told.append(text)
+
+    monkeypatch.setattr(tg_bot_service, "notify_ops", notify)
+    monkeypatch.setattr(look_tryon_worker, "_budget_redis", FakeRedis(decode_responses=True))
+    for _ in range(look_tryon_worker.AGENT_FAILS - 1):
+        await look_tryon_worker._agent_fail_note()
+    assert not await look_tryon_worker._agent_off()
+    await look_tryon_worker._agent_fail_note()
+    assert await look_tryon_worker._agent_off()
+    await look_tryon_worker._agent_fail_note()
+    assert len(told) == 1

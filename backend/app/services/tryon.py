@@ -30,6 +30,7 @@ import httpx
 from app.core.config import Settings, get_settings
 from app.core.egress import foreign_client
 from app.core.errors import AppError
+from app.services import fashn_credits
 
 _log = logging.getLogger("swap.tryon")
 
@@ -364,6 +365,16 @@ class FashnTryOnProvider:
                 raise TryOnError()
             used = data.get("credits_used")
             _log.info("tryon: fashn agent ok garments=%s credits_used=%s", len(garments), used)
+            expected = fashn_credits.agent_credits(generation_mode, get_settings())
+            if isinstance(used, int) and expected is not None and used != expected:
+                # Учёт и предохранитель верят прайсу (`agent_credits`); расхождение видно здесь
+                # (security 17.11, M-2): поправить `FASHN_AGENT_CREDITS_*` по факту.
+                _log.warning(
+                    "tryon: fashn agent credits mismatch used=%s expected=%s garments=%s",
+                    used,
+                    expected,
+                    len(garments),
+                )
             await _assert_safe_output_url(output_url)
             try:
                 img = await client.get(output_url)

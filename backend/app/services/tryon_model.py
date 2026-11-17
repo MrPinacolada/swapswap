@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from app.core.config import Settings
 from app.models.user import User
-from app.services import model_presets
+from app.services import consent_gate, model_presets
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,8 @@ def resolve(user: User, settings: Settings) -> ModelSource | None:
     if not key:
         return None
     preset = model_presets.is_preset_key(key)
+    if not preset and not consent_gate.own_photo_for_tryon(user):
+        return None  # фото только для лица на коллаже: примерка — на готовой фигуре
     return ModelSource(
         key=key,
         is_preset=preset,
