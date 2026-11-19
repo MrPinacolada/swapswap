@@ -55,6 +55,8 @@ _PUBLIC_PREFIXES: tuple[str, ...] = (
     "events/",
     "models/",
     "guide/",
+    # Картинки 28 стилей анкеты v4 (наши, меняются без OTA): заливка scripts/upload_style4.py.
+    "style4/",
     "shop/",
     "tgpost/templates/",
     "tgpost/posts/",

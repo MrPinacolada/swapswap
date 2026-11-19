@@ -37,6 +37,8 @@ from app.schemas.style import (
     StyleShareIn,
     StyleShareRead,
     StyleShopRead,
+    StyleV4AnswersIn,
+    StyleV4Read,
 )
 from app.services import ops_notify, style_service
 from app.services.mood import builds as mood_builds
@@ -72,6 +74,26 @@ async def put_answers(
 ) -> StyleRead:
     await _limit(redis, user.id)
     out = await style_service.save_answers(session, redis, user.id, body)
+    await session.commit()
+    return out
+
+
+@router.get("/v4", response_model=StyleV4Read)
+async def get_style_v4(user: ActiveUser, session: SessionDep, storage: StorageDep) -> StyleV4Read:
+    """Анкета v4 (тест 4): каталог 28 стилей, вопросов и границ + её ответы и куда вернуть."""
+    return await style_service.state_v4(session, storage, user.id)
+
+
+@router.put("/v4/answers", response_model=StyleV4Read)
+async def put_answers_v4(
+    body: StyleV4AnswersIn,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    storage: StorageDep,
+) -> StyleV4Read:
+    await _limit(redis, user.id)
+    out = await style_service.save_v4(session, redis, storage, user.id, body)
     await session.commit()
     return out
 
@@ -233,6 +255,8 @@ async def collage_restore(
     await _rl(redis, f"rl:mood:restore:{user.id}", 10)
     settings = get_settings()
     row = await mood_builds.restore_prev(session, user, body.req_id)
+    # Вернула прежнюю тройку — и слой «на мудбордах» в профиле её (шаг 3.4).
+    await style_service.apply_plan(session, redis, user.id, row.plan)
     await mood_builds.prune(session, storage, user.id)
     read = StyleCollageRead(**await mood_builds.read(session, storage, settings, user, row))
     await session.commit()

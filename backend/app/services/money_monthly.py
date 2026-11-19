@@ -127,7 +127,9 @@ NIT_SINCE = date(2026, 10, 22)
 #: Волна 5: коллаж мудборда пишет вызовы в журнал со сборки волны 5.
 MOOD_SINCE = date(2026, 10, 22)
 #: Вызовы сборки коллажа в журнале — рубли по их `cost_usd_micro`; сборки — `mood_build`.
-_MOOD_COST = ("mood_prompt", "mood_gen", "mood_check")
+#: v4 (19.11): `mood_plan` — замысел, `mood_gen` — думающая модель в рисовании, `mood_img` — токены
+#: картинки. Прежние `mood_prompt` / `mood_check` остаются для истории.
+_MOOD_COST = ("mood_prompt", "mood_gen", "mood_check", "mood_plan", "mood_img")
 #: Вызовы Нити в журнале: фото — по ставкам глубокой модели, остальное — быстрой.
 _NIT_FAST = ("stylist_route", "stylist_write", "stylist_memory")
 _NIT_DEEP = ("stylist_photo",)

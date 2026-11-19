@@ -1,8 +1,7 @@
-"""Разбор коллажа (SPEC-3, шаг 14, C3; юр-гейт 17.11).
+"""Структура замысла мудбордов v4 (`SPEC.md` шаг 2.2) — наследница разбора коллажа (SPEC-3, шаг 14).
 
-Держит: схема проверки закрыта и о человеке ни поля; списки совпадают со словарём каталога; сервер
-отбрасывает всё, чего нет в списках, и режет число вещей; отзыв «Моё лицо на коллаже» стирает
-разбор сборок с её лицом, остальные не трогает.
+Держит: схема закрыта и о человеке ни поля (кроме вердикта по её фото); списки — словарь
+каталога; отзыв «Моё лицо» стирает прежний разбор сборок с её лицом, остальные не трогает.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models.new_accent import MoodBuild
 from app.models.user import User
 from app.services import auth_service, shop_attr_lexicon, shop_features
-from app.services.mood import prompt
+from app.services.mood import plan
 
 SM = async_sessionmaker[AsyncSession]
 _PERSON = ("age", "body", "face", "skin", "hair", "ethnic", "weight", "height", "person")
@@ -34,53 +33,21 @@ def _keys(schema: object) -> set[str]:
     return out
 
 
-def test_schema_is_closed_and_says_nothing_about_her() -> None:
-    keys = _keys(prompt.CHECK_SCHEMA)
+def test_schema_says_nothing_about_her() -> None:
+    keys = _keys(plan.SCHEMA)
     assert not [k for k in keys if any(p in k.lower() for p in _PERSON)]
-    item = prompt.CHECK_SCHEMA["properties"]["items"]["items"]
-    assert item["additionalProperties"] is False
-    assert set(item["required"]) == set(item["properties"])
-    assert prompt.CHECK_SCHEMA["additionalProperties"] is False
+    # О её фото — только «годится ли» из закрытого списка, без описания внешности.
+    photo = plan.SCHEMA["properties"]["photos"]["items"]
+    assert set(photo["properties"]) == {"slot", "verdict"}
+    assert photo["properties"]["verdict"]["enum"] == list(plan.PHOTO_VERDICTS)
 
 
 def test_lists_match_the_catalog_vocabulary() -> None:
-    assert set(prompt.READ_COLORS) == set(shop_features.COLOR_RU)
+    assert set(plan.COLORS) == set(shop_features.COLOR_RU)
     fits = shop_attr_lexicon._ALLOWED[shop_attr_lexicon.AXIS_FIT]
     sils = shop_attr_lexicon._ALLOWED[shop_attr_lexicon.AXIS_SILHOUETTE]
-    assert set(prompt.READ_FITS) - {"NONE"} == set(fits)
-    assert set(prompt.READ_SILHOUETTES) - {"NONE"} == set(sils)
-
-
-def test_reading_drops_everything_off_the_lists() -> None:
-    raw = {
-        "items": [
-            {"group": "OUTERWEAR", "color": "BEIGE", "fit": "LOOSE", "silhouette": "STRAIGHT"},
-            {"group": "FACE", "color": "BEIGE", "fit": "NONE", "silhouette": "NONE"},
-            {"group": "BOTTOMS", "color": "TEAL", "fit": "NONE", "silhouette": "NONE"},
-            {"group": "FOOTWEAR", "color": "BLACK", "fit": "TIGHT", "silhouette": "x", "age": 30},
-            "junk",
-        ]
-        + [{"group": "TOPS", "color": "WHITE", "fit": "NONE", "silhouette": "NONE"}] * 20,
-        "palette": ["BEIGE", "BEIGE", "SKIN", "BLACK", "GREY", "BROWN", "RED", "PINK"],
-        "hair": "dark",
-    }
-    got = prompt.collage_read(raw)
-    assert got is not None and set(got) == {"items", "palette"}
-    assert got["items"][0] == {
-        "group": "OUTERWEAR",
-        "color": "BEIGE",
-        "fit": "LOOSE",
-        "silhouette": "STRAIGHT",
-    }
-    assert got["items"][1] == {
-        "group": "FOOTWEAR",
-        "color": "BLACK",
-        "fit": "NONE",
-        "silhouette": "NONE",
-    }
-    assert len(got["items"]) == prompt.READ_ITEMS_MAX
-    assert got["palette"] == ["BEIGE", "BLACK", "GREY", "BROWN", "RED"]
-    assert prompt.collage_read({"items": [], "palette": []}) is None
+    assert set(plan.ITEM_AXES["fit"]) == set(fits)
+    assert set(plan.ITEM_AXES["silhouette"]) == set(sils)
 
 
 async def test_face_revoke_erases_reading_of_face_builds_only(sm: SM) -> None:

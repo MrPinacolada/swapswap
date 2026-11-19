@@ -146,6 +146,7 @@ async def fill(
     sign: zodiac.Profile | None = None,
     sign_first: bool = False,
     levels: tuple[str, ...] = ("saved", "taste", "fresh"),
+    categories: Iterable[str] = (),
 ) -> FillResult:
     """Вещи магазина к образу: под пустой слот (`missing_slot`) или «к образу» (`None`).
 
@@ -153,12 +154,15 @@ async def fill(
     отбором в SQL: пэкшот есть у малой доли каталога, и отбор после `limit` почти всегда пуст.
     `style` — лупа профиля (`style_service.lens_for`), `sign` — знак; оба `None` — прежний
     запрос. `levels` — ступени по порядку: герой карты знака идёт без «сохранённого» (там свой
-    порядок, без знака, и первая непустая ступень заслоняла бы каталог — гейт tester 21.10, M-3)."""
+    порядок, без знака, и первая непустая ступень заслоняла бы каталог — гейт tester 21.10, M-3).
+    `categories` — только эти атомарные категории внутри группы (мостик мудборда v4, шаг 3.1:
+    юбки ≠ брюки, туфли ≠ босоножки); пусто — вся группа."""
     now = now or datetime.now(UTC)
     groups = _groups_for(look_groups, missing_slot)
     if not groups:
         return FillResult([], None, "stock")
     excluded = list(set(exclude_ids)) or [0]
+    cats = sorted(set(categories))
     skipped = select(ShopSwipeLeft.product_id).where(
         ShopSwipeLeft.user_id == user.id, ShopSwipeLeft.until > func.now()
     )
@@ -181,6 +185,8 @@ async def fill(
         ]
         if packshot_only:
             where.append(shop_frames.has_packshot_sql())
+        if cats:
+            where.append(ShopProduct.category_key.in_(cats))
         size = _user_size(user, group)
         if sized and size is not None:
             where.append(_in_size(size))

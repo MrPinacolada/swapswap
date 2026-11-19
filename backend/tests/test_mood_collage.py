@@ -1,18 +1,21 @@
-"""Волна 5: коллаж мудборда (`docs/research/new-accent-2026-10-13/21-wave5-spec.md`).
+"""Мудборд v4 (`docs/research/moodboard-v4-2026-11-18/SPEC.md`, шаг 2) и прежние ручки волны 5.
 
-Провайдер Higgsfield на подменённом транспорте (вход по модели, опрос, отмена, «деньги могли
-уйти»), лимит генераций по окнам, сборка воркером на заглушке (её фото, брак, сбой без счёта),
-согласие на её фото, «Вернуть прежний», «Сбросить» и удаление аккаунта без хвостов в хранилище,
-картинка шеринга, жалобы и CRM. Сеть закрыта conftest'ом — живых вызовов здесь нет.
+Замысел и его структура, тексты беседы, провайдер OpenAI на подменённом транспорте (тело вызова,
+повтор, расход по `usage`), сборка тройкой воркером на записывающей заглушке (её фото и согласие,
+негодное фото, 2 из 3, дорисовка, сбой без счёта), лимит по окнам, «Вернуть прежний», «Сбросить» и
+удаление аккаунта без хвостов в хранилище, картинка шеринга, жалобы и CRM. Сеть закрыта
+conftest'ом — живых вызовов здесь нет.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import io
 import json
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,6 +26,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from test_analytics_v2 import _prod_settings
+from test_style_v4 import P01
 
 from app.api import style as style_api
 from app.api.deps import get_mood_build_enqueuer
@@ -46,25 +50,31 @@ from app.services import (
 )
 from app.services.mood import builds as mood_builds
 from app.services.mood import consts as mood_consts
-from app.services.mood import prompt as mood_prompt
+from app.services.mood import plan as mood_plan
 from app.services.mood import share as mood_share
 from app.services.mood.provider import (
-    MODEL_INPUTS,
-    DrawRequest,
-    DrawResult,
-    HiggsfieldProvider,
+    BoardResult,
     ImageError,
-    RefImage,
+    OpenAIBoardsProvider,
+    Photo,
+    PlanResult,
+    Spend,
     StubProvider,
+    Turn,
     make_provider,
     normalize_image,
+    spend_of,
 )
 from app.services.storage import MemoryStorageProvider
 from app.workers import mood as mood_worker
 
 SM = async_sessionmaker[AsyncSession]
-BASE = "https://hf.test"
-QWEN = "alibaba/qwen-image-3/edit"
+#: Расход заглушки: замысел 11 000 мкд, картинка 8 500 (текст) + 71 500 (рисунок).
+PLAN_SPEND = Spend(text_in=1000, text_out=200)
+DRAW_SPEND = Spend(
+    text_in=2000, text_cached=1000, text_out=100, image_text_in=500, image_in=3000, image_out=1500
+)
+TRIPLE_USD = 11_000 + 3 * 80_000
 
 
 def _auth(uid: int) -> dict[str, str]:
@@ -82,17 +92,6 @@ def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
     s = get_settings()
     monkeypatch.setattr(s, "mood_collage_enabled", True)
     monkeypatch.setattr(s, "mood_image_provider", "stub")
-
-
-@pytest.fixture(autouse=True)
-def _collage_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверка коллажа по умолчанию ответила «чисто»: без ответа коллаж с её лицом не показывается
-    (владелец 23.10), а в тестах Anthropic нет. Тесты брака и сбоя проверки подменяют её сами."""
-
-    async def _clean(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
-        return mood_prompt.Verdict("none", False, False, False, False), None
-
-    monkeypatch.setattr(mood_prompt, "check", _clean)
 
 
 @pytest.fixture
@@ -152,27 +151,46 @@ async def _user(
         return u.id
 
 
-async def _profile(sm: SM, uid: int, *, status: dict[str, str] | None = None) -> None:
+async def _profile(
+    sm: SM, uid: int, *, photos: dict[str, str] | None = None, v4: bool = True
+) -> None:
     async with sm() as s, s.begin():
         s.add(
             StyleProfile(
                 user_id=uid,
-                answers={
-                    "status": status or {"1": "me", "2": "want", "3": "pretty"},
-                    "avoid": ["none"],
-                    "refine": {"plant": None, "place": [], "phrase": None},
-                },
+                answers={"v4": P01} if v4 else {"status": {"1": "me"}},
                 words=["нежно", "смело", "легко"],
-                palette=[{"hex": "#E8C4C4", "name": "пудра"}, {"hex": "#2B2A33", "name": "графит"}],
-                animal="lisa",
+                palette=[{"hex": "#E8C4C4", "name": "пудра"}],
+                mood_photos=photos,
                 completed_at=datetime.now(UTC),
                 answers_rev=1,
             )
         )
 
 
+async def _photos(mem: MemoryStorageProvider, uid: int, slots: Sequence[str]) -> dict[str, str]:
+    keys = {}
+    for i, slot in enumerate(slots):
+        key = f"mood4/{uid}/{slot}.jpg"
+        out = io.BytesIO()
+        Image.new("RGB", (2000 + i, 3000), (180, 150, 140)).save(out, format="JPEG")
+        await mem.put(key, out.getvalue(), "image/jpeg")
+        keys[slot] = key
+    return keys
+
+
+async def _no_sleep(_sec: float) -> None:
+    return None
+
+
 def _ctx(sm: SM, redis: Redis, storage: MemoryStorageProvider, provider: Any) -> dict[str, Any]:
-    return {"sm": sm, "app_redis": redis, "storage": storage, "mood_provider": provider}
+    return {
+        "sm": sm,
+        "app_redis": redis,
+        "storage": storage,
+        "mood_provider": provider,
+        "sleep": _no_sleep,
+    }
 
 
 async def _start(api: httpx.AsyncClient, uid: int, *, trigger: str = "first", **kw: Any) -> Any:
@@ -194,361 +212,339 @@ async def _build(
     r = await _start(api, uid, trigger=trigger, **kw)
     assert r.status_code == 202, r.text
     build_id = r.json()["build_id"]
-    await mood_worker.run_mood_build(_ctx(sm, redis, storage, provider or StubProvider()), build_id)
+    await mood_worker.run_mood_build(_ctx(sm, redis, storage, provider or Recording()), build_id)
     got = (await api.get("/style/collage", headers=_auth(uid))).json()
     assert got["collage"]["build_id"] == build_id
     return dict(got)
 
 
+def _n_of(turns: Sequence[Turn]) -> int:
+    return int(turns[-1].text.removeprefix("Нарисуй мудборд ").split(".")[0])
+
+
 class Recording:
-    """Обёртка над заглушкой: запоминает запросы, может бросать ошибки по очереди."""
+    """Заглушка с расходом и id ответов: запоминает вызовы, бросает ошибки по номеру мудборда,
+    может пометить её фото негодным и вызвать хук между шагами."""
 
-    def __init__(self, errors: list[ImageError] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        plan_error: ImageError | None = None,
+        draw_errors: dict[int, list[ImageError]] | None = None,
+        verdicts: dict[str, str] | None = None,
+        on_plan: Any = None,
+    ) -> None:
         self.inner = StubProvider()
-        self.calls: list[DrawRequest] = []
-        self.errors = list(errors or [])
-        self.name = "higgsfield"
-        self.model = QWEN
+        self.name = "openai"
+        self.model = mood_consts.TEXT_MODEL
+        self.plans: list[tuple[list[Photo], list[Turn]]] = []
+        self.draws: list[tuple[int, list[Photo], list[Turn]]] = []
+        self.plan_error = plan_error
+        self.draw_errors = {k: list(v) for k, v in (draw_errors or {}).items()}
+        self.verdicts = verdicts or {}
+        self.on_plan = on_plan
 
-    async def estimate(self, req: DrawRequest) -> int:
-        return 40_000
+    async def plan(self, photos: Sequence[Photo], turns: Sequence[Turn]) -> PlanResult:
+        self.plans.append((list(photos), list(turns)))
+        if self.on_plan is not None:
+            await self.on_plan()
+        if self.plan_error is not None:
+            raise self.plan_error
+        got = await self.inner.plan(photos, turns)
+        plan = dict(got.plan)
+        plan["photos"] = {
+            **plan["photos"],
+            **{k: v for k, v in self.verdicts.items() if k in plan["photos"]},
+        }
+        return PlanResult(plan=plan, spend=PLAN_SPEND, model=self.model, response_id="resp-plan")
 
-    async def draw(self, req: DrawRequest) -> DrawResult:
-        self.calls.append(req)
-        if self.errors:
-            raise self.errors.pop(0)
-        res = await self.inner.draw(req)
-        return DrawResult(
-            res.image, self.name, self.model, req.seed, 40_000, f"req-{len(self.calls)}"
+    async def draw(self, photos: Sequence[Photo], turns: Sequence[Turn]) -> BoardResult:
+        n = _n_of(turns)
+        self.draws.append((n, list(photos), list(turns)))
+        errs = self.draw_errors.get(n)
+        if errs:
+            raise errs.pop(0)
+        got = await self.inner.draw(photos, turns)
+        return BoardResult(
+            image=got.image,
+            spend=DRAW_SPEND,
+            model=mood_consts.IMAGE_MODEL,
+            response_id=f"resp-{n}-{len(self.draws)}",
         )
 
 
-# ── провайдер Higgsfield ──────────────────────────────────────────────────────────────────────
+# ── замысел и тексты беседы ───────────────────────────────────────────────────────────────────
 
 
-class FakeKV:
-    def __init__(self) -> None:
-        self.data: dict[str, str] = {}
-
-    async def get(self, key: str) -> str | None:
-        return self.data.get(key)
-
-    async def set(self, key: str, value: str, ex: int | None = None) -> None:
-        self.data[key] = value
-
-    async def delete(self, *keys: str) -> int:
-        return sum(1 for k in keys if self.data.pop(k, None) is not None)
-
-
-class HF:
-    """Сценарий Higgsfield на `httpx.MockTransport`: статусы опроса по очереди."""
-
-    def __init__(self, statuses: list[str], *, submit: list[int] | None = None) -> None:
-        self.statuses = list(statuses)
-        self.submit_codes = list(submit or [200])
-        self.log: list[httpx.Request] = []
-        self.bodies: list[dict[str, Any]] = []
-        self.uploads = 0
-        self.cancelled = False
-
-    def handler(self, req: httpx.Request) -> httpx.Response:
-        self.log.append(req)
-        url = str(req.url)
-        if url == f"{BASE}/files/generate-upload-url":
-            self.uploads += 1
-            return httpx.Response(
-                200,
-                json={
-                    "upload_url": "https://upload.test/put",
-                    "upload_headers": {"Content-Type": "image/webp"},
-                    "public_url": f"https://cdn.test/ref-{self.uploads}.webp",
-                },
-            )
-        if url == "https://upload.test/put":
-            return httpx.Response(200)
-        if url == f"{BASE}/estimate/{QWEN}":
-            return httpx.Response(200, json={"usd": 0.05})
-        if url == f"{BASE}/{QWEN}":
-            self.bodies.append(json.loads(req.content))
-            code = self.submit_codes.pop(0) if self.submit_codes else 200
-            if code == 4031:
-                return httpx.Response(403, json={"detail": "not_enough_credits"})
-            if code != 200:
-                return httpx.Response(code, json={"detail": "x"})
-            return httpx.Response(
-                200,
-                json={
-                    "request_id": "r1",
-                    "status": "queued",
-                    "cancel_url": f"{BASE}/requests/r1/cancel",
-                },
-            )
-        if url == f"{BASE}/requests/r1/status":
-            st = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
-            body: dict[str, Any] = {"status": st}
-            if st == "completed":
-                body["images"] = [{"url": "https://cdn.test/out.png"}]
-            return httpx.Response(200, json=body)
-        if url == f"{BASE}/requests/r1/cancel":
-            self.cancelled = True
-            return httpx.Response(202)
-        if url == "https://cdn.test/out.png":
-            return httpx.Response(200, content=_png())
-        return httpx.Response(404)
-
-
-def _hf(scn: HF, *, kv: FakeKV | None = None, tick: float = 0.0) -> HiggsfieldProvider:
-    s = get_settings().model_copy(update={"higgsfield_credentials": "kid:ksecret"})
-    now = [0.0]
-
-    def clock() -> float:
-        now[0] += tick
-        return now[0]
-
-    async def no_sleep(_sec: float) -> None:
-        return None
-
-    def factory(_timeout: float) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(scn.handler))
-
-    return HiggsfieldProvider(
-        s,
-        kv,
-        client_factory=factory,
-        sleep=no_sleep,
-        clock=clock,  # type: ignore[arg-type]
-        model=QWEN,
-        base_url=BASE,
-        timeout_sec=60,
-    )
-
-
-def _req(**kw: Any) -> DrawRequest:
-    refs = (
-        RefImage("face", "image/jpeg", url="https://s3.test/mood-face/x.jpg?sig=1"),
-        RefImage("board1", "image/webp", data=b"webp"),
-    )
-    return DrawRequest(
-        prompt="a collage", negative="text", refs=refs, seed=7, idem_key="req:1:0", **kw
-    )
-
-
-async def test_hf_draw_happy_path_sends_strict_qwen_input() -> None:
-    scn = HF(["in_progress", "completed"])
-    kv = FakeKV()
-    res = await _hf(scn, kv=kv).draw(_req())
-
-    assert res.request_id == "r1" and res.cost_usd_micro == 50_000 and res.provider == "higgsfield"
-    assert Image.open(io.BytesIO(res.image)).size == (64, 96)
-    body = scn.bodies[0]
-    # Её фото — нашей ссылкой, в их хранилище не загружается; наша доска — один раз.
-    assert body["image_urls"] == [
-        "https://s3.test/mood-face/x.jpg?sig=1",
-        "https://cdn.test/ref-1.webp",
-    ]
-    assert scn.uploads == 1
-    assert body["prompt_extend"] is False and body["enable_thinking"] is False
-    assert (body["aspect_ratio"], body["resolution"], body["seed"]) == ("2:3", "2k", 7)
-    assert set(body) <= {
-        "prompt",
-        "image_urls",
-        "negative_prompt",
-        "seed",
-        "aspect_ratio",
-        "resolution",
-        "prompt_extend",
-        "enable_thinking",
+def _raw_plan(n: int = 3, **over: Any) -> dict[str, Any]:
+    item = {
+        "category": "BOTTOMS_SKIRTS",
+        "color": "PINK",
+        "length": "SHORT",
+        "fit": None,
+        "silhouette": "A_LINE",
+        "material": None,
+        "print": None,
     }
-    submit = next(r for r in scn.log if str(r.url) == f"{BASE}/{QWEN}")
-    assert submit.headers["Authorization"] == "Key kid:ksecret"
-    assert submit.headers["Idempotency-Key"] == "req:1:0"
-    assert kv.data == {"mood:refs:board1": "https://cdn.test/ref-1.webp"}
-
-    # Второй раз доска берётся из кэша — заливки нет.
-    scn2 = HF(["completed"])
-    await _hf(scn2, kv=kv).draw(_req())
-    assert scn2.uploads == 0
+    board = {
+        "title": "  Розовое   шампанское ",
+        "line": "Ночь, блеск и смех.",
+        "palette": ["пудровый", "серебро"],
+        "looks": [{"items": [item, {**item, "category": "SHOES", "color": "PINK"}]}] * 3,
+    }
+    return {"plan": "1. …\n2. …\n3. …", "boards": [board] * n, "photos": [], **over}
 
 
-@pytest.mark.parametrize("final", ["failed", "nsfw", "canceled"])
-async def test_hf_failed_states_are_not_charged(final: str) -> None:
-    with pytest.raises(ImageError) as exc:
-        await _hf(HF([final])).draw(_req())
-    assert (exc.value.reason, exc.value.charged, exc.value.request_id) == (final, False, "r1")
+def test_plan_schema_is_strict_and_closed() -> None:
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                assert node["additionalProperties"] is False
+                assert sorted(node["required"]) == sorted(node["properties"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(mood_plan.SCHEMA)
+    assert mood_plan.TOOL["strict"] is True and mood_plan.TOOL["parameters"] is mood_plan.SCHEMA
+    assert "BOTTOMS_SKIRTS" in mood_plan.CATEGORIES and "KIDS_TOPS" not in mood_plan.CATEGORIES
+    assert "FOOTWEAR_HOME" not in mood_plan.CATEGORIES
 
 
-async def test_hf_timeout_in_queue_cancels_without_charge() -> None:
-    scn = HF(["queued"])
-    with pytest.raises(ImageError) as exc:
-        await _hf(scn, tick=7.0).draw(_req())
-    assert exc.value.reason == "timeout" and exc.value.charged is False
-    assert scn.cancelled
+def test_plan_parse_keeps_catalog_words_only() -> None:
+    plan = mood_plan.parse(
+        _raw_plan(photos=[{"slot": "face1", "verdict": "ok"}]), ["face1", "body"]
+    )
+    assert len(plan["boards"]) == 3 and plan["boards"][0]["title"] == "Розовое шампанское"
+    items = plan["boards"][0]["looks"][0]["items"]
+    # «SHOES» не атомик каталога — вещь отброшена, остальное на месте.
+    assert items == [
+        {
+            "category": "BOTTOMS_SKIRTS",
+            "group": "BOTTOMS",
+            "color": "PINK",
+            "length": "SHORT",
+            "fit": None,
+            "silhouette": "A_LINE",
+            "material": None,
+            "print": None,
+        }
+    ]
+    # Фото без вердикта — `unclear`: в рисование не идёт.
+    assert plan["photos"] == {"face1": "ok", "body": "unclear"}
+    assert mood_plan.good_slots(plan) == ["face1"]
+    assert mood_plan.titles(plan) == ["Розовое шампанское"] * 3
+    with pytest.raises(mood_plan.PlanError):
+        mood_plan.parse(_raw_plan(2), [])
+    with pytest.raises(mood_plan.PlanError):
+        mood_plan.parse(_raw_plan(plan=""), [])
 
 
-async def test_hf_timeout_in_progress_counts_as_charged() -> None:
-    scn = HF(["in_progress"])
-    with pytest.raises(ImageError) as exc:
-        await _hf(scn, tick=7.0).draw(_req())
-    assert exc.value.reason == "timeout" and exc.value.charged is True
-    assert exc.value.cost_usd_micro == 50_000
-    assert not scn.cancelled
+def test_conversation_texts_follow_test_4() -> None:
+    first = mood_plan.request_text(P01, ["face1", "face2", "body"])
+    assert "какие три мудборда мне сделать" in first and "Пока ничего не рисуй" in first
+    assert "1 — лицо прямо; 2 — лицо в повороте; 3 — фигура в полный рост" in first
+    assert "photos — по каждому моему фото" in first and "Ответь вызовом save_plan" in first
+    bare = mood_plan.request_text(P01, [])
+    assert "photos — пустой список" in bare and "Своих фото я не даю" in bare
+
+    again = mood_plan.try_request_text(P01)
+    assert "три неожиданных стилевых направления" in again
+    assert "Пока ничего не рисуй" in again and "сгенерируй первый" not in again
+
+    cmd = mood_plan.draw_text(P01, 2)
+    assert cmd.startswith("Нарисуй мудборд 2. Соблюдай мои границы")
+    assert "каблук только низкий и устойчивый" in cmd and "юбки только мини" in cmd
+
+    turns = mood_worker.conversation(P01, ["body"], "прежний замысел")
+    assert [t.role for t in turns] == ["user", "assistant", "user"]
+    assert turns[1].text == "прежний замысел"
 
 
-# 400 — не ошибка, а ожидание места (3.2): `test_mood_dod.test_hf_waits_on_400_*`.
-@pytest.mark.parametrize(("code", "reason"), [(401, "auth"), (4031, "credits"), (422, "bad_input")])
-async def test_hf_submit_errors(code: int, reason: str) -> None:
-    with pytest.raises(ImageError) as exc:
-        await _hf(HF(["completed"], submit=[code])).draw(_req())
-    assert exc.value.reason == reason and exc.value.charged is False
+# ── провайдер OpenAI на подменённом транспорте ────────────────────────────────────────────────
+
+_USAGE = {
+    "usage": {
+        "input_tokens": 8458,
+        "input_tokens_details": {"cached_tokens": 5504},
+        "output_tokens": 372,
+    },
+    "tool_usage": {
+        "image_gen": {
+            "input_tokens": 5849,
+            "input_tokens_details": {"image_tokens": 3360, "text_tokens": 2489},
+            "output_tokens": 1510,
+        }
+    },
+}
 
 
-async def test_hf_422_with_cached_refs_reuploads_once() -> None:
-    """Сверка 26.10: протухшая у Higgsfield ссылка на доску из кэша давала 422 до конца 12 часов
-    кэша. Теперь кэш сбрасывается, доска заливается заново, запуск повторяется один раз."""
-    kv = FakeKV()
-    kv.data["mood:refs:board1"] = "https://cdn.test/stale.webp"
-    scn = HF(["completed"], submit=[422, 200])
-    res = await _hf(scn, kv=kv).draw(_req())
-    assert res.request_id == "r1" and scn.uploads == 1
-    assert scn.bodies[0]["image_urls"][1] == "https://cdn.test/stale.webp"
-    assert scn.bodies[1]["image_urls"][1] == "https://cdn.test/ref-1.webp"
-    keys = [r.headers["Idempotency-Key"] for r in scn.log if str(r.url) == f"{BASE}/{QWEN}"]
-    assert keys == ["req:1:0", "req:1:0:refs"]
+def _openai(handler: Any, settings: Settings | None = None) -> OpenAIBoardsProvider:
+    s = (settings or get_settings()).model_copy(
+        update={"openai_api_key": "sk-test-0123456789", "openai_base_url": "https://oa.test"}
+    )
+
+    def factory(timeout: float) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
+
+    return OpenAIBoardsProvider(s, client_factory=factory, sleep=_no_sleep)
 
 
-async def test_hf_422_without_cached_refs_is_not_retried() -> None:
-    scn = HF(["completed"], submit=[422, 200])
-    with pytest.raises(ImageError) as exc:
-        await _hf(scn, kv=FakeKV()).draw(_req())
-    assert exc.value.reason == "bad_input" and len(scn.bodies) == 1
+def _plan_body() -> dict[str, Any]:
+    raw = _raw_plan(photos=[{"slot": "face1", "verdict": "ok"}])
+    return {
+        "id": "resp_plan",
+        "status": "completed",
+        "output": [{"type": "function_call", "name": "save_plan", "arguments": json.dumps(raw)}],
+        "usage": {"input_tokens": 5753, "output_tokens": 725},
+    }
 
 
-async def test_hf_submit_retries_5xx_with_same_idempotency_key() -> None:
-    scn = HF(["completed"], submit=[503, 200])
-    res = await _hf(scn).draw(_req())
-    assert res.request_id == "r1"
-    keys = [r.headers["Idempotency-Key"] for r in scn.log if str(r.url) == f"{BASE}/{QWEN}"]
-    assert keys == ["req:1:0", "req:1:0"]
+def _draw_body(image: bytes) -> dict[str, Any]:
+    return {
+        "id": "resp_draw",
+        "status": "completed",
+        "output": [{"type": "image_generation_call", "result": base64.b64encode(image).decode()}],
+        **_USAGE,
+    }
 
 
-async def test_hf_cancel_ignores_foreign_host() -> None:
-    p = _hf(HF(["queued"]))
-    sent: list[str] = []
+async def test_openai_plan_and_draw_send_whole_conversation_without_store() -> None:
+    seen: list[dict[str, Any]] = []
 
-    class C:
-        async def post(self, url: str, **_kw: Any) -> None:
-            sent.append(url)
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen.append(body)
+        assert req.url == "https://oa.test/v1/responses"
+        assert req.headers["authorization"] == "Bearer sk-test-0123456789"
+        if body["tool_choice"] == {"type": "image_generation"}:
+            return httpx.Response(200, json=_draw_body(_png((40, 50))))
+        return httpx.Response(200, json=_plan_body())
 
-    await p._cancel(C(), "r1", "https://evil.test/requests/r1/cancel")  # type: ignore[arg-type]
-    # Гейт 26.10: хост, который лишь начинается с базы, — чужой (ключ ушёл бы туда).
-    await p._cancel(C(), "r1", "https://hf.test.evil.com/requests/r1/cancel")  # type: ignore[arg-type]
-    await p._cancel(C(), "r1", None)  # type: ignore[arg-type]
-    assert sent == []
+    p = _openai(handler)
+    photos = [Photo("face1", b"\xff\xd8jpeg")]
+    planned = await p.plan(photos, [Turn("user", "текст 1")])
+    assert planned.plan["photos"] == {"face1": "ok"} and planned.response_id == "resp_plan"
+    assert planned.spend.usd_micro == 5753 * 5 + 725 * 30
+
+    turns = [
+        Turn("user", "текст 1"),
+        Turn("assistant", "замысел"),
+        Turn("user", "Нарисуй мудборд 1."),
+    ]
+    drawn = await p.draw(photos, turns)
+    assert drawn.image[:8] == b"\x89PNG\r\n\x1a\n" and drawn.model == mood_consts.IMAGE_MODEL
+
+    plan_body, draw_body = seen
+    assert plan_body["store"] is False and plan_body["model"] == mood_consts.TEXT_MODEL
+    # Один список инструментов у замысла и картинок — общее начало запроса, общий кэш.
+    assert plan_body["tools"] == draw_body["tools"] and plan_body["tools"][0]["name"] == "save_plan"
+    assert plan_body["tool_choice"] == {"type": "function", "name": "save_plan"}
+    first = plan_body["input"][0]["content"]
+    assert first[0]["type"] == "input_image" and first[0]["image_url"].startswith(
+        "data:image/jpeg;base64,"
+    )
+    assert first[-1] == {"type": "input_text", "text": "текст 1"}
+    assert draw_body["store"] is False
+    assert draw_body["tools"][1] == {
+        "type": "image_generation",
+        "model": mood_consts.IMAGE_MODEL,
+        "size": "1024x1280",
+        "quality": "high",
+    }
+    assert draw_body["tool_choice"] == {"type": "image_generation"}
+    assert [m["role"] for m in draw_body["input"]] == ["user", "assistant", "user"]
+    assert draw_body["input"][1]["content"] == [{"type": "output_text", "text": "замысел"}]
+    # Фото — только в первой реплике.
+    assert all(c["type"] != "input_image" for c in draw_body["input"][2]["content"])
+
+
+def test_spend_follows_usage_and_tool_usage() -> None:
+    sp = spend_of(_USAGE)
+    assert (sp.text_in, sp.text_cached, sp.text_out) == (8458, 5504, 372)
+    assert (sp.image_text_in, sp.image_in, sp.image_out) == (2489, 3360, 1510)
+    expected = (8458 - 5504) * 5 + 5504 * 0.5 + 372 * 30 + 2489 * 5 + 3360 * 8 + 1510 * 30
+    assert sp.usd_micro == round(expected)
+    assert spend_of({}) == Spend() and spend_of({"usage": "мусор"}) == Spend()
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("responses", "reason", "charged"),
     [
-        "http://cdn.test/out.png",
-        "https://169.254.169.254/latest/meta-data",
-        "https://127.0.0.1/out.png",
-        "https://[::1]/out.png",
-        "https://10.0.0.5/out.png",
-        "https://localhost/out.png",
-        "https://user:pw@cdn.test/out.png",
-        "https://cdn.test:8443/out.png",
-        "https://2130706433/out.png",
-        "https://127.1/out.png",
-        "https://0x7f000001/out.png",
-        "https://localhost./out.png",
-        "https://100.64.1.1/out.png",
+        ([500, 502], "http_502", False),
+        ([401], "auth", False),
+        ([(429, "insufficient_quota")], "credits", False),
+        ([429], "busy", False),
+        ([(400, "moderation_blocked")], "refused", False),
+        ([422], "http_422", False),
     ],
 )
-async def test_hf_download_refuses_internal_and_odd_urls(url: str) -> None:
-    """Гейт 26.10, M-1 новой поверхности: адрес картинки из ответа — не повод ходить внутрь."""
-    p = _hf(HF(["completed"]))
-    hits: list[str] = []
+async def test_openai_errors(responses: list[Any], reason: str, charged: bool) -> None:
+    queue = list(responses)
 
-    def handler(req: httpx.Request) -> httpx.Response:
-        hits.append(str(req.url))
-        return httpx.Response(200, content=_png())
+    def handler(_req: httpx.Request) -> httpx.Response:
+        code, text = (queue.pop(0), "") if isinstance(queue[0], int) else queue.pop(0)
+        return httpx.Response(code, text=text)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(ImageError) as exc:
-            await p._download(client, url, "r1", 5)
-    assert exc.value.reason == "download" and exc.value.charged is True
-    assert hits == []
-
-
-async def test_hf_download_caps_size_and_ignores_redirects(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.services.mood import provider as mood_provider
-
-    p = _hf(HF(["completed"]))
-    monkeypatch.setattr(mood_provider, "MAX_IMAGE_BYTES", 100)
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/big.png":
-            return httpx.Response(200, content=b"x" * 101)
-        if req.url.path == "/hop.png":
-            return httpx.Response(302, headers={"Location": "https://127.0.0.1/secret"})
-        return httpx.Response(500)
-
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), follow_redirects=True
-    ) as client:
-        for path in ("/big.png", "/hop.png"):
-            with pytest.raises(ImageError):
-                await p._download(client, f"https://cdn.test{path}", "r1", 5)
-
-
-async def test_hf_upload_refuses_internal_upload_url() -> None:
-    """Подменённый `upload_url` не получает её доску: заливки нет, генерация падает."""
-    scn = HF(["completed"])
-    base_handler = scn.handler
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        if str(req.url) == f"{BASE}/files/generate-upload-url":
-            scn.log.append(req)
-            return httpx.Response(
-                200,
-                json={"upload_url": "https://192.168.1.10/put", "public_url": "https://cdn.test/r"},
-            )
-        return base_handler(req)
-
-    scn.handler = handler  # type: ignore[method-assign]
     with pytest.raises(ImageError) as exc:
-        await _hf(scn).draw(_req())
-    assert exc.value.reason == "upload_bad_url"
-    assert not any(r.method == "PUT" for r in scn.log)
+        await _openai(handler).draw([], [Turn("user", "Нарисуй мудборд 1.")])
+    assert (exc.value.reason, exc.value.charged) == (reason, charged)
 
 
-def test_model_inputs_follow_each_schema() -> None:
-    req = _req()
-    urls = [f"https://cdn.test/{i}.webp" for i in range(20)]
-    qwen = MODEL_INPUTS[QWEN](req, urls)
-    grok = MODEL_INPUTS["xai/grok-imagine-image-2.0"](req, urls)
-    flare = MODEL_INPUTS["marketing-studio/image/flare"](req, urls)
-    assert (len(qwen["image_urls"]), len(grok["image_urls"]), len(flare["image_urls"])) == (
-        3,
-        10,
-        16,
-    )
-    assert "negative_prompt" not in grok and "negative_prompt" not in flare
-    assert flare["enhance_prompt"] is False
-    assert "Avoid: text" in grok["prompt"]
+async def test_openai_retries_5xx_once_and_charges_bad_answers() -> None:
+    calls = 0
+
+    def flaky(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503) if calls == 1 else httpx.Response(200, json=_plan_body())
+
+    got = await _openai(flaky).plan([], [Turn("user", "т")])
+    assert calls == 2 and got.plan["boards"]
+
+    def timeout(_req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(ImageError) as exc:
+        await _openai(timeout).draw([], [Turn("user", "Нарисуй мудборд 1.")])
+    assert (exc.value.reason, exc.value.charged) == ("timeout", True)
+
+    def no_image(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"output": [{"type": "message"}], **_USAGE})
+
+    with pytest.raises(ImageError) as exc:
+        await _openai(no_image).draw([], [Turn("user", "Нарисуй мудборд 1.")])
+    assert (exc.value.reason, exc.value.charged) == ("no_image", True)
+    assert exc.value.spend.image_out == 1510  # деньги ушли — расход известен
+
+    def junk(_req: httpx.Request) -> httpx.Response:
+        body = _plan_body()
+        body["output"][0]["arguments"] = '{"plan": "x", "boards": []}'
+        return httpx.Response(200, json=body)
+
+    with pytest.raises(ImageError) as exc:
+        await _openai(junk).plan([], [Turn("user", "т")])
+    assert (exc.value.reason, exc.value.charged) == ("plan_bad", True)
+
+    def refusal(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"output": [{"type": "message", "content": [{"type": "refusal"}]}]}
+        )
+
+    with pytest.raises(ImageError) as exc:
+        await _openai(refusal).plan([], [Turn("user", "т")])
+    assert exc.value.reason == "refused"
 
 
 def test_make_provider_and_normalize() -> None:
     s = get_settings()
     off = s.model_copy(update={"mood_image_provider": "off"})
-    no_key = s.model_copy(
-        update={"mood_image_provider": "higgsfield", "higgsfield_credentials": ""}
-    )
-    hf = s.model_copy(update={"mood_image_provider": "higgsfield", "higgsfield_credentials": "a:b"})
+    no_key = s.model_copy(update={"mood_image_provider": "openai", "openai_api_key": ""})
+    oa = s.model_copy(update={"mood_image_provider": "openai", "openai_api_key": "sk-x"})
     assert make_provider(off) is None and make_provider(no_key) is None
-    assert isinstance(make_provider(hf), HiggsfieldProvider)
+    assert isinstance(make_provider(oa), OpenAIBoardsProvider)
     assert isinstance(
         make_provider(s.model_copy(update={"mood_image_provider": "stub"})), StubProvider
     )
@@ -562,11 +558,13 @@ def test_make_provider_and_normalize() -> None:
 
 def test_prod_guard_names_missing_key_without_crashing() -> None:
     ok = _prod_settings(
-        mood_collage_enabled=True, mood_image_provider="higgsfield", higgsfield_credentials="a:b"
+        mood_collage_enabled=True, mood_image_provider="openai", openai_api_key="sk-live-x"
     )
     assert ok.mood_problems == ()
-    no_key = _prod_settings(mood_collage_enabled=True, mood_image_provider="higgsfield")
-    assert any("HIGGSFIELD_CREDENTIALS" in p for p in no_key.mood_problems)
+    no_key = _prod_settings(
+        mood_collage_enabled=True, mood_image_provider="openai", openai_api_key=""
+    )
+    assert any("OPENAI_API_KEY" in p for p in no_key.mood_problems)
     stub = _prod_settings(mood_collage_enabled=True, mood_image_provider="stub")
     assert any("stub" in p for p in stub.mood_problems)
     off_flag = _prod_settings(mood_collage_enabled=False, mood_image_provider="off")
@@ -575,22 +573,23 @@ def test_prod_guard_names_missing_key_without_crashing() -> None:
 
 
 def test_literal_env_typo_does_not_crash_start() -> None:
-    """Гейт 26.10, прод M-2: регистр прощается, опечатка — запасное значение и причина в гарде."""
+    """Гейт 26.10, прод M-2: регистр прощается, опечатка — запасное значение и причина в гарде.
+    Прежний `higgsfield` после v4 — тоже «опечатка»: сборка выключена, пока env не поправят."""
     case = _prod_settings(
         mood_collage_enabled=True,
-        mood_image_provider=" Higgsfield ",
-        higgsfield_credentials="a:b",
+        mood_image_provider=" OpenAI ",
+        openai_api_key="sk-live-x",
         stylist_provider="ANTHROPIC",
         shop_profile_v2="Shadow",
     )
     assert (case.mood_image_provider, case.stylist_provider, case.shop_profile_v2) == (
-        "higgsfield",
+        "openai",
         "anthropic",
         "shadow",
     )
     typo = _prod_settings(
         mood_collage_enabled=True,
-        mood_image_provider="higsfield",
+        mood_image_provider="higgsfield",
         stylist_provider="antropic",
         shop_profile_v2="yes",
     )
@@ -638,7 +637,7 @@ async def test_start_is_idempotent_and_one_live_build(
     r1 = await _start(api, uid, req_id="same-req-0001")
     assert r1.status_code == 202, r1.text
     first = r1.json()
-    assert first["status"] == "queued" and first["ai"] is True
+    assert first["status"] == "queued" and first["ai"] is True and first["boards"] == []
     r2 = await _start(api, uid, req_id="same-req-0001")
     assert (r2.status_code, r2.json()["build_id"]) == (200, first["build_id"])
     assert queued == [first["build_id"]]
@@ -677,10 +676,12 @@ async def test_free_limit_counts_only_done_builds(
     uid = await _user(sm, "+79000005005")
     await _profile(sm, uid)
     # Сбой у провайдера лимит не тратит (5.4).
-    failed = await _build(api, sm, redis, mem_storage, uid, Recording([ImageError("failed")]))
+    failed = await _build(
+        api, sm, redis, mem_storage, uid, Recording(plan_error=ImageError("http_500"))
+    )
     assert failed["collage"]["status"] == "failed" and failed["gen_left"] == 2
 
-    for trigger in ("first", "meh"):  # первый коллаж и одна перерисовка (D-189)
+    for trigger in ("first", "meh"):  # первая тройка и одна пересборка (D-189)
         extra = {"reason": "colors"} if trigger == "meh" else {}
         got = await _build(api, sm, redis, mem_storage, uid, trigger=trigger, **extra)
         assert got["collage"]["status"] == "done"
@@ -691,19 +692,14 @@ async def test_free_limit_counts_only_done_builds(
     body = r.json()
     assert body["error"] == "mood_gen_limit" and body["details"]["gen_next_at"]
     async with sm() as s:
-        counted = await s.scalar(
-            select(func.count()).where(
-                FeatureUsage.user_id == uid, FeatureUsage.feature == "mood_build"
-            )
-        )
-        keys = set(
+        keys = list(
             await s.scalars(
                 select(FeatureUsage.period_key).where(
                     FeatureUsage.user_id == uid, FeatureUsage.feature == "mood_build"
                 )
             )
         )
-    assert counted == 2 and keys == {"r90-0"}
+    assert keys == ["r90-0", "r90-0"]
 
     # Новое окно открывается через 90 дней от регистрации.
     async with sm() as s, s.begin():
@@ -739,12 +735,12 @@ async def test_demo_account_has_own_daily_cap_and_no_photo(
     s = get_settings()
     monkeypatch.setattr(s, "demo_login_phone", phone)
     monkeypatch.setattr(mood_consts, "DEMO_PER_DAY", 1)
-    uid = await _user(sm, phone, face=True, photo="tryon/me.jpg")
-    await _profile(sm, uid)
+    uid = await _user(sm, phone, face=True)
+    await _profile(sm, uid, photos=await _photos(mem_storage, uid, ["face1", "body"]))
     rec = Recording()
     got = await _build(api, sm, redis, mem_storage, uid, rec)
     assert got["collage"]["face"] is False
-    assert all(r.url is None for r in rec.calls[0].refs)
+    assert rec.plans[0][0] == [] and all(d[1] == [] for d in rec.draws)
     r = await _start(api, uid, trigger="rebuild")
     assert r.status_code == 429
 
@@ -754,10 +750,10 @@ async def test_demo_account_has_own_daily_cap_and_no_photo(
     assert consent.status_code == 403
 
 
-# ── воркер ────────────────────────────────────────────────────────────────────────────────────
+# ── воркер: тройка ────────────────────────────────────────────────────────────────────────────
 
 
-async def test_worker_builds_collage_and_keeps_two(
+async def test_worker_builds_triple_and_keeps_two(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
@@ -765,29 +761,48 @@ async def test_worker_builds_collage_and_keeps_two(
     queued: list[int],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Референсы владельца в репозитории занимают места первыми — здесь проверяем выбор досок.
-    monkeypatch.setattr(mood_worker, "_owner_refs", lambda: [])
     # Тут важна чистка старых файлов, а не лимит тарифа: нужны три сборки подряд.
     monkeypatch.setitem(
         entitlements.LIMITS,
         "free",
         dataclasses.replace(entitlements.LIMITS["free"], mood_builds_per_window=3),
     )
+    sent: list[dict[str, Any]] = []
+
+    async def _ws(_uid: int, msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    monkeypatch.setattr(mood_worker.manager, "send_to_user", _ws)
     uid = await _user(sm, "+79000005010")
     await _profile(sm, uid)
     rec = Recording()
     first = await _build(api, sm, redis, mem_storage, uid, rec)
     c = first["collage"]
     assert (c["status"], c["face"], c["face_skip"], c["has_prev"]) == ("done", False, None, False)
-    assert c["image_url"].startswith("memory://mood/") and c["width"] and c["height"]
-    # Доски «Это я» и «Хочу так» уходят референсами, «Красиво» — нет.
-    assert len(rec.calls[0].refs) == 2 and len(rec.calls[0].idem_key) == 32
+    assert [b["n"] for b in c["boards"]] == [1, 2, 3]
+    assert all(
+        b["status"] == "done" and b["image_url"].startswith("memory://mood/") for b in c["boards"]
+    )
+    assert [b["title"] for b in c["boards"]] == ["Утро у моря", "Город вечером", "Выходной"]
+    assert c["image_url"] == c["boards"][0]["image_url"]
+    assert (c["boards"][0]["width"], c["boards"][0]["height"]) == (1024, 1280)
+    # Сокет: названия трёх, потом каждый готовый мудборд, потом итог.
+    kinds = [m["type"] for m in sent]
+    assert kinds[0] == "mood:plan" and kinds[-1] == "mood:ready"
+    assert sorted(m["n"] for m in sent if m["type"] == "mood:board") == [1, 2, 3]
+    assert sent[0]["titles"] == ["Утро у моря", "Город вечером", "Выходной"]
+    # Беседа: текст 1 → замысел → «Нарисуй мудборд N.» с её границами.
+    _, plan_turns = rec.plans[0]
+    assert len(plan_turns) == 1 and "Своих фото я не даю" in plan_turns[0].text
+    for n, photos, turns in rec.draws:
+        assert photos == [] and [t.role for t in turns] == ["user", "assistant", "user"]
+        assert turns[-1].text.startswith(f"Нарисуй мудборд {n}. Соблюдай мои границы")
 
     second = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
     third = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
     assert second["collage"]["has_prev"] and third["collage"]["has_prev"]
     mood_keys = sorted(k for k in mem_storage.store if k.startswith("mood/"))
-    assert len(mood_keys) == 2  # текущий и прежний, позапрошлый удалён (4.2)
+    assert len(mood_keys) == 6  # текущая и прежняя тройки, позапрошлая удалена (4.2)
 
     async with sm() as s:
         profile = await s.get(StyleProfile, uid)
@@ -796,120 +811,154 @@ async def test_worker_builds_collage_and_keeps_two(
                 select(MoodBuild).where(MoodBuild.user_id == uid).order_by(MoodBuild.id)
             )
         )
-        gens = list(
+        rows = list(
             await s.scalars(
-                select(FeatureUsage).where(
-                    FeatureUsage.user_id == uid, FeatureUsage.feature == "mood_gen"
-                )
+                select(FeatureUsage).where(FeatureUsage.user_id == uid, FeatureUsage.part == "mood")
             )
         )
     assert profile is not None and profile.collage_key in mood_keys
-    assert [b.provider_request_id for b in builds if b.status == "done"] == [
-        "req-1",
-        "req-2",
-        "req-3",
-    ]
-    assert all(b.gen_paid == 1 and b.prompt_v == mood_prompt.PROMPT_V for b in builds)
-    assert len(gens) == 3 and {g.cost_usd_micro for g in gens} == {40_000}
-    assert int(await redis.get(mood_builds.usd_day_key())) == 120_000
+    assert all(b.gen_paid == 3 and b.prompt_v == "v4" and b.plan for b in builds)
+    assert builds[0].boards is not None and builds[0].boards[0] == {"n": 1, "status": "done"}
+    by: dict[str, list[int]] = {}
+    for r in rows:
+        by.setdefault(r.feature, []).append(int(r.cost_usd_micro or 0))
+    assert by["mood_plan"] == [11_000] * 3
+    assert sorted(by["mood_gen"]) == [8_500] * 9 and sorted(by["mood_img"]) == [71_500] * 9
+    assert len(by["mood_build"]) == 3
+    assert int(await redis.get(mood_builds.usd_day_key())) == 3 * TRIPLE_USD
 
     # Повторная доставка той же задачи — ничего не делает.
     await mood_worker.run_mood_build(_ctx(sm, redis, mem_storage, rec), builds[-1].id)
-    assert len(rec.calls) == 3
+    assert len(rec.plans) == 3 and len(rec.draws) == 9
 
 
-async def test_worker_sends_her_photo_only_with_consent(
+async def test_worker_sends_her_photos_only_with_consent(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
     mem_storage: MemoryStorageProvider,
     queued: list[int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    checked: list[str] = []
-
-    async def _ok(_s: Any, _st: Any, _r: Any, key: str) -> str | None:
-        checked.append(key)
-        return None
-
-    monkeypatch.setattr(mood_worker, "_face_check", _ok)
-    await mem_storage.put("tryon/her.jpg", _png((800, 1200)), "image/png")
-
-    no = await _user(sm, "+79000005011", face=False, photo="tryon/her.jpg")
-    await _profile(sm, no)
+    no = await _user(sm, "+79000005011", face=False)
+    await _profile(sm, no, photos=await _photos(mem_storage, no, ["face1", "body"]))
     rec = Recording()
     got = await _build(api, sm, redis, mem_storage, no, rec)
-    assert got["collage"]["face"] is False and got["collage"]["face_skip"] is None
-    assert all(r.url is None for r in rec.calls[0].refs) and checked == []
+    assert got["collage"]["face"] is False
+    assert rec.plans[0][0] == [] and "Своих фото я не даю" in rec.plans[0][1][0].text
 
-    yes = await _user(sm, "+79000005012", face=True, photo="tryon/her.jpg")
-    await _profile(sm, yes)
+    yes = await _user(sm, "+79000005012", face=True)
+    await _profile(sm, yes, photos=await _photos(mem_storage, yes, ["body", "face2", "face1"]))
     rec2 = Recording()
     got = await _build(api, sm, redis, mem_storage, yes, rec2)
-    assert got["collage"]["face"] is True
-    face_ref = rec2.calls[0].refs[0]
-    assert face_ref.url and face_ref.url.startswith("memory://mood-face/")
-    # Копия её фото живёт только на время задачи.
-    assert not [k for k in mem_storage.store if k.startswith("mood-face/")]
-    assert await redis.zcard(mood_worker.FACE_PENDING) == 0
-    assert checked == ["tryon/her.jpg"]
+    assert got["collage"]["face"] is True and got["collage"]["photos"] == {
+        "face1": "ok",
+        "face2": "ok",
+        "body": "ok",
+    }
+    photos, turns = rec2.plans[0]
+    assert [p.slot for p in photos] == ["face1", "face2", "body"]
+    assert "1 — лицо прямо; 2 — лицо в повороте; 3 — фигура в полный рост" in turns[0].text
+    for p in photos:  # ужато до 1536 по длинной стороне, JPEG без EXIF
+        with Image.open(io.BytesIO(p.data)) as im:
+            assert im.format == "JPEG" and max(im.size) == mood_consts.PHOTO_MAX_PX
+            assert not im.getexif()
+    assert all(len(d[1]) == 3 for d in rec2.draws)
     async with sm() as s:
         b = await s.scalar(select(MoodBuild).where(MoodBuild.user_id == yes))
-    # Флаг без строки журнала: версии текста нет — разбор коллажа с лицом не пишется.
-    assert b is not None and b.consent_v is None and b.collage_read is None
+    assert b is not None
+    # Каждый вызов с её фото — в журнале сборки (M-4): замысел и три картинки.
+    assert sorted(b.face_request_ids)[-1] == "resp-plan" and len(b.face_request_ids) == 4
+    # Её фото не копируются в хранилище и в чужое не кладутся.
+    assert not [k for k in mem_storage.store if k.startswith("mood-face/")]
 
 
-async def test_worker_skips_photo_with_child(
+async def test_worker_draws_without_the_photo_the_model_rejected(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
     mem_storage: MemoryStorageProvider,
     queued: list[int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _child(*_a: Any) -> str | None:
-        return "child"
-
-    monkeypatch.setattr(mood_worker, "_face_check", _child)
-    await mem_storage.put("tryon/kid.jpg", _png(), "image/png")
-    uid = await _user(sm, "+79000005013", face=True, photo="tryon/kid.jpg")
-    await _profile(sm, uid)
-    rec = Recording()
+    uid = await _user(sm, "+79000005013", face=True)
+    await _profile(sm, uid, photos=await _photos(mem_storage, uid, ["face1", "face2", "body"]))
+    rec = Recording(verdicts={"face2": "minor"})
     got = await _build(api, sm, redis, mem_storage, uid, rec)
-    assert (got["collage"]["face"], got["collage"]["face_skip"]) == (False, "child")
-    assert all(r.url is None for r in rec.calls[0].refs)
+    c = got["collage"]
+    assert (c["status"], c["face_skip"], c["photos"]["face2"]) == ("done", "photo_bad", "minor")
+    assert all([p.slot for p in d[1]] == ["face1", "body"] for d in rec.draws)
 
 
-async def test_worker_quality_retry_then_fail_does_not_count(
+async def test_one_missing_board_is_redrawn_for_free(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
     mem_storage: MemoryStorageProvider,
     queued: list[int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _bad(_s: Any, _img: bytes, **_k: Any) -> tuple[mood_prompt.Verdict, None]:
-        return mood_prompt.Verdict("clear", False, False, False, False), None
-
-    monkeypatch.setattr(mood_prompt, "check", _bad)
     uid = await _user(sm, "+79000005014")
     await _profile(sm, uid)
-    rec = Recording()
+    err = ImageError("no_image", charged=True, spend=DRAW_SPEND)
+    rec = Recording(draw_errors={2: [err]})
     got = await _build(api, sm, redis, mem_storage, uid, rec)
-    assert (got["collage"]["status"], got["collage"]["error"]) == ("failed", "quality")
-    assert len(rec.calls) == 2 and "any lettering" in rec.calls[1].negative
-    assert got["gen_left"] == 2
+    c = got["collage"]
+    assert c["status"] == "done" and [b["status"] for b in c["boards"]] == ["done"] * 3
+    assert sorted(n for n, _p, _t in rec.draws) == [1, 2, 2, 3]
+    assert got["gen_left"] == 1
     async with sm() as s:
+        b = await s.scalar(select(MoodBuild).where(MoodBuild.user_id == uid))
         gens = await s.scalar(
             select(func.count()).where(
                 FeatureUsage.user_id == uid, FeatureUsage.feature == "mood_gen"
             )
         )
-    assert gens == 2  # деньги ушли за обе попытки — «Деньги» видят, лимит — нет
+    assert b is not None and b.gen_paid == 4 and gens == 4  # брак оплачен — «Деньги» видят
+
+
+async def test_two_of_three_is_done_and_counted(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+) -> None:
+    uid = await _user(sm, "+79000005015")
+    await _profile(sm, uid)
+    rec = Recording(draw_errors={3: [ImageError("http_500"), ImageError("http_500")]})
+    got = await _build(api, sm, redis, mem_storage, uid, rec)
+    c = got["collage"]
+    assert c["status"] == "done" and [b["status"] for b in c["boards"]] == [
+        "done",
+        "done",
+        "failed",
+    ]
+    assert c["boards"][2]["image_url"] is None and got["gen_left"] == 1
+    assert len([k for k in mem_storage.store if k.startswith("mood/")]) == 2
+
+
+async def test_one_of_three_fails_and_spends_nothing(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+) -> None:
+    uid = await _user(sm, "+79000005016")
+    await _profile(sm, uid)
+    rec = Recording(draw_errors={2: [ImageError("refused")], 3: [ImageError("refused")]})
+    got = await _build(api, sm, redis, mem_storage, uid, rec)
+    assert (got["collage"]["status"], got["collage"]["error"], got["gen_left"]) == (
+        "failed",
+        "refused",
+        2,
+    )
+    # Готовый первый мудборд неудачной сборки не остаётся в хранилище.
     assert not [k for k in mem_storage.store if k.startswith("mood/")]
+    assert [(b["status"], b["image_url"]) for b in got["collage"]["boards"]] == [
+        ("failed", None)
+    ] * 3
 
 
-async def test_worker_charged_timeout_is_recorded_but_not_counted(
+async def test_plan_failure_is_charged_but_not_counted(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
@@ -917,28 +966,94 @@ async def test_worker_charged_timeout_is_recorded_but_not_counted(
     queued: list[int],
     ops_sent: list[dict[str, Any]],
 ) -> None:
-    uid = await _user(sm, "+79000005015")
+    uid = await _user(sm, "+79000005017")
     await _profile(sm, uid)
-    err = ImageError("timeout", charged=True, request_id="r9", cost_usd_micro=50_000)
-    got = await _build(api, sm, redis, mem_storage, uid, Recording([err]))
+    err = ImageError("plan_bad", charged=True, spend=PLAN_SPEND)
+    rec = Recording(plan_error=err)
+    got = await _build(api, sm, redis, mem_storage, uid, rec)
     assert (got["collage"]["status"], got["collage"]["error"], got["gen_left"]) == (
         "failed",
-        "timeout",
+        "plan_bad",
         2,
     )
-    assert int(await redis.get(mood_builds.usd_day_key())) == 50_000
+    assert rec.draws == [] and int(await redis.get(mood_builds.usd_day_key())) == 11_000
 
-    # Ключ провайдера отозван — сигнал владельцу.
-    got = await _build(api, sm, redis, mem_storage, uid, Recording([ImageError("auth")]))
+    # Ключ отозван — сигнал владельцу.
+    errs = {n: [ImageError("auth")] * 2 for n in (1, 2, 3)}
+    got = await _build(api, sm, redis, mem_storage, uid, Recording(draw_errors=errs))
     assert got["collage"]["error"] == "auth"
     assert [k["payload"]["reason"] for k in ops_sent] == ["auth"]
 
 
+async def test_worker_fails_without_v4_answers_or_consent(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+) -> None:
+    old = await _user(sm, "+79000005018")
+    await _profile(sm, old, v4=False)
+    got = await _build(api, sm, redis, mem_storage, old)
+    assert (got["collage"]["error"], got["gen_left"]) == ("no_answers", 2)
+
+    no = await _user(sm, "+79000005019", consent=False)
+    await _profile(sm, no)
+    rec = Recording()
+    got = await _build(api, sm, redis, mem_storage, no, rec)
+    assert got["collage"]["error"] == "consent" and rec.plans == []
+
+
+async def test_try_continues_the_same_conversation(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+) -> None:
+    uid = await _user(sm, "+79000005024")
+    await _profile(sm, uid)
+    r = await _start(api, uid, trigger="try")
+    assert (r.status_code, r.json()["error"]) == (409, "style_nothing_to_build")
+    rec = Recording()
+    await _build(api, sm, redis, mem_storage, uid, rec)
+    got = await _build(api, sm, redis, mem_storage, uid, rec, trigger="try")
+    assert got["collage"]["status"] == "done"
+    _, turns = rec.plans[1]
+    assert [t.role for t in turns] == ["user", "assistant", "user"]
+    assert turns[1].text.startswith("1. Утро у моря")
+    assert "три неожиданных стилевых направления" in turns[2].text
+    assert [t.role for t in rec.draws[-1][2]] == ["user", "assistant", "user", "assistant", "user"]
+
+
+async def test_revoke_mid_build_cuts_photos_from_drawing(
+    api: httpx.AsyncClient,
+    sm: SM,
+    redis: Redis,
+    mem_storage: MemoryStorageProvider,
+    queued: list[int],
+) -> None:
+    uid = await _user(sm, "+79000005025", face=True)
+    await _profile(sm, uid, photos=await _photos(mem_storage, uid, ["face1"]))
+
+    async def _revoke() -> None:
+        async with sm() as s, s.begin():
+            await s.execute(update(User).where(User.id == uid).values(mood_face_consent=False))
+
+    rec = Recording(on_plan=_revoke)
+    got = await _build(api, sm, redis, mem_storage, uid, rec)
+    assert got["collage"]["status"] == "done"
+    assert len(rec.plans[0][0]) == 1 and all(d[1] == [] for d in rec.draws)
+    # Вызов с её фото успел уйти — просьба об удалении сразу (M-4).
+    assert await redis.smembers(mood_builds.DELETE_REQUESTS_KEY) == {"resp-plan"}
+    await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
+
+
 async def test_parallel_starts_make_one_build(
-    api: httpx.AsyncClient, sm: SM, queued: list[int], monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, sm: SM, queued: list[int]
 ) -> None:
     """Последняя сборка окна с двух устройств разом: одна встаёт, вторая — 409 (5.3)."""
-    uid = await _user(sm, "+79000005017")
+    uid = await _user(sm, "+79000005020")
     await _profile(sm, uid)
     rs = await asyncio.gather(*(_start(api, uid) for _ in range(4)))
     codes = sorted(r.status_code for r in rs)
@@ -963,54 +1078,45 @@ async def test_no_push_while_she_watches_and_no_person_data_outside(
         return push_service.NotifyResult(sent=1)
 
     monkeypatch.setattr(mood_worker.push_service, "notify", _notify)
-    phone = "+79000005018"
+    phone = "+79000005021"
     uid = await _user(sm, phone)
     await _profile(sm, uid)
 
     await presence.mark_mood_view(redis, uid)
     rec = Recording()
     await _build(api, sm, redis, mem_storage, uid, rec)
-    assert pushes == []  # она на M10 — хватает сокета
+    assert pushes == []  # она на экране ожидания — хватает сокета
 
     await presence.clear_mood_view(redis, uid)
     await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
     assert pushes == ["mood:ready"]
 
-    # Наружу — ни номера, ни города, ни её слов: только сцена и картинки.
-    for req in rec.calls:
-        outside = f"{req.prompt} {req.negative} {req.idem_key}"
-        assert phone not in outside and phone[1:] not in outside
-        assert "Казань" not in outside and "нежно" not in outside
+    # Наружу — ни номера, ни города: только ответы теста.
+    for turns in [t for _p, t in rec.plans] + [t for _n, _p, t in rec.draws]:
+        outside = " ".join(t.text for t in turns)
+        assert phone not in outside and phone[1:] not in outside and "Казань" not in outside
 
 
-async def test_failed_rebuild_keeps_last_collage(
+async def test_failed_rebuild_keeps_last_triple(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
     mem_storage: MemoryStorageProvider,
     queued: list[int],
 ) -> None:
-    """Неудачная пересборка не прячет готовый коллаж: M11 показывает то, что у неё есть."""
-    uid = await _user(sm, "+79000005019")
+    """Неудачная пересборка не прячет готовую тройку: результат показывает то, что у неё есть."""
+    uid = await _user(sm, "+79000005022")
     await _profile(sm, uid)
     first = await _build(api, sm, redis, mem_storage, uid)
     r = await _start(api, uid, trigger="rebuild")
     bad = r.json()["build_id"]
     await mood_worker.run_mood_build(
-        _ctx(sm, redis, mem_storage, Recording([ImageError("failed")])), bad
+        _ctx(sm, redis, mem_storage, Recording(plan_error=ImageError("http_500"))), bad
     )
     state = (await api.get("/style/collage", headers=_auth(uid))).json()
     assert state["collage"]["build_id"] == first["collage"]["build_id"]
     assert state["collage"]["status"] == "done" and state["gen_left"] == 1
-
-
-async def test_board_refs_fall_back_when_nothing_is_me() -> None:
-    answers = {"status": {"1": "pretty", "2": "pretty"}}
-    assert mood_worker._board_refs(answers, 3) == []
-    assert len(mood_worker._board_refs(answers, 3, need_one=True)) == 2
-    mixed = {"status": {"1": "pretty", "2": "want", "3": "me"}}
-    picked = mood_worker._board_refs(mixed, 3, need_one=True)
-    assert len(picked) == 2  # «Красиво» не нужна, когда есть «Это я» и «Хочу так»
+    assert state["last_failed"] == {"build_id": bad, "error": "http_500"}
 
 
 async def test_sweeps_stale_builds_and_face_orphans(
@@ -1020,7 +1126,7 @@ async def test_sweeps_stale_builds_and_face_orphans(
     mem_storage: MemoryStorageProvider,
     queued: list[int],
 ) -> None:
-    uid = await _user(sm, "+79000005016")
+    uid = await _user(sm, "+79000005023")
     await _profile(sm, uid)
     r = await _start(api, uid)
     build_id = r.json()["build_id"]
@@ -1055,7 +1161,7 @@ async def test_restore_prev_is_free(
     mem_storage: MemoryStorageProvider,
     queued: list[int],
 ) -> None:
-    uid = await _user(sm, "+79000005020")
+    uid = await _user(sm, "+79000005030")
     await _profile(sm, uid)
     r = await api.post(
         "/style/collage/restore",
@@ -1074,6 +1180,9 @@ async def test_restore_prev_is_free(
     assert r.status_code == 200, r.text
     back = r.json()
     assert back["image_url"] == first["collage"]["image_url"] and back["gen_left"] == 0
+    assert [b["image_url"] for b in back["boards"]] == [
+        b["image_url"] for b in first["collage"]["boards"]
+    ]
     again = await api.post(
         "/style/collage/restore",
         json={"req_id": "restore-0002", "trigger": "refine"},
@@ -1083,9 +1192,11 @@ async def test_restore_prev_is_free(
     async with sm() as s:
         profile = await s.get(StyleProfile, uid)
     assert profile is not None and f"memory://{profile.collage_key}" == back["image_url"]
+    # Обе тройки на месте: прежняя восстановлена, текущая — «прежняя» для неё.
+    assert len([k for k in mem_storage.store if k.startswith("mood/")]) == 6
 
 
-async def test_reset_and_account_deletion_leave_no_collages(
+async def test_reset_and_account_deletion_leave_no_moodboards_or_photos(
     api: httpx.AsyncClient,
     sm: SM,
     redis: Redis,
@@ -1093,26 +1204,22 @@ async def test_reset_and_account_deletion_leave_no_collages(
     queued: list[int],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _ok(*_a: Any) -> str | None:
-        return None
-
-    monkeypatch.setattr(mood_worker, "_face_check", _ok)
-    await mem_storage.put("tryon/her2.jpg", _png((400, 600)), "image/png")
-    uid = await _user(sm, "+79000005021", face=True, photo="tryon/her2.jpg")
-    await _profile(sm, uid)
+    uid = await _user(sm, "+79000005031", face=True)
+    await _profile(sm, uid, photos=await _photos(mem_storage, uid, ["face1"]))
     rec = Recording()
     await _build(api, sm, redis, mem_storage, uid, rec)
     await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
 
     r = await api.delete("/style/profile", headers=_auth(uid))
     assert r.status_code == 204
-    assert not [k for k in mem_storage.store if k.startswith("mood/")]
-    assert await redis.smembers(mood_builds.DELETE_REQUESTS_KEY) == {"req-1", "req-2"}
+    assert not [k for k in mem_storage.store if k.startswith(("mood/", "mood4/"))]
+    # Замысел (один id у заглушки) и шесть картинок двух сборок.
+    assert len(await redis.smembers(mood_builds.DELETE_REQUESTS_KEY)) == 7
     async with sm() as s:
         left = await s.scalar(select(func.count()).where(MoodBuild.user_id == uid))
     assert left == 0
     # «Сбросить → Собрать» лимит не обходит: две сборки уже потрачены.
-    await _profile(sm, uid)
+    await _profile(sm, uid, photos=await _photos(mem_storage, uid, ["body"]))
     state = (await api.get("/style/collage", headers=_auth(uid))).json()
     assert state["collage"] is None and state["gen_left"] == 0
 
@@ -1129,8 +1236,9 @@ async def test_reset_and_account_deletion_leave_no_collages(
 
     monkeypatch.setattr(core_redis, "redis", redis)
     await account_service.delete_account(sm, user_id=uid, storage=mem_storage)
-    assert not [k for k in mem_storage.store if k.startswith("mood/")]
-    assert await redis.smembers(mood_builds.DELETE_REQUESTS_KEY) == {"req-1"}
+    assert not [k for k in mem_storage.store if k.startswith(("mood/", "mood4/"))]
+    assert len(await redis.smembers(mood_builds.DELETE_REQUESTS_KEY)) == 4
+    await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
     async with sm() as s:
         left = await s.scalar(select(func.count()).where(MoodBuild.user_id == uid))
     assert left == 0
@@ -1142,15 +1250,9 @@ async def test_face_consent_grant_and_revoke(
     redis: Redis,
     mem_storage: MemoryStorageProvider,
     queued: list[int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _ok(*_a: Any) -> str | None:
-        return None
-
-    monkeypatch.setattr(mood_worker, "_face_check", _ok)
-    await mem_storage.put("tryon/her3.jpg", _png((400, 600)), "image/png")
-    uid = await _user(sm, "+79000005022", photo="tryon/her3.jpg")
-    await _profile(sm, uid)
+    uid = await _user(sm, "+79000005032", photo="tryon/her3.jpg")
+    await _profile(sm, uid, photos=await _photos(mem_storage, uid, ["face1"]))
 
     r = await api.post(
         "/users/me/mood-face-consent",
@@ -1167,7 +1269,8 @@ async def test_face_consent_grant_and_revoke(
 
     r = await api.post("/users/me/mood-face-consent", json={"granted": False}, headers=_auth(uid))
     assert r.status_code == 200 and r.json()["mood_face_consent"] is False
-    assert await redis.smembers(mood_builds.DELETE_REQUESTS_KEY) == {"req-1"}
+    assert len(await redis.smembers(mood_builds.DELETE_REQUESTS_KEY)) == 4
+    await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
     async with sm() as s:
         rows = list(
             await s.scalars(
@@ -1180,8 +1283,7 @@ async def test_face_consent_grant_and_revoke(
     ]
     rec = Recording()
     got = await _build(api, sm, redis, mem_storage, uid, rec, trigger="rebuild")
-    assert got["collage"]["face"] is False
-    assert all(ref.url is None for ref in rec.calls[0].refs)
+    assert got["collage"]["face"] is False and rec.plans[0][0] == []
 
 
 # ── шеринг, жалобы, CRM ───────────────────────────────────────────────────────────────────────
@@ -1194,7 +1296,7 @@ async def test_share_mood_renders_story_and_caches(
     mem_storage: MemoryStorageProvider,
     queued: list[int],
 ) -> None:
-    uid = await _user(sm, "+79000005030")
+    uid = await _user(sm, "+79000005040")
     await _profile(sm, uid)
     r = await api.post("/style/share", json={"kind": "mood"}, headers=_auth(uid))
     assert (r.status_code, r.json()["error"]) == (409, "mood_nothing_to_share")
@@ -1237,9 +1339,9 @@ async def test_report_collage_and_crm_queue(
     ops_sent: list[dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    uid = await _user(sm, "+79000005031")
-    other = await _user(sm, "+79000005032")
-    mod = await _user(sm, "+79000005033", moderator=True)
+    uid = await _user(sm, "+79000005041")
+    other = await _user(sm, "+79000005042")
+    mod = await _user(sm, "+79000005043", moderator=True)
     await _profile(sm, uid)
     got = await _build(api, sm, redis, mem_storage, uid)
     build_id = got["collage"]["build_id"]
@@ -1304,6 +1406,7 @@ def test_push_copy_events_and_money_know_mood() -> None:
     assert bad[2] == "schema_bad_value"
     assert "mood_build_done" in analytics.SERVER_ACTOR_EVENTS
     assert "mood" in money_monthly.FEATURE_KEYS
+    assert {"mood_plan", "mood_gen", "mood_img"} <= set(money_monthly._MOOD_COST)
 
 
 async def test_paid_plans_rebuild_weekly(sm: SM) -> None:

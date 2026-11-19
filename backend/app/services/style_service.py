@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -40,12 +41,19 @@ from app.schemas.style import (
     StyleRead,
     StyleShopRead,
     StyleTasteRowRead,
+    StyleV4AnswersIn,
+    StyleV4CatalogRead,
+    StyleV4ColorRead,
+    StyleV4QuestionRead,
+    StyleV4Read,
+    StyleV4StyleRead,
 )
 from app.services import (
     catalog_fill,
     onboarding2_service,
     shop_service,
     style_profile,
+    style_v4,
     taste_context,
 )
 from app.services.autopost import zodiac
@@ -104,7 +112,8 @@ def _option_list(section: str) -> list[StyleOptionRead]:
 
 def _chips(keys: list[str] | None = None) -> list[StyleChipRead]:
     chips = (
-        list(DICTS.avoid.values())
+        # Фишки `v4_*` выводятся из границ анкеты v4, выбора среди них нет — в список чипов не идут.
+        [c for c in DICTS.avoid.values() if not c.key.startswith("v4_")]
         if keys is None
         else [DICTS.avoid[k] for k in keys if k in DICTS.avoid]
     )
@@ -307,10 +316,18 @@ async def save_answers(
     if changed - _NOT_COLLAGE_INPUT:
         row.answers_rev = (row.answers_rev or 0) + 1
     if row.completed_at is not None:
-        _store(row, style_profile.compute(answers))
+        _store(row, _compute(answers))
     await session.flush()
     await _cache_lens(session, redis, row)
     return await state(session, user_id)
+
+
+def _compute(answers: Mapping[str, Any]) -> style_profile.Profile:
+    """Профиль из ответов: анкета v4 (`answers["v4"]`), если она есть, иначе прежняя (до шага 7)."""
+    v4 = answers.get("v4")
+    if isinstance(v4, Mapping):
+        return style_v4.compute(v4, answers.get("mood_items") or ())
+    return style_profile.compute(answers)
 
 
 def _store(row: StyleProfile, p: style_profile.Profile) -> None:
@@ -327,6 +344,81 @@ def _store(row: StyleProfile, p: style_profile.Profile) -> None:
     answers = dict(row.answers or {})
     answers["derived"] = {axis: p.axes.get(axis, []) for axis in ("material", "print")}
     row.answers = answers
+
+
+def _catalog_v4(storage: StorageProvider) -> StyleV4CatalogRead:
+    c = style_v4.CATALOG
+    return StyleV4CatalogRead(
+        react=[StyleOptionRead(key=k, label=v) for k, v in c.react_labels.items()],
+        styles=[
+            StyleV4StyleRead(
+                id=s.id,
+                core=s.core,
+                name=s.name,
+                words=list(s.words),
+                pal=list(s.pal),
+                img=storage.url(s.img),
+            )
+            for s in c.styles.values()
+        ],
+        questions=[
+            StyleV4QuestionRead(id=q.id, text=q.text, max=q.max, options=list(q.options))
+            for q in c.questions.values()
+        ],
+        lengths=list(c.lengths),
+        heel=list(c.heel),
+        metal=list(c.metal),
+        colors=[StyleV4ColorRead(name=n, hex=h) for n, (h, _f) in c.colors.items()],
+    )
+
+
+async def state_v4(session: AsyncSession, storage: StorageProvider, user_id: int) -> StyleV4Read:
+    row = await _row(session, user_id)
+    answers = dict((row.answers or {}).get("v4") or {}) if row is not None else {}
+    built = row is not None and row.completed_at is not None and bool(answers)
+    return StyleV4Read(
+        catalog=_catalog_v4(storage),
+        answers=answers or style_v4.empty(),
+        next_style=style_v4.next_style(answers) if answers.get("order") else None,
+        styles_done=style_v4.styles_done(answers),
+        rev=row.answers_rev if row is not None else 0,
+        profile=_profile_read(row) if built and row is not None else None,
+    )
+
+
+async def save_v4(
+    session: AsyncSession,
+    redis: Redis | None,
+    storage: StorageProvider,
+    user_id: int,
+    body: StyleV4AnswersIn,
+) -> StyleV4Read:
+    """Шаг анкеты v4 сохраняется сразу (возврат открывает тот же шаг). Профиль начинает действовать,
+    как только отвечены все 28 стилей, и дальше пересчитывается на каждом сохранении."""
+    row = await _row(session, user_id, lock=True)
+    if row is None:
+        await session.execute(
+            pg_insert(StyleProfile).values(user_id=user_id).on_conflict_do_nothing()
+        )
+        row = await _row(session, user_id, lock=True)
+        assert row is not None  # noqa: S101 — строка только что вставлена или уже была
+    answers: dict[str, Any] = dict(row.answers or {})
+    before = answers.get("v4")
+    v4 = style_v4.merge(
+        before if isinstance(before, Mapping) else None, body.model_dump(exclude_unset=True)
+    )
+    answers["v4"] = v4
+    row.answers = answers
+    if v4 != before:
+        row.answers_rev = (row.answers_rev or 0) + 1
+    if style_v4.styles_done(v4):
+        now = datetime.now(UTC)
+        row.completed_at = row.completed_at or now
+        row.built_at = now
+        _store(row, _compute(answers))
+    await session.flush()
+    await _cache_lens(session, redis, row)
+    return await state_v4(session, storage, user_id)
 
 
 async def complete(session: AsyncSession, redis: Redis | None, user_id: int) -> StyleRead:
@@ -348,7 +440,7 @@ async def complete(session: AsyncSession, redis: Redis | None, user_id: int) -> 
     else:
         row.rebuilt_count = (row.rebuilt_count or 0) + 1
     row.built_at = now
-    _store(row, style_profile.compute(row.answers or {}))
+    _store(row, _compute(row.answers or {}))
     await session.flush()
     await _cache_lens(session, redis, row)
     return await state(session, user_id)
@@ -364,7 +456,7 @@ async def reset(session: AsyncSession, redis: Redis | None, user_id: int) -> Non
 def _lens_of(row: StyleProfile) -> dict[str, Any] | None:
     answers = row.answers or {}
     if row.completed_at is not None:
-        return style_profile.lens(style_profile.compute(answers))
+        return style_profile.lens(_compute(answers))
     avoid = [a for a in answers.get("avoid") or () if a in DICTS.avoid]
     families = [DICTS.colors[c].family for c in answers.get("colors") or () if c in DICTS.colors]
     if not avoid and not families:
@@ -398,6 +490,27 @@ async def _merged(
     """Лупа = мудборд + слой Нити поверх (свежее сказанное перебивает анкету)."""
     base = _lens_of(row) if row is not None else None
     return nit_prefs.apply(base, await nit_prefs.layer(session, user_id))
+
+
+async def apply_plan(
+    session: AsyncSession, redis: Redis | None, user_id: int, plan: Mapping[str, Any] | None
+) -> None:
+    """Тройка готова (шаг 3.4): вещи её замысла — слоем «на мудбордах» в профиль, лупа ленты и
+    «Сегодня» — заново. Ревизия ответов не растёт: мудборды от этого не «устаревают». Пустой
+    замысел (прежний коллаж, «Вернуть прежний» без него) слой не трогает."""
+    items = style_v4.plan_items(plan)
+    if not items:
+        return
+    row = await _row(session, user_id, lock=True)
+    if row is None or not isinstance((row.answers or {}).get("v4"), Mapping):
+        return
+    answers = dict(row.answers or {})
+    answers["mood_items"] = items
+    row.answers = answers
+    if row.completed_at is not None:
+        _store(row, _compute(answers))
+    await session.flush()
+    await _cache_lens(session, redis, row)
 
 
 async def _cache_lens(session: AsyncSession, redis: Redis | None, row: StyleProfile) -> None:

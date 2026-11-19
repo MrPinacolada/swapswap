@@ -33,6 +33,7 @@ from app.models.shop import ShopProduct
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import consent_gate, geo, style_service, taste_context, wardrobe_service, weather
+from app.services.autopost import wording
 from app.services.storage import StorageProvider
 from app.services.stylist import check, chips, compose, prompt, quota, texts
 from app.services.stylist import memory as stylist_memory
@@ -332,6 +333,41 @@ def _collage_words(read: Mapping[str, Any]) -> str:
     return " | ".join(out) or "без вещей"
 
 
+async def _collage_looks(
+    session: AsyncSession,
+    user: User,
+    plan: Mapping[str, Any] | None,
+    read: Mapping[str, Any] | None,
+    c: Conditions | None,
+    lens: Mapping[str, Any] | None,
+    seed: int,
+) -> compose.Composed:
+    """Первый ответ входа: по замыслу тройки (мостик v4); ни одного якоря или замысла нет — по
+    ответам анкеты, как прежде (вход не остаётся без образов)."""
+    if plan:
+        got = await compose.plan_compose(session, user, plan, c=c, lens=lens, seed=seed)
+        if got.looks:
+            return got
+    return await compose.collage_compose(session, user, read, c=c, lens=lens, seed=seed)
+
+
+def _plan_words(plan: Mapping[str, Any]) -> str:
+    """Мудборды тройки словами для подсказки модели: «Утро у моря: платье · бежевый | …».
+    Только названия замысла и слова словаря — ни её ответов, ни её фото."""
+    out: list[str] = []
+    for board, items in zip(plan.get("boards") or (), compose.plan_looks(plan), strict=False):
+        title = prompt.clean(str((board or {}).get("title") or ""), 60)
+        anchor = compose.plan_anchor(items)
+        words: list[str] = []
+        if anchor is not None:
+            words.append(wording.category_singular(str(anchor.get("category"))) or "вещь")
+            color = stylist_prefs.WORDS["color"].get(str(anchor.get("color")))
+            if color:
+                words.append(color)
+        out.append(f"{title}: {' · '.join(words)}" if words else title)
+    return " | ".join(o for o in out if o) or "без вещей"
+
+
 def _photo_words(item: Mapping[str, Any]) -> str:
     words = [str(item["word"])]
     if item.get("color"):
@@ -402,6 +438,7 @@ async def produce(
     # нет — опоры дают вещи коллажа, лимит не тратится.
     collage_ctx = qp.get("context") if (qp.get("context") or {}).get("kind") == "collage" else None
     collage_read: Mapping[str, Any] | None = None
+    mood_plan: Mapping[str, Any] | None = None
     if collage_ctx is not None:
         build = await session.scalar(
             select(MoodBuild).where(
@@ -409,8 +446,12 @@ async def produce(
             )
         )
         collage_read = build.collage_read if build is not None else None
+        # Мудборд v4: опора — замысел тройки (шаг 3); прежний разбор — у старых коллажей.
+        mood_plan = build.plan if build is not None and build.status == "done" else None
         text = texts.COLLAGE_ASK
-        if collage_read:
+        if mood_plan:
+            taste = [*taste, "на мудбордах: " + _plan_words(mood_plan)]
+        elif collage_read:
             taste = [*taste, "на мудборде: " + _collage_words(collage_read)]
     if shop_anchor is not None:
         # В подсказку модели идёт только слово категории (правило 2.5), не название из фида.
@@ -503,9 +544,7 @@ async def produce(
     composed: compose.Composed | None = None
     if mode != "short" and not chitchat:
         composed = (
-            await compose.collage_compose(
-                session, user, collage_read, c=cond, lens=lens, seed=answer.id
-            )
+            await _collage_looks(session, user, mood_plan, collage_read, cond, lens, answer.id)
             if collage_ctx is not None
             else await compose.compose(
                 session,

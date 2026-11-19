@@ -41,7 +41,7 @@ def test_dictionaries_are_whole_and_in_the_axis_vocabulary() -> None:
         for axis, codes in b.axes.items():
             assert set(codes) <= AXES[axis]
     assert len(DICTS.colors) == 16 and len(DICTS.words) == 10 and len(DICTS.venus) == 12
-    assert set(DICTS.avoid) == {
+    assert {k for k in DICTS.avoid if not k.startswith("v4_")} == {
         "mini",
         "rhinestones",
         "neon",
@@ -200,9 +200,7 @@ async def test_images_are_public_and_immutable(api: httpx.AsyncClient) -> None:
 # ── «Что учитываю в образах» (4.4) ────────────────────────────────────────────────────────────
 
 
-async def test_explain_has_no_date_and_hides_empty_rows(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
+async def test_explain_has_no_date_and_hides_empty_rows(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990094005")
     h = _auth(uid)
     empty = (await api.get("/style/explain", headers=h)).json()
@@ -261,9 +259,7 @@ def test_wave3_client_events_are_closed() -> None:
     assert rule.fullmatch("colors,mood") and not rule.fullmatch("colors,scorpio")  # type: ignore[union-attr]
 
 
-async def test_built_profile_offers_word_alternatives(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
+async def test_built_profile_offers_word_alternatives(api: httpx.AsyncClient, sm: SM) -> None:
     uid = await _user(sm, "+79990094006")
     h = _auth(uid)
     await api.put(
@@ -279,9 +275,7 @@ async def test_built_profile_offers_word_alternatives(
     assert alts["1"]  # имена её досок
 
 
-async def test_board_keys_only_from_the_dictionary(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
+async def test_board_keys_only_from_the_dictionary(api: httpx.AsyncClient, sm: SM) -> None:
     """Гейты 21.10 (security M-3, L-1): ключи досок и статусов — только номера досок словаря;
     иначе тысячи ключей копились в JSONB, а «²» или 5000 цифр давали 500."""
     h = _auth(await _user(sm, "+79990094090"))
@@ -297,9 +291,7 @@ async def test_board_keys_only_from_the_dictionary(
     assert ok.status_code == 200
 
 
-async def test_plant_and_place_do_not_overwrite_each_other(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
+async def test_plant_and_place_do_not_overwrite_each_other(api: httpx.AsyncClient, sm: SM) -> None:
     """Гейт tester 21.10 (M-5): «Растение» и «Место» уходят отдельными запросами."""
     h = _auth(await _user(sm, "+79990094091"))
     plant = sorted(style_service._KEYS["plants"])[0]
@@ -309,9 +301,7 @@ async def test_plant_and_place_do_not_overwrite_each_other(
     assert st["answers"]["refine"] == {"plant": plant, "place": [place]}
 
 
-async def test_two_first_answers_at_once_both_land(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
+async def test_two_first_answers_at_once_both_land(api: httpx.AsyncClient, sm: SM) -> None:
     """Гейт tester 21.10 (L-1): первые ответы приходят разом — строка профиля создаётся без
     гонки на первичном ключе (было 500)."""
     import asyncio

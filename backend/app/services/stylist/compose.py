@@ -573,3 +573,206 @@ async def collage_compose(
     return Composed(
         looks=looks, basis="shop" if looks else "nothing", shop_line=shop_line, products=products
     )
+
+
+# ── Первый ответ по мудбордам v4 (`moodboard-v4-2026-11-18/SPEC.md`, шаг 3) ─────────────────
+#
+# По образу из каждого мудборда: якорь — главная вещь первого образа мудборда, найденная в той же
+# атомарной категории (юбки ≠ брюки, туфли ≠ босоножки) и упорядоченная по её профилю и признакам
+# вещи из замысла (семья цвета, длина, материал, принт, силуэт). Остальные вещи образа — так же,
+# по вещам того же образа из замысла; чего в замысле нет, закрывает обычный `compose`.
+# Не уплывать (3.2): лестница без «любого свежего»; нет товара нужной категории в её размере и
+# границах — вещь пропускается, образ без якоря не показывается. Пэкшот — только у первого образа
+# (его примеряем на ней). Каждая вещь замысла — событие `mood_bridge` (3.5).
+
+#: Якорь образа: платье > низ > верх > верхняя одежда; обувь, сумки, аксессуары якорем не бывают.
+ANCHOR_GROUPS: tuple[str, ...] = ("DRESSES", "BOTTOMS", "TOPS", "OUTERWEAR")
+#: Ступени мостика — без «любого свежего» (3.2).
+BRIDGE_LEVELS: tuple[str, ...] = ("saved", "taste")
+_PLAN_AXES: tuple[str, ...] = ("length", "fit", "silhouette", "material", "print")
+#: Платье занимает верх и низ, и наоборот — вторая такая вещь в образ не идёт.
+_SLOT_BLOCKS: dict[LookSlot, frozenset[LookSlot]] = {
+    LookSlot.DRESS: frozenset({LookSlot.TOP, LookSlot.BOTTOM}),
+    LookSlot.TOP: frozenset({LookSlot.DRESS}),
+    LookSlot.BOTTOM: frozenset({LookSlot.DRESS}),
+}
+
+
+@dataclass(frozen=True)
+class BridgeHit:
+    """Одна вещь замысла в мостике — строка события `mood_bridge`."""
+
+    board: int
+    role: str
+    category: str
+    found: bool
+    level: str | None = None
+    color_match: bool = False
+    reason: str | None = None
+
+    def props(self) -> dict[str, Any]:
+        return {
+            "board": self.board,
+            "role": self.role,
+            "category": self.category,
+            "found": self.found,
+            "level": self.level or "none",
+            "color_match": self.color_match,
+            "reason": self.reason or "none",
+        }
+
+
+def plan_looks(plan: Mapping[str, Any] | None) -> list[list[dict[str, Any]]]:
+    """Первый образ каждого мудборда — вещи замысла (до трёх мудбордов)."""
+    out: list[list[dict[str, Any]]] = []
+    for board in ((plan or {}).get("boards") or [])[:COLLAGE_LOOKS]:
+        looks = board.get("looks") if isinstance(board, Mapping) else None
+        first = looks[0] if isinstance(looks, list) and looks else None
+        items = first.get("items") if isinstance(first, Mapping) else None
+        out.append(
+            [dict(it) for it in items or () if isinstance(it, Mapping) and it.get("category")]
+        )
+    return out
+
+
+def plan_anchor(items: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    for group in ANCHOR_GROUPS:
+        for it in items:
+            if it.get("group") == group:
+                return it
+    return None
+
+
+def plan_item_lens(item: Mapping[str, Any], lens: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Лупа поиска вещи замысла: её профиль, но цвет и признаки вещи — первыми. «Не хочу»
+    остаётся из профиля — жёсткий фильтр (3.3)."""
+    style = dict(lens or {})
+    fams = [str(item.get("color") or ""), *[str(f) for f in style.get("families") or ()]]
+    style["families"] = [f for f in dict.fromkeys(fams) if f]
+    axes = {k: dict(v) for k, v in (style.get("axes") or {}).items()}
+    for axis in _PLAN_AXES:
+        value = item.get(axis)
+        if value:
+            axes[axis] = {str(value): 1.0}
+    style["axes"] = axes
+    return style
+
+
+async def _bridge_find(
+    session: AsyncSession,
+    user: User,
+    item: Mapping[str, Any],
+    *,
+    board: int,
+    role: str,
+    lens: Mapping[str, Any] | None,
+    exclude: set[int],
+    packshot: bool,
+) -> tuple[ShopProduct | None, BridgeHit]:
+    category = str(item.get("category") or "")
+    slot = _SLOT_OF_GROUP.get(str(item.get("group") or ""))
+    if slot is None:
+        return None, BridgeHit(board, role, category, False, reason="slot")
+    res = await catalog_fill.fill(
+        session,
+        user,
+        (),
+        missing_slot=slot,
+        limit=1,
+        exclude_ids=exclude,
+        packshot_only=packshot,
+        style=plan_item_lens(item, lens),
+        levels=BRIDGE_LEVELS,
+        categories=(category,),
+    )
+    if not res.products:
+        return None, BridgeHit(board, role, category, False, reason=res.reason)
+    prod = res.products[0]
+    color = await shop_features.color_family_for(session, prod)
+    return prod, BridgeHit(
+        board, role, category, True, level=res.level, color_match=color == item.get("color")
+    )
+
+
+async def plan_compose(
+    session: AsyncSession,
+    user: User,
+    plan: Mapping[str, Any] | None,
+    *,
+    c: Conditions | None,
+    lens: Mapping[str, Any] | None,
+    seed: int,
+) -> Composed:
+    """Образы первого ответа по замыслу тройки. Ни одного якоря не нашлось — пусто: вызывающий
+    отвечает по анкете (`collage_compose` без разбора)."""
+    from app.services import analytics
+
+    looks: list[ComposedLook] = []
+    products: dict[int, ShopProduct] = {}
+    taken: set[int] = set()
+    shop_line: dict[str, Any] | None = None
+    hits: list[BridgeHit] = []
+    for board, items in enumerate(plan_looks(plan)):
+        anchor = plan_anchor(items)
+        if anchor is None:
+            hits.append(BridgeHit(board, "anchor", "", False, reason="no_anchor"))
+            continue
+        first = not looks
+        prod, hit = await _bridge_find(
+            session,
+            user,
+            anchor,
+            board=board,
+            role="anchor",
+            lens=lens,
+            exclude=taken,
+            packshot=first,
+        )
+        hits.append(hit)
+        if prod is None:
+            continue  # образ без якоря не показываем (3.2)
+        taken.add(prod.id)
+        picked = [prod]
+        used = {_SLOT_OF_GROUP[str(anchor["group"])]}
+        for it in items:
+            if it is anchor:
+                continue
+            slot = _SLOT_OF_GROUP.get(str(it.get("group") or ""))
+            if slot is None or slot in used or any(slot in _SLOT_BLOCKS.get(u, ()) for u in used):
+                continue
+            more, hit = await _bridge_find(
+                session,
+                user,
+                it,
+                board=board,
+                role="slot",
+                lens=lens,
+                exclude=taken,
+                packshot=first,
+            )
+            hits.append(hit)
+            if more is None:
+                continue  # пропускаем, а не подменяем другой категорией
+            taken.add(more.id)
+            picked.append(more)
+            used.add(slot)
+        part = await compose(
+            session,
+            user,
+            Ask(looks_wanted=1),
+            c=c,
+            lens=lens,
+            seed=seed + board,
+            anchor_products=picked,
+        )
+        if not part.looks:
+            continue
+        looks.append(dataclasses.replace(part.looks[0], n=len(looks)))
+        products.update(part.products)
+        taken |= set(part.products)
+        shop_line = shop_line or part.shop_line
+    for h in hits:
+        analytics.emit(session, "mood_bridge", props=h.props(), actor=user.id)
+    return Composed(
+        looks=looks, basis="shop" if looks else "nothing", shop_line=shop_line, products=products
+    )

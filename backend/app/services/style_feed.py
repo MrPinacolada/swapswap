@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import Float, case, false, func, literal, null, or_
+from sqlalchemy import Float, case, false, func, literal, null, or_, true
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.config import Settings
@@ -81,7 +81,11 @@ def avoid_sql(
         if chip is None or (detect is not None and chip.detect != detect):
             continue
         parts: list[ColumnElement[bool]] = []
-        if chip.axis == "print":
+        if chip.whole:
+            parts.append(true())
+        elif chip.axis == "color":
+            parts.append(shop_features.effective_color_sql().in_(sorted(chip.values)))
+        elif chip.axis == "print":
             parts.append(
                 shop_features.has_print_sql()
                 if chip.values >= _ALL_PRINTS
@@ -92,7 +96,10 @@ def avoid_sql(
         if chip.stems:
             parts.append(_stems_hit(title, chip.stems))
         hit = or_(*parts)
-        if chip.groups and atom_groups is not None:
+        if chip.categories:
+            # Вид вещи точнее группы: «юбки миди» — только юбки, не брюки той же группы.
+            hit = hit & ShopProduct.category_key.in_(sorted(chip.categories))
+        elif chip.groups and atom_groups is not None:
             atoms = sorted(a for a, g in atom_groups.items() if g in chip.groups)
             hit = hit & ShopProduct.category_key.in_(atoms or [""])
         elif chip.groups:

@@ -624,7 +624,13 @@ def style_bucket(outfit: Outfit, lens: Mapping[str, Any] | None) -> int:
     scores: list[float] = []
     for _, wi in outfit.members:
         if any(
-            style_dicts.avoid_hit(chip, attrs=wi.visual_attrs, title=wi.title, group=wi.group_key)
+            style_dicts.avoid_hit(
+                chip,
+                attrs=wi.visual_attrs,
+                title=wi.title,
+                group=wi.group_key,
+                category=wi.category_key,
+            )
             for chip in chips
         ):
             return -1

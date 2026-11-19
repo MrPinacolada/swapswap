@@ -192,7 +192,8 @@ class StyleShopRead(BaseModel):
 
 # ── Волна 5: коллаж мудборда (`21-wave5-spec.md` шаги 1, 5, 8, 9) ──────────────────────────────
 
-CollageTrigger = Literal["first", "rebuild", "meh", "refine"]
+#: `try` — «Ещё три направления» (текст 2 теста 4, мудборд v4).
+CollageTrigger = Literal["first", "rebuild", "meh", "refine", "try"]
 CollageReason = Literal[
     "colors",
     "mood",
@@ -217,10 +218,23 @@ class StyleCollageIn(BaseModel):
     reason: CollageReason | None = None
 
 
+class MoodBoardRead(BaseModel):
+    """Мудборд тройки v4: по порядку, название и строка — из замысла."""
+
+    n: int
+    status: Literal["pending", "done", "failed"]
+    title: str | None = None
+    line: str | None = None
+    #: Подписанная ссылка — у готового мудборда.
+    image_url: str | None = None
+    width: int | None = None
+    height: int | None = None
+
+
 class StyleCollageRead(BaseModel):
     build_id: int
     status: Literal["queued", "building", "done", "failed"]
-    step: Literal["prompt", "draw", "check"] | None = None
+    step: Literal["prompt", "plan", "draw", "check"] | None = None
     #: Готовый коллаж — подписанная ссылка.
     image_url: str | None = None
     width: int | None = None
@@ -235,6 +249,11 @@ class StyleCollageRead(BaseModel):
     stale: bool = False
     #: Есть прежняя готовая сборка — «Вернуть прежний».
     has_prev: bool = False
+    #: v4: тройка мудбордов (пусто у прежних коллажей).
+    boards: list[MoodBoardRead] = Field(default_factory=list)
+    #: v4: вердикт по каждому её фото (`ok` / `not_alone` / `minor` / `no_face` / `no_figure` /
+    #: `unclear`) — «фото N не подошло, замени».
+    photos: dict[str, str] = Field(default_factory=dict)
     error: str | None = None
     gen_left: int | None = None
     gen_next_at: datetime | None = None
@@ -320,3 +339,62 @@ class AdminMoodReportResolveIn(BaseModel):
 
     status: Literal["reviewed", "actioned"]
     note: str | None = Field(default=None, max_length=500)
+
+
+# ── Анкета v4 (тест 4, SPEC мудборда v4 шаг 1) ────────────────────────────────────────────────
+
+
+class StyleV4StyleRead(BaseModel):
+    id: str
+    core: bool
+    name: str
+    words: list[str]
+    pal: list[str]
+    #: Картинка «четыре образа» 1000×~520 (публичный `style4/` на S3).
+    img: str
+
+
+class StyleV4QuestionRead(BaseModel):
+    id: str
+    text: str
+    max: int
+    options: list[str]
+
+
+class StyleV4ColorRead(BaseModel):
+    name: str
+    hex: str
+
+
+class StyleV4CatalogRead(BaseModel):
+    react: list[StyleOptionRead]
+    styles: list[StyleV4StyleRead]
+    questions: list[StyleV4QuestionRead]
+    lengths: list[str]
+    heel: list[str]
+    metal: list[str]
+    colors: list[StyleV4ColorRead]
+
+
+class StyleV4Read(BaseModel):
+    catalog: StyleV4CatalogRead
+    answers: dict[str, Any]
+    #: Первый неотвеченный стиль по её порядку — куда вернуть после закрытия приложения.
+    next_style: str | None
+    styles_done: bool
+    rev: int
+    profile: StyleProfileRead | None = None
+
+
+class StyleV4AnswersIn(BaseModel):
+    """Частичное сохранение шага. Ключи и значения проверяет `style_v4.merge` по каталогу; здесь —
+    только потолки размера (иначе тысячи ключей копились бы в JSONB, гейт 21.10 M-3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order: list[str] | None = Field(default=None, max_length=28)
+    r: dict[str, str | None] | None = Field(default=None, max_length=28)
+    tok: dict[str, dict[str, str | None]] | None = Field(default=None, max_length=28)
+    q: dict[str, list[str]] | None = Field(default=None, max_length=7)
+    open: str | None = Field(default=None, max_length=300)
+    lim: dict[str, Any] | None = Field(default=None, max_length=8)

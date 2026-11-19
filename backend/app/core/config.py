@@ -92,7 +92,7 @@ def _rewrap_pem(raw: str) -> str:
 #: Запасное — выключенное или заглушка, гарды Нити и коллажа на проде скажут об этом сами.
 _LITERAL_FALLBACK: dict[str, tuple[frozenset[str], str]] = {
     "stylist_provider": (frozenset({"stub", "anthropic"}), "stub"),
-    "mood_image_provider": (frozenset({"higgsfield", "openai", "stub", "off"}), "off"),
+    "mood_image_provider": (frozenset({"openai", "stub", "off"}), "off"),
     "shop_profile_v2": (frozenset({"off", "shadow", "on"}), "on"),
 }
 #: Найденное валидатором полей до сборки модели; `_collect_literal_problems` забирает в экземпляр
@@ -1495,13 +1495,10 @@ class Settings(BaseSettings):
     # Коллаж целиком рисует провайдер по её ответам и референсам владельца (решение 22.10).
     # Выключено — ручки `/style/collage*` отвечают 404, на M11 остаётся заглушка волны 3.
     mood_collage_enabled: bool = False
-    # `higgsfield` — основной (решение 22.10), `openai` — запасной путь переключением env, `stub` —
-    # дев и тесты (склейка её досок, без денег), `off` — сборки нет (503 `mood_unavailable`).
-    mood_image_provider: Literal["higgsfield", "openai", "stub", "off"] = "off"
-    # SECRET: `key-id:key-secret`. Отдельный ключ dev и prod; env у backend и worker — оба.
-    # Модель, потолки, тайм-ауты и версия текста согласия — константы `app/services/mood/consts.py`
-    # (владелец 23.10: в env только то, что меняется от окружения).
-    higgsfield_credentials: str = ""
+    # Мудборд v4 (19.11): `openai` — Responses API (модели — `mood/consts.py`), `stub` — дев и
+    # тесты (без сети и денег), `off` — сборки нет (503 `mood_unavailable`). Прежнее значение
+    # `higgsfield` читается как опечатка → `off`, стартовый лог это пишет.
+    mood_image_provider: Literal["openai", "stub", "off"] = "off"
     # Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}:{position}` эти
     # секунды: пять запросов на каждую страницу ленты — лишнее, а профиль между страницами не
     # меняется. Ключи по позиции ленты (K-LEAK): детский профиль не течёт во взрослый.
@@ -2224,8 +2221,6 @@ class Settings(BaseSettings):
             problem = "MOOD_IMAGE_PROVIDER is 'off'"
         elif kind == "stub":
             problem = "MOOD_IMAGE_PROVIDER is 'stub' in prod"
-        elif kind == "higgsfield" and ":" not in self.higgsfield_credentials:
-            problem = "HIGGSFIELD_CREDENTIALS is empty or not 'key-id:key-secret'"
         elif kind == "openai" and not self.openai_api_key:
             problem = "OPENAI_API_KEY is empty"
         if problem is not None:

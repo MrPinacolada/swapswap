@@ -458,6 +458,10 @@ class StyleProfile(Base):
     collage_key: Mapped[str | None] = mapped_column(String(128))
     built_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rebuilt_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    #: m24 (мудборд v4, шаг 2.3): её фото для мудбордов, слот → ключ приватного S3
+    #: (`mood4/{user}/face1|face2|body.jpg`). Удаляются при сбросе мудборда, отзыве согласия на
+    #: фото и удалении аккаунта.
+    mood_photos: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # ── волна 3 (m14) ── «Собрать» нажата: профиль действует в подборе (до этого — только её
     # «не хочу» и явные цвета). Ревизия ответов: два устройства не перезаписывают друг друга.
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -492,9 +496,10 @@ class FreeGrant(Base):
 
 # ── m16, волна 5: коллаж мудборда (`21-wave5-spec.md` шаги 1, 4, 9) ───────────────────────────
 
-MOOD_BUILD_TRIGGERS: Final = ("first", "rebuild", "meh", "refine")
+#: `try` — «Ещё три направления» (текст 2 теста 4, мудборд v4).
+MOOD_BUILD_TRIGGERS: Final = ("first", "rebuild", "meh", "refine", "try")
 MOOD_BUILD_STATUSES: Final = ("queued", "building", "done", "failed")
-MOOD_BUILD_STEPS: Final = ("prompt", "draw", "check")
+MOOD_BUILD_STEPS: Final = ("prompt", "plan", "draw", "check")
 MOOD_REPORT_REASONS: Final = ("not_me", "indecent", "someone_else", "other")
 MOOD_REPORT_STATUSES: Final = ("new", "reviewed", "actioned")
 
@@ -541,9 +546,14 @@ class MoodBuild(Base, IdCreatedMixin):
     face_skip: Mapped[str | None] = mapped_column(String(12))
     consent_v: Mapped[str | None] = mapped_column(String(16))
     #: m23 (SPEC-3, шаг 14, C3): вещи и палитра коллажа из той же проверки Haiku — закрытые
-    #: списки каталога, о человеке ни поля (`mood.prompt.collage_read`). Живёт и удаляется со
-    #: сборкой; при отзыве «Моё лицо на коллаже» стирается у сборок с её лицом.
+    #: списки каталога, о человеке ни поля. В v4 не пишется (опора мостика — `plan`). Живёт и
+    #: удаляется со сборкой; при отзыве «Моё лицо на коллаже» стирается у сборок с её лицом.
     collage_read: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    #: m24 (мудборд v4, шаг 2.3): замысел тройки — текст беседы и структура (названия, вещи
+    #: образов в словарях каталога, вердикт по каждому фото). О ней ни поля. Вход мостика (шаг 3).
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    #: m24: мудборды тройки по порядку — `{n, status, key, w, h}`; `collage_key` = первый готовый.
+    boards: Mapped[list[Any] | None] = mapped_column(JSONB)
     #: Оплаченных вызовов генерации, включая брак (деньги — в `feature_usage`).
     gen_paid: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
     error: Mapped[str | None] = mapped_column(String(32))

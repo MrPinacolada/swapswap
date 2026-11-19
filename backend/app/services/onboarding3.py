@@ -223,12 +223,22 @@ async def _catalog_answer(session: AsyncSession, user: User, build_id: int) -> i
         if answer is not None:
             return answer.id
     build = await session.get(MoodBuild, build_id) if build_id else None
-    read = build.collage_read if build is not None and build.user_id == user.id else None
+    mine = build is not None and build.user_id == user.id
+    read = build.collage_read if mine and build is not None else None
+    plan = build.plan if mine and build is not None and build.status == "done" else None
     from app.services import style_service
 
     # Лупа профиля: без разбора коллажа опора — цвета её ответов (tester 17.11, LOW).
     lens = await style_service.lens_for(session, None, user.id)
-    composed = await compose.collage_compose(session, user, read, c=None, lens=lens, seed=user.id)
+    composed = (
+        await compose.plan_compose(session, user, plan, c=None, lens=lens, seed=user.id)
+        if plan
+        else None
+    )
+    if composed is None or not composed.looks:
+        composed = await compose.collage_compose(
+            session, user, read, c=None, lens=lens, seed=user.id
+        )
     ctx = {"kind": "collage", "id": build_id, "label": thread.COLLAGE_LABEL}
     question = StylistMessage(
         user_id=user.id,

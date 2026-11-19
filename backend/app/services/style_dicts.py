@@ -84,6 +84,11 @@ class AvoidChip:
     stems: tuple[str, ...]
     groups: frozenset[str]
     except_stems: tuple[str, ...]
+    #: Атомарные категории (анкета v4: «юбки миди» не задевают брюки той же группы).
+    #: Пусто — вся группа.
+    categories: frozenset[str] = frozenset()
+    #: Вся вещь вида под запретом («юбки не ношу») — без оси и стемов.
+    whole: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,11 +181,15 @@ def load() -> StyleDicts:
     for c in _read("avoid.json")["chips"]:
         r = c["rule"]
         axis = r.get("axis")
-        if axis is not None and axis not in ("length", "fit", "print"):
+        if axis is not None and axis not in ("length", "fit", "print", "color"):
             raise StyleDictError(f"«не хочу» {c['key']}: ось {axis} не узнаётся")
         values = frozenset(r.get("values") or ())
-        if axis is not None and not values <= AXES[axis]:
+        allowed = FAMILIES if axis == "color" else AXES.get(str(axis), frozenset())
+        if axis is not None and not values <= allowed:
             raise StyleDictError(f"«не хочу» {c['key']}: значения вне словаря")
+        whole = bool(r.get("all"))
+        if whole and not r.get("categories"):
+            raise StyleDictError(f"«не хочу» {c['key']}: «весь вид» без категорий")
         groups = frozenset(r.get("groups") or ())
         if not groups <= _GROUPS:
             raise StyleDictError(f"«не хочу» {c['key']}: группы вне словаря")
@@ -195,6 +204,8 @@ def load() -> StyleDicts:
             stems=tuple(r.get("stems") or ()),
             groups=groups,
             except_stems=tuple(r.get("except_stems") or ()),
+            categories=frozenset(str(x) for x in r.get("categories") or ()),
+            whole=whole,
         )
     venus = {
         str(v["sign"]): VenusLine(
@@ -216,6 +227,7 @@ def avoid_hit(
     attrs: dict[str, Any] | None,
     title: str | None,
     group: str | None,
+    category: str | None = None,
 ) -> bool:
     """Попадает ли вещь под чип «не хочу». Один матчер для её вещей, ленты и добора из каталога.
 
@@ -224,11 +236,18 @@ def avoid_hit(
     только обувь, «Мини» — платья и низ), исключающие стемы снимают ложное («шорты» — не мини)."""
     if chip.groups and (group or "") not in chip.groups:
         return False
+    # Категория вещи неизвестна (своя вещь без атомика) — правило вида не применяем: «юбки миди»
+    # не должны задеть брюки той же группы.
+    if chip.categories and (category or "") not in chip.categories:
+        return False
+    if chip.whole:
+        return True
     name = (title or "").lower()
     if any(stem in name for stem in chip.except_stems):
         return False
     if chip.axis is not None:
-        value = (attrs or {}).get(chip.axis)
+        key = "color_primary" if chip.axis == "color" else chip.axis
+        value = (attrs or {}).get(key)
         if value in chip.values:
             return True
     return any(stem in name for stem in chip.stems)

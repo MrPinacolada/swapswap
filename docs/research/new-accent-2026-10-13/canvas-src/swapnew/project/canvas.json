@@ -1936,6 +1936,83 @@
    "w": 390,
    "h": 844,
    "title": "В8 · «Сегодня»: финал входа, Нить у поля"
+  },
+  "Mb4Start.dc.html": {
+   "x": 0,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г1 · Старт: что будет и сколько займёт"
+  },
+  "Mb4Style.dc.html": {
+   "x": 470,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г2 · Стиль 3 из 28: крупно, листается вбок"
+  },
+  "Mb4StyleMarked.dc.html": {
+   "x": 940,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г2′ · Стиль: слова «да»/«нет», выбран ответ"
+  },
+  "Mb4Half.dc.html": {
+   "x": 1410,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г3 · Половина: 14 из 28"
+  },
+  "Mb4About.dc.html": {
+   "x": 1880,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г4 · О себе: 7 вопросов чипами"
+  },
+  "Mb4Limits.dc.html": {
+   "x": 2350,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г5 · Границы: что ты носишь"
+  },
+  "Mb4Photo.dc.html": {
+   "x": 2820,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г6 · Три фото, всё можно пропустить"
+  },
+  "Mb4PhotoFilled.dc.html": {
+   "x": 3290,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г6′ · Фото добавлены"
+  },
+  "Mb4Wait.dc.html": {
+   "x": 3760,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г7 · Ожидание: замыслы через ~10 с, город"
+  },
+  "Mb4Result.dc.html": {
+   "x": 4230,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г8 · Три мудборда листаются вбок"
+  },
+  "Mb4ResultNoPhoto.dc.html": {
+   "x": 4700,
+   "y": 58332,
+   "w": 390,
+   "h": 844,
+   "title": "Г8′ · Без фото: образы выкладкой"
   }
  },
  "createdOnFiles": {
@@ -2044,6 +2121,12 @@
    "y": 57048,
    "text": "Фаза 3: вход через мудборд (после гейтов 17.11)",
    "kind": "title1"
+  },
+  "p4_title": {
+   "x": 0,
+   "y": 58142,
+   "kind": "title1",
+   "text": "Фаза 4: вход и анкета «Твой мудборд» v4 по тесту 4, три мудборда через OpenAI (18.11)"
   }
  },
  "order": [
@@ -2295,7 +2378,18 @@
   "Onb3NitReady.dc.html",
   "Onb3NitLate.dc.html",
   "Onb3NoPhoto.dc.html",
-  "Onb3Today.dc.html"
+  "Onb3Today.dc.html",
+  "Mb4Start.dc.html",
+  "Mb4Style.dc.html",
+  "Mb4StyleMarked.dc.html",
+  "Mb4Half.dc.html",
+  "Mb4About.dc.html",
+  "Mb4Limits.dc.html",
+  "Mb4Photo.dc.html",
+  "Mb4PhotoFilled.dc.html",
+  "Mb4Wait.dc.html",
+  "Mb4Result.dc.html",
+  "Mb4ResultNoPhoto.dc.html"
  ],
  "pages": [],
  "title": "SWAP: новый акцент"

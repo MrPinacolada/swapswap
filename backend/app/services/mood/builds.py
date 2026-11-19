@@ -197,6 +197,8 @@ async def create(
             429,
             details={"gen_next_at": next_at.isoformat() if next_at else None},
         )
+    if trigger == "try" and not await _has_plan(session, user.id):
+        raise AppError("style_nothing_to_build", "Сначала дождись первых мудбордов.", 409)
     await _demo_gate(redis, settings, user)
     build = MoodBuild(
         user_id=user.id,
@@ -209,6 +211,53 @@ async def create(
     session.add(build)
     await session.flush()
     return build, True
+
+
+async def _has_plan(session: AsyncSession, user_id: int) -> bool:
+    return bool(
+        await session.scalar(
+            select(MoodBuild.id)
+            .where(
+                MoodBuild.user_id == user_id,
+                MoodBuild.status == "done",
+                MoodBuild.plan.is_not(None),
+            )
+            .limit(1)
+        )
+    )
+
+
+def keys_of(row: MoodBuild) -> set[str]:
+    """Все картинки сборки: мудборды тройки и `collage_key` (= первый готовый)."""
+    keys = {str(b["key"]) for b in row.boards or [] if isinstance(b, dict) and b.get("key")}
+    if row.collage_key:
+        keys.add(row.collage_key)
+    return keys
+
+
+def boards_read(storage: StorageProvider, row: MoodBuild) -> list[dict[str, Any]]:
+    """Тройка для экрана: по порядку, с названием и строкой из замысла; ссылка — только у готовых
+    мудбордов готовой сборки (живая сборка показывает их по мере готовности)."""
+    titles = (row.plan or {}).get("boards") or []
+    out: list[dict[str, Any]] = []
+    for i, b in enumerate(row.boards or []):
+        if not isinstance(b, dict):
+            continue
+        meta = titles[i] if i < len(titles) and isinstance(titles[i], dict) else {}
+        live = row.status in (*LIVE_STATUSES, "done")
+        ready = live and b.get("status") == "done" and bool(b.get("key"))
+        out.append(
+            {
+                "n": int(b.get("n") or i + 1),
+                "status": str(b.get("status") or "pending"),
+                "title": meta.get("title"),
+                "line": meta.get("line"),
+                "image_url": storage.url(str(b["key"])) if ready else None,
+                "width": b.get("w") if ready else None,
+                "height": b.get("h") if ready else None,
+            }
+        )
+    return out
 
 
 async def count(session: AsyncSession, build: MoodBuild, w: Window, plan: str) -> None:
@@ -293,6 +342,8 @@ async def read(
             and (profile.answers_rev or 0) != build.answers_rev
         ),
         "has_prev": len(done) > 1,
+        "boards": boards_read(storage, build),
+        "photos": dict((build.plan or {}).get("photos") or {}),
         "error": build.error,
         "gen_left": rest,
         "gen_next_at": next_at,
@@ -331,7 +382,7 @@ async def restore_prev(session: AsyncSession, user: User, req_id: str) -> MoodBu
     if existing is not None:
         return existing
     done = await done_builds(session, user.id, 2)
-    if len(done) < 2 or not done[1].collage_key:
+    if len(done) < 2 or not keys_of(done[1]):
         raise AppError("not_found", "Прежнего коллажа нет.", 404)
     prev = done[1]
     now = datetime.now(UTC)
@@ -343,6 +394,8 @@ async def restore_prev(session: AsyncSession, user: User, req_id: str) -> MoodBu
         status="done",
         answers_rev=prev.answers_rev,
         collage_key=prev.collage_key,
+        plan=prev.plan,
+        boards=prev.boards,
         width=prev.width,
         height=prev.height,
         provider=prev.provider,
@@ -368,25 +421,26 @@ async def restore_prev(session: AsyncSession, user: User, req_id: str) -> MoodBu
 async def prune(session: AsyncSession, storage: StorageProvider, user_id: int) -> int:
     """Держим картинки двух последних готовых сборок (4.2), остальные удаляем из S3. Ключ может
     повторяться у «Вернуть прежний» — удаляем только то, на что не ссылается ни одна из двух."""
-    rows = list(
-        await session.scalars(
-            select(MoodBuild)
-            .where(MoodBuild.user_id == user_id, MoodBuild.collage_key.is_not(None))
-            .order_by(MoodBuild.id.desc())
+    rows = [
+        r
+        for r in await session.scalars(
+            select(MoodBuild).where(MoodBuild.user_id == user_id).order_by(MoodBuild.id.desc())
         )
-    )
+        if keys_of(r)
+    ]
     done = [r for r in rows if r.status == "done"]
-    keep = {r.collage_key for r in done[:2]}
+    keep: set[str] = set().union(*(keys_of(r) for r in done[:2]))
     reported = await reported_keys(session, user_id)
     removed = 0
     for r in rows:
-        if r.collage_key in keep:
+        if r in done[:2]:
             continue
-        key = r.collage_key
+        gone = keys_of(r)
         r.collage_key = None
         r.collage_read = None  # разбор не живёт дольше картинки (security 17.11, L-8)
-        # Коллаж из жалобы живёт срок жалобы — превью в CRM (9.4); объект снимет `sweep_reports`.
-        if key and key not in keep and key not in reported:
+        r.boards = [{"n": b.get("n"), "status": b.get("status")} for b in r.boards or []] or None
+        # Мудборд из жалобы живёт срок жалобы — превью в CRM (9.4); объект снимет `sweep_reports`.
+        for key in gone - keep - reported:
             try:
                 await storage.delete(key)
                 removed += 1
@@ -396,19 +450,23 @@ async def prune(session: AsyncSession, storage: StorageProvider, user_id: int) -
 
 
 async def collage_keys(session: AsyncSession, user_id: int) -> list[str]:
-    """Все ключи её коллажей — для «Сбросить» и удаления аккаунта (4.3, 4.4)."""
-    keys = set(
-        await session.scalars(
-            select(MoodBuild.collage_key).where(
-                MoodBuild.user_id == user_id, MoodBuild.collage_key.is_not(None)
+    """Все ключи её мудбордов и её фото для мудбордов (v4, шаг 2.3) — для «Сбросить» и удаления
+    аккаунта (4.3, 4.4)."""
+    keys: set[str] = set()
+    for row in await session.scalars(select(MoodBuild).where(MoodBuild.user_id == user_id)):
+        keys |= keys_of(row)
+    got = (
+        await session.execute(
+            select(StyleProfile.collage_key, StyleProfile.mood_photos).where(
+                StyleProfile.user_id == user_id
             )
         )
-    )
-    profile_key = await session.scalar(
-        select(StyleProfile.collage_key).where(StyleProfile.user_id == user_id)
-    )
-    if profile_key:
-        keys.add(profile_key)
+    ).first()
+    if got is not None:
+        profile_key, photos = got
+        if profile_key:
+            keys.add(profile_key)
+        keys |= {str(v) for v in (photos or {}).values() if v}
     return sorted(k for k in keys if k)
 
 

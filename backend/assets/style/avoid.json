@@ -95,6 +95,481 @@
     ]
    },
    "detect": "attr"
+  },
+  {
+   "key": "v4_skirt_short",
+   "label": "Юбки мини",
+   "v4": true,
+   "rule": {
+    "axis": "length",
+    "values": [
+     "SHORT"
+    ],
+    "groups": [
+     "BOTTOMS"
+    ],
+    "categories": [
+     "BOTTOMS_SKIRTS"
+    ],
+    "stems": [
+     "мини-",
+     "-мини",
+     " мини ",
+     "mini-"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_skirt_midi",
+   "label": "Юбки миди",
+   "v4": true,
+   "rule": {
+    "axis": "length",
+    "values": [
+     "MIDI"
+    ],
+    "groups": [
+     "BOTTOMS"
+    ],
+    "categories": [
+     "BOTTOMS_SKIRTS"
+    ],
+    "stems": [
+     "миди",
+     "midi"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_skirt_long",
+   "label": "Юбки в пол",
+   "v4": true,
+   "rule": {
+    "axis": "length",
+    "values": [
+     "LONG",
+     "MAXI"
+    ],
+    "groups": [
+     "BOTTOMS"
+    ],
+    "categories": [
+     "BOTTOMS_SKIRTS"
+    ],
+    "stems": [
+     "макси",
+     "maxi",
+     "в пол"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_skirt_all",
+   "label": "Юбки",
+   "v4": true,
+   "rule": {
+    "groups": [
+     "BOTTOMS"
+    ],
+    "categories": [
+     "BOTTOMS_SKIRTS"
+    ],
+    "all": true
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_dress_short",
+   "label": "Платья мини",
+   "v4": true,
+   "rule": {
+    "axis": "length",
+    "values": [
+     "SHORT"
+    ],
+    "groups": [
+     "DRESSES"
+    ],
+    "categories": [
+     "DRESSES_DRESSES",
+     "DRESSES_SUNDRESSES"
+    ],
+    "stems": [
+     "мини-",
+     "-мини",
+     " мини ",
+     "mini-"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_dress_midi",
+   "label": "Платья миди",
+   "v4": true,
+   "rule": {
+    "axis": "length",
+    "values": [
+     "MIDI"
+    ],
+    "groups": [
+     "DRESSES"
+    ],
+    "categories": [
+     "DRESSES_DRESSES",
+     "DRESSES_SUNDRESSES"
+    ],
+    "stems": [
+     "миди",
+     "midi"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_dress_long",
+   "label": "Платья в пол",
+   "v4": true,
+   "rule": {
+    "axis": "length",
+    "values": [
+     "LONG",
+     "MAXI"
+    ],
+    "groups": [
+     "DRESSES"
+    ],
+    "categories": [
+     "DRESSES_DRESSES",
+     "DRESSES_SUNDRESSES"
+    ],
+    "stems": [
+     "макси",
+     "maxi",
+     "в пол"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_dress_all",
+   "label": "Платья",
+   "v4": true,
+   "rule": {
+    "groups": [
+     "DRESSES"
+    ],
+    "categories": [
+     "DRESSES_DRESSES",
+     "DRESSES_SUNDRESSES"
+    ],
+    "all": true
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_stiletto",
+   "label": "Шпилька",
+   "v4": true,
+   "rule": {
+    "stems": [
+     "шпильк",
+     "stiletto"
+    ],
+    "groups": [
+     "FOOTWEAR"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_high_heels",
+   "label": "Высокий каблук",
+   "v4": true,
+   "rule": {
+    "stems": [
+     "шпильк",
+     "stiletto",
+     "высокий каблук",
+     "высоком каблук",
+     "высоким каблук",
+     "на платформе и каблук"
+    ],
+    "groups": [
+     "FOOTWEAR"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_00",
+   "label": "Белый",
+   "v4": true,
+   "color": "белый",
+   "rule": {
+    "stems": [
+     "белоснеж",
+     "белый",
+     "белая",
+     "белое",
+     "белые"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_01",
+   "label": "Молочный",
+   "v4": true,
+   "color": "молочный",
+   "rule": {
+    "stems": [
+     "молочн",
+     "айвори",
+     "кремов"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_02",
+   "label": "Бежевый",
+   "v4": true,
+   "color": "бежевый",
+   "rule": {
+    "axis": "color",
+    "values": [
+     "BEIGE"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_color_03",
+   "label": "Серый",
+   "v4": true,
+   "color": "серый",
+   "rule": {
+    "axis": "color",
+    "values": [
+     "GREY"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_color_04",
+   "label": "Чёрный",
+   "v4": true,
+   "color": "чёрный",
+   "rule": {
+    "axis": "color",
+    "values": [
+     "BLACK"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_color_05",
+   "label": "Тёмно-синий",
+   "v4": true,
+   "color": "тёмно-синий",
+   "rule": {
+    "stems": [
+     "тёмно-син",
+     "темно-син",
+     "нави",
+     "navy"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_06",
+   "label": "Голубой",
+   "v4": true,
+   "color": "голубой",
+   "rule": {
+    "stems": [
+     "голуб"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_07",
+   "label": "Ярко-синий",
+   "v4": true,
+   "color": "ярко-синий",
+   "rule": {
+    "stems": [
+     "ярко-син",
+     "электрик",
+     "кобальт"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_08",
+   "label": "Бирюзовый",
+   "v4": true,
+   "color": "бирюзовый",
+   "rule": {
+    "stems": [
+     "бирюз"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_09",
+   "label": "Зелёный",
+   "v4": true,
+   "color": "зелёный",
+   "rule": {
+    "stems": [
+     "зелён",
+     "зелен",
+     "изумруд"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_10",
+   "label": "Оливковый",
+   "v4": true,
+   "color": "оливковый",
+   "rule": {
+    "stems": [
+     "олив",
+     "хаки"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_11",
+   "label": "Жёлтый",
+   "v4": true,
+   "color": "жёлтый",
+   "rule": {
+    "axis": "color",
+    "values": [
+     "YELLOW"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_color_12",
+   "label": "Оранжевый",
+   "v4": true,
+   "color": "оранжевый",
+   "rule": {
+    "stems": [
+     "оранж",
+     "апельсин"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_13",
+   "label": "Терракотовый",
+   "v4": true,
+   "color": "терракотовый",
+   "rule": {
+    "stems": [
+     "терракот",
+     "кирпич"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_14",
+   "label": "Красный",
+   "v4": true,
+   "color": "красный",
+   "rule": {
+    "stems": [
+     "красн",
+     "алый"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_15",
+   "label": "Бордовый",
+   "v4": true,
+   "color": "бордовый",
+   "rule": {
+    "stems": [
+     "бордо",
+     "винн",
+     "марсал"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_16",
+   "label": "Розовый",
+   "v4": true,
+   "color": "розовый",
+   "rule": {
+    "stems": [
+     "розов",
+     "пудров"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_17",
+   "label": "Фуксия",
+   "v4": true,
+   "color": "фуксия",
+   "rule": {
+    "stems": [
+     "фукси",
+     "малинов"
+    ]
+   },
+   "detect": "stem"
+  },
+  {
+   "key": "v4_color_18",
+   "label": "Сиреневый",
+   "v4": true,
+   "color": "сиреневый",
+   "rule": {
+    "axis": "color",
+    "values": [
+     "PURPLE"
+    ]
+   },
+   "detect": "attr"
+  },
+  {
+   "key": "v4_color_19",
+   "label": "Коричневый",
+   "v4": true,
+   "color": "коричневый",
+   "rule": {
+    "axis": "color",
+    "values": [
+     "BROWN"
+    ]
+   },
+   "detect": "attr"
   }
  ]
 }

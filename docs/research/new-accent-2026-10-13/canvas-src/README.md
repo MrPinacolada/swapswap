@@ -9,6 +9,7 @@
 `build_onb.py`, восстановлены заглушками первые два).
 
 - v121 (17.11): ряд «Фаза 3: вход через мудборд», 17 артбордов `Onb3*` (сборщик `docs/research/audience-demand-2026-11-15/build_mockups5.py`, раскладка до правки `tools/canvas.before-p3.json`).
+- v124 (18.11): ряд «Фаза 4: вход и анкета v4 по тесту 4», 11 артбордов `Mb4*` и картинки `mood4/` (сборщик `docs/research/moodboard-v4-2026-11-18/build_mockups6.py`, раскладка до правки `tools/canvas.before-p4.json`). Мудборды — настоящие из прогона OpenAI 18.11 (с фото и без).
 
 - `swapnew/project/` — артборды (`*.dc.html`), `canvas.json` (позиции и порядок досок), картинки
   (`img/` магазины, `mood/` доски и карточки анкеты).
