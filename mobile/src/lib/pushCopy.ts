@@ -202,12 +202,12 @@ const REGISTRY: Record<PushEventType, PushCopy> = {
   },
   // Волна 5 (9.1): на экране сборки пуша нет — там сокет. Зеркало `push_copy_2_0.WAVE_5`.
   'mood:ready': {
-    title: 'Мудборд готов',
+    title: 'Мудборды готовы',
     body: 'Посмотри, что получилось.',
     channel: PUSH_CHANNEL.billing,
   },
   'mood:failed': {
-    title: 'Мудборд не собрался',
+    title: 'Мудборды не нарисовались',
     body: 'Ответы сохранены. Попробуй ещё раз.',
     channel: PUSH_CHANNEL.billing,
   },

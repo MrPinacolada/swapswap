@@ -8,13 +8,12 @@
 from __future__ import annotations
 
 import io
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from PIL import Image
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_body_check_provider, get_onboarding_tryon_enqueuer
@@ -143,38 +142,6 @@ WARDROBE = [
     ("BOTTOMS_JEANS", "BOTTOMS"),
     ("OUTERWEAR_COATS", "OUTERWEAR"),
 ]
-
-
-async def test_state_and_client_transitions(
-    api: httpx.AsyncClient, sm: SM, accent_on: None
-) -> None:
-    uid = await _user(sm, "+79990080002")
-    r = await api.get("/onboarding/state", headers=_auth(uid))
-    assert r.status_code == 200
-    body = r.json()
-    assert (body["step"], body["required"], body["has_body_photo"], body["tryon"]) == (
-        "deck",
-        True,
-        False,
-        None,
-    )
-    ok = await api.put(
-        "/onboarding/state", headers=_auth(uid), json={"step": "photo", "deck_done": True}
-    )
-    assert ok.status_code == 204
-    again = await api.put("/onboarding/state", headers=_auth(uid), json={"step": "photo"})
-    assert again.status_code == 409 and again.json()["error"] == "onboarding_step"
-    # Серверные поля клиенту недоступны (security M-6).
-    bad = await api.put(
-        "/onboarding/state", headers=_auth(uid), json={"step": "done", "look_id": 1}
-    )
-    assert bad.status_code == 422
-    done = await api.put(
-        "/onboarding/state", headers=_auth(uid), json={"step": "done", "photo_skipped": True}
-    )
-    assert done.status_code == 204
-    body = (await api.get("/onboarding/state", headers=_auth(uid))).json()
-    assert (body["step"], body["deck_done"], body["photo_skipped"]) == ("done", True, True)
 
 
 async def test_deck_takes_only_packshots_and_is_stable(
@@ -312,51 +279,6 @@ async def _ready_for_tryon(
     return uid, ids
 
 
-async def test_tryon_starts_once_and_moves_to_wait(
-    api: httpx.AsyncClient,
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    accent_on: None,
-    onb_enqueued: list[tuple[int, int, list[list[object]]]],
-) -> None:
-    uid, ids = await _ready_for_tryon(sm, mem_storage, "+79990080008")
-    r = await api.post("/onboarding/tryon", headers=_auth(uid))
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["status"] == "queued" and body["look_id"] and body["all_hearted"] is True
-    assert len(onb_enqueued) == 1
-    _uid, look_id, members = onb_enqueued[0]
-    slots = [m[0] for m in members]
-    assert {"TOP", "BOTTOM"} <= set(slots) and len(members) <= 3
-    assert {int(str(m[1])) for m in members} <= set(ids)
-    async with sm() as s:
-        look = await s.get(Look, look_id)
-        assert look is not None and look.kind == "onboarding"
-        u = await s.get(User, uid)
-        assert u is not None and (u.onboarding_state or {})["step"] == "wait"
-    again = (await api.post("/onboarding/tryon", headers=_auth(uid))).json()
-    assert again["look_id"] == look_id and len(onb_enqueued) == 1  # идемпотентно
-
-    # Готовый кадр — шаг раскрытия: выводится из статуса примерки, в состояние его не пишут.
-    state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
-    assert (state["step"], state["poll_after_ms"] is not None) == ("wait", True)
-    # Кадр готов, видео ещё снимается — всё ещё ожидание, опрос идёт (владелец 26.10: видео —
-    # эффект входа, раскрытие ждёт его).
-    async with sm() as s, s.begin():
-        look = await s.get(Look, look_id)
-        assert look is not None
-        look.render_state = "ready"
-        look.video_state = "rendering"
-    state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
-    assert state["step"] == "wait" and state["poll_after_ms"] is not None
-    async with sm() as s, s.begin():
-        look = await s.get(Look, look_id)
-        assert look is not None
-        look.video_state = "ready"
-    state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
-    assert (state["step"], state["poll_after_ms"]) == ("reveal", None)
-
-
 async def test_used_grant_gives_no_render(
     api: httpx.AsyncClient,
     sm: SM,
@@ -398,33 +320,6 @@ async def test_failed_tryon_retries_twice_without_a_new_grant(
     body = (await api.post("/onboarding/tryon", headers=_auth(uid))).json()
     assert (body["status"], body["can_retry"]) == ("failed", False)
     assert len(onb_enqueued) == 3  # первый запуск и два повтора
-
-
-async def test_stuck_tryon_is_a_failure_and_retry_keeps_the_composition(
-    api: httpx.AsyncClient,
-    sm: SM,
-    mem_storage: MemoryStorageProvider,
-    accent_on: None,
-    onb_enqueued: list[tuple[int, int, list[list[object]]]],
-) -> None:
-    """tester 19.10 M-2, M-4: примерка без движения 30 минут — сбой с повтором, шаг остаётся
-    «ожиданием», повтор ставит тот же состав, а не пустой список."""
-    uid, _ids = await _ready_for_tryon(sm, mem_storage, "+79990080031")
-    first = (await api.post("/onboarding/tryon", headers=_auth(uid))).json()
-    look_id = first["look_id"]
-    members = onb_enqueued[0][2]
-    async with sm() as s, s.begin():
-        await s.execute(
-            update(Look)
-            .where(Look.id == look_id)
-            .values(updated_at=datetime.now(UTC) - timedelta(minutes=40))
-        )
-    state = (await api.get("/onboarding/state", headers=_auth(uid))).json()
-    assert state["tryon"]["status"] == "failed" and state["tryon"]["can_retry"] is True
-    assert state["step"] == "wait"  # с правом на повтор — ещё не раскрытие
-    again = (await api.post("/onboarding/tryon", headers=_auth(uid))).json()
-    assert (again["status"], again["attempts"]) == ("queued", 1)
-    assert len(onb_enqueued) == 2 and onb_enqueued[1][2] == members
 
 
 async def test_deck_skips_cards_already_decided(

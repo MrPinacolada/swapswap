@@ -7,19 +7,13 @@ import type {
   OnboardingTryon,
   OnboardingDeckCard,
   PhotoCheck,
-  PhotoMarks,
 } from '../types/onboarding';
 import { api, apiForm } from './client';
 
 /** Онбординг 2.0 (волна 1, §2): все ручки за флагом 2.0 на бэке. */
 export function getOnboardingState(): Promise<OnboardingState> {
-  // Вход 3 (SPEC-3): сервер переводит свежий вход на шаги мудборда, начатый прежний оставляет.
-  return api<OnboardingState>('/onboarding/state?flow=3');
-}
-
-/** Отметки «Твоё фото» (вход 3): раздельные согласия со строкой журнала. 409 — лицо без фото. */
-export function postPhotoMarks(body: PhotoMarks): Promise<void> {
-  return api<void>('/onboarding/photo-marks', { method: 'POST', body: JSON.stringify(body) });
+  // Вход v4 (мудборд теста 4): любой незаконченный вход сервер переводит на анкету.
+  return api<OnboardingState>('/onboarding/state?flow=4');
 }
 
 export function putOnboardingState(body: OnboardingStatePatch): Promise<void> {

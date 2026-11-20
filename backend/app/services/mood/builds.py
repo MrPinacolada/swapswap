@@ -20,14 +20,20 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import RateLimited
 from app.models.enums import AdminAuditAction
 from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import MoodBuild, MoodReport, StyleProfile
 from app.models.user import User
-from app.services import audit_service, consent_gate, entitlements, onboarding2_service
+from app.services import (
+    audit_service,
+    consent_gate,
+    entitlements,
+    free_grants,
+    onboarding2_service,
+)
 from app.services.mood import consts
 from app.services.storage import StorageProvider
 
@@ -46,60 +52,111 @@ class MoodUnavailable(AppError):
         )
 
 
+#: Ключ окна тройки входа в `feature_usage` (грант номера `mood`, шаг 5.2).
+ENTRY_KEY = "entry"
+#: Шаг отложенной бесплатной сборки (сервис у 80 % суточного потолка, шаг 5.4).
+DEFERRED = "deferred"
+
+
 @dataclass(frozen=True)
 class Window:
     key: str
     limit: int
     end: datetime | None
+    plan: str = "free"
+    #: Бесплатный с маркером номера: засчитано в окне номера; `None` — считаем по аккаунту.
+    phone_used: int | None = None
+    anchor: datetime | None = None
+    days: int = 0
 
 
 async def window(session: AsyncSession, user: User, now: datetime | None = None) -> Window:
-    """Окно лимита: бесплатный — 90 дней от регистрации (`r90-<n>`); Basic и Pro — недели
-    внутри периода (`<период>-w7-<n>`; владелец 23.10: Basic 1, Pro 3 в неделю)."""
+    """Окно лимита (шаг 5): бесплатный — 90 дней от первой регистрации НОМЕРА (`r90-<n>`, счёт в
+    маркере номера); Basic — весь оплаченный срок (2 тройки за 30 дней); Pro — недели внутри
+    периода (`<период>-w7-<n>`, 2 в неделю)."""
     now = now or entitlements.now_utc()
     state = await entitlements.plan_of(session, user.id)
     limits = entitlements.LIMITS[state.plan]
+    days = limits.mood_rebuild_days
     if state.plan == "free":
-        days = limits.mood_rebuild_days
-        n = max(0, (now - user.created_at).days // days)
+        got = await free_grants.mood_window(
+            session,
+            get_settings(),
+            phone=user.phone,
+            fallback_anchor=user.created_at,
+            now=now,
+            days=days,
+        )
+        anchor, n, used = got if got is not None else (user.created_at, 0, None)
+        if got is None:
+            n = max(0, (now - anchor).days // days)
         return Window(
             f"r{days}-{n}",
             limits.mood_builds_per_window,
-            user.created_at + timedelta(days=days * (n + 1)),
+            anchor + timedelta(days=days * (n + 1)),
+            plan="free",
+            phone_used=used,
+            anchor=anchor,
+            days=days,
         )
     base = state.budget_period_key or "period"
-    days = limits.mood_rebuild_days
     if days < 30 and state.period_start is not None:
         n = max(0, (now - state.period_start).days // days)
         end = state.period_start + timedelta(days=days * (n + 1))
         if state.period_end is not None:
             end = min(end, state.period_end)
-        return Window(f"{base}-w{days}-{n}", limits.mood_builds_per_window, end)
-    return Window(base, limits.mood_builds_per_window, state.period_end)
+        return Window(f"{base}-w{days}-{n}", limits.mood_builds_per_window, end, plan=state.plan)
+    return Window(base, limits.mood_builds_per_window, state.period_end, plan=state.plan)
+
+
+async def entry_used(session: AsyncSession, user: User) -> bool:
+    """Тройка входа уже нарисована этим номером (грант `mood`, шаг 5.2). Без соли (дев) — по
+    аккаунту: строка `mood_build` с ключом входа."""
+    settings = get_settings()
+    if free_grants.phone_marker(user.phone, settings) is None:
+        return bool(
+            await session.scalar(
+                select(FeatureUsage.id)
+                .where(
+                    FeatureUsage.user_id == user.id,
+                    FeatureUsage.feature == BUILD,
+                    FeatureUsage.period_key == ENTRY_KEY,
+                )
+                .limit(1)
+            )
+        )
+    return await free_grants.was_granted(session, settings, phone=user.phone, kind="mood")
 
 
 async def left(
     session: AsyncSession, user: User, now: datetime | None = None
 ) -> tuple[int, datetime | None]:
-    """→ (сколько сборок осталось в окне, когда откроется новое — только если осталось 0)."""
+    """→ (сколько троек осталось — тройка входа, если номер её ещё не рисовал, плюс окно тарифа;
+    когда откроется новое окно — только если осталось 0)."""
     if consent_gate.is_demo_2_0(user):
-        # Демо сторов: вместо лимита тарифа — суточный потолок `_demo_gate` (сверка 25.10). Иначе
-        # после трёх сборок за 90 дней ревьюеры видели «Пересборки закончились».
+        # Демо сторов: вместо лимита тарифа — суточный потолок `_demo_gate` (сверка 25.10).
         return consts.DEMO_PER_DAY, None
     w = await window(session, user, now)
-    used = await session.scalar(
-        select(func.count()).where(
-            FeatureUsage.user_id == user.id,
-            FeatureUsage.feature == BUILD,
-            FeatureUsage.period_key == w.key,
+    if w.phone_used is not None:
+        used = w.phone_used
+    else:
+        used = int(
+            await session.scalar(
+                select(func.count()).where(
+                    FeatureUsage.user_id == user.id,
+                    FeatureUsage.feature == BUILD,
+                    FeatureUsage.period_key == w.key,
+                )
+            )
+            or 0
         )
-    )
+    entry = 0 if await entry_used(session, user) else 1
     live = await session.scalar(
         select(func.count()).where(
             MoodBuild.user_id == user.id, MoodBuild.status.in_(LIVE_STATUSES)
         )
     )
-    rest = max(0, w.limit - int(used or 0) - int(live or 0))
+    rest = max(0, entry + w.limit - used - int(live or 0))
     return rest, (w.end if rest == 0 else None)
 
 
@@ -111,30 +168,48 @@ def usd_day_key() -> str:
     return f"mood:gen:usd:{_day()}"
 
 
-async def _service_open(redis: Redis, settings: Settings) -> None:
-    """Суточный потолок расхода сервиса (3.4). Valkey лежит — не держим: потолок — страховка,
-    а не замок, и за ним стоит ещё семафор воркера."""
+async def day_spent(redis: Redis) -> int | None:
+    """Расход сервиса за сутки, мкд; Valkey лежит — `None` (потолок — страховка, не замок)."""
     try:
-        spent = int(await redis.get(usd_day_key()) or 0)
+        return int(await redis.get(usd_day_key()) or 0)
     except RedisError:
-        return
-    if spent >= consts.USD_PER_DAY * 1_000_000:
+        return None
+
+
+async def _service_open(redis: Redis, *, free: bool) -> bool:
+    """Суточный потолок сервиса (шаг 5.4): 100 % — новые сборки «недоступно» у всех; с 80 %
+    бесплатные ждут. → отложить ли сборку."""
+    spent = await day_spent(redis)
+    if spent is None:
+        return False
+    cap = consts.USD_PER_DAY * 1_000_000
+    if spent >= cap:
         raise MoodUnavailable()
+    return free and spent >= cap * consts.FREE_PAUSE_SHARE
 
 
-async def _person_open(session: AsyncSession, settings: Settings, user_id: int) -> None:
-    """Платные генерации человека за сутки — и удачные, и брак (`mood_gen`). Сбой лимит не тратит,
-    поэтому без этого потолка фраза, провоцирующая буквы, сжигала суточный потолок сервиса за час
-    одной учёткой (security 22.10, M-1). Ответ — как у паузы сервиса: экран M10 «на паузе»."""
+async def _person_open(session: AsyncSession, user_id: int) -> None:
+    """На человека за сутки (шаг 5.4): не больше двух готовых троек и $1.5 расхода — удачного и
+    оплаченного брака. Сбой лимит тарифа не тратит, поэтому без потолка расхода повторы сжигали бы
+    потолок сервиса одной учёткой (security 22.10, M-1)."""
     since = datetime.now(UTC) - timedelta(days=1)
-    n = await session.scalar(
+    done = await session.scalar(
         select(func.count()).where(
-            FeatureUsage.feature == "mood_gen",
+            FeatureUsage.feature == BUILD,
             FeatureUsage.user_id == user_id,
             FeatureUsage.created_at >= since,
         )
     )
-    if int(n or 0) >= consts.GEN_PER_USER_DAY:
+    if int(done or 0) >= consts.BUILDS_PER_USER_DAY:
+        raise AppError("mood_day_limit", "Сегодня мудборды уже нарисованы, приходи завтра.", 429)
+    spent = await session.scalar(
+        select(func.coalesce(func.sum(FeatureUsage.cost_usd_micro), 0)).where(
+            FeatureUsage.part == PART,
+            FeatureUsage.user_id == user_id,
+            FeatureUsage.created_at >= since,
+        )
+    )
+    if int(spent or 0) >= consts.USD_PER_USER_DAY * 1_000_000:
         raise MoodUnavailable()
 
 
@@ -179,24 +254,27 @@ async def create(
         return existing, False
     profile = await session.get(StyleProfile, user.id)
     if profile is None or profile.completed_at is None:
-        raise AppError("style_nothing_to_build", "Сначала посмотри доски.", 409)
+        raise AppError("style_nothing_to_build", "Сначала ответь на анкету.", 409)
     live = await session.scalar(
         select(MoodBuild).where(MoodBuild.user_id == user.id, MoodBuild.status.in_(LIVE_STATUSES))
     )
     if live is not None:
         raise AppError(
-            "mood_build_busy", "Коллаж уже рисуется.", 409, details={"build_id": live.id}
+            "mood_build_busy", "Мудборды уже рисуются.", 409, details={"build_id": live.id}
         )
-    await _service_open(redis, settings)
-    await _person_open(session, settings, user.id)
+    demo = consent_gate.is_demo_2_0(user)
+    plan = (await entitlements.plan_of(session, user.id)).plan
+    deferred = await _service_open(redis, free=plan == "free" and not demo)
     rest, next_at = await left(session, user)
     if rest <= 0:
         raise AppError(
             "mood_gen_limit",
-            "Пересборки на этот период закончились.",
+            "Новые мудборды на этот период уже нарисованы.",
             429,
             details={"gen_next_at": next_at.isoformat() if next_at else None},
         )
+    # Суточные потолки человека — после лимита тарифа: у того ответ с датой следующей тройки.
+    await _person_open(session, user.id)
     if trigger == "try" and not await _has_plan(session, user.id):
         raise AppError("style_nothing_to_build", "Сначала дождись первых мудбордов.", 409)
     await _demo_gate(redis, settings, user)
@@ -206,6 +284,8 @@ async def create(
         trigger=trigger,
         reason=reason,
         status="queued",
+        # Сервис у 80 % потолка: бесплатная ждёт, её пустит крон (`resume_mood_deferred`).
+        step=DEFERRED if deferred else None,
         answers_rev=profile.answers_rev or 0,
     )
     session.add(build)
@@ -260,9 +340,25 @@ def boards_read(storage: StorageProvider, row: MoodBuild) -> list[dict[str, Any]
     return out
 
 
-async def count(session: AsyncSession, build: MoodBuild, w: Window, plan: str) -> None:
-    """Засчитать готовую сборку в окне — один раз на сборку. Условие индекса — литералом:
-    с параметром Postgres на общем плане не узнаёт частичный индекс (урок Нити, tester C-1)."""
+async def count(session: AsyncSession, user: User, build: MoodBuild, w: Window, plan: str) -> None:
+    """Засчитать готовую тройку — один раз на сборку (2–3 из 3; 0–1 сюда не доходит). Первая тройка
+    номера — грант входа (ключ `entry`), дальше — окно тарифа; у бесплатной ещё и в маркере номера.
+    Условие индекса — литералом: с параметром Postgres на общем плане не узнаёт частичный индекс
+    (урок Нити, tester C-1)."""
+    settings = get_settings()
+    entry = not await entry_used(session, user) and await free_grants.claim(
+        session, settings, phone=user.phone, kind="mood"
+    )
+    key = ENTRY_KEY if entry else w.key
+    if not entry and w.plan == "free" and w.phone_used is not None:
+        await free_grants.add_mood_used(
+            session,
+            settings,
+            phone=user.phone,
+            fallback_anchor=w.anchor or user.created_at,
+            now=entitlements.now_utc(),
+            days=w.days,
+        )
     await session.execute(
         pg_insert(FeatureUsage)
         .values(
@@ -271,9 +367,9 @@ async def count(session: AsyncSession, build: MoodBuild, w: Window, plan: str) -
             calls=0,
             ref_id=build.id,
             part=PART,
-            period_key=w.key,
+            period_key=key,
             plan=plan,
-            funding="budget",
+            funding="free" if entry else "budget",
             credits=0,
         )
         .on_conflict_do_nothing(
@@ -329,6 +425,7 @@ async def read(
     return {
         "build_id": build.id,
         "status": build.status,
+        # `deferred` — сервис у потолка, бесплатная ждёт: «нарисую через пару часов, пришлю пуш».
         "step": build.step if build.status in LIVE_STATUSES else None,
         "image_url": url,
         "width": build.width,

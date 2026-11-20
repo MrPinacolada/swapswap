@@ -122,6 +122,19 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
             useMoodLive.getState().push({ buildId: msg.build_id, kind: 'progress', step: msg.step as CollageStep, error: null });
           }
           break;
+        // Мудборд v4: замысел готов (названия трёх) и готов очередной мудборд — экран тройки
+        // перечитывает состояние сразу, не дожидаясь опроса.
+        case 'mood:plan':
+        case 'mood:board':
+          if (typeof msg.build_id === 'number') {
+            useMoodLive.getState().push({
+              buildId: msg.build_id,
+              kind: 'progress',
+              step: msg.type === 'mood:plan' ? 'plan' : 'draw',
+              error: null,
+            });
+          }
+          break;
         case 'mood:ready':
         case 'mood:failed': {
           if (typeof msg.build_id !== 'number') break;
@@ -134,8 +147,8 @@ export function useRealtime({ connect = true }: { connect?: boolean } = {}): voi
           });
           void useStyleTab.getState().refresh();
           const here = navigationRef.getCurrentRoute()?.name;
-          if (here !== 'MoodBuild' && here !== 'MoodResult') {
-            showToast(ready ? 'Мудборд готов' : 'Мудборд не собрался. Ответы сохранены.', {
+          if (here !== 'MoodResult' && here !== 'Onboarding2') {
+            showToast(ready ? 'Мудборды готовы' : 'Мудборды не нарисовались. Ответы сохранены.', {
               variant: 'action',
               onPress: () => navigation.navigate('MoodResult'),
             });

@@ -126,7 +126,9 @@ def _entry_consent(consent: EntryConsentIn | None) -> auth_service.ConsentCaptur
     актуальная версия — иначе `None`, и человек увидит гейт согласия после входа (422 на verify не
     бывает: вход дороже). Одна галка ПД ставит три цели — ПД, гео и передачу за рубеж (владелец
     13.10 и 14.10; риск legal принят владельцем 19.10); в журнале это три отдельных флага, и отзыв
-    каждого отключает своё (`consent_gate`). Хэши документов — серверные."""
+    каждого отключает своё (`consent_gate`). С мудбордом v4 (D-197) та же галка ставит ещё
+    «Примерку на моём фото» и «Моё фото в мудбордах» — той же строкой журнала. Хэши документов —
+    серверные."""
     if consent is None or not (consent.pd and consent.terms):
         return None
     if consent.version != _settings.consent_version:
@@ -141,6 +143,8 @@ def _entry_consent(consent: EntryConsentIn | None) -> auth_service.ConsentCaptur
         platform=consent.platform,
         doc_hash_pp=legal_service.document_hash("privacy"),
         doc_hash_tos=legal_service.document_hash("tos"),
+        tryon=True,
+        mood_face=True,
     )
 
 

@@ -74,7 +74,8 @@ def test_privacy_and_consent_describe_shop_feed_personalisation() -> None:
         assert doc is not None
         assert "Цель 12" in doc.body, slug
         assert "Персонализация ленты магазинов" in doc.body, slug
-    assert legal_service.current_consent_version() == "1.0"
+    # D-197 (мудборд v4): версия поднята до 2.0 — новая цель и получатель.
+    assert legal_service.current_consent_version() == "2.0"
 
 
 def test_v2_documents_name_recipients_and_drop_darom_purposes() -> None:
@@ -93,4 +94,20 @@ def test_v2_documents_name_recipients_and_drop_darom_purposes() -> None:
     assert recsys is not None
     assert "открытие описания" in recsys.body
     assert "«Что учитываю в образах»" in recsys.body
-    assert legal_service.current_consent_version() == "1.0"
+    assert legal_service.current_consent_version() == "2.0"
+
+
+def test_v4_documents_name_openai_and_entry_purposes() -> None:
+    """Мудборд v4, шаг 6 (D-197): Цель 15 — OpenAI, отметка входа включает «Моё фото в мудбордах» и
+    «Примерку на моём фото», отзыв удаляет фото мудбордов; прежнего переключателя нет нигде."""
+    for slug in ("privacy", "pd-consent"):
+        doc = legal_service.get_document(slug)
+        assert doc is not None
+        assert "OpenAI OpCo, LLC (США)" in doc.body, slug
+        assert "«Моё фото в мудбордах»" in doc.body, slug
+        assert "фотографии для мудбордов удаляются" in doc.body, slug
+    for slug in ("privacy", "pd-consent", "oferta", "tos", "community-rules", "recsys"):
+        doc = legal_service.get_document(slug)
+        assert doc is not None
+        assert "Моё фото в коллаже" not in doc.body, slug
+        assert "Моё лицо на коллаже" not in doc.body, slug

@@ -34,19 +34,32 @@ from app.services.weather_score import default_warmth
 #: Версия онбординга 2.0. Старый проход писал 2 (`onboarding_service.ONBOARDING_VERSION`).
 ONBOARDING_VERSION_2_0 = 3
 
-Step = Literal["deck", "photo", "wait", "reveal", "done", "mood", "collage", "nit"]
+Step = Literal[
+    "deck", "photo", "wait", "reveal", "done", "styles", "about", "limits", "boards", "nit"
+]
 STEPS: tuple[Step, ...] = ("deck", "photo", "wait", "reveal", "done")
 #: Переходы, которые вправе сделать клиент (`PUT /onboarding/state`); остальные ставит сервер.
 CLIENT_TRANSITIONS: frozenset[tuple[str, str]] = frozenset({("deck", "photo"), ("photo", "done")})
 
-# ── Вход 3: через мудборд (SPEC-3, шаг 13) ── вопросы анкеты → «Твоё фото» → коллаж (Нить уже
-# подбирает) → Нить с первым образом на ней → «Сегодня». Новые шаги отдаются только клиенту,
-# который попросил версию 3 (`GET /onboarding/state?flow=3`): у сборок без обновления вход упал бы
-# на незнакомом шаге. Прежний вход доживает у тех, кто его начал.
-FLOW_V3 = 3
-STEPS_V3: tuple[Step, ...] = ("mood", "photo", "collage", "nit", "done")
-CLIENT_TRANSITIONS_V3: frozenset[tuple[str, str]] = frozenset(
-    {("mood", "photo"), ("photo", "collage"), ("collage", "nit")}
+# ── Вход v4: мудборд теста 4 (`moodboard-v4-2026-11-18/SPEC.md`, шаг 4) ── 28 стилей → «о себе»
+# → границы → фото (0–3) → мудборды (тройка рисуется, Нить уже подбирает) → Нить с первым образом
+# на ней → «Сегодня». Шаги отдаются только клиенту, который попросил версию 4
+# (`GET /onboarding/state?flow=4`); остальным вход закрыт (`required=false`). Вход 3 убран целиком:
+# кто стоял посреди него, начинает v4 со стилей (ответов старой анкеты нет — шаг 1.5).
+FLOW_V4 = 4
+STEPS_V4: tuple[Step, ...] = ("styles", "about", "limits", "photo", "boards", "nit", "done")
+#: Внутри анкеты — вперёд и назад; от мудбордов назад нельзя: тройка уже рисуется.
+CLIENT_TRANSITIONS_V4: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("styles", "about"),
+        ("about", "limits"),
+        ("limits", "photo"),
+        ("photo", "boards"),
+        ("boards", "nit"),
+        ("about", "styles"),
+        ("limits", "about"),
+        ("photo", "limits"),
+    }
 )
 
 DECK_SIZE = 10
@@ -93,7 +106,7 @@ def state_of(user: User) -> dict[str, Any]:
     raw = dict(user.onboarding_state or {})
     return {
         **raw,
-        "step": raw.get("step", "mood" if raw.get("flow") == FLOW_V3 else "deck"),
+        "step": raw.get("step", "styles" if raw.get("flow") == FLOW_V4 else "deck"),
         "deck_done": bool(raw.get("deck_done", False)),
         "photo_skipped": bool(raw.get("photo_skipped", False)),
         "photo_rejects": int(raw.get("photo_rejects", 0)),
@@ -149,7 +162,7 @@ async def advance(session: AsyncSession, user: User, *, to: str, patch: dict[str
     """Переход клиента (`PUT`): только из таблицы переходов своей версии входа."""
     st = state_of(user)
     frm = st["step"]
-    allowed = CLIENT_TRANSITIONS_V3 if st.get("flow") == FLOW_V3 else CLIENT_TRANSITIONS
+    allowed = CLIENT_TRANSITIONS_V4 if st.get("flow") == FLOW_V4 else CLIENT_TRANSITIONS
     if (frm, to) not in allowed:
         return False
     step_at = datetime.now(UTC).isoformat()
@@ -159,20 +172,31 @@ async def advance(session: AsyncSession, user: User, *, to: str, patch: dict[str
 
 
 def flow_of(user: User) -> int:
-    return FLOW_V3 if state_of(user).get("flow") == FLOW_V3 else 2
+    return FLOW_V4 if state_of(user).get("flow") == FLOW_V4 else 2
 
 
-async def begin_v3(session: AsyncSession, user: User) -> bool:
-    """Клиент входа 3 пришёл: свежий вход переводится на новые шаги. Начатый прежний вход
-    (колода пройдена, образ входа заказан) остаётся прежним. → идёт ли вход 3."""
+#: Ключи состояния прежних входов, которые v4 не наследует: шаг 3 мог оставить ответ Нити и
+#: сборку коллажа, колода — свой состав (они вели бы v4 на чужой ответ).
+_STALE_KEYS: tuple[str, ...] = ("answer_id", "build_id", "want_look", "first_look", "nit_at")
+
+
+async def begin_v4(session: AsyncSession, user: User) -> bool:
+    """Клиент входа v4 пришёл, а вход не пройден: состояние переводится на шаги v4 со стилей —
+    и свежий вход, и начатый прежний (колода, вход 3; владелец 19.11: прошедших старую анкету
+    нет). Пройденный вход не открывается заново. → идёт ли вход v4."""
     st = state_of(user)
-    if st.get("flow") == FLOW_V3:
+    if st.get("flow") == FLOW_V4:
         return True
-    fresh = st["step"] == "deck" and not st["deck_done"] and st["look_id"] is None
-    if not fresh or user.onboarding_version >= ONBOARDING_VERSION_2_0:
+    if user.onboarding_version >= ONBOARDING_VERSION_2_0:
         return False
     now = datetime.now(UTC).isoformat()
-    patch = {"flow": FLOW_V3, "step": "mood", "started_at": st["started_at"] or now, "step_at": now}
+    patch: dict[str, Any] = {
+        "flow": FLOW_V4,
+        "step": "styles",
+        "started_at": st["started_at"] or now,
+        "step_at": now,
+        **{k: None for k in _STALE_KEYS},
+    }
     await merge_state(session, user, patch)
     return True
 

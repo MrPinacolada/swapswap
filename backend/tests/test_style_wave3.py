@@ -1,4 +1,5 @@
-"""SWAP 2.0, волна 3, шаги 2–3 (`14-wave3-spec.md`): мудборд-анкета, расчёт профиля, лупа."""
+"""SWAP 2.0, волна 3, шаги 2–3 (`14-wave3-spec.md`): расчёт профиля из прежней анкеты, лупа, «Что
+учитываю». Ручки самой анкеты сняты шагом 7 мудборда v4 — профиль прошедших её считается так же."""
 
 from __future__ import annotations
 
@@ -134,69 +135,6 @@ async def _lens(uid: int) -> dict[str, object] | None:
     return json.loads(raw) if raw else None
 
 
-async def test_questionnaire_flow(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990094002")
-    h = _auth(uid)
-    st = (await api.get("/style", headers=h)).json()
-    assert st["stage"] == "empty" and st["total"] == 10 and len(st["deck"]) == 10
-    assert st["deck"][0]["img"].startswith("/style/img/board-")
-
-    await api.put("/style/answers", headers=h, json={"boards": {"3": "like", "9": "no"}})
-    st = (await api.put("/style/answers", headers=h, json={"boards": {"11": "like"}})).json()
-    assert st["answers"]["boards"] == {"3": "like", "9": "no", "11": "like"}  # слияние по доске
-    assert st["stage"] == "partial" and st["seen"] == 3 and st["profile"] is None
-
-    # «не хочу» и явные цвета действуют сразу, до «Собрать».
-    await api.put("/style/answers", headers=h, json={"avoid": ["mini"], "colors": ["graphite"]})
-    assert await _lens(uid) == {"families": ["GREY"], "axes": {}, "avoid": ["mini"]}
-
-    r = await api.post("/style/complete", headers=h)
-    assert r.status_code == 200
-    built = r.json()
-    assert built["stage"] == "built" and len(built["profile"]["words"]) == 3
-    assert built["profile"]["avoid"] == [{"key": "mini", "label": "Мини", "detect": "attr"}]
-    lens = await _lens(uid)
-    assert lens is not None and lens["axes"] and lens["avoid"] == ["mini"]
-
-    assert (await api.delete("/style/profile", headers=h)).status_code == 204
-    assert (await api.get("/style", headers=h)).json()["stage"] == "empty"
-    assert await _lens(uid) is None
-
-
-async def test_bad_answers_are_rejected(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990094003")
-    h = _auth(uid)
-    for body in (
-        {"boards": {"99": "like"}},
-        {"words": ["nonsense"]},
-        {"colors": ["rainbow"]},
-        {"animal": "dragon"},
-        {"refine": {"plant": "cactus"}},
-    ):
-        r = await api.put("/style/answers", headers=h, json=body)
-        assert r.status_code == 422, body
-    r = await api.put(
-        "/style/answers", headers=h, json={"words_override": {"1": "пиши на test@mail"}}
-    )
-    assert r.status_code == 422 and r.json()["error"] == "style_bad_word"
-    assert (await api.post("/style/complete", headers=h)).status_code == 409
-
-
-async def test_none_of_these_clears_avoid(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990094004")
-    h = _auth(uid)
-    r = await api.put("/style/answers", headers=h, json={"avoid": ["mini", "none"]})
-    assert r.json()["answers"]["avoid"] == ["none"]
-
-
-async def test_images_are_public_and_immutable(api: httpx.AsyncClient) -> None:
-    name = DICTS.boards[1].img
-    r = await api.get(f"/style/img/{name}")
-    assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
-    assert (await api.get("/style/img/..%2Fextras.json")).status_code == 404
-    assert (await api.get("/style/img/nope.jpg")).status_code == 404
-
-
 # ── «Что учитываю в образах» (4.4) ────────────────────────────────────────────────────────────
 
 
@@ -212,8 +150,10 @@ async def test_explain_has_no_date_and_hides_empty_rows(api: httpx.AsyncClient, 
         assert u is not None
         u.birth_day, u.birth_month, u.birth_year = 5, 11, 1994
         u.sun_sign, u.venus_sign = "scorpio", "libra"
-    await api.put("/style/answers", headers=h, json={"boards": {"3": "like"}, "avoid": ["heels"]})
-    await api.post("/style/complete", headers=h)
+    async with sm() as s, s.begin():
+        await style_service.seed_legacy_profile(
+            s, None, uid, {"boards": {"3": "like"}, "avoid": ["heels"]}
+        )
     got = (await api.get("/style/explain", headers=h)).json()
     assert got["sign"] == "Скорпион, Венера в Весах"
     assert len(got["words"]) == 3 and got["palette"]
@@ -257,60 +197,3 @@ def test_wave3_client_events_are_closed() -> None:
         assert ev in analytics.CLIENT_EVENT_ALLOWLIST and ev in schemas
     rule = schemas["client:mood_meh"].keys["reasons"]
     assert rule.fullmatch("colors,mood") and not rule.fullmatch("colors,scorpio")  # type: ignore[union-attr]
-
-
-async def test_built_profile_offers_word_alternatives(api: httpx.AsyncClient, sm: SM) -> None:
-    uid = await _user(sm, "+79990094006")
-    h = _auth(uid)
-    await api.put(
-        "/style/answers",
-        headers=h,
-        json={"boards": {"3": "like", "11": "like"}, "status": {"3": "me"}, "words": ["gentle"]},
-    )
-    prof = (await api.post("/style/complete", headers=h)).json()["profile"]
-    alts = prof["alternatives"]
-    assert set(alts) == {"1", "2", "3"}
-    for slot, word in zip(("1", "2", "3"), prof["words"], strict=False):
-        assert word not in alts[slot] and len(alts[slot]) <= 5
-    assert alts["1"]  # имена её досок
-
-
-async def test_board_keys_only_from_the_dictionary(api: httpx.AsyncClient, sm: SM) -> None:
-    """Гейты 21.10 (security M-3, L-1): ключи досок и статусов — только номера досок словаря;
-    иначе тысячи ключей копились в JSONB, а «²» или 5000 цифр давали 500."""
-    h = _auth(await _user(sm, "+79990094090"))
-    for body in (
-        {"status": {"100000": "me"}},
-        {"boards": {"\u00b2": "like"}},
-        {"boards": {"1" * 5000: "like"}},
-        {"status": {"999": "me"}},
-    ):
-        r = await api.put("/style/answers", headers=h, json=body)
-        assert r.status_code == 422, (body, r.status_code)
-    ok = await api.put("/style/answers", headers=h, json={"status": {"3": "me"}})
-    assert ok.status_code == 200
-
-
-async def test_plant_and_place_do_not_overwrite_each_other(api: httpx.AsyncClient, sm: SM) -> None:
-    """Гейт tester 21.10 (M-5): «Растение» и «Место» уходят отдельными запросами."""
-    h = _auth(await _user(sm, "+79990094091"))
-    plant = sorted(style_service._KEYS["plants"])[0]
-    place = sorted(style_service._KEYS["places"])[0]
-    await api.put("/style/answers", headers=h, json={"refine": {"plant": plant}})
-    st = (await api.put("/style/answers", headers=h, json={"refine": {"place": [place]}})).json()
-    assert st["answers"]["refine"] == {"plant": plant, "place": [place]}
-
-
-async def test_two_first_answers_at_once_both_land(api: httpx.AsyncClient, sm: SM) -> None:
-    """Гейт tester 21.10 (L-1): первые ответы приходят разом — строка профиля создаётся без
-    гонки на первичном ключе (было 500)."""
-    import asyncio
-
-    h = _auth(await _user(sm, "+79990094092"))
-    a, b = await asyncio.gather(
-        api.put("/style/answers", headers=h, json={"boards": {"3": "like"}}),
-        api.put("/style/answers", headers=h, json={"avoid": ["mini"]}),
-    )
-    assert (a.status_code, b.status_code) == (200, 200)
-    st = (await api.get("/style", headers=h)).json()
-    assert st["answers"]["boards"] == {"3": "like"} and st["answers"]["avoid"] == ["mini"]

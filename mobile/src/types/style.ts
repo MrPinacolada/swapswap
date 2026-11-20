@@ -5,49 +5,6 @@
  */
 import type { ShopProductCard } from './shop';
 
-export type BoardVerdict = 'like' | 'no' | 'unsure';
-export type BoardStatus = 'me' | 'want' | 'pretty';
-/** `not_me` (волна 5) — «Не похожа на себя»: только когда коллаж рисовали с её фото. */
-export type MehReason = 'colors' | 'mood' | 'common' | 'items' | 'not_me' | 'other';
-export type StyleStage = 'empty' | 'partial' | 'built';
-
-export interface StyleRefineIn {
-  plant?: string | null;
-  place?: string[] | null;
-  /** M9 «Своя фраза» (волна 5): до 60 знаков, без контактов и ссылок. */
-  phrase?: string | null;
-}
-
-/** Раздел ответов приходит целиком; доски и статусы сервер сливает по ключу доски. */
-export interface StyleAnswersIn {
-  boards?: Record<string, BoardVerdict>;
-  status?: Record<string, BoardStatus>;
-  words?: string[];
-  avoid?: string[];
-  colors?: string[];
-  animal?: string | null;
-  refine?: StyleRefineIn;
-  reaction?: 'like' | 'meh' | null;
-  meh?: MehReason[];
-  words_override?: Partial<Record<'1' | '2' | '3', string>>;
-}
-
-export interface StyleBoard {
-  n: number;
-  title: string;
-  /** Путь на бэке `/style/img/<имя>?v=<хэш>` — картинка навсегда в кэше. */
-  img: string;
-  /** Первые три цвета паспорта — полоска «Пока вижу …» (M1). */
-  palette?: StylePaletteColor[];
-}
-
-export interface StyleOption {
-  key: string;
-  label: string;
-  img?: string | null;
-  hex?: string | null;
-}
-
 export interface StyleChip {
   key: string;
   label: string;
@@ -58,48 +15,6 @@ export interface StyleChip {
 export interface StylePaletteColor {
   hex: string;
   name: string;
-}
-
-export interface StyleProfile {
-  words: string[];
-  palette: StylePaletteColor[];
-  avoid: StyleChip[];
-  reaction: 'like' | 'meh' | null;
-  /** Плитки слота коллажа до волны 5: её понравившиеся доски. */
-  boards: StyleBoard[];
-  /** M11б «Вместо …»: варианты для каждого из трёх слов. */
-  alternatives?: Partial<Record<'1' | '2' | '3', string[]>>;
-}
-
-export interface StyleAnswers {
-  boards?: Record<string, BoardVerdict>;
-  status?: Record<string, BoardStatus>;
-  words?: string[];
-  avoid?: string[];
-  colors?: string[];
-  animal?: string | null;
-  refine?: StyleRefineIn;
-  reaction?: 'like' | 'meh' | null;
-  meh?: MehReason[];
-  words_override?: Partial<Record<'1' | '2' | '3', string>>;
-}
-
-export interface StyleState {
-  stage: StyleStage;
-  seen: number;
-  total: number;
-  deck: StyleBoard[];
-  refine_deck: StyleBoard[];
-  words: StyleOption[];
-  avoid: StyleChip[];
-  colors: StyleOption[];
-  prefill_colors: string[];
-  animals: StyleOption[];
-  plants: StyleOption[];
-  places: StyleOption[];
-  answers: StyleAnswers;
-  rev: number;
-  profile: StyleProfile | null;
 }
 
 /** «Что учитываю в образах» (10г). Пустое — строка не показывается. Даты рождения нет никогда. */
@@ -136,13 +51,10 @@ export interface StyleTasteRow {
   words: string[];
 }
 
-export interface StyleShopRow {
-  items: ShopProductCard[];
-}
-
 // ── Коллаж мудборда (волна 5, `21-wave5-spec.md`) ──────────────────────────────────────────────
 
-export type CollageTrigger = 'first' | 'rebuild' | 'meh' | 'refine';
+/** `try` — «Ещё три направления» (текст 2 теста 4) после готовой тройки. */
+export type CollageTrigger = 'first' | 'rebuild' | 'meh' | 'refine' | 'try';
 export type CollageReason =
   | 'colors'
   | 'mood'
@@ -156,7 +68,8 @@ export type CollageReason =
   | 'face'
   | 'no_face';
 export type CollageStatus = 'queued' | 'building' | 'done' | 'failed';
-export type CollageStep = 'prompt' | 'draw' | 'check';
+/** `deferred` — сервис у потолка, бесплатная ждёт: «нарисую через пару часов». */
+export type CollageStep = 'prompt' | 'plan' | 'draw' | 'check' | 'deferred';
 
 /** Одна сборка коллажа. Зеркало `StyleCollageRead`. */
 export interface StyleCollage {
@@ -175,6 +88,10 @@ export interface StyleCollage {
   /** Ответы поменялись после сборки — «Нарисовать заново?». */
   stale: boolean;
   has_prev: boolean;
+  /** v4: тройка мудбордов по порядку (пусто у прежних коллажей). */
+  boards: MoodBoard[];
+  /** v4: вердикт по каждому её фото — `ok` / `not_alone` / `minor` / `no_face` / `no_figure` / `unclear`. */
+  photos: Partial<Record<Mood4Slot, string>>;
   /** `unavailable`, `timeout`, `quality`, `busy`, `enqueue`, … — экран M12. */
   error: string | null;
   gen_left: number | null;
@@ -304,4 +221,92 @@ export interface TryonSaved {
   /** Та же вещь на той же фигуре уже примерена или примеряется (26.10): без списания и без нового
    *  образа. */
   reused?: boolean;
+}
+
+// ── Анкета «Твой мудборд» v4 (тест 4) ────────────────────────────────────────────────────────
+// Зеркало `StyleV4*` в `backend/app/schemas/style.py` — менять парой.
+
+/** Мудборд тройки: название и строка — из замысла, картинка — когда готов. */
+export interface MoodBoard {
+  n: number;
+  status: 'pending' | 'done' | 'failed';
+  title: string | null;
+  line: string | null;
+  image_url: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+export type Mood4Slot = 'face1' | 'face2' | 'body';
+export type Mood4React = 'yes' | 'try' | 'mood' | 'part' | 'no';
+export type Mood4Mark = 'yes' | 'no';
+
+export interface Mood4Style {
+  id: string;
+  /** Из 14 ядровых: показываются первыми. */
+  core: boolean;
+  name: string;
+  words: string[];
+  pal: string[];
+  /** Картинка «четыре образа» ~1000×520. */
+  img: string;
+}
+
+export interface Mood4Question {
+  id: string;
+  text: string;
+  /** 1 — один ответ, 2 — до двух. */
+  max: number;
+  options: string[];
+}
+
+export interface Mood4Catalog {
+  react: { key: Mood4React; label: string }[];
+  styles: Mood4Style[];
+  questions: Mood4Question[];
+  lengths: string[];
+  heel: string[];
+  metal: string[];
+  colors: { name: string; hex: string }[];
+}
+
+export interface Mood4Limits {
+  skirt: string[];
+  dress: string[];
+  heel: string[];
+  metal: string[];
+  cwant: string[];
+  cno: string[];
+  noOwn: string;
+  height: number | null;
+}
+
+export interface Mood4Answers {
+  order: string[];
+  r: Record<string, Mood4React>;
+  tok: Record<string, Record<string, Mood4Mark>>;
+  q: Record<string, string[]>;
+  open: string;
+  lim: Mood4Limits;
+}
+
+/** `GET /style/v4`. */
+export interface Mood4State {
+  catalog: Mood4Catalog;
+  answers: Mood4Answers;
+  next_style: string | null;
+  styles_done: boolean;
+  rev: number;
+  /** Её фото для мудбордов — подписанные ссылки на 10 минут. */
+  photos: Partial<Record<Mood4Slot, string>>;
+}
+
+/** `PUT /style/v4/answers`: только изменённое; `null` снимает ответ или отметку. */
+export interface Mood4Patch {
+  order?: string[];
+  r?: Record<string, Mood4React | null>;
+  tok?: Record<string, Record<string, Mood4Mark | null>>;
+  q?: Record<string, string[]>;
+  open?: string;
+  lim?: Partial<Mood4Limits>;
 }

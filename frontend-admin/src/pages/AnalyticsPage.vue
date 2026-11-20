@@ -321,6 +321,22 @@ function ratioPct(num: number, den: number): string {
             </div>
           </Section>
         </div>
+        <div class="two-col">
+          <Section
+            title="Вход v4: мудборд"
+            :meta="`${funnels.data.days} дн · по людям`"
+            explain="Сколько людей прошли каждый шаг анкеты входа до конца: стили, «о себе», границы, фото, мудборды, Нить. Возвраты назад внутри анкеты не считаются. «Из них с фото» — часть дошедших до мудбордов."
+          >
+            <FunnelBars :stages="funnels.data.entry_v4" />
+          </Section>
+          <Section
+            title="Мостик к вещам"
+            :meta="`${funnels.data.days} дн · вещи замысла`"
+            explain="Каждая вещь из замысла мудбордов, для которой Нить искала товар: нашлась среди сохранённого, по вкусу или не нашлась (тогда в образе её нет)."
+          >
+            <FunnelBars :stages="funnels.data.bridge" />
+          </Section>
+        </div>
       </template>
     </AsyncBlock>
   </div>

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.api.deps import (
     ActiveUser,
     BodyCheckDep,
+    MoodBuildEnqueueDep,
     OnboardingTryonEnqueueDep,
     RedisDep,
     SessionDep,
@@ -40,21 +41,18 @@ from app.schemas.onboarding2 import (
     OnboardingTryonOut,
     PhotoAcceptIn,
     PhotoCheckOut,
-    PhotoMarksIn,
 )
 from app.services import (
     analytics,
-    auth_service,
     body_photo,
     consent_gate,
     free_grants,
-    legal_service,
     look_service,
     onboarding2_service,
     onboarding3,
-    render_cache,
     shop_features,
     shop_service,
+    style_service,
 )
 from app.services.autopost.wording import CATEGORY_SINGULAR
 from app.services.storage import StorageProvider, storage_key
@@ -108,84 +106,50 @@ async def get_state(
     user: ActiveUser, session: SessionDep, redis: RedisDep, storage: StorageDep, flow: int = 2
 ) -> OnboardingStateOut:
     """Шаг входа плюс выведенное из данных. Опрашивается во время примерки (страховка к сокету),
-    поэтому окно 40 в минуту. `flow=3` — клиент входа через мудборд (SPEC-3): свежий вход
-    переводится на новые шаги; без параметра шаги прежние."""
+    поэтому окно 40 в минуту. `flow=4` — клиент входа v4 (мудборд теста 4): непройденный вход
+    переводится на его шаги. Клиент без `flow=4` (старый JS до OTA) получает `required=false`
+    (шаг 4.3: прежние входы закрыты)."""
     await enforce(redis, [Window(f"rl:onb2:state:{user.id}", 40, 60)])
-    if flow == onboarding2_service.FLOW_V3 and onboarding2_service.flow_of(user) != flow:
-        if await onboarding2_service.begin_v3(session, user):
+    v4 = onboarding2_service.FLOW_V4
+    if flow == v4 and onboarding2_service.flow_of(user) != v4:
+        if await onboarding2_service.begin_v4(session, user):
             await session.commit()
     st = onboarding2_service.state_of(user)
-    if st.get("flow") == onboarding2_service.FLOW_V3:
-        if flow != onboarding2_service.FLOW_V3:
-            # Сборка без входа 3 (OTA ещё не применилась): шаги ей незнакомы — закрываем вход.
-            return OnboardingStateOut(
-                required=False,
-                step="done",
-                deck_done=True,
-                photo_skipped=True,
-                hearts=0,
-                has_body_photo=onboarding2_service.has_body_photo(user),
-                city=user.city,
-                fit_done=True,
-                birth_done=True,
-                started_at=st["started_at"],
-                tryon=None,
-                poll_after_ms=None,
-            )
+    if flow != v4 or st.get("flow") != v4:
         return OnboardingStateOut(
-            required=onboarding2_service.required(user, get_settings()),
-            step=st["step"],
-            flow=onboarding2_service.FLOW_V3,
-            deck_done=False,
-            photo_skipped=st["photo_skipped"],
+            required=False,
+            step="done",
+            deck_done=True,
+            photo_skipped=True,
             hearts=0,
             has_body_photo=onboarding2_service.has_body_photo(user),
             city=user.city,
-            fit_done=any(
-                v is not None
-                for v in (user.figure, user.height_cm, user.size_top, user.size_bottom)
-            ),
+            fit_done=True,
             birth_done=True,
             started_at=st["started_at"],
             tryon=None,
             poll_after_ms=None,
-            answer_id=st.get("answer_id"),
-            build_id=st.get("build_id"),
-            first_look=st.get("first_look"),
         )
-    hearts = await onboarding2_service.hearted(session, user.id, st["deck_ids"])
-    look = await onboarding2_service.onboarding_look(session, user.id)
-    tryon = await _tryon_out(session, storage, look, st) if look is not None else None
-    # `wait → reveal` выводится, а не пишется: воркер в состояние входа не пишет (§2.1), а конечный
-    # статус примерки и есть «раскрытие». `reveal → done` ставит `POST /onboarding/complete`.
-    # Сбой с правом на повтор — ещё ожидание: повтор ставит экран «Пока примеряю» (§2.4 п. 7).
-    step = st["step"]
-    # Видео в работе — ещё ожидание: раскрытие ждёт видео (владелец 26.10), и после перезапуска
-    # приложения вход возвращается на экран ожидания, а не на раскрытие без видео.
-    video_pending = look is not None and look.video_state in ("queued", "rendering")
-    if (
-        step == "wait"
-        and look is not None
-        and _status(look) in _TERMINAL
-        and not _can_retry(look)
-        and not video_pending
-    ):
-        step = "reveal"
     return OnboardingStateOut(
         required=onboarding2_service.required(user, get_settings()),
-        step=step,
-        deck_done=st["deck_done"],
+        step=st["step"],
+        flow=v4,
+        deck_done=False,
         photo_skipped=st["photo_skipped"],
-        hearts=len(hearts),
+        hearts=0,
         has_body_photo=onboarding2_service.has_body_photo(user),
         city=user.city,
         fit_done=any(
             v is not None for v in (user.figure, user.height_cm, user.size_top, user.size_bottom)
         ),
-        birth_done=user.birth_month is not None or user.sun_sign is not None,
+        birth_done=True,
         started_at=st["started_at"],
-        tryon=tryon,
-        poll_after_ms=_poll_after(look),
+        tryon=None,
+        poll_after_ms=None,
+        answer_id=st.get("answer_id"),
+        build_id=st.get("build_id"),
+        first_look=st.get("first_look"),
+        build_error=st.get("build_error"),
     )
 
 
@@ -241,9 +205,11 @@ async def put_state(
     storage: StorageDep,
     enqueue_answer: StylistAnswerEnqueueDep,
     enqueue_tryon: TryonSavedEnqueueDep,
+    enqueue_build: MoodBuildEnqueueDep,
 ) -> Response:
-    """Переходы клиента: колода пройдена или «Потом» на фото; во входе 3 — вопросы пройдены,
-    фото решено (`collage`), коллаж просмотрен или пропущен (`nit`). Остальные — 409."""
+    """Переходы клиента. Вход v4: шаги анкеты вперёд и назад (дальше стилей — только когда
+    отвечены все 28), `photo → boards` ставит тройку входа, `boards → nit` — Нить. Прежний вход:
+    колода пройдена или «Потом» на фото. Остальные — 409."""
     # Лок входа и свежее состояние: воркер мудборда дописывает `answer_id`/`build_id` под этим же
     # локом, а переход пишет состояние целиком — без лока он их затирал (security 17.11, L-1).
     await onboarding2_service.lock(session, user.id)
@@ -254,18 +220,37 @@ async def put_state(
     if body.photo_skipped is not None:
         patch["photo_skipped"] = body.photo_skipped
     before = onboarding2_service.state_of(user)
+    v4 = before.get("flow") == onboarding2_service.FLOW_V4
+    if v4 and (before["step"], body.step) == ("styles", "about"):
+        answers = await style_service.state_v4(session, storage, user.id)
+        if not answers.styles_done:
+            raise AppError("styles_incomplete", "Ответь на все стили.", 409)
     if not await onboarding2_service.advance(session, user, to=body.step, patch=patch):
         raise AppError("onboarding_step", "Этот шаг уже пройден.", 409)
     answer_to_enqueue: int | None = None
     answer_ready = False
-    if before.get("flow") == onboarding2_service.FLOW_V3:
-        done = "skipped" if body.photo_skipped and before["step"] == "photo" else "done"
-        onboarding3.emit_step(session, user, before["step"], done, before.get("step_at"))
+    build_to_enqueue: int | None = None
+    if v4:
+        outcome = "done"
+        extra: dict[str, int] | None = None
+        steps = onboarding2_service.STEPS_V4
+        if before["step"] in steps and body.step in steps:
+            if steps.index(body.step) < steps.index(before["step"]):
+                outcome = "back"
+        if before["step"] == "styles" and outcome == "done":
+            extra = await _styles_counts(session, storage, user.id)
+        if before["step"] == "photo" and body.step == "boards":
+            outcome = "photos" if body.with_photos else "no_photos"
+            extra = {"refs": len((await style_service.state_v4(session, storage, user.id)).photos)}
+            build_to_enqueue = await _entry_build(session, redis, user, body.with_photos is True)
+        onboarding3.emit_step(session, user, before["step"], outcome, before.get("step_at"), extra)
         if body.step == "nit":
             answer_to_enqueue, answer_ready = await onboarding3.go_nit(
                 session, get_settings(), user
             )
     await session.commit()
+    if build_to_enqueue is not None:
+        await _enqueue_build(sm, enqueue_build, user, build_to_enqueue)
     if answer_to_enqueue is not None:
         await enqueue_answer(answer_to_enqueue)
     if answer_ready:
@@ -275,58 +260,64 @@ async def put_state(
     return Response(status_code=204)
 
 
-@router.post("/photo-marks", status_code=204, response_class=Response)
-async def photo_marks(
-    body: PhotoMarksIn,
-    user: ActiveUser,
-    session: SessionDep,
-    sm: SessionmakerDep,
-    redis: RedisDep,
-    storage: StorageDep,
-) -> Response:
-    """Отметки «Твоё фото» (SPEC-3, шаг 13; юр-гейт 17.11): раздельные согласия со строкой журнала
-    и версией текста. Обе отметки требуют своего фото (у готовой фигуры лица нет, а согласие на
-    примерку на несуществующем фото бессмысленно) — проверка до записи, чтобы 409 не оставлял
-    половину согласий. Своё фото с двумя пустыми отметками ни для чего не нужно — удаляется
-    (минимизация, ст. 5 ч. 5 152-ФЗ; повторный юр-гейт 17.11)."""
-    await enforce(redis, [Window(f"rl:onb3:marks:{user.id}", 10, 60)])
-    if onboarding2_service.flow_of(user) != onboarding2_service.FLOW_V3:
-        # Только экран входа 3: у прошедших прежний вход своё фото работает без отметки, и пустые
-        # отметки удалили бы его (security 17.11, L-6).
-        raise AppError("onboarding_step", "Этот шаг уже пройден.", 409)
-    own = onboarding2_service.has_body_photo(user)
-    if (body.tryon or body.face) and not own:
-        raise AppError("photo_marks_no_photo", "Для отметок нужно твоё фото.", 409)
-    doc_hash = legal_service.document_hash("privacy")
-    if body.tryon:
-        await auth_service.grant_tryon_consent(
-            sm, user_id=user.id, platform=body.platform, doc_hash_pp=doc_hash
-        )
-    elif user.tryon_consent:
-        # Сняла отметку при повторном показе экрана — это отзыв (security 17.11, M-2).
-        await auth_service.revoke_tryon_consent(
-            sm, user_id=user.id, platform=body.platform, doc_hash_pp=doc_hash
-        )
-    if own and not body.tryon and not body.face:
-        old, objects = await body_photo.forget_own(session, user=user)
-        await session.commit()
-        await render_cache.drop_objects(storage, objects)
-        await body_photo.drop_own_photo(storage, old)
-    if body.face or user.mood_face_consent is True:
-        from app.services.mood import builds as mood_builds
-        from app.services.mood import consts as mood_consts
+async def _styles_counts(session: Any, storage: Any, user_id: int) -> dict[str, int]:
+    """Шаг 8: сколько стилей каждого ответа и сколько слов «да»/«нет» — без самих стилей и слов."""
+    a = (await style_service.state_v4(session, storage, user_id)).answers
+    verdicts = list((a.get("r") or {}).values())
+    marks = [v for m in (a.get("tok") or {}).values() for v in (m or {}).values()]
+    out = {f"r_{k}": verdicts.count(k) for k in ("yes", "try", "mood", "part", "no")}
+    out["w_yes"] = marks.count("yes")
+    out["w_no"] = marks.count("no")
+    return out
 
-        revoked = await auth_service.set_mood_face_consent(
-            sm,
-            user_id=user.id,
-            granted=body.face,
-            version=mood_consts.FACE_CONSENT_V,
-            platform=body.platform,
-            doc_hash_pp=doc_hash,
-        )
-        if revoked:
-            await mood_builds.queue_delete_requests(redis, revoked)
-    return Response(status_code=204)
+
+async def _entry_build(session: Any, redis: Any, user: User, with_photos: bool) -> int | None:
+    """Тройка входа (шаг 4.1). Не встала (сервис на паузе, лимит, выключено) — причина в состояние:
+    экран мудбордов сразу говорит «Не получилось», Нить отвечает по анкете. → id для очереди."""
+    from app.services.mood import builds as mood_builds
+    from app.services.mood import consts as mood_consts
+    from app.services.mood.provider import make_provider
+
+    settings = get_settings()
+    error: str | None = None
+    build_id: int | None = None
+    if not settings.mood_collage_enabled:
+        error = "disabled"
+    elif make_provider(settings) is None:
+        error = "mood_unavailable"
+    else:
+        try:
+            build, created = await mood_builds.create(
+                session,
+                redis,
+                settings,
+                user,
+                req_id=f"onb4-{user.id}",
+                trigger="first",
+                # Флаг в сборке: «без фото» — воркер не берёт её фото, даже если они загружены.
+                reason=None if with_photos else mood_consts.NO_PHOTOS,
+            )
+            # Отложенную (сервис у потолка, шаг 5.4) пустит крон, сюда в очередь не ставим.
+            build_id = build.id if created and build.step != mood_builds.DEFERRED else None
+            await onboarding2_service.merge_state(session, user, {"build_id": build.id})
+        except AppError as exc:
+            error = exc.error
+    await onboarding2_service.merge_state(session, user, {"build_error": error})
+    return build_id
+
+
+async def _enqueue_build(sm: Any, enqueue: Any, user: User, build_id: int) -> None:
+    """Очередь лежит — сборка не повиснет «в работе»: `failed(enqueue)`, вход идёт дальше к Нити."""
+    from app.models.new_accent import MoodBuild
+
+    try:
+        await enqueue(build_id)
+    except Exception:  # noqa: BLE001
+        async with sm() as s, s.begin():
+            row = await s.get(MoodBuild, build_id, with_for_update=True)
+            if row is not None and row.status == "queued":
+                row.status = "failed"
+                row.error = "enqueue"
 
 
 @router.get("/deck", response_model=list[OnboardingDeckCard])
@@ -500,8 +491,8 @@ async def start_tryon(
     отдаём его (или ставим повтор после сбоя, не больше двух, без нового гранта)."""
     settings = get_settings()
     await enforce(redis, [Window(f"rl:onb2:tryon:{user.id}", 10, 60)])
-    if onboarding2_service.flow_of(user) == onboarding2_service.FLOW_V3:
-        # У входа 3 первый образ ставит сервер после ответа Нити (security 17.11, M-1).
+    if onboarding2_service.flow_of(user) == onboarding2_service.FLOW_V4:
+        # У входа v4 первый образ ставит сервер после ответа Нити (security 17.11, M-1).
         raise AppError("onboarding_step", "Этот шаг уже пройден.", 409)
     await onboarding2_service.lock(session, user.id)
     st = onboarding2_service.state_of(user)

@@ -19,12 +19,11 @@ import { ShopLookScreen } from '../screens/shop/ShopLookScreen';
 import { ShopProduct2Screen } from '../screens/shop2/ShopProduct2Screen';
 import { AllLooks2Screen } from '../screens/wardrobe2/AllLooks2Screen';
 import { LookCard2Screen } from '../screens/wardrobe2/LookCard2Screen';
-import { MoodResultScreen } from '../screens/style/MoodResultScreen';
-import { MoodBuildScreen } from '../screens/style/MoodBuildScreen';
-import { MoodConsentScreen } from '../screens/style/MoodConsentScreen';
 import { AccessScreen } from '../screens/access/AccessScreen';
+import { Mood4BoardsScreen } from '../screens/mood4/Mood4BoardsScreen';
+import { Mood4PhotosScreen } from '../screens/mood4/Mood4PhotosScreen';
+import { Mood4Screen } from '../screens/mood4/Mood4Screen';
 import { MoodShareScreen } from '../screens/style/MoodShareScreen';
-import { MoodScreen } from '../screens/style/MoodScreen';
 import { StarsBoundaryScreen } from '../screens/style/StarsBoundaryScreen';
 import { StarsCardScreen } from '../screens/style/StarsCardScreen';
 import { StarsDateScreen } from '../screens/style/StarsDateScreen';
@@ -116,13 +115,11 @@ export function RootNavigator() {
           {/* Волна 4: Нить — переписка и образ крупно. */}
           <Stack.Screen name="Stylist" component={StylistScreen} />
           <Stack.Screen name="StylistLook" component={StylistLookScreen} />
-          {/* Мудборд: колода и вопросы (жест назад выключен — свайп по колоде), результат. */}
-          <Stack.Screen name="Mood" component={MoodScreen} options={{ gestureEnabled: false }} />
-          <Stack.Screen name="MoodResult" component={MoodResultScreen} />
-          {/* Волна 5: коллаж — согласие на её фото, сборка, картинка для сторис. Жест назад у сборки
-              выключен: «Потом» объясняет, что сборка идёт дальше. */}
-          <Stack.Screen name="MoodConsent" component={MoodConsentScreen} />
-          <Stack.Screen name="MoodBuild" component={MoodBuildScreen} options={{ gestureEnabled: false }} />
+          {/* Мудборд v4: анкета (жест назад выключен — свайп по картинке стиля), тройка, фото. */}
+          <Stack.Screen name="Mood" component={Mood4Screen} options={{ gestureEnabled: false }} />
+          <Stack.Screen name="MoodResult" component={Mood4BoardsScreen} />
+          <Stack.Screen name="MoodPhotos" component={Mood4PhotosScreen} />
+          {/* Картинка для сторис (карта знака). */}
           <Stack.Screen name="MoodShare" component={MoodShareScreen} />
           {/* Волна 6: доступ на 30 дней. На iOS Metro берёт `AccessScreen.ios.tsx` (бот), касса в
               iOS-бандл не попадает. */}

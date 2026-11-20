@@ -47,6 +47,10 @@ class ConsentCapture:
     platform: str | None
     doc_hash_pp: str | None
     doc_hash_tos: str | None
+    #: Мудборд v4, шаг 6 (D-197): галка ПД включает и «Примерку на моём фото», и «Моё фото в
+    #: мудбордах». `None` — форма этих целей не несёт (клиент 0.1.x): в журнал идёт текущее.
+    tryon: bool | None = None
+    mood_face: bool | None = None
 
 
 async def get_or_create_user(
@@ -275,9 +279,28 @@ async def write_consent(
     """Тело `submit_consent` в открытой транзакции вызывающего (волна 1, §1.1: запись согласия с
     экрана номера идёт одной транзакцией с созданием пользователя). Возвращает ключи кадров кэша
     рендера, которые вызывающий удаляет после commit (при отзыве трансграничного согласия)."""
+    from app.services.mood import consts as mood_consts
+
     # Лок строки до журнала: параллельный `consents.set_purpose` не разведёт строку и флаги
-    # (security L9 волны 7). Строки ещё может не быть — её создают в этой же транзакции.
-    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    # (security L9 волны 7). Строку создают раньше в этой же транзакции (вход) или она есть.
+    cur = (
+        await session.execute(
+            select(User.phone, User.tryon_consent, User.mood_face_consent, User.telegram_consent)
+            .where(User.id == user_id)
+            .with_for_update()
+        )
+    ).one_or_none()
+    tryon = bool(cur and cur.tryon_consent) or capture.tryon is True
+    mood_face = cur.mood_face_consent if cur is not None else None
+    # D-197: галка даёт фото в мудбордах, кроме явного «без моего фото» раньше (его не
+    # перебиваем) и демо-логина сторов (там мудборды только без фото).
+    face_granted = (
+        capture.mood_face is True
+        and mood_face is not False
+        and not consent_gate.is_demo_phone(cur.phone if cur is not None else None)
+    )
+    if face_granted:
+        mood_face = True
     now = datetime.now(UTC)
     session.add(
         UserConsent(
@@ -292,6 +315,11 @@ async def write_consent(
             push_transborder=capture.trans_border,
             age18=capture.age18,
             tos=capture.tos,
+            # Остальные цели строка несёт как есть: иначе журнал «отзывал» бы их молча.
+            tryon=tryon,
+            telegram=bool(cur and cur.telegram_consent),
+            mood_face=mood_face is True,
+            mood_face_v=mood_consts.FACE_CONSENT_V if face_granted else None,
             doc_hash_pp=capture.doc_hash_pp,
             doc_hash_tos=capture.doc_hash_tos,
             platform=capture.platform,
@@ -305,6 +333,8 @@ async def write_consent(
             consent_version=capture.version,
             trans_border_consent=capture.trans_border,
             geo_consent=capture.geo_pd,
+            tryon_consent=tryon,
+            mood_face_consent=mood_face,
             # Отзыв гео этой же формой стирает и её координаты, как `set_purpose` (security M2).
             **({} if capture.geo_pd else {"lat": None, "lon": None}),
         )

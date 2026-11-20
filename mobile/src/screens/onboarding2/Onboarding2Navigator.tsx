@@ -1,30 +1,15 @@
 /**
- * Вход SWAP 2.0 своим стеком (`08-wave1-spec.md` §2, §6): колода → фото → «Пока примеряю» →
- * раскрытие. Возобновление — по шагу сервера: человек возвращается туда, где остановился, с
- * любого устройства. Жест назад выключен: «Потом» на каждом шаге ведёт только вперёд.
+ * Вход в приложение: анкета «Твой мудборд» v4 (SPEC мудборда v4, шаг 7). Шаг держит сервер
+ * (`GET /onboarding/state?flow=4`), человек возвращается туда, где остановился, с любого
+ * устройства. Прежние входы (колода 2.0, вход 3) сервер переводит на анкету, их экранов больше нет.
  */
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '../../components/ui/Button';
-import type { Onboarding2ParamList } from '../../navigation/types';
 import { useOnboarding2 } from '../../store/onboarding2';
 import { color, font } from '../../theme';
-import { OnbDeckScreen } from './OnbDeckScreen';
-import { OnbPhotoScreen } from './OnbPhotoScreen';
-import { OnbRevealScreen } from './OnbRevealScreen';
-import { OnbWaitScreen } from './OnbWaitScreen';
-import { Onboarding3Stack } from '../onboarding3/Onboarding3Stack';
-
-const Stack = createNativeStackNavigator<Onboarding2ParamList>();
-
-const ROUTE_OF: Record<'deck' | 'photo' | 'wait' | 'reveal', keyof Onboarding2ParamList> = {
-  deck: 'OnbDeck',
-  photo: 'OnbPhoto',
-  wait: 'OnbWait',
-  reveal: 'OnbReveal',
-};
+import { Onboarding4 } from '../mood4/Onboarding4';
 
 export function Onboarding2Navigator() {
   const state = useOnboarding2((s) => s.state);
@@ -36,7 +21,7 @@ export function Onboarding2Navigator() {
     void refresh();
   }, [refresh]);
 
-  // Шаг `done` с открытым входом (фото отложено на другом устройстве) — закрываем вход здесь.
+  // Шаг `done` с открытым входом (закончен на другом устройстве) — закрываем вход здесь.
   const step = state?.step ?? null;
   const [finishFailed, setFinishFailed] = useState(false);
   const closeDone = useCallback(() => {
@@ -69,20 +54,7 @@ export function Onboarding2Navigator() {
     );
   }
 
-  // Вход 3 через мудборд (SPEC-3): свой стек; начатый прежний вход доживает здесь.
-  if (state.flow === 3) return <Onboarding3Stack step={state.step} />;
-
-  return (
-    <Stack.Navigator
-      initialRouteName={ROUTE_OF[state.step as 'deck' | 'photo' | 'wait' | 'reveal'] ?? 'OnbDeck'}
-      screenOptions={{ headerShown: false, gestureEnabled: false, animation: 'fade' }}
-    >
-      <Stack.Screen name="OnbDeck" component={OnbDeckScreen} />
-      <Stack.Screen name="OnbPhoto" component={OnbPhotoScreen} />
-      <Stack.Screen name="OnbWait" component={OnbWaitScreen} />
-      <Stack.Screen name="OnbReveal" component={OnbRevealScreen} />
-    </Stack.Navigator>
-  );
+  return <Onboarding4 step={state.step} />;
 }
 
 const styles = StyleSheet.create({

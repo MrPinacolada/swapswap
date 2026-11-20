@@ -94,7 +94,6 @@ describe('каждый переход на экран товара несёт so
         .map((n) => /source(?::\s*'([a-z]+)')?/.exec(n.params)?.[1] ?? '<переменная>');
     expect(sourceOf(join('screens', 'shop', 'ShopLookScreen.tsx'))).toEqual(['look', 'look']);
     expect(sourceOf(join('screens', 'stylist', 'StylistLookScreen.tsx'))).toEqual(['stylist']);
-    expect(sourceOf(join('screens', 'style', 'MoodResultScreen.tsx'))).toEqual(['mood']);
     expect(sourceOf(join('lib', 'pushRuntime.ts'))).toEqual(['push']);
   });
 

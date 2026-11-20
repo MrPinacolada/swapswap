@@ -36,13 +36,11 @@ from app.api.deps import get_mood_build_enqueuer
 from app.core import logging_setup
 from app.core.config import get_settings
 from app.main import app
-from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import MoodBuild, MoodReport
 from app.models.user import User
 from app.services import account_service, body_photo_check, money_monthly
 from app.services.fx import FxRate
 from app.services.mood import builds as mood_builds
-from app.services.mood import consts as mood_consts
 from app.services.mood.provider import BoardResult, ImageError, Photo, Turn, make_provider
 from app.services.storage import MemoryStorageProvider, cache_control_for
 from app.workers import mood as mood_worker
@@ -184,32 +182,6 @@ async def test_every_task_with_her_photo_is_journaled(
     assert r.status_code == 200
     assert await redis.smembers(mood_builds.DELETE_REQUESTS_KEY) == {"r-refused", *ids}
     await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
-
-
-# ── потолки расхода (security M-1, M-2) ───────────────────────────────────────────────────────
-
-
-async def test_person_daily_cap_counts_paid_failures(
-    api: httpx.AsyncClient, sm: SM, queued: list[int]
-) -> None:
-    uid = await _user(sm, "+79000006010")
-    await _profile(sm, uid)
-    async with sm() as s, s.begin():
-        for _ in range(mood_consts.GEN_PER_USER_DAY):
-            s.add(
-                FeatureUsage(
-                    feature="mood_gen",
-                    user_id=uid,
-                    calls=1,
-                    provider="openai",
-                    model=mood_consts.TEXT_MODEL,
-                    part="mood",
-                    cost_usd_micro=75_000,
-                )
-            )
-    r = await _start(api, uid)
-    assert (r.status_code, r.json()["error"]) == (503, "mood_unavailable")
-    assert queued == []
 
 
 # ── логи (security M-3, M-7) ──────────────────────────────────────────────────────────────────

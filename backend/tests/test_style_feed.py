@@ -23,7 +23,6 @@ from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user import User
-from app.schemas.style import StyleAnswersIn
 from app.services import shop_service, style_feed, style_service
 from app.services.autopost import zodiac
 from app.services.shop_service import FeedFilters
@@ -163,7 +162,7 @@ async def test_empty_lens_is_cached_and_a_save_wins_over_a_stale_fill(sm: SM) ->
             assert await style_service.lens_for(s, r, uid) is None
         assert await r.get(style_service.lens_key(uid)) == "null"  # без профиля — в кэше
         async with sm() as s, s.begin():
-            await style_service.save_answers(s, r, uid, StyleAnswersIn(avoid=["mini"]))
+            await style_service.seed_legacy_profile(s, r, uid, {"avoid": ["mini"]})
         # Дозапись из чтения не перезаписывает свежую лупу (NX).
         await style_service._write_lens(r, uid, None, fill=True)
         async with sm() as s:
@@ -322,23 +321,6 @@ async def test_return_hidden_unhides_and_keeps_the_journal(sm: SM, api: object) 
             select(func.count()).select_from(ShopSwipeLeft).where(ShopSwipeLeft.user_id == uid)
         )
     assert n == 2  # строки целы: отказ остаётся во вкусе, вернулась только видимость
-
-
-async def test_mood_shop_row_two_tiles_without_her_avoid(sm: SM, api: object) -> None:
-    import httpx
-
-    from app.core.security import create_access_token
-
-    assert isinstance(api, httpx.AsyncClient)
-    store, uid = await _setup(sm)
-    mini = await _product(sm, store, "Платье мини", "DRESSES_X", text_length="SHORT")
-    midi = await _product(sm, store, "Платье миди", "DRESSES_X", text_length="MIDI")
-    top = await _product(sm, store, "Топ графит", feed_color="GREY")
-    h = {"Authorization": f"Bearer {create_access_token(uid)}"}
-    await api.put("/style/answers", headers=h, json={"avoid": ["mini"]})
-    got = [it["id"] for it in (await api.get("/style/shop", headers=h)).json()["items"]]
-    assert got == [midi, top]  # по вещи из группы, мини — фильтром
-    assert mini not in got
 
 
 async def test_sign_feed_through_the_api(sm: SM, api: object) -> None:

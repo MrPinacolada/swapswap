@@ -23,7 +23,6 @@ import { haptics } from '../../lib/haptics';
 import { shareImageFile } from '../../lib/nativeSharing';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
-import { useStyleTab } from '../../store/styleTab';
 import { useToast } from '../../store/toast';
 import { font, space, type as textStyle } from '../../theme';
 import type { StyleShare } from '../../types/style';
@@ -45,8 +44,8 @@ export function MoodShareScreen() {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const stars = kind === 'stars';
-  const style = useStyleTab((s) => s.style);
-  const palette = stars ? [] : (style?.profile?.palette ?? []).map((c) => c.hex);
+  // Палитра фона — у карты знака своя; мудборды v4 картинкой не делятся (пока).
+  const palette: string[] = [];
 
   useEffect(() => {
     let alive = true;

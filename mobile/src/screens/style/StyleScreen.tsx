@@ -3,9 +3,9 @@
  * `StyleDone`, `StyleDoneBottom`): мудборд, звёзды и третьей — роза Нити (волна 4, 6.4; холст v95
  * `StyleNitUnread`). Внизу всегда строка «Что учитываю в образах ›».
  *
- * Мудборд: пусто (10) → «Собрать · 4 минуты»; не дошла (10б) → «N из 10 досок просмотрено»,
- * «Продолжить · осталось M»; собран (10а) → слот коллажа (до волны 5 — её доски), три слова,
- * палитра. Звёзды: знака нет → «Указать знак»; есть → ночная карточка с её вещами и «Открыть ›».
+ * Мудборд v4 (SPEC мудборда v4, шаг 7): анкета не пройдена → «Пройти · 6 минут» или «Продолжить»
+ * с числом отвеченных стилей; рисуется → «Рисую три мудборда»; готово → «Мои мудборды», последняя
+ * тройка, «Открыть ›» (там «Ещё три направления» и «Изменить ответы»). Звёзды: знака нет → «Указать знак»; есть → ночная карточка с её вещами и «Открыть ›».
  */
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -16,19 +16,17 @@ import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } fr
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { apiUrl } from '../../api/client';
 import { NIGHT } from '../../components/onboarding2/Wheel';
 import { Img } from '../../components/ui/Img';
-import { isLive } from '../../lib/moodCollage';
 import { track } from '../../lib/telemetry';
-import { moodProgress } from '../../lib/moodProgress';
 import { hasUnread, roseQuote } from '../../lib/stylist';
 import { glyphOf } from '../../lib/zodiac';
 import type { RootStackParamList } from '../../navigation/types';
+import { useMood4 } from '../../store/mood4';
 import { useStyleTab } from '../../store/styleTab';
 import { useStylist } from '../../store/stylist';
 import { color, font } from '../../theme';
-import type { StarsCard, StyleState } from '../../types/style';
+import type { MoodBoard, StarsCard } from '../../types/style';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 const PAPER = '#F3EEE7';
@@ -39,31 +37,36 @@ export function StyleScreen() {
   // Данные — из общего стора: прогреты на входе в приложение и лежат на телефоне, поэтому вкладка
   // не перещёлкивает «пусто» → «собран» на глазах (владелец 21.10). На каждом заходе — тихое
   // обновление: анкету и знак меняют соседние экраны.
-  const style = useStyleTab((s) => s.style);
   const stars = useStyleTab((s) => s.stars);
   const collage = useStyleTab((s) => s.collage);
-  // Волна 5: коллаж рисуется (10в) — карточка «Рисую» с «Смотреть»; готов — картинка вместо досок.
-  const live = collage && collage !== 'off' && isLive(collage.collage) ? collage.collage : null;
-  const done = collage && collage !== 'off' && collage.collage?.status === 'done' ? collage.collage.image_url : null;
+  const quiz = useMood4((s) => s.state);
+  const c = collage && collage !== 'off' ? collage.collage : null;
+  const drawing = c != null && (c.status === 'queued' || c.status === 'building');
+  const boards = c?.status === 'done' ? (c.boards ?? []).filter((b) => b.status === 'done' && b.image_url) : [];
   // Первый запуск без связи и без кэша — не вечные заглушки, а «Повторить» (гейт tester 21.10, L-9).
   const [failed, setFailed] = useState(false);
   const reload = useCallback(() => {
     void useStyleTab
       .getState()
       .refresh()
-      .then(() => setFailed(useStyleTab.getState().style == null));
+      .then(() => setFailed(useStyleTab.getState().collage == null && useMood4.getState().state == null));
   }, []);
-  useFocusEffect(reload);
+  useFocusEffect(
+    useCallback(() => {
+      reload();
+      void useMood4.getState().load();
+    }, [reload]),
+  );
 
-  const openMood = () => {
-    if (style?.stage === 'built') nav.navigate('MoodResult');
-    else {
-      if (style?.stage === 'partial') track('client:mood_resume', {});
-      nav.navigate('Mood');
-    }
+  const answered = quiz ? Object.keys(quiz.answers.r).length : 0;
+  const total = quiz?.catalog.styles.length || 28;
+  const stylesDone = quiz?.styles_done ?? false;
+  const openQuiz = () => {
+    if (answered > 0 && !stylesDone) track('client:mood_resume', {});
+    nav.navigate('Mood');
   };
 
-  const built = style?.stage === 'built' && style.profile != null;
+  const built = boards.length > 0;
   const sub = built && stars !== 'none' && stars != null ? 'Мудборд и знак учтены в образах' : 'Из чего собираю образы';
 
   return (
@@ -77,19 +80,21 @@ export function StyleScreen() {
       </Text>
       <Text style={styles.sub}>{sub}</Text>
 
-      {style == null && failed ? (
+      {quiz == null && c == null && failed ? (
         <Pressable onPress={reload} accessibilityRole="button" style={styles.retry}>
           <Text style={styles.retryText}>Не загрузилось · Повторить</Text>
         </Pressable>
       ) : null}
-      {style == null ? (
+      {quiz == null && collage == null ? (
         <Placeholder variant="mood" />
-      ) : live ? (
-        <MoodCard state={style} drawing onOpen={() => nav.navigate('MoodBuild', { buildId: live.build_id })} />
+      ) : drawing ? (
+        <MoodCard drawing onOpen={() => nav.navigate('MoodResult')} />
       ) : built ? (
-        <MoodBuilt state={style} image={done} onOpen={openMood} />
+        <MoodBuilt boards={boards} onOpen={() => nav.navigate('MoodResult')} />
+      ) : stylesDone ? (
+        <MoodCard ready onOpen={() => nav.navigate('MoodResult')} />
       ) : (
-        <MoodCard state={style} onOpen={openMood} />
+        <MoodCard answered={answered} total={total} onOpen={openQuiz} />
       )}
 
       {stars == null ? (
@@ -179,31 +184,37 @@ function Placeholder({ variant }: { variant: 'mood' | 'night' }) {
   );
 }
 
+const FAN_IMGS = [
+  require('../../../assets/mood4/n1.jpg'),
+  require('../../../assets/mood4/n2.jpg'),
+  require('../../../assets/mood4/n3.jpg'),
+];
+
 function MoodCard({
-  state,
   onOpen,
   drawing = false,
+  ready = false,
+  answered = 0,
+  total = 28,
 }: {
-  state: StyleState | null;
   onOpen: () => void;
-  /** 10в: коллаж рисуется — «Рисую твой мудборд», «Смотреть», без полоски шагов. */
+  /** Тройка рисуется — «Рисую три мудборда», «Смотреть». */
   drawing?: boolean;
+  /** Анкета пройдена, тройки ещё нет — «Нарисовать». */
+  ready?: boolean;
+  answered?: number;
+  total?: number;
 }) {
-  const partial = !drawing && state?.stage === 'partial';
-  // Общий счёт по всем шагам: доски и вопросы после них (владелец 21.10).
-  const prog = state ? moodProgress(state) : null;
-  const left = prog ? Math.max(0, prog.total - prog.done) : 0;
-  const share = prog && prog.total ? prog.done / prog.total : 0;
-  const ready = partial && prog?.next == null;
-  const fan = state?.deck.slice(0, 3) ?? [];
+  const partial = !drawing && !ready && answered > 0;
+  const share = total ? answered / total : 0;
   return (
     <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.mood, pressed && styles.pressed]}>
-      {fan.map((b, i) => (
+      {FAN_IMGS.map((src, i) => (
         <View
-          key={b.n}
+          key={i}
           style={[styles.fan, { left: 196 + i * 35, top: 26 - i * 8, transform: [{ rotate: `${FAN_TILT[i]}deg` }] }]}
         >
-          <Img uri={apiUrl(b.img)} style={styles.fanImg} contentFit="cover" contentPosition="top" />
+          <Image source={src} style={styles.fanImg} contentFit="cover" />
         </View>
       ))}
       <View style={styles.fanFade} pointerEvents="none" />
@@ -213,12 +224,12 @@ function MoodCard({
         </View>
         <Text style={styles.moodText}>
           {drawing
-            ? 'Рисую твой мудборд. Пришлю, когда будет готов.'
-            : partial
-              ? ready
-                ? 'Всё отвечено. Осталось собрать.'
-                : `Пройдено ${prog?.done ?? 0} из ${prog?.total ?? 0} шагов. Ответы сохранены.`
-              : '10 досок свайпом и пара вопросов. Нарисую твой коллаж.'}
+            ? 'Рисую три мудборда. Пришлю, когда будут готовы.'
+            : ready
+              ? 'Ответы есть. Нарисую три мудборда.'
+              : partial
+                ? `Отвечено ${answered} из ${total} стилей. Ответы сохранены.`
+                : '28 стилей и пара вопросов. Нарисую три мудборда.'}
         </Text>
         {partial ? (
           <View style={styles.track}>
@@ -227,7 +238,7 @@ function MoodCard({
         ) : null}
         <View style={styles.darkBtn}>
           <Text style={styles.darkBtnText}>
-            {drawing ? 'Смотреть' : ready ? 'Собрать' : partial ? `Продолжить · осталось ${left}` : 'Собрать · 4 минуты'}
+            {drawing ? 'Смотреть' : ready ? 'Нарисовать' : partial ? 'Продолжить' : 'Пройти · 6 минут'}
           </Text>
         </View>
       </View>
@@ -235,35 +246,24 @@ function MoodCard({
   );
 }
 
-function MoodBuilt({ state, image, onOpen }: { state: StyleState; image: string | null; onOpen: () => void }) {
-  const profile = state.profile!;
-  const boards = profile.boards.slice(0, 3);
+/** «Мои мудборды»: последняя тройка вертикальными карточками 4:5 и «Открыть ›». */
+function MoodBuilt({ boards, onOpen }: { boards: MoodBoard[]; onOpen: () => void }) {
   return (
     <View style={styles.builtWrap}>
-      {/* Слот коллажа: нарисованный коллаж (волна 5), до него — её понравившиеся доски. */}
+      <Text style={styles.builtTitle}>Мои мудборды</Text>
       <Pressable
         onPress={onOpen}
         accessibilityRole="button"
-        accessibilityLabel="Открыть мудборд"
-        style={[styles.collage, image != null && styles.collageImage]}
+        accessibilityLabel="Открыть мудборды"
+        style={styles.boardsRow}
       >
-        {image ? (
-          <Img uri={image} style={styles.tileFull} contentFit="cover" />
-        ) : boards[0] ? (
-          <Img uri={apiUrl(boards[0].img)} style={boards.length > 1 ? styles.tileBig : styles.tileFull} contentFit="cover" />
-        ) : null}
-        {boards.length > 1 ? (
-          <View style={styles.tileCol}>
-            {boards.slice(1).map((b) => (
-              <Img key={b.n} uri={apiUrl(b.img)} style={styles.tileSmall} contentFit="cover" />
-            ))}
-          </View>
-        ) : null}
+        {boards.slice(0, 3).map((b) => (
+          <Img key={b.n} uri={b.image_url} style={styles.boardThumb} contentFit="cover" />
+        ))}
       </Pressable>
-      {/* «изменить» и точки палитры владелец 21.10 убрал: слова — и сразу «Открыть мудборд». */}
-      <Text style={styles.words}>{profile.words.join(' · ')}</Text>
+      {boards[0]?.title ? <Text style={styles.words}>{boards.map((b) => b.title).filter(Boolean).join(' · ')}</Text> : null}
       <Pressable onPress={onOpen} accessibilityRole="button" style={({ pressed }) => [styles.lightBtn, pressed && styles.pressed]}>
-        <Text style={styles.lightBtnText}>Открыть мудборд ›</Text>
+        <Text style={styles.lightBtnText}>Открыть мудборды ›</Text>
       </Pressable>
     </View>
   );
@@ -408,8 +408,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   darkBtnText: { fontFamily: font.semibold, fontSize: 15, color: '#ffffff' },
-  // Мудборд собран
-  builtWrap: { marginTop: 16 },
+  // Мудборды готовы
+  builtWrap: { marginTop: 20 },
+  builtTitle: { fontFamily: font.display, fontSize: 22, lineHeight: 26, letterSpacing: -0.4, color: color.ink },
+  boardsRow: { marginTop: 12, flexDirection: 'row', gap: 8 },
+  boardThumb: { flex: 1, aspectRatio: 4 / 5, borderRadius: 12, backgroundColor: color.surfaceSunk },
   collage: {
     flexDirection: 'row',
     gap: 8,

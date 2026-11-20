@@ -42,10 +42,13 @@ class OnboardingStatePatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    #: Вход 3 (SPEC-3, шаг 13): ещё `collage` (после «Твоё фото») и `nit` (после коллажа).
-    step: Literal["photo", "done", "collage", "nit"]
+    #: Вход v4 (мудборд теста 4): шаги анкеты вперёд и назад, `boards` (после фото — ставит тройку)
+    #: и `nit` (после мудбордов).
+    step: Literal["photo", "done", "styles", "about", "limits", "boards", "nit"]
     deck_done: bool | None = None
     photo_skipped: bool | None = None
+    #: `photo → boards`: «Нарисовать с моими фото» (`true`) или «без фото» (`false`).
+    with_photos: bool | None = None
 
 
 class OnboardingTryonOut(BaseModel):
@@ -66,14 +69,19 @@ class OnboardingTryonOut(BaseModel):
 
 class OnboardingStateOut(BaseModel):
     required: bool
-    step: Literal["deck", "photo", "wait", "reveal", "done", "mood", "collage", "nit"]
-    #: Версия входа: 3 — через мудборд (SPEC-3), только клиенту, который о ней спросил.
+    step: Literal[
+        "deck", "photo", "wait", "reveal", "done", "styles", "about", "limits", "boards", "nit"
+    ]
+    #: Версия входа: 4 — мудборд теста 4, только клиенту, который о ней спросил.
     flow: int = 2
-    #: Вход 3: ответ Нити по мудборду (читается из треда), сборка коллажа и исход первого образа
+    #: Вход v4: ответ Нити по мудбордам (читается из треда), сборка тройки и исход первого образа
     #: (`started` | `grant_used` | `daily_cap` | `no_figure` | `failed`).
     answer_id: int | None = None
     build_id: int | None = None
     first_look: str | None = None
+    #: Тройку входа поставить не удалось (`mood_unavailable`, `mood_gen_limit`, `disabled`, …):
+    #: экран мудбордов сразу «Не получилось», Нить отвечает по анкете.
+    build_error: str | None = None
     deck_done: bool
     photo_skipped: bool
     #: Сколько карточек колоды отмечено сердцем.

@@ -4,7 +4,7 @@ import { getConsentVersion, getLegalDocuments } from '../api/legal';
 
 /** Fallback when the legal API is unreachable at the consent gate. The backend rejects a
  * stale value with `consent_version_mismatch`; we prefer the live version (see `loadVersion`). */
-const FALLBACK_VERSION = '1.0'; // TODO: drop once the legal API is reliably reachable pre-login.
+const FALLBACK_VERSION = '2.0'; // TODO: drop once the legal API is reliably reachable pre-login.
 
 /** The five consent flags the user toggled on the gate, submitted to POST /users/me/consent
  * after login (B-08). `age18` is required-to-proceed; `geo_pd` / `trans_border` are optional

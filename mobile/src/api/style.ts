@@ -1,49 +1,23 @@
 import type {
+  Mood4Patch,
+  Mood4Slot,
+  Mood4State,
   MoodReportReason,
   StarsCard,
   StarsPreview,
-  StyleAnswersIn,
   StyleCollage,
   StyleCollageIn,
   StyleCollageState,
   StyleExplain,
   StyleShare,
-  StyleShopRow,
-  StyleState,
   TryonSaved,
   TryonSavedIn,
 } from '../types/style';
 import type { Birth } from '../types/onboarding';
-import type { User } from '../types/user';
-import { api } from './client';
-
-/** Вкладка «Стиль» (волна 3): всё за флагом 2.0 на бэке, посеву закрыто. */
-export function getStyle(): Promise<StyleState> {
-  return api<StyleState>('/style');
-}
-
-/** Ответы пакетом на каждом шаге; доски и статусы сервер сливает по ключу доски. */
-export function putStyleAnswers(body: StyleAnswersIn): Promise<StyleState> {
-  return api<StyleState>('/style/answers', { method: 'PUT', body: JSON.stringify(body) });
-}
-
-/** «Собрать мудборд». Повтор — пересборка по тем же ответам. */
-export function completeStyle(): Promise<StyleState> {
-  return api<StyleState>('/style/complete', { method: 'POST' });
-}
-
-/** «Сбросить мудборд»: ответы и профиль стираются целиком. */
-export function resetStyle(): Promise<void> {
-  return api<void>('/style/profile', { method: 'DELETE' });
-}
+import { api, apiForm } from './client';
 
 export function getStyleExplain(): Promise<StyleExplain> {
   return api<StyleExplain>('/style/explain');
-}
-
-/** «Вещи в твоём направлении · из магазинов ›» на результате мудборда. */
-export function getStyleShop(): Promise<StyleShopRow> {
-  return api<StyleShopRow>('/style/shop');
 }
 
 /** «Убрать» у «Из разговоров с Нитью» (волна 4, 7.5): сказанное Нити уходит из подбора;
@@ -56,6 +30,34 @@ export function deleteNitPrefs(axis?: string, value?: string): Promise<void> {
 /** «Вернуть скрытое»: все скрытия в магазинах кончаются сейчас. */
 export function unhideAllShop(): Promise<void> {
   return api<void>('/shop/hidden', { method: 'DELETE' });
+}
+
+// ── Анкета v4 (тест 4) ────────────────────────────────────────────────────────────────────────
+
+/** Каталог 28 стилей, вопросов и границ + её ответы и фото мудбордов. */
+export function getMood4(): Promise<Mood4State> {
+  return api<Mood4State>('/style/v4');
+}
+
+/** Частичное сохранение шага. 422 `style_v4_invalid` — значение не из каталога. */
+export function putMood4Answers(body: Mood4Patch): Promise<Mood4State> {
+  return api<Mood4State>('/style/v4/answers', { method: 'PUT', body: JSON.stringify(body) });
+}
+
+/** Её фото в слот. 403 `consent_required` — выключено «Моё фото в мудбордах», `demo_body_photo` —
+ *  демо-аккаунт сторов. Потолок ожидания — по размеру файла (вызывающий знает его заранее). */
+export function putMood4Photo(
+  slot: Mood4Slot,
+  photo: { uri: string; name: string; type: string },
+  timeoutMs: number,
+): Promise<Mood4State> {
+  const form = new FormData();
+  form.append('photo', photo as unknown as Blob);
+  return apiForm<Mood4State>(`/style/v4/photos/${slot}`, form, false, timeoutMs);
+}
+
+export function deleteMood4Photo(slot: Mood4Slot): Promise<Mood4State> {
+  return api<Mood4State>(`/style/v4/photos/${slot}`, { method: 'DELETE' });
 }
 
 // ── Коллаж мудборда (волна 5) ─────────────────────────────────────────────────────────────────
@@ -72,14 +74,6 @@ export function startCollage(body: StyleCollageIn): Promise<StyleCollage> {
   return api<StyleCollage>('/style/collage', { method: 'POST', body: JSON.stringify(body) });
 }
 
-/** «Вернуть прежний»: без генерации и без счёта. 404 — прежнего нет. */
-export function restoreCollage(reqId: string): Promise<StyleCollage> {
-  return api<StyleCollage>('/style/collage/restore', {
-    method: 'POST',
-    body: JSON.stringify({ req_id: reqId, trigger: 'refine' }),
-  });
-}
-
 /** Картинка для сторис. 409 `mood_nothing_to_share` — коллажа ещё нет. */
 export function shareStyle(kind: 'mood' | 'stars'): Promise<StyleShare> {
   return api<StyleShare>('/style/share', { method: 'POST', body: JSON.stringify({ kind }) });
@@ -89,16 +83,6 @@ export function reportCollage(buildId: number, reason: MoodReportReason, comment
   return api<void>('/style/collage/report', {
     method: 'POST',
     body: JSON.stringify({ build_id: buildId, reason, comment: comment || null }),
-  });
-}
-
-/** Согласие «её фото с лицом → коллаж» (M10⁰, переключатель на M11, профиль → согласия).
- *  `granted` требует `onlyMe` (галочка «На фото я одна»), иначе 422 `mood_face_only_me`.
- *  Демо-аккаунт сторов — 403 `mood_face_demo`. */
-export function setMoodFaceConsent(granted: boolean, onlyMe: boolean, platform?: string | null): Promise<User> {
-  return api<User>('/users/me/mood-face-consent', {
-    method: 'POST',
-    body: JSON.stringify({ granted, only_me: onlyMe, platform: platform ?? null }),
   });
 }
 

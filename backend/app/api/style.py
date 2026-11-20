@@ -1,8 +1,6 @@
-"""Вкладка «Стиль»: мудборд-анкета и профиль (SWAP 2.0, волна 3, `14-wave3-spec.md` шаги 2–3).
-
-Ручки анкеты — за флагом 2.0, посеву закрыто префиксом `/style`. Картинки досок, животных,
-растений и мест — отдельным публичным роутером: в них нет ничего личного, а `expo-image` не обязан
-слать токен. Имя файла сверяется со списком, путь наружу из папки не строится.
+"""Вкладка «Стиль»: анкета мудборда v4, тройка мудбордов и профиль (SWAP 2.0, волна 3; мудборд v4,
+`docs/research/moodboard-v4-2026-11-18/SPEC.md`). Прежняя анкета (доски, слова, растение, место) и
+её картинки сняты на шаге 7 мудборда v4.
 
 Ответы анкеты — ПД обычной категории: в аналитику не уходят (события без содержимого ответов)."""
 
@@ -10,9 +8,9 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 
 from app.api.deps import (
     ActiveUser,
@@ -28,19 +26,16 @@ from app.core.ratelimit import RateLimited, Window, enforce_fixed
 from app.models.new_accent import MoodBuild
 from app.schemas.style import (
     MoodReportIn,
-    StyleAnswersIn,
     StyleCollageIn,
     StyleCollageRead,
     StyleCollageStateRead,
     StyleExplainRead,
-    StyleRead,
     StyleShareIn,
     StyleShareRead,
-    StyleShopRead,
     StyleV4AnswersIn,
     StyleV4Read,
 )
-from app.services import ops_notify, style_service
+from app.services import body_photo, consent_gate, ops_notify, style_service
 from app.services.mood import builds as mood_builds
 from app.services.mood import share as mood_share
 from app.services.mood.provider import make_provider as make_mood_provider
@@ -49,7 +44,6 @@ from app.services.stylist import memory as stylist_memory
 _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/style", tags=["style"])
-images = APIRouter(prefix="/style", tags=["style"])
 
 
 async def _limit(redis: RedisDep, user_id: int) -> None:
@@ -63,25 +57,56 @@ async def _limit(redis: RedisDep, user_id: int) -> None:
         _log.warning("style rate-limit skipped: Valkey unavailable")
 
 
-@router.get("", response_model=StyleRead)
-async def get_style(user: ActiveUser, session: SessionDep) -> StyleRead:
-    return await style_service.state(session, user.id)
-
-
-@router.put("/answers", response_model=StyleRead)
-async def put_answers(
-    body: StyleAnswersIn, user: ActiveUser, session: SessionDep, redis: RedisDep
-) -> StyleRead:
-    await _limit(redis, user.id)
-    out = await style_service.save_answers(session, redis, user.id, body)
-    await session.commit()
-    return out
-
-
 @router.get("/v4", response_model=StyleV4Read)
 async def get_style_v4(user: ActiveUser, session: SessionDep, storage: StorageDep) -> StyleV4Read:
     """Анкета v4 (тест 4): каталог 28 стилей, вопросов и границ + её ответы и куда вернуть."""
     return await style_service.state_v4(session, storage, user.id)
+
+
+# POST, не PUT: мобильный аплоад multipart идёт через XHR `apiForm`, у него только POST.
+@router.post("/v4/photos/{slot}", response_model=StyleV4Read)
+async def put_photo_v4(
+    slot: str,
+    user: ActiveUser,
+    session: SessionDep,
+    redis: RedisDep,
+    storage: StorageDep,
+    photo: Annotated[UploadFile, File()],
+) -> StyleV4Read:
+    """Её фото в слот мудборда (`face1`, `face2`, `body`; шаг 4.1). Отдельной проверки нет: годится
+    ли фото, решает модель на шаге замысла. Только при согласии на фото в мудбордах; демо-аккаунту
+    сторов своё фото закрыто (условие 19.10)."""
+    if consent_gate.is_demo_2_0(user):
+        raise AppError("demo_body_photo", "В демо-аккаунте мудборды без фото.", 403)
+    if not consent_gate.foreign_allowed(user, "mood_face"):
+        raise AppError("consent_required", "Нужно согласие на фото в мудбордах.", 403)
+    try:
+        await enforce_fixed(redis, [Window(f"rl:style-photo:{user.id}", 20, 3600)])
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001
+        _log.warning("style photo rate-limit skipped: Valkey unavailable")
+    data, content_type, ext = await body_photo.read_photo(photo, get_settings())
+    old = await style_service.put_photo_v4(session, storage, user.id, slot, data, content_type, ext)
+    out = await style_service.state_v4(session, storage, user.id)
+    await session.commit()
+    if old:
+        with contextlib.suppress(Exception):
+            await storage.delete(old)
+    return out
+
+
+@router.delete("/v4/photos/{slot}", response_model=StyleV4Read)
+async def delete_photo_v4(
+    slot: str, user: ActiveUser, session: SessionDep, storage: StorageDep
+) -> StyleV4Read:
+    old = await style_service.drop_photo_v4(session, user.id, slot)
+    out = await style_service.state_v4(session, storage, user.id)
+    await session.commit()
+    if old:
+        with contextlib.suppress(Exception):
+            await storage.delete(old)
+    return out
 
 
 @router.put("/v4/answers", response_model=StyleV4Read)
@@ -94,16 +119,6 @@ async def put_answers_v4(
 ) -> StyleV4Read:
     await _limit(redis, user.id)
     out = await style_service.save_v4(session, redis, storage, user.id, body)
-    await session.commit()
-    return out
-
-
-@router.post("/complete", response_model=StyleRead)
-async def complete(user: ActiveUser, session: SessionDep, redis: RedisDep) -> StyleRead:
-    """«Собрать мудборд»: профиль начинает действовать в подборе (с завтрашнего утра — образ на
-    сегодня не пересобирается). Повтор — пересборка по тем же ответам."""
-    await _limit(redis, user.id)
-    out = await style_service.complete(session, redis, user.id)
     await session.commit()
     return out
 
@@ -133,21 +148,6 @@ async def drop_nit_one(
     await session.commit()
     await style_service.forget(redis, user.id)
     return Response(status_code=204)
-
-
-@router.get("/shop", response_model=StyleShopRead)
-async def shop_row(
-    user: ActiveUser, session: SessionDep, redis: RedisDep, storage: StorageDep
-) -> StyleShopRead:
-    """«Вещи в твоём направлении · из магазинов ›» на результате мудборда (3.3). До 12 добора
-    каталога на вызов — под своим потолком (security 21.10, M-2), best-effort как у карты знака."""
-    try:
-        await enforce_fixed(redis, [Window(f"rl:style-shop:{user.id}", 30, 60)])
-    except RateLimited:
-        raise
-    except Exception:  # noqa: BLE001 — упавший Valkey строку не роняет
-        _log.warning("style shop rate limit unavailable", exc_info=True)
-    return await style_service.shop_row(session, redis, storage, user)
 
 
 @router.delete("/profile", status_code=204, response_class=Response)
@@ -227,6 +227,8 @@ async def collage_start(
     if not created:
         response.status_code = status.HTTP_200_OK
         return read
+    if build.step == mood_builds.DEFERRED:
+        return read  # сервис у потолка: пустит крон, когда расход спадёт (шаг 5.4)
     try:
         await enqueue(build.id)
     except Exception:  # noqa: BLE001 — очередь лежит: сборка не повиснет «в работе»
@@ -315,13 +317,3 @@ async def report_collage(
             payload={"report_id": report_id, "reason": body.reason},
         )
     return Response(status_code=204)
-
-
-@images.get("/img/{name}", include_in_schema=False)
-async def style_image(name: str) -> FileResponse:
-    if name not in style_service.IMAGES:
-        raise AppError("not_found", "Не найдено.", 404)
-    return FileResponse(
-        style_service.IMG_DIR / name,
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-    )

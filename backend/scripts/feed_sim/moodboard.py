@@ -1,6 +1,7 @@
 """Мудборд за персону (волна 3, подстройка `STYLE_FEED_*`, владелец 21.10).
 
-Персона проходит анкету через настоящие ручки `/style/*`, а ответы берутся из её скрытого вкуса —
+Персона «проходит» прежнюю анкету (профиль тем же расчётом, ручки сняты шагом 7 мудборда v4), а
+ответы берутся из её скрытого вкуса —
 той же правды, по которой считаются метрики. Доска для неё — это совпадение осей доски (стиль,
 силуэт, посадка, длина, материал, принт) и её палитры с её вкусом, плюс шум: живой человек
 отвечает неточно, и «пока не знаю» бывает часто. Цвета — её любимые семьи, «не хочу» — только то,
@@ -91,27 +92,26 @@ def answer(p: Persona, deck: list[int], rng: random.Random) -> dict[str, Any]:
     return out
 
 
-async def apply(client: Any, token: str, answers: dict[str, Any]) -> dict[str, Any]:
-    """Анкета и «Собрать» через настоящие ручки; → лупа профиля (для отчёта)."""
-    h = {"Authorization": f"Bearer {token}"}
-    r = await client.put("/style/answers", json=answers, headers=h)
-    r.raise_for_status()
-    r = await client.post("/style/complete", headers=h)
-    r.raise_for_status()
-    prof = r.json().get("profile") or {}
+async def apply(sm: Any, user_id: int, answers: dict[str, Any]) -> dict[str, Any]:
+    """Профиль из ответов — тем же расчётом, что у прошедших прежнюю анкету (её ручки сняты шагом 7
+    мудборда v4); → лупа профиля (для отчёта)."""
+    from app.services import style_service
+
+    async with sm() as session, session.begin():
+        row = await style_service.seed_legacy_profile(session, None, user_id, answers)
+        words = list(row.words or [])
     return {
         "liked": sum(1 for v in answers["boards"].values() if v == "like"),
         "no": sum(1 for v in answers["boards"].values() if v == "no"),
         "colors": answers.get("colors", []),
         "avoid": answers.get("avoid", []),
-        "words": prof.get("words", []),
+        "words": words,
     }
 
 
-async def deck(client: Any, token: str) -> list[int]:
-    r = await client.get("/style", headers={"Authorization": f"Bearer {token}"})
-    r.raise_for_status()
-    return [int(b["n"]) for b in r.json()["deck"]]
+def deck() -> list[int]:
+    """Доски первой колоды прежней анкеты — из словаря."""
+    return list(DICTS.first)
 
 
 def random_sign(rng: random.Random) -> str:

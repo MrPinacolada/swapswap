@@ -41,14 +41,14 @@ export function tryonsLeft(f: Features | null): number | null {
 export type AccessParams = {
   trigger: OfferTrigger;
   photo?: string | null;
-  /** Когда откроется следующая пересборка мудборда: покажем на экране, а не на кнопке. */
+  /** Когда откроется следующая тройка мудбордов: покажем на экране, а не на кнопке. */
   until?: string | null;
 };
 
 /** Pro на потолке, продавать нечего (D-189): что сказать. iOS — тостом, Android — заголовком. */
 export function ceilingLine(trigger: OfferTrigger, until?: string | null): string | null {
   if (trigger === 'stylist') return 'Нить ответит завтра';
-  if (trigger === 'mood') return until ? `Следующая пересборка ${formatDayMonth(until)}` : 'Пересборки этой недели уже нарисованы';
+  if (trigger === 'mood') return until ? `Следующие мудборды ${formatDayMonth(until)}` : 'Мудборды этой недели уже нарисованы';
   return null;
 }
 

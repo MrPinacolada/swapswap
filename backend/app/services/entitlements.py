@@ -74,14 +74,15 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         stylist_answers=5,
         video_per_period=0,
         mood_rebuild_days=90,
-        # Первый коллаж и одна перерисовка за 90 дней (владелец 04.11, D-189), было 3.
-        mood_builds_per_window=2,
+        # Мудборд v4 (шаг 5.2, владелец 18.11): тройка входа — грант номера (`free_grants`, вид
+        # `mood`), сверх неё одна пересборка за 90 дней от первой регистрации номера.
+        mood_builds_per_window=1,
         daily_look_cap=3,
         queue_priority=False,
     ),
     # 05 v5.3: Basic 399 ₽ — 20 образ (≈ 10 новых пар) + 4 резерв новых вещей + 8 (4 примерки),
     # Нить 60 (61-й коротко). Видео недели у Basic нет (владелец 26.10: «каждую неделю только у
-    # pro»). Мудборд — 1 пересборка в неделю (владелец 23.10, было 5 за период).
+    # pro»). Мудборд — ниже, по v4.
     "basic": PlanLimits(
         look_credits=20,
         new_item_credits=4,
@@ -90,13 +91,14 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         # 15 в сутки (владелец 15.11.2026): бесплатно 5, и платный не должен получать меньше.
         stylist_answers=15,
         video_per_period=0,
-        mood_rebuild_days=7,
-        mood_builds_per_window=1,
+        # Мудборд v4 (шаг 5.3, владелец 18.11): 2 тройки за 30 дней доступа (было 1 в неделю).
+        mood_rebuild_days=30,
+        mood_builds_per_window=2,
         daily_look_cap=3,
         queue_priority=False,
     ),
     # 05 v5.3: Pro 699 ₽ — 32 + 4 + 20 (10 примерок), Нить без потолка, видео каждую субботу.
-    # Мудборд — 3 пересборки в неделю (владелец 23.10, было 5). Очередь рендера первой с тарифа
+    # Мудборд — ниже, по v4. Очередь рендера первой с тарифа
     # снята 26.10 (в коде её нет), признак остаётся выключенным.
     "pro": PlanLimits(
         look_credits=32,
@@ -105,8 +107,9 @@ LIMITS: Final[dict[str, PlanLimits]] = {
         tryon_sign_credits=0,
         stylist_answers=None,
         video_per_period=5,
+        # Мудборд v4 (шаг 5.3, владелец 18.11): 2 тройки в неделю (было 3 пересборки).
         mood_rebuild_days=7,
-        mood_builds_per_window=3,
+        mood_builds_per_window=2,
         daily_look_cap=3,
         queue_priority=False,
     ),

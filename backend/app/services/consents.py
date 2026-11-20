@@ -13,7 +13,8 @@
 - `geo`: автоопределение города; сразу стираются `users.lat/lon` (security M-4) и точки вещей;
 - `telegram`: бот (код входа, уведомления, тарифы на iOS); привязка → `DISABLED`, `chat_id` остаётся
   как аудит;
-- `mood_face`: коллаж с её лицом; задачи Higgsfield — в просьбы об удалении.
+- `mood_face`: мудборды с её фото; сразу удаляются её фото мудборда (D-197), прежние задачи
+  Higgsfield — в просьбы об удалении.
 
 «Примерка на моём фото» — не цель: это «есть её фото» (решение владельца 23.10), выключается
 `DELETE /wardrobe/model`.
@@ -102,6 +103,7 @@ async def set_purpose(
     doc_hash_pp: str | None = None,
 ) -> Effects:
     """Выдать (`on=True`) или отозвать цель. Повтор того же состояния — без строки журнала."""
+    from app.services import style_service
     from app.services.mood import builds as mood_builds
     from app.services.mood import consts as mood_consts
 
@@ -160,6 +162,8 @@ async def set_purpose(
             elif purpose == "mood_face" and had_face:
                 effects.face_request_ids = await mood_builds.face_request_ids(session, user_id)
                 await _forget_face_reads(session, user_id)
+                # D-197: её фото мудборда удаляются вместе с согласием, не только не уходят.
+                effects.stale_keys = await style_service.drop_photos_v4(session, user_id)
         analytics.emit(
             session, "consent_changed", props={"purpose": purpose, "on": on, "platform": platform}
         )

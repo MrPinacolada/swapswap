@@ -194,3 +194,7 @@ class ConsentIn(BaseModel):
     age18: bool
     tos: bool
     platform: str | None = None  # 'android' | 'ios' | 'web'
+    #: Мудборд v4 (D-197): галка ПД экрана «Мы обновили приложение» включает и эти цели.
+    #: Не прислали (0.1.x) — сервер их не трогает.
+    tryon: bool = False
+    mood_face: bool = False

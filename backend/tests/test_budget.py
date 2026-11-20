@@ -35,10 +35,11 @@ def test_limits_match_05_v5_3() -> None:
     assert (basic.look_credits, basic.new_item_credits, basic.tryon_credits) == (20, 4, 8)
     assert (pro.look_credits, pro.new_item_credits, pro.tryon_credits) == (32, 4, 20)
     assert (basic.stylist_answers, pro.stylist_answers, free.stylist_answers) == (15, None, 5)
-    assert (basic.mood_rebuild_days, pro.mood_rebuild_days, free.mood_rebuild_days) == (7, 7, 90)
-    # Владелец 23.10: мудборд Basic 1, Pro 3 в неделю, бесплатный 3 за 90 дней.
-    assert (basic.mood_builds_per_window, pro.mood_builds_per_window) == (1, 3)
-    assert free.mood_builds_per_window == 2  # первый коллаж и одна перерисовка (D-189)
+    # Мудборд v4 (шаг 5.3): Basic — 2 тройки за 30 дней доступа, Pro — 2 в неделю.
+    assert (basic.mood_rebuild_days, pro.mood_rebuild_days, free.mood_rebuild_days) == (30, 7, 90)
+    assert (basic.mood_builds_per_window, pro.mood_builds_per_window) == (2, 2)
+    # Тройка входа — грант номера сверх окна; в окне 90 дней — одна пересборка (шаг 5.2).
+    assert free.mood_builds_per_window == 1
     # Владелец 26.10: очередь «первыми» и видео недели у Basic сняты — в коде их нет.
     assert not pro.queue_priority and not basic.queue_priority
     assert (basic.video_per_period, pro.video_per_period, free.video_per_period) == (0, 5, 0)

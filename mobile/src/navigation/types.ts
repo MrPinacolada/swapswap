@@ -5,7 +5,6 @@ import type { ProductOpenSource } from '../lib/funnelEvents';
 import type { LegalSlug } from '../types/legal';
 import type { PhotoFile } from '../types/photo';
 import type { PostLookSource, ShopOutEntry, ShopWardrobeEntry } from '../types/shopApi';
-import type { CollageReason, CollageTrigger } from '../types/style';
 import type { StylistContext } from '../types/stylist';
 
 /** Откуда открыта Нить — `client:stylist_open{entry}` (волна 4, 6.6). */
@@ -62,17 +61,13 @@ export type RootStackParamList = {
   StarsBoundary: { day: number; month: number; year: number; then?: 'card' | 'back' };
   // Z2 / Z2а / Z2б: карта знака.
   StarsCard: { from?: 'tab' | 'after_set' } | undefined;
-  // Мудборд (`14-wave3-spec.md` 2.3–2.8): колода и вопросы. `refine` — «Ещё 4 доски» из «Уточнить».
-  /** `avoid` — из «Что учитываю»: сразу шаг слов и «не хочу», «Готово» — назад. */
-  /** `phrase` (волна 5) — M9 «Своя фраза»: одна ассоциация до 60 знаков. */
-  Mood: { refine?: 'boards' | 'plant' | 'place' | 'avoid' | 'phrase' } | undefined;
-  // M11 «Твой мудборд»: коллаж, реакции, «Нарисовать иначе», «Уточнить», жалоба, сброс.
+  // Анкета мудборда v4 (SPEC мудборда v4, шаг 7). `part` — с какого шага открыть («Что учитываю»
+  // ведёт сразу на границы); нет — продолжить или «Изменить ответы» с первого стиля.
+  Mood: { part?: 'styles' | 'about' | 'limits' | 'photo' } | undefined;
+  // «Мои мудборды»: последняя тройка, «Ещё три направления», «Изменить ответы».
   MoodResult: undefined;
-  // Волна 5: M10⁰ «Нарисовать с тобой?» — согласие на её фото. `then: 'back'` — переключатель на
-  // M11 (решение и назад), иначе после решения сборка.
-  MoodConsent: { trigger?: CollageTrigger; reason?: CollageReason | null; then?: 'build' | 'back' } | undefined;
-  // M10/M10′/M12: сборка коллажа — поставить (`reqId`) или смотреть идущую (`buildId`).
-  MoodBuild: { buildId: number } | { trigger: CollageTrigger; reason: CollageReason | null; reqId: string };
+  // Профиль: три фото для мудбордов (заменить, удалить).
+  MoodPhotos: undefined;
   // M11г / Z4: картинка для сторис.
   MoodShare: { kind: 'mood' | 'stars' };
   // Волна 6: доступ на 30 дней — на Android оплата (A1), на iOS экран бота (I1). `photo` — её образ
@@ -178,20 +173,3 @@ export interface ShopsQuery {
   origin?: 'wardrobe_missing' | 'look_card';
 }
 
-/** Вход 3 через мудборд (SPEC-3, шаг 13): вопросы → «Твоё фото» → коллаж → Нить. */
-export type Onboarding3ParamList = {
-  Onb3Mood: undefined;
-  Onb3Photo: undefined;
-  Onb3Collage: undefined;
-  Onb3Nit: undefined;
-};
-
-export type Onboarding2ParamList = {
-  OnbDeck: undefined;
-  // `retake` — «Переснять фото» с раскрытия (7г): новое фото рендерится завтра, примерки сейчас нет.
-  OnbPhoto: { retake?: boolean } | undefined;
-  // Без параметров — ждём примерку входа. `photoSkipped` — примерки нет (фото отложено или примерить
-  // не из чего): те же мерки и день рождения, потом «Сегодня» (владелец 19.10: «Потом» пропускает шаг).
-  OnbWait: { photoSkipped: boolean } | undefined;
-  OnbReveal: undefined;
-};

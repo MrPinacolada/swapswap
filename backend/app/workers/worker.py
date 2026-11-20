@@ -47,6 +47,7 @@ from app.workers.look_tryon import (
 from app.workers.mood import (
     mood_weekly,
     push_mood_ready,
+    resume_mood_deferred,
     run_mood_build,
     sweep_mood_face_orphans,
     sweep_mood_share,
@@ -252,6 +253,8 @@ class WorkerSettings:
         cron(sweep_stylist_photo_orphans, minute=set(range(0, 60, 5))),
         # Волна 5: зависшие сборки коллажа — «не собрался» без списания (2.7).
         cron(sweep_mood_stale, minute={2, 12, 22, 32, 42, 52}),
+        # Мудборд v4 (шаг 5.4): отложенные бесплатные сборки — в очередь, когда расход ниже 80 %.
+        cron(resume_mood_deferred, minute={5, 15, 25, 35, 45, 55}),
         # Копии её фото, пережившие падение задачи, и картинки шеринга старше суток (3.3, 8.3).
         cron(sweep_mood_face_orphans, minute=17),
         cron(sweep_mood_share, minute=27),

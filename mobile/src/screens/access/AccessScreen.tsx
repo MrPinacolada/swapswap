@@ -133,11 +133,11 @@ function intro(f: Features, trigger: string, until?: string | null): { head: str
   }
   if (trigger === 'mood') {
     const head = 'Твой мудборд';
-    if (f.plan === 'free') return { head, title: 'Новые версии мудборда с Basic или Pro', text: 'Перерисовывай каждую неделю.' };
+    if (f.plan === 'free') return { head, title: 'Новые мудборды с Basic или Pro', text: 'Рисуй по три снова и снова.' };
     if (f.plan === 'basic') {
-      return { head, title: 'В Pro три пересборки в неделю', text: until ? `В Basic следующая ${formatDayMonth(until)}.` : '' };
+      return { head, title: 'В Pro две тройки в неделю', text: until ? `В Basic следующая ${formatDayMonth(until)}.` : '' };
     }
-    return { head, title: ceilingLine('mood', until) ?? '', text: 'На этой неделе все три уже нарисованы.' };
+    return { head, title: ceilingLine('mood', until) ?? '', text: 'На этой неделе обе тройки уже нарисованы.' };
   }
   if (trigger === 'stylist') {
     const head = 'Нить';

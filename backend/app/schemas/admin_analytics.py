@@ -136,6 +136,10 @@ class FunnelsOut(BaseModel):
     # Агрегатные числа (НЕ per-record: sms — pre-auth без коррелятора).
     sms_sent: int
     sms_verified: int
+    # Мудборд v4, шаг 8: вход по шагам (серверное `onboarding_step`, по людям) и мостик замысла к
+    # вещам (`mood_bridge`, по вещам замысла): нашлась из сохранённого, по вкусу или не нашлась.
+    entry_v4: list[FunnelStage] = []
+    bridge: list[FunnelStage] = []
 
 
 class EventRow(BaseModel):

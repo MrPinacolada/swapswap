@@ -176,14 +176,15 @@ async def enqueue_stylist_memory(user_id: int) -> None:
     )
 
 
-async def enqueue_mood_build(build_id: int) -> None:
-    """Волна 5 (шаг 1.3): сборка коллажа — медиа-очередь (до пяти минут, генерация у провайдера).
-    Двойную доставку гасит захват `queued → building` условным UPDATE в воркере."""
+async def enqueue_mood_build(build_id: int, *, resume: str | None = None) -> None:
+    """Волна 5 (шаг 1.3): сборка мудбордов — медиа-очередь (генерация у провайдера). Двойную
+    доставку гасит захват `queued → building` условным UPDATE в воркере. `resume` — пуск отложенной
+    (шаг 5.4): метка пуска — свой id задачи на каждый пуск, прежние id этой сборки заняты."""
     pool = await _get_pool()
     await pool.enqueue_job(
         "run_mood_build",
         build_id,
-        _job_id=f"mood:{build_id}",
+        _job_id=f"mood:{build_id}:{resume}" if resume else f"mood:{build_id}",
         _queue_name=_settings.arq_media_queue,
     )
 

@@ -171,7 +171,7 @@ export function StyleExplainScreen() {
               </Row>
             ) : null}
             {data.avoid.length ? (
-              <Row title="Не предлагаю" action="изменить" onAction={() => change('avoid', () => nav.navigate('Mood', { refine: 'avoid' }))}>
+              <Row title="Не предлагаю" action="изменить" onAction={() => change('avoid', () => nav.navigate('Mood', { part: 'limits' }))}>
                 <Text style={styles.value}>{avoidLine(data.avoid)}</Text>
               </Row>
             ) : null}

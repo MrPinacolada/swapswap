@@ -328,7 +328,6 @@ app.include_router(onboarding2_api.router)  # SWAP 2.0, волна 1: онбор
 app.include_router(fit_api.router)  # SWAP 2.0, волна 1: мерки и дата рождения
 app.include_router(stars_api.router)  # SWAP 2.0, волна 3: звёзды
 app.include_router(style_api.router)  # SWAP 2.0, волна 3: мудборд и профиль
-app.include_router(style_api.images)  # картинки анкеты: публичные, без ПД
 app.include_router(stylist_api.router)  # SWAP 2.0, волна 4: Нить
 app.include_router(tryon_saved_api.router)  # SWAP 2.0, волна 3: примерка одной вещи фоном
 app.include_router(today_api.router)  # SWAP 2.0, волна 1: «Сегодня»

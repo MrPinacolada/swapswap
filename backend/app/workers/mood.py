@@ -37,6 +37,7 @@ from app.models.new_accent import MoodBuild, StyleProfile
 from app.models.user import User
 from app.services import (
     analytics,
+    body_photo,
     consent_gate,
     entitlements,
     ops_notify,
@@ -70,6 +71,8 @@ FACE_PENDING = "mood:face:pending"
 SLOTS_KEY = "mood:gen:slots"
 SLOT_WAIT_SEC = 30
 PROMPT_V = "v4"
+#: Отметка в `style_profiles.mood_photos`: какое фото в рост уже стало фото для примерки.
+BODY_USED = "_body_used"
 #: Причины, о которых владелец узнаёт сразу (раз в час на причину).
 _OWNER_REASONS = frozenset({"auth", "credits"})
 
@@ -110,24 +113,38 @@ async def _release(redis: Redis) -> None:
 
 
 async def _spend(
-    sm: async_sessionmaker[AsyncSession], redis: Redis, settings: Settings, micro: int
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+    micro: int,
+    *,
+    demo: bool = False,
 ) -> None:
-    if micro <= 0:
+    """Расход в суточный счёт сервиса и сигнал владельцу на 70 % и 100 % — раз в сутки на порог
+    (шаг 5.4; дедуп ключом `ops_notify`). Демо сторов в счёт пользователей не идёт."""
+    if micro <= 0 or demo:
         return
     key = mood_builds.usd_day_key()
     with contextlib.suppress(Exception):
         total = int(await redis.incrby(key, micro))
         await redis.expire(key, 2 * 86_400)
         cap = consts.USD_PER_DAY * 1_000_000
-        if total >= cap and total - micro < cap:
-            await ops_notify.send(
-                sm,
-                redis,
-                settings,
-                event=ops_notify.OpsEvent.MOOD_PAUSED,
-                entity_id=f"cap:{mood_builds.usd_day_key()}",
-                payload={"reason": "daily_cap"},
-            )
+        for share in consts.ALERT_SHARES:
+            edge = cap * share
+            if total >= edge and total - micro < edge:
+                await ops_notify.send(
+                    sm,
+                    redis,
+                    settings,
+                    event=ops_notify.OpsEvent.MOOD_PAUSED,
+                    entity_id=f"cap{int(share * 100)}:{key}",
+                    payload={
+                        "reason": "daily_cap" if share >= 1 else "cap_near",
+                        "share": int(share * 100),
+                        "spent": round(total / 1_000_000, 2),
+                        "cap": consts.USD_PER_DAY,
+                    },
+                )
 
 
 def _usage_row(
@@ -375,12 +392,21 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                 raise ImageError("consent")
             w = await mood_builds.window(s, user)
             tier = (await entitlements.plan_of(s, user_id)).plan
-            want_face = consent_gate.foreign_allowed(user, "mood_face")
+            demo = consent_gate.is_demo_2_0(user)
+            if tier == "free" and not demo and await _over_free_share(redis):
+                # Сервис у 80 % суточного потолка: бесплатная ждёт, её пустит крон (шаг 5.4).
+                await _defer(sm, user_id, build_id)
+                return
+            # «Нарисовать без фото» во входе — её фото не берём, даже если загружены (шаг 4.1).
+            want_face = consent_gate.foreign_allowed(user, "mood_face") and (
+                build.reason != consts.NO_PHOTOS
+            )
             keys = {
                 str(k): str(v)
                 for k, v in (profile.mood_photos or {}).items()
                 if k in PHOTO_SLOTS and v
             }
+            body_used = (profile.mood_photos or {}).get(BODY_USED)
             prev_text: str | None = None
             if build.trigger == "try":
                 prev = await s.scalar(
@@ -399,7 +425,15 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         photos = await _photos(storage, keys) if want_face and keys else []
         turns = conversation(answers, [p.slot for p in photos], prev_text)
 
+        # Шаг 8: время до замысла и до каждого мудборда, расход тройки — в итог сборки.
+        timing: dict[str, int] = {}
+        spent = [0]
+
+        def mark(key: str) -> None:
+            timing[key] = min(999, int(time.monotonic() - started))
+
         async def record(feature: str, model: str, cost: int, tin: int, tout: int) -> None:
+            spent[0] += max(0, cost)
             async with sm() as s2, s2.begin():
                 s2.add(
                     _usage_row(
@@ -415,7 +449,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                         tout=tout,
                     )
                 )
-            await _spend(sm, redis, settings, cost)
+            await _spend(sm, redis, settings, cost, demo=demo)
 
         async def record_draw(sp: Spend, model: str) -> None:
             await record("mood_gen", provider.model, _text_cost(sp), sp.text_in, sp.text_out)
@@ -440,6 +474,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             await _note_face_request(sm, redis, build_id, user_id, planned.response_id)
         sp = planned.spend
         await record("mood_plan", planned.model, sp.usd_micro, sp.text_in, sp.text_out)
+        mark("plan_s")
         plan = planned.plan
         good = set(mood_plan.good_slots(plan))
         sent = [p for p in photos if p.slot in good]
@@ -508,6 +543,7 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                 boards = [dict(b) for b in row.boards or []]
                 boards[n - 1] = {"n": n, "status": "done", "key": key, "w": width, "h": height}
                 row.boards = boards
+            mark(f"b{n}_s")
             await _send(user_id, {"type": "mood:board", "build_id": build_id, "n": n})
             return True
 
@@ -555,7 +591,9 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             row.face_skip = "photo_bad" if photos and set(keys) - good else None
             row.consent_v = face_v if face_used else None
             row.finished_at = datetime.now(UTC)
-            await mood_builds.count(s, row, w, tier)
+            holder = await s.get(User, user_id)
+            if holder is not None:
+                await mood_builds.count(s, holder, row, w, tier)
             await s.execute(
                 update(StyleProfile)
                 .where(StyleProfile.user_id == user_id)
@@ -563,6 +601,8 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             )
             # Вещи замысла — слоем «на мудбордах» в профиль и лупу (шаг 3.4).
             await style_service.apply_plan(s, redis, user_id, plan)
+            # Фото в рост, которое модель признала годным, — её фото для примерки (шаг 4.2).
+            switched = await _adopt_body(s, storage, user_id, sent, keys.get("body"), body_used)
             await mood_builds.prune(s, storage, user_id)
             secs = time.monotonic() - started
             analytics.emit(
@@ -578,10 +618,16 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                     # Сколько её снимков пошло в рисование (имя без «photo»: денилист ПД).
                     "refs": len(sent),
                     "trigger": row.trigger,
+                    # Секунды от старта до замысла и до каждого мудборда; расход тройки в центах.
+                    **timing,
+                    "total_s": min(999, int(secs)),
+                    "cents": spent[0] // 10_000,
                 },
                 actor=user_id,
             )
         written = []
+        if switched is not None:
+            await body_photo.after_switch(storage, *switched)
         await _notify_ready(sm, redis, user_id, build_id)
         await _entry_nit(sm, settings, user_id, build_id)
     except ImageError as exc:
@@ -598,6 +644,31 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             await _notify_failed(sm, user_id, build_id, "crash")
 
 
+async def _adopt_body(
+    session: AsyncSession,
+    storage: StorageProvider,
+    user_id: int,
+    sent: Sequence[Photo],
+    body_key: str | None,
+    body_used: object,
+) -> tuple[str | None, list[str]] | None:
+    """Фото в рост из мудбордов → её фото для примерки (шаг 4.2; согласие — одна галка входа, шаг
+    6). Берётся только то, что модель признала годным и что ушло в рисование; то же фото второй
+    раз не переносится. → (прежний ключ, кадры кэша) для `after_switch` после коммита."""
+    body = next((p for p in sent if p.slot == "body"), None)
+    if body is None or not body_key or body_key == body_used:
+        return None
+    user = await session.get(User, user_id)
+    profile = await session.get(StyleProfile, user_id)
+    if user is None or profile is None or not consent_gate.foreign_allowed(user, "tryon_body"):
+        return None
+    ext = "png" if body.mime == "image/png" else "jpg"
+    key = await body_photo.put_model_photo(storage, body.data, body.mime, ext)
+    switched = await body_photo.adopt_model(session, user=user, key=key)
+    profile.mood_photos = {**(profile.mood_photos or {}), BODY_USED: body_key}
+    return switched
+
+
 async def _owner_signal(
     sm: async_sessionmaker[AsyncSession], redis: Redis, settings: Settings, reason: str
 ) -> None:
@@ -611,6 +682,91 @@ async def _owner_signal(
             entity_id=f"{reason}:{int(time.time() // 3600)}",
             payload={"reason": reason},
         )
+
+
+async def _over_free_share(redis: Redis) -> bool:
+    spent = await mood_builds.day_spent(redis)
+    cap = consts.USD_PER_DAY * 1_000_000
+    return spent is not None and spent >= cap * consts.FREE_PAUSE_SHARE
+
+
+async def _defer(sm: async_sessionmaker[AsyncSession], user_id: int, build_id: int) -> None:
+    """Вернуть захваченную сборку в очередь отложенной: слот живой сборки она держит, лимит не
+    тратит, экран показывает «нарисую через пару часов, пришлю пуш»."""
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(MoodBuild)
+            .where(MoodBuild.id == build_id, MoodBuild.status == "building")
+            .values(status="queued", step=mood_builds.DEFERRED, started_at=None)
+        )
+    await _send(user_id, {"type": "mood:progress", "build_id": build_id, "step": "deferred"})
+
+
+#: Сколько отложенных пускать за один тик: тройка — 9 картинок, семафор сервиса — 9.
+RESUME_BATCH = 3
+
+
+async def resume_mood_deferred(ctx: dict[str, Any]) -> int:
+    """Раз в 10 минут: расход ниже 80 % — отложенные бесплатные встают в очередь по порядку;
+    ждут дольше `DEFER_MAX_SEC` — `failed(timeout)` без списания и пуш «не собрался»."""
+    sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
+    redis: Redis = ctx.get("app_redis") or app_redis
+    from app.workers.enqueue import enqueue_mood_build
+
+    enqueue: Callable[..., Awaitable[None]] = ctx.get("mood_enqueue") or enqueue_mood_build
+    old = datetime.now(UTC) - timedelta(seconds=consts.DEFER_MAX_SEC)
+    async with sm() as s:
+        expired = list(
+            await s.scalars(
+                select(MoodBuild.id).where(
+                    MoodBuild.status == "queued",
+                    MoodBuild.step == mood_builds.DEFERRED,
+                    MoodBuild.created_at < old,
+                )
+            )
+        )
+    for build_id in expired:
+        row = await _fail(sm, build_id, "timeout")
+        if row is not None:
+            await _notify_failed(sm, row.user_id, build_id, "timeout")
+    if await _over_free_share(redis):
+        return 0
+    async with sm() as s:
+        waiting = list(
+            await s.scalars(
+                select(MoodBuild.id)
+                .where(MoodBuild.status == "queued", MoodBuild.step == mood_builds.DEFERRED)
+                .order_by(MoodBuild.id)
+                .limit(RESUME_BATCH)
+            )
+        )
+    n = 0
+    for build_id in waiting:
+        async with sm() as s, s.begin():
+            got = await s.scalar(
+                update(MoodBuild)
+                .where(
+                    MoodBuild.id == build_id,
+                    MoodBuild.status == "queued",
+                    MoodBuild.step == mood_builds.DEFERRED,
+                )
+                # `started_at` — момент пуска: по нему свип считает срок очереди.
+                .values(step=None, started_at=datetime.now(UTC))
+                .returning(MoodBuild.id)
+            )
+        if got is None:
+            continue
+        try:
+            await enqueue(build_id, resume=f"r{int(time.time())}")
+            n += 1
+        except Exception:  # noqa: BLE001 — очередь лежит: вернём в отложенные до следующего тика
+            async with sm() as s, s.begin():
+                await s.execute(
+                    update(MoodBuild)
+                    .where(MoodBuild.id == build_id, MoodBuild.status == "queued")
+                    .values(step=mood_builds.DEFERRED)
+                )
+    return n
 
 
 async def _drop_written(
@@ -668,7 +824,13 @@ async def sweep_mood_stale(ctx: dict[str, Any]) -> int:
             await s.scalars(
                 select(MoodBuild.id).where(
                     or_(
-                        and_(MoodBuild.status == "queued", MoodBuild.created_at < cutoff),
+                        # Отложенная ждёт крон (`resume_mood_deferred`), не свип; пущенная — от
+                        # пуска (`started_at`), а не от постановки.
+                        and_(
+                            MoodBuild.status == "queued",
+                            func.coalesce(MoodBuild.step, "") != mood_builds.DEFERRED,
+                            func.coalesce(MoodBuild.started_at, MoodBuild.created_at) < cutoff,
+                        ),
                         and_(
                             MoodBuild.status == "building",
                             func.coalesce(MoodBuild.started_at, MoodBuild.created_at) < cutoff,

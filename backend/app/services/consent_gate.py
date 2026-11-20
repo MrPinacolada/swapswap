@@ -67,5 +67,10 @@ def is_demo_2_0(user: User) -> bool:
 
 
 def _is_demo_2_0(user: User) -> bool:
+    return is_demo_phone(user.phone)
+
+
+def is_demo_phone(phone: str | None) -> bool:
+    """Тот же признак демо-логина по номеру — где строки `User` под рукой нет."""
     s = get_settings()
-    return bool(s.demo_login_phone) and user.phone == s.demo_login_phone
+    return bool(s.demo_login_phone) and phone == s.demo_login_phone

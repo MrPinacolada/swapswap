@@ -339,7 +339,12 @@ class Settings(BaseSettings):
     #
     # Версии в шапках самих документов (`pd-consent` 1.1, `oferta` 1.2) при этом живут своей
     # жизнью: их не сравнивает никакой код, они только печатаются в читалке.
-    consent_version: str = "1.0"
+    #
+    # 2.0 (мудборд v4, D-197): новая цель и получатель (OpenAI, фото лица и в рост) — бамп по
+    # правилу D-28а. Связка заперта иначе, чем в августе: клиент 2.0 берёт версию из
+    # `GET /legal/consent-version`, а шапка `community-rules.md` поднята вместе (её читают 0.1.x).
+    # Прежние пользователи один раз видят «Мы обновили приложение» (`ConsentGate2Screen`).
+    consent_version: str = "2.0"
 
     # Feedback «Написать нам» (D-72): alpha bug/wish channel. Anti-spam daily quota (BA-gate: same
     # per-UTC-day pattern as report/upload). Retention: purge DONE rows N days after resolution.

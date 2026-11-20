@@ -82,6 +82,8 @@ _NO_STORE_PREFIXES: tuple[str, ...] = (
     "mood/",
     "mood-share/",
     "mood-face/",
+    # Мудборд v4: её фото лица и в рост (шаг 2.3) — как копии её фото волны 5.
+    "mood4/",
     "stylist/",
 )
 

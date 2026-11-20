@@ -115,6 +115,9 @@ def _validate_consent(body: ConsentIn) -> ConsentCapture:
         platform=body.platform,
         doc_hash_pp=legal_service.document_hash("privacy"),
         doc_hash_tos=legal_service.document_hash("tos"),
+        # D-197: экран «Мы обновили приложение» 2.0 шлёт обе цели галкой ПД; 0.1.x — нет.
+        tryon=True if body.tryon else None,
+        mood_face=True if body.mood_face else None,
     )
 
 
@@ -264,6 +267,11 @@ async def submit_mood_face_consent(
         from app.services.mood import builds as mood_builds
 
         await mood_builds.queue_delete_requests(redis, revoked)
+    if not body.granted:
+        # D-197: «без моего фото» — и фото мудборда долой, как при отзыве в «Данных и приватности».
+        async with sm() as session, session.begin():
+            dropped = await style_service.drop_photos_v4(session, user.id)
+        await render_cache.drop_objects(storage, dropped)
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:

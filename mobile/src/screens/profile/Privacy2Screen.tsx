@@ -61,7 +61,7 @@ export function Privacy2Screen() {
       .catch(() => undefined);
   }, [showToast]);
 
-  // На фокусе: «Моё фото в коллаже» включается на экране согласия (`goBack` даёт фокус).
+  // На фокусе: состояние целей могло смениться на других экранах.
   useFocusEffect(
     useCallback(() => {
       load();
@@ -155,11 +155,11 @@ export function Privacy2Screen() {
 
   const onMoodFace = useCallback(
     (on: boolean) => {
-      // Включить — только на экране согласия (текст и «На фото я одна»), выключить — сразу.
-      if (on) nav.navigate('MoodConsent', { then: 'back' });
-      else change('mood_face', false);
+      // D-197: цель даётся галкой входа и здесь переключается напрямую, без экрана согласия.
+      // Выключить — сервер сразу удаляет фото мудбордов.
+      change('mood_face', on);
     },
-    [nav, change],
+    [change],
   );
 
   const onTelegram = useCallback(
@@ -199,15 +199,15 @@ export function Privacy2Screen() {
           />
           <Toggle
             title="Сервисы за рубежом"
-            hint="Нить и распознавание вещей (Anthropic), примерка (fashn.ai), коллаж (Higgsfield), пуши (Google и Apple). Выключишь, и всё это остановится."
+            hint="Нить и распознавание вещей (Anthropic), примерка (fashn.ai), мудборды (OpenAI), пуши (Google и Apple). Выключишь, и всё это остановится."
             value={c?.trans_border === true}
             disabled={c == null || busy != null}
             onChange={onAbroad}
           />
           {!collageOff || c?.mood_face === true ? (
             <Toggle
-              title="Моё фото в коллаже"
-              hint="Коллаж с твоим лицом рисует Higgsfield (США), готовый коллаж смотрит Anthropic (США). Higgsfield может учить на изображениях свои модели и не удаляет их по запросу. Выключишь, и коллажи будут без тебя."
+              title="Моё фото в мудбордах"
+              hint="Мудборды по твоим фото рисует OpenAI (США). Он не учится на них и хранит не дольше 30 дней. Выключишь, и мудборды будут без тебя, а фото для них удалятся."
               value={c?.mood_face === true}
               disabled={c == null || busy != null}
               onChange={onMoodFace}
@@ -267,7 +267,7 @@ export function Privacy2Screen() {
       <ConfirmSheet
         ref={abroadOffRef}
         title="Выключить сервисы за рубежом?"
-        body="Перестанут работать Нить, распознавание вещей, примерка, коллаж мудборда и пуши."
+        body="Перестанут работать Нить, распознавание вещей, примерка, мудборды и пуши."
         note="Шкаф, лента магазинов и мерки останутся. Включить снова можно здесь же."
         primaryLabel="Выключить"
         cancelLabel="Оставить"

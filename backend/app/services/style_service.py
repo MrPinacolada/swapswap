@@ -7,13 +7,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-import re
+import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Final
 
 from redis.asyncio import Redis
@@ -23,23 +21,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import LookSlot, WardrobeSourceType
+from app.models.enums import WardrobeSourceType
 from app.models.new_accent import StyleProfile
 from app.models.shop import ShopFavorite, ShopSwipeLeft
-from app.models.shop_product_features import ShopProductFeatures
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.style import (
-    StyleAnswersIn,
-    StyleBoardRead,
     StyleChipRead,
     StyleExplainRead,
     StyleNitPrefRead,
     StyleOptionRead,
     StylePaletteRead,
     StyleProfileRead,
-    StyleRead,
-    StyleShopRead,
     StyleTasteRowRead,
     StyleV4AnswersIn,
     StyleV4CatalogRead,
@@ -49,7 +42,6 @@ from app.schemas.style import (
     StyleV4StyleRead,
 )
 from app.services import (
-    catalog_fill,
     onboarding2_service,
     shop_service,
     style_profile,
@@ -63,51 +55,12 @@ from app.services.stylist import prefs as nit_prefs
 
 _log = logging.getLogger(__name__)
 
-IMG_DIR: Final = Path(__file__).resolve().parents[2] / "assets" / "style" / "img"
-_EXTRAS: Final = json.loads((IMG_DIR.parent / "extras.json").read_text(encoding="utf-8"))
-_KEYS: Final[dict[str, frozenset[str]]] = {
-    section: frozenset(x["key"] for x in _EXTRAS[section])
-    for section in ("animals", "plants", "places")
-}
 LENS_TTL_SEC: Final = 7 * 86_400
 LENS_FILL_TTL_SEC: Final = 3600
-#: Своё слово на результате: без контактов и ссылок (как фраза в волне 5).
-_STOP: Final = re.compile(r"\d{5,}|@|https?:|www\.|\.ru\b|\.com\b", re.IGNORECASE)
-
-
-def _img_version(name: str) -> str:
-    return hashlib.sha256((IMG_DIR / name).read_bytes()).hexdigest()[:10]
-
-
-#: Имя файла → версия по содержимому: картинка кэшируется навсегда, новая — новым адресом.
-IMAGES: Final[dict[str, str]] = {
-    p.name: _img_version(p.name) for p in IMG_DIR.iterdir() if p.is_file()
-}
-
-
-def img_url(name: str) -> str:
-    return f"/style/img/{name}?v={IMAGES[name]}"
 
 
 def lens_key(user_id: int) -> str:
     return f"style_lens:{user_id}"
-
-
-def _board(n: int) -> StyleBoardRead:
-    b = DICTS.boards[n]
-    return StyleBoardRead(
-        n=n,
-        title=b.title,
-        img=img_url(b.img),
-        palette=[StylePaletteRead(hex=c.hex, name=c.name) for c in b.palette[:3]],
-    )
-
-
-def _option_list(section: str) -> list[StyleOptionRead]:
-    return [
-        StyleOptionRead(key=x["key"], label=x["label"], img=img_url(x["img"]))
-        for x in _EXTRAS[section]
-    ]
 
 
 def _chips(keys: list[str] | None = None) -> list[StyleChipRead]:
@@ -131,195 +84,12 @@ async def _row(session: AsyncSession, user_id: int, *, lock: bool = False) -> St
     return row
 
 
-async def _prefill_colors(session: AsyncSession, user_id: int) -> list[str]:
-    """Две самые частые семьи цвета среди её своих вещей и сердечек Shop → ключи веера."""
-    counts: dict[str, int] = {}
-    own = await session.scalars(
-        select(WardrobeItem.visual_attrs).where(
-            WardrobeItem.user_id == user_id,
-            WardrobeItem.source_type == WardrobeSourceType.OWN,
-            WardrobeItem.visual_attrs.is_not(None),
-        )
-    )
-    for attrs in own:
-        fam = (attrs or {}).get("color_primary")
-        if isinstance(fam, str):
-            counts[fam] = counts.get(fam, 0) + 1
-    hearts = await session.execute(
-        select(ShopProductFeatures.color_primary, func.count())
-        .join(ShopFavorite, ShopFavorite.product_id == ShopProductFeatures.product_id)
-        .where(
-            ShopFavorite.user_id == user_id,
-            ShopFavorite.by_system.is_(False),  # палитра — из её сердец, не роста Шкафа (m21)
-            ShopProductFeatures.color_primary.is_not(None),
-        )
-        .group_by(ShopProductFeatures.color_primary)
-    )
-    for fam, n in hearts:
-        counts[str(fam)] = counts.get(str(fam), 0) + int(n)
-    out: list[str] = []
-    for fam in sorted(counts, key=lambda f: (-counts[f], f)):
-        swatch = next((s.key for s in DICTS.colors.values() if s.family == fam), None)
-        if swatch and swatch not in out:
-            out.append(swatch)
-        if len(out) == 2:
-            break
-    return out
-
-
-def _stage(row: StyleProfile | None) -> str:
-    if row is None or not (row.answers or {}).get("boards"):
-        return "empty"
-    return "built" if row.completed_at is not None else "partial"
-
-
-_STATUS_RANK: Final = {"me": 0, "want": 1, "pretty": 2}
-#: Поля ответов, которые коллаж не перерисовывают: ревизия на них не растёт (6.3).
-_NOT_COLLAGE_INPUT: Final = frozenset({"reaction", "meh", "words_override"})
-_ALT_MAX: Final = 5
-
-
-def _alternatives(row: StyleProfile, liked: list[int]) -> dict[str, list[str]]:
-    """Варианты на замену каждому из трёх слов (M11б): слова её досок, настроения её главного
-    стиля, имена её палитры. Текущее слово в варианты не входит."""
-    answers = row.answers or {}
-    status = answers.get("status") or {}
-    ranked = sorted(liked, key=lambda n: (_STATUS_RANK.get(status.get(str(n), "pretty"), 2), n))
-    words = list(row.words or [])
-
-    def pick(pool: list[str], slot: int) -> list[str]:
-        current = words[slot] if slot < len(words) else None
-        out: list[str] = []
-        for w in pool:
-            if w and w != current and w not in out:
-                out.append(w)
-        return out[:_ALT_MAX]
-
-    names = [name for n in ranked for name in DICTS.boards[n].names]
-    tag = (row.moods or [{}])[0].get("tag") if row.moods else None
-    moods = [DICTS.words[k].word for k in answers.get("words") or () if k in DICTS.words]
-    if tag:
-        moods += [
-            w.word
-            for w in sorted(DICTS.words.values(), key=lambda w: (-w.styles.get(tag, 0.0), w.key))
-            if tag in w.styles
-        ]
-    families = [c.get("family") for c in row.palette or []]
-    palette = [s.palette_name for fam in families for s in DICTS.colors.values() if s.family == fam]
-    return {"1": pick(names, 0), "2": pick(moods, 1), "3": pick(palette, 2)}
-
-
 def _profile_read(row: StyleProfile) -> StyleProfileRead:
-    answers = row.answers or {}
-    liked = [
-        int(n)
-        for n, v in (answers.get("boards") or {}).items()
-        if v == "like" and int(n) in DICTS.boards
-    ]
     return StyleProfileRead(
         words=list(row.words or []),
         palette=[StylePaletteRead(hex=c["hex"], name=c["name"]) for c in row.palette or []],
         avoid=_chips(list(row.avoid or [])),
-        reaction=answers.get("reaction"),
-        boards=[_board(n) for n in liked[:3]],
-        alternatives=_alternatives(row, liked),
     )
-
-
-async def state(session: AsyncSession, user_id: int) -> StyleRead:
-    row = await _row(session, user_id)
-    answers = dict(row.answers) if row is not None else {}
-    stage = _stage(row)
-    decided = {int(n) for n in (answers.get("boards") or {}) if int(n) in DICTS.first}
-    return StyleRead(
-        stage="empty" if stage == "empty" else ("built" if stage == "built" else "partial"),
-        seen=len(decided),
-        total=len(DICTS.first),
-        deck=[_board(n) for n in DICTS.first],
-        refine_deck=[_board(n) for n in DICTS.refine],
-        words=[StyleOptionRead(key=w.key, label=w.word) for w in DICTS.words.values()],
-        avoid=_chips(),
-        colors=[StyleOptionRead(key=c.key, label=c.name, hex=c.hex) for c in DICTS.colors.values()],
-        prefill_colors=await _prefill_colors(session, user_id),
-        animals=_option_list("animals"),
-        plants=_option_list("plants"),
-        places=_option_list("places"),
-        answers=answers,
-        rev=row.answers_rev if row is not None else 0,
-        profile=_profile_read(row) if row is not None and row.completed_at is not None else None,
-    )
-
-
-def _check(body: StyleAnswersIn) -> None:
-    """Ключи — только из словарей: ответ анкеты не место для произвольных строк."""
-    # Ключи досок и статусов — только номера досок словаря (гейты 21.10: security M-3 — иначе
-    # тысячи ключей копились в JSONB; L-1 — `int()` на «²» или 5000 цифрах давал 500).
-    board_keys = [*(body.boards or {}), *(body.status or {})]
-    bad = (
-        any(not (n.isascii() and n.isdigit() and len(n) <= 3) for n in board_keys)
-        or any(int(n) not in DICTS.boards for n in board_keys)
-        or any(w not in DICTS.words for w in body.words or ())
-        or any(c not in DICTS.colors for c in body.colors or ())
-        or any(a not in DICTS.avoid and a != "none" for a in body.avoid or ())
-        or (body.animal is not None and body.animal not in _KEYS["animals"])
-        or (
-            body.refine is not None
-            and (
-                (body.refine.plant is not None and body.refine.plant not in _KEYS["plants"])
-                or any(p not in _KEYS["places"] for p in body.refine.place or ())
-            )
-        )
-    )
-    if bad:
-        raise AppError("style_bad_answer", "Такого ответа нет.", 422)
-    for word in (body.words_override or {}).values():
-        if len(word) > 24 or _STOP.search(word):
-            raise AppError("style_bad_word", "Только слово про стиль, без контактов и ссылок.", 422)
-    # Своя фраза (M9, волна 5): тот же фильтр контактов и ссылок; в генерацию — только образами.
-    phrase = body.refine.phrase if body.refine is not None else None
-    if phrase is not None and _STOP.search(phrase):
-        raise AppError("style_bad_word", "Только про стиль, без контактов и ссылок.", 422)
-
-
-async def save_answers(
-    session: AsyncSession, redis: Redis | None, user_id: int, body: StyleAnswersIn
-) -> StyleRead:
-    _check(body)
-    row = await _row(session, user_id, lock=True)
-    if row is None:
-        # Первые два ответа приходят разом (у очереди повторов разные ключи разделов): строка —
-        # через ON CONFLICT DO NOTHING и затем под локом, а не `add` (гейт tester 21.10, L-1:
-        # второй падал на первичном ключе с 500).
-        await session.execute(
-            pg_insert(StyleProfile).values(user_id=user_id).on_conflict_do_nothing()
-        )
-        row = await _row(session, user_id, lock=True)
-        assert row is not None  # noqa: S101 — строка только что вставлена или уже была
-    answers: dict[str, Any] = dict(row.answers or {})
-    before = dict(answers)
-    sent = body.model_dump(exclude_unset=True)
-    # Растение и место приходят отдельными запросами — сливаются по ключу, как доски
-    # (гейт tester 21.10, M-5: раньше «Место» стирало «Растение»).
-    for key in ("boards", "status", "refine"):
-        if key in sent:
-            answers[key] = {**(answers.get(key) or {}), **(sent.pop(key) or {})}
-    if "avoid" in sent and "none" in (sent["avoid"] or []):
-        sent["avoid"] = ["none"]  # «Ничего из этого» снимает остальные
-    answers.update(sent)
-    row.answers = answers
-    # Ревизия — «вход коллажа поменялся» (`stale` на M11). Реакция, «Не очень» и смена слова
-    # коллаж не перерисовывают (6.3), иначе ♥ вешала «Ответы поменялись» и звала тратить сборку
-    # (tester 22.10, M-1).
-    # Повтор того же ответа («изменить → Готово» без правок) ревизию не трогает (сверка 25.10):
-    # иначе ложное «Ответы поменялись» звало тратить пересборку, а у Basic она одна в неделю.
-    changed = {k for k in answers if answers.get(k) != before.get(k)}
-    if changed - _NOT_COLLAGE_INPUT:
-        row.answers_rev = (row.answers_rev or 0) + 1
-    if row.completed_at is not None:
-        _store(row, _compute(answers))
-    await session.flush()
-    await _cache_lens(session, redis, row)
-    return await state(session, user_id)
 
 
 def _compute(answers: Mapping[str, Any]) -> style_profile.Profile:
@@ -383,7 +153,76 @@ async def state_v4(session: AsyncSession, storage: StorageProvider, user_id: int
         styles_done=style_v4.styles_done(answers),
         rev=row.answers_rev if row is not None else 0,
         profile=_profile_read(row) if built and row is not None else None,
+        photos={
+            str(slot): storage.url(str(key), ttl_sec=PHOTO_URL_TTL_SEC)
+            for slot, key in ((row.mood_photos or {}) if row is not None else {}).items()
+            if slot in style_v4.PHOTO_SLOTS and key
+        },
     )
+
+
+#: Её фото в ответе — короткой подписанной ссылкой (как превью в CRM, D-182 L-3).
+PHOTO_URL_TTL_SEC = 600
+PHOTO_PREFIX = "mood4"
+
+
+async def put_photo_v4(
+    session: AsyncSession,
+    storage: StorageProvider,
+    user_id: int,
+    slot: str,
+    data: bytes,
+    content_type: str,
+    ext: str,
+) -> str | None:
+    """Её фото в слот мудборда (шаг 4.1): приватный `mood4/{user}/{slot}-….{ext}`, новый ключ на
+    каждую замену (кэш и старые ссылки не показывают прежнее). → прежний ключ слота — удалить
+    после коммита. Объект кладётся до записи: упадёт запись — его подберёт сброс мудборда."""
+    if slot not in style_v4.PHOTO_SLOTS:
+        raise AppError("not_found", "Нет такого фото.", 404)
+    row = await _row(session, user_id, lock=True)
+    if row is None:
+        await session.execute(
+            pg_insert(StyleProfile).values(user_id=user_id).on_conflict_do_nothing()
+        )
+        row = await _row(session, user_id, lock=True)
+        assert row is not None  # noqa: S101 — строка только что вставлена или уже была
+    key = f"{PHOTO_PREFIX}/{user_id}/{slot}-{uuid.uuid4().hex[:12]}.{ext}"
+    await storage.put(key, data, content_type)
+    photos = dict(row.mood_photos or {})
+    old = photos.get(slot)
+    photos[slot] = key
+    row.mood_photos = photos
+    await session.flush()
+    return str(old) if old else None
+
+
+async def drop_photo_v4(session: AsyncSession, user_id: int, slot: str) -> str | None:
+    """Убрать фото из слота. → ключ объекта — удалить после коммита."""
+    if slot not in style_v4.PHOTO_SLOTS:
+        raise AppError("not_found", "Нет такого фото.", 404)
+    row = await _row(session, user_id, lock=True)
+    if row is None:
+        return None
+    photos = dict(row.mood_photos or {})
+    old = photos.pop(slot, None)
+    row.mood_photos = photos or None
+    await session.flush()
+    return str(old) if old else None
+
+
+async def drop_photos_v4(session: AsyncSession, user_id: int) -> list[str]:
+    """Все её фото мудборда — при отзыве «Моё фото в мудбордах» (шаг 6, D-197). Отметка о фото
+    в рост, ставшем фото для примерки, остаётся: та копия живёт по цели примерки. → ключи
+    объектов — удалить после коммита."""
+    row = await _row(session, user_id, lock=True)
+    if row is None or not row.mood_photos:
+        return []
+    photos = dict(row.mood_photos)
+    keys = [str(photos.pop(s)) for s in style_v4.PHOTO_SLOTS if photos.get(s)]
+    row.mood_photos = photos or None
+    await session.flush()
+    return keys
 
 
 async def save_v4(
@@ -421,29 +260,23 @@ async def save_v4(
     return await state_v4(session, storage, user_id)
 
 
-async def complete(session: AsyncSession, redis: Redis | None, user_id: int) -> StyleRead:
+async def seed_legacy_profile(
+    session: AsyncSession, redis: Redis | None, user_id: int, answers: Mapping[str, Any]
+) -> StyleProfile:
+    """Профиль из ответов прежней анкеты (доски, слова, цвета, «не хочу») без ручек — для симуляции
+    ленты (`scripts/feed_sim`) и тестов. Саму анкету люди больше не проходят (шаг 7 мудборда v4),
+    а у прошедших её раньше профиль считается тем же `_compute`."""
+    await session.execute(pg_insert(StyleProfile).values(user_id=user_id).on_conflict_do_nothing())
     row = await _row(session, user_id, lock=True)
-    if row is None or not (row.answers or {}).get("boards"):
-        # Вход 3 (SPEC-3, шаг 13; гейт пути 17.11): «Пропустить» на всех вопросах — коллаж по
-        # умолчанию, а не тупик. Вне входа доски по-прежнему нужны.
-        user = await session.get(User, user_id)
-        st = (user.onboarding_state or {}) if user is not None else {}
-        entry = st.get("flow") == 3 and st.get("step") != "done"  # только пока идёт вход (L-7)
-        if not entry:
-            raise AppError("style_nothing_to_build", "Сначала посмотри доски.", 409)
-        if row is None:
-            row = StyleProfile(user_id=user_id, answers={})
-            session.add(row)
+    assert row is not None  # noqa: S101 — строка только что вставлена или уже была
     now = datetime.now(UTC)
-    if row.completed_at is None:
-        row.completed_at = now
-    else:
-        row.rebuilt_count = (row.rebuilt_count or 0) + 1
+    row.answers = dict(answers)
+    row.completed_at = row.completed_at or now
     row.built_at = now
-    _store(row, _compute(row.answers or {}))
+    _store(row, _compute(row.answers))
     await session.flush()
     await _cache_lens(session, redis, row)
-    return await state(session, user_id)
+    return row
 
 
 async def reset(session: AsyncSession, redis: Redis | None, user_id: int) -> None:
@@ -612,52 +445,6 @@ async def explain(
 
 
 #: Слоты строки «Вещи в твоём направлении»: по вещи из разных групп, пока не наберётся две.
-_SHOP_SLOTS: Final = (
-    LookSlot.DRESS,
-    LookSlot.TOP,
-    LookSlot.BOTTOM,
-    LookSlot.OUTERWEAR,
-    LookSlot.FOOTWEAR,
-    LookSlot.BAG,
-)
-SHOP_TILES: Final = 2
-
-
-async def shop_row(
-    session: AsyncSession, redis: Redis | None, storage: StorageProvider, user: User
-) -> StyleShopRead:
-    """Строка магазина на результате (3.3): добор каталога по профилю — её «не хочу» фильтром,
-    совпадение с профилем первым, её размер, в наличии, без скрытого; по одной вещи из группы.
-    «Не очень → вещи» (`answers.meh`) — следующие по порядку, первые две пропускаются."""
-    lens = await lens_for(session, redis, user.id)
-    row = await _row(session, user.id)
-    meh = set(((row.answers or {}) if row is not None else {}).get("meh") or ())
-    skip: list[int] = []
-
-    async def pick(exclude: list[int]) -> list[int]:
-        got: list[int] = []
-        for slot in _SHOP_SLOTS:
-            res = await catalog_fill.fill(
-                session,
-                user,
-                (),
-                missing_slot=slot,
-                limit=1,
-                exclude_ids=[*exclude, *got],
-                style=lens,
-            )
-            got.extend(p.id for p in res.products)
-            if len(got) >= SHOP_TILES:
-                break
-        return got
-
-    ids = await pick(skip)
-    if "items" in meh and ids:
-        ids = await pick(ids) or ids
-    cards = shop_service.cards_for(storage, await shop_service._hydrate(session, ids), ids)
-    return StyleShopRead(items=cards)
-
-
 async def forget(redis: Redis | None, user_id: int) -> None:
     """Сброс мудборда и удаление аккаунта: лупа и кэш карты знака уходят сразу, не по TTL."""
     if redis is None:

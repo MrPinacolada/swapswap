@@ -34,6 +34,7 @@ from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.main import app
 from app.models.admin_audit_log import AdminAuditLog
+from app.models.analytics_event import AnalyticsEvent
 from app.models.enums import AdminAuditAction
 from app.models.feature_usage import FeatureUsage
 from app.models.new_accent import MoodBuild, MoodReport, StyleProfile
@@ -672,7 +673,10 @@ async def test_free_limit_counts_only_done_builds(
     redis: Redis,
     mem_storage: MemoryStorageProvider,
     queued: list[int],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Здесь — лимит тарифа по окнам; суточный потолок человека (2 тройки) — в test_mood_money.
+    monkeypatch.setattr(mood_consts, "BUILDS_PER_USER_DAY", 9)
     uid = await _user(sm, "+79000005005")
     await _profile(sm, uid)
     # Сбой у провайдера лимит не тратит (5.4).
@@ -699,15 +703,19 @@ async def test_free_limit_counts_only_done_builds(
                 )
             )
         )
-    assert keys == ["r90-0", "r90-0"]
+    # Первая тройка — грант входа номера, вторая — пересборка в окне 90 дней (шаг 5.2).
+    assert sorted(keys) == ["entry", "r90-0"]
 
-    # Новое окно открывается через 90 дней от регистрации.
+    # Новое окно открывается через 90 дней от первой регистрации номера (шаг 5.2): начало окна —
+    # в маркере номера, без соли — дата регистрации аккаунта.
+    from app.models.new_accent import FreeGrant
+
+    back = datetime.now(UTC) - timedelta(days=91)
     async with sm() as s, s.begin():
-        await s.execute(
-            update(User)
-            .where(User.id == uid)
-            .values(created_at=datetime.now(UTC) - timedelta(days=91))
-        )
+        await s.execute(update(User).where(User.id == uid).values(created_at=back))
+        for row in await s.scalars(select(FreeGrant)):
+            if "mood_anchor" in (row.granted or {}):
+                row.granted = {**row.granted, "mood_anchor": back.isoformat()}
     assert (await _start(api, uid, trigger="rebuild")).status_code == 202
 
 
@@ -762,6 +770,7 @@ async def test_worker_builds_triple_and_keeps_two(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Тут важна чистка старых файлов, а не лимит тарифа: нужны три сборки подряд.
+    monkeypatch.setattr(mood_consts, "BUILDS_PER_USER_DAY", 9)
     monkeypatch.setitem(
         entitlements.LIMITS,
         "free",
@@ -826,6 +835,16 @@ async def test_worker_builds_triple_and_keeps_two(
     assert sorted(by["mood_gen"]) == [8_500] * 9 and sorted(by["mood_img"]) == [71_500] * 9
     assert len(by["mood_build"]) == 3
     assert int(await redis.get(mood_builds.usd_day_key())) == 3 * TRIPLE_USD
+    # Шаг 8: итог сборки несёт время до замысла и до каждого мудборда и расход тройки.
+    async with sm() as s:
+        done = list(
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "mood_build_done")
+            )
+        )
+    props = done[-1].props or {}
+    assert {"plan_s", "b1_s", "b2_s", "b3_s", "total_s"} <= set(props)
+    assert props["cents"] == TRIPLE_USD // 10_000
 
     # Повторная доставка той же задачи — ничего не делает.
     await mood_worker.run_mood_build(_ctx(sm, redis, mem_storage, rec), builds[-1].id)
@@ -1225,6 +1244,7 @@ async def test_reset_and_account_deletion_leave_no_moodboards_or_photos(
 
     await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
     # Дальше проверяем удаление аккаунта, а не лимит: нужна ещё одна сборка.
+    monkeypatch.setattr(mood_consts, "BUILDS_PER_USER_DAY", 9)
     monkeypatch.setitem(
         entitlements.LIMITS,
         "free",
@@ -1396,7 +1416,7 @@ async def test_report_collage_and_crm_queue(
 def test_push_copy_events_and_money_know_mood() -> None:
     ready = push_copy.copy_for("mood:ready")
     failed = push_copy.copy_for("mood:failed")
-    assert ready.title == "Мудборд готов" and failed.title == "Мудборд не собрался"
+    assert ready.title == "Мудборды готовы" and failed.title == "Мудборды не нарисовались"
     for t in (ready.title, ready.body, failed.title, failed.body):
         assert "—" not in t
 
@@ -1409,13 +1429,13 @@ def test_push_copy_events_and_money_know_mood() -> None:
     assert {"mood_plan", "mood_gen", "mood_img"} <= set(money_monthly._MOOD_COST)
 
 
-async def test_paid_plans_rebuild_weekly(sm: SM) -> None:
-    """Владелец 23.10: мудборд Basic — 1 пересборка в неделю, Pro — 3; окно — неделя внутри
-    оплаченного периода, последняя неделя обрезана концом периода."""
+async def test_paid_plans_count_triples(sm: SM) -> None:
+    """Шаг 5.3 (владелец 18.11): Basic — 2 тройки за 30 дней доступа (окно — весь срок), Pro — 2 в
+    неделю внутри срока, последняя неделя обрезана концом периода."""
     from app.models.new_accent import AccessPeriod
 
     now = datetime.now(UTC)
-    for phone, plan, limit in (("+79000005101", "basic", 1), ("+79000005102", "pro", 3)):
+    for phone, plan in (("+79000005101", "basic"), ("+79000005102", "pro")):
         uid = await _user(sm, phone)
         async with sm() as s, s.begin():
             p = AccessPeriod(
@@ -1432,5 +1452,10 @@ async def test_paid_plans_rebuild_weekly(sm: SM) -> None:
             user = await s.get(User, uid)
             assert user is not None
             w = await mood_builds.window(s, user, now)
-        assert w.key == f"p{pid}-w7-1" and w.limit == limit
-        assert w.end is not None and abs((w.end - (now + timedelta(days=4))).total_seconds()) < 5
+        assert w.limit == 2
+        if plan == "basic":
+            assert w.key == f"p{pid}" and w.end is not None
+            assert abs((w.end - (now + timedelta(days=20))).total_seconds()) < 5
+        else:
+            assert w.key == f"p{pid}-w7-1" and w.end is not None
+            assert abs((w.end - (now + timedelta(days=4))).total_seconds()) < 5

@@ -33,4 +33,7 @@ export interface ConsentIn {
   age18: boolean;
   tos: boolean;
   platform?: 'android' | 'ios' | 'web';
+  /** D-197: галка ПД экрана «Мы обновили приложение» включает и эти цели. */
+  tryon?: boolean;
+  mood_face?: boolean;
 }

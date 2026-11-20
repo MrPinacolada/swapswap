@@ -137,15 +137,27 @@ def build_text(event: OpsEvent, payload: dict[str, object]) -> str:
             "«Мудборд»."
         )
     if event is OpsEvent.MOOD_PAUSED:
+        reason = str(payload.get("reason"))
+        if reason == "cap_near":
+            return (
+                f"Мудборд: израсходовано {payload.get('share')} % суточного потолка "
+                f"(${payload.get('spent')} из ${payload.get('cap')}). С 80 % бесплатные сборки "
+                "ждут до следующих суток, платные идут."
+            )
+        if reason == "daily_cap":
+            return (
+                f"Мудборд: суточный потолок ${payload.get('cap')} исчерпан "
+                f"(${payload.get('spent')}). Новые сборки получают «недоступно» до следующих "
+                "суток (UTC)."
+            )
         why = {
-            "daily_cap": "суточный потолок расхода на генерацию",
             "auth": "провайдер не принял ключ",
-            "credits": "у провайдера кончился баланс, пополни Higgsfield",
-        }.get(str(payload.get("reason")), str(payload.get("reason")))
-        return f"Мудборд: сборки коллажа встали — {why}. Новые сборки получают «недоступно»."
+            "credits": "у OpenAI кончился баланс, пополни",
+        }.get(reason, reason)
+        return f"Мудборд: сборки встали — {why}. Новые сборки получают «недоступно»."
     if event is OpsEvent.MOOD_DELETE_REQUESTS:
         return (
-            f"Мудборд: {payload.get('count')} задач Higgsfield с фото пользовательниц — отправить "
+            f"Мудборд: {payload.get('count')} задач провайдера с фото пользовательниц — отправить "
             f"просьбу об удалении в их поддержку: {payload.get('ids')}"
         )
     return "Проверка канала: уведомления доходят."

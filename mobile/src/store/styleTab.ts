@@ -1,7 +1,8 @@
 /**
  * Вкладка «Стиль» без мигания состояний (владелец 21.10: «видно, как дёргаются стейты»).
  *
- * Мудборд (`GET /style`) и карта знака (`GET /stars/card`) живут здесь, а не в экране:
+ * Карта знака (`GET /stars/card`) живёт здесь, а не в экране (анкета мудборда v4 — свой стор
+ * `store/mood4`):
  * - грузятся сразу при входе в приложение (`TabNavigator2`), вкладка открывается уже с данными;
  * - последнее известное лежит на телефоне: холодный старт рисует его сразу и тихо обновляет;
  * - экраны, которые меняют мудборд или знак, кладут свежее сюда — вкладка не показывает старое
@@ -17,10 +18,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 
 import { ApiClientError } from '../api/client';
-import { getCollage, getStarsCard, getStyle } from '../api/style';
-import type { StarsCard, StyleCollageState, StyleState } from '../types/style';
+import { getCollage, getStarsCard } from '../api/style';
+import type { StarsCard, StyleCollageState } from '../types/style';
+import { resetMood4 } from './mood4';
 
-const KEY = 'swap.style_tab.v1';
+// v2: из кэша ушло прежнее состояние анкеты (`GET /style`, до мудборда v4).
+const KEY = 'swap.style_tab.v2';
+const OLD_KEY = 'swap.style_tab.v1';
 /** Прежний кэш карты знака (до 21.10) — стирается вместе с новым. */
 const OLD_CARD_KEY = 'swap.stars_card.v1';
 
@@ -28,10 +32,8 @@ export type StarsSlot = StarsCard | 'none';
 export type CollageSlot = StyleCollageState | 'off';
 
 interface StyleTabState {
-  style: StyleState | null;
   stars: StarsSlot | null;
   collage: CollageSlot | null;
-  setStyle: (style: StyleState) => void;
   setStars: (stars: StarsSlot) => void;
   refresh: () => Promise<void>;
 }
@@ -45,19 +47,13 @@ let hydrated = false;
 let open = false;
 
 function persist(): void {
-  const { style, stars } = useStyleTab.getState();
-  void AsyncStorage.setItem(KEY, JSON.stringify({ style, stars })).catch(() => undefined);
+  const { stars } = useStyleTab.getState();
+  void AsyncStorage.setItem(KEY, JSON.stringify({ stars })).catch(() => undefined);
 }
 
 export const useStyleTab = create<StyleTabState>((set) => ({
-  style: null,
   stars: null,
   collage: null,
-  setStyle: (style) => {
-    if (!open) return;
-    set({ style });
-    persist();
-  },
   setStars: (stars) => {
     if (!open) return;
     set({ stars });
@@ -66,11 +62,10 @@ export const useStyleTab = create<StyleTabState>((set) => ({
   refresh: () => {
     if (inflight) return inflight;
     const gen = generation;
-    inflight = Promise.allSettled([getStyle(), getStarsCard(), getCollage()])
-      .then(([style, card, collage]) => {
+    inflight = Promise.allSettled([getStarsCard(), getCollage()])
+      .then(([card, collage]) => {
         if (gen !== generation) return;
-        const patch: Partial<Pick<StyleTabState, 'style' | 'stars'>> = {};
-        if (style.status === 'fulfilled') patch.style = style.value;
+        const patch: Partial<Pick<StyleTabState, 'stars'>> = {};
         if (card.status === 'fulfilled') patch.stars = card.value;
         else if (card.reason instanceof ApiClientError && card.reason.code === 'no_sign') patch.stars = 'none';
         if (collage.status === 'fulfilled') set({ collage: collage.value });
@@ -95,12 +90,9 @@ export async function hydrateStyleTab(): Promise<void> {
   const raw = await AsyncStorage.getItem(KEY).catch(() => null);
   if (gen !== generation || !raw) return;
   try {
-    const cached = JSON.parse(raw) as { style?: StyleState | null; stars?: StarsSlot | null };
+    const cached = JSON.parse(raw) as { stars?: StarsSlot | null };
     const cur = useStyleTab.getState();
-    useStyleTab.setState({
-      style: cur.style ?? cached.style ?? null,
-      stars: cur.stars ?? cached.stars ?? null,
-    });
+    useStyleTab.setState({ stars: cur.stars ?? cached.stars ?? null });
   } catch {
     // битый кэш — просто ждём сервер
   }
@@ -122,6 +114,7 @@ export function clearStyleTab(): void {
   inflight = null;
   hydrated = false;
   open = false;
-  useStyleTab.setState({ style: null, stars: null, collage: null });
-  for (const key of [KEY, OLD_CARD_KEY]) void AsyncStorage.removeItem(key).catch(() => undefined);
+  useStyleTab.setState({ stars: null, collage: null });
+  resetMood4();
+  for (const key of [KEY, OLD_KEY, OLD_CARD_KEY]) void AsyncStorage.removeItem(key).catch(() => undefined);
 }

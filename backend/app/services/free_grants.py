@@ -389,3 +389,70 @@ async def add_tryon_spent(
         "tryon_window": n,
         "tryon_spent": max(0, spent + credits),
     }
+
+
+# ── Мудборд v4 (шаг 5.2): пересборка бесплатной — окно 90 дней от первой регистрации номера ───
+# Тройка входа — грант `mood` (разовый, `claim`). Пересборки — счёт в окне по номеру:
+# `mood_anchor` — начало первого окна (регистрация аккаунта, на котором номер впервые собрал
+# тройку), `mood_window` — номер окна, `mood_used` — засчитанных в нём. Удаление аккаунта и
+# повторный вход тем же номером окно не обнуляют.
+
+
+def _mood_fields(
+    granted: dict[str, object], fallback_anchor: datetime, now: datetime, days: int
+) -> tuple[datetime, int, int]:
+    raw = granted.get("mood_anchor")
+    anchor = fallback_anchor
+    if isinstance(raw, str):
+        try:
+            anchor = datetime.fromisoformat(raw)
+        except ValueError:
+            anchor = fallback_anchor
+    n = max(0, (now - anchor).days // days)
+    used = granted.get("mood_used")
+    same = granted.get("mood_window") == n
+    return anchor, n, int(used) if same and isinstance(used, int) else 0
+
+
+async def mood_window(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    fallback_anchor: datetime,
+    now: datetime,
+    days: int,
+) -> tuple[datetime, int, int] | None:
+    """(начало первого окна номера, номер окна, засчитано в нём). Без соли (дев) — `None`:
+    вызывающий считает по аккаунту."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return None
+    granted = await session.scalar(select(FreeGrant.granted).where(FreeGrant.phone_hmac == marker))
+    return _mood_fields(dict(granted or {}), fallback_anchor, now, days)
+
+
+async def add_mood_used(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    phone: str,
+    fallback_anchor: datetime,
+    now: datetime,
+    days: int,
+) -> None:
+    """Засчитать пересборку бесплатной в окне номера (готовая тройка)."""
+    marker = phone_marker(phone, settings)
+    if marker is None:
+        return
+    row = await _locked(session, marker)
+    if row is None:
+        return
+    granted = dict(row.granted or {})
+    anchor, n, used = _mood_fields(granted, fallback_anchor, now, days)
+    row.granted = {
+        **granted,
+        "mood_anchor": anchor.isoformat(),
+        "mood_window": n,
+        "mood_used": used + 1,
+    }

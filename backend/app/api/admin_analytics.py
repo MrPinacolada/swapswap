@@ -24,7 +24,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
-from sqlalchemy import and_, func, select
+from sqlalchemy import String, and_, cast, func, select
 
 from app.api.deps import (
     ModeratorUser,
@@ -524,6 +524,47 @@ async def funnels(_mod: ModeratorUser, session: SessionDep, days: int = 14) -> F
             ),
         )
 
+    # Мудборд v4, шаг 8. Человек — псевдоним `actor_id`; без ключей D-183 (его нет) — строка.
+    person = func.coalesce(AnalyticsEvent.actor_id, cast(AnalyticsEvent.id, String))
+    step_of = AnalyticsEvent.props["step"].astext
+    outcome_of = AnalyticsEvent.props["outcome"].astext
+
+    async def entry(key: str, label: str, step: str, outcomes: tuple[str, ...]) -> FunnelStage:
+        return FunnelStage(
+            key=key,
+            label=label,
+            count=await cnt(
+                "onboarding_step", person, and_(step_of == step, outcome_of.in_(outcomes))
+            ),
+        )
+
+    entry_v4 = [
+        FunnelStage(
+            key="start",
+            label="Открыли анкету",
+            count=await cnt(
+                "client:screen_view", person, AnalyticsEvent.props["screen"].astext == "Onb4Start"
+            ),
+        ),
+        await entry("styles", "Ответили на 28 стилей", "styles", ("done",)),
+        await entry("about", "Прошли «о себе»", "about", ("done",)),
+        await entry("limits", "Прошли границы", "limits", ("done",)),
+        await entry("photo", "Дошли до мудбордов", "photo", ("photos", "no_photos")),
+        await entry("photo_with", "из них с фото", "photo", ("photos",)),
+        await entry("boards_ready", "Увидели готовые мудборды", "boards", ("ready",)),
+        await entry("nit", "Перешли к Нити", "boards", ("done",)),
+        await entry("first_look", "Первый образ на ней", "first_look", ("done",)),
+    ]
+    level_of = AnalyticsEvent.props["level"].astext
+    bridge = [
+        FunnelStage(key=k, label=lbl, count=await cnt("mood_bridge", None, level_of == lv))
+        for k, lbl, lv in (
+            ("saved", "Вещь из сохранённого", "saved"),
+            ("taste", "Вещь по вкусу", "taste"),
+            ("none", "Не нашлась", "none"),
+        )
+    ]
+
     app_entry = [
         await stage("app_open", "Открыли приложение", "client:app_open", launch_key),
         await screen("screen_phone", "Дошли до ввода номера", "Phone"),
@@ -543,6 +584,8 @@ async def funnels(_mod: ModeratorUser, session: SessionDep, days: int = 14) -> F
         ),
         sms_sent=await cnt("sms_sent"),
         sms_verified=await cnt("sms_verified"),
+        entry_v4=entry_v4,
+        bridge=bridge,
     )
 
 

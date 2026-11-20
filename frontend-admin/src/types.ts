@@ -262,6 +262,10 @@ export interface AnalyticsFunnels {
   app_entry_note: string
   sms_sent: number
   sms_verified: number
+  /** Мудборд v4: вход по шагам — люди, дошедшие до конца шага (серверное `onboarding_step`). */
+  entry_v4: FunnelStage[]
+  /** Мостик замысла к вещам: вещи замысла по исходу (`mood_bridge`), не люди. */
+  bridge: FunnelStage[]
 }
 
 export interface AnalyticsEventRow {

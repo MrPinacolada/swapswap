@@ -493,6 +493,7 @@ export function Profile2Screen() {
           <Row title="Город" value={city ?? 'Не выбран'} onPress={() => geoRef.current?.present()} first />
           <Row title="Пуши" value={pushValue} onPress={onPushPress} />
           <Row title="Telegram" value={tgValue} onPress={onTgPress} />
+          <Row title="Фото для мудбордов" onPress={() => nav.navigate('MoodPhotos')} />
           <Row title="Данные и приватность" onPress={() => nav.navigate('Privacy2')} />
           <Row title="Документы" onPress={() => nav.navigate('ProfileDocs')} />
         </View>

@@ -255,7 +255,9 @@ async def test_account_delete_wipes_signs_and_both_caches(api: httpx.AsyncClient
 
     uid = await _user(sm, "+79990095006")
     h = _auth(uid)
-    await api.put("/style/answers", headers=h, json={"avoid": ["mini"]})
+    assert (
+        await api.put("/style/v4/answers", headers=h, json={"open": "вестерн"})
+    ).status_code == 200
     assert (await api.get("/stars/card", headers=h)).status_code == 200
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
     try:

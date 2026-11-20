@@ -499,7 +499,7 @@ class FreeGrant(Base):
 #: `try` — «Ещё три направления» (текст 2 теста 4, мудборд v4).
 MOOD_BUILD_TRIGGERS: Final = ("first", "rebuild", "meh", "refine", "try")
 MOOD_BUILD_STATUSES: Final = ("queued", "building", "done", "failed")
-MOOD_BUILD_STEPS: Final = ("prompt", "plan", "draw", "check")
+MOOD_BUILD_STEPS: Final = ("prompt", "plan", "draw", "check", "deferred")
 MOOD_REPORT_REASONS: Final = ("not_me", "indecent", "someone_else", "other")
 MOOD_REPORT_STATUSES: Final = ("new", "reviewed", "actioned")
 

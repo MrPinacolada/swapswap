@@ -463,7 +463,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                     )
             print(f"[seed {args.seed}] старт по образам: {args.onboarding}", file=sys.stderr)  # noqa: T201
 
-        # Мудборд (волна 3): взрослые персоны проходят анкету через `/style/*` до первой сессии.
+        # Мудборд (волна 3): взрослым персонам — профиль из ответов прежней анкеты до первой сессии.
         # Знак — случайный (`--signs random`): со вкусом он не связан, прогон мерит его как шум.
         if args.mood != "none" or args.signs != "none":
             from sqlalchemy import update
@@ -477,9 +477,8 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                 if run.persona.position != "main":
                     continue
                 if args.mood != "none":
-                    deck = await mb.deck(client, run.token)
-                    answers = mb.answer(run.persona, deck, mood_rng)
-                    run.mood = await mb.apply(client, run.token, answers)
+                    mood_answers = mb.answer(run.persona, mb.deck(), mood_rng)
+                    run.mood = await mb.apply(SessionFactory, run.user_id, mood_answers)
                 if args.signs == "random":
                     sign = mb.random_sign(mood_rng)
                     async with SessionFactory() as session, session.begin():
