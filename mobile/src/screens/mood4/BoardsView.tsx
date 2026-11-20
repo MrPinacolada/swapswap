@@ -72,7 +72,13 @@ export async function startTriple(
     void useStyleTab.getState().refresh();
     return true;
   } catch (e) {
-    if (e instanceof ApiClientError && (e.code === 'mood_gen_limit' || e.code === 'mood_day_limit')) {
+    // Суточный потолок на человека покупкой не снимается — только слова сервера, без экрана доступа
+    // (гейт tester 20.11, MEDIUM-2).
+    if (e instanceof ApiClientError && e.code === 'mood_day_limit') {
+      showToast(e.message);
+      return false;
+    }
+    if (e instanceof ApiClientError && e.code === 'mood_gen_limit') {
       const until = (e.details as { gen_next_at?: string } | undefined)?.gen_next_at ?? null;
       if (!(await openPaywall(nav, { trigger: 'mood', until }))) showToast(e.message);
       return false;

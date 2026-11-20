@@ -217,3 +217,16 @@ async def test_style_screen_no_photo_also_deletes(
             await s.scalar(select(StyleProfile.mood_photos).where(StyleProfile.user_id == uid))
             is None
         )
+
+
+async def test_gate_keeps_an_entry3_no_to_tryon(api: httpx.AsyncClient, sm: SM) -> None:
+    """Вход 3 спрашивал примерку на своём фото отдельной отметкой: снятая — её «нет»."""
+    uid = await _user(sm, "+79990197008", onboarding_state={"flow": 3, "step": "done"})
+    r = await api.post(
+        "/users/me/consent", json=_regate(tryon=True, mood_face=True), headers=_auth(uid)
+    )
+    assert r.status_code == 200
+    u = await _fresh(sm, uid)
+    assert u.tryon_consent is False and u.mood_face_consent is True
+    (row,) = await _journal(sm, uid)
+    assert row.tryon is False

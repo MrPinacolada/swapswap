@@ -42,6 +42,14 @@ export function Mood4Screen() {
     void load();
   }, [load]);
 
+  // Сервер не принял значение (телефон или ссылка в свободном ответе, рост вне пределов) — словами.
+  const rejected = useMood4((s) => s.rejected);
+  useEffect(() => {
+    if (!rejected) return;
+    showToast(rejected);
+    useMood4.getState().clearRejected();
+  }, [rejected, showToast]);
+
   // Первый шаг: из параметра, иначе «Изменить ответы» с первого стиля или продолжить анкету.
   const first: Part | null = !state
     ? null

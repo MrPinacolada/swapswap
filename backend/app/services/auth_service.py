@@ -285,12 +285,23 @@ async def write_consent(
     # (security L9 волны 7). Строку создают раньше в этой же транзакции (вход) или она есть.
     cur = (
         await session.execute(
-            select(User.phone, User.tryon_consent, User.mood_face_consent, User.telegram_consent)
+            select(
+                User.phone,
+                User.tryon_consent,
+                User.mood_face_consent,
+                User.telegram_consent,
+                User.onboarding_state,
+            )
             .where(User.id == user_id)
             .with_for_update()
         )
     ).one_or_none()
-    tryon = bool(cur and cur.tryon_consent) or capture.tryon is True
+    # Вход 3 (17–20.11) спрашивал «Примерять образы на моём фото» отдельной отметкой: снятая там
+    # отметка — её явное «нет», галка нового текста его не перебивает (гейты 20.11, L-1).
+    refused_tryon = (
+        cur is not None and not cur.tryon_consent and (cur.onboarding_state or {}).get("flow") == 3
+    )
+    tryon = bool(cur and cur.tryon_consent) or (capture.tryon is True and not refused_tryon)
     mood_face = cur.mood_face_consent if cur is not None else None
     # D-197: галка даёт фото в мудбордах, кроме явного «без моего фото» раньше (его не
     # перебиваем) и демо-логина сторов (там мудборды только без фото).

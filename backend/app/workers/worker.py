@@ -49,6 +49,7 @@ from app.workers.mood import (
     push_mood_ready,
     resume_mood_deferred,
     run_mood_build,
+    sweep_mood4_orphans,
     sweep_mood_face_orphans,
     sweep_mood_share,
     sweep_mood_stale,
@@ -257,6 +258,8 @@ class WorkerSettings:
         cron(resume_mood_deferred, minute={5, 15, 25, 35, 45, 55}),
         # Копии её фото, пережившие падение задачи, и картинки шеринга старше суток (3.3, 8.3).
         cron(sweep_mood_face_orphans, minute=17),
+        # Мудборд v4 (security M-2 гейта 20.11): сироты фото мудбордов — раз в сутки ночью.
+        cron(sweep_mood4_orphans, hour=3, minute=41),
         cron(sweep_mood_share, minute=27),
         # Раз в неделю: сводка просьб об удалении у Higgsfield и чистка жалоб старше 90 дней.
         cron(mood_weekly, weekday=0, hour=7, minute=40),

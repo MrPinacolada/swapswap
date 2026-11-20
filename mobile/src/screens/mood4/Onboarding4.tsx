@@ -54,6 +54,14 @@ export function Onboarding4({ step }: { step: OnboardingStep }) {
     void load();
   }, [load]);
 
+  // Сервер не принял значение (телефон или ссылка в свободном ответе, рост вне пределов) — словами.
+  const rejected = useMood4((s) => s.rejected);
+  useEffect(() => {
+    if (!rejected) return;
+    showToast(rejected);
+    useMood4.getState().clearRejected();
+  }, [rejected, showToast]);
+
   // Первый показ — по шагу сервера, когда ответы пришли (старт или продолжение стилей).
   const part: Part | null = chosen ?? (mood ? partOf(step, Object.keys(mood.answers.r).length > 0) : null);
 
@@ -73,7 +81,14 @@ export function Onboarding4({ step }: { step: OnboardingStep }) {
       if (busy) return;
       setBusy(true);
       try {
-        await flush();
+        // Ответы не дошли — шаг не двигаем: иначе сервер не увидит стилей, а «о себе» и границы
+        // жили бы только в памяти (гейт tester 20.11, LOW-3).
+        if (!(await flush())) {
+          // Отказ сервера по значению показывает свой тост (эффект `rejected` выше), «Нет связи»
+          // — только когда правда не дошло.
+          if (!useMood4.getState().rejected) showToast('Нет связи. Ответы на телефоне, попробуй ещё раз.');
+          return;
+        }
         await putOnboardingState({ step: to, ...extra });
         if (to === 'boards' || to === 'nit') await useOnboarding2.getState().refresh();
         setPart(to);

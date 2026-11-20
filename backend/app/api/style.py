@@ -35,7 +35,7 @@ from app.schemas.style import (
     StyleV4AnswersIn,
     StyleV4Read,
 )
-from app.services import body_photo, consent_gate, ops_notify, style_service
+from app.services import body_photo, consent_gate, ops_notify, style_service, style_v4
 from app.services.mood import builds as mood_builds
 from app.services.mood import share as mood_share
 from app.services.mood.provider import make_provider as make_mood_provider
@@ -86,6 +86,9 @@ async def put_photo_v4(
         raise
     except Exception:  # noqa: BLE001
         _log.warning("style photo rate-limit skipped: Valkey unavailable")
+    # Слот — до чтения файла: неизвестный слот не стоит декодирования 8 МБ (гейт 20.11, L-4).
+    if slot not in style_v4.PHOTO_SLOTS:
+        raise AppError("not_found", "Нет такого фото.", 404)
     data, content_type, ext = await body_photo.read_photo(photo, get_settings())
     old = await style_service.put_photo_v4(session, storage, user.id, slot, data, content_type, ext)
     out = await style_service.state_v4(session, storage, user.id)

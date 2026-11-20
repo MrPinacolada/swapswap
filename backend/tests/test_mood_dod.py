@@ -130,19 +130,24 @@ async def test_revoke_while_drawing_queues_delete_request_at_once(
     uid = await _her(sm, mem_storage, "+79000006003")
 
     class RevokeInDraw(Recording):
+        revoked = False
+
         async def draw(self, photos: Sequence[Photo], turns: Sequence[Turn]) -> BoardResult:
             res = await super().draw(photos, turns)
-            if len(self.draws) == 1:
+            if not self.revoked:
+                self.revoked = True
                 await _revoke(sm, uid)  # отозвала, пока первая картинка шла у провайдера
             return res
 
     rec = RevokeInDraw()
     await _build(api, sm, redis, mem_storage, uid, rec)
-    # Ответ с её фото, пришедший после отзыва, — в просьбу об удалении сразу; остальные
-    # картинки (стартовали через 4 с) уже без фото.
+    # Картинки рисуются параллельно, первой может прийти любая (флак гейта 20.11). Инвариант:
+    # каждый ответ, ушедший с её фото, — в просьбе об удалении сразу, первый — точно.
     queued_ids = await redis.smembers(mood_builds.DELETE_REQUESTS_KEY)
-    assert "resp-1-1" in queued_ids
-    assert [len(p) for _n, p, _t in rec.draws[1:]] == [0, 0]
+    first_n = rec.draws[0][0]
+    assert f"resp-{first_n}-1" in queued_ids
+    with_photo = [i for i, (_n, p, _t) in enumerate(rec.draws, 1) if p]
+    assert all(f"resp-{rec.draws[i - 1][0]}-{i}" in queued_ids for i in with_photo)
     await redis.delete(mood_builds.DELETE_REQUESTS_KEY)
 
 

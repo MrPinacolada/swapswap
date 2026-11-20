@@ -397,6 +397,8 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
                 # Сервис у 80 % суточного потолка: бесплатная ждёт, её пустит крон (шаг 5.4).
                 await _defer(sm, user_id, build_id)
                 return
+            # Фото в рост становится фото для примерки только из тройки входа (шаг 4.2; гейт 20.11).
+            entry_build = build.trigger == "first"
             # «Нарисовать без фото» во входе — её фото не берём, даже если загружены (шаг 4.1).
             want_face = consent_gate.foreign_allowed(user, "mood_face") and (
                 build.reason != consts.NO_PHOTOS
@@ -562,6 +564,16 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
         if owner:
             await _owner_signal(sm, redis, settings, owner[0])
 
+        # Фото в рост → фото для примерки: та же проверка фото тела, что на пути примерки, —
+        # вердикт модели замысла её текст анкеты мог подменить (security M-1 гейта 20.11). До
+        # транзакции итога: вызов модели под локом держал бы сборку.
+        body_sent = next((p for p in sent if p.slot == "body"), None)
+        body_ok = (
+            entry_build
+            and body_sent is not None
+            and await _body_check_ok(sm, settings, user_id, body_sent, ctx.get("body_checker"))
+        )
+
         # 3. Итог
         async with sm() as s, s.begin():
             await mood_builds.lock(s, user_id)
@@ -602,7 +614,11 @@ async def run_mood_build(ctx: dict[str, Any], build_id: int) -> None:
             # Вещи замысла — слоем «на мудбордах» в профиль и лупу (шаг 3.4).
             await style_service.apply_plan(s, redis, user_id, plan)
             # Фото в рост, которое модель признала годным, — её фото для примерки (шаг 4.2).
-            switched = await _adopt_body(s, storage, user_id, sent, keys.get("body"), body_used)
+            switched = (
+                await _adopt_body(s, storage, user_id, sent, keys.get("body"), body_used)
+                if body_ok
+                else None
+            )
             await mood_builds.prune(s, storage, user_id)
             secs = time.monotonic() - started
             analytics.emit(
@@ -667,6 +683,39 @@ async def _adopt_body(
     switched = await body_photo.adopt_model(session, user=user, key=key)
     profile.mood_photos = {**(profile.mood_photos or {}), BODY_USED: body_key}
     return switched
+
+
+async def _body_check_ok(
+    sm: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    user_id: int,
+    body: Photo,
+    checker: Any = None,
+) -> bool:
+    """Проверка фото в рост перед примеркой (как `/wardrobe/model/photo`): один взрослый, видна
+    фигура. Нет проверки (выключена, нет ключа) — годно, как на пути примерки; сбой — не
+    переносим."""
+    from app.services.body_photo_check import make_body_check_provider
+
+    # Согласие перечитываем прямо перед вызовом: могла отозвать, пока рисовались мудборды.
+    async with sm() as s:
+        if not consent_gate.foreign_allowed(await s.get(User, user_id), "body_check"):
+            return False
+    try:
+        res = await (checker or make_body_check_provider(settings)).check(
+            image=body.data, mime=body.mime
+        )
+    except Exception:  # noqa: BLE001
+        _log.warning("mood: проверка фото в рост упала user=%s", user_id, exc_info=True)
+        return False
+    if res.check == "done":
+        async with sm() as s, s.begin():
+            s.add(
+                FeatureUsage(
+                    feature="body_check", user_id=user_id, calls=1, part="photo", funding="free"
+                )
+            )
+    return bool(res.ok)
 
 
 async def _owner_signal(
@@ -917,3 +966,39 @@ async def mood_weekly(ctx: dict[str, Any]) -> int:
         with contextlib.suppress(Exception):
             await redis.srem(mood_builds.DELETE_REQUESTS_KEY, *ids[:50])  # type: ignore[misc]
     return len(ids)
+
+
+#: Сирота моложе — может быть залита, но ещё не закоммичена в профиль.
+MOOD4_ORPHAN_HOURS = 1
+
+
+async def sweep_mood4_orphans(ctx: dict[str, Any]) -> int:
+    """Её фото для мудбордов (`mood4/`), на которые не ссылается ни один профиль: не удалилось после
+    замены, удаления слота или отзыва «Моё фото в мудбордах» (security M-2 гейта 20.11). Фото лица —
+    ПД, вечной сироты в бакете быть не должно. Раз в сутки."""
+    settings = get_settings()
+    sm: async_sessionmaker[AsyncSession] = ctx.get("sm") or SessionFactory
+    storage: StorageProvider = ctx.get("storage") or make_storage(settings)
+    cutoff = datetime.now(UTC) - timedelta(hours=MOOD4_ORPHAN_HOURS)
+    listed = [
+        k for k, mod in await storage.list_keys(f"{style_service.PHOTO_PREFIX}/") if mod < cutoff
+    ]
+    if not listed:
+        return 0
+    async with sm() as s:
+        rows = (
+            await s.scalars(
+                select(StyleProfile.mood_photos).where(StyleProfile.mood_photos.is_not(None))
+            )
+        ).all()
+    referenced = {str(v) for photos in rows for v in (photos or {}).values() if v}
+    purged = 0
+    for key in listed:
+        if key in referenced:
+            continue
+        with contextlib.suppress(Exception):
+            await storage.delete(key)
+            purged += 1
+    if purged:
+        _log.info("mood4: удалено сирот %s", purged)
+    return purged

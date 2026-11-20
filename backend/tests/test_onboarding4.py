@@ -560,3 +560,111 @@ def test_entry_screens_are_known_to_analytics() -> None:
     for part in ("Start", "Styles", "About", "Limits", "Photo", "Boards", "Nit"):
         assert f"Onb4{part}" in analytics.CLIENT_SCREENS
     assert {"Onboarding2", "MoodPhotos"} <= analytics.CLIENT_SCREENS
+
+
+# ── Гейты 20.11: фото в рост → примерка только из тройки входа и после проверки фото тела ──────
+
+
+class _Checker:
+    def __init__(self, ok: bool) -> None:
+        self.ok = ok
+        self.calls = 0
+
+    async def check(self, *, image: bytes, mime: str, face: bool = False) -> Any:
+        from app.services.body_photo_check import BodyCheck
+
+        self.calls += 1
+        return BodyCheck(ok=self.ok, reasons=() if self.ok else ("child",))
+
+
+async def _entry_with_body(
+    api: httpx.AsyncClient, sm: SM, phone: str, queues: dict[str, list[int]]
+) -> tuple[int, int]:
+    uid = await _user(sm, phone, mood_face_consent=True)
+    await _to_photo(api, uid)
+    r = await api.post(
+        "/style/v4/photos/body",
+        files={"photo": ("me.jpg", _jpeg(), "image/jpeg")},
+        headers=_auth(uid),
+    )
+    assert r.status_code == 200, r.text
+    assert await _put(api, uid, "boards", with_photos=True) == 204
+    return uid, queues["builds"][-1]
+
+
+async def test_body_photo_failing_the_body_check_stays_out_of_tryon(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    queues: dict[str, list[int]],
+) -> None:
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        uid, build_id = await _entry_with_body(api, sm, "+79990740091", queues)
+        checker = _Checker(ok=False)
+        ctx = {**_ctx(sm, redis, mem_storage, Recording()), "body_checker": checker}
+        await mood_worker.run_mood_build(ctx, build_id)
+        async with sm() as s:
+            user = await s.get(User, uid)
+            build = await s.get(MoodBuild, build_id)
+        assert checker.calls == 1
+        assert build is not None and build.status == "done"  # мудборды есть, примерки на фото нет
+        assert user is not None and not (user.tryon_model_key or "").startswith("tryon-model/")
+        await redis.delete("mood:delete_requests")
+    finally:
+        await redis.aclose()
+
+
+async def test_body_photo_from_a_later_triple_does_not_replace_tryon_photo(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    queues: dict[str, list[int]],
+) -> None:
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        uid, first = await _entry_with_body(api, sm, "+79990740092", queues)
+        # Тройка входа — с фото, не прошедшим проверку: примерки на фото нет.
+        entry_ctx = {
+            **_ctx(sm, redis, mem_storage, Recording()),
+            "body_checker": _Checker(ok=False),
+        }
+        await mood_worker.run_mood_build(entry_ctx, first)
+        async with sm() as s, s.begin():
+            b = MoodBuild(user_id=uid, req_id="later-1", trigger="try", status="queued")
+            s.add(b)
+            await s.flush()
+            later = b.id
+        checker = _Checker(ok=True)
+        ctx = {**_ctx(sm, redis, mem_storage, Recording()), "body_checker": checker}
+        await mood_worker.run_mood_build(ctx, later)
+        async with sm() as s:
+            user = await s.get(User, uid)
+        assert checker.calls == 0
+        assert user is not None and not (user.tryon_model_key or "").startswith("tryon-model/")
+        await redis.delete("mood:delete_requests")
+    finally:
+        await redis.aclose()
+
+
+async def test_orphan_mood4_photos_are_swept(sm: SM, mem_storage: MemoryStorageProvider) -> None:
+    from datetime import timedelta
+
+    uid = await _user(sm, "+79990740093")
+    kept, orphan, fresh = (
+        f"mood4/{uid}/body-a.jpg",
+        f"mood4/{uid}/face1-old.jpg",
+        f"mood4/{uid}/x.jpg",
+    )
+    for k in (kept, orphan, fresh):
+        await mem_storage.put(k, b"x", "image/jpeg")
+    old = datetime.now(UTC) - timedelta(hours=3)
+    mem_storage.put_at[kept] = old
+    mem_storage.put_at[orphan] = old
+    async with sm() as s, s.begin():
+        s.add(StyleProfile(user_id=uid, mood_photos={"body": kept}))
+    n = await mood_worker.sweep_mood4_orphans({"sm": sm, "storage": mem_storage})
+    assert n == 1
+    assert (
+        kept in mem_storage.store and fresh in mem_storage.store and orphan not in mem_storage.store
+    )
