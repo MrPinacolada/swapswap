@@ -5,7 +5,7 @@ import SocialLinks from '../components/SocialLinks.vue'
 import { SOCIAL_FOOTNOTES } from '../data/socials'
 import { FOOTER_DOC_LIST } from '../lib/legalDocs'
 import { reachInstallView } from '../lib/analytics'
-import look100 from '../assets/feed/look-100.webp'
+import WeekLookbook from '../components/home/WeekLookbook.vue'
 import look104 from '../assets/feed/look-104.webp'
 import dressFeed from '../assets/feed/dress-feed.webp'
 import collage from '../assets/feed/collage-1.webp'
@@ -29,13 +29,18 @@ import itemBag2 from '../assets/feed/item-bag2.webp'
  * на эту же страницу.
  *
  * Цвет: ночь под кадрами, роза только действием, персик только словом-итогом. Колонка действий
- * есть только у карточек, которые изображают живую ленту («Сегодня» и магазины).
+ * есть только у карточки, которая изображает живую ленту (магазины).
+ *
+ * Первый экран с 28.11 — «Неделя образов» (`components/home/WeekLookbook.vue`, бриф
+ * docs/research/landing-lookbook-2026-11-27/): своя яркая сцена, своя шапка и своя нижняя
+ * панель. Пока она на экране, хром ленты (полоски, знак, нижняя кнопка) спрятан. На десктопе
+ * неделя идёт во всю ширину над тремя колонками.
  */
 
 const GET = { path: '/get', query: { from: 'home' } }
 
 const sections = [
-  { id: 'c1', label: 'Образ на сегодня' },
+  { id: 'week', label: 'Неделя образов' },
   { id: 'c5', label: 'ИИ-стилист Нить' },
   { id: 'c2', label: 'Лента магазинов' },
   { id: 'c3', label: 'Примерка' },
@@ -57,14 +62,12 @@ const shelf = [
 ]
 
 const active = ref(0)
+const onWeek = computed(() => sections[active.value].id === 'week')
 const onPaper = computed(() => sections[active.value].id === 'c4')
 const atEnd = computed(() => sections[active.value].id === 'download')
 const chatPlayed = ref(false)
 const wipeVisible = ref(false)
 
-// Карточка «Сегодня»: ♥ отвечает, как в приложении, ✕ показывает другой образ.
-const liked = ref(false)
-const altLook = ref(false)
 const saved = ref(false)
 const toast = ref<{ card: string; text: string } | null>(null)
 let toastTimer = 0
@@ -72,15 +75,6 @@ function showToast(card: string, text: string) {
   toast.value = { card, text }
   window.clearTimeout(toastTimer)
   toastTimer = window.setTimeout(() => (toast.value = null), 1700)
-}
-function toggleLike() {
-  liked.value = !liked.value
-  if (liked.value) showToast('c1', '♥ В Шкафу · завтра подберу другой')
-}
-function nextLook() {
-  altLook.value = !altLook.value
-  liked.value = false
-  showToast('c1', 'Не зашёл? Вот другой')
 }
 function toggleSave() {
   saved.value = !saved.value
@@ -99,14 +93,6 @@ function syncBar() {
   if (root.value && bar.value?.offsetHeight) root.value.style.setProperty('--bar-js', `${bar.value.offsetHeight}px`)
 }
 
-// Подсказка «лента листается»: если за 2,5 с на первой карточке ничего не произошло.
-const nudge = ref(false)
-let nudgeTimer = 0
-function stopNudge() {
-  window.clearTimeout(nudgeTimer)
-  nudge.value = false
-}
-
 let io: IntersectionObserver | null = null
 let ro: ResizeObserver | null = null
 onMounted(() => {
@@ -120,14 +106,15 @@ onMounted(() => {
   }
   void document.fonts?.ready.then(syncBar)
 
-  // Текущая карточка = та, что больше всех видна. От неё прогресс, оглавление, цвет хрома и
-  // нижняя кнопка (прячется на финале, где своя).
+  // Текущая карточка = та, что занимает больше всего экрана. От неё прогресс, оглавление, цвет
+  // хрома и нижняя кнопка (прячется на финале и на неделе, где свои). Меряем долю ЭКРАНА, а не
+  // долю карточки: неделя высотой в пять экранов иначе никогда бы не «победила».
   const cards = sections.map((s) => document.getElementById(s.id)).filter((c): c is HTMLElement => !!c)
   const seen = new Map<Element, number>()
   io = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
-        seen.set(e.target, e.isIntersecting ? e.intersectionRatio : 0)
+        seen.set(e.target, e.isIntersecting ? e.intersectionRect.height / window.innerHeight : 0)
         if (e.target.id === 'c3') wipeVisible.value = e.isIntersecting
       }
       let best: Element | null = null
@@ -146,32 +133,27 @@ onMounted(() => {
       // Микроконверсия «дошёл до установки» (lib/analytics.ts): финальная карточка и есть она.
       if (sections[i].id === 'download') reachInstallView()
     },
-    { threshold: [0, 0.2, 0.4, 0.6, 0.8, 1] },
+    { threshold: Array.from({ length: 21 }, (_, k) => k / 20) },
   )
   cards.forEach((c) => io?.observe(c))
-
-  nudgeTimer = window.setTimeout(() => {
-    if (window.scrollY < 10) nudge.value = true
-  }, 2500)
-  window.addEventListener('scroll', stopNudge, { passive: true, once: true })
 })
 onBeforeUnmount(() => {
   document.documentElement.classList.remove('feed-snap')
   window.removeEventListener('resize', syncBar)
-  window.removeEventListener('scroll', stopNudge)
   window.clearTimeout(toastTimer)
-  window.clearTimeout(nudgeTimer)
   io?.disconnect()
   ro?.disconnect()
 })
 </script>
 
 <template>
-  <div ref="root" class="lp" :class="{ 'on-paper': onPaper, 'on-end': atEnd }">
+  <div ref="root" class="lp" :class="{ 'on-week': onWeek, 'on-paper': onPaper, 'on-end': atEnd }">
+    <WeekLookbook class="week-wrap" :active="onWeek" @skip="go('c5')" />
+
     <aside class="side" aria-label="Установка">
-      <RouterLink class="mark" to="/" aria-label="SWAPSWAP" @click.prevent="go('c1')"><span>SWAP</span><span>SWAP</span></RouterLink>
+      <RouterLink class="mark" to="/" aria-label="SWAPSWAP" @click.prevent="go('week')"><span>SWAP</span><span>SWAP</span></RouterLink>
       <div>
-        <h1 class="mega">Что надеть сегодня. <em>Образ на&nbsp;тебе.</em></h1>
+        <h2 class="mega">Что надеть сегодня. <em>Образ на&nbsp;тебе.</em></h2>
         <p class="side__lead">
           Спроси, с чем носить вещь, или открой утром готовый образ под погоду твоего города: из твоих вещей и
           из магазинов. Что внутри, видно в карточках.
@@ -194,44 +176,10 @@ onBeforeUnmount(() => {
     <div class="feed">
       <div class="progress" aria-hidden="true"><i v-for="(s, k) in sections" :key="s.id" :class="{ done: k <= active }" /></div>
       <div class="brandbar">
-        <RouterLink class="mark" to="/" aria-label="SWAPSWAP, к началу ленты" @click.prevent="go('c1')"><span>SWAP</span><span>SWAP</span></RouterLink>
+        <RouterLink class="mark" to="/" aria-label="SWAPSWAP, к началу ленты" @click.prevent="go('week')"><span>SWAP</span><span>SWAP</span></RouterLink>
       </div>
 
-      <!-- 1. Образ на тебе -->
-      <section id="c1" class="card card--photo swap" :class="{ nudge }" aria-label="Образ на сегодня">
-        <div class="card__media">
-          <img
-            :src="look100"
-            width="768"
-            height="1376"
-            alt="Образ на сегодня: пуховик, свитер и джинсы, примерка на фигуре"
-            fetchpriority="high"
-            :aria-hidden="altLook ? 'true' : undefined"
-          />
-          <img
-            class="card__alt"
-            :src="look104"
-            width="768"
-            height="1376"
-            alt="Другой образ: платье миди, примерка на фигуре"
-            :aria-hidden="altLook ? undefined : 'true'"
-          />
-        </div>
-        <span class="toast" :class="{ on: toast?.card === 'c1' }" role="status" aria-live="polite">{{ toast?.card === 'c1' ? toast.text : '' }}</span>
-        <div class="card__body">
-          <span class="tag">Сегодня · +10°, облачно</span>
-          <h2 class="mega c1-title">Что надеть сегодня. <em>Образ на&nbsp;тебе.</em></h2>
-          <p class="card__line c1-line">Спроси, с чем носить вещь, или открой утром готовый образ под погоду: из твоих вещей и из магазинов.</p>
-        </div>
-        <div class="rail">
-          <button type="button" class="heart" :aria-pressed="liked" aria-label="Нравится" @click="toggleLike">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9.1C.8 8.4 3 4.5 6.7 4.5c2.2 0 3.6 1.2 4.3 2.4.7-1.2 2.1-2.4 4.3-2.4 3.7 0 5.9 3.9 4.3 7.4C19.5 16.4 12 21 12 21Z" /></svg>Нравится
-          </button>
-          <button type="button" aria-label="Не очень, показать другой образ" @click="nextLook">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18" /></svg>Не очень
-          </button>
-        </div>
-      </section>
+      <!-- 1. Неделя образов — компонент WeekLookbook над лентой -->
 
       <!-- Нить — вторая карточка (SPEC-0-1, 4.2: главный вопрос спроса «с чем носить»); id прежний.
            Нить: чат и подпись одной стопкой, на низком экране старые сообщения уходят вверх под край -->
@@ -464,11 +412,9 @@ html.feed-snap body { background: #0f0b0f; }
 
 .toast { position: absolute; left: 50%; top: 34%; z-index: 3; transform: translate(-50%, 8px); opacity: 0; padding: var(--s2) var(--s4); border-radius: 999px; background: var(--ink-n); color: var(--night); font-weight: 600; font-size: 15px; white-space: nowrap; pointer-events: none; transition: opacity 320ms var(--ease), transform 320ms var(--ease); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
-.swap img { transition: opacity 520ms var(--ease), transform 600ms var(--ease); }
-.swap img[aria-hidden="true"] { opacity: 0; transform: scale(1.05); }
-/* подсказка на первой карточке: если человек не листает, подпись дважды подаётся вверх */
-.card.nudge .card__body, .card.nudge .rail { animation: nudge 1.4s var(--ease) 2; }
-@keyframes nudge { 0%, 100% { transform: none; } 35% { transform: translateY(-16px); } }
+/* на неделе у сцены своя шапка и своя нижняя панель: хром ленты прячем */
+.progress, .brandbar { transition: opacity 240ms var(--ease), visibility 0s linear 240ms; }
+.on-week .progress, .on-week .brandbar, .on-week .bar { opacity: 0; visibility: hidden; pointer-events: none; }
 
 /* примерка: шторка с видимым швом */
 .wipe .card__alt { clip-path: inset(0 0 0 100%); animation: wipe 6s var(--ease) infinite; }
@@ -557,17 +503,18 @@ html.feed-snap body { background: #0f0b0f; }
   .side__qr :deep(.qr__plate) { width: 8.5rem; }
   .side__qr :deep(.qr__caption) { max-width: 18ch; }
   .side .legal { color: var(--muted-n); }
-  .feed { grid-column: 2; }
+  .week-wrap { grid-column: 1 / -1; grid-row: 1; }
+  .side { grid-column: 1; grid-row: 2; }
+  .feed { grid-column: 2; grid-row: 2; }
   .card { height: 100vh; border-inline: 1px solid var(--line-n); }
   .progress, .brandbar { position: sticky; }
   .brandbar .mark { visibility: hidden; }
   .bar { display: none; }
   .card__body, .rail { bottom: var(--s5); }
   .stack { bottom: var(--s5); }
-  .c1-title, .c1-line { display: none; }
   /* на десктопе установка — QR в панели слева, финальная карточка без кнопки и подвала */
   .end > div > .end__cta, .end__foot { display: none; }
-  .toc { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; justify-content: center; position: sticky; top: 0; height: 100vh; padding: 40px 32px 40px 40px; }
+  .toc { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; justify-content: center; position: sticky; top: 0; height: 100vh; padding: 40px 32px 40px 40px; }
   .toc ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
   .toc a { display: flex; align-items: center; gap: var(--s2); min-height: 40px; font-size: 15px; font-weight: 500; color: var(--muted-n); text-decoration: none; transition: color 200ms var(--ease); }
   .toc a::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line-n); transition: background-color 200ms var(--ease), transform 200ms var(--ease); }
@@ -585,7 +532,7 @@ html.feed-snap body { background: #0f0b0f; }
   .wipe .card__alt { animation: none; clip-path: inset(0 0 0 50%); }
   .wipe__seam { animation: none; transform: translateX(50%); }
   .wipe__labels span { animation: none; }
-  .card--chat.play .bubble, .card--chat.play .who, .card--chat.play .chips, .card.nudge .card__body, .card.nudge .rail { animation: none; }
-  .swap img, .toast, .bar, .progress i::after, .rail svg, .btn { transition: none; }
+  .card--chat.play .bubble, .card--chat.play .who, .card--chat.play .chips { animation: none; }
+  .toast, .bar, .progress, .brandbar, .progress i::after, .rail svg, .btn { transition: none; }
 }
 </style>

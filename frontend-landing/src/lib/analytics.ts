@@ -62,6 +62,13 @@ export type Goal =
   /** Шаги оплаты: выбор, код запрошен, аккаунт подтверждён, ушла на ЮKassa. Без номера и токена;
    *  ни одна цель не содержит другую подстрокой. */
   | `pay_step_${'choice' | 'code' | 'account' | 'redirect'}`
+  // ── неделя образов на главной (docs/research/landing-lookbook-2026-11-27/BRIEF.md) ──────
+  /** День N был на экране не меньше секунды, раз за визит на день: досмотр очереди. */
+  | `look_seen_${1 | 2 | 3 | 4 | 5}`
+  /** «Что ещё в SWAP»: пропустили неделю к остальной ленте. */
+  | 'look_skip'
+  /** Нажали на день в шапке или на фигуру в очереди: понимают ли управление. */
+  | 'look_day_tap'
 
 export function reachGoal(goal: Goal): void {
   window._tmr?.push({ id: TMR_ID, type: 'reachGoal', goal })

@@ -1,0 +1,107 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/components/feed/SwipeCard.tsx"
+        ],
+        "createdAt": "2026-11-27T17:20:16.023Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper over expo-image, not an HTML img without src; rendered only when the uri exists, placeholder otherwise"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/mood4/BoardsView.tsx"
+        ],
+        "createdAt": "2026-11-27T17:20:16.037Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper over expo-image, not an HTML img without src; rendered only when the uri exists, placeholder otherwise"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/mood4/PhotoSlots.tsx"
+        ],
+        "createdAt": "2026-11-27T17:20:16.051Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper over expo-image, not an HTML img without src; rendered only when the uri exists, placeholder otherwise"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/access/AccessScreen.tsx"
+        ],
+        "createdAt": "2026-11-27T17:20:16.065Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper over expo-image, not an HTML img without src; rendered only when the uri exists, placeholder otherwise"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/style/MoodShareScreen.tsx"
+        ],
+        "createdAt": "2026-11-27T17:23:34.465Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper (components/ui/Img.tsx, accepts null uri) over expo-image, not an HTML img without src"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/profile/Profile2Screen.tsx"
+        ],
+        "createdAt": "2026-11-27T17:23:34.482Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper (components/ui/Img.tsx, accepts null uri) over expo-image, not an HTML img without src"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/mood4/QuizStyles.tsx"
+        ],
+        "createdAt": "2026-11-27T17:23:34.509Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper (components/ui/Img.tsx, accepts null uri) over expo-image, not an HTML img without src"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "mobile/src/screens/style/StyleScreen.tsx"
+        ],
+        "createdAt": "2026-11-27T17:23:34.598Z",
+        "reason": "Claude triage 2026-11-27: RN <Img uri=...> wrapper (components/ui/Img.tsx, accepts null uri) over expo-image, not an HTML img without src"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "/private/tmp/claude-501/-Users-bob-work-swapswap/a14704d4-5d94-4020-9d48-779401c3f6fd/scratchpad/lookbook-proto/nedelya-obrazov.html"
+        ],
+        "createdAt": "2026-11-27T17:50:32.462Z",
+        "reason": "Claude triage 2026-11-27: only remaining hit is the end-card H1 second line, peach #f5c6a6 on #9b3a57 = 4.3:1 on Unbounded 800 at 34-56px (large text, AA needs 3:1); same pairing as the live landing end card; throwaway prototype file in scratchpad"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "/private/tmp/claude-501/-Users-bob-work-swapswap/a14704d4-5d94-4020-9d48-779401c3f6fd/scratchpad/lookbook-proto/nedelya-obrazov.html"
+        ],
+        "createdAt": "2026-11-28T10:52:54.650Z",
+        "reason": "Claude triage 2026-11-28: the flagged child is the paper item column, an edge-to-edge panel flush with the stage's left and bottom edges by design (owner's reference layout); its text has 10-22px inner padding; throwaway prototype in scratchpad"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "lookbook-proto/nedelya-obrazov.html"
+        ],
+        "createdAt": "2026-11-28T11:16:11.767Z",
+        "reason": "Claude triage 2026-11-28: L223 is the aria-hidden decorative SWAP letter texture (intentionally faint); L226 is the H1 second line #fff8fb on #d9618a = 3.4:1 at 26-60px Unbounded 800 (large text, AA 3:1); throwaway scratchpad prototype"
+      }
+    ]
+  }
+}
