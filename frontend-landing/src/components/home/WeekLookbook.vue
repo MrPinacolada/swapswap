@@ -275,7 +275,8 @@ defineExpose({ go })
         <div class="sets">
           <div v-for="(l, k) in LOOKS" :key="l.short" class="set" :class="{ 'is-on': k === idx, 'is-before': k < idx }" :inert="k !== idx">
             <article v-for="(it, j) in l.items" :key="it.name" class="item" :style="{ '--i': j }">
-              <div class="item__pic"><img :src="it.img" alt="" decoding="async" /></div>
+              <!-- вещи грузим только для текущего и следующего дня: дальние дни не тянут трафик на первом экране -->
+              <div class="item__pic"><img v-if="k <= idx + 1" :src="it.img" alt="" decoding="async" /></div>
               <button class="heart" type="button" :aria-pressed="saved.has(`${k}-${j}`)" :aria-label="`Сохранить: ${it.name}`" @click="toggleSave(k, j)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7-4.3-9-8.5C1.5 8.5 3.6 4.9 7 4.9c2 0 3.3 1.1 4 2.2.7-1.1 2-2.2 4-2.2 3.4 0 5.5 3.6 4 6.9-2 4.2-7 8.5-7 8.5Z" /></svg>
               </button>

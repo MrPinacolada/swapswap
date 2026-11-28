@@ -59,6 +59,13 @@ dyn = D["dynamics"]
 months = sorted({r["date"][:7] for rows in dyn.values() for r in rows})
 ds = D.get("dynamics_set", {})
 order = [ds.get("anchor", "фотокнига"), *ds.get("top10", []), *ds.get("cluster1_extra", [])]
+# Доп. динамика (pull_extra.py): сезонные и ядро кластеров, не попавшие в 12 самых частотных.
+_extra_path = HERE / "raw" / "dynamics_extra.json"
+EXTRA_DYN = json.loads(_extra_path.read_text()) if _extra_path.exists() else {}
+for _p, _v in EXTRA_DYN.items():
+    if _p not in dyn:
+        dyn[_p] = _v["results"]
+        order.append(_p)
 t2 = []
 gaps: list[str] = []
 for p in order:
@@ -66,12 +73,16 @@ for p in order:
         continue
     by = {r["date"][:7]: n(r.get("count")) for r in dyn[p]}
     tag = " (якорь)" if p == ds.get("anchor") else f" (кл. {D['cluster'][p][:2].strip('.')})"
+    if p in EXTRA_DYN:
+        tag = f" (доп., {EXTRA_DYN[p]['kind']}, кл. {D['cluster'][p][:2].strip('.')})"
     cells = []
     for i, m in enumerate(months):
         v = by.get(m)
         prev = by.get(months[i - 1]) if i else None
         # API отдаёт месяц без count и без share. Ноль после сотен показов — дыра в данных.
-        if v == 0 and prev and prev >= 100:
+        # Октябрь 2026: у части фраз эндпоинт динамики пуст с недели 05.10 (проверено по неделям),
+        # поэтому последний месяц с нулём после ненулевого — тоже дыра, а не спад.
+        if v == 0 and prev and (prev >= 100 or m == months[-1]):
             v = "0 ⚠"
             gaps.append(f"{p}, {m}: API вернул пустой месяц (предыдущий {prev})")
         cells.append(v)
@@ -151,7 +162,7 @@ parts = [
     "",
     md(hdr1, [[*r[:6], r[6], r[7], r[8]] for r in t1]),
     "",
-    "## Таблица 2. Динамика по месяцам, вся Россия, базовая частотность (12 самых частотных фраз + «фотокнига» как якорь)",
+    "## Таблица 2. Динамика по месяцам, вся Россия, базовая частотность (12 самых частотных + «фотокнига» якорем + 10 доп.)",
     "",
     md(hdr2, t2, 1),
     "",
